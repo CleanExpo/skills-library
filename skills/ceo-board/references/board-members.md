@@ -1,0 +1,1 @@
+/Users/phill-mac/Library/Application Support/Claude/local-agent-mode-sessions/skills-plugin/1773b01a-6e70-4256-997d-1ea005704f37/786b04d9-0ebf-4635-80c7-6c54a1a6d53f/skills/ceo-board/references/board-members.md

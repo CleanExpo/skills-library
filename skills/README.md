@@ -1,0 +1,72 @@
+# Skills Catalog — Full Inventory
+
+Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
+
+## Marketing
+- [marketing-orchestrator](marketing-orchestrator/SKILL.md) — ENTRY POINT; classifies brief, dispatches sub-skills
+- [marketing-positioning](marketing-positioning/SKILL.md) — value prop, JTBD, competitive positioning
+- [marketing-icp-research](marketing-icp-research/SKILL.md) — ICP, buyer persona, audience research
+- [marketing-channel-strategist](marketing-channel-strategist/SKILL.md) — channel mix, cadence, watering-holes
+- [marketing-copywriter](marketing-copywriter/SKILL.md) — long-form copy (landing, blog, email, ads)
+- [marketing-social-content](marketing-social-content/SKILL.md) — short-form (LinkedIn / X / Reels / TikTok)
+- [marketing-campaign-planner](marketing-campaign-planner/SKILL.md) — full campaign plan + JSON
+- [marketing-launch-runbook](marketing-launch-runbook/SKILL.md) — launch sequencing + checklist
+- [marketing-analytics-attribution](marketing-analytics-attribution/SKILL.md) — measurement + attribution model
+- [marketing-seo-researcher](marketing-seo-researcher/SKILL.md) — keyword + SERP + content-gap upstream of copy
+
+## SEO (entry: `seo`)
+- [seo](seo/SKILL.md) — ENTRY POINT (DataForSEO data layer)
+- Sub-skills: seo-audit, seo-quick, seo-keywords, seo-rankings, seo-watchlist, seo-backlinks, seo-content, seo-content-gap, seo-competitors, seo-technical, seo-page-fix, seo-gbp-audit, seo-gbp-posting, seo-report, seo-report-pdf, seo-compare
+
+## Video (entry: `video-director`)
+- [video-director](video-director/SKILL.md) — ENTRY POINT; Creative Director persona
+- Production team: video-script-writer, video-cinematographer, video-editor, video-sound-designer, video-colorist, video-brand-guardian, video-distribution-strategist
+- [video-use](video-use/SKILL.md) — conversational video edit (talking head / montage / tutorial)
+- [notebooklm-overlay](notebooklm-overlay/SKILL.md) — editorial overlay on NotebookLM video output
+- Remotion sub-skills: remotion-brand-research, remotion-brand-codify, remotion-designer, remotion-screen-storyteller, remotion-composition-builder, remotion-render-pipeline, remotion-motion-language, remotion-marketing-strategist
+
+## Plaud (recordings)
+- [plaud-shared](plaud-shared/SKILL.md) — read FIRST: auth, errors, output conventions
+- [plaud-browse](plaud-browse/SKILL.md) — list / paginate recordings
+- [plaud-find](plaud-find/SKILL.md) — find by keyword / date / topic
+- [plaud-read](plaud-read/SKILL.md) — transcript / summary / audio / structured extraction
+- [plaud-digest](plaud-digest/SKILL.md) — multi-recording roll-up
+- [plaud-followup](plaud-followup/SKILL.md) — email / action items / SOAP / brief from a recording
+- [plaud-export](plaud-export/SKILL.md) — deliver content to Notion / Slack / CRM / webhook
+
+## Empire-Ops
+- [empire-status](empire-status/SKILL.md) — 30-sec pulse on 6 businesses
+- [margot-align](margot-align/SKILL.md) — Margot context-refresh
+- [ceo-board](ceo-board/SKILL.md) — 9-persona Board deliberation
+- [pm-core](pm-core/SKILL.md) — autonomous ticket execution agent
+- [production-gate](production-gate/SKILL.md) — explicit-approval production merge
+- [qa-lead](qa-lead/SKILL.md) — PASS/FAIL deliverable gate
+- [brand-guardian](brand-guardian/SKILL.md) — editorial gate on non-code output
+- [client-portal-provision](client-portal-provision/SKILL.md) — Hour-1 client onboarding
+- [sow-draft](sow-draft/SKILL.md) — scope-of-work drafting
+- [stripe-milestone-invoice](stripe-milestone-invoice/SKILL.md) — Stripe customer + payment-link
+- [wiki-ingest](wiki-ingest/SKILL.md) — session-learnings ingest to Brain-1
+
+## CI / Substrate Curators
+- [curator-deployment](curator-deployment/SKILL.md) — pre-deploy + pre-merge checklist
+- [curator-security](curator-security/SKILL.md) — secrets + env-var + CI security gate
+- [curator-scheduled-tasks](curator-scheduled-tasks/SKILL.md) — scheduled-task isolation + hygiene
+- [curator-deployment-unknown](curator-deployment-unknown/SKILL.md) — known-failure playbooks
+
+## Connectors / Substrates
+- [connector-routing](connector-routing/SKILL.md) — Desktop MCP vs claude.ai vs Composio
+- [composio-cli](composio-cli/SKILL.md) — local Composio CLI
+- [composio-cloud-routine](composio-cloud-routine/SKILL.md) — Composio inside CCR remote routines
+- [supabase](supabase/SKILL.md) — Supabase substrate (+ supabase-postgres-best-practices)
+- [nlm-skill](nlm-skill/SKILL.md) — NotebookLM CLI + MCP
+- [browser-harness](browser-harness/SKILL.md) — CDP browser control (symlink → ~/Developer/browser-harness)
+- [cua-driver](cua-driver/SKILL.md) — native macOS GUI automation
+- [parallel-delegate](parallel-delegate/SKILL.md) — multi-subagent dispatch
+- [opus-adversary](opus-adversary/SKILL.md) — Opus adversarial review
+- [design-pressure-test](design-pressure-test/SKILL.md) — pre-implementation design review
+- [grill-with-docs](grill-with-docs/SKILL.md) — ubiquitous-language glossary + ADRs
+- [frontend-slides](frontend-slides/SKILL.md) — HTML presentations
+
+## Quarantined (NOT in catalog per lifecycle rules)
+- `deprecated/`: codex-adversarial, remotion-colour-family, remotion-orchestrator, semrush, video-orchestrator
+- `in-progress/`: agent-shopping-safe-checkout, aura, empire-ignite

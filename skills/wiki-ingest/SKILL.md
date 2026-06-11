@@ -1,0 +1,75 @@
+---
+name: wiki-ingest
+description: >
+  Ingest current session learnings into the Brain-1 wiki at ~/2nd Brain/2nd Brain/Wiki/.
+  Updates existing pages in place, creates new pages for genuinely new topics,
+  appends to log.md. Run at the end of any significant working session.
+allowed-tools: Read, Edit, Write, Bash
+---
+
+# Wiki Ingest — Session Learnings
+
+Write this session's durable knowledge into the Brain-1 wiki so Margot has it next time.
+
+## Step 1: Orient
+
+Read the index and identify which pages are relevant to what changed this session:
+
+```bash
+cat ~/2nd\ Brain/2nd\ Brain/Wiki/index.md
+```
+
+## Step 2: Identify affected pages
+
+For each significant change or decision from this session, match it to an existing page.
+Cap at 10–15 pages max. Don't update pages that don't need it.
+
+Common mappings:
+- Hermes jobs / cron changes → `hermes-agent.md`
+- Swarm architecture changes → `pi-ceo-architecture.md`
+- Wave progress → `wave-roadmap.md`
+- New business facts → the relevant business page
+- New clients or deals → `businesses-overview.md` + client page
+- System priorities → `operational-priorities-q2-2026.md`
+
+## Step 3: Update pages in place
+
+For each affected page:
+1. Read the current page
+2. Edit ONLY the sections that changed — don't rewrite whole pages
+3. Update the frontmatter `updated:` date to today
+4. Use `[[double-bracket]]` links for cross-references
+
+Format for frontmatter:
+```
+---
+type: wiki
+updated: YYYY-MM-DD
+---
+```
+
+## Step 4: Create new pages (only if needed)
+
+If a genuinely new topic emerged that doesn't fit any existing page:
+1. Create `~/2nd Brain/2nd Brain/Wiki/<slug>.md`
+2. Add it to `Wiki/index.md` under the right section
+
+## Step 5: Append to log.md
+
+```
+YYYY-MM-DD | ingest | page1.md, page2.md | one-line summary of what changed
+```
+
+## Step 6: Sync to Supabase corpus
+
+```bash
+SUPABASE_SERVICE_ROLE_KEY=$(grep SUPABASE_UNITE_GROUP_SERVICE_KEY ~/.hermes/.env | cut -d= -f2-) \
+  python3 ~/Pi-CEO/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
+```
+
+## Rules
+
+- Every sentence carries information — no filler, no commentary
+- Sources/ files are immutable — never edit them
+- Touch only what this session actually changed
+- `index.md` and `log.md` need updating even if no content pages changed

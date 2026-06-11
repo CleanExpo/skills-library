@@ -1,0 +1,40 @@
+---
+type: skill-index
+updated: 2026-06-11
+---
+
+# Skills Index — Pure-Doc Router
+
+Always-loaded routing map — keep this file ≤60 lines. Maps intent to the canonical entry point; the entry point dispatches its own sub-skills — never invoke sub-skills directly. Full inventory: read `~/.claude/skills/README.md` on demand (do NOT inline it here).
+
+## Entry-point map (the 12 canonical top-level skills)
+
+| Intent / trigger phrase | Canonical skill |
+|---|---|
+| "make a video" / explainer / promo / social cut / demo reel / testimonial / case study video | `video-director` |
+| "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |
+| "SEO" / "keyword research" / "rank check" / "backlinks" / "competitor analysis" / "site audit" / "content gap" | `seo` |
+| "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
+| "onboard {client}" / "spin up portal for" / "new client setup" | `client-portal-provision` |
+| "scope statement" / "SOW" / "draft scope" | `sow-draft` |
+| "scheduled task" / "cron" / "cron job for Claude" | `curator-scheduled-tasks` |
+| "deploy" / "CI/CD" / "merging PRs" / "tunnel" / "LaunchAgent" | `curator-deployment` |
+| "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
+| "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
+| "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
+| "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
+| "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
+
+Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
+Browser automation: `browser-harness` skill (CDP into the user's running Chrome).
+
+## Deprecated aliases (redirect to canonical above)
+
+`remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `opus-adversary` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer`
+
+## The Library
+
+- Full skill inventory (grouped by domain): `~/.claude/skills/README.md` — read on demand.
+- External connections (APIs / CLIs / MCPs / credential locations): `~/.claude/skills/library/connections.md` — read on demand.
+- Catalog hygiene rules (3-place rule, lifecycle buckets): `~/.claude/skills/CLAUDE.md`.
+- Maintained on consolidation events, not per-skill-edit. 200-line soft cap on SKILL.md per [[feedback-tight-code]].

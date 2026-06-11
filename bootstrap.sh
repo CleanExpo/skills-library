@@ -1,0 +1,31 @@
+#!/bin/sh
+# Library bootstrap — run on any machine to install or sync the Library.
+# Fresh machine:  curl/clone this repo, then: sh bootstrap.sh
+# Existing:       sh ~/.claude/bootstrap.sh   (just pulls)
+set -e
+
+REPO="https://github.com/CleanExpo/skills-library.git"
+DEST="$HOME/.claude"
+
+if [ -d "$DEST/.git" ]; then
+  git -C "$DEST" pull --ff-only
+  echo "Library synced: $DEST"
+elif [ -d "$DEST" ]; then
+  # ~/.claude exists but isn't a repo (existing Claude Code install) — adopt in place
+  git -C "$DEST" init -q
+  git -C "$DEST" remote add origin "$REPO"
+  git -C "$DEST" fetch origin
+  BRANCH=$(git -C "$DEST" remote show origin | sed -n 's/.*HEAD branch: //p')
+  git -C "$DEST" checkout -f -B "$BRANCH" "origin/$BRANCH"
+  echo "Library adopted into existing $DEST"
+else
+  git clone "$REPO" "$DEST"
+  echo "Library installed: $DEST"
+fi
+
+# Report dangling skill symlinks (machine-local deps not present here)
+for link in "$DEST"/skills/*; do
+  if [ -L "$link" ] && [ ! -e "$link" ]; then
+    echo "note: $(basename "$link") unavailable on this machine (dangling symlink)"
+  fi
+done

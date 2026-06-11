@@ -1,6 +1,8 @@
 *
 !.gitignore
 !CLAUDE.md
+!AGENTS.md
+!bootstrap.sh
 !skills/
 !skills/**
 skills/deprecated/

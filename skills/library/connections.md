@@ -2,20 +2,26 @@
 
 Check-out card for external systems. Read on demand, never @include. One line per connection: how to reach it, where auth lives. If a route fails, fall back per `connector-routing` skill (Composio is the cross-environment default; claude.ai connectors are per-account fragile; Desktop MCP is local-only).
 
-## MCP servers (load schemas via ToolSearch, e.g. `select:mcp__plaud__list_files`)
+## MCP servers (load schemas via ToolSearch)
 
-| Connection | Tools / prefix | Auth | Notes |
+> **Prefix reality (audited 2026-06-15):** the old literal `mcp__claude_ai_*` prefixes NO LONGER EXIST. Connectors now register under hashed-UUID prefixes (e.g. Linear = `mcp__2f101dc2-…`, Supabase = `mcp__8777c965-…`). Do NOT hardcode prefixes in skills — resolve by capability via ToolSearch (e.g. `ToolSearch "linear list_issues"`). The "auth status" column reflects the 2026-06-15 session.
+
+| Connection | Auth | Status | Notes |
 |---|---|---|---|
-| Plaud | `mcp__plaud__*` | OAuth, `~/.plaud/tokens-mcp.json`, `login` tool | Read `plaud-shared` skill first; durations in ms; page_size ≥ 10 |
-| Linear | `mcp__claude_ai_Linear__*` | claude.ai connector | Task/ticket source of truth for client work |
-| Supabase | `mcp__claude_ai_Supabase__*` | claude.ai connector | Portfolio DBs; prefer local dev before remote migrations |
-| Gmail / Calendar / Drive | `mcp__claude_ai_Gmail__*` etc. | claude.ai connector | Drive: personal Gmail needs OAuth refresh-token, NOT service accounts (SA = Workspace Shared Drives only) |
-| Stripe | `mcp__claude_ai_Stripe__*` | claude.ai connector; API key in `~/.hermes/.env` | Never ask user to paste keys |
-| Margot | `mcp__margot__*` | local | deep_research, image_generate, corpus_status |
-| chrome-devtools | `mcp__chrome-devtools__*` | local | Prefer `browser` skill (browser-harness) for general automation |
-| vibetest | `mcp__vibetest__*` | local | UI swarm testing |
-| semrush / Canva / Figma / M365 / Slack / Plaid | `mcp__semrush__*`, `mcp__claude_ai_*` | per-connector authenticate tool | Auth on first use |
-| Telegram | `mcp__plugin_telegram_telegram__*` | plugin | reply/react/edit_message; access via /telegram:access only |
+| Plaud | OAuth, `~/.plaud/tokens-mcp.json`, `login` tool | HEALTHY | Read `plaud-shared` skill first; durations in ms; page_size ≥ 10 |
+| Linear | claude.ai connector | **NEEDS AUTH** | Task/ticket SoT for client work. Writes also gated by the auto-mode permission classifier — needs an explicit allow rule to close/edit tickets |
+| Supabase | claude.ai connector | HEALTHY | Portfolio DBs; prefer local dev before remote migrations. Prod project = `udooysjajglluvuxkijp` (restoreassist-prod-2026); `oxei…` is an older staging clone — DON'T target it |
+| Gmail / Calendar / Drive | claude.ai connector | HEALTHY | Drive: personal Gmail needs OAuth refresh-token, NOT service accounts (SA = Workspace Shared Drives only) |
+| Stripe — Unite-Group | API key in `~/.hermes/.env` | HEALTHY | `acct_1SK3Z3…`. Never ask user to paste keys |
+| Stripe — Synthex | separate server | HEALTHY | `acct_1SzE5K…` — DISTINCT account, not a duplicate of the Unite-Group server |
+| Stripe (claude.ai mcp.stripe.com) | claude.ai connector | **NEEDS AUTH** | 3rd Stripe registration; auth on first use |
+| Margot | local | HEALTHY | deep_research, image_generate, corpus_status |
+| chrome-devtools | local | HEALTHY | Prefer `browser` skill (browser-harness) for general automation |
+| vibetest | local | HEALTHY | UI swarm testing |
+| semrush / Composio / BigQuery / plugin:vercel | per-connector authenticate tool | **NEEDS AUTH** | Auth on first use |
+| M365 / Slack / Spotify | claude.ai connector | HEALTHY | Spotify previously undocumented — confirmed live 2026-06-15 |
+| Claude_in_Chrome, aip-readonly | local | **DEAD** | Both failed to connect 2026-06-15 (native-host / `Pi-Dev-Ops/aip/src/mcp/run.sh`). Repair or deregister |
+| Telegram | plugin | HEALTHY | reply/react/edit_message; access via /telegram:access only |
 
 ## CLIs (on $PATH unless noted)
 
@@ -25,7 +31,8 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 | composio | `composio run/execute/search` | `composio link` per app | Cross-environment default for 3rd-party services |
 | nlm | `nlm ...` | Google login | NotebookLM; skill: `nlm-skill` |
 | autogit | `autogit on/ship/undo/status` (npm global, pnpm node bin) | git creds | Auto stage→scan→commit→push on agent Stop; OPT-IN per repo via `autogit on` |
-| gh | `gh ...` | logged in | GitHub PRs/issues/API |
+| gh | `gh ...` | logged in (`CleanExpo`) | GitHub PRs/issues/API |
+| vercel | `vercel ...` | **STALE — authed as dead `zenithfresh25-1436`** | `vercel whoami` returns the dead `zenithfresh25@gmail.com` account (see [[reference_vercel_signin_pathway]]). Re-auth to the `unite-group` team before relying on CLI deploys/env writes. `env ls` (names only) still works under the dead login |
 
 ## APIs / credentials
 

@@ -1,6 +1,6 @@
 ---
 name: faceless-video
-description: Produce a faceless YouTube-style video (hand-drawn doodle / simple-illustration channels like Zen, Nick Invest) end-to-end from a single topic. Reverse-engineers a proven reference video's script format, writes a new script in that format, generates an ElevenLabs voiceover with timestamps, creates one styled Artlist (AI Toolkit) image per timestamp, and stitches everything with FFmpeg — fully automated, no human recording. Use when the user says "faceless video", "/faceless-video", "doodle video", "make a YouTube short/long-form in the Zen style", or wants an organic faceless-channel content piece. Composes with video-distribution-strategist (channel/launch) and video-director (when motion/edit polish is wanted instead of stills).
+description: Produce a faceless YouTube-style video (hand-drawn doodle / simple-illustration channels like Zen, Nick Invest) end-to-end from a single topic. ASKS FACT-vs-STORY mode first (non-fiction educational vs fiction storytelling) and branches the whole run — built to serve multiple clients/channels, not one fixed format. Reverse-engineers a proven reference video's script format, writes a new script in that format, generates an ElevenLabs voiceover with timestamps, creates one styled Artlist (AI Toolkit) image per timestamp, and stitches everything with FFmpeg — fully automated, no human recording. Use when the user says "faceless video", "/faceless-video", "doodle video", "make a YouTube short/long-form in the Zen style", or wants an organic faceless-channel content piece. Composes with video-distribution-strategist (channel/launch) and video-director (when motion/edit polish is wanted instead of stills).
 ---
 
 # Faceless Video Pipeline
@@ -11,7 +11,7 @@ Build a faceless-channel video as a deterministic 4-stage pipeline. Source teard
 ## Hard rules (platform risk + quality)
 1. **Voice = ElevenLabs Voice Artist** (Phill's paid plan), NOT a human recording. The source video used own-voice because it feared YouTube flagging AI voice — Phill overrides this. **Mitigation is mandatory:** mark the upload as "altered/synthetic content" in YouTube Studio's disclosure field so the channel stays policy-compliant. This is the trade for full automation.
 2. **One style token, every image.** Lock a single style description up front; every generated image carries it verbatim so the channel stays visually consistent.
-3. **Authority from real facts.** Scripts must cite real studies / dates / stats — that's what the format's credibility rests on. Research before writing.
+3. **Mode-appropriate authority** (see Stage 0 switch). **FACT/non-fiction:** cite real studies / dates / stats, research before writing, accuracy-gate the claims. **STORY/fiction:** invented narrative; authority is emotional resonance, not facts; gate for age- and brand-appropriateness instead (e.g. childcare = gentle, safe, age-suitable). NEVER present fiction as fact or invent "facts" in fact mode.
 4. **Stills + voiceover, not motion graphics.** This is the doodle-channel format. If the user wants animation/edit polish, hand off to `video-director` instead.
 
 ## Substrate — IMPORTANT distinction
@@ -24,23 +24,42 @@ The source video uses **Higgsfield** (Claude Code MCP). **We do NOT use Higgsfie
 ## Working folder
 Create `~/faceless-video/<topic-slug>/` and keep every artifact there: `reference-format.md`, `script.md`, `voiceover.mp3`, `transcript.json`, `images/NN.png`, `final.mp4`.
 
-## Stage 0 — Style token (once per channel, then reuse)
+## Stage 0 — MODE SWITCH (ASK FIRST, before anything else)
+The engine serves opposite jobs across clients/applications, so the FIRST question every run is:
+> **"Is this a FACT (non-fiction) or STORY (fiction) script?"**
+Record `mode` in the working folder (`mode.txt`). It branches the whole run:
+
+| | **FACT (non-fiction)** | **STORY (fiction)** |
+|---|---|---|
+| Use case | educational product, explainers, "did-you-know" | childcare tales, parables, bedtime/brand stories |
+| Reference lane | hook + 3-pillar body + payoff | character → flaw → journey → lesson → resolution |
+| Authority | researched real studies/stats/dates; **accuracy-gate** | emotional resonance; **age/brand-appropriateness gate** |
+| Hard rule | never invent facts | never present fiction as fact |
+| YouTube disclosure | synthetic-voice disclosure | synthetic-voice disclosure (+ "made for kids" if applicable) |
+
+If the caller already implies the mode (e.g. "a childcare story for my wife" → STORY; "explain X for my product" → FACT), confirm it in one line rather than re-asking. Default reference handling, script template, and gating all follow from this switch.
+
+## Stage 0b — Style token (once per channel, then reuse)
 Ask the user for 3–5 reference screenshots of the target visual style. Prompt the analysis:
 > "Analyse this image's visual style for an AI image generator. Give (1) a short positive style description I can paste as a prompt, (2) a list of negative prompts to prevent drift toward polished/realistic output. Focus on style only, not subject matter."
 Save the result as `style-token.md` in the channel root (reused across all videos for that channel).
 
-## Stage 1 — Script
-1. Ask for the **topic** and a **proven reference video URL** in the target format.
-2. Pull the reference transcript: `yt-dlp --write-auto-sub --skip-download --sub-format vtt -o '%(id)s' '<URL>'` (or `--write-sub`). Read the `.vtt`.
-3. Decompose the reference into: **hook (the 4 micro-beats), intro, the 3-pillar body, transition sentences, total length.** Save as `reference-format.md`.
-4. Write a NEW script on the user's topic in that exact format. Research real facts first. Output a CLEAN script (no scene directions) to `script.md`.
+## Stage 1 — Script (branches on Stage 0 mode)
+1. Ask for the **topic** and a **proven reference video URL** *in the chosen mode's lane* (a fact channel for FACT, a story channel for STORY — don't cross lanes).
+2. Pull the reference transcript: `yt-dlp --write-auto-sub --sub-lang en --skip-download --sub-format vtt -o 'ref-%(id)s.%(ext)s' '<URL>'`. Clean the `.vtt` (strip timestamps/tags, dedupe rolling auto-sub lines).
+3. Decompose into a reusable template, **per mode**:
+   - **FACT:** hook (the micro-beats), intro/promise, the 3-pillar body, transition sentences, total length.
+   - **STORY:** protagonist + one shared flaw, the ache, inciting incident, journey, a SHOWN demonstration (not told), one quotable wisdom line, internal realisation, carry-forward close.
+   Save as `reference-format.md`.
+4. Write a NEW script on the topic in that template. **FACT:** research real facts first, accuracy-gate. **STORY:** invent freely, age/brand-gate. Output a CLEAN script (no scene directions) to `script.md`.
 5. Confirm the script with the user before generating the voiceover.
 
 ## Stage 2 — Voiceover + timestamps (ElevenLabs, automated)
 1. Generate the voiceover from `script.md` via the ElevenLabs **with-timestamps** endpoint (returns audio + character alignment in one call):
    `curl -s -X POST "https://api.elevenlabs.io/v1/text-to-speech/$ELEVENLABS_VOICE_ID/with-timestamps" -H "xi-api-key: $ELEVENLABS_API_KEY" -H "content-type: application/json" -d '{"text":"<script>","model_id":"eleven_multilingual_v2"}'` → save base64 audio to `voiceover.mp3` and the alignment to `transcript.json`.
 2. Derive per-phrase/sentence timestamp segments from the alignment — each segment becomes one image beat. (Fallback if alignment is unusable: `whisper-cli -f voiceover.wav -ml 1 --output-json -of transcript` after `ffmpeg -i voiceover.mp3 voiceover.wav`.)
-3. No human pause — Stage 2 runs unattended.
+3. **Voice is per-channel/client**, not fixed — pick the ElevenLabs voice that fits the mode/brand (e.g. warm, gentle storyteller for childcare fiction; clear, authoritative voice for an educational fact product). Pass that `voice_id` instead of the default in `ELEVENLABS_VOICE_ID`. Browse the user's ElevenLabs voice library when choosing.
+4. No human pause — Stage 2 runs unattended.
 
 ## Stage 3 — One image per timestamp (Artlist AI Toolkit, browser-proven)
 Per beat: scene prompt + **locked style token verbatim**. Drive Artlist via `browser-harness` (needs Phill's Chrome logged in; Way-1 remote-debugging enabled). Hard-won mechanics:

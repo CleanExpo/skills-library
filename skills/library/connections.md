@@ -42,6 +42,14 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 | Stripe (Unite Group) | `~/.hermes/.env` | resolve programmatically, never paste |
 | DataForSEO | wired inside `seo*` skills | all SEO data |
 | OpenRouter | sub-agent tasks ONLY | per 06-11 mandate: default to Max plans (Anthropic ×2, OpenAI, MiniMax); never burn OpenRouter credit on primary work |
+| ElevenLabs TTS | `~/.hermes/.env` → `ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID` | Phill's paid plan. Voice Artist / TTS via REST API (no MCP). Default voice in `ELEVENLABS_VOICE_ID`. Used by `faceless-video` + CARSI course-media. Resolve key programmatically, never paste |
+
+## Image / media generation
+
+| What | Substrate | Auth | Notes |
+|---|---|---|---|
+| AI image generation | **Artist.io** (Phill's platform) | in-browser login | PRIMARY. Driven via `browser-harness` — no MCP/API wired yet. Used by `faceless-video`. NOT Higgsfield (that's a tool seen in source material, not ours) |
+| AI image generation (fallback) | `mcp__margot__image_generate` | margot MCP | Nano Banana 2 / Gemini 3.1 flash-image. Unattended/automated runs only. 1K $0.045, 2K $0.067, 4K $0.151 per img |
 
 ## Planned (not yet built)
 

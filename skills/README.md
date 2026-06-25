@@ -22,6 +22,7 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [video-director](video-director/SKILL.md) — ENTRY POINT; Creative Director persona
 - Production team: video-script-writer, video-cinematographer, video-editor, video-sound-designer, video-colorist, video-brand-guardian, video-distribution-strategist
 - [video-use](video-use/SKILL.md) — conversational video edit (talking head / montage / tutorial)
+- [faceless-video](faceless-video/SKILL.md) — faceless YouTube doodle-channel pipeline (Zen-style); script-format extraction → own-voice VO → whisper.cpp timestamps → image-per-beat → FFmpeg stitch
 - [notebooklm-overlay](notebooklm-overlay/SKILL.md) — editorial overlay on NotebookLM video output
 - Remotion sub-skills: remotion-brand-research, remotion-brand-codify, remotion-designer, remotion-screen-storyteller, remotion-composition-builder, remotion-render-pipeline, remotion-motion-language, remotion-marketing-strategist
 
@@ -52,6 +53,7 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [curator-security](curator-security/SKILL.md) — secrets + env-var + CI security gate
 - [curator-scheduled-tasks](curator-scheduled-tasks/SKILL.md) — scheduled-task isolation + hygiene
 - [curator-deployment-unknown](curator-deployment-unknown/SKILL.md) — known-failure playbooks
+- [vercel-prod-debug](vercel-prod-debug/SKILL.md) — live Vercel production incident diagnostics (all /api 500, deploy 401, stale alias)
 
 ## Connectors / Substrates
 - [connector-routing](connector-routing/SKILL.md) — Desktop MCP vs claude.ai vs Composio

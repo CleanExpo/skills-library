@@ -9,7 +9,7 @@ Build a faceless-channel video as a deterministic 4-stage pipeline. Source teard
 `~/2nd Brain/2nd Brain/Wiki/research-faceless-youtube-claude-code-pipeline-2026-06-26.md`.
 
 ## Hard rules (platform risk + quality)
-1. **Voice = ElevenLabs Voice Artist** (Phill's paid plan), NOT a human recording. The source video used own-voice because it feared YouTube flagging AI voice — Phill overrides this. **Mitigation is mandatory:** mark the upload as "altered/synthetic content" in YouTube Studio's disclosure field so the channel stays policy-compliant. This is the trade for full automation.
+1. **Voice = ElevenLabs Voice Artist** (Phill's paid plan), NOT a human recording. The source video's "AI voice gets you banned" fear is WRONG — see the YouTube disclosure policy in `Sources/youtube-synthetic-content-disclosure-policy-2026-06-26.md`. The real rule: YouTube's altered/synthetic disclosure is required for AI **music**, a synthetic voice that is NOT the creator's own clone, or realistic AI of real people/places/events — and is **NOT** required for animation/doodles. Disclosure is costless (no audience/monetization hit), so **default to YES** whenever the video has AI music or a non-self synthetic voice (our pipeline always does). Set it in YouTube Studio → Attributes → "AI use" → Yes. Set "Made for kids" = Yes only for child-directed content (STORY/childcare).
 2. **One style token, every image.** Lock a single style description up front; every generated image carries it verbatim so the channel stays visually consistent.
 3. **Mode-appropriate authority** (see Stage 0 switch). **FACT/non-fiction:** cite real studies / dates / stats, research before writing, accuracy-gate the claims. **STORY/fiction:** invented narrative; authority is emotional resonance, not facts; gate for age- and brand-appropriateness instead (e.g. childcare = gentle, safe, age-suitable). NEVER present fiction as fact or invent "facts" in fact mode.
 4. **Stills + voiceover, not motion graphics.** This is the doodle-channel format. If the user wants animation/edit polish, hand off to `video-director` instead.
@@ -35,7 +35,7 @@ Record `mode` in the working folder (`mode.txt`). It branches the whole run:
 | Reference lane | hook + 3-pillar body + payoff | character → flaw → journey → lesson → resolution |
 | Authority | researched real studies/stats/dates; **accuracy-gate** | emotional resonance; **age/brand-appropriateness gate** |
 | Hard rule | never invent facts | never present fiction as fact |
-| YouTube disclosure | synthetic-voice disclosure | synthetic-voice disclosure (+ "made for kids" if applicable) |
+| YouTube disclosure | AI-use = Yes (AI music/voice present) | AI-use = Yes + **Made for kids = Yes** (child-directed) |
 
 If the caller already implies the mode (e.g. "a childcare story for my wife" → STORY; "explain X for my product" → FACT), confirm it in one line rather than re-asking. Default reference handling, script template, and gating all follow from this switch.
 

@@ -48,7 +48,7 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 
 | What | Substrate | Auth | Notes |
 |---|---|---|---|
-| AI image generation | **Artist.io** (Phill's platform) | in-browser login | PRIMARY. Driven via `browser-harness` — no MCP/API wired yet. Used by `faceless-video`. NOT Higgsfield (that's a tool seen in source material, not ours) |
+| AI image generation | **Artlist AI Toolkit** (`toolkit.artlist.io/image-video-generator`) | in-browser login (Phill's Chrome, browser-harness Way-1) | PRIMARY. Model Nano Banana 2, 16:9/2K. Results at `ai-toolkit-generations.imgix.net` — download EXACT src (rewriting imgix params → 403). Generate one-at-a-time (grid virtualizes). Used by `faceless-video`. NOT Higgsfield. NB: "artist.io" is a typo for artlist.io |
 | AI image generation (fallback) | `mcp__margot__image_generate` | margot MCP | Nano Banana 2 / Gemini 3.1 flash-image. Unattended/automated runs only. 1K $0.045, 2K $0.067, 4K $0.151 per img |
 
 ## Planned (not yet built)

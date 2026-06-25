@@ -1,6 +1,6 @@
 ---
 name: faceless-video
-description: Produce a faceless YouTube-style video (hand-drawn doodle / simple-illustration channels like Zen, Nick Invest) end-to-end from a single topic. Reverse-engineers a proven reference video's script format, writes a new script in that format, generates an ElevenLabs voiceover with timestamps, creates one styled Artist.io image per timestamp, and stitches everything with FFmpeg — fully automated, no human recording. Use when the user says "faceless video", "/faceless-video", "doodle video", "make a YouTube short/long-form in the Zen style", or wants an organic faceless-channel content piece. Composes with video-distribution-strategist (channel/launch) and video-director (when motion/edit polish is wanted instead of stills).
+description: Produce a faceless YouTube-style video (hand-drawn doodle / simple-illustration channels like Zen, Nick Invest) end-to-end from a single topic. Reverse-engineers a proven reference video's script format, writes a new script in that format, generates an ElevenLabs voiceover with timestamps, creates one styled Artlist (AI Toolkit) image per timestamp, and stitches everything with FFmpeg — fully automated, no human recording. Use when the user says "faceless video", "/faceless-video", "doodle video", "make a YouTube short/long-form in the Zen style", or wants an organic faceless-channel content piece. Composes with video-distribution-strategist (channel/launch) and video-director (when motion/edit polish is wanted instead of stills).
 ---
 
 # Faceless Video Pipeline
@@ -15,11 +15,11 @@ Build a faceless-channel video as a deterministic 4-stage pipeline. Source teard
 4. **Stills + voiceover, not motion graphics.** This is the doodle-channel format. If the user wants animation/edit polish, hand off to `video-director` instead.
 
 ## Substrate — IMPORTANT distinction
-The source video uses **Higgsfield** (connected as a Claude Code MCP). **We do NOT use Higgsfield.** Phill's image-generation platform is **Artist.io**, driven in-browser (no MCP/API wired as of 2026-06-26).
-- **Image gen (primary): Artist.io** via the `browser-harness` skill — generate each image in the Artist.io web app, download to the working folder.
-- **Image gen (fallback): `mcp__margot__image_generate`** (Nano Banana 2) — only for fully-automated test runs where in-browser Artist.io isn't practical. Never Higgsfield.
+The source video uses **Higgsfield** (Claude Code MCP). **We do NOT use Higgsfield.** Phill's image platform is **Artlist** (`artlist.io`, AI Toolkit), driven in-browser via `browser-harness`. NB: "artist.io" is a typo for artlist.io.
+- **Image gen (primary): Artlist AI Toolkit** at `toolkit.artlist.io/image-video-generator?mode=image` (model Nano Banana 2, 16:9 / 2K). Dogfood-proven mechanics in Stage 3.
+- **Image gen (fallback): `mcp__margot__image_generate`** (also Nano Banana 2) — unattended test runs only. Never Higgsfield.
 - **Voiceover: ElevenLabs** TTS via REST API. Key + default voice in `~/.hermes/.env` (`ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`) — resolve programmatically, never paste. No human recording.
-- Transcript pull: `yt-dlp` (installed). Timestamps: ElevenLabs alignment output (primary) or `whisper-cli` on the generated audio (fallback). Stitch: `ffmpeg`. All local except Artist.io + ElevenLabs.
+- Transcript pull: `yt-dlp`. Timestamps: ElevenLabs alignment (primary) or `whisper-cli` (fallback). Stitch: `ffmpeg`.
 
 ## Working folder
 Create `~/faceless-video/<topic-slug>/` and keep every artifact there: `reference-format.md`, `script.md`, `voiceover.mp3`, `transcript.json`, `images/NN.png`, `final.mp4`.
@@ -42,8 +42,13 @@ Save the result as `style-token.md` in the channel root (reused across all video
 2. Derive per-phrase/sentence timestamp segments from the alignment — each segment becomes one image beat. (Fallback if alignment is unusable: `whisper-cli -f voiceover.wav -ml 1 --output-json -of transcript` after `ffmpeg -i voiceover.mp3 voiceover.wav`.)
 3. No human pause — Stage 2 runs unattended.
 
-## Stage 3 — One image per timestamp (Artist.io)
-For each timestamp segment: write a scene prompt for that line and **append the locked style token verbatim**. Generate in **Artist.io** via `browser-harness` (Phill's platform — not Higgsfield), download each result to `images/NN.png` numbered in timestamp order. Keep prompts about the scene's subject; the style token controls the look. Fallback only for unattended test runs: `mcp__margot__image_generate` (note: it saves as `<save_as>.jpg`, e.g. `faceless-01.png.jpg` — account for that when copying to `images/NN.jpg`).
+## Stage 3 — One image per timestamp (Artlist AI Toolkit, browser-proven)
+Per beat: scene prompt + **locked style token verbatim**. Drive Artlist via `browser-harness` (needs Phill's Chrome logged in; Way-1 remote-debugging enabled). Hard-won mechanics:
+1. Open `toolkit.artlist.io/image-video-generator?mode=image`. Prompt is a `[contenteditable=true]` div; the **Generate** button matches innerText `Generate`. Default settings are already 16:9 / 2K / 1 image (good).
+2. Per image: snapshot existing generated UUIDs → click box, `document.execCommand('selectAll')`, `type_text(prompt)` → click Generate → poll until loader text (`on its way|Almost ready|Generating`) clears AND a new UUID appears.
+3. Result lives at `ai-toolkit-generations.imgix.net/...png?...&s=<sig>`. Extract UUID with the GENERIC regex `[0-9a-f]{8}-[0-9a-f]{4}-...{12}\.png` (filename prefix varies: `image-<uuid>` OR `-t-e-x-t_-t-o_-i-m-a-g-e-<uuid>`). Download the **EXACT src** — rewriting any imgix param (e.g. `w=`) breaks the signature → 403.
+4. **Go ONE AT A TIME.** Rapid bursts queue/throttle and the grid view virtualizes the DOM, both of which break new-UUID detection. If a generation completes after the poll window, salvage it from the grid (download distinct unmapped UUIDs, montage, map visually).
+Fallback (unattended only): `mcp__margot__image_generate` — saves `<save_as>.jpg`, account for the extension.
 
 ## Stage 4 — Stitch
 Build an FFmpeg concat that holds each image for `(next_start - this_start)` seconds and muxes the voiceover:

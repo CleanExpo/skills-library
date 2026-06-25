@@ -47,6 +47,7 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [sow-draft](sow-draft/SKILL.md) — scope-of-work drafting
 - [stripe-milestone-invoice](stripe-milestone-invoice/SKILL.md) — Stripe customer + payment-link
 - [wiki-ingest](wiki-ingest/SKILL.md) — session-learnings ingest to Brain-1
+- [source-ingest](source-ingest/SKILL.md) — credible-data research into vault Sources/ library (tiered substrate, credibility-rated); feeds FACT content
 
 ## CI / Substrate Curators
 - [curator-deployment](curator-deployment/SKILL.md) — pre-deploy + pre-merge checklist

@@ -51,7 +51,7 @@ Save the result as `style-token.md` in the channel root (reused across all video
    - **FACT:** hook (the micro-beats), intro/promise, the 3-pillar body, transition sentences, total length.
    - **STORY:** protagonist + one shared flaw, the ache, inciting incident, journey, a SHOWN demonstration (not told), one quotable wisdom line, internal realisation, carry-forward close.
    Save as `reference-format.md`.
-4. Write a NEW script on the topic in that template. **FACT:** research real facts first, accuracy-gate. **STORY:** invent freely, age/brand-gate. Output a CLEAN script (no scene directions) to `script.md`.
+4. Write a NEW script on the topic in that template. **FACT:** first run the `source-ingest` skill to pull credible Tier 1–2 data into the vault `Sources/` library, then write the script citing only those stored sources and accuracy-gate every claim against them. **STORY:** invent freely, age/brand-gate. Output a CLEAN script (no scene directions) to `script.md`.
 5. Confirm the script with the user before generating the voiceover.
 
 ## Stage 2 — Voiceover + timestamps (ElevenLabs, automated)

@@ -51,6 +51,18 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 | AI image generation | **Artlist AI Toolkit** (`toolkit.artlist.io/image-video-generator`) | in-browser login (Phill's Chrome, browser-harness Way-1) | PRIMARY. Model Nano Banana 2, 16:9/2K. Results at `ai-toolkit-generations.imgix.net` — download EXACT src (rewriting imgix params → 403). Generate one-at-a-time (grid virtualizes). Used by `faceless-video`. NOT Higgsfield. NB: "artist.io" is a typo for artlist.io |
 | AI image generation (fallback) | `mcp__margot__image_generate` | margot MCP | Nano Banana 2 / Gemini 3.1 flash-image. Unattended/automated runs only. 1K $0.045, 2K $0.067, 4K $0.151 per img |
 
+## Research / data sourcing (tiered — cheapest first)
+
+| Tier | Substrate | Auth | Notes |
+|---|---|---|---|
+| 1 | `mcp__margot__deep_research` / `deep_research_max` | margot MCP | Gemini 3.1 Pro cited synthesis; `use_corpus=True` anchors Unite-Group corpus. Primary research route |
+| 2 | `WebSearch` (built-in) | none | Set `allowed_domains` to a credibility whitelist (.gov/.edu/who.int/nih.gov/nature.com…) to force Tier 1–2 results |
+| 3 | `WebFetch` (built-in) | none | Pull exact stat+context from a chosen URL; fails on auth-walled pages |
+| 4 | `browser-harness` | user Chrome | JS/login-walled credible sources WebFetch can't read |
+| 5 | **Bright Data (PAID ESCALATION)** | **NOT wired — needs account + API key** | Anti-bot / dataset / geo-locked credible sources only, when tiers 1–4 fail. Add key to `~/.hermes/.env` as `BRIGHTDATA_API_KEY` when first needed; log spend. Used by `source-ingest` |
+
+Captured sources land in `~/2nd Brain/2nd Brain/Sources/` (385+ already), indexed in `Sources/SOURCE-LIBRARY.md`. Skill: `source-ingest`. Cite Tier 1–2 only.
+
 ## Planned (not yet built)
 
 - 1Password API broker for client credentials (Synthex auto-login) — per Plaud 06-11 recording.

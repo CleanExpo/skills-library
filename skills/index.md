@@ -12,6 +12,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | Intent / trigger phrase | Canonical skill |
 |---|---|
 | "make a video" / explainer / promo / social cut / demo reel / testimonial / case study video | `video-director` |
+| "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
 | "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |
 | "SEO" / "keyword research" / "rank check" / "backlinks" / "competitor analysis" / "site audit" / "content gap" | `seo` |
 | "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
@@ -27,6 +28,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
 Browser automation: `browser-harness` skill (CDP into the user's running Chrome).
+Vercel prod incidents: `vercel-prod-debug` — "production is down" / all `/api` 500 but pages 200 / deploy URL 401 / CLI deploy succeeded but live domain stale / smoke test red against prod alias.
 
 ## Deprecated aliases (redirect to canonical above)
 

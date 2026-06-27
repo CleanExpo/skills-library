@@ -18,7 +18,7 @@ def generate_image(prompt: str, out_path: str) -> str:
     body = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"responseModalities": ["IMAGE"],
-                             "imageConfig": {"aspectRatio": "16:9"}},
+                             "imageConfig": {"aspectRatio": os.environ.get("BRAND_VIDEO_ASPECT", "16:9")}},
     }).encode()
     import time
     last = ""

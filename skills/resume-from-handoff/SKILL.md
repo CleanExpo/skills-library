@@ -1,53 +1,38 @@
 ---
 name: resume-from-handoff
-description: Resume work from a session handoff. Reads the latest handoff, verifies current repo state against it, reconciles any drift, then continues the work from the documented pickup point without re-deriving old context. Verification is read-only and mandatory before any work resumes.
+description: Resume work from a session handoff (/resume-from-handoff). Reads the latest handoff, verifies current repo state against it (read-only), reconciles drift, then continues the work from the documented pickup point without re-deriving old context. Verification is mandatory before any work resumes.
 argument-hint: "[optional: path to a handoff file, pasted handoff, branch, or PR]"
 disable-model-invocation: true
 allowed-tools: Read, Grep, Glob, LS, Bash, Edit, Write
 ---
 
-# /resume-from-handoff — Resume From a Session Handoff
+# resume-from-handoff — Resume From a Session Handoff
 
-Pick up work where a previous session left off, using a `session-handoff` report as the
-source of truth. This is the read-side companion to `/session-handoff`.
+Read-side companion to `session-handoff`. Pick up work where a previous session left off,
+using a `session-handoff` report as the source of truth.
+
+Completes the trio: `judge` decides *whether to build*; `session-handoff` records *what
+happened and where the next agent picks up*; `resume-from-handoff` *verifies reality
+against that handoff and continues the work*.
 
 **Hard rule — verify before you resume.** Phases 1–3 are read-only. Do not edit, commit,
-push, deploy, run migrations, or run any mutating command until Phase 2 verification is
-complete and the Phase 3 reconciliation is reported. If the repo has drifted materially
-from the handoff, STOP and surface it before resuming.
+push, deploy, migrate, or run any mutating command until Phase 2 verification is complete
+and Phase 3 reconciliation is reported. On material drift or a missing branch/commit, STOP
+and surface before resuming.
 
 ## Input
 
-The handoff to resume from:
-
-```text
-$ARGUMENTS
-```
-
-`$ARGUMENTS` may be: a path to a handoff file, pasted handoff text, or a branch / PR
-reference. If empty, look for the most recent handoff under `.session-handoff/`
-(e.g. a `handoffs/` directory or a saved report), or in the current conversation
-context. If none can be found, ask the user to provide the handoff and stop.
+Handoff to resume from is supplied as `$ARGUMENTS`: a path to a handoff file, pasted
+handoff text, or a branch / PR reference. If empty, look for the most recent handoff under
+`.session-handoff/` or in the current context; if none is found, ask and stop.
 
 ## Phase 1 — Load the handoff (read-only)
 
-Parse the handoff and extract:
-
-- Summary of what was done
-- Starting point
-- Decisions locked + what shipped (branch, commits, files)
-- Key files and their claimed status
-- Running state
-- Verification commands
-- Deferred + open questions
-- Pick up here (start-here steps, do-not-redo list, first command to run)
-- Risk notes
-
-If the input is not a recognisable handoff, say so and stop.
+Parse summary, starting point, decisions locked + what shipped (branch/commits/files), key
+files, running state, verification commands, deferred/open questions, pick-up-here steps,
+and risk notes. If the input is not a recognisable handoff, say so and stop.
 
 ## Phase 2 — Verify repo state against the handoff (read-only)
-
-Confirm the repo actually matches what the handoff claims. Use read-only inspection:
 
 ```bash
 git branch --show-current
@@ -56,55 +41,30 @@ git log --oneline -n 12
 git diff --stat
 ```
 
-Check, claim by claim:
-
-- **Branch** — is the handoff's branch present and checked out (or available)?
-- **Commits** — do the claimed shipped commits exist? (`git cat-file -t <sha>`, `git log`)
-- **Files** — do the "what shipped" / "key files" exist with the claimed status?
-- **Working tree** — is it clean/dirty as the handoff's running state implies?
-- **Open PR/issue** — still open/merged as stated? (`gh pr view` if available)
-
-Re-run the handoff's **verification commands** only if they are safe and read-only
-(type-checks, `import` smoke checks, test suites). Report pass/fail honestly — never fake
-a result. Mark anything you could not check as `NOT CHECKED`.
+Check claim by claim: branch present/checked out; claimed commits exist
+(`git cat-file -t <sha>`); shipped/key files exist with claimed status; working tree
+clean/dirty as implied; PR/issue state (`gh pr view` if available). Re-run only safe,
+read-only verification commands; report pass/fail honestly; mark unchecked items
+`NOT CHECKED`.
 
 ## Phase 3 — Reconciliation report
 
-Produce this before doing any work:
+Emit a **Resume Reconciliation** with a verdict — MATCH / MINOR DRIFT / MATERIAL DRIFT /
+CANNOT RESUME — plus what matches, what changed since the handoff, still-valid vs
+now-invalid pickup steps, and blockers. See `references/reconciliation-checklist.md`.
 
-### Resume Reconciliation
-
-- **Verdict:** MATCH / MINOR DRIFT / MATERIAL DRIFT / CANNOT RESUME
-- **State vs handoff:** what matches, what changed since the handoff (new commits, moved branch, dirty tree, merged PR, deleted files)
-- **Still-valid pickup instructions:** which "start here" steps still apply
-- **Now-invalid / changed steps:** steps the drift has obsoleted, with why
-- **Blockers:** anything that prevents a clean resume
-
-Stop conditions (do NOT resume — surface and ask):
-
-- The handoff's branch or claimed commits are missing
-- The working tree has conflicting uncommitted changes
-- The PR was already merged/closed in a way that obsoletes the work
-- The "first command to run" would now be destructive or wrong
+Stop conditions (do NOT resume — surface and ask): missing branch/commits; conflicting
+uncommitted changes; PR already merged/closed obsoleting the work; a "first command" that
+would now be destructive or wrong.
 
 ## Phase 4 — Resume the work
 
-Only after Phase 3 reports MATCH or MINOR DRIFT (and you have stated your plan):
-
-1. Skip everything in the handoff's **Do not redo** list.
-2. Follow the **Start here** steps, adjusted for any minor drift noted in Phase 3.
-3. Run the handoff's **First command to run** (or the corrected equivalent).
-4. Respect the repo's normal gates — e.g. run `/judge` before building anything new that
-   was not already approved in the handoff; honour `CLAUDE.md` / `AGENTS.md` boundaries.
-
-Keep the user informed: state what you are resuming, what you are skipping, and why.
+Only after MATCH or MINOR DRIFT and after stating the plan: skip the "Do not redo" list;
+follow "Start here" (adjusted for minor drift); run the "First command to run" (or its
+corrected equivalent); respect repo gates (run `judge` before building anything new not
+already approved; honour CLAUDE.md / AGENTS.md boundaries).
 
 ## Output
 
-End with a short status:
-
-- What was resumed
-- First action taken
-- Next checkpoint
-
+End with what was resumed, the first action taken, the next checkpoint, and:
 `Resume complete (or paused). Next safe action: <one sentence>.`

@@ -13,6 +13,10 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 |---|---|
 | "make a video" / explainer / promo / social cut / demo reel / testimonial / case study video | `video-director` |
 | "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
+| "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
+| "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
+| "/session-handoff" / handoff before stopping/switching/PR/handing to another agent | `session-handoff` |
+| "/resume-from-handoff" / pick up from a prior handoff, verify state, continue | `resume-from-handoff` |
 | "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |
 | "SEO" / "keyword research" / "rank check" / "backlinks" / "competitor analysis" / "site audit" / "content gap" | `seo` |
 | "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |

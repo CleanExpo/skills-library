@@ -21,7 +21,9 @@ everything else constant so output is consistent batch-to-batch and brand-to-bra
 2. **Voiceover** → run the bundled tts.py (reads `ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID` + `DIR`):
    `cd <workdir> && set -a && . ~/.hermes/.env && set +a && DIR=$PWD/<slug> python3 <skill>/pipeline/tts.py`
    Writes `<slug>/voiceover.mp3` + `<slug>/transcript.json` (beats). Note the beat count.
-3. **Images** → one per beat via `mcp__margot__image_generate`, each prompt = the chosen style's POSITIVE token + a concrete scene for that sentence, + the style's NEGATIVE token. Landscape 16:9. Save zero-padded `<slug>/images/01.png …`. Use slug-prefixed margot filenames to avoid parallel collisions (see [[parallel-agents-shared-output-collision]]).
+3. **Images** → one per beat, prompt = the chosen style's POSITIVE token + a concrete scene for that sentence + the style's NEGATIVE token, landscape 16:9, saved zero-padded `<slug>/images/01.png …`.
+   - **Prod / headless (default):** `python3 <skill>/pipeline/image_gen.py "<prompt>" <out.png>` — Gemini `gemini-2.5-flash-image` ("Nano-Banana") over HTTPS, `GEMINI_API_KEY` from env. Works server-side; validated end-to-end. This is what app workers call (no local MCP needed).
+   - **Interactive (optional):** `mcp__margot__image_generate` when running inside a Claude session; use slug-prefixed filenames to avoid parallel collisions (see [[parallel-agents-shared-output-collision]]).
 4. **Stitch** → `python3 <skill>/pipeline/stitch.py <slug>` → `<slug>/final-1080p.mp4` (1920×1080@25, image timing from beats). Verify final duration ≈ voiceover duration.
 
 ## Batches & new looks

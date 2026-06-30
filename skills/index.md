@@ -28,6 +28,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
+| "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 

@@ -50,6 +50,9 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [source-ingest](source-ingest/SKILL.md) — credible-data research into vault Sources/ library (tiered substrate, credibility-rated); feeds FACT content
 - [evidence-board](evidence-board/SKILL.md) — multi-source, multi-viewpoint cited OPTIONS (Senior PM + Board lenses over a shared evidence corpus); options-out sibling of ceo-board
 
+## Meta / Authoring
+- [skill-authoring-standard](skill-authoring-standard/SKILL.md) — design or review any skill to the Library standard (Trigger/Structure/Steering/Pruning + canonical frontmatter schema + no-bloat `.md` rule); layers on `superpowers:writing-skills`
+
 ## CI / Substrate Curators
 - [curator-deployment](curator-deployment/SKILL.md) — pre-deploy + pre-merge checklist
 - [curator-security](curator-security/SKILL.md) — secrets + env-var + CI security gate

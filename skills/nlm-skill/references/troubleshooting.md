@@ -11,6 +11,8 @@ This document provides detailed solutions for common issues when using the `nlm`
 | "Source not found" | Invalid source ID | `nlm source list <nb-id>` |
 | Browser doesn't open | Port conflict | Close existing browser, retry |
 | "Research already in progress" | Pending task | `--force` or import existing |
+| "Import timed out" | Too many sources | `--timeout 600` for larger notebooks |
+| "Google API error code 3" | Transient deep-research error | Retry in a few minutes, or `--mode fast` |
 | "nodename nor servname" | Network blocked | See [Sandbox Users](#sandbox-environments) |
 | Commands hang forever | Network/auth issue | Ctrl+C, `nlm login` |
 

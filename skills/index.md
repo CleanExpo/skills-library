@@ -12,6 +12,12 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | Intent / trigger phrase | Canonical skill |
 |---|---|
 | "make a video" / explainer / promo / social cut / demo reel / testimonial / case study video | `video-director` |
+| "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
+| "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
+| "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
+| "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |
+| "/session-handoff" / handoff before stopping/switching/PR/handing to another agent | `session-handoff` |
+| "/resume-from-handoff" / pick up from a prior handoff, verify state, continue | `resume-from-handoff` |
 | "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |
 | "SEO" / "keyword research" / "rank check" / "backlinks" / "competitor analysis" / "site audit" / "content gap" | `seo` |
 | "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
@@ -22,11 +28,13 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
+| "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
 Browser automation: `browser-harness` skill (CDP into the user's running Chrome).
+Vercel prod incidents: `vercel-prod-debug` — "production is down" / all `/api` 500 but pages 200 / deploy URL 401 / CLI deploy succeeded but live domain stale / smoke test red against prod alias.
 
 ## Deprecated aliases (redirect to canonical above)
 

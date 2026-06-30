@@ -489,3 +489,22 @@ else
     echo "Error: No sources in notebook"
 fi
 ```
+
+## Batch & Cross-Notebook Workflow
+
+Tag a set of notebooks, query across them, then batch-generate and run a pipeline.
+
+```bash
+# Tag notebooks for organization
+nlm tag add <id1> --tags "ai,research"
+nlm tag add <id2> --tags "ai,product"
+
+# Query across tagged notebooks
+nlm cross query "What are the main conclusions?" --tags "ai"
+
+# Batch generate podcasts for all tagged notebooks
+nlm batch studio --type audio --tags "ai" --confirm
+
+# Run a pipeline on a single notebook
+nlm pipeline run <id> ingest-and-podcast --url "https://example.com"
+```

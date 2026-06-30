@@ -60,7 +60,17 @@ If a genuinely new topic emerged that doesn't fit any existing page:
 YYYY-MM-DD | ingest | page1.md, page2.md | one-line summary of what changed
 ```
 
-## Step 6: Sync to Supabase corpus
+## Step 6: Refresh OKF indexes
+
+Keep the vault navigable (Open Knowledge Format) — regenerate `index.md` across all
+folders so agents read the index first instead of keyword-matching. Idempotent;
+preserves hand-authored indexes (those lacking the `okf:generated` marker).
+
+```bash
+python3 ~/pi-seo-workspace/unite-group/apps/workspace/scripts/okf-index.py "$HOME/2nd Brain/2nd Brain"
+```
+
+## Step 7: Sync to Supabase corpus
 
 ```bash
 SUPABASE_SERVICE_ROLE_KEY=$(grep SUPABASE_UNITE_GROUP_SERVICE_KEY ~/.hermes/.env | cut -d= -f2-) \

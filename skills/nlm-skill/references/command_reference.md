@@ -499,6 +499,7 @@ nlm infographic create <notebook-id> [OPTIONS]
 |--------|--------|---------|
 | `--orientation` | `landscape`, `portrait`, `square` | `landscape` |
 | `--detail` | `concise`, `standard`, `detailed` | `standard` |
+| `--style` | `auto_select`, `sketch_note`, `professional`, `bento_grid`, `editorial`, `instructional`, `bricks`, `clay`, `anime`, `kawaii`, `scientific` | `auto_select` |
 | `--focus` | Focus text/topic | |
 
 ### nlm video create
@@ -846,3 +847,84 @@ nlm login switch work
 # Alternative method (via config)
 nlm config set auth.default_profile work
 ```
+
+---
+
+## Studio Revise (Slides)
+
+### nlm slides revise
+
+Revise individual slides in an existing deck. Creates a NEW deck; the original is unchanged.
+
+```bash
+nlm slides revise <artifact-id> --slide '1 Make the title larger' --confirm
+```
+
+- Each `--slide` value must be `'<slide-number> <instruction>'` (slide numbers are 1-based).
+- `--confirm`/`-y` required.
+
+### nlm studio rename
+
+Rename an existing artifact.
+
+```bash
+nlm studio rename <artifact-id> "New Title"
+nlm rename studio <artifact-id> "New Title"   # verb-first alias
+```
+
+---
+
+## Advanced Command Families
+
+### nlm batch — same action across many notebooks
+
+```bash
+nlm batch query "What are the key takeaways?" --notebooks "id1,id2"
+nlm batch query "Summarize" --tags "ai,research"      # by tag
+nlm batch query "Summarize" --all                      # ALL notebooks
+nlm batch add-source --url "https://..." --notebooks "id1,id2"
+nlm batch create "Project A, Project B, Project C"     # create multiple
+nlm batch delete --notebooks "id1,id2" --confirm
+nlm batch studio --type audio --tags "research" --confirm
+```
+
+### nlm cross — aggregated query with per-notebook citations
+
+```bash
+nlm cross query "What features are discussed?" --notebooks "id1,id2"
+nlm cross query "Compare approaches" --tags "ai,research"
+nlm cross query "Summarize everything" --all
+```
+
+### nlm pipeline — multi-step workflows
+
+```bash
+nlm pipeline list
+nlm pipeline run <notebook> ingest-and-podcast --url "https://..."
+nlm pipeline run <notebook> research-and-report --url "https://..."
+nlm pipeline run <notebook> multi-format                  # audio + report + flashcards
+```
+
+Built-in pipelines: `ingest-and-podcast`, `research-and-report`, `multi-format`. Custom
+pipelines: add YAML files to `~/.notebooklm-mcp-cli/pipelines/`.
+
+### nlm tag — organise + target batch ops
+
+```bash
+nlm tag add <notebook> --tags "ai,research,llm"
+nlm tag add <notebook> --tags "ai" --title "My Notebook"  # with display title
+nlm tag remove <notebook> --tags "ai"
+nlm tag list
+nlm tag select "ai research"                              # find notebooks by tag match
+```
+
+### nlm skill — manage the NotebookLM skill installation
+
+```bash
+nlm skill list                  # installation status
+nlm skill update [<tool>]       # update all, or a specific tool (e.g. claude-code)
+nlm skill install <tool>
+nlm skill uninstall <tool>
+```
+
+Verb-first aliases: `nlm update skill`, `nlm list skills`, `nlm install skill`.

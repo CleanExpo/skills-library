@@ -22,7 +22,9 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [video-director](video-director/SKILL.md) — ENTRY POINT; Creative Director persona
 - Production team: video-script-writer, video-cinematographer, video-editor, video-sound-designer, video-colorist, video-brand-guardian, video-distribution-strategist
 - [video-use](video-use/SKILL.md) — conversational video edit (talking head / montage / tutorial)
+- [faceless-video](faceless-video/SKILL.md) — faceless YouTube doodle-channel pipeline (Zen-style); script-format extraction → own-voice VO → whisper.cpp timestamps → image-per-beat → FFmpeg stitch
 - [notebooklm-overlay](notebooklm-overlay/SKILL.md) — editorial overlay on NotebookLM video output
+- [brand-video](brand-video/SKILL.md) — styled faceless marketing reels end-to-end (script → ElevenLabs VO → image-per-beat → FFmpeg stitch); selectable LOOK from styles.md
 - Remotion sub-skills: remotion-brand-research, remotion-brand-codify, remotion-designer, remotion-screen-storyteller, remotion-composition-builder, remotion-render-pipeline, remotion-motion-language, remotion-marketing-strategist
 
 ## Plaud (recordings)
@@ -46,12 +48,18 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [sow-draft](sow-draft/SKILL.md) — scope-of-work drafting
 - [stripe-milestone-invoice](stripe-milestone-invoice/SKILL.md) — Stripe customer + payment-link
 - [wiki-ingest](wiki-ingest/SKILL.md) — session-learnings ingest to Brain-1
+- [source-ingest](source-ingest/SKILL.md) — credible-data research into vault Sources/ library (tiered substrate, credibility-rated); feeds FACT content
+- [evidence-board](evidence-board/SKILL.md) — multi-source, multi-viewpoint cited OPTIONS (Senior PM + Board lenses over a shared evidence corpus); options-out sibling of ceo-board
+
+## Meta / Authoring
+- [skill-authoring-standard](skill-authoring-standard/SKILL.md) — design or review any skill to the Library standard (Trigger/Structure/Steering/Pruning + canonical frontmatter schema + no-bloat `.md` rule); layers on `superpowers:writing-skills`
 
 ## CI / Substrate Curators
 - [curator-deployment](curator-deployment/SKILL.md) — pre-deploy + pre-merge checklist
 - [curator-security](curator-security/SKILL.md) — secrets + env-var + CI security gate
 - [curator-scheduled-tasks](curator-scheduled-tasks/SKILL.md) — scheduled-task isolation + hygiene
 - [curator-deployment-unknown](curator-deployment-unknown/SKILL.md) — known-failure playbooks
+- [vercel-prod-debug](vercel-prod-debug/SKILL.md) — live Vercel production incident diagnostics (all /api 500, deploy 401, stale alias)
 
 ## Connectors / Substrates
 - [connector-routing](connector-routing/SKILL.md) — Desktop MCP vs claude.ai vs Composio
@@ -66,6 +74,18 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [design-pressure-test](design-pressure-test/SKILL.md) — pre-implementation design review
 - [grill-with-docs](grill-with-docs/SKILL.md) — ubiquitous-language glossary + ADRs
 - [frontend-slides](frontend-slides/SKILL.md) — HTML presentations
+
+## Process / Planning Gates
+- [spm](spm/SKILL.md) — plan/build/fix/investigate a task; decision-grade spec before implementation
+- [judge](judge/SKILL.md) — pre-build challenge gate; devil's-advocate review before approving or building
+- [readiness-architect](readiness-architect/SKILL.md) — production-readiness / go-live ship gate ("is X ready to ship")
+- [session-handoff](session-handoff/SKILL.md) — record what happened + where the next agent picks up
+- [resume-from-handoff](resume-from-handoff/SKILL.md) — verify reality against a handoff, then continue
+
+## B.U.I.L.D. Pipeline
+- [data-ingestion](data-ingestion/SKILL.md) — Inflow orchestration (mine session lake → refresh OKF → sync wiki to Supabase)
+- [sync-claude-sessions](sync-claude-sessions/SKILL.md) — session-lake content miner (Inflow stage)
+- [improve-system](improve-system/SKILL.md) — improvement loop; graded fix proposals into Obsidian review file
 
 ## Quarantined (NOT in catalog per lifecycle rules)
 - `deprecated/`: codex-adversarial, remotion-colour-family, remotion-orchestrator, semrush, video-orchestrator

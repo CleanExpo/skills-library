@@ -13,16 +13,25 @@
 | `in-progress/` | Drafts not yet ready to ship. | ❌ |
 | `deprecated/` | No longer used. Kept for archaeological reference. | ❌ |
 
-**The 3-place rule** (the engine of the discipline):
+**The catalog rule** (the engine of the discipline):
 
-Every skill in `engineering/`, `productivity/`, or `misc/` MUST appear in:
-1. `~/.claude/skills/README.md` (top-level catalog — one line per skill)
-2. `~/.claude/skills/<bucket>/README.md` (bucket catalog — one line per skill with description)
-3. `~/.claude/skills/.claude-plugin/plugin.json` (if/when we wire one up)
+Operative reality (2026-07-01 audit): the bucket folders (`engineering/` `productivity/`
+`misc/` `personal/`) exist but are **empty** — every active skill is flat at the top level —
+and there is **no** `.claude-plugin/plugin.json`. So the original "3-place rule" was
+aspirational. The **operative 2-place rule** every active skill MUST satisfy:
 
-Skills in `personal/`, `in-progress/`, or `deprecated/` MUST NOT appear in any of those three.
+1. `~/.claude/skills/README.md` (top-level catalog — one line per skill, linked to `SKILL.md`).
+2. `~/.claude/skills/index.md` (router row — **only** for entry-point skills the user invokes
+   by phrase; sub-skills dispatched by an entry point do NOT get a row).
+
+Skills in `personal/`, `in-progress/`, or `deprecated/` MUST NOT appear in either.
 
 Each skill entry MUST link the skill name to its `SKILL.md` so anyone can read the contract.
+
+> Aspirational future (place #3): if a `.claude-plugin/plugin.json` is ever wired up, add it
+> as a third place and populate the bucket `README.md`s. Until then, do not cite places that
+> don't exist. The canonical frontmatter + authoring conventions live in
+> [`skill-authoring-standard`](skill-authoring-standard/SKILL.md).
 
 ## Adding a new skill
 

@@ -34,7 +34,7 @@ One-time setup, takes 60 seconds:
   Step 4 — Paste both back to me in this exact format:
 
            login: your_email@example.com
-           password: 1adc9025dc1a3e86
+           password: your_api_password
 
 I'll save them securely to ~/.claude/skills/seo/.env (chmod 600) and
 run your original command immediately after.

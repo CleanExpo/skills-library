@@ -44,41 +44,9 @@ If `~/.hermes/business-charters/[brand].md` does not exist yet, read the wiki pa
 
 ## Business Brand Profiles
 
-Quick reference — always defer to the charter file if it exists.
-
-**DR (Disaster Recovery)**
-- Voice: direct, contractor-led, no managed repair spin, anti-bureaucracy
-- Audience: ANZ trade contractors, restorers, assessors
-- Forbidden: "seamless", "solution provider", anything that sounds like a managed repairer
-
-**NRPG (National Restoration Practitioners Group)**
-- Voice: authority, peer-to-peer, industry-first, community-led
-- Audience: ANZ restoration industry professionals
-- Forbidden: corporate language, anything that sounds like insurer-speak
-
-**RestoreAssist**
-- Voice: Klark Brown construct — see [[voice-klark-brown]]
-- Audience: trade contractors using iOS
-- Forbidden: consumer-app language, overpromising on AI accuracy
-
-**CARSI**
-- Voice: compliance-confident, precise, no ambiguity
-- Audience: compliance managers, insurers, legal teams
-- Forbidden: casual language, hedging on regulatory claims
-
-**CCW (Carpet Cleaners Warehouse)**
-- Voice: trade-direct, product-knowledgeable, no retail fluff
-- Audience: professional carpet cleaners, commercial operators
-- Forbidden: consumer-brand warmth, aspirational lifestyle language
-
-**Synthex**
-- Voice: technical authority, automation-focused, ROI-grounded
-- Audience: marketing ops teams, agency operators, SaaS buyers
-- Forbidden: hype language, unquantified claims ("10x your results")
-
-**Unite-Group (parent)**
-- Voice: founder-led, empire-building, long-term thinking
-- Forbidden: startup-speak, "disruption", "unicorn", VC-culture language
+The per-business voice / audience / forbidden-phrase profiles for all 7 businesses are in
+[`references/brand-profiles.md`](references/brand-profiles.md); read it in Step 1 to seed the
+voice check, and always defer to the charter file if it exists.
 
 ---
 
@@ -192,37 +160,10 @@ These phrases trigger a mandatory line-level comment. Three or more in one piece
 
 ## Output Format
 
-```
-BRAND GUARDIAN REVIEW
-Business: [DR | NRPG | RestoreAssist | CARSI | CCW | Synthex | Unite-Group]
-Content type: [blog | email | social | proposal | report | landing page]
-Date: [YYYY-MM-DD]
-Reviewed by: Brand Guardian Agent
-
-VERDICT: APPROVED ✅ / REVISE ❌
-
---- LINE-BY-LINE FEEDBACK ---
-
-Line [N]: "[quoted text]"
-Issue: [Brand voice | Factual accuracy | AI-slop | $2B filter | Client-facing]
-Severity: [BLOCK | FLAG]
-Fix: [Specific rewrite or action required]
-
-Line [N]: "[quoted text]"
-Issue: ...
-Severity: ...
-Fix: ...
-
---- SUMMARY ---
-Blocks: [count] | Flags: [count]
-
-REQUIRED ACTIONS BEFORE APPROVAL:
-1. [Specific rewrite]
-2. [Specific rewrite]
-
-BLOCK REASON (if REVISE):
-[One sentence. Posted to Linear ticket or returned to the originating agent.]
-```
+Emit the verdict in the exact template at
+[`references/output-format.md`](references/output-format.md) — the `BRAND GUARDIAN REVIEW`
+header, per-line feedback (issue / severity / fix), summary counts, required actions, and the
+one-sentence block reason.
 
 ---
 

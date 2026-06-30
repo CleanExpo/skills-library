@@ -24,6 +24,7 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [video-use](video-use/SKILL.md) — conversational video edit (talking head / montage / tutorial)
 - [faceless-video](faceless-video/SKILL.md) — faceless YouTube doodle-channel pipeline (Zen-style); script-format extraction → own-voice VO → whisper.cpp timestamps → image-per-beat → FFmpeg stitch
 - [notebooklm-overlay](notebooklm-overlay/SKILL.md) — editorial overlay on NotebookLM video output
+- [brand-video](brand-video/SKILL.md) — styled faceless marketing reels end-to-end (script → ElevenLabs VO → image-per-beat → FFmpeg stitch); selectable LOOK from styles.md
 - Remotion sub-skills: remotion-brand-research, remotion-brand-codify, remotion-designer, remotion-screen-storyteller, remotion-composition-builder, remotion-render-pipeline, remotion-motion-language, remotion-marketing-strategist
 
 ## Plaud (recordings)
@@ -73,6 +74,18 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [design-pressure-test](design-pressure-test/SKILL.md) — pre-implementation design review
 - [grill-with-docs](grill-with-docs/SKILL.md) — ubiquitous-language glossary + ADRs
 - [frontend-slides](frontend-slides/SKILL.md) — HTML presentations
+
+## Process / Planning Gates
+- [spm](spm/SKILL.md) — plan/build/fix/investigate a task; decision-grade spec before implementation
+- [judge](judge/SKILL.md) — pre-build challenge gate; devil's-advocate review before approving or building
+- [readiness-architect](readiness-architect/SKILL.md) — production-readiness / go-live ship gate ("is X ready to ship")
+- [session-handoff](session-handoff/SKILL.md) — record what happened + where the next agent picks up
+- [resume-from-handoff](resume-from-handoff/SKILL.md) — verify reality against a handoff, then continue
+
+## B.U.I.L.D. Pipeline
+- [data-ingestion](data-ingestion/SKILL.md) — Inflow orchestration (mine session lake → refresh OKF → sync wiki to Supabase)
+- [sync-claude-sessions](sync-claude-sessions/SKILL.md) — session-lake content miner (Inflow stage)
+- [improve-system](improve-system/SKILL.md) — improvement loop; graded fix proposals into Obsidian review file
 
 ## Quarantined (NOT in catalog per lifecycle rules)
 - `deprecated/`: codex-adversarial, remotion-colour-family, remotion-orchestrator, semrush, video-orchestrator

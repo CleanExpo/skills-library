@@ -7,3 +7,10 @@
 !skills/**
 skills/deprecated/
 skills/in-progress/
+
+# Skill-local secrets, venvs, caches, generated output (RA-6870)
+skills/**/.env
+skills/**/.venv/
+skills/**/__pycache__/
+skills/**/output/
+skills/**/*.pyc

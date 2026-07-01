@@ -62,6 +62,7 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [vercel-prod-debug](vercel-prod-debug/SKILL.md) — live Vercel production incident diagnostics (all /api 500, deploy 401, stale alias)
 
 ## Connectors / Substrates
+- [context-cockpit](context-cockpit/SKILL.md) — one-pass context/token audit + reclaim (/context, trim MCP <50, clear vs compact, CLI-over-MCP, model ladder, red-MCP triage); SSOT in Pi-Dev-Ops
 - [connector-routing](connector-routing/SKILL.md) — Desktop MCP vs claude.ai vs Composio
 - [composio-cli](composio-cli/SKILL.md) — local Composio CLI
 - [composio-cloud-routine](composio-cloud-routine/SKILL.md) — Composio inside CCR remote routines

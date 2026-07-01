@@ -21,6 +21,22 @@ Closes the self-improving loop. Turns the corpus + the session digests (from
   learnings per digest.
 - **.harness lessons** — delegated to `analyse_lessons.py --dry-run` (separate).
 
+## CLAUDE.md hygiene (guided lint → need-signoff)
+
+CLAUDE.md loads on every message, so bloat there silently degrades instruction-following
+(signal-to-noise collapse), not just token cost. When reviewing the knowledge system, lint
+each CLAUDE.md and emit fixes as need-signoff proposals:
+
+- **Router, not a vault** — a lean file that points to detail by path, not one that holds it.
+  Flag aspirational tone ("we value quality"), anything Claude can infer ("this is a React
+  project"), stale/wrong rules, and emojis (Claude mirrors them into commits).
+- **Per-folder split** — when a root CLAUDE.md crosses ~80 lines or the project passes ~10
+  folders, propose splitting folder-specific rules into per-folder `CLAUDE.md` files (5–20
+  lines each); the root keeps only cross-folder rules. Route every rule, lose none.
+
+Enforces [[feedback-no-status-bloat]] and [[feedback-no-false-reporting]]: never propose a
+status snapshot or an unverified claim into a CLAUDE.md.
+
 ## Buckets
 
 - **auto-apply** — low-risk computable fixes. Applied + logged to

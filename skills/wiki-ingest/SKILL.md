@@ -77,6 +77,15 @@ SUPABASE_SERVICE_ROLE_KEY=$(grep SUPABASE_UNITE_GROUP_SERVICE_KEY ~/.hermes/.env
   python3 ~/Pi-CEO/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
 ```
 
+## Applied-learning capture (said-it-twice rule)
+
+If you had to re-explain something, hit a repeated failure, or found a workaround for a tool
+limitation this session, capture it once — never explain it a third time. Keep each to ONE
+bullet under 15 words, no rationale, only things that save a future session. Route it to the
+right home: a memory file for agent-behaviour/feedback lessons, the relevant wiki page for
+domain knowledge. Adding the fact that matters and dropping the dead one is curation, not
+hoarding. See [[feedback-no-status-bloat]].
+
 ## Rules
 
 - Every sentence carries information — no filler, no commentary

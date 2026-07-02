@@ -1,6 +1,6 @@
 ---
 name: source-ingest
-description: Capture real, credible data from authoritative sites into the 2nd-Brain vault Sources/ library so it can be cited by any FACT/non-fiction content (faceless-video FACT mode, marketing copy, SEO articles, client deliverables). Tiered research substrate (margot deep_research -> credibility-whitelisted WebSearch -> WebFetch -> browser-harness -> Bright Data escalation), credibility-rated, citation-preserving, reuse-before-rescrape. Use when the user says "research X", "find real data on", "scrape credible sources", "build my source library", "ingest sources", or whenever a FACT script/article needs verifiable claims. NOT for fiction (story mode invents).
+description: Capture real, credible data from authoritative sites into the 2nd-Brain vault Sources/ library so it can be cited by any FACT/non-fiction content (faceless-video FACT mode, marketing copy, SEO articles, client deliverables). Tiered research substrate (margot deep_research -> credibility-whitelisted WebSearch -> WebFetch -> crawl4ai headless deep-crawl -> browser-harness -> Bright Data escalation), credibility-rated, citation-preserving, reuse-before-rescrape. Use when the user says "research X", "find real data on", "scrape credible sources", "build my source library", "ingest sources", or whenever a FACT script/article needs verifiable claims. NOT for fiction (story mode invents).
 ---
 
 # Source Ingest — credible-data library for the vault
@@ -19,8 +19,11 @@ Grep the existing library first: `grep -ril "<topic terms>" ~/2nd\ Brain/2nd\ Br
 1. **`mcp__margot__deep_research(topic, use_corpus=…)`** — Gemini 3.1 Pro cited synthesis. Primary for "what does the credible literature say about X." Set `use_corpus=True` to anchor against the Unite-Group corpus.
 2. **`WebSearch(query, allowed_domains=[…])`** — set `allowed_domains` to a credibility whitelist (e.g. `["who.int","nih.gov","abs.gov.au","nature.com","oecd.org",".gov",".edu"]`) so results ARE Tier 1–2. This is the "credible sites" lever.
 3. **`WebFetch(url, prompt)`** — pull the specific stat/quote + its context from each chosen URL. Capture the exact figure, date, and surrounding sentence for honest citation.
-4. **`browser-harness`** — for JS-rendered or login-walled credible sources WebFetch can't read (see the `browser-harness` skill).
-5. **Bright Data (PAID ESCALATION — only when 1–4 fail):** anti-bot / dataset / geo-locked credible sources. Not wired by default; see `connections.md` "Image/media + research" + Bright Data setup. Escalate to this only when a Tier 1–2 source actively blocks all cheaper routes, and log the spend.
+4. **`crawl4ai` (unattended headless JS fetch + whole-site deep-crawl → clean Markdown)** — for JS-rendered credible pages a static `WebFetch` can't read, and for bulk multi-page crawls, WITHOUT driving the user's live Chrome. **Local only** (headless Chromium — never the Railway always-on backend); check out on first use: `pip install crawl4ai && crawl4ai-setup`. Use `AsyncWebCrawler` and take `result.markdown`/`fit_markdown` straight into Step 3. Prefer this over `browser-harness` for any unattended/cron ingest. It is a fetcher only — do NOT use it for research-synthesis (that's margot #1) or SERP/keyword data (that's the `seo`/DataForSEO skill, "not scraping"). Escalate up to #5 for auth-walls, #6 for anti-bot.
+5. **`browser-harness`** — for auth/login-walled credible sources on the user's real Chrome profile that headless `crawl4ai` can't reach (see the `browser-harness` skill).
+6. **Bright Data (PAID ESCALATION — only when 1–5 fail):** anti-bot / dataset / geo-locked credible sources. Not wired by default; see `connections.md` "Image/media + research" + Bright Data setup. Escalate to this only when a Tier 1–2 source actively blocks all cheaper routes, and log the spend.
+
+**Document (PDF/DOCX) sources:** convert to Markdown with **Docling** (`pip install docling` — MIT, unrestricted) before capture. Do NOT use `marker` for any client-facing/commercial path: its model weights are OpenRAIL-M "free only under $2M revenue/funding", a licence landmine at Unite-Group scale — Docling is the safe default.
 
 ## Step 3 — Capture to the library
 Write `~/2nd Brain/2nd Brain/Sources/<topic-slug>-<YYYY-MM-DD>.md` with frontmatter matching the vault convention, extended with credibility:

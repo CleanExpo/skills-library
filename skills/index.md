@@ -20,6 +20,11 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/resume-from-handoff" / pick up from a prior handoff, verify state, continue | `resume-from-handoff` |
 | "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |
 | "SEO" / "keyword research" / "rank check" / "backlinks" / "competitor analysis" / "site audit" / "content gap" | `seo` |
+| "/geo" / "GEO" / "generative engine optimization" / "AI search visibility" / "ChatGPT/Perplexity/Gemini citations" / "AI Overviews" / "llms.txt" | `geo-optimization` |
+| "AI communication intelligence" / "agents talking to each other" / "cross-specialist" / "specialists consult each other" / "get input from all relevant specialists" / "council" | `specialist-council` |
+| "HeyGen" / "avatar video" / "talking head" / "AI presenter" / "spokesperson video" / "hyperframes" | `heygen-director` |
+| "autonomy ladder" / "autonomy gate" / "can the agent do X autonomously" / "gate this action" / "should this escalate" / multi-move executor design | `autonomy-ladder` |
+| "E-E-A-T" / "EEAT" / "experience expertise authoritativeness trust" / "trust signals" / "author authority" / "does this look credible" | `eeat` |
 | "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
 | "onboard {client}" / "spin up portal for" / "new client setup" | `client-portal-provision` |
 | "scope statement" / "SOW" / "draft scope" | `sow-draft` |
@@ -28,13 +33,14 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
+| "nexus prompt" / "nexus wrapper" / dispatch a task to a sub-Fable model (Opus/Sonnet/Haiku subagent, SDK, other CLI) at full discipline | `nexus` |
 | "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "/context-cockpit" / "audit my context" / "trim MCP tools" / "why is this session heavy" / "clear vs compact" / model ladder / red MCP | `context-cockpit` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
-Browser automation: `browser-harness` skill (CDP into the user's running Chrome).
+Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP, `browser-harness`, `vibetest`, and carries the Fable 5 browser rules.
 Vercel prod incidents: `vercel-prod-debug` — "production is down" / all `/api` 500 but pages 200 / deploy URL 401 / CLI deploy succeeded but live domain stale / smoke test red against prod alias.
 
 ## Deprecated aliases (redirect to canonical above)

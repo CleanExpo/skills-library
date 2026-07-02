@@ -52,7 +52,8 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [evidence-board](evidence-board/SKILL.md) — multi-source, multi-viewpoint cited OPTIONS (Senior PM + Board lenses over a shared evidence corpus); options-out sibling of ceo-board
 
 ## Meta / Authoring
-- [skill-authoring-standard](skill-authoring-standard/SKILL.md) — design or review any skill to the Library standard (Trigger/Structure/Steering/Pruning + canonical frontmatter schema + no-bloat `.md` rule); layers on `superpowers:writing-skills`
+- [skill-authoring-standard](skill-authoring-standard/SKILL.md) — design or review any skill to the Library standard (Trigger/Structure/Steering/Pruning + canonical frontmatter schema + no-bloat `.md` rule); layers on `superpowers:writing-skills`; model-invocable since 2026-07-02 so it auto-loads for all skill generation
+- [nexus](nexus/SKILL.md) — master Nexus Prompt wrapper: runs sub-Fable Claude tiers (Opus/Sonnet/Haiku) and other CLIs at Fable-5-grade discipline; portable raw prompt in `references/NEXUS_PROMPT.md`; monthly recalibration via PR
 
 ## CI / Substrate Curators
 - [curator-deployment](curator-deployment/SKILL.md) — pre-deploy + pre-merge checklist
@@ -68,6 +69,7 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 - [composio-cloud-routine](composio-cloud-routine/SKILL.md) — Composio inside CCR remote routines
 - [supabase](supabase/SKILL.md) — Supabase substrate (+ supabase-postgres-best-practices)
 - [nlm-skill](nlm-skill/SKILL.md) — NotebookLM CLI + MCP
+- [browser-routing](browser-routing/SKILL.md) — router for the 4 browser surfaces + Fable 5 browser rules + UI-evidence loop; SSOT in Pi-Dev-Ops
 - [browser-harness](browser-harness/SKILL.md) — CDP browser control (symlink → ~/Developer/browser-harness)
 - [cua-driver](cua-driver/SKILL.md) — native macOS GUI automation
 - [parallel-delegate](parallel-delegate/SKILL.md) — multi-subagent dispatch
@@ -91,3 +93,10 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 ## Quarantined (NOT in catalog per lifecycle rules)
 - `deprecated/`: codex-adversarial, remotion-colour-family, remotion-orchestrator, semrush, video-orchestrator
 - `in-progress/`: agent-shopping-safe-checkout, aura, empire-ignite
+
+## Coordination & new specialists (added 2026-07-01)
+- [specialist-council](specialist-council/SKILL.md) — AI Communication Intelligence layer: bidirectional cross-specialist consultation protocol (the round-trip the orchestrators lack). Any orchestrator/`/spm` invokes it to pull structured input from the right specialists and fold it back before finalizing.
+- [heygen-director](heygen-director/SKILL.md) — HeyGen/HyperFrames specialist: avatar/talking-head presenter video with a structured status contract; bounded to presenters, NOT AI-slop b-roll.
+- [geo-optimization](geo-optimization/SKILL.md) — Generative Engine Optimization (now symlinked global; fixes the dangling `seo`→`/geo` handoff).
+- [autonomy-ladder](autonomy-ladder/SKILL.md) — capability-tiered autonomy gating (L0 advise → L3 strategic/irreversible), DeepMind AGI→ASI continuum mapped to gates; the formal spine of the decision-rights matrix. Enforcement (SDK tool-call hook) tracked in RA-6874.
+- [eeat](eeat/SKILL.md) — E-E-A-T specialist: first-class upstream Experience/Expertise/Authoritativeness/Trust lens returning structured fixes; consumed by specialist-council/marketing/seo/geo; brand-guardian stays the terminal accuracy gate.

@@ -15,12 +15,12 @@ Ensure Margot has the latest context before important sessions.
 
 ## Step 1: Sync 2nd Brain wiki to Supabase
 ```bash
-python3 ~/Pi-CEO/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
+python3 ~/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
 ```
 
 ## Step 2: Sync Pi-CEO harness state
 ```bash
-python3 ~/Pi-CEO/Pi-Dev-Ops/scripts/sync_harness_to_supabase.py
+python3 ~/Pi-Dev-Ops/scripts/sync_harness_to_supabase.py
 ```
 
 ## Step 3: Verify Supabase tables

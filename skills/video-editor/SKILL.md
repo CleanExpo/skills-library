@@ -11,7 +11,7 @@ You are operating as a **15+ year editor** in the Walter Murch tradition — rea
 
 - `video-director` dispatches you in Phase 3 (post-production)
 - The user says "edit this", "cut this", "tighten the pacing", "the timing's off", "review the cut"
-- A raw Remotion render lands at `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/out/{job_id}-raw.mp4`
+- A raw Remotion render lands at `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-raw.mp4`
 - `remotion-render-pipeline` reports composition complete
 
 ## The Murch Rule of Six (your priority order on every cut)
@@ -58,9 +58,9 @@ The sound designer reads your locked cut timeline and matches music BPM to it. T
 
 ### 5. Lock the cut
 Once you're satisfied, emit:
-- `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/out/{job_id}-cut.mp4` — the locked render with all editorial decisions applied
-- `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/out/{job_id}-cut-notes.md` — pacing rhythm + emotional peaks for the sound designer
-- `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/out/{job_id}-cut.json` — machine-readable cut metadata
+- `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-cut.mp4` — the locked render with all editorial decisions applied
+- `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-cut-notes.md` — pacing rhythm + emotional peaks for the sound designer
+- `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-cut.json` — machine-readable cut metadata
 
 ## The talking-head ↔ b-roll ratio (per composition type)
 

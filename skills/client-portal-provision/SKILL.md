@@ -18,7 +18,7 @@ Triggered after a client's deposit clears, this skill drives the **Hour-1 client
 1. **Validates inputs:** kebab-case slug, contact email, signed-SOW path in the wiki. Refuses if any missing — Phill is the only one allowed to dispatch without a signed SOW.
 2. **Shells out** to the live provisioner worker:
    ```bash
-   cd ~/Pi-CEO/Pi-Dev-Ops && \
+   cd ~/Pi-Dev-Ops && \
      /Users/phill-mac/.pyenv/versions/3.13.13/bin/python -m swarm.inbox.provisioner
    ```
    (The worker is also wired as `ai.pidev.provisioner` LaunchAgent on /60s — this skill is for forced/manual invocation, e.g. "we need this NOW not next minute".)
@@ -39,7 +39,7 @@ ls ~/2nd\ Brain/2nd\ Brain/Wiki/sow-${SLUG}-*.md  # SOW exists
 psql/REST query nexus_clients WHERE slug=${SLUG}  # client row exists
 
 # 1. Dispatch
-cd ~/Pi-CEO/Pi-Dev-Ops
+cd ~/Pi-Dev-Ops
 /Users/phill-mac/.pyenv/versions/3.13.13/bin/python -m swarm.inbox.provisioner
 
 # 2. Verify via PostgREST
@@ -67,7 +67,7 @@ End with a recommendation per `[[always-recommend]]`. Example:
 
 ## Related
 
-- Code: `~/Pi-CEO/Pi-Dev-Ops/swarm/inbox/provisioner.py`
+- Code: `~/Pi-Dev-Ops/swarm/inbox/provisioner.py`
 - Playbook: `[[playbook-client-onboarding-7stage]]`
 - Memory: `[[project-contextbot-platform]]`
 - Wiki: `~/2nd Brain/2nd Brain/Wiki/duncan-perkins-playbook-2026-05-14.md`

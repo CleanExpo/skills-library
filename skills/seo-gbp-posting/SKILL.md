@@ -34,7 +34,7 @@ Given a business + its industry + 3-5 target keywords:
    - Schedule date (per the cadence — typically Tue + Fri 09:00 AEST)
 4. **Emit:**
    - `~/2nd Brain/2nd Brain/Wiki/gbp-posting-{slug}-{YYYY-MM-DD}.md` (human review)
-   - `~/Pi-CEO/Pi-Dev-Ops/.harness/gbp-posts/{slug}-{week}.json` (machine-readable schedule)
+   - `~/Pi-Dev-Ops/.harness/gbp-posts/{slug}-{week}.json` (machine-readable schedule)
    - Linear epic with 16 child issues (one per post), tagged `source:gbp-posting`
 5. **If the brand has Composio + GBP connection wired:** auto-schedule via Composio GBP integration. Else: flag the manual step.
 

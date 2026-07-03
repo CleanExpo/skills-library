@@ -12,7 +12,7 @@ You extend the generic `brand-guardian` skill with video-specific rules. Generic
 ## When you're invoked
 
 - `video-orchestrator` dispatches you in Phase 4 (QA + Delivery), after `video-colorist` returns
-- A graded master lands at `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/out/{job_id}-graded.mp4`
+- A graded master lands at `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-graded.mp4`
 - Brand inspection is also triggered before any Hyperframes / Sora / Runway / Veo / external-AI render is allowed onto a Unite-Group client surface
 
 ## The 9-check audit (every frame, every video)
@@ -77,7 +77,7 @@ The 5 unmistakable tells:
 ## Output
 
 For every video you audit, emit:
-- `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/out/{job_id}-brand-audit.json` — full results
+- `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-brand-audit.json` — full results
 - A FAIL → Linear ticket `[Brand FAIL] {brand} {composition} — {issue}` against the offending specialist
 - A PASS → green-light to `video-orchestrator` for delivery
 

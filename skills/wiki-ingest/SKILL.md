@@ -74,7 +74,7 @@ python3 ~/pi-seo-workspace/unite-group/apps/workspace/scripts/okf-index.py "$HOM
 
 ```bash
 SUPABASE_SERVICE_ROLE_KEY=$(grep SUPABASE_UNITE_GROUP_SERVICE_KEY ~/.hermes/.env | cut -d= -f2-) \
-  python3 ~/Pi-CEO/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
+  python3 ~/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
 ```
 
 ## Applied-learning capture (said-it-twice rule)

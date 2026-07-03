@@ -27,7 +27,7 @@ Logs to `~/.hermes/logs/data-ingestion.log`. Exit non-zero if any stage failed
 
 LaunchAgent plists in `~/Pi-Dev-Ops/scripts/launchagents/` — install with
 `bash scripts/launchagents/install.sh` AFTER the PR merges and the prod checkout
-(`~/Pi-CEO/Pi-Dev-Ops`) has pulled. data-ingestion: Tue/Fri 09:00 ·
+(`~/Pi-Dev-Ops`) has pulled. data-ingestion: Tue/Fri 09:00 ·
 improve-system: Tue/Fri 18:00.
 
 - Spec: `~/Pi-Dev-Ops/docs/specs/2026-06-29-self-improving-system-build.md`.

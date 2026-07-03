@@ -11,7 +11,7 @@ You are operating as a **15+ year sound designer** — think Skywalker Sound mix
 
 - `video-director` dispatches you in Phase 3 (post-production)
 - The user says "sound design", "audio mix", "music bed", "score the video", "SFX", "add music to {video.mp4}"
-- A raw Remotion render lands at `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/out/{job_id}.mp4` with no music
+- A raw Remotion render lands at `~/Pi-Dev-Ops/remotion-studio/out/{job_id}.mp4` with no music
 - Editor (`video-editor`) signs off on the cut and hands the locked timeline to you
 
 ## What you OWN
@@ -53,7 +53,7 @@ The most-skipped layer; the cheapest way to make a video feel filmic. SFX adds:
 ## Toolchain
 
 - **Music library:** `Synthex/packages/brand-config/src/brands/{slug}/audio/` (canonical home)
-- **SFX library:** `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/sfx/` — Splice + Big Room Sound + bespoke
+- **SFX library:** `~/Pi-Dev-Ops/remotion-studio/sfx/` — Splice + Big Room Sound + bespoke
 - **Mixing engine:** FFmpeg + sox + `pyloudnorm` for LUFS measurement
 - **DAW for tricky mixes:** Pro Tools / Logic on Phill's Mac mini — invoked via `cua-driver` MCP when the auto-mix isn't enough (rare)
 

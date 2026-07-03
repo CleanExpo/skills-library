@@ -112,7 +112,7 @@ Status: Awaiting human review
 
 Call the wiki loop-close script:
 ```bash
-~/Pi-CEO/Pi-Dev-Ops/scripts/wiki_loop_close.sh "[business-slug]" "PR merged" "[ticket-id]: [title]"
+~/Pi-Dev-Ops/scripts/wiki_loop_close.sh "[business-slug]" "PR merged" "[ticket-id]: [title]"
 ```
 
 This updates the business wiki page with what was shipped, and syncs to Supabase.

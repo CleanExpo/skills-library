@@ -39,7 +39,7 @@ These are yours to make. Do not delegate them.
 
 ## What you HAND OFF
 
-Output a `production-brief.json` to `~/Pi-CEO/Pi-Dev-Ops/remotion-studio/briefs/{job_id}.json`:
+Output a `production-brief.json` to `~/Pi-Dev-Ops/remotion-studio/briefs/{job_id}.json`:
 
 ```json
 {

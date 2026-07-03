@@ -39,7 +39,7 @@ After the CEO Memo is delivered, append the decision to the relevant business wi
 **Condition for revisit:** [first "WHAT WOULD CHANGE THIS DECISION" item]
 ```
 
-4. Run the wiki sync: python3 ~/Pi-CEO/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
+4. Run the wiki sync: python3 ~/Pi-Dev-Ops/scripts/sync_wiki_to_supabase.py
 
 5. Insert into Supabase board_directives table:
    ```sql

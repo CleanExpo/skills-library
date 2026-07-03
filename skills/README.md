@@ -81,6 +81,7 @@ Top-level catalog per the 3-place rule in [CLAUDE.md](CLAUDE.md). Read on demand
 ## Process / Planning Gates
 - [spm](spm/SKILL.md) — plan/build/fix/investigate a task; decision-grade spec before implementation
 - [judge](judge/SKILL.md) — pre-build challenge gate; devil's-advocate review before approving or building
+- [task-completion-gate](task-completion-gate/SKILL.md) — final gate before any "done" claim; blocks completion without a this-session green tool result (RA-2141 CASHE prevention)
 - [readiness-architect](readiness-architect/SKILL.md) — production-readiness / go-live ship gate ("is X ready to ship")
 - [session-handoff](session-handoff/SKILL.md) — record what happened + where the next agent picks up
 - [resume-from-handoff](resume-from-handoff/SKILL.md) — verify reality against a handoff, then continue

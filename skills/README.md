@@ -1,6 +1,6 @@
 # Skills Catalog — Full Inventory
 
-Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (216 skills, regenerated 2026-07-06). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
+Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (218 skills, regenerated 2026-07-06). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
 
 ## Marketing (entry: `marketing-orchestrator`)
 - [marketing-orchestrator](marketing-orchestrator/SKILL.md) — ENTRY POINT for the Marketing Skills Package.
@@ -138,6 +138,8 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [skybridge-rollout](skybridge-rollout/SKILL.md) — Unite-Group rollout plan for Skybridge MCP-Apps framework — which businesses get an MCP App, in what order, with what…
 
 ## Orchestration & Tiers
+- [pantheon](pantheon/SKILL.md) — Council of sourced minds: graded-citation persona emulations deliberate (blind → grill-me cross-exam → judge chairman) into a dissent-preserving, ACH-based verdict. Convene gate keeps trivial questions out.
+- [forge](forge/SKILL.md) — Verdict → skill: 8 gated phases (new-spec gate, eval-first, OWASP scanner + AI-BOM, quarantine registration). Human promotes; forge never self-registers.
 - [tier-orchestrator](tier-orchestrator/SKILL.md) — The orchestrator plans, decomposes briefs, and delegates to lower tiers.
 - [tier-architect](tier-architect/SKILL.md) — Design tier configurations - which models for which roles.
 - [tier-worker](tier-worker/SKILL.md) — Workers execute discrete, well-scoped tasks quickly.

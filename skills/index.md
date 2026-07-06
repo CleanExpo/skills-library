@@ -34,6 +34,8 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
 | "adopt the second brain standard" / "index this knowledge tree" / "put {repo/bot} under the second brain" / knowledge-base adoption | `second-brain-adopt` |
+| "/pantheon" / "convene the council on" / "what would the greats say" / contested high-stakes decision needing sourced minds | `pantheon` |
+| "/forge" / "forge a skill" / "turn this verdict into a skill" / "build a skill for" | `forge` |
 | "/wiki-growth" / "audit the wiki" / "challenge the vault ideas" / "grow the knowledge base" | `wiki-growth` |
 | "nexus prompt" / "nexus wrapper" / dispatch a task to a sub-Fable model (Opus/Sonnet/Haiku subagent, SDK, other CLI) at full discipline | `nexus` |
 | "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |

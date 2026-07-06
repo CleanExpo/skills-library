@@ -33,6 +33,8 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
+| "adopt the second brain standard" / "index this knowledge tree" / "put {repo/bot} under the second brain" / knowledge-base adoption | `second-brain-adopt` |
+| "/wiki-growth" / "audit the wiki" / "challenge the vault ideas" / "grow the knowledge base" | `wiki-growth` |
 | "nexus prompt" / "nexus wrapper" / dispatch a task to a sub-Fable model (Opus/Sonnet/Haiku subagent, SDK, other CLI) at full discipline | `nexus` |
 | "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "/context-cockpit" / "audit my context" / "trim MCP tools" / "why is this session heavy" / "clear vs compact" / model ladder / red MCP | `context-cockpit` |

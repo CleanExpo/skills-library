@@ -9,18 +9,21 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 | Connection | Auth | Status | Notes |
 |---|---|---|---|
 | Plaud | OAuth, `~/.plaud/tokens-mcp.json`, `login` tool | HEALTHY | Read `plaud-shared` skill first; durations in ms; page_size ≥ 10 |
-| Linear | claude.ai connector | **NEEDS AUTH** | Task/ticket SoT for client work. Writes also gated by the auto-mode permission classifier — needs an explicit allow rule to close/edit tickets |
+| Linear | two lanes | desktop MCP HEALTHY | Local `linear-server` MCP (global) works; the claude.ai cloud connector is a SEPARATE OAuth (user-only) and still **NEEDS AUTH**. Task/ticket SoT for client work. Writes gated by the auto-mode permission classifier — needs an explicit allow rule to close/edit tickets |
 | Supabase | claude.ai connector | HEALTHY | Portfolio DBs; prefer local dev before remote migrations. Prod project = `udooysjajglluvuxkijp` (restoreassist-prod-2026); `oxei…` is an older staging clone — DON'T target it |
 | Gmail / Calendar / Drive | claude.ai connector | HEALTHY | Drive: personal Gmail needs OAuth refresh-token, NOT service accounts (SA = Workspace Shared Drives only) |
 | Stripe — Unite-Group | API key in `~/.hermes/.env` | HEALTHY | `acct_1SK3Z3…`. Never ask user to paste keys |
 | Stripe — Synthex | separate server | HEALTHY | `acct_1SzE5K…` — DISTINCT account, not a duplicate of the Unite-Group server |
 | Stripe (claude.ai mcp.stripe.com) | claude.ai connector | **NEEDS AUTH** | 3rd Stripe registration; auth on first use |
 | Margot | local | HEALTHY | deep_research, image_generate, corpus_status |
+| Exa | claude.ai connector | HEALTHY | `web_search_exa` / `web_fetch_exa` — preferred internet/web-data lookup lane (feedback memory 2026-06). Previously undocumented; catalogued 2026-07-06 |
+| Vercel | claude.ai connector | HEALTHY | deployments, build/runtime logs, projects; distinct from the `plugin:vercel` lane below |
 | chrome-devtools | local | HEALTHY | Prefer `browser` skill (browser-harness) for general automation |
 | vibetest | local | HEALTHY | UI swarm testing |
 | semrush / Composio / BigQuery / plugin:vercel | per-connector authenticate tool | **NEEDS AUTH** | Auth on first use |
 | M365 / Slack / Spotify | claude.ai connector | HEALTHY | Spotify previously undocumented — confirmed live 2026-06-15 |
-| Claude_in_Chrome, aip-readonly | local | **DEAD** | Both failed to connect 2026-06-15 (native-host / `Pi-Dev-Ops/aip/src/mcp/run.sh`). Repair or deregister |
+| claude-in-chrome | extension | HEALTHY | Repaired 2026-07 (duplicate registration removed). Browser automation lane — route via `browser-routing` skill |
+| aip-readonly | local | HEALTHY | Repaired 2026-07 (needed `MCP_TIMEOUT` + `npm install` in `Pi-Dev-Ops/aip`). Was marked DEAD 2026-06-15 |
 | Telegram | plugin | HEALTHY | reply/react/edit_message; access via /telegram:access only |
 
 ## CLIs (on $PATH unless noted)

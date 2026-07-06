@@ -4,14 +4,25 @@ description: >
   Aligns Margot's knowledge corpus with the latest 2nd Brain wiki, Pi-CEO health data,
   and empire context. Runs sync scripts, verifies Supabase tables are current, and
   sends Margot a context refresh prompt. Use weekly or after major wiki updates.
-  Model: claude-sonnet-4-6
+  Model: claude-sonnet-5
 allowed-tools: Bash, Read
-model: claude-sonnet-4-6
+model: claude-sonnet-5
 ---
 
 # Margot Alignment — Corpus Sync
 
 Ensure Margot has the latest context before important sessions.
+
+## Step 0: Drift gates (fail the run on drift)
+
+Never sync a lying index into the corpus. Both must pass before Step 1:
+```bash
+node "$HOME/2nd Brain/2nd Brain/_system/brain.js" check    # vault + memory index ↔ files
+node "$HOME/2nd Brain/2nd Brain/_system/brain.js" skills   # skills catalogue 2-place rule
+```
+Non-zero exit = drift: fix the listed lines first (regenerate OKF via
+`~/Unite-Group/apps/workspace/scripts/okf-index.py "$HOME/2nd Brain/2nd Brain"`,
+add/remove catalogue lines), re-run, then proceed.
 
 ## Step 1: Sync 2nd Brain wiki to Supabase
 ```bash

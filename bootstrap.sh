@@ -23,6 +23,12 @@ else
   echo "Library installed: $DEST"
 fi
 
+# Install machine-local hooks that ship with the Library (idempotent)
+if [ -f "$DEST/skills/forge/install/install-evidence-gate.py" ]; then
+  python3 "$DEST/skills/forge/install/install-evidence-gate.py" || \
+    echo "note: evidence-gate hook install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

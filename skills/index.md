@@ -25,6 +25,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "HeyGen" / "avatar video" / "talking head" / "AI presenter" / "spokesperson video" / "hyperframes" | `heygen-director` |
 | "autonomy ladder" / "autonomy gate" / "can the agent do X autonomously" / "gate this action" / "should this escalate" / multi-move executor design | `autonomy-ladder` |
 | "E-E-A-T" / "EEAT" / "experience expertise authoritativeness trust" / "trust signals" / "author authority" / "does this look credible" | `eeat` |
+| "write/draft copy" / "post" / "caption" / "email sequence" / "landing page" / "ad copy" / "headline" / "thought leadership" / ANY client-or-public-facing words before they ship | `nexus-copywriter` |
 | "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
 | "onboard {client}" / "spin up portal for" / "new client setup" | `client-portal-provision` |
 | "scope statement" / "SOW" / "draft scope" | `sow-draft` |

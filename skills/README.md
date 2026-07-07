@@ -3,6 +3,7 @@
 Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (218 skills, regenerated 2026-07-06). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
 
 ## Marketing (entry: `marketing-orchestrator`)
+- [nexus-copywriter](nexus-copywriter/SKILL.md) — Fable-5 estate-wide content-quality GATE for any client-/public-facing words (post, article, email, landing/ad copy, video script, thought-leadership). Distilled from Synthex senior-copywriter v0.3: sourced+evidence-tagged claims, active-voice CTAs, falsifiable conversion hypothesis + kill threshold, show-the-working, NEVER-list self-audit. Drafts to standard; brand-guardian is the final mechanical gate.
 - [marketing-orchestrator](marketing-orchestrator/SKILL.md) — ENTRY POINT for the Marketing Skills Package.
 - [marketing-positioning](marketing-positioning/SKILL.md) — Develops value proposition, competitive positioning, and Jobs-to-be-Done articulation for a brand or feature.
 - [marketing-icp-research](marketing-icp-research/SKILL.md) — Builds an Ideal Customer Profile (ICP) — firmographics, role, pains, triggers, vocabulary, watering holes, decision…

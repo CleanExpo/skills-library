@@ -97,6 +97,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [plaud-export](plaud-export/SKILL.md) — Push Plaud content or a generated artifact to Notion, Slack, HubSpot, Linear, Gmail, or a custom webhook.
 
 ## Empire-Ops
+- [nexus-recall](nexus-recall/SKILL.md) — The estate's wiki-first RECALL GATE. Before answering/researching/planning any task, deterministically pulls grounding from the 2nd-Brain vault via `brain.js find` (scores every estate index, opens the one best section), cites it, and only reaches external on a genuine miss (which self-heals the index). Fable-5: cheap-first, context-lean. Wired into nexus G2. Read-gate counterpart to `nexus-copywriter`.
 - [empire-status](empire-status/SKILL.md) — Instant empire status snapshot. Queries Pi-CEO, Supabase, Linear, and Hermes to produce a 30-second executive briefing…
 - [ceo-board](ceo-board/SKILL.md) — Transform uncertainty into decisions through structured board deliberation.
 - [evidence-board](evidence-board/SKILL.md) — Answer a question or frame a decision with MULTIPLE evidence-backed viewpoints instead of a single verdict.

@@ -55,6 +55,7 @@ export async function deriveEightCuts(args: {
       caption: args.platformCaptions[platform],
       trimFrom: "tail",         // keep the hook, cut the tail
       keepSubjectCentre: true,  // flags reframeFlag if the crop loses the subject
+      platform,                 // canonical Synthex id — stamps the publish_queue row
     });
 
     out.push({

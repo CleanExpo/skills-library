@@ -21,6 +21,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |
 | "SEO" / "keyword research" / "rank check" / "backlinks" / "competitor analysis" / "site audit" / "content gap" | `seo` |
 | "/geo" / "GEO" / "generative engine optimization" / "AI search visibility" / "ChatGPT/Perplexity/Gemini citations" / "AI Overviews" / "llms.txt" | `geo-optimization` |
+| "AI website" / "build an AI website" / "GBP to site" / "turn this Google Business Profile into a website" / "AI-website for {business}" | `ai-website` |
 | "AI communication intelligence" / "agents talking to each other" / "cross-specialist" / "specialists consult each other" / "get input from all relevant specialists" / "council" | `specialist-council` |
 | "HeyGen" / "avatar video" / "talking head" / "AI presenter" / "spokesperson video" / "hyperframes" | `heygen-director` |
 | "autonomy ladder" / "autonomy gate" / "can the agent do X autonomously" / "gate this action" / "should this escalate" / multi-move executor design | `autonomy-ladder` |

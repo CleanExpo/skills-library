@@ -36,6 +36,8 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [seo-report-pdf](seo-report-pdf/SKILL.md) — Generate a professional, client-ready PDF SEO report from a saved DataForSEO-powered audit.
 - [seo-compare](seo-compare/SKILL.md) — Head-to-head SEO comparison of two domains powered by the DataForSEO API.
 - [geo-optimization](geo-optimization/SKILL.md) — Generative + Answer Engine Optimization (GEO/AEO) standard for AI search visibility — the 2026 successor to SEO.
+- [ai-website](ai-website/SKILL.md) — Entry-point orchestrator for the AI-Websites product line: a normal-looking local-business site with an AI agent, lead capture, follow-up, and CRM under the hood. Owns the pipeline sequence (intake → generate → embed → capture/CRM/drip → deploy → provision); dispatches each stage, runs what is live (generate), reports Phase-2/5-gated stages honestly.
+- [ai-website-generate](ai-website-generate/SKILL.md) — Generate stage (dispatched by ai-website): one Google Business Profile location → deterministic, on-brand, schema.org-marked site section whose copy passed the estate validators (Aid Rule, ACL §18, brand voice). Calls the Synthex generator via the `generate_site_from_gbp` MCP tool or the `/api/ai-websites/generate` route; never deploys.
 - [eeat](eeat/SKILL.md) — E-E-A-T specialist — a first-class UPSTREAM consult lens that scores content for Google's Experience, Expertise…
 - [pi-seo-scanner](pi-seo-scanner/SKILL.md) — Scan interpretation specialist for Pi-SEO findings.
 - [pi-seo-remediation](pi-seo-remediation/SKILL.md) — Remediation advisor for Pi-SEO findings that cannot be auto-fixed.

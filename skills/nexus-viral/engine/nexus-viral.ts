@@ -20,8 +20,13 @@ import { scoreTopicQueue, type ScoredAngle } from "./intelligence";
 import { deriveEightCuts, type PlatformCut } from "./repurpose";
 import viralCards from "./cards/viral-method-cards.json";
 
+// Canonical Synthex platform ids — these are the ids the publish queue and
+// platform connectors speak. The short-form SURFACE on each platform is a
+// derivation detail (youtube -> Shorts, instagram -> Reels), never the id.
+// Order encodes the money-maker doctrine: all roads lead to YouTube and
+// Google/Bing — youtube and instagram cuts are derived and enqueued first.
 export type ViralPlatform =
-  | "tiktok" | "reels" | "shorts" | "linkedin"
+  | "youtube" | "instagram" | "tiktok" | "linkedin"
   | "x" | "facebook" | "pinterest" | "snapchat";
 
 export interface ViralJob {
@@ -52,7 +57,7 @@ export interface ViralResult {
 }
 
 const ALL_PLATFORMS: ViralPlatform[] = [
-  "tiktok", "reels", "shorts", "linkedin", "x", "facebook", "pinterest", "snapchat",
+  "youtube", "instagram", "tiktok", "linkedin", "x", "facebook", "pinterest", "snapchat",
 ];
 
 export async function runNexusViral(

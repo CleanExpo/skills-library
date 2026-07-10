@@ -12,9 +12,13 @@ import type { ViralPlatform } from "./nexus-viral";
 const SPEC: Record<ViralPlatform, {
   aspect: "9:16" | "1:1" | "16:9"; maxSec: number; caption: "upper" | "centre" | "cover";
 }> = {
+  // Money-makers first: YouTube (Shorts surface) is the searchable, Google/
+  // Bing-indexed destination — its cut carries search title/description/tags
+  // metadata on the publish_queue row, not just a caption. Instagram (Reels
+  // surface) second. Ids are canonical Synthex platform ids.
+  youtube:   { aspect: "9:16", maxSec: 60, caption: "upper" },
+  instagram: { aspect: "9:16", maxSec: 15, caption: "upper" },
   tiktok:    { aspect: "9:16", maxSec: 15, caption: "upper" },
-  reels:     { aspect: "9:16", maxSec: 15, caption: "upper" },
-  shorts:    { aspect: "9:16", maxSec: 60, caption: "upper" },
   linkedin:  { aspect: "1:1",  maxSec: 30, caption: "centre" },
   x:         { aspect: "1:1",  maxSec: 30, caption: "centre" },
   facebook:  { aspect: "9:16", maxSec: 20, caption: "upper" },

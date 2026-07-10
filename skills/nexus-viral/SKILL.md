@@ -1,6 +1,6 @@
 ---
 name: nexus-viral
-description: Turns one idea into a hook-first, 9:16 short-form video and repurposes it into 8 platform-native cuts (TikTok, Reels, Shorts, and more), grounded in live trend + competitor intelligence. Use when a brief mentions "viral", "short-form", "reel", "TikTok", "Shorts", "hook", "repurpose", "1 to 8", or "short video". Reads trend signals + brand voice; never generates blind. Delegates hooks/captions to nexus-copywriter, generates through the Synthex generative-video engine, and gates every publish through the Broadcast Grill.
+description: Turns one idea into a hook-first, 9:16 short-form video and repurposes it into 8 platform-native cuts — YouTube (Shorts) and Instagram (Reels) first, then TikTok and the rest — grounded in live trend + competitor intelligence. Use when a brief mentions "viral", "short-form", "reel", "TikTok", "YouTube", "Shorts", "Instagram", "hook", "repurpose", "1 to 8", or "short video". Reads trend signals + brand voice; never generates blind. Delegates hooks/captions to nexus-copywriter, generates through the Synthex generative-video engine, and gates every publish through the Broadcast Grill. The YouTube cut anchors the set with Google/Bing-indexable search metadata.
 disable-model-invocation: false
 allowed-tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
 ---
@@ -12,7 +12,7 @@ Reuse, don't rebuild. Every generation goes through the already-built Synthex en
 
 ## Triggers
 
-- Brief mentions "viral", "short-form", "reel", "TikTok", "Shorts", "hook", "repurpose", "1→8", "short video", "UGC clip".
+- Brief mentions "viral", "short-form", "reel", "TikTok", "YouTube", "Shorts", "Instagram", "hook", "repurpose", "1→8", "short video", "UGC clip".
 - Or invoked by `marketing-orchestrator` after positioning + ICP exist and the channel plan calls for short-form.
 
 ## Inputs
@@ -25,7 +25,7 @@ Mandatory upstream artifacts:
 
 Per-job:
 - `topic` — what the short is about (or `auto` to pull the top-scored row from `video_topic_queue`)
-- `platforms` — target set from: `tiktok | reels | shorts | linkedin | x | facebook | pinterest | snapchat` (default: all eight → the 1→8 set)
+- `platforms` — target set from the canonical Synthex platform ids: `youtube | instagram | tiktok | linkedin | x | facebook | pinterest | snapchat` (default: all eight → the 1→8 set; youtube publishes to the Shorts surface, instagram to Reels). **Money-maker doctrine: all roads lead to YouTube and Google/Bing** — the youtube cut is derived first and anchors the set with a search/keyword title, an indexable description, and tags (see `references/repurpose-matrix.md`); site embeds of the set point at the YouTube asset with `VideoObject` schema.
 - `heroModel` (optional) — override the routed model; default lets the registry route (draft-first)
 - `reference` (optional) — brand character still / product image for consistency across cuts
 

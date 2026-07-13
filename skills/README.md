@@ -242,6 +242,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [browser-routing](browser-routing/SKILL.md) — Use when a task needs a browser — automating a web flow, reviewing or improving UI, debugging a page, recording…
 - [browser-harness](browser-harness/SKILL.md) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.
 - [cua-driver](cua-driver/SKILL.md) — Use when a task needs to control a native macOS desktop app that has no dedicated MCP or web UI — DaVinci Resolve, Pro…
+- [apify-research-connector](apify-research-connector/SKILL.md) — Use Apify as a credential-gated data adapter for web/social/SERP/marketplace/competitor research with compliance and provenance controls — the paid Apify route card (explicit-cost gate) reached by `image-reference-research` and other research skills.
 
 ## Knowledge & Research
 - [second-brain-adopt](second-brain-adopt/SKILL.md) — Put a repo or knowledge bot's markdown knowledge tree under the Second-Brain Standard: OKF index, brain.js check/bench gates, PR lane. Kit SSOT in brain-1 _system/ADOPTION.md.
@@ -250,6 +251,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [wiki-lint](wiki-lint/SKILL.md) — Weekly health check for the Brain-1 wiki.
 - [wiki-query](wiki-query/SKILL.md) — Query the Brain-1 wiki before hitting external research.
 - [source-ingest](source-ingest/SKILL.md) — Capture real, credible data from authoritative sites into the 2nd-Brain vault Sources/ library so it can be cited by…
+- [image-reference-research](image-reference-research/SKILL.md) — Build a rights-aware industry image REFERENCE library (research only — never republish) to design ORIGINAL images from: query-expanded Exa/Firecrawl/Apify discovery + browser fallback, canonical+perceptual dedup, licence classification + quarantine, provenance-complete records, taxonomy boards, style-token handoff to faceless-video/brand-video/heygen-director. Offline eval (dedup F1 + licence accuracy + board invariant).
 - [storm](storm/SKILL.md) — Use when the user wants a comprehensive, neutral, citation-grounded article, report, briefing, or explainer researched…
 
 ## B.U.I.L.D. Pipeline

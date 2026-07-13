@@ -24,6 +24,9 @@ PASS / FAIL with the offending line. Terms link to [`GLOSSARY.md`](../GLOSSARY.m
       [`Context pointer`](../GLOSSARY.md) — not inlined.
 - [ ] `SKILL.md` ≤ 200 lines. Over → it is [`Sprawl`](../GLOSSARY.md); disclose reference out.
 - [ ] Each step ends on a checkable [`Completion criterion`](../GLOSSARY.md).
+- [ ] Body follows the house manner ([`pocock-manner.md`](pocock-manner.md)): one job,
+      numbered core procedure, shaped output, calibration numbers, NOT-list, hard rules
+      countering observed failures, provenance where adapted.
 
 ## 3. Design elements pulled efficiently — no cache/bloat
 - [ ] External reference lives **only** in `references/`. **FAIL on:** session-scoped

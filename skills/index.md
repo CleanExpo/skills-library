@@ -27,7 +27,6 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "autonomy ladder" / "autonomy gate" / "can the agent do X autonomously" / "gate this action" / "should this escalate" / multi-move executor design | `autonomy-ladder` |
 | "E-E-A-T" / "EEAT" / "experience expertise authoritativeness trust" / "trust signals" / "author authority" / "does this look credible" | `eeat` |
 | "write/draft copy" / "post" / "caption" / "email sequence" / "landing page" / "ad copy" / "headline" / "thought leadership" / ANY client-or-public-facing words before they ship | `nexus-copywriter` |
-| "viral" / "short-form" / "reel" / "TikTok" / "YouTube Shorts" / "Instagram Reels" / "hook" / "repurpose" / "1→8" / "UGC clip" / "short video" | `nexus-viral` |
 | "what do we know about" / "have we decided" / "is there prior context" / recall from the wiki / ground this in the vault / ANY question or plan that could turn on prior estate context | `nexus-recall` |
 | "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
 | "onboard {client}" / "spin up portal for" / "new client setup" | `client-portal-provision` |
@@ -36,6 +35,8 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "deploy" / "CI/CD" / "merging PRs" / "tunnel" / "LaunchAgent" | `curator-deployment` |
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
+| "grill me" / "interview me" / "stress-test this plan" / "find the rabbit holes" — sketch before code | `grill-me` |
+| "viral" / "short-form" / "reel" / "TikTok" / "YouTube Shorts" / "Instagram Reels" / "hook" / "repurpose" / "1→8" / "UGC clip" / "short video" | `nexus-viral` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
 | "adopt the second brain standard" / "index this knowledge tree" / "put {repo/bot} under the second brain" / knowledge-base adoption | `second-brain-adopt` |
 | "/pantheon" / "convene the council on" / "what would the greats say" / contested high-stakes decision needing sourced minds | `pantheon` |
@@ -47,6 +48,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
+| "Mobbin" / "UI reference" / "design inspiration" / BEFORE any UI build — founder directive 2026-07-13 | `mobbin-ui-patterns` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
 Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP, `browser-harness`, `vibetest`, and carries the Fable 5 browser rules.

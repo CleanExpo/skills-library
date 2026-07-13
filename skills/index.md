@@ -46,6 +46,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
+| "Mobbin" / "UI reference" / "design inspiration" / BEFORE any UI build — founder directive 2026-07-13 | `mobbin-ui-patterns` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
 Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP, `browser-harness`, `vibetest`, and carries the Fable 5 browser rules.

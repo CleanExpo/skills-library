@@ -24,8 +24,10 @@ if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   exit 1
 fi
 
-# Safe selective push: gitignore allowlists sync paths; additionally never stage symlinks
-git add -A 2>>"$LOG"
+# Safe selective push: gitignore allowlists sync paths; never stage DELETIONS
+# (a symlinked-away skill dir reads as deleted — propagating that would strip
+# skills off other machines) and never stage symlinks themselves.
+git add --ignore-removal . 2>>"$LOG"
 git diff --cached --name-only | while read -r f; do
   [ -L "$REPO/$f" ] && git restore --staged "$f" && log "unstaged symlink: $f"
 done

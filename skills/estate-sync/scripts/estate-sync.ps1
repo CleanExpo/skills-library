@@ -22,7 +22,8 @@ if ($LASTEXITCODE -ne 0) {
   exit 1
 }
 
-git add -A 2>> $log
+# Never stage deletions (symlinked-away dirs read as deleted) nor symlinks
+git add --ignore-removal . 2>> $log
 # Never stage symlinks (they carry machine-absolute targets)
 git diff --cached --name-only | ForEach-Object {
   $p = Join-Path $repo $_

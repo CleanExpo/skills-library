@@ -159,6 +159,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [cross-tool-flow](cross-tool-flow/SKILL.md) — Declarative YAML/JSON authoring surface over dispatcher-core.
 - [parallel-delegate](parallel-delegate/SKILL.md) — Split work across multiple Claude subagents running concurrently when a task has independent subtasks.
 - [persistent-subagents](persistent-subagents/SKILL.md) — Keep one warm, named specialist per domain and feed it via SendMessage resume; tiered context economy (T0 conserve / T1 maximize / T2 absorb), naming, retirement at ~300k, transcript fallback.
+- [chrome-account-align](chrome-account-align/SKILL.md) — Deterministic Chrome/claude.ai account alignment: one pinned Chrome profile per machine matching the CLI account; aligner scripts (macOS zsh + Windows PowerShell); self-heal steps for "extension not connected".
 - [terminal-orchestrator](terminal-orchestrator/SKILL.md) — Safely manage long-running tmux-based dev workflows (build, test, watch, log tailing) on the local machine via a…
 - [specialist-council](specialist-council/SKILL.md) — AI Communication Intelligence layer — the bidirectional cross-specialist consultation protocol that makes specialist…
 - [pi-dev-ops-model-farm](pi-dev-ops-model-farm/SKILL.md) — Multi-CLI agent farm orchestrator. Manages Claude Code (3x Max Plan accounts) and OpenAI Codex CLI (1x Max/Plus account) as tmux-based background workers.

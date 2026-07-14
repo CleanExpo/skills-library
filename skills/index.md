@@ -44,6 +44,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/forge" / "forge a skill" / "turn this verdict into a skill" / "build a skill for" | `forge` |
 | "/wiki-growth" / "audit the wiki" / "challenge the vault ideas" / "grow the knowledge base" | `wiki-growth` |
 | "nexus prompt" / "nexus wrapper" / dispatch a task to a sub-Fable model (Opus/Sonnet/Haiku subagent, SDK, other CLI) at full discipline | `nexus` |
+| second task in a domain an agent already served / iterate-review loops / "resume the agent" / warm specialist / before any follow-up sub-agent spawn | `persistent-subagents` |
 | "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "/context-cockpit" / "audit my context" / "trim MCP tools" / "why is this session heavy" / "clear vs compact" / model ladder / red MCP | `context-cockpit` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |

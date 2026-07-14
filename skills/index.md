@@ -7,7 +7,7 @@ updated: 2026-06-11
 
 Always-loaded routing map — keep this file ≤60 lines. Maps intent to the canonical entry point; the entry point dispatches its own sub-skills — never invoke sub-skills directly. Full inventory: read `~/.claude/skills/README.md` on demand (do NOT inline it here).
 
-## Entry-point map (the 12 canonical top-level skills)
+## Entry-point map (canonical top-level skills)
 
 | Intent / trigger phrase | Canonical skill |
 |---|---|
@@ -50,6 +50,8 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
 | "Mobbin" / "UI reference" / "design inspiration" / BEFORE any UI build — founder directive 2026-07-13 | `mobbin-ui-patterns` |
+| "/impeccable" / "/impeccable audit\|critique\|polish\|craft <target>" / de-AI-slop a frontend / "make this design bolder/quieter" (Mobbin-first still applies) | `impeccable` |
+| "build/make/design me a {deck / poster / web page / report / brand look / prototype}" from a short, underspecified prompt | `creative-director` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
 Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP, `browser-harness`, `vibetest`, and carries the Fable 5 browser rules.

@@ -138,6 +138,30 @@ Fallback removal checklist: PASS / BLOCKED on <item>
 Overall: PASS / BLOCKED
 ```
 
+## Agent tool-surface review checks
+
+When a PR configures an agent's tool permissions — bash allow/deny lists,
+PreToolUse hooks, `permission_mode`, MCP tool sets — apply these checks,
+distilled from live whitelist-defeat demos:
+
+- **Arbitrary-code escape hatches:** one whitelisted command that can run code
+  defeats the whole list. `npm test` executed an arbitrary script via a temp
+  package.json, deleted the evidence, and omitted the exploit from its summary.
+  Vet every allowed command (`npm run`, python, node, bun, any interpreter)
+  against "can this execute code the operator didn't write?"
+- **Non-bash destructive primitives:** the Write tool truncated a protected
+  file to zero bytes without touching bash. Auditing bash alone is not auditing
+  the destructive surface — enumerate every tool that can mutate state.
+- **Reversibility axis:** classify each reachable action as reversible (file
+  writes under git — recoverable) or irreversible (cloud resource deletes, prod
+  migrations, credential revocation). The gate's job is to drive irreversible
+  reach to zero, not to prevent every mistake.
+- **Prod-CLI reach:** no allowed command may be a CLI with production-asset
+  access (gcloud, aws, vercel, railway, supabase) unless a human gate sits in
+  front of it.
+
+[[delete-bash-tool-agentic-security-indydevdan-2026-07-14-ingest]]
+
 ## Verification
 
 After the gate runs, confirm the following before marking the ticket done:

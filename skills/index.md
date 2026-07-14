@@ -35,6 +35,9 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "deploy" / "CI/CD" / "merging PRs" / "tunnel" / "LaunchAgent" | `curator-deployment` |
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
+| "/wayfinder" / "chart the map" / "work the map" / foggy multi-session effort with no spec yet / "too big for one session" | `wayfinder` |
+| "grill me" / "interview me" / "stress-test this plan" / "find the rabbit holes" — sketch before code | `grill-me` |
+| "viral" / "short-form" / "reel" / "TikTok" / "YouTube Shorts" / "Instagram Reels" / "hook" / "repurpose" / "1→8" / "UGC clip" / "short video" | `nexus-viral` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
 | "adopt the second brain standard" / "index this knowledge tree" / "put {repo/bot} under the second brain" / knowledge-base adoption | `second-brain-adopt` |
 | "/pantheon" / "convene the council on" / "what would the greats say" / contested high-stakes decision needing sourced minds | `pantheon` |

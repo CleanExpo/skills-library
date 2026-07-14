@@ -7,7 +7,7 @@ updated: 2026-06-11
 
 Always-loaded routing map — keep this file ≤60 lines. Maps intent to the canonical entry point; the entry point dispatches its own sub-skills — never invoke sub-skills directly. Full inventory: read `~/.claude/skills/README.md` on demand (do NOT inline it here).
 
-## Entry-point map (the 12 canonical top-level skills)
+## Entry-point map (canonical top-level skills)
 
 | Intent / trigger phrase | Canonical skill |
 |---|---|
@@ -44,6 +44,8 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/forge" / "forge a skill" / "turn this verdict into a skill" / "build a skill for" | `forge` |
 | "/wiki-growth" / "audit the wiki" / "challenge the vault ideas" / "grow the knowledge base" | `wiki-growth` |
 | "nexus prompt" / "nexus wrapper" / dispatch a task to a sub-Fable model (Opus/Sonnet/Haiku subagent, SDK, other CLI) at full discipline | `nexus` |
+| second task in a domain an agent already served / iterate-review loops / "resume the agent" / warm specialist / before any follow-up sub-agent spawn | `persistent-subagents` |
+| "Browser extension is not connected" / list_connected_browsers empty / new-machine Chrome setup for Claude / claude.ai account mismatch | `chrome-account-align` |
 | "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "/context-cockpit" / "audit my context" / "trim MCP tools" / "why is this session heavy" / "clear vs compact" / model ladder / red MCP | `context-cockpit` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
@@ -51,6 +53,8 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
 | "/nexus-scientific" / any scientific/research task — genomics, single-cell, RNA-seq, cheminformatics, drug discovery, docking, proteomics, clinical/EHR, medical imaging, materials, physics/astronomy/quantum, stats + scientific ML, geospatial — or the research workflow itself (literature review, hypothesis generation, experimental design, peer review, grants, scientific writing/figures/posters/slides). Also any named scientific library or database (rdkit, scanpy, biopython, astropy, qiskit, pymc…) | `nexus-scientific` |
 | "Mobbin" / "UI reference" / "design inspiration" / BEFORE any UI build — founder directive 2026-07-13 | `mobbin-ui-patterns` |
+| "/impeccable" / "/impeccable audit\|critique\|polish\|craft <target>" / de-AI-slop a frontend / "make this design bolder/quieter" (Mobbin-first still applies) | `impeccable` |
+| "build/make/design me a {deck / poster / web page / report / brand look / prototype}" from a short, underspecified prompt | `creative-director` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
 Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP, `browser-harness`, `vibetest`, and carries the Fable 5 browser rules.

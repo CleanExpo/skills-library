@@ -1,6 +1,6 @@
 # Skills Catalog — Full Inventory
 
-Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (219 skills; last full regeneration 2026-07-06). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
+Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (236 skills, regenerated 2026-07-06, audited + re-filed 2026-07-14). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
 
 ## Marketing (entry: `marketing-orchestrator`)
 - [nexus-copywriter](nexus-copywriter/SKILL.md) — Fable-5 estate-wide content-quality GATE for any client-/public-facing words (post, article, email, landing/ad copy, video script, thought-leadership). Distilled from Synthex senior-copywriter v0.3: sourced+evidence-tagged claims, active-voice CTAs, falsifiable conversion hypothesis + kill threshold, show-the-working, NEVER-list self-audit. Drafts to standard; brand-guardian is the final mechanical gate.
@@ -16,6 +16,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [marketing-analytics-attribution](marketing-analytics-attribution/SKILL.md) — Designs the UTM scheme, attribution model, and KPI dashboard for a campaign — before launch, not after.
 - [marketing-seo-researcher](marketing-seo-researcher/SKILL.md) — Performs keyword research, search-intent classification, SERP analysis, and content-gap discovery for a brand or topic…
 - [brand-ambassador](brand-ambassador/SKILL.md) — Generate brand-consistent content, copy, and messaging aligned with Pi-CEO tone and values.
+- [output-tournament](output-tournament/SKILL.md) — Use when a creative brief has multiple plausible directions and picking wrong is costly — landing-page hero copy, taglines, headlines, hooks, video concepts, design directions.
 
 ## SEO / GEO (entry: `seo`)
 - [seo](seo/SKILL.md) — Full SEO toolkit for Claude Code, powered by the DataForSEO API.
@@ -57,13 +58,12 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [brand-video](brand-video/SKILL.md) — Produce one or many consistent, on-brand faceless marketing videos end-to-end from a topic — script → ElevenLabs…
 - [notebooklm-overlay](notebooklm-overlay/SKILL.md) — Apply the locked-in Unite-Group editorial overlay system to any NotebookLM-generated video (Video Overview output…
 - [heygen-director](heygen-director/SKILL.md) — HeyGen specialist agent — owns avatar / talking-head / spokesperson video via the HyperFrames-by-HeyGen MCP, with a…
+- [nexus-viral](nexus-viral/SKILL.md) — Turns one idea into a hook-first, 9:16 short-form video and repurposes it into 8 platform-native cuts — YouTube (Shorts) and Instagram (Reels) first, then TikTok and the rest.
 
 ## Remotion
-- [remotion-orchestrator](remotion-orchestrator/SKILL.md) — /remotion-video one-shot Remotion command skill and ENTRY POINT for the Remotion Skills Package.
 - [remotion-brand-research](remotion-brand-research/SKILL.md) — Researches a portfolio company's visual identity from public sources (homepage, about page, marketing copy, GitHub…
 - [remotion-brand-codify](remotion-brand-codify/SKILL.md) — Converts a BrandResearch dossier into THREE artifacts — (1) typed BrandConfig TypeScript at…
 - [remotion-designer](remotion-designer/SKILL.md) — Visual-design specialist for Remotion compositions.
-- [remotion-colour-family](remotion-colour-family/SKILL.md) — Generates a complete, accessible palette (primary, secondary, accent, 4-step neutral, semantic, and dark variant) from…
 - [remotion-direction](remotion-direction/SKILL.md) — Use when a Remotion video needs creative direction: hook, visual sequence, scene purpose, motion restraint, and CTA…
 - [remotion-script](remotion-script/SKILL.md) — Use when a Remotion marketing video needs a timed script, scene narration, on-screen text, CTA, and voice pacing that…
 - [remotion-screen-storyteller](remotion-screen-storyteller/SKILL.md) — Writes the on-screen script for a video — scene-by-scene voiceover, on-screen text, b-roll callouts, and CTA.
@@ -77,6 +77,9 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [remotion-render-pipeline](remotion-render-pipeline/SKILL.md) — Final step. Synthesises ElevenLabs voiceover for each scene, runs `npx tsx render/render.ts` to produce an MP4…
 
 ## Design & UI
+- [impeccable](impeccable/SKILL.md) — Frontend design skill (pbakaus/impeccable v3.9.1): 23 `/impeccable` sub-commands (init, craft, shape, audit, critique, polish, bolder, quieter, animate, live…), 46 deterministic anti-pattern detector rules, live browser variant iteration. Third-party; provenance in SKILL.md. Supersedes design-audit's 24-rule detector.
+- [creative-director](creative-director/SKILL.md) — Use when someone asks to build, design, make, create, or generate any deliverable from a short prompt — a deck, web page, report, poster, campaign, brand look, prototype — especially when underspecified. Grills the gaps, routes to specialists, runs a polish gate.
+- [image-reference-research](image-reference-research/SKILL.md) — Build a rights-aware industry image REFERENCE library (research only — never republish) to design ORIGINAL images from. Query-expanded discovery via Exa/Firecrawl/Apify.
 - [mobbin-ui-patterns](mobbin-ui-patterns/SKILL.md) — Production UI patterns before invented ones: pulls 2–3 Mobbin comparables for the screen's job, emits a cited ui-reference brief, grows the vault library. Founder directive 2026-07-13: fires before ANY UI build.
 - [design-system](design-system/SKILL.md) — Design stack orchestrator for Pi-CEO. Routes UI work to the correct specialist skill (design-intelligence…
 - [design-intelligence](design-intelligence/SKILL.md) — Master design context skill. Reads/writes DESIGN.md, references 66 brand archetypes from getdesign.md…
@@ -156,8 +159,11 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [dispatcher-core](dispatcher-core/SKILL.md) — Cross-tool workflow primitive. Executes a declared sequence of steps that chain Linear, Gmail, Calendar, Margot…
 - [cross-tool-flow](cross-tool-flow/SKILL.md) — Declarative YAML/JSON authoring surface over dispatcher-core.
 - [parallel-delegate](parallel-delegate/SKILL.md) — Split work across multiple Claude subagents running concurrently when a task has independent subtasks.
+- [persistent-subagents](persistent-subagents/SKILL.md) — Keep one warm, named specialist per domain and feed it via SendMessage resume; tiered context economy (T0 conserve / T1 maximize / T2 absorb), naming, retirement at ~300k, transcript fallback.
+- [chrome-account-align](chrome-account-align/SKILL.md) — Deterministic Chrome/claude.ai account alignment: one pinned Chrome profile per machine matching the CLI account; aligner scripts (macOS zsh + Windows PowerShell); self-heal steps for "extension not connected".
 - [terminal-orchestrator](terminal-orchestrator/SKILL.md) — Safely manage long-running tmux-based dev workflows (build, test, watch, log tailing) on the local machine via a…
 - [specialist-council](specialist-council/SKILL.md) — AI Communication Intelligence layer — the bidirectional cross-specialist consultation protocol that makes specialist…
+- [pi-dev-ops-model-farm](pi-dev-ops-model-farm/SKILL.md) — Multi-CLI agent farm orchestrator. Manages Claude Code (3x Max Plan accounts) and OpenAI Codex CLI (1x Max/Plus account) as tmux-based background workers.
 
 ## Agent Design & Autonomy
 - [agent-workflow](agent-workflow/SKILL.md) — Use when defining, scoping, promoting, or debugging an agent or ADW — the 5-part agent contract, scoping formula…
@@ -175,6 +181,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [compound-development-loop](compound-development-loop/SKILL.md) — Agentic development operating loop for non-engineer-led builds: expand the idea, research surrounding advances, produce…
 
 ## TAO Engine
+- [tao](tao/SKILL.md) — The Tao is the autonomous execution engine that ties self-direction with governance. Orchestrates /nexus (routing), /tao-loop, /tao-judge, and /session-handoff into a single autonomous mission-runner.
 - [tao-skills](tao-skills/SKILL.md) — Master index of all 31 TAO skills.
 - [tao-loop](tao-loop/SKILL.md) — Judge-gated autonomous coding loop runner.
 - [tao-judge](tao-judge/SKILL.md) — Single-scalar termination gate for the TAO judge-gated loop.
@@ -201,6 +208,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [technical-plan](technical-plan/SKILL.md) — Technical planner. Reads a spec.md and produces a concrete implementation plan: files to change, approach, effort…
 - [forward-planner](forward-planner/SKILL.md) — Research a project and plan 15+ moves ahead before building anything.
 - [design-pressure-test](design-pressure-test/SKILL.md) — Before writing code for a non-trivial feature or change, spawn an Opus subagent to pressure-test the proposed approach…
+- [wayfinder](wayfinder/SKILL.md) — Chart a foggy, bigger-than-one-session effort as a shared map of decision tickets on Linear, then work the map one decision per session until the way is clear. Upstream of spm/technical-plan.
 - [opus-adversary](opus-adversary/SKILL.md) — Run a Claude-native adversarial review using an Opus subagent to challenge the design, find race conditions, and…
 - [review-command](review-command/SKILL.md) — /review specialised command skill. Use when the operator asks for /review, review, code review, launch review, or…
 - [verify-test](verify-test/SKILL.md) — Test verifier. Interprets smoke test and CI results, classifies pass/fail, detects flaky tests and coverage…
@@ -228,6 +236,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [vercel-prod-debug](vercel-prod-debug/SKILL.md) — Use when a Vercel-hosted app (esp. Next.js App Router) is misbehaving in production — all /api routes 500 while pages…
 - [vercel-env-puller](vercel-env-puller/SKILL.md) — Per-project Vercel env-var manifests (NAMES + targets only — never values).
 - [unite-group-ci-recovery](unite-group-ci-recovery/SKILL.md) — How to ship PRs cleanly across the Unite-Group portfolio (Synthex, Pi-Dev-Ops, Disaster-Recovery, DR-NRPG…
+- [merge-gate](merge-gate/SKILL.md) — Use before opening any PR, pushing to a shared branch, or merging in this estate — where automation force-readies draft PRs and squash-merges them on green within minutes, so opening a PR is authorising its merge.
 
 ## Engineering Conventions & Runtime
 - [architecture](architecture/SKILL.md) — Architectural conventions and anti-patterns specific to Pi-Dev-Ops — companion model, sandbox isolation, ZTE leverage…
@@ -247,7 +256,10 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [supabase-postgres-best-practices](supabase-postgres-best-practices/SKILL.md) — Postgres performance optimization and best practices from Supabase.
 - [nlm-skill](nlm-skill/SKILL.md) — Expert guide for the NotebookLM CLI (`nlm`) and MCP server - interfaces for Google NotebookLM.
 - [browser-routing](browser-routing/SKILL.md) — Use when a task needs a browser — automating a web flow, reviewing or improving UI, debugging a page, recording…
-- [browser-harness](browser-harness/SKILL.md) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.
+- [chrome-browser](chrome-browser/SKILL.md) — Use when the user asks to browse, click, navigate, fill a form, screenshot, or read content from a live website via the claude-in-chrome MCP tools.
+- [carsi-course-production](carsi-course-production/SKILL.md) — CARSI course build pipeline (symlink from Pi-Dev-Ops; was invisible to the Skill tool until linked 2026-07-14).
+- [artlist-mcp](artlist-mcp/SKILL.md) — Use when a task needs AI image or video generation — campaign visuals, hero shots, product or social video, thumbnails, ad creative — through the official Artlist MCP (live-discovered model catalog; carries the credit-spend gate).
+- [browser-harness](browser-harness/SKILL.md) — (upstream frontmatter name: `browser-use`; symlink to ~/Developer/browser-harness) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.
 - [cua-driver](cua-driver/SKILL.md) — Use when a task needs to control a native macOS desktop app that has no dedicated MCP or web UI — DaVinci Resolve, Pro…
 - [apify-research-connector](apify-research-connector/SKILL.md) — Use Apify as a credential-gated data adapter for web/social/SERP/marketplace/competitor research with compliance and provenance controls — the paid Apify route card (explicit-cost gate) reached by `image-reference-research` and other research skills.
 
@@ -258,15 +270,16 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [wiki-lint](wiki-lint/SKILL.md) — Weekly health check for the Brain-1 wiki.
 - [wiki-query](wiki-query/SKILL.md) — Query the Brain-1 wiki before hitting external research.
 - [source-ingest](source-ingest/SKILL.md) — Capture real, credible data from authoritative sites into the 2nd-Brain vault Sources/ library so it can be cited by…
-- [image-reference-research](image-reference-research/SKILL.md) — Build a rights-aware industry image REFERENCE library (research only — never republish) to design ORIGINAL images from: query-expanded Exa/Firecrawl/Apify discovery + browser fallback, canonical+perceptual dedup, licence classification + quarantine, provenance-complete records, taxonomy boards, style-token handoff to faceless-video/brand-video/heygen-director. Offline eval (dedup F1 + licence accuracy + board invariant).
-- [storm](storm/SKILL.md) — Use when the user wants a comprehensive, neutral, citation-grounded article, report, briefing, or explainer researched…
+- [apify-research-connector](apify-research-connector/SKILL.md) — Use when a project needs Apify-powered web, social, SERP, marketplace, or competitor research with credential, compliance, and dataset controls.
 - [nexus-scientific](nexus-scientific/SKILL.md) — Entry point for 149 vendored scientific research skills (K-Dense, MIT). Bioinformatics/genomics, cheminformatics/drug discovery, proteomics, clinical + medical imaging, materials, physics/astronomy, stats + scientific ML, geospatial, plus the research workflow itself (literature review, hypothesis generation, experimental design, peer review, grants, scientific writing/figures/posters/slides). Router only — greps `library/INDEX.md`, checks out exactly ONE sub-skill. Refresh from upstream via `refresh.sh`.
+- [storm](storm/SKILL.md) — Use when the user wants a comprehensive, neutral, citation-grounded article, report, briefing, or explainer researched…
 - [deep-loop](deep-loop/SKILL.md) — Operator command `/deep-loop <topic>`: the one-topic research-DEPTH engine. Exa-first freshness (never-silent WebSearch/WebFetch fallback ladder) + honest Mixture-of-Agents rounds (perspective proposers → see-all aggregators → Opus synthesist) inside a loop-until-dry swarm that re-targets each round at the prior round's gap ledger. Inherits nexus G1/G3/G6/G7 by pointer; Executive Read over a fully cited report; watch: composes with built-in /loop, edge-triggered pings.
 
 ## B.U.I.L.D. Pipeline
 - [data-ingestion](data-ingestion/SKILL.md) — B.U.I.L.D. Inflow orchestration — run the data-capture pipeline as one routine (mine session lake → refresh OKF indexes…
 - [sync-claude-sessions](sync-claude-sessions/SKILL.md) — B.U.I.L.D. Inflow pipeline #1 — mine the local Claude Code session lake (~/.claude/projects/**/*.jsonl) for CONTENT…
 - [improve-system](improve-system/SKILL.md) — B.U.I.L.D. Loop — the improvement engine.
+- [weekly-enhancement-loop](weekly-enhancement-loop/SKILL.md) — Weekly cross-repo self-improvement loop. Every Monday 02:00 AEST it applies the 8-Claude-Loops method (INGEST / BUILD / COMPOUND + North Star) across every repo in .harness/projects.
 
 ## Meta / Authoring
 - [skill-authoring-standard](skill-authoring-standard/SKILL.md) — Design or review any skill to the Library standard — frontmatter, structure, steering, and pruning.
@@ -278,4 +291,4 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 
 ## Quarantined (NOT in catalog per lifecycle rules)
 - `deprecated/`: aura, codex-adversarial, empire-ignite, semrush, video-orchestrator
-- `in-progress/`: agent-shopping-safe-checkout
+- `in-progress/`: agent-shopping-safe-checkout, pantheon-forge-build, water-category-classifier

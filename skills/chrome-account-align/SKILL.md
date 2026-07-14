@@ -44,6 +44,13 @@ Run the aligner once (it guides the pin), sign claude.ai in as the CLI account i
 the pinned profile, install the extension there (claude.ai/chrome), fully restart
 Chrome. Done — every future session self-heals via the steps above.
 
+## Deeper failure modes
+
+Wrong-MACHINE bind (tools respond but act on another computer's Chrome) and the
+stale-relay cleanup recipe live in [[feedback-account-alignment]] — run its
+`navigator.platform` check via javascript_tool before trusting a connected browser,
+and note some sessions need the `claude --chrome` flag for the tools to load at all.
+
 ## Boundaries
 
 The script never reads cookies or stored credentials and never signs in by itself —

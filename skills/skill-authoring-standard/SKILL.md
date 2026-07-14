@@ -40,9 +40,12 @@ pay for it with a **WHEN-not-WHAT** **description**.
 Place every element on the **information hierarchy**: in-skill step → in-skill reference →
 external reference. Keep `SKILL.md` small; push branch-only or large (>~150-line) reference
 into `references/` behind a worded **context pointer**. Each step ends on a checkable
-**completion criterion**.
+**completion criterion**. The body's section recipe — the house (Pocock) manner every
+specialised skill carries — is defined in
+[`references/pocock-manner.md`](references/pocock-manner.md); shape the body to it when
+drafting or reviewing.
 - **Completion criterion:** `SKILL.md` ≤ 200 lines; no branch-only reference inlined; every
-  step has a checkable end condition.
+  step has a checkable end condition; body follows the house manner's section recipe.
 
 ### 3. Design elements — pulled efficiently, no cache/bloat
 This is the structural discipline that keeps the catalog clean:

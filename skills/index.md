@@ -13,6 +13,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 |---|---|
 | "make a video" / explainer / promo / social cut / demo reel / testimonial / case study video | `video-director` |
 | "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
+| "/wayfinder" / plan an effort too big for one agent session / "too much fog to spec directly" / chart a map of decision tickets on the issue tracker (upstream of `/spm`) | `wayfinder` |
 | "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
 | "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
 | "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |
@@ -35,7 +36,6 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "deploy" / "CI/CD" / "merging PRs" / "tunnel" / "LaunchAgent" | `curator-deployment` |
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
-| "/wayfinder" / "chart the map" / "work the map" / foggy multi-session effort with no spec yet / "too big for one session" | `wayfinder` |
 | "grill me" / "interview me" / "stress-test this plan" / "find the rabbit holes" — sketch before code | `grill-me` |
 | "viral" / "short-form" / "reel" / "TikTok" / "YouTube Shorts" / "Instagram Reels" / "hook" / "repurpose" / "1→8" / "UGC clip" / "short video" | `nexus-viral` |
 | "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
@@ -51,6 +51,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
+| "/nexus-scientific" / any scientific/research task — genomics, single-cell, RNA-seq, cheminformatics, drug discovery, docking, proteomics, clinical/EHR, medical imaging, materials, physics/astronomy/quantum, stats + scientific ML, geospatial — or the research workflow itself (literature review, hypothesis generation, experimental design, peer review, grants, scientific writing/figures/posters/slides). Also any named scientific library or database (rdkit, scanpy, biopython, astropy, qiskit, pymc…) | `nexus-scientific` |
 | "Mobbin" / "UI reference" / "design inspiration" / BEFORE any UI build — founder directive 2026-07-13 | `mobbin-ui-patterns` |
 | "/impeccable" / "/impeccable audit\|critique\|polish\|craft <target>" / de-AI-slop a frontend / "make this design bolder/quieter" (Mobbin-first still applies) | `impeccable` |
 | "build/make/design me a {deck / poster / web page / report / brand look / prototype}" from a short, underspecified prompt | `creative-director` |

@@ -4,6 +4,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 
 ## Marketing (entry: `marketing-orchestrator`)
 - [nexus-copywriter](nexus-copywriter/SKILL.md) — Fable-5 estate-wide content-quality GATE for any client-/public-facing words (post, article, email, landing/ad copy, video script, thought-leadership). Distilled from Synthex senior-copywriter v0.3: sourced+evidence-tagged claims, active-voice CTAs, falsifiable conversion hypothesis + kill threshold, show-the-working, NEVER-list self-audit. Drafts to standard; brand-guardian is the final mechanical gate.
+- [nexus-viral](nexus-viral/SKILL.md) — Turns one idea into a hook-first 9:16 hero short and repurposes it into 8 platform-native cuts — YouTube (Shorts) and Instagram (Reels) first, then TikTok and the rest — grounded in live trend + competitor intelligence. Money-maker doctrine: the YouTube cut anchors the set with Google/Bing-indexable search metadata. Four gated stages: Brief Grill → hook + generate (words by nexus-copywriter, render by the Synthex engine) → Broadcast Grill → 1→8 repurpose. Human-gated publish; never self-approves, never fabricates virality signals.
 - [marketing-orchestrator](marketing-orchestrator/SKILL.md) — ENTRY POINT for the Marketing Skills Package.
 - [marketing-positioning](marketing-positioning/SKILL.md) — Develops value proposition, competitive positioning, and Jobs-to-be-Done articulation for a brand or feature.
 - [marketing-icp-research](marketing-icp-research/SKILL.md) — Builds an Ideal Customer Profile (ICP) — firmographics, role, pains, triggers, vocabulary, watering holes, decision…
@@ -193,6 +194,12 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [pi-integration](pi-integration/SKILL.md) — Bridge TAO to pi-mono runtime for multi-provider support.
 
 ## Process / Planning Gates
+- [wayfinder](wayfinder/SKILL.md) — (/wayfinder) Chart an effort too big for one agent session as a shared map of decision tickets on the issue tracker; resolve one at a time until the way is clear. Sits upstream of /spm — run it when there's too much fog to spec directly. From mattpocock/skills.
+  - [grilling](grilling/SKILL.md) — Interview the user relentlessly, one question at a time, until a shared understanding is reached. Wayfinder's default HITL ticket type; also usable standalone. _(distinct from `grill-me` / `grill-with-docs`)_
+  - [domain-modeling](domain-modeling/SKILL.md) — Build/sharpen a project's ubiquitous language and record ADRs (formats in `ADR-FORMAT.md` / `CONTEXT-FORMAT.md`). Paired with grilling when charting a map's destination.
+  - [research](research/SKILL.md) — Spin up a background agent to investigate a question against primary sources and capture findings as a repo Markdown file. Wayfinder's AFK research ticket type.
+  - [prototype](prototype/SKILL.md) — Build a throwaway prototype (state model / logic / UI — see `LOGIC.md`, `UI.md`) to answer a design question. Wayfinder's prototype ticket type.
+  - [setup-matt-pocock-skills](setup-matt-pocock-skills/SKILL.md) — (/setup-matt-pocock-skills) One-shot per-repo config for these skills: issue tracker (GitHub / GitLab / local-markdown), triage labels, domain-doc layout. Run once before wayfinding a new repo; defaults to a local-markdown tracker under `.scratch/`.
 - [spm](spm/SKILL.md) — Senior Project Manager command (/spm). Use before implementation to turn a rough task, feature, bug, idea, ticket, PR…
 - [judge](judge/SKILL.md) — Mandatory pre-build challenge gate (/judge).
 - [grill-me](grill-me/SKILL.md) — Run a relentless one-question-at-a-time interview on a sketch or plan until every branch of the decision tree resolves…
@@ -254,6 +261,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [artlist-mcp](artlist-mcp/SKILL.md) — Use when a task needs AI image or video generation — campaign visuals, hero shots, product or social video, thumbnails, ad creative — through the official Artlist MCP (live-discovered model catalog; carries the credit-spend gate).
 - [browser-harness](browser-harness/SKILL.md) — (upstream frontmatter name: `browser-use`; symlink to ~/Developer/browser-harness) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.
 - [cua-driver](cua-driver/SKILL.md) — Use when a task needs to control a native macOS desktop app that has no dedicated MCP or web UI — DaVinci Resolve, Pro…
+- [apify-research-connector](apify-research-connector/SKILL.md) — Use Apify as a credential-gated data adapter for web/social/SERP/marketplace/competitor research with compliance and provenance controls — the paid Apify route card (explicit-cost gate) reached by `image-reference-research` and other research skills.
 
 ## Knowledge & Research
 - [second-brain-adopt](second-brain-adopt/SKILL.md) — Put a repo or knowledge bot's markdown knowledge tree under the Second-Brain Standard: OKF index, brain.js check/bench gates, PR lane. Kit SSOT in brain-1 _system/ADOPTION.md.

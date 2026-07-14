@@ -49,6 +49,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
+| "/nexus-scientific" / any scientific/research task — genomics, single-cell, RNA-seq, cheminformatics, drug discovery, docking, proteomics, clinical/EHR, medical imaging, materials, physics/astronomy/quantum, stats + scientific ML, geospatial — or the research workflow itself (literature review, hypothesis generation, experimental design, peer review, grants, scientific writing/figures/posters/slides). Also any named scientific library or database (rdkit, scanpy, biopython, astropy, qiskit, pymc…) | `nexus-scientific` |
 | "Mobbin" / "UI reference" / "design inspiration" / BEFORE any UI build — founder directive 2026-07-13 | `mobbin-ui-patterns` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.

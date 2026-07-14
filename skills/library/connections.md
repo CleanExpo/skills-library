@@ -35,7 +35,9 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 | nlm | `nlm ...` | Google login | NotebookLM; skill: `nlm-skill` |
 | autogit | `autogit on/ship/undo/status` (npm global, pnpm node bin) | git creds | Auto stage→scan→commit→push on agent Stop; OPT-IN per repo via `autogit on` |
 | gh | `gh ...` | logged in (`CleanExpo`) | GitHub PRs/issues/API |
-| vercel | `vercel ...` | **STALE — authed as dead `zenithfresh25-1436`** | `vercel whoami` returns the dead `zenithfresh25@gmail.com` account (see [[reference_vercel_signin_pathway]]). Re-auth to the `unite-group` team before relying on CLI deploys/env writes. `env ls` (names only) still works under the dead login |
+
+### Parked (dormant — do NOT delete; may revive)
+- **Vercel CLI — `zenithfresh25-1436` account.** Removed from the everyday catalog 2026-07-08 (founder: keep for possible later use, do not delete). The CLI is authed to the dead `zenithfresh25@gmail.com` account; for any active Vercel work **re-auth to the `unite-group` team first** (see [[reference_vercel_signin_pathway]]). Until re-authed, treat Vercel CLI as unavailable for everyday deploys/env reads.
 
 ## APIs / credentials
 
@@ -45,7 +47,8 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 | Stripe (Unite Group) | `~/.hermes/.env` | resolve programmatically, never paste |
 | DataForSEO | wired inside `seo*` skills | all SEO data |
 | OpenRouter | sub-agent tasks ONLY | per 06-11 mandate: default to Max plans (Anthropic ×2, OpenAI, MiniMax); never burn OpenRouter credit on primary work |
-| ElevenLabs TTS | `~/.hermes/.env` → `ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID` | Phill's paid plan. Voice Artist / TTS via REST API (no MCP). Default voice in `ELEVENLABS_VOICE_ID`. Used by `faceless-video` + CARSI course-media. Resolve key programmatically, never paste |
+| ElevenLabs TTS | `~/.hermes/.env` → `ELEVENLABS_API_KEY` + `ELEVENLABS_VOICE_ID` | Phill's paid plan. Voice Artist / TTS via REST API. Default voice in `ELEVENLABS_VOICE_ID`. Used by `faceless-video` + CARSI course-media. Resolve key programmatically, never paste |
+| ElevenLabs MCP (convai agents) | official `elevenlabs-mcp` (PyPI) via `uvx elevenlabs-mcp`; `ELEVENLABS_API_KEY` env per-server | Register per-project (`claude mcp add`), NOT global (27 tools = context cost). Manages convai agents (`create_agent`, `list_conversations`, `make_outbound_call`, `list_phone_numbers`, `check_subscription`). NO Twilio-import tool, NO per-agent usage tool. Metering = REST `GET /v1/usage/character-stats?breakdown_type=resource` + `/v1/user/subscription`. Portfolio plan: Unite-Group `docs/planning/elevenlabs-portfolio-readiness-2026-07-14.md`. Verified 14/07/2026 |
 
 ## Image / media generation
 

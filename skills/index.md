@@ -13,6 +13,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 |---|---|
 | "make a video" / explainer / promo / social cut / demo reel / testimonial / case study video | `video-director` |
 | "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
+| "/wayfinder" / plan an effort too big for one agent session / "too much fog to spec directly" / chart a map of decision tickets on the issue tracker (upstream of `/spm`) | `wayfinder` |
 | "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
 | "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
 | "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |

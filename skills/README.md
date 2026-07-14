@@ -187,6 +187,12 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [pi-integration](pi-integration/SKILL.md) — Bridge TAO to pi-mono runtime for multi-provider support.
 
 ## Process / Planning Gates
+- [wayfinder](wayfinder/SKILL.md) — (/wayfinder) Chart an effort too big for one agent session as a shared map of decision tickets on the issue tracker; resolve one at a time until the way is clear. Sits upstream of /spm — run it when there's too much fog to spec directly. From mattpocock/skills.
+  - [grilling](grilling/SKILL.md) — Interview the user relentlessly, one question at a time, until a shared understanding is reached. Wayfinder's default HITL ticket type; also usable standalone. _(distinct from `grill-me` / `grill-with-docs`)_
+  - [domain-modeling](domain-modeling/SKILL.md) — Build/sharpen a project's ubiquitous language and record ADRs (formats in `ADR-FORMAT.md` / `CONTEXT-FORMAT.md`). Paired with grilling when charting a map's destination.
+  - [research](research/SKILL.md) — Spin up a background agent to investigate a question against primary sources and capture findings as a repo Markdown file. Wayfinder's AFK research ticket type.
+  - [prototype](prototype/SKILL.md) — Build a throwaway prototype (state model / logic / UI — see `LOGIC.md`, `UI.md`) to answer a design question. Wayfinder's prototype ticket type.
+  - [setup-matt-pocock-skills](setup-matt-pocock-skills/SKILL.md) — (/setup-matt-pocock-skills) One-shot per-repo config for these skills: issue tracker (GitHub / GitLab / local-markdown), triage labels, domain-doc layout. Run once before wayfinding a new repo; defaults to a local-markdown tracker under `.scratch/`.
 - [spm](spm/SKILL.md) — Senior Project Manager command (/spm). Use before implementation to turn a rough task, feature, bug, idea, ticket, PR…
 - [judge](judge/SKILL.md) — Mandatory pre-build challenge gate (/judge).
 - [grill-me](grill-me/SKILL.md) — Run a relentless one-question-at-a-time interview on a sketch or plan until every branch of the decision tree resolves…

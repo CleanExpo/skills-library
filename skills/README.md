@@ -1,6 +1,6 @@
 # Skills Catalog — Full Inventory
 
-Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (236 skills, regenerated 2026-07-06, audited + re-filed 2026-07-14). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
+Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (239 skills, regenerated 2026-07-06, audited + re-filed 2026-07-14, count refreshed 2026-07-15). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
 
 ## Marketing (entry: `marketing-orchestrator`)
 - [nexus-copywriter](nexus-copywriter/SKILL.md) — Fable-5 estate-wide content-quality GATE for any client-/public-facing words (post, article, email, landing/ad copy, video script, thought-leadership). Distilled from Synthex senior-copywriter v0.3: sourced+evidence-tagged claims, active-voice CTAs, falsifiable conversion hypothesis + kill threshold, show-the-working, NEVER-list self-audit. Drafts to standard; brand-guardian is the final mechanical gate.

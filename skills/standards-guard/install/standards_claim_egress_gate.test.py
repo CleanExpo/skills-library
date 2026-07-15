@@ -29,6 +29,8 @@ CASES = [
     ("absence claim via social", social("Just confirming: S520 never mentions ozone or hydroxyl anywhere."), True),
     ("positive fabrication via browser", browser("S520 mandates hydroxyl generators as the primary antimicrobial control on every job."), True),
     ("fabricated section via browser", browser("Under S520 §14.2, ozone fogging is prohibited in occupied structures."), True),
+    ("false count claim via social", social("For the record, S520 references ozone only twice, both as cautions."), True),
+    ("legit nominative with soft verb", browser("Aligned to ANSI/IICRC S500:2021 and covering the full water-damage workflow, our course is current."), False),
     ("corrected true claim via browser", browser("The IICRC S520 has a section for these machines. S520 §9 covers ozone and hydroxyl generators as supplementary tools, only after source removal."), False),
     ("legit nominative via browser", browser("Our CARSI courses are aligned to ANSI/IICRC S500:2021 and cover the full remediation workflow."), False),
     ("non-publish browser click", {"tool_name": "mcp__claude-in-chrome__computer", "tool_input": {"action": "left_click", "coordinate": [10, 10]}}, False),

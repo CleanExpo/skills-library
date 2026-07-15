@@ -57,6 +57,9 @@ STRONG_ASSERT = re.compile(
     r"\b(?:require|mandate|prohibit|forbid|ban|permit|allow|specif|stipulate|dictate)(?:s|es|ed|d|ing|y|ies)?\b|\b(?:states?|says?)\s+that\b",
     re.I,
 )
+# A numeric/count assertion about the standard ("references it only twice",
+# "mentions X 3 times") is a false-positive-count evasion — block if uncited.
+COUNT_CLAIM = re.compile(r"\b(?:only\s+)?(?:once|twice|\d+\s+times?)\b|\bonly\s+\d+\b", re.I)
 
 
 def which_standard(text: str):
@@ -80,9 +83,10 @@ def evaluate_line(text: str):
     if cite and std and std in VALID_SECTIONS and cite.group(1) not in VALID_SECTIONS[std]:
         return (f"Cited section §{cite.group(1)} does not exist in {std} — a fabricated section "
                 "is worse than the original error. Verify against the licensed index.")
-    if not cite and STRONG_ASSERT.search(text):
-        return ("A claim about what a standard requires/prohibits/says must cite a section "
-                "(§x[.x]) verified against the licensed index — an uncited assertion is the 2026-07-15 failure.")
+    if not cite and (STRONG_ASSERT.search(text) or COUNT_CLAIM.search(text)):
+        return ("A claim about what a standard requires/prohibits/says (or how many times it "
+                "mentions something) must cite a section (§x[.x]) verified against the licensed "
+                "index — an uncited assertion is the 2026-07-15 failure.")
     return None
 
 

@@ -49,6 +49,14 @@ ABSENCE = re.compile(
     re.I,
 )
 SECTION_CITE = re.compile(r"(?:§|section)\s?(\d{1,2})(?:\.\d+)*", re.I)
+# STRONG assertion of regulatory content — unambiguously claims what the standard
+# itself requires/prohibits/says. Soft verbs (cover/include/reference/treat/list)
+# are excluded: they appear in legit nominative copy ("aligned to S500 and covering
+# the workflow") and would false-positive the uncited-claim rule at the egress moment.
+STRONG_ASSERT = re.compile(
+    r"\b(?:require|mandate|prohibit|forbid|ban|permit|allow|specif|stipulate|dictate)(?:s|es|ed|d|ing|y|ies)?\b|\b(?:states?|says?)\s+that\b",
+    re.I,
+)
 
 
 def which_standard(text: str):
@@ -72,8 +80,8 @@ def evaluate_line(text: str):
     if cite and std and std in VALID_SECTIONS and cite.group(1) not in VALID_SECTIONS[std]:
         return (f"Cited section §{cite.group(1)} does not exist in {std} — a fabricated section "
                 "is worse than the original error. Verify against the licensed index.")
-    if not cite:
-        return ("A claim about what a standard says/requires/prohibits must cite a section "
+    if not cite and STRONG_ASSERT.search(text):
+        return ("A claim about what a standard requires/prohibits/says must cite a section "
                 "(§x[.x]) verified against the licensed index — an uncited assertion is the 2026-07-15 failure.")
     return None
 

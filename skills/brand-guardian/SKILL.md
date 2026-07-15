@@ -104,6 +104,7 @@ Run against the spec at `~/2nd Brain/2nd Brain/Wiki/nexus-human-voice-2026-05-11
 [ ] Pricing mentioned matches current pricing (verify against wiki)
 [ ] No hallucinated client names, case studies, or testimonials
 [ ] No outdated regulatory references (IICRC, AICLA standards only if current)
+[ ] STANDARDS CLAIMS (MUST — 2026-07-15 incident): any claim about what a named standard (IICRC S500/S520/…, AS/NZS) says/omits is verified against the owner's LICENSED index (RestoreAssist `lib/standards/*.ts` + Drive RAG), NEVER a web scrape. ABSENCE claims ("the standard doesn't mention X") are BANNED; positive claims cite a section that exists. Run `verify:standards-claim` and require human sign-off before publish. HOLD on any uncited/absence standards claim.
 [ ] Technology claims match actual product state (not roadmap features)
 [ ] Competitor mentions are accurate — no false comparisons
 [ ] Date references are correct relative to current date

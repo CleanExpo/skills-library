@@ -1,6 +1,6 @@
 # Skills Catalog — Full Inventory
 
-Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (239 skills, regenerated 2026-07-06, audited + re-filed 2026-07-14, count refreshed 2026-07-15). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
+Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (243 skills, regenerated 2026-07-06, audited + re-filed 2026-07-14, count refreshed 2026-07-15). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
 
 ## Marketing (entry: `marketing-orchestrator`)
 - [nexus-copywriter](nexus-copywriter/SKILL.md) — Fable-5 estate-wide content-quality GATE for any client-/public-facing words (post, article, email, landing/ad copy, video script, thought-leadership). Distilled from Synthex senior-copywriter v0.3: sourced+evidence-tagged claims, active-voice CTAs, falsifiable conversion hypothesis + kill threshold, show-the-working, NEVER-list self-audit. Drafts to standard; brand-guardian is the final mechanical gate.
@@ -17,6 +17,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [marketing-seo-researcher](marketing-seo-researcher/SKILL.md) — Performs keyword research, search-intent classification, SERP analysis, and content-gap discovery for a brand or topic…
 - [brand-ambassador](brand-ambassador/SKILL.md) — Generate brand-consistent content, copy, and messaging aligned with Pi-CEO tone and values.
 - [output-tournament](output-tournament/SKILL.md) — Use when a creative brief has multiple plausible directions and picking wrong is costly — landing-page hero copy, taglines, headlines, hooks, video concepts, design directions.
+- [content-cascade](content-cascade/SKILL.md) — Repurposes one published brand video into blog + LinkedIn + X drafts from its transcript, per-brand per-format voice via `nexus-copywriter`; drafts to vault `Briefs/`, publish founder-gated. Video→writing only; sibling of `nexus-viral` (idea→8 video cuts).
 
 ## SEO / GEO (entry: `seo`)
 - [seo](seo/SKILL.md) — Full SEO toolkit for Claude Code, powered by the DataForSEO API.
@@ -106,6 +107,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 ## Empire-Ops
 - [nexus-recall](nexus-recall/SKILL.md) — The estate's wiki-first RECALL GATE. Before answering/researching/planning any task, deterministically pulls grounding from the 2nd-Brain vault via `brain.js find` (scores every estate index, opens the one best section), cites it, and only reaches external on a genuine miss (which self-heals the index). Fable-5: cheap-first, context-lean. Wired into nexus G2. Read-gate counterpart to `nexus-copywriter`.
 - [empire-status](empire-status/SKILL.md) — Instant empire status snapshot. Queries Pi-CEO, Supabase, Linear, and Hermes to produce a 30-second executive briefing…
+- [inbox-triage](inbox-triage/SKILL.md) — Morning Gmail triage: buckets last 24h into leads/urgent/warm/partners/meetings/noise, researches real leads to a GO/NO-GO + drafted reply, writes a one-glance brief to vault `Briefs/`. Draft-only — send stays founder-gated.
 - [ceo-board](ceo-board/SKILL.md) — Transform uncertainty into decisions through structured board deliberation.
 - [evidence-board](evidence-board/SKILL.md) — Answer a question or frame a decision with MULTIPLE evidence-backed viewpoints instead of a single verdict.
 - [pm-core](pm-core/SKILL.md) — PM-Core — the first autonomous execution agent.
@@ -149,6 +151,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 ## Orchestration & Tiers
 - [pantheon](pantheon/SKILL.md) — Council of sourced minds: graded-citation persona emulations deliberate (blind → grill-me cross-exam → judge chairman) into a dissent-preserving, ACH-based verdict. Convene gate keeps trivial questions out.
 - [forge](forge/SKILL.md) — Verdict → skill: 8 gated phases (new-spec gate, eval-first, OWASP scanner + AI-BOM, quarantine registration). Human promotes; forge never self-registers.
+- [build-tournament](build-tournament/SKILL.md) — Compete-mode for BUILT artifacts (Angela Jiang pattern): 3 isolated persona contestants (operator/strategist/skeptic) each build the full artifact in worktrees, a blind judge scores against a pre-declared rubric, champion revised with judge feedback + grafts from losers. High-stakes builds only; sibling of `output-tournament` (creative variants).
 - [tier-orchestrator](tier-orchestrator/SKILL.md) — The orchestrator plans, decomposes briefs, and delegates to lower tiers.
 - [tier-architect](tier-architect/SKILL.md) — Design tier configurations - which models for which roles.
 - [tier-worker](tier-worker/SKILL.md) — Workers execute discrete, well-scoped tasks quickly.
@@ -268,6 +271,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [wiki-ingest](wiki-ingest/SKILL.md) — Ingest current session learnings into the Brain-1 wiki at ~/2nd Brain/2nd Brain/Wiki/.
 - [wiki-growth](wiki-growth/SKILL.md) — Senior-review-board audit of the 2nd Brain vault — challenge shortlisted ideas, assign dispositions, route survivors to…
 - [wiki-lint](wiki-lint/SKILL.md) — Weekly health check for the Brain-1 wiki.
+- [daily-intel-brief](daily-intel-brief/SKILL.md) — Morning breadth sweep: GitHub trending (3 windows via gh api), X + web headlines (Exa-first fallback ladder), YouTube momentum ranked by views-vs-subs, into one dated vault brief with ≤3 deeper-look handoffs (`deep-loop`/`nlm-skill`). Raw linked signal over analysis; failed lanes reported, never padded.
 - [wiki-query](wiki-query/SKILL.md) — Query the Brain-1 wiki before hitting external research.
 - [source-ingest](source-ingest/SKILL.md) — Capture real, credible data from authoritative sites into the 2nd-Brain vault Sources/ library so it can be cited by…
 - [apify-research-connector](apify-research-connector/SKILL.md) — Use when a project needs Apify-powered web, social, SERP, marketplace, or competitor research with credential, compliance, and dataset controls.

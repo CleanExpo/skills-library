@@ -80,10 +80,19 @@ def evaluate_line(text: str):
                 "table-of-contents index. State what the standard DOES say, cited by section.")
     cite = SECTION_CITE.search(text)
     std = which_standard(text)
-    if cite and std and std in VALID_SECTIONS and cite.group(1) not in VALID_SECTIONS[std]:
-        return (f"Cited section §{cite.group(1)} does not exist in {std} — a fabricated section "
-                "is worse than the original error. Verify against the licensed index.")
-    if not cite and (STRONG_ASSERT.search(text) or COUNT_CLAIM.search(text)):
+    asserts = bool(STRONG_ASSERT.search(text) or COUNT_CLAIM.search(text))
+    if cite:
+        top = str(int(cite.group(1)))  # normalise §09 -> "9"
+        if std and std in VALID_SECTIONS:
+            if top not in VALID_SECTIONS[std]:
+                return (f"Cited section §{cite.group(1)} does not exist in {std} — a fabricated "
+                        "section is worse than the original error. Verify against the licensed index.")
+        elif asserts:
+            # cite present but no verifiable standard (unnamed, or unsupported like S540)
+            return ("A cited section could not be verified — name the standard (S500/S520) and cite "
+                    "a section that exists in the licensed index. An unverifiable citation is the 2026-07-15 failure.")
+        return None
+    if asserts:
         return ("A claim about what a standard requires/prohibits/says (or how many times it "
                 "mentions something) must cite a section (§x[.x]) verified against the licensed "
                 "index — an uncited assertion is the 2026-07-15 failure.")

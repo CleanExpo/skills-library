@@ -67,7 +67,15 @@ folders so agents read the index first instead of keyword-matching. Idempotent;
 preserves hand-authored indexes (those lacking the `okf:generated` marker).
 
 ```bash
-python3 ~/pi-seo-workspace/unite-group/apps/workspace/scripts/okf-index.py "$HOME/2nd Brain/2nd Brain"
+python3 "$HOME/2nd Brain/2nd Brain/_system/okf-index.py" "$HOME/2nd Brain/2nd Brain"
+```
+
+After regenerating, revert date-only churn so the commit stays surgical — keep only
+indexes whose content changed:
+
+```bash
+git diff --numstat | awk '$1==1 && $2==1 {print substr($0, index($0,$3))}' | tr -d '"' \
+  | while IFS= read -r f; do git checkout -- "$f"; done
 ```
 
 ## Step 7: Sync to Supabase corpus

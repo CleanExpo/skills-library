@@ -29,6 +29,13 @@ if [ -f "$DEST/skills/forge/install/install-evidence-gate.py" ]; then
     echo "note: evidence-gate hook install skipped (see message above)"
 fi
 
+# Standards-claim egress interlock — PreToolUse gate that fails closed on an
+# unverified standards claim in a publish tool-call (2026-07-15 CARSI incident).
+if [ -f "$DEST/skills/standards-guard/install/install-standards-egress-gate.py" ]; then
+  python3 "$DEST/skills/standards-guard/install/install-standards-egress-gate.py" || \
+    echo "note: standards-egress-gate install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

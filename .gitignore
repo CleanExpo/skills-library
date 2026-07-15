@@ -7,6 +7,8 @@
 !skills/**
 skills/deprecated/
 skills/in-progress/
+# nested third-party git clone (garrytan/gstack) — must not sync as a gitlink
+skills/gstack/
 
 # Skill-local secrets, venvs, caches, generated output (RA-6870)
 skills/**/.env

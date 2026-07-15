@@ -5,9 +5,9 @@ description: >
   to a client or merges to main. Accepts code PRs, content pieces, SEO reports,
   and design outputs. Returns PASS or FAIL with specific, actionable reasons.
   Updates the board_mandates ci_status field on completion.
-  Model: claude-sonnet-4-6 (quality gate — standard tier)
+  Model: claude-sonnet-5 (quality gate — standard tier)
 allowed-tools: Bash, Read, Write
-model: claude-sonnet-4-6
+model: claude-sonnet-5
 ---
 
 # QA Lead — Quality Gate Agent

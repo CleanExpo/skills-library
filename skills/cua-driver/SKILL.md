@@ -63,6 +63,8 @@ initiate a transfer. Always have the user perform that step themselves.
 
 ## Loading the tools
 
-If `mcp__computer-use__*` tools appear in the deferred-tools list rather than
+The server is registered in Claude Code as `cua-driver`, but the harness maps it
+to the reserved `computer-use` namespace, so the tools surface as
+`mcp__computer-use__*`. If they appear in the deferred-tools list rather than
 already loaded, fetch the whole set in one call — `ToolSearch({query: "computer-use",
 max_results: 30})` — rather than one-by-one `select:` lookups.

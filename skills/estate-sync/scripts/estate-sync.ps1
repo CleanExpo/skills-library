@@ -1,4 +1,4 @@
-# estate-sync (Windows) — propagate skills-library updates in BOTH directions.
+﻿# estate-sync (Windows) - propagate skills-library updates in BOTH directions.
 # Runs via Task Scheduler every 15 min (install-task.ps1). Trunk-based: main only;
 # feature branches are fetched but never disturbed. Conflicts abort + skip push.
 $ErrorActionPreference = 'Continue'
@@ -13,12 +13,12 @@ git fetch origin main --quiet 2>> $log
 if ($LASTEXITCODE -ne 0) { Log 'FAIL: fetch'; exit 1 }
 
 $branch = git branch --show-current
-if ($branch -ne 'main') { Log "skip: on branch $branch (session working) — fetched only"; exit 0 }
+if ($branch -ne 'main') { Log "skip: on branch $branch (session working) - fetched only"; exit 0 }
 
 git pull --rebase --autostash origin main --quiet 2>> $log
 if ($LASTEXITCODE -ne 0) {
   git rebase --abort 2>$null
-  Log 'CONFLICT: pull --rebase failed — manual reconcile needed; push skipped'
+  Log 'CONFLICT: pull --rebase failed - manual reconcile needed; push skipped'
   exit 1
 }
 

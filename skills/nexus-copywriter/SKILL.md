@@ -52,6 +52,16 @@ client- or public-facing words that skipped it.
 - **NEVER** write feature-list paragraphs — every benefit connects to a job-to-be-done the evidence supports.
 - **NEVER** assert an unverified claim — reference the gap by tag; `[UNCONFIRMED]`/placeholder data uses
   directional language, never a hard number stated as fact.
+- **NEVER** claim what a named standard (IICRC S500/S520/…, AS/NZS, an EPA/Safe-Work reg) does, doesn't,
+  or how often it mentions something — including any "the standard doesn't say / never mentions / zero
+  occurrences / §x.x says" claim — unless verified against the owner's **LICENSED source of truth**
+  (Drive RAG + `RestoreAssist/lib/standards/*.ts`), NEVER a web scrape or trade-press paraphrase.
+  **ABSENCE claims are banned** (a table-of-contents index can't prove absence); positive claims must
+  cite a section that **exists** in the licensed index. A standards claim tagged `[UNCONFIRMED]`/
+  `[INFERENCE]` is auto-reject. Publishing a brand standards claim is an **L2 / human-sign-off** action
+  ([[autonomy-ladder]]) — run the pre-publish gate (`verify:standards-claim`) and get sign-off, never an
+  un-gated autonomous keystroke. (Origin: 2026-07-15 near-miss — a scraped "S520 never mentions ozone/
+  hydroxyl" almost shipped as a CARSI post; S520:2024 §9.1.7 names both. See [[standards_claims_verify_licensed_source]].)
 - **NEVER** open a first-line surface with a title, greeting, or vague promise — the opener is a hook
   (promise + curiosity gap) or it routes back (run the 6 hook-killers in the self-audit).
 - **NEVER** use US/UK spelling where the brand is Australian English (colour · organise · recognise ·

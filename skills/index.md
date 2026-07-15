@@ -70,3 +70,4 @@ Vercel prod incidents: `vercel-prod-debug` — "production is down" / all `/api`
 - External connections (APIs / CLIs / MCPs / credential locations): `~/.claude/skills/library/connections.md` — read on demand.
 - Catalog hygiene rules (3-place rule, lifecycle buckets): `~/.claude/skills/CLAUDE.md`.
 - Maintained on consolidation events, not per-skill-edit. 200-line soft cap on SKILL.md per [[feedback-tight-code]].
+- **`updated:` date convention** — the frontmatter `updated:` reflects the last time this router or the README catalog was reconciled (new entry-point, deprecation, or a count/date refresh), NOT every skill body edit. Bump it whenever you change a router row or the README skill count.

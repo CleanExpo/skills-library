@@ -15,6 +15,16 @@
 # required — git will not descend into an ignored directory to find an unignored file.
 !.github/
 !.github/**
+# Session handoffs. The /session-handoff -> /resume-from-handoff pair is a cross-machine
+# contract, and a handoff that cannot sync cannot be resumed anywhere but the box that wrote
+# it — which is this file's recurring bug (FABLE_PLAYBOOK.md, hooks/, .github/, absolute
+# symlinks). Found 2026-07-16 by /session-handoff writing a report that could never reach the
+# Mini. All three lines are required: `*` matches at every level, and git will not descend into
+# an ignored directory, so each parent must be unignored before its contents can be.
+# Scoped to session-handoffs only — the rest of docs/ stays ignored by default.
+!docs/
+!docs/session-handoffs/
+!docs/session-handoffs/**
 !skills/
 !skills/**
 skills/deprecated/

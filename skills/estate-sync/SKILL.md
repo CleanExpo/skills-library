@@ -44,3 +44,5 @@ The agent only ever touches `~/.claude` on `main`. It never force-pushes, never 
 remote branches, never resolves conflicts autonomously, and never syncs untracked paths
 (the allowlist gitignore is the contract). Product repos are NOT its business — they
 ship via PRs and merge lanes.
+
+<!-- sync-liveness-probe -->

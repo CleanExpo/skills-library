@@ -17,7 +17,10 @@ if (-not $k) {
 if (-not $k) { Write-Error "No OpenRouter key found"; exit 1 }
 
 if (-not (Test-Path $Path)) { Write-Error "No such file: $Path"; exit 1 }
-$code = Get-Content $Path -Raw
+# -Encoding UTF8 is load-bearing: PS 5.1's Get-Content defaults to the ANSI codepage for
+# BOM-less files, which mojibakes em dashes/emoji/curly quotes before the reviewer sees them
+# and produces phantom "garbled characters" findings.
+$code = Get-Content $Path -Raw -Encoding UTF8
 
 $sys = @"
 You are a senior engineer doing adversarial code review. You did NOT write this code.

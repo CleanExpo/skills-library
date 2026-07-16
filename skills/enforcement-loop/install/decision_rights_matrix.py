@@ -13,14 +13,13 @@ response. Includes:
      violations.jsonl — so the controller sees its own recent failure
      mode at the top of every turn, not just on memory load.
 
-Stdlib only. Output goes to stdout, prefixed with the additionalContext
-schema Claude Code accepts.
+Stdlib only. Output goes to stdout using Claude Code's current
+hookSpecificOutput/additionalContext schema.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -41,7 +40,12 @@ You OWN these decisions — make the call, do not ask Phill:
   - Whether to update wiki / memory after a learning (always update; never ask)
   - Whether to push a branch with completed work (push; never ask "should I push?")
   - Whether to draft an email/document (draft it; surface for Send, don't ask whether to draft)
-  - Sequencing of independent next-steps when one is obviously highest-leverage
+  - Sequencing of the sub-steps WITHIN the task you were asked to do
+
+Hand back when the asked task is done. Finishing the requested task is a stop signal:
+report the outcome and return control. Do NOT auto-chain into the next backlog item,
+open new scope, or start unrequested work without a fresh instruction. (Owning a
+decision means not asking permission for it — it does not mean inventing more work.)
 
 You ESCALATE to Board (not to Phill directly) for:
   - Strategic substrate changes (e.g. migrate Anthropic primary, drop a portfolio business)
@@ -159,7 +163,12 @@ def main() -> int:
     # Claude Code reads stdout JSON on UserPromptSubmit hooks
     sid = _current_session_id()
     additional = DRM + _violation_summary() + _pending_rewrite(sid)
-    out = {"additionalContext": additional}
+    out = {
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": additional,
+        }
+    }
     sys.stdout.write(json.dumps(out))
     sys.stdout.flush()
     return 0

@@ -91,7 +91,7 @@ def review(role: str, draft: str, timeout_s: int = 60) -> dict:
     prompt = REVIEWER_PROMPTS[role] + "\n\n--- CANDIDATE DRAFT ---\n\n" + draft[:30000] + "\n\n--- END DRAFT ---"
     try:
         result = subprocess.run(
-            ["claude", "--print", "--model", "claude-haiku-4-5-20251001"],
+            ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001"],
             input=prompt, capture_output=True, text=True,
             timeout=timeout_s,
             env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1"},

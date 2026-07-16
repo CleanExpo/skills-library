@@ -32,6 +32,11 @@ import tempfile
 from pathlib import Path
 
 SRC = Path(__file__).parent
+# skills/enforcement-loop/install/ -> repo root. Sabotages address code by
+# repo-relative dir so this harness can guard any suite in the estate, not just
+# the one it happens to live next to.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+INSTALL_DIR = "skills/enforcement-loop/install"
 
 SABOTAGES = [
     {
@@ -85,6 +90,21 @@ SABOTAGES = [
                 '    return {"reviewer": role, "verdict": "NO", "confidence": "low",\n'
                 '            "reason": "sabotage"}\n'),
     },
+    {
+        # Reverts the 2026-07-16 fix. Proves the estate-sync suite actually
+        # catches the ORIGINAL hazard rather than merely agreeing with the patch:
+        # the 15-min timer auto-pushing a half-written workflow, which then
+        # EXECUTES on main.
+        "name": "estate-sync:auto-pushes-workflows",
+        "why": "the unattended 15-minute sync commits a mid-edit workflow to main, "
+               "where it runs — nobody decided it was ready",
+        "dir": "skills/estate-sync/scripts",
+        "target": "estate-sync.sh",
+        "suite": "test_estate_sync.py",
+        "must_catch": "t1_workflow_edit_is_not_auto_pushed",
+        "old": 'if ! git diff --cached --quiet -- .github 2>/dev/null; then',
+        "new": 'if false; then',
+    },
 ]
 
 
@@ -94,8 +114,8 @@ def run_one(sab: dict) -> tuple[bool, str]:
     control_held is True when the suite correctly went RED.
     """
     with tempfile.TemporaryDirectory() as d:
-        work = Path(d) / "install"
-        shutil.copytree(SRC, work)
+        work = Path(d) / "work"
+        shutil.copytree(REPO_ROOT / sab.get("dir", INSTALL_DIR), work)
 
         target = work / sab["target"]
         src = target.read_text()

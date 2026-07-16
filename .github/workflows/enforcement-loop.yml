@@ -21,11 +21,13 @@ on:
     branches: [main]
     paths:
       - 'skills/enforcement-loop/install/**'
+      - 'skills/estate-sync/scripts/**'
       - 'bootstrap.sh'
       - '.github/workflows/enforcement-loop.yml'
   pull_request:
     paths:
       - 'skills/enforcement-loop/install/**'
+      - 'skills/estate-sync/scripts/**'
       - 'bootstrap.sh'
       - '.github/workflows/enforcement-loop.yml'
   workflow_dispatch:
@@ -45,6 +47,20 @@ jobs:
 
       - name: Reviewer fail-closed contract
         run: python3 skills/enforcement-loop/install/test_reviewer.py
+
+      # estate-sync.sh is a zsh script (#!/bin/zsh) and ubuntu-latest ships
+      # without zsh. Run it under bash instead and the test would exercise a
+      # different interpreter than production — a green that proves nothing
+      # about the real script.
+      - name: Install zsh (estate-sync.sh is zsh, not bash)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+
+      # estate-sync pushes to main unattended every 15 minutes. Since .github/
+      # became syncable (2026-07-16), a workflow caught mid-edit by that timer
+      # would land on main and EXECUTE. Drives the real script against a
+      # throwaway bare remote — origin is never touched.
+      - name: estate-sync does not auto-push CI config
+        run: python3 skills/estate-sync/scripts/test_estate_sync.py
 
       # A suite that cannot fail is a green light wired to nothing. This
       # sabotages the code under test and REQUIRES each suite to go red — and

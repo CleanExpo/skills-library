@@ -4,7 +4,10 @@
 # on a feature branch (a session mid-work), it fetches but never disturbs the tree.
 # Fail-safe: any rebase conflict aborts cleanly, logs, and skips the push.
 set -u
-REPO="$HOME/.claude"
+# Overridable for tests only — the LaunchAgent never sets it, so production is
+# unchanged. Without this the script can only be exercised against the real repo,
+# i.e. by pushing to origin/main to find out whether it works.
+REPO="${ESTATE_SYNC_REPO:-$HOME/.claude}"
 LOG="$REPO/logs/estate-sync.log"
 ts() { date '+%d/%m/%Y %H:%M:%S' }
 log() { echo "[$(ts)] $1" >> "$LOG" }
@@ -31,6 +34,20 @@ git add --ignore-removal . 2>>"$LOG"
 git diff --cached --name-only | while read -r f; do
   [ -L "$REPO/$f" ] && git restore --staged "$f" && log "unstaged symlink: $f"
 done
+# Never auto-commit CI config. Files under .github/workflows/ EXECUTE on push, so
+# a workflow caught half-written by this 15-minute timer would both run and land
+# red on main — and would do it unattended, with no human having decided the
+# change was ready. CI changes must be deliberate.
+# Asymmetric on purpose: the pull --rebase above still brings .github DOWN, so
+# other machines receive workflows automatically. Only the unattended PUSH of
+# local work-in-progress is suppressed. Logged, never silent — otherwise a real
+# .github edit would sit dirty forever with no explanation.
+# (.github/ was gitignored until 2026-07-16; unignoring it to add CI is what made
+# this reachable.)
+if ! git diff --cached --quiet -- .github 2>/dev/null; then
+  git restore --staged .github 2>>"$LOG"
+  log "skipped .github (CI config must be committed deliberately, not auto-synced)"
+fi
 if ! git diff --cached --quiet; then
   git commit --quiet -m "chore(sync): $(hostname -s) auto-sync $(ts)" 2>>"$LOG"
   log "committed local changes"

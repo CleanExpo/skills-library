@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Positive control for the enforcement-loop test suites.
+
+WHY. A test suite that cannot fail is not a gate — it is a green light wired to
+nothing. Per the estate doctrine: "a null result is not evidence until you have
+proven your check can return non-null; 0 findings from a broken query looks
+exactly like 0 findings from a clean system."
+
+So: deliberately sabotage the code under test, and REQUIRE the suite to go red.
+If a sabotaged build passes, the suite is broken and every green it ever emitted
+was worthless. That is the failure this file exists to catch.
+
+Each sabotage below is a real regression someone could plausibly ship, paired
+with the test that must catch it. Anchors are asserted present before patching,
+so a refactor that moves the code fails loudly here rather than silently
+disarming the control.
+
+This lives in Python, not in workflow YAML, on purpose: the sabotages embed
+multi-line source with significant leading whitespace, which a YAML block scalar
+mangles (it terminated the string and broke the workflow — 2026-07-16).
+
+Usage:  python3 positive_control.py          # run every sabotage
+Stdlib only, no pytest.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SRC = Path(__file__).parent
+
+SABOTAGES = [
+    {
+        "name": "installer:clobber",
+        "why": "installer overwrites an existing hook — would destroy the canonical "
+               "machine's battle-tested loop on next bootstrap",
+        "target": "install-enforcement-loop.py",
+        "suite": "test_install_enforcement_loop.py",
+        "must_catch": "t3_copy_if_absent",
+        "old": "if os.path.exists(dst):",
+        "new": "if False:",
+    },
+    {
+        "name": "installer:unwired",
+        "why": "hooks copied but never registered — a fresh machine looks installed "
+               "but no gate ever fires",
+        "target": "install-enforcement-loop.py",
+        "suite": "test_install_enforcement_loop.py",
+        "must_catch": "t1_fresh_install",
+        "old": '    ("Stop", "hooks/Stop/03_quality_gate.py"),\n',
+        "new": "",
+    },
+    {
+        "name": "reviewer:fail-open-on-garbage",
+        "why": "model returns garbage and the reviewer silently APPROVES — the "
+               "controller goes unchecked while appearing supervised",
+        "target": "reviewer.py",
+        "suite": "test_reviewer.py",
+        "must_catch": "t1_non_json_output",
+        "old": '"reason": "reviewer returned non-JSON output",\n                "_error": "non-json"',
+        "new": '"reason": "reviewer returned non-JSON output", "verdict": "PASS",\n                "_error": "non-json"',
+    },
+    {
+        "name": "reviewer:fail-open-on-timeout",
+        "why": "a hung reviewer becomes a PASS — slow drafts sail through unreviewed",
+        "target": "reviewer.py",
+        "suite": "test_reviewer.py",
+        "must_catch": "t4_timeout",
+        "old": '"reason": f"reviewer timeout after {timeout_s}s", "_error": "timeout"',
+        "new": '"reason": f"timeout", "verdict": "PASS", "_error": "timeout"',
+    },
+    {
+        "name": "reviewer:always-no",
+        "why": "reviewer can never approve anything. Every fail-closed test would "
+               "pass VACUOUSLY against this; only the positive control catches it",
+        "target": "reviewer.py",
+        "suite": "test_reviewer.py",
+        "must_catch": "t7_valid_pass_passes",
+        "old": "def review(role: str, draft: str, timeout_s: int = 60) -> dict:\n",
+        "new": ("def review(role: str, draft: str, timeout_s: int = 60) -> dict:\n"
+                '    return {"reviewer": role, "verdict": "NO", "confidence": "low",\n'
+                '            "reason": "sabotage"}\n'),
+    },
+]
+
+
+def run_one(sab: dict) -> tuple[bool, str]:
+    """Apply one sabotage in a temp copy; return (control_held, detail).
+
+    control_held is True when the suite correctly went RED.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        work = Path(d) / "install"
+        shutil.copytree(SRC, work)
+
+        target = work / sab["target"]
+        src = target.read_text()
+        if sab["old"] not in src:
+            return False, (f"ANCHOR MISSING in {sab['target']} — {sab['name']} could not be "
+                           f"applied. The code was refactored and this control is disarmed. "
+                           f"Fix the anchor.")
+        target.write_text(src.replace(sab["old"], sab["new"], 1))
+
+        r = subprocess.run(
+            [sys.executable, str(work / sab["suite"])],
+            capture_output=True, text=True, timeout=180,
+        )
+        if r.returncode == 0:
+            return False, (f"suite PASSED on sabotaged code — {sab['suite']} is broken and "
+                           f"proves nothing.\n{r.stdout[-500:]}")
+        if sab["must_catch"] not in r.stdout:
+            return False, (f"suite went red, but {sab['must_catch']} was not the test that "
+                           f"caught it — the control may be firing for the wrong reason.\n"
+                           f"{r.stdout[-500:]}")
+        return True, f"caught by {sab['must_catch']}"
+
+
+def main() -> int:
+    print(f"positive control: {len(SABOTAGES)} sabotages\n")
+    failures = []
+    for sab in SABOTAGES:
+        held, detail = run_one(sab)
+        if held:
+            print(f"OK    {sab['name']}\n        {detail}")
+        else:
+            print(f"BROKEN {sab['name']}\n        why it matters: {sab['why']}\n        {detail}")
+            failures.append(sab["name"])
+    print(f"\n{len(SABOTAGES) - len(failures)}/{len(SABOTAGES)} controls held")
+    if failures:
+        print("\nA broken positive control means the test suite's greens are worthless.")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

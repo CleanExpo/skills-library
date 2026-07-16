@@ -25,6 +25,13 @@
 !docs/
 !docs/session-handoffs/
 !docs/session-handoffs/**
+# The gate runner both handoff skills have named as their Phase 0 since they were written — and
+# which, until 2026-07-16, did not exist. `scripts/` was never unignored, so the deny-all `*`
+# above meant the repo structurally could not hold it, and every /session-handoff silently took
+# the skills' "script absent" fallback instead. Eighth instance of the same bug as .github/ and
+# docs/session-handoffs/ above. Both lines required, for the reason stated at line 22.
+!scripts/
+!scripts/**
 !skills/
 !skills/**
 skills/deprecated/

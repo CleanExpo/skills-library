@@ -48,6 +48,14 @@ jobs:
       - name: Reviewer fail-closed contract
         run: python3 skills/enforcement-loop/install/test_reviewer.py
 
+      # A tracked symlink with an absolute target encodes one machine's home into
+      # a file that syncs everywhere — it resolves on that box and dangles on the
+      # rest, while git propagates the breakage. Two such links (/Users/phill-mac
+      # /Developer/*) shipped for months. Only absoluteness is decidable here; CI
+      # has no sibling repos, so every link legitimately dangles on the runner.
+      - name: No tracked absolute symlinks
+        run: python3 skills/estate-sync/scripts/test_symlinks.py
+
       # estate-sync.sh is a zsh script (#!/bin/zsh) and ubuntu-latest ships
       # without zsh. Run it under bash instead and the test would exercise a
       # different interpreter than production — a green that proves nothing

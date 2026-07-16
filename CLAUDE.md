@@ -13,6 +13,7 @@ Rule 12 is the one that matters most: **ground every progress claim in a tool re
 Two corollaries, learned the hard way:
 - **A null result is not evidence until you have proven your check can return non-null.** Run a positive control first. `0 findings` from a broken query looks exactly like `0 findings` from a clean system.
 - **Shipped is not observed.** A merged fix is a hypothesis until it has run and you have read its output.
+- **Wired is not synced.** Enforcement that runs on one machine may be absent on another. `~/.claude/hooks/` and `settings.json` are gitignored — they do NOT propagate through this repo. A hook only exists on a fresh machine if `bootstrap.sh` installs it (see the enforcement-wiring contract in `AGENTS.md`). Before trusting that a gate is protecting you, confirm it is registered in *this machine's* `settings.json` and prove it fires with a positive control — "the reviewer runs on the Mini" is not evidence it runs here. When the only thing checking the controller is the controller, false-positives are the expected output; wire the external reviewer back in.
 
 `skills/nexus/SKILL.md` states this playbook "is already in context". That is only true because of this import — it previously lived solely in `~/.hermes` (unsynced, one machine), so it loaded nowhere. If you move or rename it, fix `.gitignore:8` and this import together, or the doctrine silently disappears again.
 

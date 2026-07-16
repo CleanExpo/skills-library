@@ -36,6 +36,16 @@ if [ -f "$DEST/skills/standards-guard/install/install-standards-egress-gate.py" 
     echo "note: standards-egress-gate install skipped (see message above)"
 fi
 
+# Four-layer enforcement loop — the reviewer/veto/rewrite hooks (Pi-CEO Board
+# 2026-05-15). Copy-if-absent + idempotent settings wiring, so a machine that
+# already runs the loop (the Mini) is untouched while a fresh one gets it wired.
+# Fixes the 2026-07-16 root cause: hooks/ + settings.json are gitignored and
+# never sync, so enforcement must be INSTALLED here, not assumed present.
+if [ -f "$DEST/skills/enforcement-loop/install/install-enforcement-loop.py" ]; then
+  python3 "$DEST/skills/enforcement-loop/install/install-enforcement-loop.py" || \
+    echo "note: enforcement-loop install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

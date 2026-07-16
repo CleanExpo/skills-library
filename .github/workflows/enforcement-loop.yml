@@ -1,0 +1,67 @@
+name: enforcement-loop
+
+# WHY. The enforcement loop (reviewer/veto) is what checks the controller. It
+# lives in ~/.claude/hooks/, which is gitignored and does NOT sync — so the
+# installer in skills/enforcement-loop/install/ is the ONLY thing that puts the
+# loop on a fresh machine. Before this workflow, the sole evidence that the
+# installer worked was a human running it by hand. When the only thing checking
+# the controller is the controller, false-positives are the expected output.
+#
+# T3 is the gate that matters: it proves the installer cannot overwrite an
+# existing hook, i.e. cannot clobber the canonical machine's battle-tested loop.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/enforcement-loop/install/**'
+      - 'bootstrap.sh'
+      - '.github/workflows/enforcement-loop.yml'
+  pull_request:
+    paths:
+      - 'skills/enforcement-loop/install/**'
+      - 'bootstrap.sh'
+      - '.github/workflows/enforcement-loop.yml'
+  workflow_dispatch:
+
+jobs:
+  installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Installer properties (fresh-install / idempotent / copy-if-absent)
+        run: python3 skills/enforcement-loop/install/test_install_enforcement_loop.py
+
+      # Positive control: a suite that cannot fail is not a gate. Sabotage
+      # copy-if-absent so the installer clobbers an existing hook, and assert
+      # the suite goes RED. If this step ever passes, the tests are broken and
+      # every green above is meaningless.
+      - name: Positive control — prove the suite can fail
+        run: |
+          set -euo pipefail
+          cp -R skills/enforcement-loop/install /tmp/sabotaged
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("/tmp/sabotaged/install-enforcement-loop.py")
+          src = p.read_text()
+          old = "if os.path.exists(dst):"
+          assert old in src, "positive-control anchor missing — installer changed shape"
+          p.write_text(src.replace(old, "if False:", 1))
+          PY
+          if python3 /tmp/sabotaged/test_install_enforcement_loop.py; then
+            echo "::error::Positive control PASSED on a sabotaged installer — the test suite is broken and proves nothing."
+            exit 1
+          fi
+          echo "Positive control OK: sabotaged installer correctly rejected."
+
+      - name: bootstrap.sh invokes the installer
+        run: |
+          set -euo pipefail
+          grep -q 'skills/enforcement-loop/install/install-enforcement-loop.py' bootstrap.sh \
+            || { echo "::error::bootstrap.sh no longer runs the enforcement-loop installer — a fresh machine would silently have no loop."; exit 1; }
+          echo "bootstrap.sh wiring OK."

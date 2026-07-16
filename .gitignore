@@ -2,6 +2,10 @@
 !.gitignore
 !CLAUDE.md
 !AGENTS.md
+# Estate operating doctrine, @imported by CLAUDE.md. Must sync: it previously lived only in
+# ~/.hermes (unsynced, MacBook-only) while nexus/SKILL.md declared it "already in context" —
+# so it loaded on no machine at all.
+!FABLE_PLAYBOOK.md
 !bootstrap.sh
 !skills/
 !skills/**

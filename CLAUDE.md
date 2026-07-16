@@ -4,6 +4,18 @@ Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-s
 
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
 
+## 0. Operating doctrine — always loaded
+
+@FABLE_PLAYBOOK.md
+
+Rule 12 is the one that matters most: **ground every progress claim in a tool result from this session.** Before writing "done", "fixed", "green", or "verified", point at the Bash output, test result, or read that proves it. If something is unverified, say so explicitly — an assertion is not evidence, and "I reasoned it through" is not evidence.
+
+Two corollaries, learned the hard way:
+- **A null result is not evidence until you have proven your check can return non-null.** Run a positive control first. `0 findings` from a broken query looks exactly like `0 findings` from a clean system.
+- **Shipped is not observed.** A merged fix is a hypothesis until it has run and you have read its output.
+
+`skills/nexus/SKILL.md` states this playbook "is already in context". That is only true because of this import — it previously lived solely in `~/.hermes` (unsynced, one machine), so it loaded nowhere. If you move or rename it, fix `.gitignore:8` and this import together, or the doctrine silently disappears again.
+
 ## 1. Think Before Coding
 
 **Don't assume. Don't hide confusion. Surface tradeoffs.**

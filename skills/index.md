@@ -17,6 +17,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
 | "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
 | "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |
+| "verified" / "it's green" / "tests pass" / "done" / "complete" / "fixed" / "shipped" / before marking ANY gate, test or task passing — and before asserting any fact not yet checked against the live system | `proof-discipline` |
 | "/session-handoff" / handoff before stopping/switching/PR/handing to another agent | `session-handoff` |
 | "/resume-from-handoff" / pick up from a prior handoff, verify state, continue | `resume-from-handoff` |
 | "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |

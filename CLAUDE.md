@@ -73,7 +73,8 @@ Aim for ≤200 lines per SKILL.md. If a skill is over, suspect it's two skills p
 
 Skills, connections (APIs / CLIs / MCPs), and playbooks live OUT of context and are checked out on demand. Never inline a SKILL.md body into this file.
 
-- **Skills**: bodies load only when invoked via the Skill tool. Routing map (which skill fires for which phrase): @/Users/phill-mac/.claude/skills/index.md
+- **Skills**: bodies load only when invoked via the Skill tool. Routing map (which skill fires for which phrase): @skills/index.md
+  - Relative on purpose: it resolves against this file's own directory, so it loads on every machine. The absolute `/Users/phill-mac/...` path this replaces existed on the Mini and nowhere else, so on any other machine the routing map — and the `proof-discipline` / `task-completion-gate` guards it routes to — silently did not load at all.
 - **Connections** (external APIs, CLIs, MCP servers, where credentials live): read `~/.claude/skills/library/connections.md` when you need to reach an external system and the route isn't obvious.
 - **Check-in**: once a checked-out card has served its purpose, don't re-read or restate it — it falls out of context naturally. Don't re-load a skill already loaded this session.
 - **Deterministic recall**: for a known-fact lookup, before Grep run `node "$(ls "$HOME"/2nd*/"2nd Brain"/_system/brain.js 2>/dev/null | head -1)" find "<question>"` — scores all estate indexes (vault OKF + MEMORY.md + skills index) without opening files and returns one file's answering section. On a miss, Grep then add the missing index line. Standard: vault `Wiki/second-brain-standard.md`.

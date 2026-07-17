@@ -1,11 +1,13 @@
 ---
-name: session-handoff
-description: Gate the tree green, classify the session as SHIPPED / READY-TO-SHIP / WIP-BLOCKED against a Definition-of-Done, then generate a precise session handoff before stopping, switching terminals, opening a PR, handing work to another agent, or resuming later. Runs the definition-of-done gates via scripts/handoff-loop.sh, refuses to present unfinished work as a clean stop, and for ready work hands off the exact merge-gate-guarded ship command. Writes a durable report + healthcheck log capturing what was done, decisions locked, files changed, running state, verification, deferred questions, and exact pickup point.
+name: nexus-session-handoff-legacy
+description: Deprecated legacy alias retained for audit and rollback. Use pidev-specialised/session-handoff, which owns the canonical continuity capsule and live-state reconciliation contract.
 argument-hint: "[optional: ticket, branch, PR, feature, repo area, or handoff scope]"
 allowed-tools: Read, Grep, Glob, LS, Bash, Write
 ---
 
 # /session-handoff — Durable Session Handoff
+
+> **Deprecated:** Do not invoke this alias for new work. Use `pidev-specialised/session-handoff`. This file is retained temporarily so earlier reports and rollback evidence remain inspectable without colliding with the canonical skill name.
 
 The **"1" of the handoff combo**: gate the tree green, then write a durable handoff that
 `/resume-from-handoff` (the "2") verifies against and continues from. Run before stopping,

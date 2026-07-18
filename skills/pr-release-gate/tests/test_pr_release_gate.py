@@ -114,6 +114,18 @@ class GateTests(unittest.TestCase):
             ),
             ["/target-b"],
         )
+        self.assertEqual(
+            gate.release_targets("cd subdir && gh pr create", "/target-repo"),
+            ["/target-repo/subdir"],
+        )
+        self.assertEqual(
+            gate.release_targets("cd subdir && cd nested && gh pr ready 12", "/target-repo"),
+            ["/target-repo/subdir/nested"],
+        )
+        self.assertEqual(
+            gate.release_targets("git -C subdir push origin feature", "/target-repo"),
+            ["/target-repo/subdir"],
+        )
         for command in (
             "gh -RCleanExpo/X pr create --draft",
             "gh --repo=CleanExpo/X pr ready 12",

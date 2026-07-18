@@ -289,9 +289,16 @@ def hook() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception:
-        return 0
-    tool_input = payload.get("tool_input", {}) or {}
+        sys.stderr.write("PR release gate BLOCKED: malformed hook payload\n")
+        return 2
+    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input"), dict):
+        sys.stderr.write("PR release gate BLOCKED: missing hook tool_input schema\n")
+        return 2
+    tool_input = payload["tool_input"]
     command = str(tool_input.get("command") or tool_input.get("cmd") or "")
+    if not command.strip():
+        sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
+        return 2
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
         GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
     ):

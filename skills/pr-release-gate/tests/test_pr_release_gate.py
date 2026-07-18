@@ -29,6 +29,15 @@ def git(cwd: Path, *args: str) -> str:
 
 
 class GateTests(unittest.TestCase):
+    def test_hook_protocol_drift_fails_closed(self):
+        for payload in ("not-json", "{}", '{"tool_input": {}}'):
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=payload, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn("BLOCKED", result.stderr, payload)
+
     def test_release_matcher_catches_flag_reordering(self):
         commands = (
             "git push origin feature",

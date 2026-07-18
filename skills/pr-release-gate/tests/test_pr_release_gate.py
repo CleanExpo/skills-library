@@ -260,7 +260,9 @@ class GateTests(unittest.TestCase):
             old_hook = prior_hooks / "pre-push"
             old_hook.write_text("#!/bin/sh\ncat >/dev/null\n")
             old_hook.chmod(0o755)
-            env = dict(os.environ, HOME=str(home))
+            hook_tmp = home / "tmp"
+            hook_tmp.mkdir()
+            env = dict(os.environ, HOME=str(home), TMPDIR=str(hook_tmp))
             subprocess.run(
                 ["git", "config", "--global", "core.hooksPath", str(prior_hooks)],
                 env=env, check=True,
@@ -291,7 +293,7 @@ class GateTests(unittest.TestCase):
                 ).stdout.strip(),
                 str(prior_hooks),
             )
-            self.assertFalse(list(Path(tempfile.gettempdir()).glob("pr-release-gate.*")))
+            self.assertFalse(list(hook_tmp.glob("pr-release-gate.*")))
 
     def test_installer_rejects_relative_global_hooks_path(self):
         with tempfile.TemporaryDirectory() as raw:

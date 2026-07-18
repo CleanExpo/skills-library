@@ -87,13 +87,28 @@ def is_release_command(command: str) -> bool:
     return bool(GIT_PUSH.search(command) or GH_PR_RELEASE.search(command))
 
 
-def literal_gh_pr_action(command: str) -> str | None:
+def shell_segments(command: str) -> list[list[str]]:
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token and set(token).issubset(set(";&|")):
+            if segments[-1]:
+                segments.append([])
+        else:
+            segments[-1].append(token)
+    return [segment for segment in segments if segment]
+
+
+def literal_gh_pr_actions(command: str) -> list[str | None]:
     value_flags = {"--repo", "-R", "--hostname"}
-    for segment in re.split(r"[;&|]+", command):
-        try:
-            tokens = shlex.split(segment)
-        except ValueError:
-            continue
+    actions: list[str | None] = []
+    for tokens in shell_segments(command):
         try:
             gh_index = tokens.index("gh")
             pr_index = tokens.index("pr", gh_index + 1)
@@ -103,8 +118,8 @@ def literal_gh_pr_action(command: str) -> str | None:
         while index < len(tokens) and tokens[index].startswith("-"):
             flag = tokens[index].split("=", 1)[0]
             index += 2 if flag in value_flags and "=" not in tokens[index] else 1
-        return tokens[index] if index < len(tokens) else None
-    return None
+        actions.append(tokens[index] if index < len(tokens) else None)
+    return actions
 
 
 def release_cwd(command: str, default: str | None = None) -> str | None:
@@ -275,15 +290,16 @@ def hook() -> int:
     if GIT_INVOCATION.search(command) and FORCE.search(command) and PUSH_INTENT.search(command):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
-    gh_action = literal_gh_pr_action(command) if GH_PR_ANY.search(command) else None
-    if GH_PR_ANY.search(command) and gh_action not in RELEASE_ACTIONS:
-        if gh_action in NONRELEASE_ACTIONS:
-            return 0
+    gh_actions = literal_gh_pr_actions(command) if GH_PR_ANY.search(command) else []
+    if GH_PR_ANY.search(command) and (
+        not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
+    ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2
-    if not is_release_command(command):
+    has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
+    if not GIT_PUSH.search(command) and not has_gh_release:
         return 0
-    if GH_PR_RELEASE.search(command) and (
+    if has_gh_release and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command) or os.environ.get("GH_REPO")
     ):
         sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")

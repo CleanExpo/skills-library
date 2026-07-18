@@ -63,6 +63,28 @@ class GateTests(unittest.TestCase):
                 text=True, capture_output=True, check=False,
             )
             self.assertEqual(result.returncode, 0, command)
+        for command in (
+            "gh pr view 12 && gh pr create --draft",
+            "gh pr checks 12; gh pr ready 12",
+            "gh pr status | gh pr merge 12",
+        ):
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2, command)
+        quoted_view = subprocess.run(
+            ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {
+                "command": "gh pr view 12 --json 'number|title'",
+            }}), text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(quoted_view.returncode, 0)
+        self.assertEqual(
+            gate.literal_gh_pr_actions("gh pr create --title 'alpha; beta'"),
+            ["create"],
+        )
         for command in ("git fetch --force", "git branch -f replacement"):
             result = subprocess.run(
                 ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],

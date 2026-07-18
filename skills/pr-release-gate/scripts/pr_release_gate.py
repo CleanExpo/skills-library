@@ -247,6 +247,17 @@ def issue(args: argparse.Namespace) -> int:
 
 def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     root, head, base = repo_state(root)
+    # Vault exemption: brain-1 is a direct-to-main Obsidian docs repo, not a PR-flow code repo.
+    try:
+        origin_url = subprocess.run(
+            ["git", "-C", str(root), "remote", "get-url", "origin"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+    except Exception:
+        origin_url = ""
+    root_str = str(root)
+    if "brain-1" in origin_url or "2nd-brain" in root_str or "2nd Brain" in root_str:
+        return 0
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")
@@ -344,7 +355,20 @@ def hook() -> int:
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
             raise ValueError("release command must target exactly one explicit repository context")
-        os.chdir(Path(str(targets[0])).expanduser())
+        target = Path(str(targets[0])).expanduser()
+        os.chdir(target)
+        # Vault exemption: brain-1 is a direct-to-main Obsidian docs repo, not a PR-flow code
+        # repo. Match on the resolved repo path (cwd-independent) or its origin remote.
+        try:
+            origin_url = subprocess.run(
+                ["git", "-C", str(target), "remote", "get-url", "origin"],
+                capture_output=True, text=True,
+            ).stdout.strip()
+        except Exception:
+            origin_url = ""
+        target_str = str(target)
+        if "brain-1" in origin_url or "2nd-brain" in target_str or "2nd Brain" in target_str:
+            return 0
         return verify_receipt()
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")

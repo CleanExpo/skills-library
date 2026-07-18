@@ -51,6 +51,17 @@ class GateTests(unittest.TestCase):
             "/target/repo",
         )
         self.assertTrue(gate.GH_EXPLICIT_REPO.search("gh --repo CleanExpo/X pr create"))
+        for command in (
+            "gh -RCleanExpo/X pr create --draft",
+            "gh --repo=CleanExpo/X pr ready 12",
+        ):
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=payload, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn("target repo", result.stderr, command)
 
     def test_effective_delta_rejects_squash_equivalent_stale_branch(self):
         with tempfile.TemporaryDirectory() as raw:

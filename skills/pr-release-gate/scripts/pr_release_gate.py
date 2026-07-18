@@ -29,7 +29,9 @@ GH_PR_RELEASE = re.compile(
 BYPASS = re.compile(r"(?:--no-verify|--force(?:-with-lease)?|-f\b)")
 CD_COMMAND = re.compile(r"\bcd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)")
 GIT_CWD = re.compile(r"\bgit\s+-C\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))")
-GH_EXPLICIT_REPO = re.compile(r"\bgh\b(?:(?![;&|]).)*?(?:--repo|-R)\s+\S+")
+GH_EXPLICIT_REPO = re.compile(
+    r"\bgh\b(?:(?![;&|]).)*?(?:--repo(?:=|\s+)|-R(?:=|\s*)?)\S+"
+)
 
 
 def run_git(*args: str, cwd: Path | None = None) -> str:

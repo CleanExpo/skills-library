@@ -45,6 +45,9 @@ class GateTests(unittest.TestCase):
         cases = (
             'op=push; git "$op" --no-verify origin feature',
             'op=create; gh pr "$op"',
+            'op=create; gh pr "$op" --title status',
+            'op=ready; gh pr "$op" 12 --comment review',
+            'op=merge; gh pr "$op" 12 --subject edit',
         )
         for command in cases:
             result = subprocess.run(
@@ -54,6 +57,13 @@ class GateTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 2, command)
         for command in ("gh pr view 12", "gh pr checks 12", "gh pr close 12"):
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, command)
+        for command in ("git fetch --force", "git branch -f replacement"):
             result = subprocess.run(
                 ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
                 input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),

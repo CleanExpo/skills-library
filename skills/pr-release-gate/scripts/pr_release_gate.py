@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -28,10 +29,11 @@ GH_PR_ANY = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\b")
 GH_PR_RELEASE = re.compile(
     r"\bgh\b(?:(?![;&|]).)*?\bpr\b(?:(?![;&|]).)*?\b(?:create|ready|merge)\b"
 )
-GH_PR_NONRELEASE = re.compile(
-    r"\bgh\b(?:(?![;&|]).)*?\bpr\b(?:(?![;&|]).)*?\b(?:view|list|checks|diff|status|comment|close|reopen|review|edit|lock|unlock)\b"
-)
-BYPASS = re.compile(r"(?:--no-verify|--force(?:-with-lease)?|-f\b)")
+NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "close", "reopen", "review", "edit", "lock", "unlock"}
+RELEASE_ACTIONS = {"create", "ready", "merge"}
+NO_VERIFY = re.compile(r"--no-verify\b")
+FORCE = re.compile(r"(?:--force(?:-with-lease)?|-f\b)")
+PUSH_INTENT = re.compile(r"\bpush\b")
 CD_COMMAND = re.compile(r"\bcd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)")
 GIT_CWD = re.compile(r"\bgit\s+-C\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))")
 GH_EXPLICIT_REPO = re.compile(
@@ -83,6 +85,26 @@ def has_content_delta(root: Path, base: str, head: str) -> bool:
 
 def is_release_command(command: str) -> bool:
     return bool(GIT_PUSH.search(command) or GH_PR_RELEASE.search(command))
+
+
+def literal_gh_pr_action(command: str) -> str | None:
+    value_flags = {"--repo", "-R", "--hostname"}
+    for segment in re.split(r"[;&|]+", command):
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            continue
+        try:
+            gh_index = tokens.index("gh")
+            pr_index = tokens.index("pr", gh_index + 1)
+        except ValueError:
+            continue
+        index = pr_index + 1
+        while index < len(tokens) and tokens[index].startswith("-"):
+            flag = tokens[index].split("=", 1)[0]
+            index += 2 if flag in value_flags and "=" not in tokens[index] else 1
+        return tokens[index] if index < len(tokens) else None
+    return None
 
 
 def release_cwd(command: str, default: str | None = None) -> str | None:
@@ -247,11 +269,15 @@ def hook() -> int:
     ):
         log_human_override(command)
         return 0
-    if GIT_INVOCATION.search(command) and BYPASS.search(command):
+    if GIT_INVOCATION.search(command) and NO_VERIFY.search(command):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
-    if GH_PR_ANY.search(command) and not GH_PR_RELEASE.search(command):
-        if GH_PR_NONRELEASE.search(command):
+    if GIT_INVOCATION.search(command) and FORCE.search(command) and PUSH_INTENT.search(command):
+        sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
+        return 2
+    gh_action = literal_gh_pr_action(command) if GH_PR_ANY.search(command) else None
+    if GH_PR_ANY.search(command) and gh_action not in RELEASE_ACTIONS:
+        if gh_action in NONRELEASE_ACTIONS:
             return 0
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2

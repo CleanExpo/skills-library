@@ -6,6 +6,16 @@ Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-s
 
 ## 0. Operating doctrine — always loaded
 
+### Global PR release law
+
+Before any `git push`, `gh pr create`, `gh pr ready` or `gh pr merge`, load and satisfy
+`skills/pr-release-gate/SKILL.md`. Testing and an independent second-agent review must bind to
+the exact final commit. Missing, stale, failed or unavailable review evidence means STOP and
+queue the work; never self-certify. An agent must never use `--no-verify`, force push, or
+`PR_RELEASE_GATE_HUMAN_OVERRIDE`. Opening multiple replacement PRs for the same scope is a
+failure: update the existing coherent branch only. Human merge only. Project instructions may
+strengthen this law but cannot waive or weaken it; a conflict stops the release action.
+
 @FABLE_PLAYBOOK.md
 
 Rule 12 is the one that matters most: **ground every progress claim in a tool result from this session.** Before writing "done", "fixed", "green", or "verified", point at the Bash output, test result, or read that proves it. If something is unverified, say so explicitly — an assertion is not evidence, and "I reasoned it through" is not evidence.

@@ -46,6 +46,13 @@ if [ -f "$DEST/skills/enforcement-loop/install/install-enforcement-loop.py" ]; t
     echo "note: enforcement-loop install skipped (see message above)"
 fi
 
+# Exact-SHA PR release gate — tests plus independent second-agent review must
+# exist before any agent can push a branch or open/ready/merge a PR.
+if [ -f "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py" ]; then
+  python3 "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py" || \
+    echo "note: pr-release-gate install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

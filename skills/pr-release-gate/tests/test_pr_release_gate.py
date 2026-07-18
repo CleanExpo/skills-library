@@ -128,7 +128,6 @@ class GateTests(unittest.TestCase):
             )
             settings = home / ".claude/settings.json"
             settings.write_text('{"hooks": {}}\n')
-            hooks = home / ".config/git/hooks"
             prior_hooks = home / "custom-hooks"
             prior_hooks.mkdir(parents=True)
             old_hook = prior_hooks / "pre-push"
@@ -143,9 +142,9 @@ class GateTests(unittest.TestCase):
                 ["python3", str(ROOT / "scripts/install_pr_release_gate.py")],
                 env=env, check=True, text=True, capture_output=True,
             )
-            preserved = hooks / "pre-push.before-pr-release-gate"
+            preserved = prior_hooks / "pre-push.before-pr-release-gate"
             self.assertEqual(preserved.read_text(), "#!/bin/sh\ncat >/dev/null\n")
-            installed = hooks / "pre-push"
+            installed = prior_hooks / "pre-push"
             self.assertIn(str(preserved), installed.read_text())
             self.assertIn('cat > "$payload"', installed.read_text())
             self.assertIn('< "$payload"', installed.read_text())
@@ -158,6 +157,14 @@ class GateTests(unittest.TestCase):
                 input=push_line, text=True, check=True,
             )
             self.assertEqual(marker.read_text(), "yes")
+            self.assertEqual(
+                subprocess.run(
+                    ["git", "config", "--global", "--get", "core.hooksPath"],
+                    env=env, text=True, capture_output=True, check=True,
+                ).stdout.strip(),
+                str(prior_hooks),
+            )
+            self.assertFalse(list(Path(tempfile.gettempdir()).glob("pr-release-gate.*")))
 
 
 if __name__ == "__main__":

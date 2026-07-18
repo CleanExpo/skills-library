@@ -13,9 +13,7 @@ from pathlib import Path
 HOME = Path.home()
 SETTINGS = HOME / ".claude" / "settings.json"
 GATE = HOME / ".claude" / "skills" / "pr-release-gate" / "scripts" / "pr_release_gate.py"
-HOOKS = HOME / ".config" / "git" / "hooks"
-PRE_PUSH = HOOKS / "pre-push"
-PREVIOUS = HOOKS / "pre-push.before-pr-release-gate"
+DEFAULT_HOOKS = HOME / ".config" / "git" / "hooks"
 KEY = HOME / ".local" / "state" / "pr-release-gate" / "attestation.key"
 MARKER = "# pr-release-gate-managed"
 
@@ -49,20 +47,22 @@ def configured_hooks_path() -> Path | None:
     return path if path.is_absolute() else HOME / path
 
 
-def preserve_existing_hook() -> None:
-    configured = configured_hooks_path()
-    candidate = configured / "pre-push" if configured and configured != HOOKS else PRE_PUSH
-    if not candidate.exists():
+def active_hooks_path() -> Path:
+    return configured_hooks_path() or DEFAULT_HOOKS
+
+
+def preserve_existing_hook(pre_push: Path, previous: Path) -> None:
+    if not pre_push.exists():
         return
-    content = candidate.read_text(errors="replace")
+    content = pre_push.read_text(errors="replace")
     if MARKER in content or "pr_release_gate.py" in content:
         return
-    if not PREVIOUS.exists():
-        PREVIOUS.write_bytes(candidate.read_bytes())
-        PREVIOUS.chmod(candidate.stat().st_mode)
+    if not previous.exists():
+        previous.write_bytes(pre_push.read_bytes())
+        previous.chmod(pre_push.stat().st_mode)
 
 
-def render_hook() -> str:
+def render_hook(previous: Path) -> str:
     return f'''#!/bin/sh
 {MARKER}
 set -eu
@@ -71,8 +71,8 @@ payload="$(mktemp "${{TMPDIR:-/tmp}}/pr-release-gate.XXXXXX")"
 trap 'rm -f "$payload"' EXIT HUP INT TERM
 cat > "$payload"
 
-if [ -x "{PREVIOUS}" ]; then
-  "{PREVIOUS}" "$@" < "$payload"
+if [ -x "{previous}" ]; then
+  "{previous}" "$@" < "$payload"
 fi
 
 repo_hook="$(git rev-parse --git-dir 2>/dev/null)/hooks/pre-push"
@@ -86,16 +86,20 @@ while read local_ref local_sha remote_ref remote_sha; do
 done < "$payload"
 [ "$needs_gate" -eq 0 ] && exit 0
 [ "${{PR_RELEASE_GATE_HUMAN_OVERRIDE:-0}}" = "1" ] && exit 0
-exec /usr/bin/env python3 "{GATE}" verify
+/usr/bin/env python3 "{GATE}" verify
 '''
 
 
 def install_git_hook() -> None:
-    HOOKS.mkdir(parents=True, exist_ok=True)
-    preserve_existing_hook()
-    PRE_PUSH.write_text(render_hook())
-    PRE_PUSH.chmod(PRE_PUSH.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    subprocess.run(["git", "config", "--global", "core.hooksPath", str(HOOKS)], check=True)
+    hooks = active_hooks_path()
+    hooks.mkdir(parents=True, exist_ok=True)
+    pre_push = hooks / "pre-push"
+    previous = hooks / "pre-push.before-pr-release-gate"
+    preserve_existing_hook(pre_push, previous)
+    pre_push.write_text(render_hook(previous))
+    pre_push.chmod(pre_push.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    if configured_hooks_path() is None:
+        subprocess.run(["git", "config", "--global", "core.hooksPath", str(hooks)], check=True)
 
 
 def main() -> None:

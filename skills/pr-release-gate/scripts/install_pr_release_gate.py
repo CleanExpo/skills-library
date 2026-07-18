@@ -38,15 +38,28 @@ def install_claude_hook() -> None:
     SETTINGS.write_text(json.dumps(data, indent=2) + "\n")
 
 
+def configured_hooks_path() -> Path | None:
+    result = subprocess.run(
+        ["git", "config", "--global", "--get", "core.hooksPath"],
+        text=True, capture_output=True, check=False,
+    )
+    if result.returncode or not result.stdout.strip():
+        return None
+    path = Path(result.stdout.strip()).expanduser()
+    return path if path.is_absolute() else HOME / path
+
+
 def preserve_existing_hook() -> None:
-    if not PRE_PUSH.exists():
+    configured = configured_hooks_path()
+    candidate = configured / "pre-push" if configured and configured != HOOKS else PRE_PUSH
+    if not candidate.exists():
         return
-    content = PRE_PUSH.read_text(errors="replace")
+    content = candidate.read_text(errors="replace")
     if MARKER in content or "pr_release_gate.py" in content:
         return
     if not PREVIOUS.exists():
-        PREVIOUS.write_bytes(PRE_PUSH.read_bytes())
-        PREVIOUS.chmod(PRE_PUSH.stat().st_mode)
+        PREVIOUS.write_bytes(candidate.read_bytes())
+        PREVIOUS.chmod(candidate.stat().st_mode)
 
 
 def render_hook() -> str:
@@ -54,19 +67,23 @@ def render_hook() -> str:
 {MARKER}
 set -eu
 
+payload="$(mktemp "${{TMPDIR:-/tmp}}/pr-release-gate.XXXXXX")"
+trap 'rm -f "$payload"' EXIT HUP INT TERM
+cat > "$payload"
+
 if [ -x "{PREVIOUS}" ]; then
-  "{PREVIOUS}" "$@"
+  "{PREVIOUS}" "$@" < "$payload"
 fi
 
 repo_hook="$(git rev-parse --git-dir 2>/dev/null)/hooks/pre-push"
 if [ -x "$repo_hook" ] && [ "$repo_hook" != "$0" ]; then
-  "$repo_hook" "$@"
+  "$repo_hook" "$@" < "$payload"
 fi
 
 needs_gate=0
 while read local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in refs/heads/*) needs_gate=1 ;; esac
-done
+done < "$payload"
 [ "$needs_gate" -eq 0 ] && exit 0
 [ "${{PR_RELEASE_GATE_HUMAN_OVERRIDE:-0}}" = "1" ] && exit 0
 exec /usr/bin/env python3 "{GATE}" verify

@@ -121,22 +121,43 @@ class GateTests(unittest.TestCase):
             home = Path(raw)
             gate_path = home / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
             gate_path.parent.mkdir(parents=True)
-            gate_path.write_text("print('gate')\n")
+            marker = home / "gate-ran"
+            gate_path.write_text(
+                "from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('yes')\n"
+            )
             settings = home / ".claude/settings.json"
             settings.write_text('{"hooks": {}}\n')
             hooks = home / ".config/git/hooks"
-            hooks.mkdir(parents=True)
-            old_hook = hooks / "pre-push"
-            old_hook.write_text("#!/bin/sh\necho prior\n")
+            prior_hooks = home / "custom-hooks"
+            prior_hooks.mkdir(parents=True)
+            old_hook = prior_hooks / "pre-push"
+            old_hook.write_text("#!/bin/sh\ncat >/dev/null\n")
             old_hook.chmod(0o755)
             env = dict(os.environ, HOME=str(home))
+            subprocess.run(
+                ["git", "config", "--global", "core.hooksPath", str(prior_hooks)],
+                env=env, check=True,
+            )
             subprocess.run(
                 ["python3", str(ROOT / "scripts/install_pr_release_gate.py")],
                 env=env, check=True, text=True, capture_output=True,
             )
             preserved = hooks / "pre-push.before-pr-release-gate"
-            self.assertEqual(preserved.read_text(), "#!/bin/sh\necho prior\n")
-            self.assertIn(str(preserved), old_hook.read_text())
+            self.assertEqual(preserved.read_text(), "#!/bin/sh\ncat >/dev/null\n")
+            installed = hooks / "pre-push"
+            self.assertIn(str(preserved), installed.read_text())
+            self.assertIn('cat > "$payload"', installed.read_text())
+            self.assertIn('< "$payload"', installed.read_text())
+            repo = home / "repo"
+            repo.mkdir()
+            git(repo, "init", "-q")
+            push_line = "refs/heads/feature " + "1" * 40 + " refs/heads/feature " + "0" * 40 + "\n"
+            subprocess.run(
+                [str(installed), "origin", "unused"], cwd=repo, env=env,
+                input=push_line, text=True, check=True,
+            )
+            self.assertEqual(marker.read_text(), "yes")
 
 
 if __name__ == "__main__":

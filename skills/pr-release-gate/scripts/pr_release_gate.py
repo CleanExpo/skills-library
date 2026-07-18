@@ -49,7 +49,8 @@ def repo_state(cwd: Path | None = None) -> tuple[Path, str, str]:
 
 
 def receipt_path(root: Path) -> Path:
-    return Path(run_git("rev-parse", "--git-path", "pr-release-gate.json", cwd=root)).resolve()
+    path = Path(run_git("rev-parse", "--git-path", "pr-release-gate.json", cwd=root))
+    return path.resolve() if path.is_absolute() else (root / path).resolve()
 
 
 def clean(root: Path) -> bool:

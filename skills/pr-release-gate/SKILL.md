@@ -16,9 +16,11 @@ because implementation stopped.
    branch before creating another.
    **Complete when:** the base SHA and branch history are current and recorded.
 
-2. **Prove a real delta.** Use the two-dot tree comparison, not GitHub's three-dot display:
-   `git diff --quiet origin/main HEAD` must exit `1`. If it exits `0`, there is no content to
-   review and no PR may open. Confirm the diff contains only the requested coherent change.
+2. **Prove a real delta.** Do not trust GitHub's three-dot display or a whole-tree comparison
+   on a branch that is behind. Enumerate paths changed by the branch since its merge base, then
+   compare each candidate path's final blob with current `origin/main`. At least one must differ.
+   If all candidate blobs already exist on `main`, there is no content to review and no PR may
+   open. Confirm the remaining diff contains only the requested coherent change.
    **Complete when:** a non-empty, scoped content delta exists.
 
 3. **Test the exact commit.** Commit the candidate, leave the worktree clean, then run the
@@ -66,6 +68,7 @@ because implementation stopped.
 
 - No exemptions for docs, tests, dependency bumps, urgency or "small" changes.
 - No CodeRabbit/status badge may substitute for the independent SHA-bound report.
-- No stale receipt, dirty tree, empty content diff, failed/skipped gate or unresolved finding.
+- No stale/superseded branch, stale receipt, dirty tree, empty effective diff, failed/skipped
+  gate or unresolved finding.
 - No `--no-verify`, force push or human-override variable by an agent.
 - Related changes update one existing branch/PR; they do not create a stream of replacement PRs.

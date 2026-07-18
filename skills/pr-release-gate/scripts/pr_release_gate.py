@@ -47,9 +47,27 @@ def clean(root: Path) -> bool:
     return not run_git("status", "--porcelain", cwd=root)
 
 
+def tree_entry(root: Path, ref: str, path: str) -> str:
+    return run_git("ls-tree", ref, "--", path, cwd=root)
+
+
 def has_content_delta(root: Path, base: str, head: str) -> bool:
-    result = subprocess.run(["git", "diff", "--quiet", base, head], cwd=root)
-    return result.returncode == 1
+    merge_base = run_git("merge-base", base, head, cwd=root)
+    changed = run_git("diff", "--name-only", merge_base, head, cwd=root).splitlines()
+    return any(tree_entry(root, base, path) != tree_entry(root, head, path) for path in changed)
+
+
+def ensure_branch_not_reused(root: Path) -> None:
+    branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    result = subprocess.run(
+        ["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt"],
+        cwd=root, text=True, capture_output=True, check=False,
+    )
+    if result.returncode:
+        raise ValueError("could not verify prior PR history for candidate branch")
+    prior = json.loads(result.stdout)
+    if any(item.get("state") == "CLOSED" or item.get("mergedAt") for item in prior):
+        raise ValueError("branch was used by a closed, merged or superseded PR")
 
 
 def load_review(path: Path, primary: str, base: str, head: str) -> dict:
@@ -80,7 +98,8 @@ def issue(args: argparse.Namespace) -> int:
     if not clean(root):
         raise ValueError("worktree is not clean")
     if not has_content_delta(root, base, head):
-        raise ValueError("no two-dot content delta against origin/main")
+        raise ValueError("no effective candidate content differs from origin/main")
+    ensure_branch_not_reused(root)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head)
     if not args.test:

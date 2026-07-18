@@ -41,6 +41,26 @@ class GateTests(unittest.TestCase):
             self.assertTrue(gate.is_release_command(command), command)
         self.assertFalse(gate.is_release_command("git status --short"))
 
+    def test_shell_indirection_fails_closed(self):
+        cases = (
+            'op=push; git "$op" --no-verify origin feature',
+            'op=create; gh pr "$op"',
+        )
+        for command in cases:
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2, command)
+        for command in ("gh pr view 12", "gh pr checks 12", "gh pr close 12"):
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, command)
+
     def test_release_target_cannot_borrow_another_repo_receipt(self):
         self.assertEqual(
             gate.release_cwd("git -C /target/repo push origin feature", "/wrong/repo"),

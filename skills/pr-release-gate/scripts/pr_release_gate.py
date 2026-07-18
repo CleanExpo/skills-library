@@ -23,8 +23,13 @@ REQUIRED_DIMENSIONS = {
     "duplication", "conventions",
 }
 GIT_PUSH = re.compile(r"\bgit\b(?:(?![;&|]).)*?\bpush\b")
+GIT_INVOCATION = re.compile(r"\bgit\b")
+GH_PR_ANY = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\b")
 GH_PR_RELEASE = re.compile(
     r"\bgh\b(?:(?![;&|]).)*?\bpr\b(?:(?![;&|]).)*?\b(?:create|ready|merge)\b"
+)
+GH_PR_NONRELEASE = re.compile(
+    r"\bgh\b(?:(?![;&|]).)*?\bpr\b(?:(?![;&|]).)*?\b(?:view|list|checks|diff|status|comment|close|reopen|review|edit|lock|unlock)\b"
 )
 BYPASS = re.compile(r"(?:--no-verify|--force(?:-with-lease)?|-f\b)")
 CD_COMMAND = re.compile(r"\bcd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)")
@@ -237,6 +242,19 @@ def hook() -> int:
         return 0
     tool_input = payload.get("tool_input", {}) or {}
     command = str(tool_input.get("command") or tool_input.get("cmd") or "")
+    if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
+        GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
+    ):
+        log_human_override(command)
+        return 0
+    if GIT_INVOCATION.search(command) and BYPASS.search(command):
+        sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
+        return 2
+    if GH_PR_ANY.search(command) and not GH_PR_RELEASE.search(command):
+        if GH_PR_NONRELEASE.search(command):
+            return 0
+        sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
+        return 2
     if not is_release_command(command):
         return 0
     if GH_PR_RELEASE.search(command) and (
@@ -249,12 +267,6 @@ def hook() -> int:
     ):
         sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
         return 2
-    if BYPASS.search(command) and os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") != "1":
-        sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
-        return 2
-    if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1":
-        log_human_override(command)
-        return 0
     try:
         default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd")
         requested_cwd = release_cwd(command, default_cwd)

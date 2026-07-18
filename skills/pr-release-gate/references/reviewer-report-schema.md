@@ -28,4 +28,3 @@ test evidence. The implementing agent must not create or edit it.
 
 `PASS` means zero unresolved P0-P2 findings. Warnings may be documented separately but cannot
 contradict the verdict. Any changed HEAD or base invalidates the report.
-

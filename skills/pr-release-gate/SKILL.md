@@ -69,4 +69,3 @@ because implementation stopped.
 - No stale receipt, dirty tree, empty content diff, failed/skipped gate or unresolved finding.
 - No `--no-verify`, force push or human-override variable by an agent.
 - Related changes update one existing branch/PR; they do not create a stream of replacement PRs.
-

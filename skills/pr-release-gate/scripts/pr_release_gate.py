@@ -18,8 +18,9 @@ REQUIRED_DIMENSIONS = {
     "architecture", "correctness", "security", "tests", "error-handling",
     "duplication", "conventions",
 }
-RELEASE_COMMAND = re.compile(r"(?:^|[;&|]\s*)(?:git\s+push\b|gh\s+pr\s+(?:create|ready|merge)\b)")
+RELEASE_COMMAND = re.compile(r"\b(?:git\s+push|gh\s+pr\s+(?:create|ready|merge))\b")
 BYPASS = re.compile(r"(?:git\s+push[^\n;&|]*--no-verify|git\s+push[^\n;&|]*(?:--force|-f\b))")
+CD_COMMAND = re.compile(r"\bcd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)")
 
 
 def run_git(*args: str, cwd: Path | None = None) -> str:
@@ -159,6 +160,13 @@ def hook() -> int:
         log_human_override(command)
         return 0
     try:
+        requested_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd")
+        command_cwds = list(CD_COMMAND.finditer(command))
+        if command_cwds:
+            groups = command_cwds[-1].groups()
+            requested_cwd = next(value for value in groups if value is not None)
+        if requested_cwd:
+            os.chdir(Path(str(requested_cwd)).expanduser())
         verify_receipt()
         return 0
     except Exception as exc:
@@ -189,4 +197,3 @@ if __name__ == "__main__":
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         raise SystemExit(2)
-

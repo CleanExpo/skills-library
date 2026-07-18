@@ -34,6 +34,7 @@ RELEASE_ACTIONS = {"create", "ready", "merge"}
 NO_VERIFY = re.compile(r"--no-verify\b")
 FORCE = re.compile(r"(?:--force(?:-with-lease)?|-f\b)")
 PUSH_INTENT = re.compile(r"\bpush\b")
+SHELL_SUBSTITUTION = re.compile(r"(?:\$\(|<\(|>\(|`)")
 CD_COMMAND = re.compile(r"\bcd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)")
 GIT_CWD = re.compile(r"\bgit\s+-C\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))")
 GH_EXPLICIT_REPO = re.compile(
@@ -284,6 +285,11 @@ def hook() -> int:
     ):
         log_human_override(command)
         return 0
+    if SHELL_SUBSTITUTION.search(command) and (
+        GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
+    ):
+        sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
+        return 2
     if GIT_INVOCATION.search(command) and NO_VERIFY.search(command):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2

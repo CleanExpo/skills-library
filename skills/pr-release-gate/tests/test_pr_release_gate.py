@@ -48,6 +48,10 @@ class GateTests(unittest.TestCase):
             'op=create; gh pr "$op" --title status',
             'op=ready; gh pr "$op" 12 --comment review',
             'op=merge; gh pr "$op" 12 --subject edit',
+            'gh pr view "$(gh pr create --draft)"',
+            'gh pr checks "$(gh pr ready 12)"',
+            'gh pr status "$(gh pr merge 12)"',
+            'gh pr view "`gh pr create --draft`"',
         )
         for command in cases:
             result = subprocess.run(

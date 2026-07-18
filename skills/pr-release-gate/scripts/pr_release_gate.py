@@ -106,31 +106,41 @@ def shell_segments(command: str) -> list[list[str]]:
     return [segment for segment in segments if segment]
 
 
-def literal_gh_pr_actions(command: str) -> list[str | None]:
+def gh_pr_action(tokens: list[str]) -> str | None:
     value_flags = {"--repo", "-R", "--hostname"}
-    actions: list[str | None] = []
+    try:
+        gh_index = tokens.index("gh")
+        pr_index = tokens.index("pr", gh_index + 1)
+    except ValueError:
+        return None
+    index = pr_index + 1
+    while index < len(tokens) and tokens[index].startswith("-"):
+        flag = tokens[index].split("=", 1)[0]
+        index += 2 if flag in value_flags and "=" not in tokens[index] else 1
+    return tokens[index] if index < len(tokens) else None
+
+
+def literal_gh_pr_actions(command: str) -> list[str | None]:
+    return [action for tokens in shell_segments(command) if (action := gh_pr_action(tokens)) is not None]
+
+
+def release_targets(command: str, default: str | None = None) -> list[str | None]:
+    current = default
+    targets: list[str | None] = []
     for tokens in shell_segments(command):
-        try:
-            gh_index = tokens.index("gh")
-            pr_index = tokens.index("pr", gh_index + 1)
-        except ValueError:
+        if tokens and tokens[0] == "cd" and len(tokens) >= 2:
+            current = tokens[1]
             continue
-        index = pr_index + 1
-        while index < len(tokens) and tokens[index].startswith("-"):
-            flag = tokens[index].split("=", 1)[0]
-            index += 2 if flag in value_flags and "=" not in tokens[index] else 1
-        actions.append(tokens[index] if index < len(tokens) else None)
-    return actions
-
-
-def release_cwd(command: str, default: str | None = None) -> str | None:
-    command_cwds = list(CD_COMMAND.finditer(command))
-    if command_cwds:
-        return next(value for value in command_cwds[-1].groups() if value)
-    git_cwds = list(GIT_CWD.finditer(command))
-    if git_cwds:
-        return next(value for value in git_cwds[-1].groups() if value)
-    return default
+        action = gh_pr_action(tokens)
+        if action in RELEASE_ACTIONS:
+            targets.append(current)
+        if "git" in tokens and "push" in tokens:
+            try:
+                index = tokens.index("-C", tokens.index("git") + 1)
+                targets.append(tokens[index + 1])
+            except (ValueError, IndexError):
+                targets.append(current)
+    return targets
 
 
 def ensure_branch_not_reused(root: Path) -> None:
@@ -316,10 +326,11 @@ def hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
         return 2
     try:
-        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd")
-        requested_cwd = release_cwd(command, default_cwd)
-        if requested_cwd:
-            os.chdir(Path(str(requested_cwd)).expanduser())
+        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        targets = release_targets(command, str(default_cwd))
+        if len(targets) != 1 or not targets[0]:
+            raise ValueError("release command must target exactly one explicit repository context")
+        os.chdir(Path(str(targets[0])).expanduser())
         return verify_receipt()
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")

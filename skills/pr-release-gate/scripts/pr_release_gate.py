@@ -5,21 +5,28 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCHEMA = 1
+MAX_AGE = timedelta(hours=24)
+STATE_DIR = Path.home() / ".local" / "state" / "pr-release-gate"
+KEY_PATH = STATE_DIR / "attestation.key"
 REQUIRED_DIMENSIONS = {
     "architecture", "correctness", "security", "tests", "error-handling",
     "duplication", "conventions",
 }
-RELEASE_COMMAND = re.compile(r"\b(?:git\s+push|gh\s+pr\s+(?:create|ready|merge))\b")
-BYPASS = re.compile(r"(?:git\s+push[^\n;&|]*--no-verify|git\s+push[^\n;&|]*(?:--force|-f\b))")
+GIT_PUSH = re.compile(r"\bgit\b(?:(?![;&|]).)*?\bpush\b")
+GH_PR_RELEASE = re.compile(
+    r"\bgh\b(?:(?![;&|]).)*?\bpr\b(?:(?![;&|]).)*?\b(?:create|ready|merge)\b"
+)
+BYPASS = re.compile(r"(?:--no-verify|--force(?:-with-lease)?|-f\b)")
 CD_COMMAND = re.compile(r"\bcd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)")
 
 
@@ -32,8 +39,8 @@ def run_git(*args: str, cwd: Path | None = None) -> str:
     return result.stdout.strip()
 
 
-def repo_state() -> tuple[Path, str, str]:
-    root = Path(run_git("rev-parse", "--show-toplevel")).resolve()
+def repo_state(cwd: Path | None = None) -> tuple[Path, str, str]:
+    root = Path(run_git("rev-parse", "--show-toplevel", cwd=cwd)).resolve()
     head = run_git("rev-parse", "HEAD", cwd=root)
     base = run_git("rev-parse", "origin/main", cwd=root)
     return root, head, base
@@ -57,6 +64,10 @@ def has_content_delta(root: Path, base: str, head: str) -> bool:
     return any(tree_entry(root, base, path) != tree_entry(root, head, path) for path in changed)
 
 
+def is_release_command(command: str) -> bool:
+    return bool(GIT_PUSH.search(command) or GH_PR_RELEASE.search(command))
+
+
 def ensure_branch_not_reused(root: Path) -> None:
     branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
     result = subprocess.run(
@@ -68,6 +79,16 @@ def ensure_branch_not_reused(root: Path) -> None:
     prior = json.loads(result.stdout)
     if any(item.get("state") == "CLOSED" or item.get("mergedAt") for item in prior):
         raise ValueError("branch was used by a closed, merged or superseded PR")
+
+
+def parse_time(value: str, label: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError) as exc:
+        raise ValueError(f"invalid {label} timestamp") from exc
+    if parsed.tzinfo is None or datetime.now(timezone.utc) - parsed > MAX_AGE:
+        raise ValueError(f"{label} evidence is stale")
+    return parsed
 
 
 def load_review(path: Path, primary: str, base: str, head: str) -> dict:
@@ -85,83 +106,104 @@ def load_review(path: Path, primary: str, base: str, head: str) -> dict:
         raise ValueError("review is stale: base/head SHA mismatch")
     if review.get("verdict") != "PASS" or review.get("blocking_findings") != []:
         raise ValueError("independent review did not PASS cleanly")
-    dimensions = set(review.get("reviewed_dimensions", []))
-    if not REQUIRED_DIMENSIONS.issubset(dimensions):
+    if not REQUIRED_DIMENSIONS.issubset(set(review.get("reviewed_dimensions", []))):
         raise ValueError("independent review omitted required dimensions")
-    if not review.get("reviewed_at"):
-        raise ValueError("reviewed_at is required")
+    parse_time(review.get("reviewed_at"), "review")
     return review
+
+
+def key() -> bytes:
+    if not KEY_PATH.exists():
+        raise ValueError("attestation key is not installed")
+    return KEY_PATH.read_bytes()
+
+
+def canonical(payload: dict) -> bytes:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+
+
+def sign(receipt: dict) -> str:
+    return hmac.new(key(), canonical(receipt), hashlib.sha256).hexdigest()
+
+
+def run_tests(root: Path, tests: list[dict]) -> None:
+    for test in tests:
+        command = str(test.get("command", "")).strip()
+        if not command or test.get("exit_code") != 0:
+            raise ValueError("receipt contains missing or failed tests")
+        print(f"PR release gate: running {command}", flush=True)
+        result = subprocess.run(command, cwd=root, shell=True)
+        if result.returncode:
+            raise ValueError(f"verification failed ({result.returncode}): {command}")
 
 
 def issue(args: argparse.Namespace) -> int:
     root, head, base = repo_state()
-    if not clean(root):
-        raise ValueError("worktree is not clean")
-    if not has_content_delta(root, base, head):
-        raise ValueError("no effective candidate content differs from origin/main")
+    if not clean(root) or not has_content_delta(root, base, head):
+        raise ValueError("dirty worktree or no effective candidate content")
     ensure_branch_not_reused(root)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head)
-    if not args.test:
+    tests = [{"command": command, "exit_code": 0} for command in args.test]
+    if not tests:
         raise ValueError("at least one repository verification command is required")
-
-    tests = []
-    for command in args.test:
-        print(f"PR release gate: running {command}", flush=True)
-        result = subprocess.run(command, cwd=root, shell=True)
-        tests.append({"command": command, "exit_code": result.returncode})
-        if result.returncode:
-            raise ValueError(f"verification failed ({result.returncode}): {command}")
-
+    run_tests(root, tests)
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
         raise ValueError("repo changed while verification was running; review is stale")
 
     receipt = {
-        "schema": SCHEMA,
-        "root": str(root),
-        "head_sha": head,
-        "base_sha": base,
+        "schema": SCHEMA, "root": str(root), "head_sha": head, "base_sha": base,
         "primary_agent": args.primary_agent.lower(),
         "reviewer_agent": review["reviewer_agent"].lower(),
         "reviewer_session_id": review["reviewer_session_id"],
+        "review_report_path": str(review_path),
         "review_report_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
-        "tests": tests,
-        "issued_at": datetime.now(timezone.utc).isoformat(),
+        "tests": tests, "issued_at": datetime.now(timezone.utc).isoformat(),
     }
+    receipt["signature"] = sign(receipt)
     target = receipt_path(root)
     target.write_text(json.dumps(receipt, indent=2) + "\n")
     target.chmod(0o600)
-    return verify_receipt(root)
+    return verify_receipt(root, rerun_tests=False)
 
 
-def verify_receipt(root: Path | None = None) -> int:
-    root, head, base = repo_state() if root is None else (root, run_git("rev-parse", "HEAD", cwd=root), run_git("rev-parse", "origin/main", cwd=root))
+def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
+    root, head, base = repo_state(root)
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")
     receipt = json.loads(target.read_text())
+    signature = receipt.pop("signature", "")
+    if not signature or not hmac.compare_digest(signature, sign(receipt)):
+        raise ValueError("receipt signature is missing or invalid")
     if receipt.get("schema") != SCHEMA or receipt.get("root") != str(root):
         raise ValueError("invalid receipt schema or repository")
     if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
         raise ValueError("receipt is stale for current HEAD or origin/main")
-    if receipt.get("primary_agent") == receipt.get("reviewer_agent"):
-        raise ValueError("receipt is not independently reviewed")
-    if not receipt.get("tests") or any(t.get("exit_code") != 0 for t in receipt["tests"]):
-        raise ValueError("receipt contains missing or failed tests")
+    parse_time(receipt.get("issued_at"), "receipt")
+    review_path = Path(str(receipt.get("review_report_path", "")))
+    if not review_path.is_absolute() or not review_path.exists():
+        raise ValueError("independent review report is missing")
+    actual_hash = hashlib.sha256(review_path.read_bytes()).hexdigest()
+    if actual_hash != receipt.get("review_report_sha256"):
+        raise ValueError("independent review report changed after receipt issue")
+    load_review(review_path, receipt["primary_agent"], base, head)
     if not clean(root) or not has_content_delta(root, base, head):
-        raise ValueError("dirty worktree or empty content delta")
+        raise ValueError("dirty worktree or empty effective content delta")
+    if rerun_tests:
+        run_tests(root, receipt.get("tests", []))
+        if not clean(root) or run_git("rev-parse", "HEAD", cwd=root) != head:
+            raise ValueError("repo changed while verification reran")
     print(f"PR_RELEASE_GATE_PASS head={head} reviewer={receipt['reviewer_agent']}")
     return 0
 
 
 def log_human_override(command: str) -> None:
-    path = Path.home() / ".local" / "state" / "pr-release-gate" / "overrides.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as handle:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with (STATE_DIR / "overrides.jsonl").open("a") as handle:
         handle.write(json.dumps({
-            "at": datetime.now(timezone.utc).isoformat(),
-            "cwd": os.getcwd(),
+            "at": datetime.now(timezone.utc).isoformat(), "cwd": os.getcwd(),
             "command_sha256": hashlib.sha256(command.encode()).hexdigest(),
         }) + "\n")
 
@@ -173,8 +215,11 @@ def hook() -> int:
         return 0
     tool_input = payload.get("tool_input", {}) or {}
     command = str(tool_input.get("command") or tool_input.get("cmd") or "")
-    if not RELEASE_COMMAND.search(command) and not BYPASS.search(command):
+    if not is_release_command(command):
         return 0
+    if BYPASS.search(command) and os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") != "1":
+        sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
+        return 2
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1":
         log_human_override(command)
         return 0
@@ -182,12 +227,10 @@ def hook() -> int:
         requested_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd")
         command_cwds = list(CD_COMMAND.finditer(command))
         if command_cwds:
-            groups = command_cwds[-1].groups()
-            requested_cwd = next(value for value in groups if value is not None)
+            requested_cwd = next(value for value in command_cwds[-1].groups() if value)
         if requested_cwd:
             os.chdir(Path(str(requested_cwd)).expanduser())
-        verify_receipt()
-        return 0
+        return verify_receipt()
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2

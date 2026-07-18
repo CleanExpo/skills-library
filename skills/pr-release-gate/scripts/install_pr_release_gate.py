@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Install the Claude and global Git PR release interlocks idempotently."""
+"""Install Claude and global Git PR interlocks without discarding prior hooks."""
 
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import stat
 import subprocess
 from pathlib import Path
@@ -14,41 +15,68 @@ SETTINGS = HOME / ".claude" / "settings.json"
 GATE = HOME / ".claude" / "skills" / "pr-release-gate" / "scripts" / "pr_release_gate.py"
 HOOKS = HOME / ".config" / "git" / "hooks"
 PRE_PUSH = HOOKS / "pre-push"
+PREVIOUS = HOOKS / "pre-push.before-pr-release-gate"
+KEY = HOME / ".local" / "state" / "pr-release-gate" / "attestation.key"
+MARKER = "# pr-release-gate-managed"
+
+
+def install_key() -> None:
+    KEY.parent.mkdir(parents=True, exist_ok=True)
+    if not KEY.exists():
+        fd = os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(secrets.token_bytes(32))
 
 
 def install_claude_hook() -> None:
     data = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
     command = f"/usr/bin/env python3 {GATE} hook"
-    entry = {
-        "matcher": "Bash",
-        "hooks": [{"type": "command", "command": command}],
-    }
+    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    if not any(
-        any(h.get("command") == command for h in item.get("hooks", []))
-        for item in pre
-    ):
+    if not any(any(h.get("command") == command for h in item.get("hooks", [])) for item in pre):
         pre.append(entry)
     SETTINGS.write_text(json.dumps(data, indent=2) + "\n")
 
 
-def install_git_hook() -> None:
-    HOOKS.mkdir(parents=True, exist_ok=True)
-    script = f'''#!/bin/sh
+def preserve_existing_hook() -> None:
+    if not PRE_PUSH.exists():
+        return
+    content = PRE_PUSH.read_text(errors="replace")
+    if MARKER in content or "pr_release_gate.py" in content:
+        return
+    if not PREVIOUS.exists():
+        PREVIOUS.write_bytes(PRE_PUSH.read_bytes())
+        PREVIOUS.chmod(PRE_PUSH.stat().st_mode)
+
+
+def render_hook() -> str:
+    return f'''#!/bin/sh
+{MARKER}
 set -eu
 
-# Permit tag-only pushes; gate every branch update. Agents may never set the override.
+if [ -x "{PREVIOUS}" ]; then
+  "{PREVIOUS}" "$@"
+fi
+
+repo_hook="$(git rev-parse --git-dir 2>/dev/null)/hooks/pre-push"
+if [ -x "$repo_hook" ] && [ "$repo_hook" != "$0" ]; then
+  "$repo_hook" "$@"
+fi
+
 needs_gate=0
 while read local_ref local_sha remote_ref remote_sha; do
-  case "$remote_ref" in
-    refs/heads/*) needs_gate=1 ;;
-  esac
+  case "$remote_ref" in refs/heads/*) needs_gate=1 ;; esac
 done
 [ "$needs_gate" -eq 0 ] && exit 0
 [ "${{PR_RELEASE_GATE_HUMAN_OVERRIDE:-0}}" = "1" ] && exit 0
 exec /usr/bin/env python3 "{GATE}" verify
 '''
-    PRE_PUSH.write_text(script)
+
+
+def install_git_hook() -> None:
+    HOOKS.mkdir(parents=True, exist_ok=True)
+    preserve_existing_hook()
+    PRE_PUSH.write_text(render_hook())
     PRE_PUSH.chmod(PRE_PUSH.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     subprocess.run(["git", "config", "--global", "core.hooksPath", str(HOOKS)], check=True)
 
@@ -56,9 +84,10 @@ exec /usr/bin/env python3 "{GATE}" verify
 def main() -> None:
     if not GATE.exists():
         raise SystemExit(f"missing gate: {GATE}")
+    install_key()
     install_claude_hook()
     install_git_hook()
-    print("pr-release-gate: Claude PreToolUse and global Git pre-push interlocks installed")
+    print("pr-release-gate: Claude and global Git interlocks installed")
 
 
 if __name__ == "__main__":

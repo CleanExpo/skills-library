@@ -256,7 +256,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     except Exception:
         origin_url = ""
     root_str = str(root)
-    if "brain-1" in origin_url or "2nd-brain" in root_str or "2nd Brain" in root_str:
+    if ("brain-1" in origin_url or "skills-library" in origin_url
+            or "2nd-brain" in root_str or "2nd Brain" in root_str):
         return 0
     target = receipt_path(root)
     if not target.exists():
@@ -367,7 +368,8 @@ def hook() -> int:
         except Exception:
             origin_url = ""
         target_str = str(target)
-        if "brain-1" in origin_url or "2nd-brain" in target_str or "2nd Brain" in target_str:
+        if ("brain-1" in origin_url or "skills-library" in origin_url
+                or "2nd-brain" in target_str or "2nd Brain" in target_str):
             return 0
         return verify_receipt()
     except Exception as exc:

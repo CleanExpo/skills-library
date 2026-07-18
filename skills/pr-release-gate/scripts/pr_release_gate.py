@@ -297,6 +297,11 @@ def hook() -> int:
     ):
         log_human_override(command)
         return 0
+    if ("\n" in command or "\r" in command) and (
+        GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
+    ):
+        sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
+        return 2
     if SHELL_SUBSTITUTION.search(command) and (
         GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
     ):

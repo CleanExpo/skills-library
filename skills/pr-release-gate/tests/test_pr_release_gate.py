@@ -52,6 +52,9 @@ class GateTests(unittest.TestCase):
             'gh pr checks "$(gh pr ready 12)"',
             'gh pr status "$(gh pr merge 12)"',
             'gh pr view "`gh pr create --draft`"',
+            "gh pr view 12\ngh pr create --draft",
+            "gh pr checks 12\r\ngh pr ready 12",
+            "gh pr status\ngh pr merge 12",
         )
         for command in cases:
             result = subprocess.run(

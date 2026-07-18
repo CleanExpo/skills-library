@@ -65,7 +65,8 @@ because implementation stopped.
    **Complete when:** one evidence-backed PR awaits human merge.
 
    Run each release action as one direct command with the tool working directory set to the
-   target repository. Do not chain `cd`, `pushd`, conditionals, pipes or multiple PR actions.
+   target repository. Do not chain `cd`, `pushd`, conditionals, pipes, newlines or multiple PR
+   actions. Put multiline PR text in a body file.
 
 ## Absolute stops
 

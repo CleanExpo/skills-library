@@ -64,6 +64,9 @@ because implementation stopped.
    review. Never merge autonomously.
    **Complete when:** one evidence-backed PR awaits human merge.
 
+   Run each release action as one direct command with the tool working directory set to the
+   target repository. Do not chain `cd`, `pushd`, conditionals, pipes or multiple PR actions.
+
 ## Absolute stops
 
 - No exemptions for docs, tests, dependency bumps, urgency or "small" changes.
@@ -71,4 +74,5 @@ because implementation stopped.
 - No stale/superseded branch, stale receipt, dirty tree, empty effective diff, failed/skipped
   gate or unresolved finding.
 - No `--no-verify`, force push or human-override variable by an agent.
+- No compound or directory-changing shell command at the release boundary.
 - Related changes update one existing branch/PR; they do not create a stream of replacement PRs.

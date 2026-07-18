@@ -126,23 +126,23 @@ def literal_gh_pr_actions(command: str) -> list[str | None]:
 
 def release_targets(command: str, default: str | None = None) -> list[str | None]:
     current = str(Path(default or os.getcwd()).expanduser().resolve())
-    targets: list[str | None] = []
-    for tokens in shell_segments(command):
-        if tokens and tokens[0] == "cd" and len(tokens) >= 2:
-            candidate = Path(tokens[1]).expanduser()
-            current = str((candidate if candidate.is_absolute() else Path(current) / candidate).resolve())
-            continue
-        action = gh_pr_action(tokens)
-        if action in RELEASE_ACTIONS:
-            targets.append(current)
-        if "git" in tokens and "push" in tokens:
-            try:
-                index = tokens.index("-C", tokens.index("git") + 1)
-                candidate = Path(tokens[index + 1]).expanduser()
-                targets.append(str((candidate if candidate.is_absolute() else Path(current) / candidate).resolve()))
-            except (ValueError, IndexError):
-                targets.append(current)
-    return targets
+    segments = shell_segments(command)
+    if len(segments) != 1:
+        return []
+    tokens = segments[0]
+    if any(token in {"cd", "pushd", "popd"} or token.startswith("(") for token in tokens):
+        return []
+    action = gh_pr_action(tokens)
+    if action in RELEASE_ACTIONS:
+        return [current]
+    if "git" in tokens and "push" in tokens:
+        try:
+            index = tokens.index("-C", tokens.index("git") + 1)
+            candidate = Path(tokens[index + 1]).expanduser()
+            return [str((candidate if candidate.is_absolute() else Path(current) / candidate).resolve())]
+        except (ValueError, IndexError):
+            return [current]
+    return []
 
 
 def ensure_branch_not_reused(root: Path) -> None:

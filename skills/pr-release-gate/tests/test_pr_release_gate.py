@@ -104,7 +104,7 @@ class GateTests(unittest.TestCase):
         )
         self.assertEqual(
             gate.release_targets("cd /target/repo && git push", "/wrong/repo"),
-            ["/target/repo"],
+            [],
         )
         self.assertTrue(gate.GH_EXPLICIT_REPO.search("gh --repo CleanExpo/X pr create"))
         self.assertEqual(
@@ -112,20 +112,27 @@ class GateTests(unittest.TestCase):
                 "cd /target-b && gh pr create; cd /receipt-a && gh pr view 12",
                 "/default",
             ),
-            ["/target-b"],
+            [],
         )
         self.assertEqual(
             gate.release_targets("cd subdir && gh pr create", "/target-repo"),
-            ["/target-repo/subdir"],
+            [],
         )
         self.assertEqual(
             gate.release_targets("cd subdir && cd nested && gh pr ready 12", "/target-repo"),
-            ["/target-repo/subdir/nested"],
+            [],
         )
         self.assertEqual(
             gate.release_targets("git -C subdir push origin feature", "/target-repo"),
             ["/target-repo/subdir"],
         )
+        for command in (
+            "false && cd /receipt-b; gh pr create --draft",
+            "true || cd /receipt-b; gh pr ready 12",
+            "(cd /target-b && gh pr create --draft)",
+            "pushd /target-b && gh pr create --draft",
+        ):
+            self.assertEqual(gate.release_targets(command, "/runtime-a"), [], command)
         for command in (
             "gh -RCleanExpo/X pr create --draft",
             "gh --repo=CleanExpo/X pr ready 12",

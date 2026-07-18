@@ -41,6 +41,17 @@ class GateTests(unittest.TestCase):
             self.assertTrue(gate.is_release_command(command), command)
         self.assertFalse(gate.is_release_command("git status --short"))
 
+    def test_release_target_cannot_borrow_another_repo_receipt(self):
+        self.assertEqual(
+            gate.release_cwd("git -C /target/repo push origin feature", "/wrong/repo"),
+            "/target/repo",
+        )
+        self.assertEqual(
+            gate.release_cwd("cd /target/repo && git push", "/wrong/repo"),
+            "/target/repo",
+        )
+        self.assertTrue(gate.GH_EXPLICIT_REPO.search("gh --repo CleanExpo/X pr create"))
+
     def test_effective_delta_rejects_squash_equivalent_stale_branch(self):
         with tempfile.TemporaryDirectory() as raw:
             repo = Path(raw)

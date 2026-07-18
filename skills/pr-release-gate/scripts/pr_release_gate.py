@@ -28,6 +28,8 @@ GH_PR_RELEASE = re.compile(
 )
 BYPASS = re.compile(r"(?:--no-verify|--force(?:-with-lease)?|-f\b)")
 CD_COMMAND = re.compile(r"\bcd\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)")
+GIT_CWD = re.compile(r"\bgit\s+-C\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))")
+GH_EXPLICIT_REPO = re.compile(r"\bgh\b(?:(?![;&|]).)*?(?:--repo|-R)\s+\S+")
 
 
 def run_git(*args: str, cwd: Path | None = None) -> str:
@@ -66,6 +68,16 @@ def has_content_delta(root: Path, base: str, head: str) -> bool:
 
 def is_release_command(command: str) -> bool:
     return bool(GIT_PUSH.search(command) or GH_PR_RELEASE.search(command))
+
+
+def release_cwd(command: str, default: str | None = None) -> str | None:
+    command_cwds = list(CD_COMMAND.finditer(command))
+    if command_cwds:
+        return next(value for value in command_cwds[-1].groups() if value)
+    git_cwds = list(GIT_CWD.finditer(command))
+    if git_cwds:
+        return next(value for value in git_cwds[-1].groups() if value)
+    return default
 
 
 def ensure_branch_not_reused(root: Path) -> None:
@@ -217,6 +229,9 @@ def hook() -> int:
     command = str(tool_input.get("command") or tool_input.get("cmd") or "")
     if not is_release_command(command):
         return 0
+    if GH_EXPLICIT_REPO.search(command):
+        sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
+        return 2
     if BYPASS.search(command) and os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") != "1":
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
@@ -224,10 +239,8 @@ def hook() -> int:
         log_human_override(command)
         return 0
     try:
-        requested_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd")
-        command_cwds = list(CD_COMMAND.finditer(command))
-        if command_cwds:
-            requested_cwd = next(value for value in command_cwds[-1].groups() if value)
+        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd")
+        requested_cwd = release_cwd(command, default_cwd)
         if requested_cwd:
             os.chdir(Path(str(requested_cwd)).expanduser())
         return verify_receipt()

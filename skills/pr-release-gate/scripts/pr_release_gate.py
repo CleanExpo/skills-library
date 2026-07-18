@@ -32,6 +32,13 @@ GIT_CWD = re.compile(r"\bgit\s+-C\s+(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))")
 GH_EXPLICIT_REPO = re.compile(
     r"\bgh\b(?:(?![;&|]).)*?(?:--repo(?:=|\s+)|-R(?:=|\s*)?)\S+"
 )
+GH_REPO_ASSIGN = re.compile(
+    r"(?:^|[\s;&|])(?:env\s+)?GH_REPO=(?:\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
+)
+GIT_TARGET_OVERRIDE = re.compile(
+    r"(?:^|[\s;&|])(?:env\s+)?(?:GIT_DIR|GIT_WORK_TREE)=(?:\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
+    r"|\bgit\b(?:(?![;&|]).)*?--(?:git-dir|work-tree)(?:=|\s+)\S+"
+)
 
 
 def run_git(*args: str, cwd: Path | None = None) -> str:
@@ -232,8 +239,15 @@ def hook() -> int:
     command = str(tool_input.get("command") or tool_input.get("cmd") or "")
     if not is_release_command(command):
         return 0
-    if GH_EXPLICIT_REPO.search(command):
+    if GH_PR_RELEASE.search(command) and (
+        GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command) or os.environ.get("GH_REPO")
+    ):
         sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
+        return 2
+    if GIT_PUSH.search(command) and (
+        GIT_TARGET_OVERRIDE.search(command) or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")
+    ):
+        sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
         return 2
     if BYPASS.search(command) and os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") != "1":
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")

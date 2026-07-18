@@ -54,6 +54,9 @@ class GateTests(unittest.TestCase):
         for command in (
             "gh -RCleanExpo/X pr create --draft",
             "gh --repo=CleanExpo/X pr ready 12",
+            "GH_REPO=CleanExpo/X gh pr create",
+            "GH_REPO='CleanExpo/X' gh pr ready 12",
+            "env GH_REPO=CleanExpo/X gh pr merge 12",
         ):
             payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
             result = subprocess.run(
@@ -62,6 +65,25 @@ class GateTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 2, command)
             self.assertIn("target repo", result.stderr, command)
+        inherited = subprocess.run(
+            ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}}),
+            text=True, capture_output=True, check=False,
+            env=dict(os.environ, GH_REPO="CleanExpo/X"),
+        )
+        self.assertEqual(inherited.returncode, 2)
+        for command in (
+            "GIT_DIR=/target/.git git push origin feature",
+            "env GIT_WORK_TREE=/target git push origin feature",
+            "git --git-dir=/target/.git push origin feature",
+        ):
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2, command)
+            self.assertIn("target-directory", result.stderr, command)
 
     def test_effective_delta_rejects_squash_equivalent_stale_branch(self):
         with tempfile.TemporaryDirectory() as raw:

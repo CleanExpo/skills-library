@@ -44,7 +44,11 @@ def configured_hooks_path() -> Path | None:
     if result.returncode or not result.stdout.strip():
         return None
     path = Path(result.stdout.strip()).expanduser()
-    return path if path.is_absolute() else HOME / path
+    if not path.is_absolute():
+        raise RuntimeError(
+            "relative global core.hooksPath cannot be safely wrapped; configure an absolute path"
+        )
+    return path
 
 
 def active_hooks_path() -> Path:

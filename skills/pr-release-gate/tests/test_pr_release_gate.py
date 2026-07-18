@@ -166,6 +166,26 @@ class GateTests(unittest.TestCase):
             )
             self.assertFalse(list(Path(tempfile.gettempdir()).glob("pr-release-gate.*")))
 
+    def test_installer_rejects_relative_global_hooks_path(self):
+        with tempfile.TemporaryDirectory() as raw:
+            home = Path(raw)
+            gate_path = home / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
+            gate_path.parent.mkdir(parents=True)
+            gate_path.write_text("print('gate')\n")
+            settings = home / ".claude/settings.json"
+            settings.write_text('{"hooks": {}}\n')
+            env = dict(os.environ, HOME=str(home))
+            subprocess.run(
+                ["git", "config", "--global", "core.hooksPath", ".githooks"],
+                env=env, check=True,
+            )
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/install_pr_release_gate.py")],
+                env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("relative global core.hooksPath", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

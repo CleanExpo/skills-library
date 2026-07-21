@@ -26,6 +26,10 @@ if ($LASTEXITCODE -ne 0) {
 # A tracked deletion is unresolved estate drift, not an in-sync state. Fail closed
 # before staging or pushing anything; restoration/removal requires deliberate review.
 $deleted = @(git diff --name-only --diff-filter=D HEAD -- 2>> $log)
+if ($LASTEXITCODE -ne 0) {
+  Log 'FAIL: tracked deletion health check'
+  exit 1
+}
 if ($deleted.Count -gt 0) {
   Log 'HEALTH: tracked deletion(s) present - manual reconcile needed; push skipped'
   $deleted | ForEach-Object { Log "tracked deletion: $_" }

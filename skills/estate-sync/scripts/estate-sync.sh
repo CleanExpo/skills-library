@@ -30,6 +30,10 @@ fi
 # A tracked deletion is unresolved estate drift, not an in-sync state. Fail closed
 # before staging or pushing anything; restoration/removal requires deliberate review.
 DELETED=$(git diff --name-only --diff-filter=D HEAD -- 2>>"$LOG")
+if [ $? -ne 0 ]; then
+  log "FAIL: tracked deletion health check"
+  exit 1
+fi
 if [ -n "$DELETED" ]; then
   log "HEALTH: tracked deletion(s) present — manual reconcile needed; push skipped"
   while IFS= read -r f; do log "tracked deletion: $f"; done <<< "$DELETED"

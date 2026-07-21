@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import inspect
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,7 +70,7 @@ def _run_sync(repo: Path) -> str:
     return r.stdout + r.stderr
 
 
-def _run_sync_result(repo: Path) -> subprocess.CompletedProcess[str]:
+def _run_sync_result(repo: Path, path: str = "") -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.update({"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo)})
     if os.name == "nt":
@@ -77,7 +78,7 @@ def _run_sync_result(repo: Path) -> subprocess.CompletedProcess[str]:
                    "-File", str(POWERSHELL_SCRIPT)]
     else:
         command = ["/bin/zsh", str(SCRIPT)]
-        env["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+        env["PATH"] = path or "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
     return subprocess.run(command,
                           capture_output=True, text=True, timeout=120,
                           env=env)
@@ -218,13 +219,51 @@ def t9_test_harness_selects_powershell_on_windows(tmp: Path) -> None:
         "T9: test harness cannot execute the Windows implementation")
 
 
+def t10_deletion_probe_failure_is_non_green(tmp: Path) -> None:
+    """A failed deletion classifier must not degrade to an empty, green result."""
+    if os.name == "nt":
+        return  # PowerShell source contract is covered separately.
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    real_git = shutil.which("git")
+    assert real_git
+    wrapper = bindir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        "case \" $* \" in *' --diff-filter=D '*) exit 128;; esac\n"
+        f'exec "{real_git}" "$@"\n')
+    wrapper.chmod(0o755)
+
+    result = _run_sync_result(repo, f"{bindir}:/usr/bin:/bin")
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert result.returncode != 0, "T10: failed deletion probe returned green"
+    assert "ok: in sync" not in log, "T10: failed deletion probe reported in-sync"
+    assert "must not push" not in _origin_content(origin, "skills/demo/SKILL.md"), (
+        "T10: ordinary edits were pushed after deletion probe failure")
+
+
+def t11_powershell_fails_closed_when_deletion_probe_fails(tmp: Path) -> None:
+    """Windows must check the classifier exit code before trusting its output."""
+    del tmp
+    source = POWERSHELL_SCRIPT.read_text()
+    probe = source.index("$deleted =")
+    result_use = source.index("$deleted.Count", probe)
+    assert "$LASTEXITCODE" in source[probe:result_use], (
+        "T11: PowerShell treats a failed deletion probe as an empty result")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
          t6_powershell_checks_deletions_before_staging,
          t7_powershell_suppresses_github_before_commit,
          t8_powershell_supports_throwaway_repo_override,
-         t9_test_harness_selects_powershell_on_windows)
+         t9_test_harness_selects_powershell_on_windows,
+         t10_deletion_probe_failure_is_non_green,
+         t11_powershell_fails_closed_when_deletion_probe_fails)
 
 
 def main() -> int:

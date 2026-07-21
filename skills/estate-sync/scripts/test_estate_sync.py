@@ -236,9 +236,12 @@ def t10_deletion_probe_failure_is_non_green(tmp: Path) -> None:
         f'exec "{real_git}" "$@"\n')
     wrapper.chmod(0o755)
 
+    local_head_before = _git(repo, "rev-parse", "HEAD")
     result = _run_sync_result(repo, f"{bindir}:/usr/bin:/bin")
 
     log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(repo, "rev-parse", "HEAD") == local_head_before, (
+        "T10: ordinary edits were committed locally after deletion probe failure")
     assert result.returncode != 0, "T10: failed deletion probe returned green"
     assert "ok: in sync" not in log, "T10: failed deletion probe reported in-sync"
     assert "must not push" not in _origin_content(origin, "skills/demo/SKILL.md"), (

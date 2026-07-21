@@ -2,7 +2,8 @@
 # Runs via Task Scheduler every 15 min (install-task.ps1). Trunk-based: main only;
 # feature branches are fetched but never disturbed. Conflicts abort + skip push.
 $ErrorActionPreference = 'Continue'
-$repo = Join-Path $env:USERPROFILE '.claude'
+# Test-only override. Task Scheduler never sets this, so production is unchanged.
+$repo = if ($env:ESTATE_SYNC_REPO) { $env:ESTATE_SYNC_REPO } else { Join-Path $env:USERPROFILE '.claude' }
 $logDir = Join-Path $repo 'logs'
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
 $log = Join-Path $logDir 'estate-sync.log'
@@ -22,12 +23,27 @@ if ($LASTEXITCODE -ne 0) {
   exit 1
 }
 
+# A tracked deletion is unresolved estate drift, not an in-sync state. Fail closed
+# before staging or pushing anything; restoration/removal requires deliberate review.
+$deleted = @(git diff --name-only --diff-filter=D HEAD -- 2>> $log)
+if ($deleted.Count -gt 0) {
+  Log 'HEALTH: tracked deletion(s) present - manual reconcile needed; push skipped'
+  $deleted | ForEach-Object { Log "tracked deletion: $_" }
+  exit 1
+}
+
 # Never stage deletions (symlinked-away dirs read as deleted) nor symlinks
 git add --ignore-removal . 2>> $log
 # Never stage symlinks (they carry machine-absolute targets)
 git diff --cached --name-only | ForEach-Object {
   $p = Join-Path $repo $_
   if ((Test-Path $p) -and ((Get-Item $p -Force).LinkType)) { git restore --staged $_; Log "unstaged symlink: $_" }
+}
+# Pull .github changes down, but never auto-commit executable CI configuration.
+git diff --cached --quiet -- .github 2>$null
+if ($LASTEXITCODE -ne 0) {
+  git restore --staged .github 2>> $log
+  Log 'skipped .github (CI config must be committed deliberately, not auto-synced)'
 }
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {

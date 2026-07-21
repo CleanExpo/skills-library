@@ -26,13 +26,16 @@ Trunk-based: main only; a repo sitting on a feature branch is fetched but never 
 ## Health check / troubleshooting
 
 1. `tail -5 ~/.claude/logs/estate-sync.log` — expect `ok: in sync` lines every ~15 min.
-2. `CONFLICT` line → the machine has local commits that no longer rebase: reconcile by
+2. `HEALTH: tracked deletion(s) present` → a tracked path is missing locally. The cycle
+   exits non-zero before staging or pushing and does not emit `ok: in sync`; restore the
+   path or deliberately commit its removal after review.
+3. `CONFLICT` line → the machine has local commits that no longer rebase: reconcile by
    hand (`git status`, resolve, `git rebase --continue`), then the next cycle resumes.
    The agent never force-pushes and never resolves conflicts itself.
-3. `skip: on branch <x>` → a session is mid-work on a feature branch; normal. If it
+4. `skip: on branch <x>` → a session is mid-work on a feature branch; normal. If it
    persists for days, the branch was abandoned — merge or reset it to main.
-4. Nothing in the log → the agent isn't installed/loaded on this machine; run install.
-5. Network layer: machines need not reach each other — sync rides GitHub. Tailscale is
+5. Nothing in the log → the agent isn't installed/loaded on this machine; run install.
+6. Network layer: machines need not reach each other — sync rides GitHub. Tailscale is
    for direct machine-to-machine work (`tailscale status`); a peer shown `offline` for
    months is a stale node to remove in the admin console (founder action).
 - **Completion criterion:** the same commit SHA at `git -C ~/.claude log -1 main` on

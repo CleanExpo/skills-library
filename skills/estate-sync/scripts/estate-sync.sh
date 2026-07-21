@@ -27,6 +27,15 @@ if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   exit 1
 fi
 
+# A tracked deletion is unresolved estate drift, not an in-sync state. Fail closed
+# before staging or pushing anything; restoration/removal requires deliberate review.
+DELETED=$(git diff --name-only --diff-filter=D HEAD -- 2>>"$LOG")
+if [ -n "$DELETED" ]; then
+  log "HEALTH: tracked deletion(s) present — manual reconcile needed; push skipped"
+  while IFS= read -r f; do log "tracked deletion: $f"; done <<< "$DELETED"
+  exit 1
+fi
+
 # Safe selective push: gitignore allowlists sync paths; never stage DELETIONS
 # (a symlinked-away skill dir reads as deleted — propagating that would strip
 # skills off other machines) and never stage symlinks themselves.

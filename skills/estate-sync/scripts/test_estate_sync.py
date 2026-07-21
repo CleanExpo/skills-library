@@ -268,6 +268,48 @@ def t11_powershell_fails_closed_when_deletion_probe_fails(tmp: Path) -> None:
         "T11: PowerShell treats a failed deletion probe as an empty result")
 
 
+def t12_github_unstage_failure_is_non_green(tmp: Path) -> None:
+    """A failed .github unstage must stop before any commit or push."""
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "name: WIP-BYPASS\non: [push]\n")
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    real_git = shutil.which("git")
+    assert real_git
+    if os.name == "nt":
+        wrapper = bindir / "git.cmd"
+        wrapper.write_text(
+            "@echo off\n"
+            "echo %* | %SystemRoot%\\System32\\findstr.exe "
+            "/C:\"restore --staged .github\" >nul\n"
+            "if not errorlevel 1 exit /b 128\n"
+            f'"{real_git}" %*\n')
+        path = f"{bindir}{os.pathsep}{os.environ['PATH']}"
+    else:
+        wrapper = bindir / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            "case \" $* \" in *' restore --staged .github '*) exit 128;; esac\n"
+            f'exec "{real_git}" "$@"\n')
+        wrapper.chmod(0o755)
+        path = f"{bindir}:/usr/bin:/bin"
+
+    local_head_before = _git(repo, "rev-parse", "HEAD")
+    origin_head_before = _git(origin, "rev-parse", "main")
+    result = _run_sync_result(repo, path)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert result.returncode != 0, "T12: failed .github unstage returned green"
+    assert _git(repo, "rev-parse", "HEAD") == local_head_before, (
+        "T12: failed .github unstage still created a local commit")
+    assert _git(origin, "rev-parse", "main") == origin_head_before, (
+        "T12: failed .github unstage still pushed to origin")
+    assert "ok: in sync" not in log, (
+        "T12: failed .github unstage was falsely reported in-sync")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -276,7 +318,8 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t8_powershell_supports_throwaway_repo_override,
          t9_test_harness_selects_powershell_on_windows,
          t10_deletion_probe_failure_is_non_green,
-         t11_powershell_fails_closed_when_deletion_probe_fails)
+         t11_powershell_fails_closed_when_deletion_probe_fails,
+         t12_github_unstage_failure_is_non_green)
 
 
 def main() -> int:

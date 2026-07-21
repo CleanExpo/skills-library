@@ -58,7 +58,10 @@ done
 # (.github/ was gitignored until 2026-07-16; unignoring it to add CI is what made
 # this reachable.)
 if ! git diff --cached --quiet -- .github 2>/dev/null; then
-  git restore --staged .github 2>>"$LOG"
+  if ! git restore --staged .github 2>>"$LOG"; then
+    log "FAIL: could not unstage .github; commit and push skipped"
+    exit 1
+  fi
   log "skipped .github (CI config must be committed deliberately, not auto-synced)"
 fi
 if ! git diff --cached --quiet; then

@@ -47,6 +47,10 @@ git diff --cached --name-only | ForEach-Object {
 git diff --cached --quiet -- .github 2>$null
 if ($LASTEXITCODE -ne 0) {
   git restore --staged .github 2>> $log
+  if ($LASTEXITCODE -ne 0) {
+    Log 'FAIL: could not unstage .github; commit and push skipped'
+    exit 1
+  }
   Log 'skipped .github (CI config must be committed deliberately, not auto-synced)'
 }
 git diff --cached --quiet

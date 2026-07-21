@@ -83,3 +83,38 @@ jobs:
           grep -q 'skills/enforcement-loop/install/install-enforcement-loop.py' bootstrap.sh \
             || { echo "::error::bootstrap.sh no longer runs the enforcement-loop installer — a fresh machine would silently have no loop."; exit 1; }
           echo "bootstrap.sh wiring OK."
+
+  estate-sync-windows:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: RED — archived PowerShell path fails the behavioural gate
+        shell: pwsh
+        run: |
+          $script = 'skills/estate-sync/scripts/estate-sync.ps1'
+          try {
+            git show "08a45e0c94d443a503977d9a74ecc8caba894fc3:$script" | Set-Content $script
+            $output = & python skills/estate-sync/scripts/test_estate_sync.py 2>&1
+            $redExit = $LASTEXITCODE
+            $output | ForEach-Object { Write-Host $_ }
+            if ($redExit -eq 0) {
+              throw 'Archived PowerShell path unexpectedly passed the behavioural suite.'
+            }
+            if (($output -join "`n") -notmatch 'FAIL\s+t10_deletion_probe_failure_is_non_green: T10: ordinary edits were committed locally') {
+              throw 'RED did not fail through the expected local-commit safety assertion.'
+            }
+          } finally {
+            git restore --source=HEAD -- $script
+          }
+
+      - name: GREEN — native PowerShell estate-sync behaviour
+        run: python skills/estate-sync/scripts/test_estate_sync.py

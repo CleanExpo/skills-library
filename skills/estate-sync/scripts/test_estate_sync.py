@@ -74,6 +74,8 @@ def _run_sync_result(repo: Path, path: str = "") -> subprocess.CompletedProcess[
     env = os.environ.copy()
     env.update({"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo)})
     if os.name == "nt":
+        if path:
+            env["PATH"] = path
         command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                    "-File", str(POWERSHELL_SCRIPT)]
     else:
@@ -221,23 +223,31 @@ def t9_test_harness_selects_powershell_on_windows(tmp: Path) -> None:
 
 def t10_deletion_probe_failure_is_non_green(tmp: Path) -> None:
     """A failed deletion classifier must not degrade to an empty, green result."""
-    if os.name == "nt":
-        return  # PowerShell source contract is covered separately.
     repo, origin = _make_estate(tmp)
     (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
     bindir = tmp / "bin"
     bindir.mkdir()
     real_git = shutil.which("git")
     assert real_git
-    wrapper = bindir / "git"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        "case \" $* \" in *' --diff-filter=D '*) exit 128;; esac\n"
-        f'exec "{real_git}" "$@"\n')
-    wrapper.chmod(0o755)
+    if os.name == "nt":
+        wrapper = bindir / "git.cmd"
+        wrapper.write_text(
+            "@echo off\n"
+            "echo %* | %SystemRoot%\\System32\\findstr.exe /C:\"--diff-filter=D\" >nul\n"
+            "if not errorlevel 1 exit /b 128\n"
+            f'"{real_git}" %*\n')
+        path = f"{bindir}{os.pathsep}{os.environ['PATH']}"
+    else:
+        wrapper = bindir / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            "case \" $* \" in *' --diff-filter=D '*) exit 128;; esac\n"
+            f'exec "{real_git}" "$@"\n')
+        wrapper.chmod(0o755)
+        path = f"{bindir}:/usr/bin:/bin"
 
     local_head_before = _git(repo, "rev-parse", "HEAD")
-    result = _run_sync_result(repo, f"{bindir}:/usr/bin:/bin")
+    result = _run_sync_result(repo, path)
 
     log = (repo / "logs" / "estate-sync.log").read_text()
     assert _git(repo, "rev-parse", "HEAD") == local_head_before, (

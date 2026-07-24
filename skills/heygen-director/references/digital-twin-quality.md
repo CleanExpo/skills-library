@@ -137,6 +137,42 @@ rendered" is not the same claim as "it rendered at the quality we recorded for".
 | `fit` | `cover`, `contain` | `cover` may crop; omit to let the server choose. |
 | `callback_url` | URL | Webhook instead of polling. |
 
+## Changing the avatar's appearance (teeth, and anything else in the face)
+
+**A photo-avatar source with a closed mouth has no teeth to retouch.** The teeth
+you see when the avatar speaks are synthesised by the engine at render time. So
+"fix the teeth" is not an edit to the video and not a retouch of the existing
+still — it is a change to the source image the engine conditions on.
+
+The working loop, verified end to end on 2026-07-24:
+
+1. `GET /v3/avatars/looks/{look_id}` → take `preview_image_url`. For this account
+   it returned the full-resolution source (1536×2728), not a thumbnail.
+2. Edit the image. Artlist `generate_image` in image-to-image mode with **Nano
+   Banana Pro I2I** works well. Two rules:
+   - **Write a minimal prompt naming ONLY the change**, and explicitly say to keep
+     framing, face, glasses, hair, clothing, pose, lighting and background
+     identical. Re-describing the whole image makes the model regenerate it and
+     lose the likeness.
+   - **Set `aspect_ratio` to match the source.** It defaults to `16:9` and will
+     silently crop a portrait avatar to landscape. Use `9:16` for a portrait
+     source, and `quality: "4K"`.
+3. Upload the result to `https://upload.heygen.com/v1/asset` (`Content-Type:
+   image/png`) → take `data.id`.
+4. `POST /v3/avatars` with `{type: "photo", name, file: {type: "asset_id",
+   asset_id}, avatar_group_id: <existing group>}`. Putting it in the **existing
+   group** keeps one identity and keeps the digital twin available as the Avatar V
+   cross-reference sibling.
+5. **Poll the new look before rendering.** It returns `status: "processing"` with
+   `supported_api_engines: ["avatar_iv","avatar_iii"]` — Avatar V is *absent
+   while processing* and appears once `status: "completed"`. Rendering
+   immediately would silently downgrade to Avatar IV. In this run the look
+   completed at 2143×3840 with `avatar_v` available.
+6. Render the same script on the new look and compare against the old one.
+
+This is legitimate for the depicted person's own likeness. It is not a route for
+altering someone else's face.
+
 ## Voice
 
 v3 supports ElevenLabs-backed voices natively via `voice_id` plus

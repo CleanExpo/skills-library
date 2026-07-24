@@ -35,9 +35,37 @@ consult it instead of avoiding it.
 - Pure motion-graphics / kinetic type → `remotion-designer` / `remotion-motion-language`.
 - The brand prohibits AI presenters → stop, flag to `brand-guardian`.
 
+## Recorded-to-camera avatars — read `references/digital-twin-quality.md` FIRST
+
+A long to-camera capture buys a higher-fidelity render path. Two things throw it
+away, and both render successfully, so they fail silently:
+
+- calling the **legacy v2** endpoint (`/v2/video/generate`), which has no
+  `engine` field at all, so **Avatar V** — the highest-fidelity motion and
+  lip-sync engine — is simply unreachable;
+- **omitting `engine`** on v3, which quietly defaults to Avatar IV.
+
+So: use `POST /v3/videos`, read `supported_api_engines` on the look, pass
+`engine: {type: "avatar_v"}` when it is listed, drive gesture with
+`motion_prompt`, and render at `1080p` or better. When a look is not V-eligible,
+fall back to Avatar IV with `expressiveness: "high"` **and say so** — "it
+rendered" is not "it rendered at the quality we recorded for".
+
+**Never infer the avatar class from a name or a docs table — query the look.**
+Verified 2026-07-24 on the founder's account: 20 looks share one group, several
+named "…Digital Twin…" are actually `photo_avatar`, and *all* of them are Avatar
+V eligible despite the public docs marking photo avatars unsupported. Getting
+this wrong has already cost an hour once.
+
+Never pass `expressiveness` with Avatar V — it is a validation error. It is an
+Avatar IV control, and it defaults to `low`, which is why flat renders happen.
+
 ## Pipeline
 1. **Script + voice:** take the approved script (from `video-script-writer` /
    `faceless-video`) and voice choice. Avatar + voice must fit brand.
+   For a recorded twin, resolve the **look id** (not the group id) via
+   `GET /v3/avatars/looks?avatar_type=digital_twin` and confirm engine
+   eligibility before composing.
 2. **Compose:** build the HeyGen project via the MCP —
    `mcp__claude_ai_HyperFrames_by_HeyGen__compose` / `render_video`
    (hosted project with a `project_id` + live canvas). For local, editable HTML
@@ -58,15 +86,26 @@ consult it instead of avoiding it.
   "project_id": "hf_...",
   "status": "queued | rendering | ready | failed",
   "deliverable_url": "https://...mp4 | null",
-  "avatar": "<id>", "voice": "<id>", "locale": "en-AU",
+  "avatar": "<look id>", "voice": "<id>", "locale": "en-AU",
+  "avatar_type": "digital_twin | photo_avatar | studio_avatar",
+  "engine": "avatar_v | avatar_iv | avatar_iii",
+  "engine_requested": "avatar_v",
+  "engine_downgraded": false,
+  "resolution": "1080p",
   "brand_ok": true,
   "notes": "presenter segment; not for b-roll"
 }
 ```
+`engine_downgraded: true` whenever the look was not eligible for the engine
+asked for. Never return a bare success when the render fell back — the caller
+needs to know it is looking at the standard path, not the recorded-twin path.
 
 ## Guardrails
 - **Anthropic-first / cost:** the MCP is HeyGen's own render service — a real
   spend surface. Batch locales; don't re-render on trivial script edits.
+- **Reference render before batch:** render one, look at it, get founder sign-off
+  on avatar + engine + motion prompt, then batch. A 40-course run at the wrong
+  engine is both a wasted spend and a re-record conversation.
 - **Honest status:** mirror the video_jobs fix (UNI-2219) — advance on real
   completion, no perpetual in-progress.
 - **brand-guardian is the gate:** every client-facing avatar render passes it.

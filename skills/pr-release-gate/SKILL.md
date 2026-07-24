@@ -58,19 +58,48 @@ because implementation stopped.
 
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
 
-7. **Release once.** Push the final tip, open one draft PR with a non-empty body containing
-   the SHA, exact commands/results and reviewer identity. Do not add commits after opening.
-   Keep it draft until fresh remote checks for that SHA are green; then mark ready for human
-   review. Never merge autonomously.
-   **Complete when:** one evidence-backed PR awaits human merge.
+7. **Release through the correct lane.** Push the final tip and open one draft PR with a non-empty
+   body containing the SHA, exact commands/results and reviewer identity. Do not add commits after
+   opening. Keep it draft until fresh remote checks for that exact SHA are green.
 
-   Run each release action as one direct command with the tool working directory set to the
-   target repository. Do not chain `cd`, `pushd`, conditionals, pipes, newlines or multiple PR
-   actions. Put multiline PR text in a body file.
+   The default lane stops for human merge. The sole founder-ratified exception is
+   `UG-AUTONOMY-001` (24/07/2026) for **CleanExpo/Unite-Group, CARSI and RestoreAssist**. In those
+   repositories only, an automatic merge controller may merge the exact reviewed PR head without
+   another routine founder confirmation when all of these bind to the same immutable final SHA:
+
+   - frozen acceptance criteria are complete;
+   - every independently defined deterministic required check is present, current and passing;
+   - every rejection is resolved and independently re-reviewed;
+   - Claude built and standalone Codex independently reviewed, or explicitly assigned different
+     model families filled those roles;
+   - 100% of the eligible hash-bound Board roster approves;
+   - the deterministic constitutional verifier passes;
+   - no new or increased direct cost is introduced;
+   - no constitutional amendment is included;
+   - no required credential or privilege is missing;
+   - no unresolved authority conflict remains;
+   - branch protection and repository rules remain satisfied;
+   - rollback and post-action verification evidence are present; and
+   - the controller uses an exact-head compare-and-swap guard so head drift fails closed.
+
+   Any missing, stale, malformed, duplicate, ambiguous or mismatched evidence blocks the merge.
+   Failed checks and reviewer findings return to repair; they are not founder-approval requests.
+   New/increased cost, constitutional amendments, missing credentials/privileges, unresolved
+   authority conflicts, or irreversible actions without tested rollback still stop for Phill.
+   A candidate changing constitutional or release-authority controls cannot use the exception to
+   authorise itself. Outside the three named repositories, human merge remains mandatory.
+
+   **Complete when:** one evidence-backed PR awaits human merge, or an eligible named-repository PR
+   has been merged by the exact-HEAD controller with immutable merge and post-action evidence.
+
+   Run each release action as one direct command with the tool working directory set to the target
+   repository. Do not chain `cd`, `pushd`, conditionals, pipes, newlines or multiple PR actions. Put
+   multiline PR text in a body file.
 
 ## Absolute stops
 
-- No exemptions for docs, tests, dependency bumps, urgency or "small" changes.
+- No exemptions for docs, tests, dependency bumps, urgency or "small" changes. `UG-AUTONOMY-001`
+  changes only the final merge actor for its three named repositories; it does not waive any gate.
 - No CodeRabbit/status badge may substitute for the independent SHA-bound report.
 - No stale/superseded branch, stale receipt, dirty tree, empty effective diff, failed/skipped
   gate or unresolved finding.

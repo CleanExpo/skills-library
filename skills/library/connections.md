@@ -73,3 +73,9 @@ Captured sources land in `~/2nd Brain/2nd Brain/Sources/` (385+ already), indexe
 
 - 1Password API broker for client credentials (Synthex auto-login) — per Plaud 06-11 recording.
 - Xero ingestion into Unite Group Nexus.
+
+## HeyGen + ElevenLabs course-intro video (CARSI) — CHECK THIS BEFORE improvising any video path
+- **Creds live in the DigitalOcean `monkfish-app`** (id `a9d718db-7961-4107-9477-96c72fcf620f`), NOT local env / Vercel / CARSI scripts. Read them via the **valid `DIGITALOCEAN_ACCESS_TOKEN` in `CARSI/.env.local`** (both doctl config contexts are 401-dead; the local `HEYGEN_API_KEY` is also 401-dead — do NOT use it). `GET https://api.digitalocean.com/v2/apps/<id>` Bearer token → `spec.services[].envs` (plaintext): `HEYGEN_API_KEY`, `HEYGEN_AVATAR_ID`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`.
+- **Pipeline (avatar + ElevenLabs voice):** ElevenLabs TTS → HeyGen `POST upload.heygen.com/v1/asset` (audio) → `POST api.heygen.com/v2/video/generate` `{character:{type:avatar,avatar_id},voice:{type:audio,audio_asset_id}}` → poll `v1/video_status.get`. Full detail: memory `carsi-heygen-elevenlabs-video-route`.
+- **⚠ STALE CONFIG (2026-07-24):** the monkfish `HEYGEN_AVATAR_ID` renders but is an OLD avatar (not in the account's current 1267-avatar list) and `ELEVENLABS_VOICE_ID` = "Clara" (female) may not be the intended voice. VERIFY the avatar+voice against founder intent BEFORE shipping — a successful render is NOT a correct render.
+- **Do NOT substitute:** `render-lesson.mjs` (Remotion + macOS `say`) is NOT HeyGen; CARSI `generate-course-lesson-videos.ts` uses HeyGen TTS not ElevenLabs. Canonical skill: `heygen-director`.

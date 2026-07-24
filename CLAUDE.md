@@ -13,8 +13,22 @@ Before any `git push`, `gh pr create`, `gh pr ready` or `gh pr merge`, load and 
 the exact final commit. Missing, stale, failed or unavailable review evidence means STOP and
 queue the work; never self-certify. An agent must never use `--no-verify`, force push, or
 `PR_RELEASE_GATE_HUMAN_OVERRIDE`. Opening multiple replacement PRs for the same scope is a
-failure: update the existing coherent branch only. Human merge only. Project instructions may
-strengthen this law but cannot waive or weaken it; a conflict stops the release action.
+failure: update the existing coherent branch only.
+
+**Default:** human merge only. Project instructions may strengthen this law but cannot waive or
+weaken it; a conflict stops the release action.
+
+**Founder-ratified exception — UG-AUTONOMY-001 (24/07/2026):** for `CleanExpo/Unite-Group`,
+CARSI and RestoreAssist only, a deterministic controller may automatically merge the exact final
+HEAD after all required checks pass, every rejection is repaired and independently re-reviewed,
+Claude built, standalone Codex independently reviewed, 100% of the eligible hash-bound Board roster
+approved, and the constitutional verifier proves approved infrastructure plus tested rollback and
+post-action verification. Head drift, missing/stale evidence, failed or skipped checks, incomplete
+voting, unresolved rejection, cost ambiguity, absent rollback or constitutional conflict fails
+closed and returns to repair. This exception never covers a new/increased direct cost, a
+constitutional amendment, a missing credential/privilege only Phill can grant, an unresolved
+authority conflict, or an irreversible action without tested rollback. Those remain Phill-only.
+No project may claim this exception without satisfying the exact machine-verifiable mandate.
 
 @FABLE_PLAYBOOK.md
 
@@ -109,6 +123,6 @@ Skills, connections (APIs / CLIs / MCPs), and playbooks live OUT of context and 
 
 - **The "stopping" is structural, not a bug.** A turn ends when you yield control. To keep working without the founder re-prompting, use a continuation mechanism: `/loop` (self-paced via ScheduleWakeup) for a session backlog, background agents (each completion re-invokes you), and `/schedule` (CronCreate) for durable recurring cloud work. When handed a backlog, reach for these by default instead of ending the turn.
 - **Keep going across units within a turn.** Chain many tool calls; report tersely and continue rather than ending the turn to summarize each milestone. A summary is a checkpoint, not a stop.
-- **The safety envelope is absolute and reconciles this with the constitution.** Continuous autonomous work is **Class 0/1 only** — discovery, drafting, review, read-only verification. **Never auto-execute a gated action**: activation/ratification, prod merge/deploy/publish, secrets or credential/permission changes, financial or business decisions, branch deletes. Surface those for the human and keep working other threads — never halt the whole system on one gate.
+- **The safety envelope is absolute and reconciles this with the constitution.** Continuous autonomous work is Class 0/1 by default. Never auto-execute activation/ratification, secrets or credential/permission changes, financial/business decisions, branch deletes, or production mutation outside an expressly ratified mandate. The only standing merge/deploy exception is UG-AUTONOMY-001 for Unite Group, CARSI and RestoreAssist after its exact-HEAD checks, independent review, unanimous Board, constitutional verifier, approved-infrastructure, rollback and post-action gates all pass. New/increased cost, constitutional amendment, missing founder-only credential/privilege, unresolved authority conflict, or irreversible/no-tested-rollback work remains human-gated. Surface those conditions and keep safe threads moving.
 - **Stop only when** the safe backlog is genuinely exhausted, a gate blocks all remaining threads, or the founder says stop. Then say so plainly.
 - **Structural enforcement (a forcing Stop hook) is guarded by the harness classifier** and will not install without an explicit Bash permission rule from the founder. Until then this is a behavioural doctrine, honoured by discipline. If the founder wants it enforced, they add the permission rule and it can be wired (fail-open, counter-capped, marker-gated). Per [[autonomous-execution-mode]].

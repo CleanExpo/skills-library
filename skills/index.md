@@ -51,6 +51,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "Browser extension is not connected" / list_connected_browsers empty / new-machine Chrome setup for Claude / claude.ai account mismatch | `chrome-account-align` |
 | "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "/context-cockpit" / "audit my context" / "trim MCP tools" / "why is this session heavy" / "clear vs compact" / model ladder / red MCP | `context-cockpit` |
+| "which skills do I need" / before a multi-domain task when the right skills aren't obvious / about to read the 243-skill README to decide / prevent context bloat by loading only the skills a task earns (then check them in) | `skill-selector` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |

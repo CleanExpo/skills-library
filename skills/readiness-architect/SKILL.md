@@ -1,6 +1,7 @@
 ---
 name: readiness-architect
-description: Production-Readiness Architect command (/readiness-architect). Use to judge whether a project, feature, or release is GENUINELY production-ready — not "renders / CI-green / claimed done". Read-only: inspects the system, grades every capability by evidence, builds an ordered blocker backlog with the one binding blocker named, sequences a staged go-live program, and returns a go/no-go verdict. Produces the readiness assessment, never the build. Triggers on "is this ready", "go-live", "readiness", "ship gate", "production-ready", "what's blocking launch", "go/no-go".
+description: >-
+  Production-Readiness Architect command (/readiness-architect). Use to judge whether a project, feature, or release is GENUINELY production-ready — not "renders / CI-green / claimed done". Read-only: inspects the system, grades every capability by evidence, builds an ordered blocker backlog with the one binding blocker named, sequences a staged go-live program, and returns a go/no-go verdict. Produces the readiness assessment, never the build. Triggers on "is this ready", "go-live", "readiness", "ship gate", "production-ready", "what's blocking launch", "go/no-go".
 argument-hint: "<project, feature, release, repo area, or 'is X ready to ship'>"
 disable-model-invocation: true
 allowed-tools: Read, Grep, Glob, LS, Bash

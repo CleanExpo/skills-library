@@ -17,17 +17,21 @@ T2 is the positive control and is NOT optional: it proves the sync still pushes
 ordinary work. Without it, a script that pushed NOTHING would satisfy T1
 vacuously — "the workflow wasn't pushed" is trivially true of a broken sync.
 
-Stdlib only, no pytest. Requires git + zsh.
+Stdlib only, no pytest. Requires git plus zsh on POSIX or Windows PowerShell.
 """
 
 from __future__ import annotations
 
+import inspect
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 SCRIPT = Path(__file__).parent / "estate-sync.sh"
+POWERSHELL_SCRIPT = Path(__file__).parent / "estate-sync.ps1"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -62,11 +66,24 @@ def _make_estate(tmp: Path) -> tuple[Path, Path]:
 
 
 def _run_sync(repo: Path) -> str:
-    r = subprocess.run(["/bin/zsh", str(SCRIPT)],
-                       capture_output=True, text=True, timeout=120,
-                       env={"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo),
-                            "PATH": "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"})
+    r = _run_sync_result(repo)
     return r.stdout + r.stderr
+
+
+def _run_sync_result(repo: Path, path: str = "") -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.update({"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo)})
+    if os.name == "nt":
+        if path:
+            env["PATH"] = path
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                   "-File", str(POWERSHELL_SCRIPT)]
+    else:
+        command = ["/bin/zsh", str(SCRIPT)]
+        env["PATH"] = path or "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+    return subprocess.run(command,
+                          capture_output=True, text=True, timeout=120,
+                          env=env)
 
 
 def _pushed_files(origin: Path) -> set[str]:
@@ -144,8 +161,165 @@ def t4_skip_is_logged_not_silent(tmp: Path) -> None:
     assert ".github" in log, f"T4: the skip was silent. log={log[-300:]}"
 
 
+def t5_deleted_tracked_skill_is_non_green_and_not_pushed(tmp: Path) -> None:
+    """A deleted tracked symlink must block all pushes and never report in-sync."""
+    repo, origin = _make_estate(tmp)
+    blob = subprocess.run(["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                          input="../../Pi-Dev-Ops/skills/design-audit",
+                          capture_output=True, text=True, check=True).stdout.strip()
+    _git(repo, "update-index", "--add", "--cacheinfo",
+         f"120000,{blob},skills/design-link")
+    _git(repo, "commit", "-qm", "track relative skill symlink")
+    _git(repo, "push", "-q", "origin", "main")
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert result.returncode != 0, "T5: a tracked deletion returned green"
+    assert "tracked deletion" in log.lower(), f"T5: deletion was not reported. log={log[-300:]}"
+    assert "ok: in sync" not in log, f"T5: deletion was falsely reported in-sync. log={log[-300:]}"
+    assert "skills/design-link" in _pushed_files(origin), (
+        "T5: tracked deletion propagated to origin")
+    assert "must not push" not in _origin_content(origin, "skills/demo/SKILL.md"), (
+        "T5: ordinary edits were pushed despite unresolved deletion")
+
+
+def t6_powershell_checks_deletions_before_staging(tmp: Path) -> None:
+    """Windows must fail closed on tracked deletions before its staging path."""
+    del tmp  # source-order contract; native execution is run on Windows
+    source = POWERSHELL_SCRIPT.read_text()
+    deletion_guard = source.find("--diff-filter=D")
+    staging = source.find("git add --ignore-removal")
+    assert 0 <= deletion_guard < staging, (
+        "T6: PowerShell does not check tracked deletions before staging")
+
+
+def t7_powershell_suppresses_github_before_commit(tmp: Path) -> None:
+    """Windows must not auto-commit executable GitHub configuration."""
+    del tmp  # source-order contract; native execution is run on Windows
+    source = POWERSHELL_SCRIPT.read_text()
+    suppression = source.find("git restore --staged .github")
+    commit = source.find("git commit --quiet")
+    assert 0 <= suppression < commit, (
+        "T7: PowerShell does not suppress .github before auto-commit")
+
+
+def t8_powershell_supports_throwaway_repo_override(tmp: Path) -> None:
+    """Windows regression tests must not exercise the canonical estate."""
+    del tmp
+    source = POWERSHELL_SCRIPT.read_text()
+    assert "ESTATE_SYNC_REPO" in source, (
+        "T8: PowerShell cannot be exercised against a throwaway remote")
+
+
+def t9_test_harness_selects_powershell_on_windows(tmp: Path) -> None:
+    """The same throwaway-remote suite must exercise PowerShell on Windows."""
+    del tmp
+    source = inspect.getsource(_run_sync_result)
+    assert 'os.name == "nt"' in source and "powershell.exe" in source, (
+        "T9: test harness cannot execute the Windows implementation")
+
+
+def t10_deletion_probe_failure_is_non_green(tmp: Path) -> None:
+    """A failed deletion classifier must not degrade to an empty, green result."""
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    real_git = shutil.which("git")
+    assert real_git
+    if os.name == "nt":
+        wrapper = bindir / "git.cmd"
+        wrapper.write_text(
+            "@echo off\n"
+            "echo %* | %SystemRoot%\\System32\\findstr.exe /C:\"--diff-filter=D\" >nul\n"
+            "if not errorlevel 1 exit /b 128\n"
+            f'"{real_git}" %*\n')
+        path = f"{bindir}{os.pathsep}{os.environ['PATH']}"
+    else:
+        wrapper = bindir / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            "case \" $* \" in *' --diff-filter=D '*) exit 128;; esac\n"
+            f'exec "{real_git}" "$@"\n')
+        wrapper.chmod(0o755)
+        path = f"{bindir}:/usr/bin:/bin"
+
+    local_head_before = _git(repo, "rev-parse", "HEAD")
+    result = _run_sync_result(repo, path)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(repo, "rev-parse", "HEAD") == local_head_before, (
+        "T10: ordinary edits were committed locally after deletion probe failure")
+    assert result.returncode != 0, "T10: failed deletion probe returned green"
+    assert "ok: in sync" not in log, "T10: failed deletion probe reported in-sync"
+    assert "must not push" not in _origin_content(origin, "skills/demo/SKILL.md"), (
+        "T10: ordinary edits were pushed after deletion probe failure")
+
+
+def t11_powershell_fails_closed_when_deletion_probe_fails(tmp: Path) -> None:
+    """Windows must check the classifier exit code before trusting its output."""
+    del tmp
+    source = POWERSHELL_SCRIPT.read_text()
+    probe = source.index("$deleted =")
+    result_use = source.index("$deleted.Count", probe)
+    assert "$LASTEXITCODE" in source[probe:result_use], (
+        "T11: PowerShell treats a failed deletion probe as an empty result")
+
+
+def t12_github_unstage_failure_is_non_green(tmp: Path) -> None:
+    """A failed .github unstage must stop before any commit or push."""
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
+    (repo / ".github" / "workflows" / "ci.yml").write_text(
+        "name: WIP-BYPASS\non: [push]\n")
+    bindir = tmp / "bin"
+    bindir.mkdir()
+    real_git = shutil.which("git")
+    assert real_git
+    if os.name == "nt":
+        wrapper = bindir / "git.cmd"
+        wrapper.write_text(
+            "@echo off\n"
+            "echo %* | %SystemRoot%\\System32\\findstr.exe "
+            "/C:\"restore --staged .github\" >nul\n"
+            "if not errorlevel 1 exit /b 128\n"
+            f'"{real_git}" %*\n')
+        path = f"{bindir}{os.pathsep}{os.environ['PATH']}"
+    else:
+        wrapper = bindir / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            "case \" $* \" in *' restore --staged .github '*) exit 128;; esac\n"
+            f'exec "{real_git}" "$@"\n')
+        wrapper.chmod(0o755)
+        path = f"{bindir}:/usr/bin:/bin"
+
+    local_head_before = _git(repo, "rev-parse", "HEAD")
+    origin_head_before = _git(origin, "rev-parse", "main")
+    result = _run_sync_result(repo, path)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert result.returncode != 0, "T12: failed .github unstage returned green"
+    assert _git(repo, "rev-parse", "HEAD") == local_head_before, (
+        "T12: failed .github unstage still created a local commit")
+    assert _git(origin, "rev-parse", "main") == origin_head_before, (
+        "T12: failed .github unstage still pushed to origin")
+    assert "ok: in sync" not in log, (
+        "T12: failed .github unstage was falsely reported in-sync")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
-         t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent)
+         t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
+         t5_deleted_tracked_skill_is_non_green_and_not_pushed,
+         t6_powershell_checks_deletions_before_staging,
+         t7_powershell_suppresses_github_before_commit,
+         t8_powershell_supports_throwaway_repo_override,
+         t9_test_harness_selects_powershell_on_windows,
+         t10_deletion_probe_failure_is_non_green,
+         t11_powershell_fails_closed_when_deletion_probe_fails,
+         t12_github_unstage_failure_is_non_green)
 
 
 def main() -> int:

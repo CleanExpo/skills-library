@@ -27,6 +27,19 @@ if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   exit 1
 fi
 
+# A tracked deletion is unresolved estate drift, not an in-sync state. Fail closed
+# before staging or pushing anything; restoration/removal requires deliberate review.
+DELETED=$(git diff --name-only --diff-filter=D HEAD -- 2>>"$LOG")
+if [ $? -ne 0 ]; then
+  log "FAIL: tracked deletion health check"
+  exit 1
+fi
+if [ -n "$DELETED" ]; then
+  log "HEALTH: tracked deletion(s) present — manual reconcile needed; push skipped"
+  while IFS= read -r f; do log "tracked deletion: $f"; done <<< "$DELETED"
+  exit 1
+fi
+
 # Safe selective push: gitignore allowlists sync paths; never stage DELETIONS
 # (a symlinked-away skill dir reads as deleted — propagating that would strip
 # skills off other machines) and never stage symlinks themselves.
@@ -45,7 +58,10 @@ done
 # (.github/ was gitignored until 2026-07-16; unignoring it to add CI is what made
 # this reachable.)
 if ! git diff --cached --quiet -- .github 2>/dev/null; then
-  git restore --staged .github 2>>"$LOG"
+  if ! git restore --staged .github 2>>"$LOG"; then
+    log "FAIL: could not unstage .github; commit and push skipped"
+    exit 1
+  fi
   log "skipped .github (CI config must be committed deliberately, not auto-synced)"
 fi
 if ! git diff --cached --quiet; then

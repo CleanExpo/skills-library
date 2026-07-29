@@ -34,7 +34,10 @@ CATEGORIES = (
 # invented one — a fabricated number that reads as DECIDED ends up on a dashboard.
 LEGAL_STATES = {"DECIDED", "PRESCRIBED", "DEFERRED", "N/A"}
 STATES_NEEDING_REASON = {"DEFERRED", "N/A"}
-LEGAL_REVIEWERS = {"boris", "codex"}
+# "bench" is the seventeen-seat principal-engineer bench. The single-reviewer names stay legal so
+# artifacts written before the bench existed still validate.
+LEGAL_REVIEWERS = {"bench", "boris", "codex"}
+BENCH_REVIEWER = "bench"
 MIN_REASON_CHARS = 12
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$", re.MULTILINE)
@@ -318,6 +321,50 @@ def check_quotes_the_spec(name: str, ref: str, body_sections: dict, spec_text: s
         )
 
 
+def check_bench(meta: dict, failures: list[str]) -> None:
+    """A seat that was dispatched and answered nothing is how a bench decays into theatre.
+
+    Only applies when reviewer is `bench`. Single-reviewer artifacts are unaffected.
+    """
+    if str(meta.get("reviewer", "")).strip().lower() != BENCH_REVIEWER:
+        return
+    seated = meta.get("seated")
+    if not isinstance(seated, list) or not seated:
+        failures.append("reviewer is `bench` but `seated` does not list the seats that reviewed")
+        return
+    seated_names = {str(s).strip() for s in seated if str(s).strip()}
+
+    categories = meta.get("categories")
+    answered_by = set()
+    if isinstance(categories, dict):
+        for name, entry in categories.items():
+            if not isinstance(entry, dict):
+                continue
+            who = str(entry.get("by", "")).strip()
+            if not who:
+                failures.append(f"category `{name}` does not say which seat answered it (`by`)")
+            else:
+                answered_by.add(who)
+                if who not in seated_names:
+                    failures.append(
+                        f"category `{name}` is attributed to `{who}`, which is not in `seated`"
+                    )
+
+    # Cross-cutting seats own no category; they declare what they contributed to instead.
+    contributed = meta.get("contributed") or []
+    contributed_names = {str(s).strip() for s in contributed if str(s).strip()}
+    for extra in sorted(contributed_names - seated_names):
+        failures.append(f"`contributed` names `{extra}`, which is not in `seated`")
+
+    silent = sorted(seated_names - answered_by - contributed_names)
+    if silent:
+        failures.append(
+            "seats were dispatched but contributed nothing: "
+            + ", ".join(f"`{s}`" for s in silent)
+            + " — either the seat is broken or it should not have been seated"
+        )
+
+
 def check_categories(meta: dict, body: str, spec_text: str, failures: list[str]) -> None:
     categories = meta.get("categories")
     if not isinstance(categories, dict):
@@ -486,6 +533,7 @@ def validate(artifact: Path) -> None:
         failures.append("frontmatter `type` must be engineering-requirements")
     spec_text = check_spec_binding(meta, artifact, failures)
     check_provenance(meta, failures)
+    check_bench(meta, failures)
     check_categories(meta, body, spec_text, failures)
     record_and_check_calibration(meta, failures)
     if failures:

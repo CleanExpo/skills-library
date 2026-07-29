@@ -283,6 +283,73 @@ class GateTests(unittest.TestCase):
         self.assertEqual(gate.main([str(self.artifact)]), 1)
 
 
+class BenchTests(unittest.TestCase):
+    """reviewer: bench adds attribution and coverage on top of every single-reviewer rule."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "spec.md").write_text(SPEC_TEXT)
+        self.artifact = self.dir / "engineering.md"
+
+    def bench(self, seats, attribution=None, extra=None):
+        cats = {}
+        for i, name in enumerate(gate.CATEGORIES):
+            who = (attribution or {}).get(name) or seats[i % len(seats)]
+            cats[name] = {"state": "DECIDED", "ref": f"#{name}", "by": who}
+        overrides = {"reviewer": "bench", "seated": "[" + ", ".join(seats) + "]"}
+        overrides.update(extra or {})
+        self.artifact.write_text(frontmatter(cats, **overrides))
+        return self.artifact
+
+    def assertBlocked(self, needle):
+        with self.assertRaises(gate.Blocked) as caught:
+            gate.validate(self.artifact)
+        self.assertIn(needle, " | ".join(caught.exception.failures))
+
+    def test_bench_artifact_passes(self):
+        self.bench(["boris", "eng-failure"])
+        gate.validate(self.artifact)
+
+    def test_seat_that_contributed_nothing_blocks(self):
+        """The failure that turns a bench into theatre: dispatched, ran, said nothing."""
+        self.bench(["boris", "eng-failure", "eng-authz", "eng-data"],
+                   attribution={c: "boris" for c in gate.CATEGORIES})
+        self.assertBlocked("contributed nothing")
+
+    def test_cross_cutting_seat_may_declare_contribution_instead(self):
+        """eng-secrets owns no category, so it declares what it contributed to."""
+        self.bench(["boris", "eng-secrets"],
+                   attribution={c: "boris" for c in gate.CATEGORIES},
+                   extra={"contributed": "[eng-secrets]"})
+        gate.validate(self.artifact)
+
+    def test_category_without_attribution_blocks(self):
+        cats = {c: {"state": "DECIDED", "ref": f"#{c}"} for c in gate.CATEGORIES}
+        self.artifact.write_text(frontmatter(cats, reviewer="bench", seated="[boris]"))
+        self.assertBlocked("does not say which seat answered it")
+
+    def test_attribution_to_an_unseated_seat_blocks(self):
+        attribution = {c: "boris" for c in gate.CATEGORIES}
+        attribution["concurrency"] = "eng-ghost"
+        self.bench(["boris"], attribution=attribution)
+        self.assertBlocked("not in `seated`")
+
+    def test_contributed_naming_an_unseated_seat_blocks(self):
+        self.bench(["boris"], attribution={c: "boris" for c in gate.CATEGORIES},
+                   extra={"contributed": "[eng-ghost]"})
+        self.assertBlocked("`contributed` names `eng-ghost`")
+
+    def test_bench_reviewer_without_seated_blocks(self):
+        cats = {c: {"state": "DECIDED", "ref": f"#{c}", "by": "boris"} for c in gate.CATEGORIES}
+        self.artifact.write_text(frontmatter(cats, reviewer="bench"))
+        self.assertBlocked("`seated` does not list")
+
+    def test_single_reviewer_artifacts_still_validate(self):
+        """Backwards compatibility: pre-bench artifacts carry no attribution."""
+        self.artifact.write_text(frontmatter(all_decided(), reviewer="boris"))
+        gate.validate(self.artifact)
+
+
 @unittest.skipUnless(RELEASE_GATE.exists(), "pr-release-gate not installed")
 class ReleaseBackstopTests(unittest.TestCase):
     """The push-time backstop, scoped to the branch diff: new specs only, no retro-fit."""

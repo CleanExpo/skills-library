@@ -1,144 +1,150 @@
 ---
 name: engineering-requirements
-description: Use before any spec becomes code — sends the spec to Boris, the Senior Engineer, who returns the engineering requirements its author did not know to ask for across ten fixed categories, and writes a machine-checked engineering.md that gates the build. Fires on "/boris", "engineering requirements", "engineer this spec", "what am I missing", "review the spec as an engineer", and automatically from /spm before a spec is final.
-argument-hint: "<path to spec.md, or nothing to use ./spec.md>"
+description: Use before any spec or non-trivial change becomes code — dispatches the principal-engineer bench (17 specialist seats) to return the engineering requirements the author did not know to ask for, merges them into a machine-checked engineering.md, and gates the build on it. Fires on "/bench", "/boris", "engineering requirements", "engineer this", "what am I missing", "review this properly", and automatically from /spm before a spec is final.
+argument-hint: "<path to spec.md or a change description; defaults to ./spec.md or the branch diff>"
 allowed-tools: Read, Grep, Glob, Bash, Write, Agent
 updated: 2026-07-29
 ---
 
-# engineering-requirements — Boris gates the spec
+# engineering-requirements — the bench gates the build
 
-The planning pipeline converts *what the founder said* into a better-organised version of *what
-the founder said*. This skill performs the move nothing else in the estate performs: generating
-the requirements nobody thought to ask for — then refusing to let the spec become code until
-they are answered.
+The planning pipeline converts *what the author said* into a better-organised version of *what the
+author said*. This skill performs the move nothing else performs: generating the requirements
+nobody thought to ask for — then refusing to let the change become code until they are answered.
 
-**This is a gate, not a seventh planning skill.** It adds one artifact and one check. If you find
-yourself restructuring the spec, stop — that is `spm`'s job.
+**A bench, not a reviewer.** Seventeen seats, each a principal engineer in one speciality, run in
+parallel as independent lenses. The roster, ownership map and dispatch predicates live in
+[`references/bench.md`](references/bench.md); the shared output contract lives in
+`~/.claude/agents/bench/CONTRACT.md`.
+
+Why a bench and not a longer prompt: on 2026-07-29 a generalist review of an RLS incident concluded
+the exposure was limited to application-encrypted OAuth tokens. A drift lens on the same repository
+in the same hour found nine surviving `"Anon read access"` policies, sourced from an untracked
+bootstrap file the generalist never opened, exposing 11,007 rows of plaintext client financial
+data. Breadth is not depth repeated.
 
 ## Procedure
 
-### 1. Locate the spec
+### 1. Locate the change
 
-`$ARGUMENTS` if given, else `./spec.md`. No spec, no gate — say so and stop. This runs *after*
-a spec exists, never instead of one.
+`$ARGUMENTS` if given; else `./spec.md`; else the branch diff against `merge-base`. If there is
+neither a spec nor a diff, say so and stop — this reviews something, it does not invent it.
 
-### 2. Send Boris in cold
+### 2. Select the seats
 
-Spawn the `boris` agent (`~/.claude/agents/boris.md`) with the **Agent tool**, `subagent_type:
-"boris"`. Give him the spec path, the repo root, `round: 1`, and nothing else — no summary of the
-spec, no account of why it was written that way, no defence of decisions already made. A warm
-reviewer inherits the author's rationalisations; that is the whole reason he is a separate agent.
+Apply the predicates in [`references/bench.md`](references/bench.md) against the changed paths, the
+spec text, and the repo. The core four (`boris`, `eng-failure`, `eng-observability`, `eng-test`)
+always sit. Everything else is earned.
 
-**You must state the round explicitly.** Boris is spawned cold and cannot count his own rounds;
-without it, the two-round limit is inert text. On round 2, pass `round: 2` and include his prior
-`engineering.md` so he reviews the delta instead of re-reviewing from scratch.
+Announce the seated bench and why, in one line each. Selection is auditable or it is vibes.
 
-Tell him to read [`references/categories.md`](references/categories.md) for the shape of a good
-answer, calibrated against `~/ug-hermes-board-design/spec.md` §6.
+**`eng-release` seats unconditionally when the migration ledger disagrees with the migration
+directory** — that is a standing condition, not a kind of change, and it is the exact failure that
+let a correct security migration sit unapplied for five and a half months.
 
-If `subagent_type: "boris"` is not found, the agent registry loaded before `agents/boris.md`
-existed — spawn `general-purpose` on Opus and open the prompt with *"read
-`~/.claude/agents/boris.md` and adopt it completely as your identity for this task."* Same result;
-the registry picks him up at the next session start.
+If more than ten seats are earned, stop and return a decomposition instead of a review: a change
+that spans the whole bench is too big, and that is itself the finding.
 
-**Do not review the spec yourself.** A model grading its own planning output is the failure this
-skill exists to prevent.
+### 3. Run them cold, in parallel
 
-### 3. Write `engineering.md`
+Spawn each seat with the **Agent tool**, `subagent_type: "<seat name>"`, in a single message so
+they run concurrently. Give each: the change, the repo root, `round: 1`, and nothing else — no
+summary of the change, no account of why it was written that way, no other seat's findings. A seat
+that has read another seat's output is no longer an independent lens, and a warm reviewer inherits
+the author's rationalisations.
 
-Beside the spec. Frontmatter carries the machine-checkable state; the body carries the reasoning.
+If a seat's `subagent_type` is not found, the agent registry loaded before the bench existed —
+spawn `general-purpose` on Opus and open with *"read `~/.claude/agents/bench/<seat>.md` and
+`~/.claude/agents/bench/CONTRACT.md`, and adopt them completely for this task."* The registry picks
+the bench up at the next session start.
+
+**Do not review it yourself.** A model grading its own planning output is the failure this exists
+to prevent.
+
+### 4. Merge into one artifact
+
+Write `engineering.md` beside the spec. Every category carries `by:` naming the seat that answered
+it, so coverage is auditable and a finding can be traced to a lens.
 
 ```yaml
 ---
 type: engineering-requirements
 spec: ./spec.md
-spec_sha256: <sha256sum of the spec, exactly as reviewed>
-reviewer: boris
+spec_sha256: <shasum -a 256 of the spec exactly as reviewed>
+reviewer: bench
+seated: [boris, eng-data, eng-authz, eng-failure, eng-observability, eng-test]
 reviewed_at: <ISO-8601 with offset>
-status: PASS
+status: BLOCKED
 categories:
-  data_model:         {state: DECIDED,    ref: "#data-model"}
-  invariants:         {state: PRESCRIBED, ref: "#invariants"}
-  failure_modes:      {state: DECIDED,    ref: "#failure-modes"}
-  interface_contract: {state: DECIDED,    ref: "#interface-contract"}
-  concurrency:        {state: DECIDED,    ref: "#concurrency"}
-  migration:          {state: DEFERRED,   reason: "no rows exist until the pilot tenant lands"}
-  rollback:           {state: DECIDED,    ref: "#rollback"}
-  observability:      {state: DECIDED,    ref: "#observability"}
-  budget:             {state: N/A,        reason: "pure validator, no request path or stored rows"}
-  test_oracle:        {state: DECIDED,    ref: "#test-oracle"}
+  data_model:         {state: PRESCRIBED, ref: "#data-model", by: eng-data, blocking: true}
+  invariants:         {state: DECIDED,    ref: "#invariants", by: eng-authz}
+  failure_modes:      {state: DECIDED,    ref: "#failure-modes", by: eng-failure}
+  interface_contract: {state: N/A,        reason: "<structural fact about THIS change>", by: boris}
+  concurrency:        {state: N/A,        reason: "<structural fact about THIS change>", by: boris}
+  migration:          {state: DECIDED,    ref: "#migration", by: eng-data}
+  rollback:           {state: DEFERRED,   reason: "<the condition that forces it back>", by: boris}
+  observability:      {state: DECIDED,    ref: "#observability", by: eng-observability}
+  budget:             {state: DEFERRED,   reason: "<the event that makes a budget real>", by: boris}
+  test_oracle:        {state: PRESCRIBED, ref: "#test-oracle", by: eng-test}
+disagreements:
+  - "eng-data says X; eng-concurrency says Y; chair ruled X because Z"
 ---
 ```
 
-Then one `##` heading per `DECIDED`/`PRESCRIBED` category, matching its `ref` anchor.
+All ten categories, every time — a category no seated specialist owns falls to the chair, so the
+contract never weakens because the bench was small. Then one `##` section per
+`DECIDED`/`PRESCRIBED` category matching its `ref` anchor.
 
-Get the hash with `shasum -a 256 spec.md`. It binds the review to the exact spec Boris read —
-edit the spec afterwards and the gate re-blocks, which is correct.
+`status` is derived from `blocking`, never chosen. Record disagreements rather than averaging them.
 
-### 4. Run the gate
+### 5. Run the gate
 
 ```bash
 python3 ~/.claude/skills/engineering-requirements/scripts/engineering_gate.py --spec <spec.md>
 ```
 
-Exit 0 = PASS. Exit 1 = BLOCKED, with the reasons on stderr. **Fix the artifact, never the
-validator.** If the gate is wrong, that is a bug with a failing test to write first.
+Exit 0 = PASS. Exit 1 = BLOCKED, reasons on stderr. **Fix the artifact, never the validator** — if
+the gate is wrong that is a bug, and the fix starts with a failing test.
 
-`status: PASS` in the frontmatter is a claim, not evidence — the validator ignores it and
-re-derives the verdict. That is deliberate.
+### 6. Report
 
-### 5. Report
-
-State what Boris found that the spec did not contain. That single sentence is the whole value of
-the layer; if there is nothing to say, say that too — it is a real signal that either the spec was
-already good or Boris is mis-calibrated.
+State what the bench found that the change did not contain, and which seat found it. That sentence
+is the whole value of the layer; if there is nothing to say, say that too — it is a real signal
+that either the change was already good or the bench is mis-calibrated.
 
 ## The ten categories
 
 `data_model` · `invariants` · `failure_modes` · `interface_contract` · `concurrency` ·
 `migration` · `rollback` · `observability` · `budget` · `test_oracle`
 
-All ten, every time. Legal states: `DECIDED` + ref (the spec answers it), `PRESCRIBED` + ref (Boris
-supplies the answer), `DEFERRED` + reason, `N/A` + reason. Full definitions and worked examples in
-[`references/categories.md`](references/categories.md).
+Legal states: `DECIDED` + ref (the change answers it, and the section quotes it), `PRESCRIBED` +
+ref (a seat supplies the answer), `DEFERRED` + reason, `N/A` + reason. Definitions and worked
+examples in [`references/categories.md`](references/categories.md).
 
-**`PRESCRIBED` is not a softer `DECIDED`.** It marks a requirement the reviewer invented, so you
-can tell an answered requirement from a supplied one and overturn the latter without re-triggering
-review. A fabricated latency budget filed as `DECIDED` ends up on a dashboard as fact.
+**`PRESCRIBED` is not a softer `DECIDED`.** It marks a requirement a reviewer invented, so you can
+overturn it without re-triggering review. A fabricated latency budget filed as `DECIDED` ends up on
+a dashboard as fact.
 
-**The reason is the point.** `DEFERRED`/`N/A` must name the condition that puts the question back
-on the table — "revisit before multi-tenant", not "later". The validator rejects hollow reasons
-(`later`, `TBD`, `small change`, `trivial`, …) because that is how a gate gets quietly hollowed out.
-Skipping a category is legal; skipping it *silently* is not.
-
-**Most specs are small, and a short review is a passing review.** On a spec that writes nothing to
-disk, `data_model`/`migration`/`concurrency` being `N/A` with "no persistent state is written" is
-the correct output, not an evasion. The gate exists to stop silent skipping, not to extract ten
-paragraphs from a CLI flag.
-
-## Two rounds
-
-Boris gets two review rounds per spec. Push back on a finding with `SendMessage` to the same agent
-— he keeps his review context, so he answers rather than re-reviewing cold. A third round means
-the spec is too big: decompose it and gate the pieces.
+**Most changes are small, and a short review passes.** On something that writes nothing to disk,
+`data_model`/`migration`/`concurrency` being `N/A` is the correct output. The gate exists to stop
+silent skipping, not to extract ten paragraphs from a CLI flag.
 
 ## Where this binds
 
 | Point | Behaviour |
 |---|---|
 | `/spm` step 7a | A spec is not final until the gate exits 0. |
-| `pr_release_gate.py` | If the branch diff (`merge-base..HEAD`) adds or edits a `spec.md`, its sibling `engineering.md` must exist and validate before push/PR. |
+| `pr_release_gate.py` | If the branch diff adds or edits a `spec.md`, its sibling `engineering.md` must exist and validate before push or PR. |
 | Everything else | Inert — no spec in the diff, no gate. |
 
-Scoping to the branch diff is what makes "new specs only" true: a spec that predates the gate and
-is untouched does not block, and editing an old spec pulls it back into scope, which is correct —
-the review binds to spec content, not to a date.
+Scoping to the branch diff is what makes "new work only" true: a spec that predates the bench and
+is untouched does not block, and editing one pulls it back into scope, which is correct because the
+review binds to content rather than to a date.
 
 ## Scope
 
-- New specs only. No retro-fit, no shadow mode — it blocks from the first spec written after it
-  lands.
-- Boris is read-only and never edits code.
-- Does not replace `judge` (*should we build this?*) or `spm` (*what should we build?*). This
+- Seats are read-only and never edit code.
+- This does not replace `judge` (*should we build this?*) or `spm` (*what should we build?*). It
   answers *what will break when we do*.
+- Adding a seat requires naming a failure class the existing seventeen provably missed, with the
+  incident that proves it.

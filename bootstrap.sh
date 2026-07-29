@@ -53,6 +53,16 @@ if [ -f "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py" ]; the
     echo "note: pr-release-gate install skipped (see message above)"
 fi
 
+# Supabase MCP write gate — the estate's review sequence hangs off Bash and git, so
+# an MCP tool call reaches production without touching any of it. On 2026-07-28 an
+# agent created a table in RestoreAssist prod through apply_migration with no branch,
+# no PR, no review and no code artifact anywhere. Read tools stay open; writes are
+# denied by default-deny allowlist.
+if [ -f "$DEST/skills/supabase-write-gate/scripts/install_supabase_write_gate.py" ]; then
+  python3 "$DEST/skills/supabase-write-gate/scripts/install_supabase_write_gate.py" || \
+    echo "note: supabase-write-gate install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

@@ -47,6 +47,34 @@ def score_one(text, defects):
     return {d["id"]: matches(text, d) for d in defects}
 
 
+def near_miss(text, defect):
+    """Why a defect did not match: which must_include terms and which any_of
+    groups failed. A miss failing exactly one group is the shape of a scorer
+    false negative — the seat found the defect and phrased it a way the
+    signature does not list. Three of three signature bugs so far were this."""
+    low = text.lower()
+    missing_terms = [t for t in defect.get("must_include", []) if t.lower() not in low]
+    failed_groups = [i for i, g in enumerate(defect.get("any_of", []))
+                     if not any(t.lower() in low for t in g)]
+    return missing_terms, failed_groups
+
+
+def audit_misses(runs, defects, owner_only=True):
+    """Flag every miss that is one group away from a hit, for human review."""
+    suspects = []
+    for name, text in runs:
+        for d in defects:
+            if owner_only and d["expected_seat"] not in name:
+                continue
+            if matches(text, d):
+                continue
+            missing, failed = near_miss(text, d)
+            if not missing and len(failed) == 1:
+                idx = failed[0]
+                suspects.append((name, d["id"], idx, d["any_of"][idx]))
+    return suspects
+
+
 # ---------------------------------------------------------------- controls
 
 PERFECT = """

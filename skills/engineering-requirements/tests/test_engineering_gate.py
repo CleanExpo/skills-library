@@ -401,3 +401,64 @@ def test_reason_naming_a_testable_trigger_is_accepted(reason):
     assert gate.reason_names_a_trigger(reason), (
         f"{reason!r} names a checkable condition but was rejected"
     )
+
+
+# --- Q2: decomposition trigger ----------------------------------------------------
+# "Two rounds then decompose" is unfalsifiable prose. Make the round count structural.
+
+def test_round_three_blocks_with_decompose_instruction():
+    assert gate.decomposition_required(3) is True
+    assert gate.decomposition_required(4) is True
+
+
+def test_rounds_one_and_two_are_allowed():
+    assert gate.decomposition_required(1) is False
+    assert gate.decomposition_required(2) is False
+
+
+# --- Q3: Boris must not be the diff reviewer --------------------------------------
+# The release gate already requires an independent review of the DIFF. Boris reviews
+# the SPEC. If the same session does both, one agent grades its own earlier opinion.
+
+def test_same_session_reviewing_spec_and_diff_is_rejected():
+    assert gate.reviewer_independence_violated("sess-abc", "sess-abc") is True
+
+
+def test_different_sessions_are_fine():
+    assert gate.reviewer_independence_violated("sess-abc", "sess-xyz") is False
+
+
+def test_missing_diff_reviewer_is_not_a_violation():
+    """Boris runs long before any diff exists — absence is normal, not a breach."""
+    assert gate.reviewer_independence_violated("sess-abc", None) is False
+    assert gate.reviewer_independence_violated("sess-abc", "") is False
+
+
+# --- Q1: calibration floor --------------------------------------------------------
+# A reviewer that never returns "nothing material here" carries zero information —
+# the estate's precedent is 545 NO / 0 PASS across 1,635 verdicts. That collapse is
+# invisible inside one artifact and only shows up ACROSS runs.
+
+def test_reviewer_with_no_variance_across_runs_is_flagged():
+    identical = [{"DECIDED": 10} for _ in range(6)]
+    assert gate.calibration_collapsed(identical) is True
+
+
+def test_reviewer_that_never_finds_a_category_clean_is_flagged():
+    never_clean = [{"DECIDED": 7, "PRESCRIBED": 3} for _ in range(5)]
+    assert gate.calibration_collapsed(never_clean) is True
+
+
+def test_varied_reviewer_history_passes():
+    varied = [
+        {"DECIDED": 6, "N/A": 2, "DEFERRED": 2},
+        {"DECIDED": 9, "N/A": 1},
+        {"DECIDED": 4, "DEFERRED": 3, "N/A": 3},
+        {"DECIDED": 8, "PRESCRIBED": 1, "N/A": 1},
+    ]
+    assert gate.calibration_collapsed(varied) is False
+
+
+def test_short_history_cannot_collapse():
+    """Three runs is not enough evidence to call a reviewer degenerate."""
+    assert gate.calibration_collapsed([{"DECIDED": 10}] * 3) is False

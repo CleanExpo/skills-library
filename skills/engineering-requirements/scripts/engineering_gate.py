@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -126,6 +128,69 @@ def reason_is_grounded(reason: str) -> bool:
     return bool(CONCRETE_REFERENT.search(text))
 
 
+# --- Q2: decomposition is a count, not a judgement --------------------------------
+# "Two rounds then decompose" was unfalsifiable prose an author could argue with. The
+# round number is in the frontmatter and a script can read it. Three rounds means the
+# spec is too big — that is now arithmetic, not opinion.
+MAX_REVIEW_ROUNDS = 2
+
+
+def decomposition_required(round_number: int) -> bool:
+    """True once a spec has consumed more review rounds than one spec should need."""
+    try:
+        return int(round_number) > MAX_REVIEW_ROUNDS
+    except (TypeError, ValueError):
+        return False
+
+
+# --- Q3: the spec reviewer and the diff reviewer must be different agents ----------
+# The release gate already demands an independent review bound to the exact final
+# commit. Boris reviews the SPEC, that reviewer reviews the CHANGE. If one session does
+# both, the second review inherits the first's conclusions and the independence the
+# whole chain rests on is gone — the failure mode this estate has already paid for.
+def reviewer_independence_violated(spec_reviewer_session: str, diff_reviewer_session: str | None) -> bool:
+    """True when the same session reviewed both the spec and the diff.
+
+    A missing diff reviewer is not a violation: Boris runs at spec time, long before a
+    diff exists. Only a collision between two present identities is a breach.
+    """
+    spec_id = (spec_reviewer_session or "").strip()
+    diff_id = (diff_reviewer_session or "").strip()
+    if not spec_id or not diff_id:
+        return False
+    return spec_id == diff_id
+
+
+# --- Q1: calibration floor ---------------------------------------------------------
+# A reviewer that always returns the same shape carries no information. The estate's
+# precedent is a Haiku reviewer that returned 545 NO and 0 PASS across 1,635 verdicts —
+# and nobody noticed, because every individual verdict looked like a judgement. The
+# collapse is invisible within one artifact; it only shows up across runs. So the gate
+# keeps a ledger and refuses a reviewer whose history has gone flat.
+MIN_HISTORY_FOR_CALIBRATION = 4
+
+
+def calibration_collapsed(history: list[dict[str, int]]) -> bool:
+    """True when a reviewer's recent state distributions show no variance.
+
+    Two collapse signatures, both fatal:
+      1. Every run produced an identical distribution — the reviewer is emitting its
+         prompt, not reading the spec.
+      2. Across the whole history not one category was ever DEFERRED or N/A — a
+         reviewer that has never once said "this does not apply here" is not
+         calibrated, it is agreeing with itself.
+
+    Under MIN_HISTORY_FOR_CALIBRATION runs there is not enough evidence to accuse it.
+    """
+    runs = [run for run in (history or []) if run]
+    if len(runs) < MIN_HISTORY_FOR_CALIBRATION:
+        return False
+    signatures = {tuple(sorted(run.items())) for run in runs}
+    if len(signatures) == 1:
+        return True
+    return not any(run.get("DEFERRED") or run.get("N/A") for run in runs)
+
+
 class Blocked(Exception):
     """Raised with the accumulated reasons the artifact cannot pass."""
 
@@ -192,6 +257,26 @@ def check_provenance(meta: dict, failures: list[str]) -> None:
     if reviewer not in LEGAL_REVIEWERS:
         failures.append(
             f"`reviewer` must be one of {sorted(LEGAL_REVIEWERS)}, got {reviewer or 'nothing'}"
+        )
+
+    # Q2 — decomposition is arithmetic, not argument.
+    raw_round = meta.get("review_round", 1)
+    if decomposition_required(raw_round):
+        failures.append(
+            f"`review_round` is {raw_round} — a spec that needs more than {MAX_REVIEW_ROUNDS} "
+            "rounds is too big. Decompose it and gate the pieces; do not argue the round "
+            "count down"
+        )
+
+    # Q3 — the spec reviewer must not also be the diff reviewer.
+    if reviewer_independence_violated(
+        str(meta.get("reviewer_session_id", "")),
+        str(meta.get("diff_reviewer_session_id", "")),
+    ):
+        failures.append(
+            "`reviewer_session_id` equals `diff_reviewer_session_id` — the session that "
+            "reviewed this spec also reviewed the change. That is one agent grading its own "
+            "earlier opinion; the diff needs a different reviewer"
         )
     stamp = str(meta.get("reviewed_at", "")).strip()
     if not stamp:
@@ -316,6 +401,81 @@ def check_categories(meta: dict, body: str, spec_text: str, failures: list[str])
             check_quotes_the_spec(name, ref, body_sections, spec_text, failures)
 
 
+CALIBRATION_LEDGER = Path.home() / ".claude" / "engineering-requirements-calibration.jsonl"
+
+
+def state_distribution(meta: dict) -> dict[str, int]:
+    """Count how many categories landed in each state for this run."""
+    counts: dict[str, int] = {}
+    categories = meta.get("categories") or {}
+    if isinstance(categories, dict):
+        for entry in categories.values():
+            if isinstance(entry, dict):
+                state = str(entry.get("state", "")).strip().upper()
+                if state:
+                    counts[state] = counts.get(state, 0) + 1
+    return counts
+
+
+def record_and_check_calibration(meta: dict, failures: list[str], ledger: Path | None = None) -> None:
+    """Append this run's shape to the ledger and refuse a reviewer that has gone flat.
+
+    A single artifact cannot reveal a degenerate reviewer — every individual verdict
+    looks like a judgement. The estate learned this from a reviewer that returned 545 NO
+    and 0 PASS across 1,635 verdicts without anyone noticing. Collapse is only visible
+    across runs, so the gate has to remember.
+    """
+    if os.environ.get("ENGINEERING_GATE_NO_LEDGER"):
+        return
+    path = ledger or CALIBRATION_LEDGER
+    distribution = state_distribution(meta)
+    if not distribution:
+        return
+    fingerprint = str(meta.get("spec_sha256", "")).strip()
+    history: list[dict[str, int]] = []
+    seen_fingerprints: set[str] = set()
+    try:
+        if path.exists():
+            for line in path.read_text().splitlines()[-20:]:
+                line = line.strip()
+                if line:
+                    entry = json.loads(line)
+                    if isinstance(entry.get("distribution"), dict):
+                        history.append(entry["distribution"])
+                        seen_fingerprints.add(str(entry.get("spec_sha256", "")))
+    except (OSError, json.JSONDecodeError):
+        # A damaged ledger must not silently disable the check — say so instead.
+        failures.append(f"calibration ledger at {path} is unreadable — cannot verify reviewer variance")
+        return
+
+    history.append(distribution)
+    if calibration_collapsed(history):
+        failures.append(
+            f"reviewer calibration has collapsed: the last {len(history)} runs show no "
+            "variance, or not one category was ever DEFERRED or N/A. A reviewer that never "
+            "says 'this does not apply here' is agreeing with itself. Re-calibrate Boris "
+            f"before trusting this verdict (ledger: {path})"
+        )
+
+    # Re-validating the same artifact is not a new review. Without this, running the
+    # gate twice on one spec writes two identical rows and manufactures the very
+    # collapse the check exists to detect.
+    if fingerprint and fingerprint[:12] in seen_fingerprints:
+        return
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as handle:
+            handle.write(json.dumps({
+                "reviewed_at": str(meta.get("reviewed_at", "")),
+                "reviewer": str(meta.get("reviewer", "")),
+                "spec_sha256": str(meta.get("spec_sha256", ""))[:12],
+                "distribution": distribution,
+            }) + "\n")
+    except OSError:
+        pass  # a read-only filesystem must not block a valid spec
+
+
 def validate(artifact: Path) -> None:
     if not artifact.exists():
         raise Blocked([f"no engineering.md at {artifact} — the spec has not been reviewed"])
@@ -327,6 +487,7 @@ def validate(artifact: Path) -> None:
     spec_text = check_spec_binding(meta, artifact, failures)
     check_provenance(meta, failures)
     check_categories(meta, body, spec_text, failures)
+    record_and_check_calibration(meta, failures)
     if failures:
         raise Blocked(failures)
 

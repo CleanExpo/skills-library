@@ -380,6 +380,82 @@ class BenchTests(unittest.TestCase):
         gate.validate(self.artifact)
 
 
+class RealSeatOutputTests(unittest.TestCase):
+    """The literal frontmatter eng-release emitted on 2026-07-29, kept as a fixture.
+
+    This is the first conformant artifact any seat produced under the closed-set contract. It is
+    committed verbatim -- full reason strings, not abbreviated -- so that a future edit to
+    CONTRACT.md or the validator which would have rejected real seat output fails here instead of
+    in production. The prior run of the same seat, on the same repo and commit, emitted six
+    invented category keys and `by: release-environment-parity`; RegressionTests covers that shape.
+    """
+
+    FRONTMATTER = """---
+type: engineering-requirements
+spec: ./spec.md
+spec_sha256: {sha}
+reviewer: bench
+seated: [eng-release]
+contributed: [eng-release]
+reviewed_at: {now}
+status: {status}
+categories:
+  migration:          {{state: PRESCRIBED, ref: "#the-rls-migration-is-merged-and-nothing-applies-it", by: eng-release{blocking}}}
+  rollback:           {{state: PRESCRIBED, ref: "#the-rls-migration-is-merged-and-nothing-applies-it", by: eng-release{blocking}}}
+  failure_modes:      {{state: PRESCRIBED, ref: "#ci-and-production-install-from-a-lockfile-that-does-not-exist", by: eng-release{blocking}}}
+  test_oracle:        {{state: PRESCRIBED, ref: "#ci-and-production-install-from-a-lockfile-that-does-not-exist", by: eng-release{blocking}}}
+  observability:      {{state: PRESCRIBED, ref: "#no-observation-of-the-running-system-proves-this-deploy-landed", by: eng-release{blocking}}}
+  data_model:         {{state: "N/A", by: eng-release, reason: "This change adds no table, column or foreign key; its one migration toggles RLS and swaps policy bodies, so there is no row-ownership shape for a release seat to argue with."}}
+  invariants:         {{state: "N/A", by: eng-release, reason: "The only invariant my seat would assert here - the set of migration files at the deployed SHA equals the set recorded as applied - has no ledger to assert against, and that absence is already filed as the blocking migration finding rather than counted twice."}}
+  interface_contract: {{state: "N/A", by: eng-release, reason: "The commit does delete four HTTP routes, but a removed endpoint's effect on callers is an API-surface question, not a release-mechanics one; noted under cross_domain."}}
+  concurrency:        {{state: "N/A", by: eng-release, reason: "The apply path is one operator running one script by hand against one database; the hazard here is ordering between schema and code, which is a sequence problem covered under migration, not two runners racing."}}
+  budget:             {{state: DEFERRED, by: eng-release, reason: "maxDuration=60 on seven analysis routes raises the Vercel function-duration ceiling sixfold; revisit when the first invoice after this deploy arrives, or the first time two analysis routes run concurrently under real load, whichever comes first."}}
+---
+"""
+
+    BODY = "\n".join(
+        f"## {title}\n\nFinding body. [VERIFIED] `scripts/run-migrations.ts:93`\n"
+        for title in (
+            "The RLS migration is merged and nothing applies it",
+            "CI and production install from a lockfile that does not exist",
+            "No observation of the running system proves this deploy landed",
+        )
+    )
+
+    SPEC = "# Change under review\n\nCommit 1d748d0.\n"
+
+    def build(self, blocking: bool):
+        d = Path(tempfile.mkdtemp())
+        (d / "spec.md").write_text(self.SPEC)
+        fm = self.FRONTMATTER.format(
+            sha=hashlib.sha256(self.SPEC.encode()).hexdigest(),
+            now=datetime.now(timezone.utc).isoformat(),
+            status="BLOCKED" if blocking else "PASS",
+            blocking=", blocking: true" if blocking else "",
+        )
+        artifact = d / "engineering.md"
+        artifact.write_text(fm + "\n" + self.BODY)
+        return artifact
+
+    def test_real_seat_output_is_structurally_conformant(self):
+        """With the seat's own blocking flags cleared, nothing structural remains."""
+        gate.validate(self.build(blocking=False))
+
+    def test_real_seat_output_blocks_on_its_own_findings(self):
+        """As emitted, five blocking findings must stop the build -- the gate doing its job."""
+        artifact = self.build(blocking=True)
+        with self.assertRaises(gate.Blocked) as caught:
+            gate.validate(artifact)
+        joined = " | ".join(caught.exception.failures)
+        self.assertIn("blocking findings must be resolved", joined)
+        for category in ("migration", "rollback", "failure_modes", "test_oracle", "observability"):
+            self.assertIn(f"`{category}`", joined)
+        # and nothing structural is among the complaints
+        for structural in ("unknown category", "does not say which seat", "not in `seated`",
+                           "hollow reason", "is missing"):
+            self.assertNotIn(structural, joined)
+
+
 @unittest.skipUnless(RELEASE_GATE.exists(), "pr-release-gate not installed")
 class ReleaseBackstopTests(unittest.TestCase):
     """The push-time backstop, scoped to the branch diff: new specs only, no retro-fit."""

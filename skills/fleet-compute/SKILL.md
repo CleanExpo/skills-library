@@ -72,6 +72,18 @@ survives the SSH session closing, and records the job in `~/.claude/fleet-jobs/`
 — a bypassed run is not valid gate evidence and has to be re-run anyway. See
 [[subagent-codex-sandbox-required]].
 
+**Never ask a dispatched job to write its own report file.** `--sandbox read-only` blocks
+`apply_patch`, so a prompt ending in "write your findings to /tmp/report.md" produces a job that
+runs to completion, refuses the write, and leaves you with a missing file that looks like a
+crash. Verified 2026-07-29: a corpus audit burned 231,091 tokens, completed correctly, and wrote
+nothing. **Have the job print everything to stdout** — `dispatch` redirects stdout on the remote
+side outside the sandbox, so it is captured either way. The redirect works; the agent's own file
+writes do not.
+
+Two other things the sandbox blocks on the Mini, both of which return "operation not permitted"
+rather than an error you would notice: `ps` and `crontab -l`. Anything depending on those comes
+back unverified, so ask for `launchctl` inspection instead.
+
 For interactive fan-out on the MacBook itself, use the Workflow tool or parallel `Agent`
 calls; this skill is for reaching *other machines*.
 

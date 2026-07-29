@@ -48,6 +48,14 @@ the full spec. Still `No spec. No build.` — it produces the micro-spec, not th
 5. Apply judge-style pushback (score out of 100; REJECT / REDUCE SCOPE / APPROVE EXPERIMENT / APPROVE BUILD). **Hard line: APPROVE BUILD requires a real 100/100 — every mandatory criterion satisfied. Below 100 is never a build authorisation; iterate to a real 100 or report the honest ceiling.**
 6. Define scope, risks, UX, security, testing, and acceptance criteria.
 7. Produce a high-quality SPM Spec (see `references/spec-template.md`).
+7a. **Engineering gate — the spec is not final until this exits 0.** Invoke the
+   `engineering-requirements` skill on the spec you just wrote. Boris (the Senior Engineer) reviews
+   it cold and resolves ten fixed categories — data model, invariants, failure modes, interface
+   contract, concurrency, migration, rollback, observability, budget, test oracle — into a sibling
+   `engineering.md`, which `engineering_gate.py --spec <spec.md>` then validates. A non-zero exit
+   means you have a draft, not a spec: do not proceed to step 8, do not emit a `/goal` command, and
+   do not report the spec complete. Skipping a category is legal only as `DEFERRED`/`N/A` with a
+   reason that names what forces it back on the table.
 8. Generate the exact `/goal` command to implement the spec (see `references/goal-template.md`).
 9. Prepare a session-handoff seed so the next terminal can resume cleanly.
 
@@ -63,6 +71,8 @@ it was actually run.
 A decision-grade **SPM Spec** with sections 1–19 (task / project context / problem / desired
 outcome / scope / existing capability / specialist board / judge challenge / proposed solution /
 UX / technical / security / verification / loop+stress testing / acceptance criteria / goal
-command / implementation sequence / session-handoff seed / final recommendation).
+command / implementation sequence / session-handoff seed / final recommendation) **plus a sibling
+`engineering.md` that passes `engineering_gate.py`**. The spec alone is not the output — a spec
+with no passing engineering gate is a draft.
 
-End with: `SPM spec complete. Next safe action: <one sentence>.`
+End with: `SPM spec complete. Engineering gate: PASS. Next safe action: <one sentence>.`

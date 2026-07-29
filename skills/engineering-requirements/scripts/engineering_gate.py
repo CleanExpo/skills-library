@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Fail-closed validator for engineering.md — the Senior Engineer's signed answer to a spec.
+
+Exit codes: 0 = PASS, 1 = BLOCKED, 2 = usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+
+CATEGORIES = (
+    "data_model",
+    "invariants",
+    "failure_modes",
+    "interface_contract",
+    "concurrency",
+    "migration",
+    "rollback",
+    "observability",
+    "budget",
+    "test_oracle",
+)
+LEGAL_STATES = {"DECIDED", "DEFERRED", "N/A"}
+STATES_NEEDING_REASON = {"DEFERRED", "N/A"}
+LEGAL_REVIEWERS = {"boris", "codex"}
+MIN_REASON_CHARS = 12
+FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
+HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$", re.MULTILINE)
+
+# Reasons that look like an answer but defer nothing concrete. A reason must name the
+# condition that puts the question back on the table, not gesture at the future.
+HOLLOW_REASON = re.compile(
+    r"\A\W*(?:tbd|todo|later|n/?a|none|unknown|not (?:sure|needed|important|applicable)"
+    r"|small (?:change|task)|trivial|obvious|skip(?:ped)?|will do|see spec)\W*\Z",
+    re.IGNORECASE,
+)
+
+
+class Blocked(Exception):
+    """Raised with the accumulated reasons the artifact cannot pass."""
+
+    def __init__(self, failures: list[str]) -> None:
+        super().__init__("; ".join(failures))
+        self.failures = failures
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def split_frontmatter(raw: str) -> tuple[dict, str]:
+    match = FRONTMATTER.match(raw)
+    if not match:
+        raise Blocked(["engineering.md has no YAML frontmatter block"])
+    try:
+        loaded = yaml.safe_load(match.group(1))
+    except yaml.YAMLError as exc:
+        raise Blocked([f"frontmatter is not valid YAML: {exc}"]) from exc
+    if not isinstance(loaded, dict):
+        raise Blocked(["frontmatter must be a mapping"])
+    return loaded, match.group(2)
+
+
+def check_spec_binding(meta: dict, artifact: Path, failures: list[str]) -> None:
+    """Evidence binds to the exact spec reviewed. Edit the spec and this goes stale."""
+    reference = str(meta.get("spec", "")).strip()
+    if not reference:
+        failures.append("frontmatter is missing `spec`")
+        return
+    spec = (artifact.parent / reference).resolve()
+    if not spec.exists():
+        failures.append(f"spec not found at {reference}")
+        return
+    recorded = str(meta.get("spec_sha256", "")).strip().lower()
+    if not recorded:
+        failures.append("frontmatter is missing `spec_sha256`")
+        return
+    actual = hashlib.sha256(spec.read_bytes()).hexdigest()
+    if actual != recorded:
+        failures.append(
+            f"stale: {spec.name} changed since review "
+            f"(recorded {recorded[:12]}…, actual {actual[:12]}…) — re-run Boris"
+        )
+
+
+def check_provenance(meta: dict, failures: list[str]) -> None:
+    reviewer = str(meta.get("reviewer", "")).strip().lower()
+    if reviewer not in LEGAL_REVIEWERS:
+        failures.append(
+            f"`reviewer` must be one of {sorted(LEGAL_REVIEWERS)}, got {reviewer or 'nothing'}"
+        )
+    stamp = str(meta.get("reviewed_at", "")).strip()
+    if not stamp:
+        failures.append("frontmatter is missing `reviewed_at`")
+        return
+    try:
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        failures.append(f"`reviewed_at` is not an ISO-8601 timestamp: {stamp}")
+        return
+    if parsed.tzinfo is None:
+        failures.append("`reviewed_at` must carry a timezone offset")
+    elif parsed > datetime.now(timezone.utc):
+        failures.append("`reviewed_at` is in the future")
+
+
+def check_categories(meta: dict, body: str, failures: list[str]) -> None:
+    categories = meta.get("categories")
+    if not isinstance(categories, dict):
+        failures.append("frontmatter is missing a `categories` mapping")
+        return
+
+    for extra in sorted(set(categories) - set(CATEGORIES)):
+        failures.append(f"unknown category `{extra}`")
+    anchors = {slug(heading) for heading in HEADING.findall(body)}
+
+    for name in CATEGORIES:
+        entry = categories.get(name)
+        if entry is None:
+            failures.append(f"category `{name}` is missing — all ten are required")
+            continue
+        if not isinstance(entry, dict):
+            failures.append(f"category `{name}` must be a mapping with a `state`")
+            continue
+
+        state = str(entry.get("state", "")).strip().upper()
+        if state not in LEGAL_STATES:
+            failures.append(
+                f"category `{name}` has state {state or 'nothing'}; "
+                f"legal states are {sorted(LEGAL_STATES)}"
+            )
+            continue
+
+        if state in STATES_NEEDING_REASON:
+            reason = str(entry.get("reason", "")).strip()
+            if not reason:
+                failures.append(f"category `{name}` is {state} without a reason")
+            elif HOLLOW_REASON.match(reason) or len(reason) < MIN_REASON_CHARS:
+                failures.append(
+                    f"category `{name}` is {state} with a hollow reason ({reason!r}) — "
+                    "name the condition that forces it back on the table"
+                )
+            continue
+
+        ref = str(entry.get("ref", "")).strip()
+        if not ref.startswith("#"):
+            failures.append(f"category `{name}` is DECIDED without a `ref` anchor into the body")
+        elif slug(ref[1:]) not in anchors:
+            failures.append(f"category `{name}` points at `{ref}`, which is not a heading in the body")
+
+
+def validate(artifact: Path) -> None:
+    if not artifact.exists():
+        raise Blocked([f"no engineering.md at {artifact} — the spec has not been reviewed"])
+    meta, body = split_frontmatter(artifact.read_text())
+
+    failures: list[str] = []
+    if str(meta.get("type", "")).strip() != "engineering-requirements":
+        failures.append("frontmatter `type` must be engineering-requirements")
+    check_spec_binding(meta, artifact, failures)
+    check_provenance(meta, failures)
+    check_categories(meta, body, failures)
+    if failures:
+        raise Blocked(failures)
+
+
+def resolve(args: argparse.Namespace) -> Path:
+    if args.spec:
+        return (Path(args.spec).expanduser().resolve().parent / "engineering.md")
+    return Path(args.artifact).expanduser().resolve()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("artifact", nargs="?", default="engineering.md",
+                        help="path to engineering.md (default: ./engineering.md)")
+    parser.add_argument("--spec", help="path to spec.md; checks its sibling engineering.md")
+    args = parser.parse_args(argv)
+
+    artifact = resolve(args)
+    try:
+        validate(artifact)
+    except Blocked as blocked:
+        print(f"ENGINEERING_GATE_BLOCKED {artifact}", file=sys.stderr)
+        for failure in blocked.failures:
+            print(f"  - {failure}", file=sys.stderr)
+        return 1
+    print(f"ENGINEERING_GATE_PASS {artifact}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

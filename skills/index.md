@@ -1,6 +1,6 @@
 ---
 type: skill-index
-updated: 2026-07-18
+updated: 2026-07-29
 ---
 
 # Skills Index — Pure-Doc Router
@@ -15,6 +15,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
 | "/wayfinder" / plan an effort too big for one agent session / "too much fog to spec directly" / chart a map of decision tickets on the issue tracker (upstream of `/spm`) | `wayfinder` |
 | "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
+| "/boris" / "engineering requirements" / "engineer this spec" / "what am I missing" / before ANY spec becomes code — Boris the Senior Engineer reviews it cold and the gate blocks until ten categories are answered (fires automatically at `/spm` step 7a) | `engineering-requirements` |
 | "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
 | "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |
 | "verified" / "it's green" / "tests pass" / "done" / "complete" / "fixed" / "shipped" / before marking ANY gate, test or task passing — and before asserting any fact not yet checked against the live system | `proof-discipline` |

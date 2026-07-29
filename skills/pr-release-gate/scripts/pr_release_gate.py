@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import re
@@ -19,6 +20,10 @@ SCHEMA = 1
 MAX_AGE = timedelta(hours=24)
 STATE_DIR = Path.home() / ".local" / "state" / "pr-release-gate"
 KEY_PATH = STATE_DIR / "attestation.key"
+ENGINEERING_GATE = (
+    Path.home() / ".claude" / "skills" / "engineering-requirements"
+    / "scripts" / "engineering_gate.py"
+)
 REQUIRED_DIMENSIONS = {
     "architecture", "correctness", "security", "tests", "error-handling",
     "duplication", "conventions",
@@ -189,6 +194,36 @@ def load_review(path: Path, primary: str, base: str, head: str) -> dict:
     return review
 
 
+def load_engineering_gate():
+    if not ENGINEERING_GATE.exists():
+        raise ValueError(
+            "repo has a tracked spec.md but the engineering gate validator is not installed"
+        )
+    loader = importlib.util.spec_from_file_location("engineering_gate", ENGINEERING_GATE)
+    module = importlib.util.module_from_spec(loader)
+    loader.loader.exec_module(module)
+    return module
+
+
+def check_engineering_requirements(root: Path) -> None:
+    """Every tracked spec.md must carry a sibling engineering.md that the Senior Engineer signed.
+
+    Inert on repos with no tracked spec — this backstops the spec-time gate, it does not
+    impose a spec on repos that never had one.
+    """
+    tracked = run_git("ls-files", "spec.md", "*/spec.md", cwd=root).splitlines()
+    specs = [line for line in tracked if line.strip()]
+    if not specs:
+        return
+    gate = load_engineering_gate()
+    for spec in specs:
+        artifact = (root / spec).parent / "engineering.md"
+        try:
+            gate.validate(artifact)
+        except gate.Blocked as blocked:
+            raise ValueError(f"engineering requirements not satisfied for {spec}: {blocked}") from blocked
+
+
 def key() -> bytes:
     if not KEY_PATH.exists():
         raise ValueError("attestation key is not installed")
@@ -219,6 +254,7 @@ def issue(args: argparse.Namespace) -> int:
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or no effective candidate content")
     ensure_branch_not_reused(root)
+    check_engineering_requirements(root)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head)
     tests = [{"command": command, "exit_code": 0} for command in args.test]
@@ -278,6 +314,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
     load_review(review_path, receipt["primary_agent"], base, head)
+    check_engineering_requirements(root)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
     if rerun_tests:

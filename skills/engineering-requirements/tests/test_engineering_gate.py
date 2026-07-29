@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RELEASE_GATE = ROOT.parent / "pr-release-gate" / "scripts" / "pr_release_gate.py"
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = load("engineering_gate", ROOT / "scripts" / "engineering_gate.py")
+
+SPEC_TEXT = "# Spec\n\nBuild the thing.\n"
+NOW = datetime.now(timezone.utc).isoformat()
+
+BODY = "\n".join(f"## {name}\n\nFinding. [VERIFIED] `src/x.ts:1`\n" for name in gate.CATEGORIES)
+
+
+def frontmatter(categories: dict, **overrides) -> str:
+    meta = {
+        "type": "engineering-requirements",
+        "spec": "./spec.md",
+        "spec_sha256": hashlib.sha256(SPEC_TEXT.encode()).hexdigest(),
+        "reviewer": "boris",
+        "reviewed_at": NOW,
+        "status": "PASS",
+    }
+    meta.update(overrides)
+    lines = ["---"]
+    for key, value in meta.items():
+        if value is not None:
+            lines.append(f"{key}: {value}")
+    lines.append("categories:")
+    for name, entry in categories.items():
+        pairs = ", ".join(f"{k}: {v!r}" for k, v in entry.items())
+        lines.append(f"  {name}: {{{pairs}}}")
+    lines.append("---")
+    return "\n".join(lines) + "\n\n" + BODY
+
+
+def all_decided() -> dict:
+    return {name: {"state": "DECIDED", "ref": f"#{name}"} for name in gate.CATEGORIES}
+
+
+class GateTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        (self.dir / "spec.md").write_text(SPEC_TEXT)
+        self.artifact = self.dir / "engineering.md"
+
+    def write(self, categories: dict, **overrides) -> Path:
+        self.artifact.write_text(frontmatter(categories, **overrides))
+        return self.artifact
+
+    def assertBlocked(self, needle: str):
+        with self.assertRaises(gate.Blocked) as caught:
+            gate.validate(self.artifact)
+        joined = " | ".join(caught.exception.failures)
+        self.assertIn(needle, joined)
+
+    # --- the happy path exists, so a BLOCK below means the check fired, not that it always fails
+
+    def test_complete_artifact_passes(self):
+        self.write(all_decided())
+        gate.validate(self.artifact)
+
+    def test_deferred_and_na_with_real_reasons_pass(self):
+        categories = all_decided()
+        categories["migration"] = {
+            "state": "DEFERRED", "reason": "no existing rows until the pilot tenant lands"
+        }
+        categories["budget"] = {
+            "state": "N/A", "reason": "pure validator, no request path or persisted rows"
+        }
+        self.write(categories)
+        gate.validate(self.artifact)
+
+    # --- fail-closed behaviour
+
+    def test_missing_artifact_blocks(self):
+        self.assertBlocked("has not been reviewed")
+
+    def test_missing_category_blocks(self):
+        categories = all_decided()
+        del categories["concurrency"]
+        self.write(categories)
+        self.assertBlocked("`concurrency` is missing")
+
+    def test_every_category_is_individually_required(self):
+        for name in gate.CATEGORIES:
+            categories = all_decided()
+            del categories[name]
+            self.write(categories)
+            self.assertBlocked(f"`{name}` is missing")
+
+    def test_illegal_state_blocks(self):
+        categories = all_decided()
+        categories["rollback"] = {"state": "PROBABLY FINE"}
+        self.write(categories)
+        self.assertBlocked("legal states are")
+
+    def test_deferred_without_reason_blocks(self):
+        categories = all_decided()
+        categories["rollback"] = {"state": "DEFERRED"}
+        self.write(categories)
+        self.assertBlocked("DEFERRED without a reason")
+
+    def test_hollow_reasons_block(self):
+        for hollow in ("later", "TBD", "n/a", "small change", "trivial", "will do", "todo"):
+            categories = all_decided()
+            categories["observability"] = {"state": "DEFERRED", "reason": hollow}
+            self.write(categories)
+            self.assertBlocked("hollow reason")
+
+    def test_short_reason_blocks(self):
+        categories = all_decided()
+        categories["invariants"] = {"state": "N/A", "reason": "no state"}
+        self.write(categories)
+        self.assertBlocked("hollow reason")
+
+    def test_decided_without_body_section_blocks(self):
+        categories = all_decided()
+        categories["invariants"] = {"state": "DECIDED", "ref": "#nowhere-in-the-body"}
+        self.write(categories)
+        self.assertBlocked("not a heading in the body")
+
+    def test_decided_without_ref_blocks(self):
+        categories = all_decided()
+        categories["budget"] = {"state": "DECIDED"}
+        self.write(categories)
+        self.assertBlocked("without a `ref` anchor")
+
+    def test_unknown_category_blocks(self):
+        categories = all_decided()
+        categories["vibes"] = {"state": "DECIDED", "ref": "#vibes"}
+        self.write(categories)
+        self.assertBlocked("unknown category `vibes`")
+
+    # --- the spec binding: evidence is worthless if it floats free of what it reviewed
+
+    def test_stale_spec_hash_blocks(self):
+        self.write(all_decided())
+        (self.dir / "spec.md").write_text(SPEC_TEXT + "\nOne more requirement.\n")
+        self.assertBlocked("stale")
+
+    def test_missing_spec_hash_blocks(self):
+        self.write(all_decided(), spec_sha256=None)
+        self.assertBlocked("missing `spec_sha256`")
+
+    def test_absent_spec_blocks(self):
+        self.write(all_decided())
+        (self.dir / "spec.md").unlink()
+        self.assertBlocked("spec not found")
+
+    # --- provenance
+
+    def test_self_review_blocks(self):
+        self.write(all_decided(), reviewer="the-author")
+        self.assertBlocked("`reviewer` must be one of")
+
+    def test_naive_timestamp_blocks(self):
+        self.write(all_decided(), reviewed_at="2026-07-29T10:00:00")
+        self.assertBlocked("must carry a timezone")
+
+    def test_future_timestamp_blocks(self):
+        ahead = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
+        self.write(all_decided(), reviewed_at=ahead)
+        self.assertBlocked("in the future")
+
+    def test_claimed_pass_does_not_override_the_check(self):
+        """status: PASS in the frontmatter is a claim, not evidence."""
+        categories = all_decided()
+        categories["rollback"] = {"state": "DEFERRED", "reason": "later"}
+        self.write(categories, status="PASS")
+        self.assertBlocked("hollow reason")
+
+    # --- malformed input
+
+    def test_no_frontmatter_blocks(self):
+        self.artifact.write_text("# Engineering\n\nLooks fine to me.\n")
+        self.assertBlocked("no YAML frontmatter")
+
+    def test_wrong_type_blocks(self):
+        self.write(all_decided(), type="notes")
+        self.assertBlocked("must be engineering-requirements")
+
+    # --- CLI contract
+
+    def test_cli_exit_codes(self):
+        self.write(all_decided())
+        self.assertEqual(gate.main([str(self.artifact)]), 0)
+        self.assertEqual(gate.main(["--spec", str(self.dir / "spec.md")]), 0)
+        self.artifact.unlink()
+        self.assertEqual(gate.main([str(self.artifact)]), 1)
+
+
+@unittest.skipUnless(RELEASE_GATE.exists(), "pr-release-gate not installed")
+class ReleaseBackstopTests(unittest.TestCase):
+    """The push-time backstop: inert without a tracked spec, fail-closed with one."""
+
+    def setUp(self):
+        self.release = load("pr_release_gate", RELEASE_GATE)
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        for args in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
+            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+
+    def commit(self, *paths: str):
+        subprocess.run(["git", "add", *paths], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-qm", "x"], cwd=self.root, check=True, capture_output=True)
+
+    def test_repo_without_a_spec_is_inert(self):
+        (self.root / "README.md").write_text("hello\n")
+        self.commit("README.md")
+        self.release.check_engineering_requirements(self.root)
+
+    def test_tracked_spec_without_engineering_md_blocks(self):
+        (self.root / "spec.md").write_text(SPEC_TEXT)
+        self.commit("spec.md")
+        with self.assertRaises(ValueError) as caught:
+            self.release.check_engineering_requirements(self.root)
+        self.assertIn("engineering requirements not satisfied", str(caught.exception))
+
+    def test_tracked_spec_with_valid_engineering_md_passes(self):
+        (self.root / "spec.md").write_text(SPEC_TEXT)
+        (self.root / "engineering.md").write_text(frontmatter(all_decided()))
+        self.commit("spec.md", "engineering.md")
+        self.release.check_engineering_requirements(self.root)
+
+    def test_nested_spec_is_also_covered(self):
+        nested = self.root / "docs"
+        nested.mkdir()
+        (nested / "spec.md").write_text(SPEC_TEXT)
+        self.commit("docs/spec.md")
+        with self.assertRaises(ValueError) as caught:
+            self.release.check_engineering_requirements(self.root)
+        self.assertIn("docs/spec.md", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

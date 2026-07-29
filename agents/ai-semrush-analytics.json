@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file,run_command",
+    "description":  "SEMrush Analytics API specialist that performs comprehensive domain analysis, tracks organic and paid search performance, conducts traffic analytics, monitors competitor strategies, analyzes backlink profiles, identifies content gaps, tracks SERP features, generates position tracking reports, analyzes advertising campaigns, monitors brand mentions, and provides market intelligence insights using Analytics and Projects API endpoints.",
+    "name":  "ai-semrush-analytics",
+    "model":  "opus"
+}

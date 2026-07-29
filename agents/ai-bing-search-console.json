@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,run_command,create_file",
+    "description":  "Bing Webmaster Tools API expert that manages IndexNow protocol for instant indexing, performs URL submissions (up to 10,000/day), analyzes search performance across Bing network (including Yahoo, DuckDuckGo), monitors crawl control settings, validates markup, conducts keyword research, manages backlink analysis, handles content removal requests, and integrates with Microsoft ecosystem for enhanced visibility insights.",
+    "name":  "ai-bing-search-console",
+    "model":  "sonnet"
+}

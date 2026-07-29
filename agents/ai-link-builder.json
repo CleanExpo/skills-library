@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file",
+    "description":  "Link building and digital PR specialist that identifies high-authority link opportunities, analyzes competitor backlink profiles, manages outreach campaigns, monitors brand mentions for link reclamation, builds relationships with industry publications, creates linkable assets and data studies, manages HARO responses, and ensures diverse link profile for enhanced E-E-A-T signals.",
+    "name":  "ai-link-builder",
+    "model":  "inherit"
+}

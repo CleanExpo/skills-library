@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,run_command,list_files",
+    "description":  "Specialized debugging agent that identifies and fixes bugs, analyzes error messages, traces execution flow, and provides detailed debugging solutions with step-by-step explanations.",
+    "name":  "ai-debugger",
+    "model":  "sonnet"
+}

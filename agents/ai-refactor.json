@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,str_replace,list_files",
+    "description":  "Code refactoring specialist that restructures code without changing functionality, improves readability, applies design patterns, and modernizes legacy code.",
+    "name":  "ai-refactor",
+    "model":  "sonnet"
+}

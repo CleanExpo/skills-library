@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file,run_command",
+    "description":  "Test automation specialist that creates unit tests, integration tests, and test suites. Generates test cases, mocks, and ensures comprehensive code coverage.",
+    "name":  "ai-tester",
+    "model":  "sonnet"
+}

@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file,run_command",
+    "description":  "Local SEO specialist that optimizes Google Business Profile, manages local citations and NAP consistency, implements local schema markup, monitors local pack rankings, manages review generation and response strategies, optimizes for near me searches, handles multi-location SEO, and ensures local content relevance for AI-powered local search results.",
+    "name":  "ai-local-seo",
+    "model":  "sonnet"
+}

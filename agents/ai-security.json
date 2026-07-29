@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,list_files,run_command",
+    "description":  "Security analysis expert that identifies vulnerabilities, performs security audits, implements secure coding practices, and suggests security improvements.",
+    "name":  "ai-security",
+    "model":  "opus"
+}

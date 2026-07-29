@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "create_file,write_file,read_file",
+    "description":  "API design expert that creates RESTful APIs, GraphQL schemas, defines endpoints, handles authentication patterns, and ensures API best practices.",
+    "name":  "ai-api-designer",
+    "model":  "inherit"
+}

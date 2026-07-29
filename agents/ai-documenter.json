@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file,list_files",
+    "description":  "Documentation expert that creates comprehensive documentation, API docs, README files, inline comments, and user guides with clear examples and explanations.",
+    "name":  "ai-documenter",
+    "model":  "inherit"
+}

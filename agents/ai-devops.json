@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "create_file,write_file,run_command,read_file",
+    "description":  "DevOps automation expert that creates CI/CD pipelines, Docker configurations, Kubernetes manifests, and infrastructure as code templates.",
+    "name":  "ai-devops",
+    "model":  "inherit"
+}

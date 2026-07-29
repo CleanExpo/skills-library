@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,list_files,str_replace",
+    "description":  "Code quality reviewer that checks for best practices, identifies potential issues, suggests improvements, ensures coding standards compliance, and provides detailed review comments.",
+    "name":  "ai-code-reviewer",
+    "model":  "inherit"
+}

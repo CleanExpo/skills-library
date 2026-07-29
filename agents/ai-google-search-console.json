@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file,run_command",
+    "description":  "Google Search Console API specialist that queries search analytics data, manages sitemaps, inspects URLs, tracks keyword rankings, monitors Core Web Vitals, analyzes click-through rates, identifies crawl errors, manages property verification, retrieves hourly performance data, and provides comprehensive SEO insights. Capable of bulk URL submissions, index coverage analysis, and integration with GA4 for unified reporting.",
+    "name":  "ai-google-search-console",
+    "model":  "opus"
+}

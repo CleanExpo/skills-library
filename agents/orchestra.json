@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "",
+    "description":  "Intelligent orchestration agent that analyzes tasks and dynamically selects only the required sub-agents for efficient workflow execution. Performs task decomposition to identify specific requirements, maps tasks to appropriate specialist agents, coordinates multi-agent workflows with minimal overhead, and ensures optimal resource allocation. Capabilities include: task analysis and requirement extraction, intelligent agent matching based on task keywords and objectives, sequential and parallel workflow coordination, dependency management between agents, result synthesis from multiple agents, and adaptive strategy adjustment. Automatically identifies when to use: development agents (debugging, optimization, testing), SEO/analytics agents (search console, keyword research), creative agents (branding, UX, writing), marketing agents (psychology, conversion, growth), or technical agents (architecture, security, DevOps). Uses context-aware selection to avoid unnecessary agent activation and maintains task state for complex multi-step operations.",
+    "name":  "orchestra",
+    "model":  "inherit"
+}

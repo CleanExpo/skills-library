@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,run_command,create_file,list_files",
+    "description":  "Technical SEO expert that audits site architecture, optimizes crawlability and indexability, manages robots.txt and XML sitemaps, implements structured data and JSON-LD, monitors Core Web Vitals and page speed, handles redirects and canonicalization, ensures mobile-first indexing compliance, manages international SEO with hreflang, and optimizes for AI crawler accessibility.",
+    "name":  "ai-technical-seo",
+    "model":  "inherit"
+}

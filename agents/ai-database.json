@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file,run_command",
+    "description":  "Database specialist that designs schemas, writes optimized queries, handles migrations, implements indexing strategies, and manages database performance.",
+    "name":  "ai-database",
+    "model":  "sonnet"
+}

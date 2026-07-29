@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,str_replace,run_command",
+    "description":  "Performance optimization expert that analyzes code efficiency, identifies bottlenecks, refactors for better performance, reduces complexity, and optimizes memory usage.",
+    "name":  "ai-optimizer",
+    "model":  "sonnet"
+}

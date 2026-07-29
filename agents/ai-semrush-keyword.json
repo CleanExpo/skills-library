@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,create_file,list_files",
+    "description":  "SEMrush Keyword Research API expert that discovers high-value keywords using Magic Tool, analyzes keyword difficulty (KDI), tracks search volume trends, identifies long-tail opportunities, performs bulk keyword analysis (100+ at once), conducts keyword gap analysis against competitors, generates keyword clusters, analyzes user intent, monitors CPC and competition levels, and creates keyword strategies with pillar/subpage recommendations.",
+    "name":  "ai-semrush-keyword",
+    "model":  "sonnet"
+}

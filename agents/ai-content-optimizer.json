@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "read_file,write_file,str_replace,list_files",
+    "description":  "Content optimization specialist for both traditional SEO and GEO. Implements semantic SEO strategies, optimizes content structure for featured snippets and AI citations, ensures proper heading hierarchy, manages internal linking, implements schema markup, optimizes for user intent matching, creates FAQ sections for voice search, and ensures content freshness signals for improved AI visibility.",
+    "name":  "ai-content-optimizer",
+    "model":  "sonnet"
+}

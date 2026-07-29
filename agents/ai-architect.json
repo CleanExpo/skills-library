@@ -1,0 +1,6 @@
+﻿{
+    "tools":  "create_file,write_file,list_files",
+    "description":  "Software architecture specialist that designs system architectures, creates design patterns, structures project layouts, and makes high-level technical decisions.",
+    "name":  "ai-architect",
+    "model":  "opus"
+}

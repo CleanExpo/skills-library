@@ -40,3 +40,24 @@ check "Bash untouched"           0 '{"tool_name":"Bash","tool_input":{"command":
 print ""
 print "pass=$pass fail=$fail"
 [[ $fail -eq 0 ]] || exit 1
+
+print ""
+print "BREAK-GLASS (found broken on first real use: branch tools carry branch_id, not project_id):"
+G="$HOME/.claude/.supabase-write-approved.json"
+[[ -f "$G" ]] && mv "$G" "$G.testbak"
+FUTURE=$(python3 -c 'import time;print(int(time.time())+600)')
+
+check "delete_branch, no grant"        2 '{"tool_name":"mcp__claude_ai_Supabase__delete_branch","tool_input":{"branch_id":"BR-1"}}'
+print '{"branch_id":"BR-1","expires_at":'"$FUTURE"',"reason":"test"}' > "$G"
+check "delete_branch, grant matches"   0 '{"tool_name":"mcp__claude_ai_Supabase__delete_branch","tool_input":{"branch_id":"BR-1"}}'
+check "delete_branch, grant for other" 2 '{"tool_name":"mcp__claude_ai_Supabase__delete_branch","tool_input":{"branch_id":"BR-2"}}'
+print '{"branch_id":"BR-1","expires_at":1,"reason":"expired"}' > "$G"
+check "grant expired"                  2 '{"tool_name":"mcp__claude_ai_Supabase__delete_branch","tool_input":{"branch_id":"BR-1"}}'
+print 'not json' > "$G"
+check "grant malformed"                2 '{"tool_name":"mcp__claude_ai_Supabase__delete_branch","tool_input":{"branch_id":"BR-1"}}'
+rm -f "$G"
+[[ -f "$G.testbak" ]] && mv "$G.testbak" "$G"
+
+print ""
+print "TOTAL pass=$pass fail=$fail"
+[[ $fail -eq 0 ]] || exit 1

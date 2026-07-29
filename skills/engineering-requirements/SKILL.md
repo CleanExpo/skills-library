@@ -26,9 +26,13 @@ a spec exists, never instead of one.
 ### 2. Send Boris in cold
 
 Spawn the `boris` agent (`~/.claude/agents/boris.md`) with the **Agent tool**, `subagent_type:
-"boris"`. Give him the spec path, the repo root, and nothing else — no summary of the spec, no
-account of why it was written that way, no defence of decisions already made. A warm reviewer
-inherits the author's rationalisations; that is the whole reason he is a separate agent.
+"boris"`. Give him the spec path, the repo root, `round: 1`, and nothing else — no summary of the
+spec, no account of why it was written that way, no defence of decisions already made. A warm
+reviewer inherits the author's rationalisations; that is the whole reason he is a separate agent.
+
+**You must state the round explicitly.** Boris is spawned cold and cannot count his own rounds;
+without it, the two-round limit is inert text. On round 2, pass `round: 2` and include his prior
+`engineering.md` so he reviews the delta instead of re-reviewing from scratch.
 
 Tell him to read [`references/categories.md`](references/categories.md) for the shape of a good
 answer, calibrated against `~/ug-hermes-board-design/spec.md` §6.
@@ -54,20 +58,20 @@ reviewer: boris
 reviewed_at: <ISO-8601 with offset>
 status: PASS
 categories:
-  data_model:         {state: DECIDED,  ref: "#data-model"}
-  invariants:         {state: DECIDED,  ref: "#invariants"}
-  failure_modes:      {state: DECIDED,  ref: "#failure-modes"}
-  interface_contract: {state: DECIDED,  ref: "#interface-contract"}
-  concurrency:        {state: DECIDED,  ref: "#concurrency"}
-  migration:          {state: DEFERRED, reason: "no rows exist until the pilot tenant lands"}
-  rollback:           {state: DECIDED,  ref: "#rollback"}
-  observability:      {state: DECIDED,  ref: "#observability"}
-  budget:             {state: N/A,      reason: "pure validator, no request path or stored rows"}
-  test_oracle:        {state: DECIDED,  ref: "#test-oracle"}
+  data_model:         {state: DECIDED,    ref: "#data-model"}
+  invariants:         {state: PRESCRIBED, ref: "#invariants"}
+  failure_modes:      {state: DECIDED,    ref: "#failure-modes"}
+  interface_contract: {state: DECIDED,    ref: "#interface-contract"}
+  concurrency:        {state: DECIDED,    ref: "#concurrency"}
+  migration:          {state: DEFERRED,   reason: "no rows exist until the pilot tenant lands"}
+  rollback:           {state: DECIDED,    ref: "#rollback"}
+  observability:      {state: DECIDED,    ref: "#observability"}
+  budget:             {state: N/A,        reason: "pure validator, no request path or stored rows"}
+  test_oracle:        {state: DECIDED,    ref: "#test-oracle"}
 ---
 ```
 
-Then one `##` heading per `DECIDED` category, matching its `ref` anchor.
+Then one `##` heading per `DECIDED`/`PRESCRIBED` category, matching its `ref` anchor.
 
 Get the hash with `shasum -a 256 spec.md`. It binds the review to the exact spec Boris read —
 edit the spec afterwards and the gate re-blocks, which is correct.
@@ -95,13 +99,23 @@ already good or Boris is mis-calibrated.
 `data_model` · `invariants` · `failure_modes` · `interface_contract` · `concurrency` ·
 `migration` · `rollback` · `observability` · `budget` · `test_oracle`
 
-All ten, every time. Legal states: `DECIDED`, `DEFERRED` + reason, `N/A` + reason. Full definitions
-and worked examples in [`references/categories.md`](references/categories.md).
+All ten, every time. Legal states: `DECIDED` + ref (the spec answers it), `PRESCRIBED` + ref (Boris
+supplies the answer), `DEFERRED` + reason, `N/A` + reason. Full definitions and worked examples in
+[`references/categories.md`](references/categories.md).
+
+**`PRESCRIBED` is not a softer `DECIDED`.** It marks a requirement the reviewer invented, so you
+can tell an answered requirement from a supplied one and overturn the latter without re-triggering
+review. A fabricated latency budget filed as `DECIDED` ends up on a dashboard as fact.
 
 **The reason is the point.** `DEFERRED`/`N/A` must name the condition that puts the question back
 on the table — "revisit before multi-tenant", not "later". The validator rejects hollow reasons
 (`later`, `TBD`, `small change`, `trivial`, …) because that is how a gate gets quietly hollowed out.
 Skipping a category is legal; skipping it *silently* is not.
+
+**Most specs are small, and a short review is a passing review.** On a spec that writes nothing to
+disk, `data_model`/`migration`/`concurrency` being `N/A` with "no persistent state is written" is
+the correct output, not an evasion. The gate exists to stop silent skipping, not to extract ten
+paragraphs from a CLI flag.
 
 ## Two rounds
 

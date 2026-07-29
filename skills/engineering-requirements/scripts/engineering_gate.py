@@ -27,7 +27,10 @@ CATEGORIES = (
     "budget",
     "test_oracle",
 )
-LEGAL_STATES = {"DECIDED", "DEFERRED", "N/A"}
+# PRESCRIBED is the reviewer supplying an answer the spec did not give. It is deliberately
+# distinct from DECIDED so downstream automation can tell an answered requirement from an
+# invented one — a fabricated number that reads as DECIDED ends up on a dashboard.
+LEGAL_STATES = {"DECIDED", "PRESCRIBED", "DEFERRED", "N/A"}
 STATES_NEEDING_REASON = {"DEFERRED", "N/A"}
 LEGAL_REVIEWERS = {"boris", "codex"}
 MIN_REASON_CHARS = 12
@@ -151,7 +154,7 @@ def check_categories(meta: dict, body: str, failures: list[str]) -> None:
 
         ref = str(entry.get("ref", "")).strip()
         if not ref.startswith("#"):
-            failures.append(f"category `{name}` is DECIDED without a `ref` anchor into the body")
+            failures.append(f"category `{name}` is {state} without a `ref` anchor into the body")
         elif slug(ref[1:]) not in anchors:
             failures.append(f"category `{name}` points at `{ref}`, which is not a heading in the body")
 

@@ -142,6 +142,19 @@ class GateTests(unittest.TestCase):
         self.write(categories)
         self.assertBlocked("without a `ref` anchor")
 
+    def test_prescribed_is_legal_and_needs_a_body_section(self):
+        """PRESCRIBED = the reviewer supplied the answer; it still has to show its working."""
+        categories = all_decided()
+        categories["budget"] = {"state": "PRESCRIBED", "ref": "#budget"}
+        self.write(categories)
+        gate.validate(self.artifact)
+
+    def test_prescribed_without_ref_blocks(self):
+        categories = all_decided()
+        categories["budget"] = {"state": "PRESCRIBED"}
+        self.write(categories)
+        self.assertBlocked("PRESCRIBED without a `ref` anchor")
+
     def test_unknown_category_blocks(self):
         categories = all_decided()
         categories["vibes"] = {"state": "DECIDED", "ref": "#vibes"}

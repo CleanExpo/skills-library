@@ -44,6 +44,14 @@ correct security migration sat committed and unapplied for five and a half month
 repository believed the table was protected. Ledger drift is not a category of change — it is a
 standing condition that must be checked on every review.
 
+That trigger is **runnable, not aspirational**:
+[`scripts/migration_drift.py`](../scripts/migration_drift.py) compares the repository's migration
+directory against the database's applied ledger. Exit 0 in sync, 1 drift, 2 cannot determine — and
+2 seats `eng-release` exactly as 1 does, because a check that cannot reach the database is the same
+silent fail-open it was built to catch. Run `migration_drift.py self-test` first: it is the
+positive control, and a drift check that has never failed is indistinguishable from one that
+cannot fail.
+
 ## Category ownership
 
 All ten categories are answered on every review. A category with no specialist seated falls to the

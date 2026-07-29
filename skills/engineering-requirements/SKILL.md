@@ -39,8 +39,18 @@ always sit. Everything else is earned.
 Announce the seated bench and why, in one line each. Selection is auditable or it is vibes.
 
 **`eng-release` seats unconditionally when the migration ledger disagrees with the migration
-directory** — that is a standing condition, not a kind of change, and it is the exact failure that
-let a correct security migration sit unapplied for five and a half months.
+directory.** That is a standing condition, not a kind of change, and it is the exact failure that
+let a correct security migration sit unapplied for five and a half months. Determine it by running
+the check, not by judgement:
+
+```bash
+python3 ~/.claude/skills/engineering-requirements/scripts/migration_drift.py check \
+  --root <repo> --db-url "$DRIFT_DB_URL"
+```
+
+Exit 0 in sync, 1 drift — seat `eng-release`, 2 cannot determine — **also seat `eng-release`**, and
+say so. A check that cannot see the database is the same silent fail-open it exists to catch, so
+"we could not tell" seats the reviewer rather than excusing him.
 
 If more than ten seats are earned, stop and return a decomposition instead of a review: a change
 that spans the whole bench is too big, and that is itself the finding.

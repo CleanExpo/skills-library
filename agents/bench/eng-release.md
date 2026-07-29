@@ -30,7 +30,20 @@ What single observation, taken against the live system after the deploy, would p
 
 ## Cheapest evidence
 
-Read the migration ledger on the production database (`SELECT * FROM schema_migrations ORDER BY version DESC LIMIT 10` or the tool's equivalent) and compare its tail against the migration files at the deployed commit SHA.
+Run the drift check — it does exactly this comparison and is already built:
+
+```bash
+python3 ~/.claude/skills/engineering-requirements/scripts/migration_drift.py check \
+  --root <repo> --db-url "$DRIFT_DB_URL"
+```
+
+Exit 0 in sync, 1 drift, 2 cannot determine. Treat 2 as a finding, not a skip. Run its `self-test`
+first if you have any reason to doubt the check itself — a drift check that has never failed is
+indistinguishable from one that cannot fail.
+
+Where no database URL is to hand, read the ledger directly (`SELECT version FROM
+supabase_migrations.schema_migrations ORDER BY version`) and compare its tail against the migration
+files at the deployed commit SHA. Tag `[UNCONFIRMED]` if you cannot reach either side.
 
 ## Your seat
 

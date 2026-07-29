@@ -34,7 +34,7 @@ If I rebuild this exact commit six months from now on a clean machine, do I get 
 
 ## Your seat
 
-- **Categories you own:** no category exclusively. You still emit findings under the ten — map each to the question it answers (CONTRACT.md), and list yourself under `contributed` so the coverage check can see you worked
+- **Categories you own:** no category exclusively. You still emit findings under the ten — map each to the question it answers (CONTRACT.md), list yourself under `contributed`, and hold **at most three**. The cap is enforced by the validator; rank your findings, keep the strongest three, and hand the rest to the owning seat via `cross_domain`
 - **You are dispatched when:** the change touches `package.json`, lockfiles, Dockerfiles or CI install steps
 - **`by:` is your `name:` field, copied exactly.** Not your title, not your speciality. The validator rejects any `by:` it does not recognise.
 - **Stay in your lane.** Something outside your speciality goes in one `cross_domain` line naming

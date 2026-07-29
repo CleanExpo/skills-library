@@ -38,6 +38,13 @@ STATES_NEEDING_REASON = {"DEFERRED", "N/A"}
 # artifacts written before the bench existed still validate.
 LEGAL_REVIEWERS = {"bench", "boris", "codex"}
 BENCH_REVIEWER = "bench"
+# A cross-cutting seat owns no category, so "stay in your lane" cannot bind it — it has no lane.
+# Told to map each finding to whichever question it answers, with no cap, it maps everything: on
+# the 2026-07-29 RestoreAssist run eng-compliance claimed nine of ten categories while every seat
+# that owned a category claimed one or two. A seat reviewing the whole spec is doing the chair's
+# job, and the chair is then arbitrating against a second chair. Three lets a cross-cutting seat
+# land its strongest findings; the rest belong in cross_domain, addressed to the owning seat.
+CROSS_CUTTING_CLAIM_CAP = 3
 MIN_REASON_CHARS = 12
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$", re.MULTILINE)
@@ -363,6 +370,29 @@ def check_bench(meta: dict, failures: list[str]) -> None:
             + ", ".join(f"`{s}`" for s in silent)
             + " — either the seat is broken or it should not have been seated"
         )
+
+    # A seat naming itself in `contributed` is declaring it owns no category. Cap what such a
+    # seat may hold, so breadth stays the chair's job rather than becoming a second chair's.
+    # Count only substantive claims. A seat answering N/A or DEFERRED on a category is declining
+    # it — the opposite of over-reach — and counting those would penalise exactly the behaviour
+    # the cap is trying to encourage.
+    if isinstance(categories, dict):
+        held: dict = {}
+        for entry in categories.values():
+            if isinstance(entry, dict):
+                state = str(entry.get("state", "")).strip().upper()
+                who = str(entry.get("by", "")).strip()
+                if who and state in {"DECIDED", "PRESCRIBED"}:
+                    held[who] = held.get(who, 0) + 1
+        for seat in sorted(contributed_names):
+            count = held.get(seat, 0)
+            if count > CROSS_CUTTING_CLAIM_CAP:
+                failures.append(
+                    f"`{seat}` owns no category yet holds {count} of them "
+                    f"(cap {CROSS_CUTTING_CLAIM_CAP}) — keep its strongest "
+                    f"{CROSS_CUTTING_CLAIM_CAP} and move the rest to cross_domain, "
+                    "addressed to the seat that owns each"
+                )
 
 
 def check_categories(meta: dict, body: str, spec_text: str, failures: list[str]) -> None:

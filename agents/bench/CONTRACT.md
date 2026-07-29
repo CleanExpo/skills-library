@@ -126,7 +126,21 @@ cross_domain:
 
 If you own none — every cross-cutting seat — you still emit findings under the ten. Map each one
 to the question it answers, and list yourself under `contributed` so the coverage check can see
-you worked:
+you worked.
+
+**You may hold at most three.** This is enforced: the validator counts your `DECIDED` and
+`PRESCRIBED` claims and rejects the artifact above three. `N/A` and `DEFERRED` do not count —
+declining a category is the opposite of over-reach.
+
+The cap exists because "stay in your lane" cannot bind a seat with no lane. On 2026-07-29 a
+compliance seat reviewing a whole spec claimed nine of ten categories while every seat that owned
+one claimed one or two. All nine findings were substantive; that is precisely the problem — a seat
+holding nine categories has reviewed the entire change, which is the chair's job, and the chair is
+then arbitrating against a second chair rather than merging specialists.
+
+So rank your findings, keep the three strongest, and put the rest in `cross_domain` addressed to
+the seat that owns each. A finding handed to its owner is not a finding lost; it is a finding
+given to the person who will interrogate it properly.
 
 ```yaml
 by: eng-release

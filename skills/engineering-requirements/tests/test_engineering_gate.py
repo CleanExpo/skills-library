@@ -374,6 +374,40 @@ class BenchTests(unittest.TestCase):
         self.artifact.write_text(frontmatter(cats, reviewer="bench", seated="[eng-release]"))
         self.assertBlocked("release-environment-parity")
 
+    def test_cross_cutting_seat_over_the_cap_blocks(self):
+        """The 2026-07-29 RestoreAssist run: eng-compliance claimed nine of ten categories.
+
+        It owns no category, so "stay in your lane" could not bind it, and the contract told it
+        to map every finding to whichever question it answered. Every claim was substantive --
+        the defect is the missing cap, not the seat.
+        """
+        cats = {c: {"state": "DECIDED", "ref": f"#{c}", "by": "boris"} for c in gate.CATEGORIES}
+        for c in list(gate.CATEGORIES)[:9]:
+            cats[c]["by"] = "eng-compliance"
+        self.artifact.write_text(frontmatter(
+            cats, reviewer="bench", seated="[boris, eng-compliance]",
+            contributed="[eng-compliance]"))
+        self.assertBlocked("owns no category yet holds 9 of them")
+
+    def test_cross_cutting_seat_at_the_cap_passes(self):
+        """Three is deliberately enough to land the strongest findings."""
+        cats = {c: {"state": "DECIDED", "ref": f"#{c}", "by": "boris"} for c in gate.CATEGORIES}
+        for c in list(gate.CATEGORIES)[:3]:
+            cats[c]["by"] = "eng-release"
+        self.artifact.write_text(frontmatter(
+            cats, reviewer="bench", seated="[boris, eng-release]",
+            contributed="[eng-release]"))
+        gate.validate(self.artifact)
+
+    def test_the_cap_does_not_bind_a_seat_that_owns_categories(self):
+        """eng-data legitimately owns data_model and migration; it is not in `contributed`."""
+        cats = {c: {"state": "DECIDED", "ref": f"#{c}", "by": "boris"} for c in gate.CATEGORIES}
+        for c in list(gate.CATEGORIES)[:5]:
+            cats[c]["by"] = "eng-data"
+        self.artifact.write_text(frontmatter(
+            cats, reviewer="bench", seated="[boris, eng-data]"))
+        gate.validate(self.artifact)
+
     def test_single_reviewer_artifacts_still_validate(self):
         """Backwards compatibility: pre-bench artifacts carry no attribution."""
         self.artifact.write_text(frontmatter(all_decided(), reviewer="boris"))
@@ -437,9 +471,20 @@ categories:
         artifact.write_text(fm + "\n" + self.BODY)
         return artifact
 
-    def test_real_seat_output_is_structurally_conformant(self):
-        """With the seat's own blocking flags cleared, nothing structural remains."""
-        gate.validate(self.build(blocking=False))
+    def test_real_seat_output_violates_only_the_cross_cutting_cap(self):
+        """Historical record: this seat over-reached too, and the cap now says so.
+
+        eng-release declared `contributed: [eng-release]` -- owning no category -- and then held
+        five. Under the contract as it stood that was legal; under the cap added after the
+        RestoreAssist run it is not. Every other structural rule still passes, so the assertion
+        is that the cap is the ONLY complaint. Keeping the artifact verbatim rather than trimming
+        it to fit means a future change to the cap has to confront what a real seat actually did.
+        """
+        with self.assertRaises(gate.Blocked) as caught:
+            gate.validate(self.build(blocking=False))
+        failures = caught.exception.failures
+        self.assertEqual(len(failures), 1, f"expected only the cap to fail, got {failures}")
+        self.assertIn("owns no category yet holds 5 of them", failures[0])
 
     def test_real_seat_output_blocks_on_its_own_findings(self):
         """As emitted, five blocking findings must stop the build -- the gate doing its job."""

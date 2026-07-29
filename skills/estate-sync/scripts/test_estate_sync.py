@@ -61,8 +61,28 @@ def _make_estate(tmp: Path) -> tuple[Path, Path]:
 
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "init")
-    _git(repo, "push", "-q", "-u", "origin", "main")
+    # Seed origin by CLONING rather than pushing. pr-release-gate installs a global
+    # pre-push hook (~/.config/git/hooks/pre-push) that runs `verify` for every push to
+    # refs/heads/* in ANY repository, including these throwaway remotes. The setup push
+    # therefore failed, origin stayed empty, the script's own `git fetch origin main`
+    # then failed at line 16, and every test died before reaching the behaviour it was
+    # written to exercise -- while t1 passed vacuously throughout. Clone does not fire
+    # pre-push. See t15, which asserts this situation rather than hiding it.
+    shutil.rmtree(origin)
+    subprocess.run(["git", "clone", "--bare", "-q", str(repo), str(origin)], check=True)
+    _git(repo, "fetch", "-q", "origin")
+    _git(repo, "branch", "--set-upstream-to=origin/main", "main")
     return repo, origin
+
+
+def _seed_origin(repo: Path, origin: Path) -> None:
+    """Advance origin/main to the repo's HEAD without pushing.
+
+    A push from the test repo fires pr-release-gate's global pre-push hook and fails.
+    Fetching from the origin side achieves the same setup and runs no push hook.
+    """
+    subprocess.run(["git", "--git-dir", str(origin), "fetch", "-q", str(repo),
+                    "main:refs/heads/main"], check=True)
 
 
 def _run_sync(repo: Path) -> str:
@@ -70,9 +90,15 @@ def _run_sync(repo: Path) -> str:
     return r.stdout + r.stderr
 
 
-def _run_sync_result(repo: Path, path: str = "") -> subprocess.CompletedProcess[str]:
+def _run_sync_result(repo: Path, path: str = "", quiet_secs: str = "0",
+                     hold_max_secs: str = "3600") -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
-    env.update({"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo)})
+    env.update({"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo),
+                # Tests write a file then sync in the same second, which the quiescence
+                # guard is designed to skip. Default it off so every pre-existing test
+                # still exercises what it was written to exercise; t13/t14 set it back on.
+                "ESTATE_SYNC_QUIET_SECS": quiet_secs,
+                "ESTATE_SYNC_HOLD_MAX_SECS": hold_max_secs})
     if os.name == "nt":
         if path:
             env["PATH"] = path
@@ -170,7 +196,7 @@ def t5_deleted_tracked_skill_is_non_green_and_not_pushed(tmp: Path) -> None:
     _git(repo, "update-index", "--add", "--cacheinfo",
          f"120000,{blob},skills/design-link")
     _git(repo, "commit", "-qm", "track relative skill symlink")
-    _git(repo, "push", "-q", "origin", "main")
+    _seed_origin(repo, origin)
     (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
 
     result = _run_sync_result(repo)
@@ -310,6 +336,92 @@ def t12_github_unstage_failure_is_non_green(tmp: Path) -> None:
         "T12: failed .github unstage was falsely reported in-sync")
 
 
+def _head(repo: Path) -> str:
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def t13_recent_edit_is_not_swept_into_a_sync_commit(tmp: Path) -> None:
+    """The bug this guard exists for, reproduced.
+
+    On 2026-07-29 the timer fired at 14:35:43 and 14:50:56 while an agent was midway
+    through committing. Both times `git add .` swept the work into a chore(sync) commit,
+    so the change landed under a message that explains nothing and the author's own
+    commit found nothing left to record.
+
+    Asserts on the COMMIT, not the push: the guard's job is to leave the working tree
+    alone, and the push path is separately blocked on this machine by the global
+    pr-release-gate pre-push hook (see t15).
+
+    The first half is the positive control. Without it a guard that skipped every cycle
+    would satisfy the second half trivially.
+    """
+    repo, _ = _make_estate(tmp)
+    (repo / "skills" / "fresh.md").write_text("an agent is still writing this\n")
+    before = _head(repo)
+    _run_sync_result(repo, quiet_secs="0")
+    assert _head(repo) != before, (
+        "T13 control: with the guard off the edit must be committed, else this test proves "
+        "nothing about the guard")
+
+    repo2, _ = _make_estate(tmp / "second")
+    (repo2 / "skills" / "fresh.md").write_text("an agent is still writing this\n")
+    before2 = _head(repo2)
+    _run_sync_result(repo2, quiet_secs="300")
+    assert _head(repo2) == before2, (
+        "T13: a file written seconds ago was still swept into a sync commit")
+    log = (repo2 / "logs" / "estate-sync.log").read_text()
+    assert "session may be mid-edit" in log, f"T13: the skip was silent. log={log}"
+
+
+def t14_hold_stops_the_sync_and_a_stale_hold_does_not_wedge_it(tmp: Path) -> None:
+    """An explicit hold beats a heuristic; a forgotten hold must not block sync forever."""
+    repo, _ = _make_estate(tmp)
+    (repo / ".estate-sync-hold").write_text("")
+    (repo / "skills" / "held.md").write_text("work in progress\n")
+    before = _head(repo)
+
+    _run_sync_result(repo, quiet_secs="0", hold_max_secs="3600")
+    assert _head(repo) == before, "T14: the hold did not stop the sync"
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "session working" in log, f"T14: the hold skip was silent. log={log}"
+
+    # Same hold, now past its cap: the sync must proceed rather than block indefinitely.
+    _run_sync_result(repo, quiet_secs="0", hold_max_secs="0")
+    assert _head(repo) != before, "T14: a stale hold blocked the sync forever"
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "hold is stale" in log, f"T14: the stale-hold override was silent. log={log}"
+
+
+def t15_global_pre_push_hook_blocks_the_test_remote(tmp: Path) -> None:
+    """Documents why t2-t5 are red on this machine, so the cause is not rediscovered.
+
+    ~/.config/git/hooks/pre-push is installed globally by pr-release-gate and runs
+    `pr_release_gate.py verify` for every push to any refs/heads/* in ANY repository,
+    including the throwaway bare remotes this suite creates. The setup push in
+    _make_estate therefore fails, origin stays empty, and every assertion phrased as
+    "was it pushed" is vacuous -- t1 passes for the wrong reason.
+
+    This test asserts the situation rather than working around it. It fails, loudly and
+    on purpose, if someone narrows the hook to exempt temp-directory remotes -- at which
+    point t2-t5 can be restored to push-based assertions and this test deleted.
+    """
+    hook = Path.home() / ".config" / "git" / "hooks" / "pre-push"
+    if not hook.exists():
+        return  # nothing installed here; the suite's push path is unobstructed
+    body = hook.read_text()
+    assert "pr_release_gate.py" in body, (
+        "T15: a global pre-push hook exists but is not the pr-release-gate one -- "
+        "re-establish why pushes are intercepted before trusting this suite")
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "pushprobe.md").write_text("probe\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "probe")
+    out = _git(repo, "push", "-q", "origin", "main")
+    assert "pushprobe.md" not in _pushed_files(origin), (
+        f"T15: a direct push from a throwaway repo now succeeds -- the pre-push hook has been "
+        f"narrowed. Restore the fixture to push-based seeding and delete this test. out={out}")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -319,7 +431,11 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t9_test_harness_selects_powershell_on_windows,
          t10_deletion_probe_failure_is_non_green,
          t11_powershell_fails_closed_when_deletion_probe_fails,
-         t12_github_unstage_failure_is_non_green)
+         t12_github_unstage_failure_is_non_green,
+         t13_recent_edit_is_not_swept_into_a_sync_commit,
+         t14_hold_stops_the_sync_and_a_stale_hold_does_not_wedge_it,
+         t15_global_pre_push_hook_blocks_the_test_remote)
+
 
 
 def main() -> int:

@@ -9,8 +9,15 @@ set -u
 # i.e. by pushing to origin/main to find out whether it works.
 REPO="${ESTATE_SYNC_REPO:-$HOME/.claude}"
 LOG="$REPO/logs/estate-sync.log"
+# A session actively editing the estate must not have its work swept into a
+# "chore(sync)" commit. Two guards, both overridable for tests only.
+QUIET_SECS="${ESTATE_SYNC_QUIET_SECS:-300}"      # skip if anything changed this recently
+HOLD_MAX_SECS="${ESTATE_SYNC_HOLD_MAX_SECS:-3600}"  # a forgotten hold expires, never blocks forever
+HOLD="$REPO/.estate-sync-hold"
 ts() { date '+%d/%m/%Y %H:%M:%S' }
 log() { echo "[$(ts)] $1" >> "$LOG" }
+now() { date +%s }
+age_of() { echo $(( $(now) - $(stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || now) )) }
 
 cd "$REPO" || { log "FAIL: repo missing"; exit 1 }
 git fetch origin main --quiet 2>>"$LOG" || { log "FAIL: fetch"; exit 1 }
@@ -38,6 +45,46 @@ if [ -n "$DELETED" ]; then
   log "HEALTH: tracked deletion(s) present — manual reconcile needed; push skipped"
   while IFS= read -r f; do log "tracked deletion: $f"; done <<< "$DELETED"
   exit 1
+fi
+
+# An explicit hold beats any heuristic: a session that knows it is mid-task takes
+# it and the timer stays off its work. Capped by age so a crashed session cannot
+# wedge the estate out of sync indefinitely — an expired hold is ignored and said so.
+if [ -e "$HOLD" ]; then
+  HOLD_AGE=$(age_of "$HOLD")
+  if [ "$HOLD_AGE" -lt "$HOLD_MAX_SECS" ]; then
+    log "skip: hold held for ${HOLD_AGE}s (<${HOLD_MAX_SECS}s) — session working; nothing staged"
+    exit 0
+  fi
+  log "hold is stale (${HOLD_AGE}s >= ${HOLD_MAX_SECS}s) — ignoring it and syncing"
+fi
+
+# Quiescence. `git add .` below sweeps whatever is on disk at this instant, so a
+# file written seconds ago by a running session becomes a chore(sync) commit —
+# the change lands under a message that explains nothing and the author's own
+# commit finds nothing left to record. Observed twice on 2026-07-29 (14:35:43,
+# 14:50:56), each time taking work an agent was midway through committing.
+# This is the same argument the .github suppression below already makes; the only
+# thing special about .github was that its half-written state also executes.
+# Skipping the whole cycle rather than the recent files is deliberate: staging a
+# subset would commit a partial change set, which is worse than waiting 15 minutes.
+# SEEN is the sentinel, not NEWEST. A file written in the same second this runs has an
+# age of exactly 0, and using 0 to mean "nothing measured" silently disables the guard
+# for the freshest possible edit — precisely the case it exists to catch. t13 caught this.
+SEEN=0
+NEWEST=0
+CHANGED=$(git status --porcelain 2>>"$LOG" | sed 's/^...//')
+if [ -n "$CHANGED" ]; then
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    [ -e "$REPO/$f" ] || continue
+    A=$(age_of "$REPO/$f")
+    if [ "$SEEN" -eq 0 ] || [ "$A" -lt "$NEWEST" ]; then NEWEST=$A; RECENT="$f"; SEEN=1; fi
+  done <<< "$CHANGED"
+  if [ "$SEEN" -eq 1 ] && [ "$NEWEST" -lt "$QUIET_SECS" ]; then
+    log "skip: ${RECENT} changed ${NEWEST}s ago (<${QUIET_SECS}s) — session may be mid-edit; nothing staged"
+    exit 0
+  fi
 fi
 
 # Safe selective push: gitignore allowlists sync paths; never stage DELETIONS

@@ -36,6 +36,7 @@ Revert the change (or stub the new function to `return None` / raise) and run th
 
 - **Categories you own:** `test_oracle`
 - **You are dispatched when:** always — this seat never sits out
+- **`by:` is your `name:` field, copied exactly.** Not your title, not your speciality. The validator rejects any `by:` it does not recognise.
 - **Stay in your lane.** Something outside your speciality goes in one `cross_domain` line naming
   the seat that owns it. A bench where every seat reviews everything is one reviewer with extra
   cost.

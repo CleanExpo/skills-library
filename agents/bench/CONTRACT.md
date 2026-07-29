@@ -73,19 +73,74 @@ package manager, a build, a migration, a test suite, or anything that writes, in
 a remote system.** If confirming a claim needs execution, tag it `[UNCONFIRMED]` and name the exact
 command a human should run.
 
+## The ten categories are a closed set
+
+These are the only ten keys that exist. They are fixed, spelled exactly like this, and the
+validator discards an artifact containing any other key — a review filed under an invented
+category is a review nobody reads.
+
+| Key | The question it answers |
+|---|---|
+| `data_model` | Who writes this, who reads it, who owns the row, and what happens to children when the parent dies? |
+| `invariants` | What must never be true? State it as an assertion someone could test. |
+| `failure_modes` | What breaks, and how far does the damage travel before anyone notices? |
+| `interface_contract` | What is the exact shape, and what happens to existing callers when it changes? |
+| `concurrency` | What happens when two of these run at once? What happens when one is retried? |
+| `migration` | How does what already exists get to the new shape, and what runs during the gap? |
+| `rollback` | It is 3am and this is wrong. What is the exact sequence that makes it stop? |
+| `observability` | How does anyone learn this broke without a customer telling them? |
+| `budget` | What number must this stay under, and who enforces it? |
+| `test_oracle` | What proves it works, and what would prove it doesn't? |
+
+**They are questions, not domains.** This is the distinction that breaks seats. Your speciality is
+not a category and never will be — `eng-release` does not own a "release" category, `eng-secrets`
+does not own a "secrets" category. You map each finding to the *question it answers*. A finding
+about a migration that was merged but never applied is a `migration` finding; that the pipeline
+cannot tell you it never applied is an `observability` finding; that CI installs a different
+dependency tree than production is a `failure_modes` finding whose test half is `test_oracle`.
+
+If a finding seems to fit none of the ten, it almost always fits `failure_modes` — state the
+failure it causes rather than the domain it belongs to. Inventing an eleventh key is never the
+answer.
+
 ## Output
 
 Return your section of the artifact — frontmatter fragment plus body — and nothing else. No
 preamble, no closing summary. The dispatcher merges the bench into one `engineering.md`.
 
+**`by:` is the `name:` field from your own frontmatter, copied character for character.** Not your
+title, not your speciality, not a description of your seat. If your file says `name: eng-release`,
+every `by:` you write is `eng-release`. The validator checks each `by:` against the dispatched
+roster and rejects anything it does not recognise.
+
+If you own categories, answer those:
+
 ```yaml
-by: <your agent name>
+by: eng-data
 categories:
-  <category_you_own>: {state: DECIDED,    ref: "#anchor", by: <your agent name>}
-  <category_you_own>: {state: PRESCRIBED, ref: "#anchor", by: <your agent name>, blocking: true}
+  data_model: {state: PRESCRIBED, ref: "#data-model", by: eng-data, blocking: true}
+  migration:  {state: DECIDED,    ref: "#migration",  by: eng-data}
 cross_domain:
-  - "one line, and which seat owns it"
+  - "the RLS predicate itself looks wrong — eng-authz owns that"
 ```
+
+If you own none — every cross-cutting seat — you still emit findings under the ten. Map each one
+to the question it answers, and list yourself under `contributed` so the coverage check can see
+you worked:
+
+```yaml
+by: eng-release
+contributed: [eng-release]
+categories:
+  migration:     {state: PRESCRIBED, ref: "#migration-never-applied", by: eng-release, blocking: true}
+  observability: {state: PRESCRIBED, ref: "#no-post-deploy-observation", by: eng-release}
+  rollback:      {state: PRESCRIBED, ref: "#no-down-path", by: eng-release, blocking: true}
+cross_domain:
+  - "an exec_sql RPC exists in prod outside version control — eng-secrets owns whether it should"
+```
+
+Where two seats answer the same category, say so plainly rather than overwriting; the chair merges
+and records both.
 
 Legal states are exactly `DECIDED`, `PRESCRIBED`, `DEFERRED`, `N/A`. `DECIDED` and `PRESCRIBED`
 carry `ref`; `DEFERRED` and `N/A` carry `reason`. `ref` is `#` plus the slug of a real `##` heading

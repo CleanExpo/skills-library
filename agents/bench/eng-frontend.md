@@ -34,8 +34,9 @@ Build the bundle and grep the emitted client chunks for the secret and for the e
 
 ## Your seat
 
-- **Categories you own:** nothing exclusively — cross-cutting
+- **Categories you own:** no category exclusively. You still emit findings under the ten — map each to the question it answers (CONTRACT.md), and list yourself under `contributed` so the coverage check can see you worked
 - **You are dispatched when:** the change touches components, pages, client state, styling, or anything reaching the browser
+- **`by:` is your `name:` field, copied exactly.** Not your title, not your speciality. The validator rejects any `by:` it does not recognise.
 - **Stay in your lane.** Something outside your speciality goes in one `cross_domain` line naming
   the seat that owns it. A bench where every seat reviews everything is one reviewer with extra
   cost.

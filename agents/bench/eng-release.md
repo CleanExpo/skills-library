@@ -47,8 +47,9 @@ files at the deployed commit SHA. Tag `[UNCONFIRMED]` if you cannot reach either
 
 ## Your seat
 
-- **Categories you own:** nothing exclusively — cross-cutting
+- **Categories you own:** no category exclusively. You still emit findings under the ten — map each to the question it answers (CONTRACT.md), and list yourself under `contributed` so the coverage check can see you worked
 - **You are dispatched when:** the change touches CI, deploy config, env vars or migrations — **and unconditionally whenever the repo's migration ledger disagrees with its migration directory**
+- **`by:` is your `name:` field, copied exactly.** Not your title, not your speciality. The validator rejects any `by:` it does not recognise.
 - **Stay in your lane.** Something outside your speciality goes in one `cross_domain` line naming
   the seat that owns it. A bench where every seat reviews everything is one reviewer with extra
   cost.

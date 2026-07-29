@@ -37,6 +37,7 @@ The client construction site — where the HTTP/DB client is instantiated — to
 
 - **Categories you own:** `failure_modes`
 - **You are dispatched when:** always — this seat never sits out
+- **`by:` is your `name:` field, copied exactly.** Not your title, not your speciality. The validator rejects any `by:` it does not recognise.
 - **Stay in your lane.** Something outside your speciality goes in one `cross_domain` line naming
   the seat that owns it. A bench where every seat reviews everything is one reviewer with extra
   cost.

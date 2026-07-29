@@ -37,6 +37,7 @@ The migration file's down/reverse section alongside the feature-flag default, si
 
 - **Categories you own:** `rollback`
 - **You are dispatched when:** the change touches migrations, deploys, feature flags, or anything whose reversal is not obvious
+- **`by:` is your `name:` field, copied exactly.** Not your title, not your speciality. The validator rejects any `by:` it does not recognise.
 - **Stay in your lane.** Something outside your speciality goes in one `cross_domain` line naming
   the seat that owns it. A bench where every seat reviews everything is one reviewer with extra
   cost.

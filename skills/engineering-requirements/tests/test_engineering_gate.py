@@ -344,6 +344,36 @@ class BenchTests(unittest.TestCase):
         self.artifact.write_text(frontmatter(cats, reviewer="bench"))
         self.assertBlocked("`seated` does not list")
 
+    def test_seat_inventing_its_own_categories_is_rejected(self):
+        """Regression: the first real eng-release run emitted six invented keys.
+
+        It treated the ten as domains rather than questions, so having no "release" category it
+        made one up. The validator caught it, but nothing had told the seat -- CONTRACT.md now
+        names the ten as a closed set. This asserts the rejection stays.
+        """
+        invented = {
+            "migration_application": {"state": "PRESCRIBED", "ref": "#a", "by": "eng-release"},
+            "migration_ledger_integrity": {"state": "PRESCRIBED", "ref": "#b", "by": "eng-release"},
+            "dependency_resolution_parity": {"state": "PRESCRIBED", "ref": "#c", "by": "eng-release"},
+            "post_deploy_verification": {"state": "PRESCRIBED", "ref": "#d", "by": "eng-release"},
+        }
+        self.artifact.write_text(
+            frontmatter(invented, reviewer="bench", seated="[eng-release]"))
+        with self.assertRaises(gate.Blocked) as caught:
+            gate.validate(self.artifact)
+        joined = " | ".join(caught.exception.failures)
+        for key in invented:
+            self.assertIn(f"unknown category `{key}`", joined)
+        # and every real category is still reported missing, so the review is not half-accepted
+        self.assertIn("`data_model` is missing", joined)
+
+    def test_seat_using_its_title_instead_of_its_name_is_rejected(self):
+        """The same run emitted `by: release-environment-parity` rather than `by: eng-release`."""
+        cats = {c: {"state": "DECIDED", "ref": f"#{c}", "by": "release-environment-parity"}
+                for c in gate.CATEGORIES}
+        self.artifact.write_text(frontmatter(cats, reviewer="bench", seated="[eng-release]"))
+        self.assertBlocked("release-environment-parity")
+
     def test_single_reviewer_artifacts_still_validate(self):
         """Backwards compatibility: pre-bench artifacts carry no attribution."""
         self.artifact.write_text(frontmatter(all_decided(), reviewer="boris"))

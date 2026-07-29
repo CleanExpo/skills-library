@@ -36,6 +36,7 @@ Dump the live schema (`pg_dump --schema-only`, or `\d+ <table>` / `information_s
 
 - **Categories you own:** `data_model`, `migration`
 - **You are dispatched when:** the change touches `*.sql`, `migrations/`, schema files, ORM models, or a spec names a table, column or cascade
+- **`by:` is your `name:` field, copied exactly.** Not your title, not your speciality. The validator rejects any `by:` it does not recognise.
 - **Stay in your lane.** Something outside your speciality goes in one `cross_domain` line naming
   the seat that owns it. A bench where every seat reviews everything is one reviewer with extra
   cost.

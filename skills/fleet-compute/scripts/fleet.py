@@ -163,12 +163,30 @@ def cmd_dispatch(args):
         subprocess.run(["scp", "-q", args.prompt_file, f"{NODES[t]['host']}:{rprompt}"],
                        check=False)
         # Sandboxed always. A bypassed review is not valid gate evidence.
+        # Same ssh-argv trap as remote(): the whole remote command must be ONE quoted token,
+        # or ssh's join leaves `zsh -lc` holding just the first word and the job never starts.
+        # This silently launched nothing for three jobs before it was caught — the launch
+        # returned 0 because ssh itself succeeded.
         inner = (f"cd /tmp && codex exec --sandbox read-only --skip-git-repo-check "
                  f"\"$(cat {rprompt})\" > {rout} 2>&1; echo DONE >> {rout}")
-        subprocess.Popen(SSH + [NODES[t]["host"]] + shlex.split(NODES[t]["shell"]) +
-                         [f"nohup zsh -c {shlex.quote(inner)} >/dev/null 2>&1 &"])
+        launcher = f"nohup zsh -c {shlex.quote(inner)} >/dev/null 2>&1 &"
+        wrapped = f"{NODES[t]['shell']} {shlex.quote(launcher)}"
+        subprocess.run(SSH + [NODES[t]["host"], wrapped], capture_output=True, text=True,
+                       timeout=30)
+        # Positive control: the job must exist on the remote within a few seconds. A launch
+        # that reports success without a running process is the failure mode this catches.
+        started = False
+        for _ in range(6):
+            rc, so, _e = remote(t, f"test -f {rout} && echo YES || pgrep -f 'codex exec' >/dev/null && echo YES || echo NO",
+                                timeout=20)
+            if "YES" in so:
+                started = True
+                break
+        if not started:
+            print(f"FAILED to start on {t}: no output file and no codex process. Job NOT running.")
+            continue
         launched.append({"job": jid, "node": t, "remote_out": rout})
-        print(f"launched {jid} on {t} -> {rout}")
+        print(f"launched {jid} on {t} -> {rout} (start confirmed)")
 
     json.dump(launched, open(f"{JOBDIR}/last-dispatch.json", "w"), indent=2)
     print(f"\n{len(launched)} job(s) launched. Collect with: fleet.py collect")
@@ -186,7 +204,15 @@ def cmd_collect(args):
         local = f"{JOBDIR}/{j['job']}.out"
         if so:
             open(local, "w").write(so)
-        print(f"\n=== {j['job']} [{'COMPLETE' if done else 'RUNNING'}] -> {local if so else '(no output yet)'}")
+            state = "COMPLETE" if done else "RUNNING"
+        else:
+            # No output file is NOT the same as "still thinking". Distinguish a live process
+            # from a job that never started — reporting the latter as RUNNING hides a failure
+            # until someone happens to look, which is exactly what happened on 2026-07-29.
+            _rc, alive, _e = remote(j["node"], "pgrep -f 'codex exec' >/dev/null && echo ALIVE || echo DEAD",
+                                    timeout=20)
+            state = "RUNNING (no output yet)" if "ALIVE" in alive else "NEVER STARTED — job is not running"
+        print(f"\n=== {j['job']} [{state}] -> {local if so else '(nothing)'}")
         if so:
             print("\n".join(so.splitlines()[-25:]))
     return 0

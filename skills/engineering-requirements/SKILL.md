@@ -33,6 +33,11 @@ inherits the author's rationalisations; that is the whole reason he is a separat
 Tell him to read [`references/categories.md`](references/categories.md) for the shape of a good
 answer, calibrated against `~/ug-hermes-board-design/spec.md` §6.
 
+If `subagent_type: "boris"` is not found, the agent registry loaded before `agents/boris.md`
+existed — spawn `general-purpose` on Opus and open the prompt with *"read
+`~/.claude/agents/boris.md` and adopt it completely as your identity for this task."* Same result;
+the registry picks him up at the next session start.
+
 **Do not review the spec yourself.** A model grading its own planning output is the failure this
 skill exists to prevent.
 
@@ -109,8 +114,12 @@ the spec is too big: decompose it and gate the pieces.
 | Point | Behaviour |
 |---|---|
 | `/spm` step 7a | A spec is not final until the gate exits 0. |
-| `pr_release_gate.py` | If a repo has a `spec.md`, its `engineering.md` must exist and validate before push/PR. |
-| Everything else | Inert. This does not fire on repos with no spec. |
+| `pr_release_gate.py` | If the branch diff (`merge-base..HEAD`) adds or edits a `spec.md`, its sibling `engineering.md` must exist and validate before push/PR. |
+| Everything else | Inert — no spec in the diff, no gate. |
+
+Scoping to the branch diff is what makes "new specs only" true: a spec that predates the gate and
+is untouched does not block, and editing an old spec pulls it back into scope, which is correct —
+the review binds to spec content, not to a date.
 
 ## Scope
 

@@ -32,6 +32,14 @@
 # docs/session-handoffs/ above. Both lines required, for the reason stated at line 22.
 !scripts/
 !scripts/**
+# Named agent definitions. agents/boris.md is the Senior Engineer that the engineering-requirements
+# skill spawns by name to gate every spec. skills/ syncs and agents/ never did, so without these
+# lines the gate would exist on every machine while the reviewer it depends on existed only on the
+# box that wrote him — and the skill's documented fallback ("read ~/.claude/agents/boris.md and
+# adopt it") would fail there too, because the file would not be present. Ninth instance of the
+# same bug as .github/ and scripts/ above. Both lines required, for the reason stated at line 22.
+!agents/
+!agents/**
 !skills/
 !skills/**
 skills/deprecated/

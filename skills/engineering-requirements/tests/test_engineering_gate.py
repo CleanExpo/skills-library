@@ -208,43 +208,75 @@ class GateTests(unittest.TestCase):
 
 @unittest.skipUnless(RELEASE_GATE.exists(), "pr-release-gate not installed")
 class ReleaseBackstopTests(unittest.TestCase):
-    """The push-time backstop: inert without a tracked spec, fail-closed with one."""
+    """The push-time backstop, scoped to the branch diff: new specs only, no retro-fit."""
 
     def setUp(self):
         self.release = load("pr_release_gate", RELEASE_GATE)
         self.root = Path(tempfile.mkdtemp()).resolve()
-        for args in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
+        for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@t"),
+                     ("config", "user.name", "t")):
             subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+        (self.root / "README.md").write_text("hello\n")
+        self.commit("README.md")
 
     def commit(self, *paths: str):
         subprocess.run(["git", "add", *paths], cwd=self.root, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-qm", "x"], cwd=self.root, check=True, capture_output=True)
 
-    def test_repo_without_a_spec_is_inert(self):
-        (self.root / "README.md").write_text("hello\n")
-        self.commit("README.md")
-        self.release.check_engineering_requirements(self.root)
+    def branch(self, name: str = "feature"):
+        subprocess.run(["git", "checkout", "-q", "-b", name], cwd=self.root, check=True,
+                       capture_output=True)
 
-    def test_tracked_spec_without_engineering_md_blocks(self):
+    def check(self):
+        self.release.check_engineering_requirements(self.root, "main", "HEAD")
+
+    def test_branch_touching_no_spec_is_inert(self):
+        self.branch()
+        (self.root / "app.ts").write_text("export const x = 1\n")
+        self.commit("app.ts")
+        self.check()
+
+    def test_pre_existing_spec_is_not_retrofitted(self):
+        """A spec that predates the gate and is untouched by this branch must not block."""
+        (self.root / "spec.md").write_text(SPEC_TEXT)
+        self.commit("spec.md")
+        self.branch()
+        (self.root / "app.ts").write_text("export const x = 1\n")
+        self.commit("app.ts")
+        self.check()
+
+    def test_new_spec_without_engineering_md_blocks(self):
+        self.branch()
         (self.root / "spec.md").write_text(SPEC_TEXT)
         self.commit("spec.md")
         with self.assertRaises(ValueError) as caught:
-            self.release.check_engineering_requirements(self.root)
+            self.check()
         self.assertIn("engineering requirements not satisfied", str(caught.exception))
 
-    def test_tracked_spec_with_valid_engineering_md_passes(self):
+    def test_editing_an_old_spec_pulls_it_back_into_scope(self):
+        (self.root / "spec.md").write_text(SPEC_TEXT)
+        self.commit("spec.md")
+        self.branch()
+        (self.root / "spec.md").write_text(SPEC_TEXT + "\nOne more requirement.\n")
+        self.commit("spec.md")
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_new_spec_with_valid_engineering_md_passes(self):
+        self.branch()
         (self.root / "spec.md").write_text(SPEC_TEXT)
         (self.root / "engineering.md").write_text(frontmatter(all_decided()))
         self.commit("spec.md", "engineering.md")
-        self.release.check_engineering_requirements(self.root)
+        self.check()
 
     def test_nested_spec_is_also_covered(self):
+        self.branch()
         nested = self.root / "docs"
         nested.mkdir()
         (nested / "spec.md").write_text(SPEC_TEXT)
         self.commit("docs/spec.md")
         with self.assertRaises(ValueError) as caught:
-            self.release.check_engineering_requirements(self.root)
+            self.check()
         self.assertIn("docs/spec.md", str(caught.exception))
 
 

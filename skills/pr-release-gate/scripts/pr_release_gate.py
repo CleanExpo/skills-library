@@ -205,14 +205,15 @@ def load_engineering_gate():
     return module
 
 
-def check_engineering_requirements(root: Path) -> None:
-    """Every tracked spec.md must carry a sibling engineering.md that the Senior Engineer signed.
+def check_engineering_requirements(root: Path, base: str, head: str) -> None:
+    """A spec this branch wrote or edited must carry an engineering.md the Senior Engineer signed.
 
-    Inert on repos with no tracked spec — this backstops the spec-time gate, it does not
-    impose a spec on repos that never had one.
+    Scoped to the branch diff on purpose: new specs only, no retro-fit of the existing estate.
+    Inert on repos with no spec, and on branches that did not touch one.
     """
-    tracked = run_git("ls-files", "spec.md", "*/spec.md", cwd=root).splitlines()
-    specs = [line for line in tracked if line.strip()]
+    merge_base = run_git("merge-base", base, head, cwd=root)
+    changed = run_git("diff", "--name-only", merge_base, head, cwd=root).splitlines()
+    specs = [path for path in changed if Path(path).name == "spec.md" and (root / path).exists()]
     if not specs:
         return
     gate = load_engineering_gate()
@@ -254,7 +255,7 @@ def issue(args: argparse.Namespace) -> int:
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or no effective candidate content")
     ensure_branch_not_reused(root)
-    check_engineering_requirements(root)
+    check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head)
     tests = [{"command": command, "exit_code": 0} for command in args.test]
@@ -314,7 +315,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
     load_review(review_path, receipt["primary_agent"], base, head)
-    check_engineering_requirements(root)
+    check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
     if rerun_tests:

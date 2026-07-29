@@ -359,3 +359,45 @@ class ReleaseBackstopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- positive-proof trigger conditions (deny-list -> allow-list) -------------------
+# The HOLLOW_REASON deny-list only matches whole strings, so anything phrased around it
+# passes. "revisit post launch" is exactly as hollow as "later" and sails through today.
+# A DEFERRED/N-A reason must NAME A TESTABLE TRIGGER: a condition someone can check.
+
+import pytest
+
+HOLLOW_BUT_UNCAUGHT = [
+    "revisit post launch",
+    "later, once we scale",
+    "will address in a follow-up",
+    "handle this when it becomes a problem",
+    "defer until we have more information",
+    "not worth doing right now",
+]
+
+CONCRETE_TRIGGERS = [
+    "no rows exist until the pilot tenant lands",
+    "revisit before the second writer lands",
+    "no measurement exists until the first bill",
+    "re-open when request volume exceeds 1000/day",
+    "blocked until migration 0003_orchestrator ships",
+    "revisit if a second machine writes to kanban.db",
+]
+
+
+@pytest.mark.parametrize("reason", HOLLOW_BUT_UNCAUGHT)
+def test_reason_without_a_testable_trigger_is_rejected(reason):
+    """Phrasing around the deny-list must not buy a pass."""
+    assert not gate.reason_names_a_trigger(reason), (
+        f"{reason!r} names no checkable condition but was accepted"
+    )
+
+
+@pytest.mark.parametrize("reason", CONCRETE_TRIGGERS)
+def test_reason_naming_a_testable_trigger_is_accepted(reason):
+    """A reason that names a condition someone can check must pass."""
+    assert gate.reason_names_a_trigger(reason), (
+        f"{reason!r} names a checkable condition but was rejected"
+    )

@@ -60,6 +60,71 @@ HOLLOW_REASON = re.compile(
     re.IGNORECASE,
 )
 
+# --- positive proof, not detection ------------------------------------------------
+# The deny-list above only matches whole strings, so anything phrased around it passes:
+# "revisit post launch" is exactly as hollow as "later" and this estate has watched
+# detect-the-bad-thing lose three separate times. So the gate no longer asks "is this
+# reason bad?" — it asks "does this reason name a condition someone can go and check?"
+# and refuses everything that cannot answer.
+#
+# A trigger has two halves and needs BOTH:
+#   1. a connective that introduces a condition, and
+#   2. a concrete referent — something countable, nameable, or addressable.
+# "later, once we scale" has the connective and no referent. "the pilot tenant lands"
+# has both. That is the whole test.
+
+TRIGGER_CONNECTIVE = re.compile(
+    r"\b(?:until|before|when|once|if|after|unless|as soon as|the moment)\b",
+    re.IGNORECASE,
+)
+
+# Something a person could point at: a number, an identifier, a path or file, a version,
+# or a domain noun this estate actually measures.
+CONCRETE_REFERENT = re.compile(
+    r"(?:\d"                                     # any digit — counts, dates, versions
+    r"|[A-Za-z0-9_]+\.(?:py|ts|tsx|sql|json|md|db|toml|yml|yaml)\b"   # a file
+    r"|\b[a-z]+(?:_[a-z0-9]+)+\b"                # snake_case identifier
+    r"|/[A-Za-z0-9_./-]+"                        # a path
+    r"|\b(?:row|rows|tenant|tenants|user|users|client|clients|request|requests"
+    r"|migration|migrations|table|tables|index|indexes|bill|billing|writer|writers"
+    r"|machine|machines|node|nodes|deploy|deploys|release|releases|endpoint|endpoints"
+    r"|job|jobs|queue|queues|worker|workers|session|sessions|repo|repos|branch|branches"
+    r"|customer|customers|record|records|tenant|pilot|volume|quota|limit)\b)",
+    re.IGNORECASE,
+)
+
+
+def reason_names_a_trigger(reason: str) -> bool:
+    """True when the reason names a condition that can actually be checked later.
+
+    Requires a conditional connective AND a concrete referent. Prose that gestures at
+    the future without naming what changes ("revisit post launch", "later once we
+    scale") fails, because nothing in it can ever be evaluated to decide the question
+    is back on the table.
+
+    This is the DEFERRED bar. `N/A` is a different claim — see reason_is_grounded.
+    """
+    text = (reason or "").strip()
+    if not text:
+        return False
+    return bool(TRIGGER_CONNECTIVE.search(text) and CONCRETE_REFERENT.search(text))
+
+
+def reason_is_grounded(reason: str) -> bool:
+    """True when an `N/A` reason names why the category cannot apply.
+
+    DEFERRED says "not yet, and here is what will bring it back". N/A says "never,
+    and here is why" — there is no future trigger to name, so demanding a conditional
+    connective would be wrong. What N/A still owes is a concrete referent: "pure
+    validator, no request path or stored rows" names the absent things and can be
+    falsified by anyone who finds a request path. "not applicable" names nothing and
+    cannot.
+    """
+    text = (reason or "").strip()
+    if not text:
+        return False
+    return bool(CONCRETE_REFERENT.search(text))
+
 
 class Blocked(Exception):
     """Raised with the accumulated reasons the artifact cannot pass."""
@@ -225,6 +290,20 @@ def check_categories(meta: dict, body: str, spec_text: str, failures: list[str])
                 failures.append(
                     f"category `{name}` is {state} with a reason copied verbatim from the brief's "
                     f"own example ({reason!r}) — re-derive it against this spec"
+                )
+            elif state == "DEFERRED" and not reason_names_a_trigger(reason):
+                failures.append(
+                    f"category `{name}` is DEFERRED with a reason that names no checkable "
+                    f"trigger ({reason!r}) — say what has to become true for this to come "
+                    "back on the table, naming something countable, addressable or nameable "
+                    '("until the pilot tenant has rows", not "post launch")'
+                )
+            elif state != "DEFERRED" and not reason_is_grounded(reason):
+                failures.append(
+                    f"category `{name}` is {state} with a reason that names nothing "
+                    f"falsifiable ({reason!r}) — name the absent thing, so anyone who finds "
+                    'it can reopen the question ("no request path or stored rows", not '
+                    '"not applicable")'
                 )
             continue
 

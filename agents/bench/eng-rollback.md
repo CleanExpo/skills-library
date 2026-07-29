@@ -5,6 +5,7 @@ description: >-
   engineering requirements the author did not know to ask for. Dispatched by the
   engineering-requirements skill when the change touches migrations, deploys, feature flags, or anything whose reversal is not obvious.
 model: opus
+effort: medium
 tools: Read, Grep, Glob, Bash, WebFetch
 ---
 

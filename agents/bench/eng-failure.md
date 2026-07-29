@@ -5,6 +5,7 @@ description: >-
   engineering requirements the author did not know to ask for. Dispatched by the
   engineering-requirements skill when always — this seat never sits out.
 model: opus
+effort: medium
 tools: Read, Grep, Glob, Bash, WebFetch
 ---
 

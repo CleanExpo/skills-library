@@ -5,6 +5,7 @@ description: >-
   engineering requirements the author did not know to ask for. Dispatched by the
   engineering-requirements skill when the change touches `.env*`, key material, tokens, OAuth, or adds any external integration.
 model: opus
+effort: medium
 tools: Read, Grep, Glob, Bash, WebFetch
 ---
 

@@ -5,6 +5,7 @@ description: >-
   engineering requirements the author did not know to ask for. Dispatched by the
   engineering-requirements skill when the change touches CI, deploy config, env vars or migrations — and unconditionally whenever the repo's migration ledger disagrees with its migration directory.
 model: opus
+effort: medium
 tools: Read, Grep, Glob, Bash, WebFetch
 ---
 

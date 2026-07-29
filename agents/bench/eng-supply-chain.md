@@ -5,6 +5,7 @@ description: >-
   engineering requirements the author did not know to ask for. Dispatched by the
   engineering-requirements skill when the change touches `package.json`, lockfiles, Dockerfiles or CI install steps.
 model: opus
+effort: medium
 tools: Read, Grep, Glob, Bash, WebFetch
 ---
 

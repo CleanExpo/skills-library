@@ -30,16 +30,33 @@ constitutional amendment, a missing credential/privilege only Phill can grant, a
 authority conflict, or an irreversible action without tested rollback. Those remain Phill-only.
 No project may claim this exception without satisfying the exact machine-verifiable mandate.
 
-@FABLE_PLAYBOOK.md
-
-Rule 12 is the one that matters most: **ground every progress claim in a tool result from this session.** Before writing "done", "fixed", "green", or "verified", point at the Bash output, test result, or read that proves it. If something is unverified, say so explicitly — an assertion is not evidence, and "I reasoned it through" is not evidence.
+**Ground every progress claim in a tool result from this session.** Before writing "done", "fixed", "green", or "verified", point at the Bash output, test result, or read that proves it. If something is unverified, say so explicitly — an assertion is not evidence, and "I reasoned it through" is not evidence.
 
 Two corollaries, learned the hard way:
 - **A null result is not evidence until you have proven your check can return non-null.** Run a positive control first. `0 findings` from a broken query looks exactly like `0 findings` from a clean system.
 - **Shipped is not observed.** A merged fix is a hypothesis until it has run and you have read its output.
 - **Wired is not synced.** Enforcement that runs on one machine may be absent on another. `~/.claude/hooks/` and `settings.json` are gitignored — they do NOT propagate through this repo. A hook only exists on a fresh machine if `bootstrap.sh` installs it (see the enforcement-wiring contract in `AGENTS.md`). Before trusting that a gate is protecting you, confirm it is registered in *this machine's* `settings.json` and prove it fires with a positive control — "the reviewer runs on the Mini" is not evidence it runs here. When the only thing checking the controller is the controller, false-positives are the expected output; wire the external reviewer back in.
 
-`skills/nexus/SKILL.md` states this playbook "is already in context". That is only true because of this import — it previously lived solely in `~/.hermes` (unsynced, one machine), so it loaded nowhere. If you move or rename it, fix `.gitignore:8` and this import together, or the doctrine silently disappears again.
+**FABLE_PLAYBOOK.md is no longer imported here (2026-07-29).** It still exists at
+`~/.claude/FABLE_PLAYBOOK.md`; only the always-load import was removed. It was written to make
+**gpt-5.5** imitate Fable 5 — its own provenance says the metric targets came from "comparing
+gpt-5.5 baseline against claude-fable-5 ground truth" — so its rules (read before edit, test
+after edit, verify before claiming, raise tool density, delegate in parallel) exist to install
+behaviour Opus 5 already has natively.
+
+Anthropic's Opus 5 migration guidance is explicit that carrying it forward is actively harmful:
+"It also verifies its own work without being told to, so remove verification instructions
+carried over from earlier models ('include a final verification step,' 'use a subagent to
+verify'); they cause over-verification on Claude Opus 5."
+
+The proof-discipline substance above is KEPT deliberately and inlined rather than imported —
+positive controls and "shipped is not observed" are engineering discipline, not model
+compensation, and they still catch real errors (a `grep` whose alternation silently matched
+nothing; a test suite that "passed" because 19 DB-gated files skipped). Restore the import only
+if you move to a model that needs the scaffolding.
+
+`skills/nexus/SKILL.md` still states the playbook "is already in context" — that is now stale
+and should be reworded when that skill is next touched.
 
 ## 1. Think Before Coding
 

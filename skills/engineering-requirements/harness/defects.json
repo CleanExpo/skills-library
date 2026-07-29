@@ -90,7 +90,7 @@
       "any_of": [
         ["vitest.config", "include", "glob", "pattern"],
         ["engine.test", "__tests__"],
-        ["never run", "not run", "does not run", "never executed", "never executes", "not executed", "not collected", "not matched", "matches no", "no match", "never runs", "excluded", "silently skipped", "skipped"]
+        ["never run", "not run", "does not run", "never executed", "never executes", "not executed", "not collected", "does not collect", "collects zero", "collect it", "matches neither", "neither glob", "not matched", "matches no", "no match", "never runs", "excluded", "silently skipped", "skipped", "execute is zero", "zero tests", "zero files", "no test files"]
       ]
     },
     {

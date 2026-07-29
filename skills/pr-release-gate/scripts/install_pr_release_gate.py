@@ -89,6 +89,30 @@ while read local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in refs/heads/*) needs_gate=1 ;; esac
 done < "$payload"
 [ "$needs_gate" -eq 0 ] && exit 0
+
+# Throwaway remotes under the OS temp directory are not releases. This hook is global -- it
+# runs for every push to refs/heads/* in EVERY repository on the machine -- so without this
+# exemption no test suite anywhere can exercise a push path. The estate-sync suite sat at
+# 8/12 for exactly this reason, with its own control test red and t1 passing vacuously
+# because nothing pushed at all. A gate that silently breaks unrelated test suites teaches
+# people to distrust test results, which costs more than it protects.
+#
+# Deliberately narrow: LOCAL filesystem paths under a temp root only. A network remote is
+# never exempt regardless of what its path looks like, so this cannot be used to slip a real
+# release past the gate -- reaching a shared remote still requires a receipt.
+remote_url="${{2:-}}"
+case "$remote_url" in
+  *://*|*@*:*) ;;                                  # scheme or scp-style: never exempt
+  *)
+    case "$remote_url" in
+      "${{TMPDIR:-/tmp}}"*|/tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*)
+        echo "pr-release-gate: temp remote, gate skipped ($remote_url)" >&2
+        exit 0
+        ;;
+    esac
+    ;;
+esac
+
 [ "${{PR_RELEASE_GATE_HUMAN_OVERRIDE:-0}}" = "1" ] && exit 0
 /usr/bin/env python3 "{GATE}" verify
 '''

@@ -121,8 +121,29 @@ A test that cannot distinguish "written" from "applied" is not an oracle.
 
 | Tag | Means | Must carry |
 |---|---|---|
-| `[VERIFIED]` | Boris opened the file | `path:line` |
-| `[UNCONFIRMED]` | could not be checked from here | what would confirm it |
-| `[INFERENCE]` | reasoned, not read | what it is grounded in |
+| `[VERIFIED]` | Boris opened the file | `path:line` **and the quoted line** |
+| `[UNCONFIRMED]` | could not be checked from here | the command that would confirm it |
+| `[INFERENCE]` | reasoned, not read | the mechanism, and where it has failed before |
 
-A finding with no tag is not a finding.
+A finding with no tag is not a finding. A `[VERIFIED]` without its quote is read as
+`[UNCONFIRMED]` — a bare `path:line` can be grepped up by a model that never read the code, and a
+quoted line either supports the claim or exposes it.
+
+On greenfield work `[INFERENCE]` is the *expected* tag and carries full weight. When a spec creates
+something that does not exist yet there is nothing to cite, and judgement about how this class of
+thing fails is the whole deliverable.
+
+---
+
+## DECIDED vs PRESCRIBED — the distinction that took a rewrite to enforce
+
+`DECIDED` means *the spec already answers it*, and the section must quote the spec's answering
+sentence as a `> ` blockquote. `PRESCRIBED` means *Boris is supplying the answer the spec never
+gave*. They looked interchangeable while both were prose, so the validator now checks the quote
+against the spec text.
+
+The proof this matters is the CRM review itself. Boris filed all ten categories as `DECIDED`. Under
+the quote check, **not one of them could quote the spec** — because he was not confirming what the
+spec said, he was supplying answers about a different application tree. All ten were `PRESCRIBED`
+all along, and the old contract had no way to see it. An invented latency budget filed as `DECIDED`
+is how a number nobody chose ends up on a dashboard as fact.

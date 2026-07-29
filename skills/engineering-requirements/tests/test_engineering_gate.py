@@ -22,10 +22,14 @@ def load(name: str, path: Path):
 
 gate = load("engineering_gate", ROOT / "scripts" / "engineering_gate.py")
 
-SPEC_TEXT = "# Spec\n\nBuild the thing.\n"
+SPEC_TEXT = "# Spec\n\nBuild the thing. Writes are serialised through a single queue.\n"
 NOW = datetime.now(timezone.utc).isoformat()
 
-BODY = "\n".join(f"## {name}\n\nFinding. [VERIFIED] `src/x.ts:1`\n" for name in gate.CATEGORIES)
+# A DECIDED section must quote the spec's answering sentence; PRESCRIBED sections need not.
+BODY = "\n".join(
+    f"## {name}\n\n> Writes are serialised through a single queue.\n\nHolds. [VERIFIED] `src/x.ts:1`\n"
+    for name in gate.CATEGORIES
+)
 
 
 def frontmatter(categories: dict, **overrides) -> str:
@@ -154,6 +158,66 @@ class GateTests(unittest.TestCase):
         categories["budget"] = {"state": "PRESCRIBED"}
         self.write(categories)
         self.assertBlocked("PRESCRIBED without a `ref` anchor")
+
+    # --- DECIDED means the spec answered it, and that is mechanically checkable
+
+    def test_decided_without_a_quote_blocks(self):
+        """Otherwise DECIDED and PRESCRIBED are indistinguishable to the validator."""
+        self.artifact.write_text(
+            frontmatter(all_decided()).replace("> Writes are serialised through a single queue.\n", "")
+        )
+        self.assertBlocked("quotes nothing from the spec")
+
+    def test_decided_quoting_something_the_spec_never_said_blocks(self):
+        body = BODY.replace(
+            "> Writes are serialised through a single queue.",
+            "> Every write is idempotent and retry-safe.",
+        )
+        self.artifact.write_text(frontmatter(all_decided()).replace(BODY, body))
+        self.assertBlocked("no quoted line appears in the spec")
+
+    def test_prescribed_needs_no_quote(self):
+        """There is nothing to quote when the reviewer is supplying the answer."""
+        categories = all_decided()
+        categories["budget"] = {"state": "PRESCRIBED", "ref": "#budget"}
+        body = BODY.replace(
+            "## budget\n\n> Writes are serialised through a single queue.",
+            "## budget\n\nSupplied: 1000-row page limit. [INFERENCE] PostgREST default.",
+        )
+        self.artifact.write_text(frontmatter(categories).replace(BODY, body))
+        gate.validate(self.artifact)
+
+    # --- status is derived from blocking findings, never chosen
+
+    def test_blocking_finding_forces_blocked_status(self):
+        categories = all_decided()
+        categories["rollback"] = {"state": "DECIDED", "ref": "#rollback", "blocking": True}
+        self.write(categories, status="PASS")
+        self.assertBlocked("status is derived, not chosen")
+
+    def test_blocked_status_still_fails_the_gate(self):
+        """A truthful BLOCKED is not a way to pass — it names work that must happen first."""
+        categories = all_decided()
+        categories["rollback"] = {"state": "DECIDED", "ref": "#rollback", "blocking": True}
+        self.write(categories, status="BLOCKED")
+        self.assertBlocked("blocking findings must be resolved")
+
+    def test_status_pass_with_no_blocking_findings_is_legal(self):
+        self.write(all_decided(), status="PASS")
+        gate.validate(self.artifact)
+
+    def test_claiming_blocked_with_nothing_blocking_is_rejected(self):
+        self.write(all_decided(), status="BLOCKED")
+        self.assertBlocked("it must be PASS")
+
+    # --- the brief's own example strings are not answers
+
+    def test_exemplar_reason_copied_from_the_brief_blocks(self):
+        for exemplar in ("no persistent state is written", "no caller outside this module"):
+            categories = all_decided()
+            categories["concurrency"] = {"state": "N/A", "reason": exemplar}
+            self.write(categories)
+            self.assertBlocked("copied verbatim from the brief's")
 
     def test_unknown_category_blocks(self):
         categories = all_decided()

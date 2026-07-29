@@ -36,6 +36,21 @@ LEGAL_REVIEWERS = {"boris", "codex"}
 MIN_REASON_CHARS = 12
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
 HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$", re.MULTILINE)
+SECTION = re.compile(r"^##\s+(?P<title>.*?)\s*$(?P<body>.*?)(?=^##\s|\Z)", re.MULTILINE | re.DOTALL)
+BLOCKQUOTE = re.compile(r"^>\s?(.*\S.*)$", re.MULTILINE)
+
+# Reason strings lifted verbatim from the brief's own examples. A true instance still has to be
+# re-derived against the spec in front of you; a pasted exemplar passes every other check by
+# construction, which makes N/A the cheapest complete-looking output for exactly the categories
+# (concurrency, migration) that catch data corruption.
+EXEMPLAR_REASON = {
+    "no persistent state is written",
+    "no caller outside this module",
+    "no user-facing request path",
+    "revisit before the second writer lands",
+    "no measurement exists until the first bill",
+    "no rows exist until the pilot tenant lands",
+}
 
 # Reasons that look like an answer but defer nothing concrete. A reason must name the
 # condition that puts the question back on the table, not gesture at the future.
@@ -58,6 +73,15 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+def flatten(text: str) -> str:
+    """Whitespace- and case-insensitive form, so a quote survives re-wrapping."""
+    return " ".join(text.split()).lower()
+
+
+def sections(body: str) -> dict:
+    return {slug(match.group("title")): match.group("body") for match in SECTION.finditer(body)}
+
+
 def split_frontmatter(raw: str) -> tuple[dict, str]:
     match = FRONTMATTER.match(raw)
     if not match:
@@ -71,26 +95,31 @@ def split_frontmatter(raw: str) -> tuple[dict, str]:
     return loaded, match.group(2)
 
 
-def check_spec_binding(meta: dict, artifact: Path, failures: list[str]) -> None:
-    """Evidence binds to the exact spec reviewed. Edit the spec and this goes stale."""
+def check_spec_binding(meta: dict, artifact: Path, failures: list[str]) -> str:
+    """Evidence binds to the exact spec reviewed. Edit the spec and this goes stale.
+
+    Returns the spec text so DECIDED quotes can be checked against it.
+    """
     reference = str(meta.get("spec", "")).strip()
     if not reference:
         failures.append("frontmatter is missing `spec`")
-        return
+        return ""
     spec = (artifact.parent / reference).resolve()
     if not spec.exists():
         failures.append(f"spec not found at {reference}")
-        return
+        return ""
+    text = spec.read_text(errors="replace")
     recorded = str(meta.get("spec_sha256", "")).strip().lower()
     if not recorded:
         failures.append("frontmatter is missing `spec_sha256`")
-        return
+        return text
     actual = hashlib.sha256(spec.read_bytes()).hexdigest()
     if actual != recorded:
         failures.append(
             f"stale: {spec.name} changed since review "
             f"(recorded {recorded[:12]}…, actual {actual[:12]}…) — re-run Boris"
         )
+    return text
 
 
 def check_provenance(meta: dict, failures: list[str]) -> None:
@@ -114,7 +143,32 @@ def check_provenance(meta: dict, failures: list[str]) -> None:
         failures.append("`reviewed_at` is in the future")
 
 
-def check_categories(meta: dict, body: str, failures: list[str]) -> None:
+def check_quotes_the_spec(name: str, ref: str, body_sections: dict, spec_text: str,
+                          failures: list[str]) -> None:
+    """DECIDED means *the spec already answers it* — so quote the answer.
+
+    This is the only mechanical difference between DECIDED and PRESCRIBED. Without it the two
+    states have identical frontmatter and the boundary is enforced by prose alone, which means
+    a reviewer's own invented decisions get filed as things the spec decided.
+    """
+    section = body_sections.get(slug(ref[1:]), "")
+    quotes = [quote.strip() for quote in BLOCKQUOTE.findall(section)]
+    if not quotes:
+        failures.append(
+            f"category `{name}` is DECIDED but its section quotes nothing from the spec — "
+            "quote the answering sentence as a `> ` blockquote, or the state is PRESCRIBED"
+        )
+        return
+    haystack = flatten(spec_text)
+    stray = [quote for quote in quotes if flatten(quote) not in haystack]
+    if len(stray) == len(quotes):
+        failures.append(
+            f"category `{name}` is DECIDED but no quoted line appears in the spec "
+            f"(first was {stray[0][:60]!r}) — if the spec does not say it, the state is PRESCRIBED"
+        )
+
+
+def check_categories(meta: dict, body: str, spec_text: str, failures: list[str]) -> None:
     categories = meta.get("categories")
     if not isinstance(categories, dict):
         failures.append("frontmatter is missing a `categories` mapping")
@@ -123,6 +177,23 @@ def check_categories(meta: dict, body: str, failures: list[str]) -> None:
     for extra in sorted(set(categories) - set(CATEGORIES)):
         failures.append(f"unknown category `{extra}`")
     anchors = {slug(heading) for heading in HEADING.findall(body)}
+    body_sections = sections(body)
+    blocking = [
+        name for name, entry in categories.items()
+        if isinstance(entry, dict) and entry.get("blocking") is True
+    ]
+    declared = str(meta.get("status", "")).strip().upper()
+    expected = "BLOCKED" if blocking else "PASS"
+    if declared != expected:
+        failures.append(
+            f"`status` is {declared or 'unset'} but {len(blocking)} categories carry "
+            f"`blocking: true` — status is derived, not chosen; it must be {expected}"
+        )
+    if blocking:
+        failures.append(
+            "blocking findings must be resolved before this spec becomes code: "
+            + ", ".join(f"`{name}`" for name in sorted(blocking))
+        )
 
     for name in CATEGORIES:
         entry = categories.get(name)
@@ -150,6 +221,11 @@ def check_categories(meta: dict, body: str, failures: list[str]) -> None:
                     f"category `{name}` is {state} with a hollow reason ({reason!r}) — "
                     "name the condition that forces it back on the table"
                 )
+            elif flatten(reason) in {flatten(text) for text in EXEMPLAR_REASON}:
+                failures.append(
+                    f"category `{name}` is {state} with a reason copied verbatim from the brief's "
+                    f"own example ({reason!r}) — re-derive it against this spec"
+                )
             continue
 
         ref = str(entry.get("ref", "")).strip()
@@ -157,6 +233,8 @@ def check_categories(meta: dict, body: str, failures: list[str]) -> None:
             failures.append(f"category `{name}` is {state} without a `ref` anchor into the body")
         elif slug(ref[1:]) not in anchors:
             failures.append(f"category `{name}` points at `{ref}`, which is not a heading in the body")
+        elif state == "DECIDED":
+            check_quotes_the_spec(name, ref, body_sections, spec_text, failures)
 
 
 def validate(artifact: Path) -> None:
@@ -167,9 +245,9 @@ def validate(artifact: Path) -> None:
     failures: list[str] = []
     if str(meta.get("type", "")).strip() != "engineering-requirements":
         failures.append("frontmatter `type` must be engineering-requirements")
-    check_spec_binding(meta, artifact, failures)
+    spec_text = check_spec_binding(meta, artifact, failures)
     check_provenance(meta, failures)
-    check_categories(meta, body, failures)
+    check_categories(meta, body, spec_text, failures)
     if failures:
         raise Blocked(failures)
 

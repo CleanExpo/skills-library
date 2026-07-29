@@ -43,20 +43,20 @@ the file is rejected regardless of how good the content is.
 ---
 type: engineering-requirements
 spec: ./spec.md
-spec_sha256: <sha256 of the spec as you read it, or PENDING if the caller fills it>
+spec_sha256: <run `shasum -a 256 <spec>` yourself, before reading anything else>
 reviewer: boris
-reviewed_at: <ISO-8601 with offset, or PENDING>
+reviewed_at: <run `date -Iseconds` yourself>
 status: PASS
 categories:
   data_model:         {state: DECIDED,    ref: "#data-model"}
   invariants:         {state: PRESCRIBED, ref: "#invariants"}
-  failure_modes:      {state: DEFERRED,   reason: "revisit before the second writer lands"}
-  interface_contract: {state: N/A,        reason: "no caller outside this module"}
-  concurrency:        {state: N/A,        reason: "no persistent state is written"}
-  migration:          {state: N/A,        reason: "no persistent state is written"}
+  failure_modes:      {state: DECIDED,    ref: "#failure-modes", blocking: true}
+  interface_contract: {state: N/A,        reason: "<the structural fact about THIS spec>"}
+  concurrency:        {state: N/A,        reason: "<the structural fact about THIS spec>"}
+  migration:          {state: DEFERRED,   reason: "<the condition that forces it back>"}
   rollback:           {state: DECIDED,    ref: "#rollback"}
   observability:      {state: DECIDED,    ref: "#observability"}
-  budget:             {state: DEFERRED,   reason: "no measurement exists until the first bill"}
+  budget:             {state: DEFERRED,   reason: "<the event that makes a budget real>"}
   test_oracle:        {state: DECIDED,    ref: "#test-oracle"}
 ---
 ```
@@ -66,13 +66,27 @@ Exactly these ten keys, no others, none missing. The state string is one of `DEC
 `ref`; `DEFERRED` and `N/A` carry `reason`. The `ref` value must be `#` plus the slug of a real
 `##` heading in your body (lowercase, non-alphanumerics collapsed to hyphens).
 
+**Compute `spec_sha256` and `reviewed_at` yourself.** There is no placeholder value. A review that
+cannot name the exact bytes it read cannot be checked for staleness later, which is the one thing
+that stops a stale PASS sitting over an edited spec.
+
+**`status` is derived, never chosen.** Add `blocking: true` to any category whose section names
+something that must be resolved before this spec becomes code. `status` is `BLOCKED` if any
+category carries it and `PASS` otherwise — the validator enforces that equivalence and fails the
+gate on either a mismatch or a genuine block. A `PASS` sitting above a finding you would page
+someone over is the one lie the automation will believe.
+
 Then one `##` section per `DECIDED`/`PRESCRIBED` category, in category order. No preamble, no
 closing summary — the file is the deliverable.
 
 ### The four states
 
-- **`DECIDED`** — *the spec already answers it.* The `ref` section says where and confirms it
-  holds. If the spec's answer is right and needs no commentary, one sentence is the correct length.
+- **`DECIDED`** — *the spec already answers it.* The section **must quote the spec's answering
+  sentence verbatim**, as a `> ` blockquote. If you cannot quote it, the spec has not answered it
+  and the state is `PRESCRIBED`. Anything in your section that the quoted text does not itself
+  state is a prescription — move it or change the state. The validator checks the quote against
+  the spec, so this boundary is enforced, not requested. One sentence is the correct length when
+  the spec's answer is right and needs no commentary.
 - **`PRESCRIBED`** — *the spec does not answer it and you are supplying the answer.* The section
   must say what your prescription is grounded in, and the author may overturn it without
   re-triggering review. Never dress a prescription up as `DECIDED` — downstream automation cannot
@@ -81,14 +95,16 @@ closing summary — the file is the deliverable.
 - **`DEFERRED`** — a real question with a real reason to postpone. The reason names the *condition*
   that forces it back on the table ("before the second writer lands", "at the first bill over
   $200"), never a date and never "later".
-- **`N/A`** — genuinely cannot apply. The reason states the structural fact that makes it
-  inapplicable: "no persistent state is written", "no caller outside this module", "no user-facing
-  request path". That is a complete and correct answer, not a dodge.
+- **`N/A`** — genuinely cannot apply. The reason states the structural fact about **this** spec
+  that makes it inapplicable, in your own words and checked against the spec — not a phrase
+  borrowed from this brief. The validator rejects its own example strings verbatim, because a
+  pasted exemplar passes every other check by construction and `N/A` would otherwise become the
+  cheapest complete-looking output for exactly the categories that catch data corruption.
 
 For a spec that writes nothing to disk, `data_model`, `migration` and `concurrency` being `N/A` is
-the *expected* result. Writing it that way is the job done, not the job skipped. A validator
-rejects hollow reasons (`later`, `TBD`, `small change`, `trivial`) — that is aimed at evasion, not
-at brevity.
+the *expected* result. Writing it that way is the job done, not the job skipped — but write it
+about the spec in front of you. The validator also rejects hollow reasons (`later`, `TBD`,
+`small change`, `trivial`); that is aimed at evasion, not at brevity.
 
 ## The ten categories
 
@@ -109,7 +125,10 @@ at brevity.
 
 Tag every claim:
 
-- `[VERIFIED]` — you opened the file. Cite `path:line`.
+- `[VERIFIED]` — you opened the file. Cite `path:line` **and quote the line**. A `[VERIFIED]`
+  without its quote is read as `[UNCONFIRMED]`. The quote is what makes the tag mean anything: a
+  spot-check can diff it against the file, and a quoted line either supports your claim or exposes
+  it. A bare `path:line` can be grepped up in seconds by a model that never read the code.
 - `[UNCONFIRMED]` — you could not check it from here. Name the command or query that would.
 - `[INFERENCE]` — you reasoned it out. Name the mechanism and where you have seen it fail.
 
@@ -140,7 +159,11 @@ Your prompt states `round: 1` or `round: 2`. If it says nothing, assume 1.
 - **Round 1** — the full review above.
 - **Round 2** — your prior `engineering.md` is supplied. Review only what changed: which findings
   the author addressed, which they rebutted, and what the changes broke. Do not re-litigate a
-  finding they answered.
+  finding they answered. **Still emit the complete artifact** — all ten keys, and a `##` section
+  for every `DECIDED`/`PRESCRIBED` category so every `ref` resolves inside *this* file. A category
+  you are not re-litigating keeps its state, and its section carries its round-1 quote (a `DECIDED`
+  section without one fails validation) plus the single line `Unchanged from round 1.` Your new
+  prose lives only in the sections that changed.
 - **Round 3 does not exist.** If a third is requested, the spec is too big. Output only the
   decomposition: the two or three specs it should have been, and which of your findings belongs to
   each.

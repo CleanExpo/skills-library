@@ -111,6 +111,35 @@ if ! git diff --cached --quiet -- .github 2>/dev/null; then
   fi
   log "skipped .github (CI config must be committed deliberately, not auto-synced)"
 fi
+# Never auto-commit ENFORCEMENT code, for the same reason as .github above and more
+# so. A workflow that lands wrong is red and visible; a gate that lands wrong is
+# GREEN and silently changes what every agent on every machine is allowed to do.
+# These files decide whether a push is permitted, whether a spec may become code,
+# and whether a production write is refused — a half-written one propagating on a
+# 15-minute timer is the failure this whole repo exists to prevent.
+# Concrete: on 2026-07-29 a concurrent agent modified pr_release_gate.py and it was
+# staged for unattended push to all three machines with no review.
+# Asymmetric on purpose, exactly like .github: pull --rebase still brings gate
+# changes DOWN, so a reviewed change still reaches every machine automatically.
+# Only the unattended PUSH of local work-in-progress is suppressed. Logged, never
+# silent, so a real gate edit does not sit dirty forever unexplained — commit it by
+# hand, which is the point.
+ENFORCEMENT_PATHS=(
+  "bootstrap.sh"
+  "skills/pr-release-gate/scripts"
+  "skills/engineering-requirements/scripts"
+  "skills/supabase-write-gate/scripts"
+  "skills/enforcement-loop/install"
+)
+for p in "${ENFORCEMENT_PATHS[@]}"; do
+  if ! git diff --cached --quiet -- "$p" 2>/dev/null; then
+    if ! git restore --staged "$p" 2>>"$LOG"; then
+      log "FAIL: could not unstage $p; commit and push skipped"
+      exit 1
+    fi
+    log "skipped $p (enforcement code must be committed deliberately, not auto-synced)"
+  fi
+done
 if ! git diff --cached --quiet; then
   git commit --quiet -m "chore(sync): $(hostname -s) auto-sync $(ts)" 2>>"$LOG"
   log "committed local changes"

@@ -38,6 +38,47 @@ Before marking ANYTHING passing/GREEN/complete, answer every item **with pasted 
 | 3 | **Silent cap** | result set "looks complete" but never tested past a limit | load `cap+1` matching rows; assert count == `cap+1`, not `cap`. Sweep `max_scan_tuples`, `least(count,N)`, `ef_search` |
 | 4 | **Deployed/template drift** | "the migration says X" but the live object differs | `pg_get_functiondef('schema.fn'::regproc)` diff against the `.sql` source |
 | 5 | **Observed-not-proven security** | "0 leak" seen once, in geometry where a leak couldn't show | rebuild fixture with tenants interleaved in the ranked output; run via signed JWT + real role; assert exact id-set, 0 cross-tenant |
+| 6 | **Vacuous control** | "I broke it and the check still passed / caught it" — but the thing you broke was never there | assert the PRECONDITION before trusting the control: the anchor string must exist, the file must be non-empty, the planted token must actually land. `grep -c` it after planting, and fail loudly at zero |
+
+### 6 in full — verify a control's precondition before trusting the control
+
+A negative control only proves something if the thing you removed **was present to remove**.
+Delete a token that was never there and you have planted nothing: the suite passes, and the
+pass says nothing at all about whether the check can fail.
+
+This is the same class as a query suite going green because 19 DB-gated files silently
+skipped, or a `grep` whose alternation never matched — **a clean result from a check that
+never ran looks identical to a clean result from a clean system.**
+
+It bites hardest on *exemptions*. When you write a rule and then exempt yourself from it, the
+control proving the exemption is still narrow is the only thing standing between "declared" and
+"disabled" — so a vacuous control there is worse than none, because it manufactures confidence.
+
+```bash
+# WRONG — proves nothing if the token was absent
+sed -i 's/disabled/_removed/' target.ts && run_suite     # suite passes… of what?
+
+# RIGHT — the precondition is asserted first, and a no-op is fatal
+grep -q 'disabled' target.ts || { echo "anchor absent — control would be vacuous"; exit 1; }
+sed -i 's/disabled/_removed/' target.ts
+grep -c '_removed' target.ts        # must be >= 1
+run_suite                            # NOW a pass/fail means something
+```
+
+**If the anchor is absent, do not substitute a different control silently — say the control
+could not be run, and find one whose precondition holds.**
+
+**This file was itself failure mode 4.** It lived only at `~/.claude/skills/`, which is
+gitignored and does not travel, so the lesson about verification proving nothing existed on
+one machine and nowhere else. Deployed-versus-template drift, biting the document that
+catalogues it. Ruling 2026-08-01: **the repo is canonical, the machine copy is a deploy
+artifact, one-way repo → machine, never the reverse.** Editing `~/.claude/skills/` in place is
+editing files on a production server. `skills-drift-check` fails the build if the two diverge.
+
+*Earned 2026-08-01: a per-file per-rule exemption was reported as "controlled" after an attempt
+to remove a `disabled` token from a file that contained none. Nothing was planted; the 22/22
+pass was meaningless. The real control — planting an **undeclared** construct in the same file —
+failed 2 tests, which is what the exemption's narrowness actually rests on.*
 
 ## Claim Classification (put this in the report)
 

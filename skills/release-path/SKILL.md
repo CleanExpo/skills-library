@@ -165,3 +165,29 @@ Each of these cost a debugging loop at least once:
 Branch-level PASS at the exact head · zero unresolved threads, each closed with
 evidence · Merge Map fully green · receipt bound and issued · PR body written for the
 human reviewer · every remaining open item is a ticketed decision, not a surprise.
+
+## Law 10 — Know your co-writers
+
+A branch is not yours alone until proven so. PR #821 paid for this law: an
+unidentified writer on the same branch caused three head-drifts — each invalidating a
+bound review and its receipt — duplicated a migration at a colliding timestamp, and
+finally merged the PR itself, while a client-side pause was bypassed with
+`--no-verify` six minutes after it was installed.
+
+- **Merge Map addition:** enumerate every identity that can push to this branch —
+  humans, agents, bots — and how each is told apart (git author/email, account,
+  machine). An unidentified writer is a stop condition: identify and coordinate, or
+  lock server-side, before continuing.
+- **Client-side hooks are advisory.** `git push --no-verify` skips pre-push entirely.
+  Never report a hook as a lock; only server-side rules (branch protection, rulesets)
+  bind a writer you do not control. Client-side controls are requests; server-side
+  controls are rules — the same lesson as RLS, one layer down.
+- **Silence is not proof.** "Everything up-to-date" means the hook never ran, and a
+  control that was never invoked looks identical to one that passed. Probe the
+  mechanism directly before claiming it works.
+- **Head drift invalidates evidence.** A review PASS and its receipt bind to an exact
+  SHA. On a contested branch, either lock server-side first or budget a full
+  re-review per drift — never re-issue a receipt against a stale head.
+- **Agents never wear the owner's face.** Work pushed under a shared owner identity
+  is unattributable and ungovernable. Every writer gets its own identity with least
+  privilege; merge rights live with humans, enforced server-side, not by convention.

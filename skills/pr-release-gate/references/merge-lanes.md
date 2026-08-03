@@ -20,6 +20,18 @@ another routine founder confirmation when all of these bind to the same immutabl
 - rollback and post-action verification evidence are present; and
 - the controller uses an exact-head compare-and-swap guard so head drift fails closed.
 
+**The twelve conditions are not one class (founder, 03/08/2026).** Five are AUTHORITY
+constraints — genuinely non-negotiable, no degradation path: no new/increased direct cost;
+no constitutional amendment; no missing credential or privilege; no unresolved authority
+conflict; rollback evidence for anything irreversible. The other seven (frozen acceptance
+criteria, deterministic checks present and passing, rejections re-reviewed, dual-family
+build/review, Board roster approval, constitutional verifier, branch protection, CAS
+guard) are QUALITY constraints: when one is UNSATISFIABLE — not merely unsatisfied, e.g.
+a roster member is structurally unavailable or a required check cannot exist for this
+change class — the lane degrades to STOP FOR HUMAN MERGE with the unsatisfiable condition
+named, rather than blocking forever. Twelve ANDs are twelve chances to be stuck; the
+degradation path is the exit the P2 stopping rule proved this lane needs.
+
 Any missing, stale, malformed, duplicate, ambiguous or mismatched evidence blocks the merge.
 Failed checks and reviewer findings return to repair; they are not founder-approval requests.
 New/increased cost, constitutional amendments, missing credentials/privileges, unresolved

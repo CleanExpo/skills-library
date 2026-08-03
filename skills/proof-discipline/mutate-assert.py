@@ -38,6 +38,8 @@ def main() -> int:
                     help="the command SHOULD fail once mutated (the usual negative control)")
     ap.add_argument("--count", type=int, default=1, help="required number of matches (default 1)")
     ap.add_argument("--cwd", default=None)
+    ap.add_argument("--literal", action="store_true",
+                    help="treat --replace as literal text, not an re.sub template")
     a = ap.parse_args()
 
     with open(a.file, "rb") as fh:
@@ -54,7 +56,18 @@ def main() -> int:
               file=sys.stderr)
         return 2
 
-    mutated = re.sub(a.find, a.replace, text, count=a.count).encode("utf-8")
+    try:
+        # --literal is the default-safe path: re.sub treats backslashes in the REPLACEMENT as
+        # template escapes, so a replacement containing \s or \d raises. Conflating that with
+        # "the control did not fire" is the exact misread this tool exists to prevent, so it
+        # exits 2 (nothing ran), never 1.
+        repl = (lambda _m: a.replace) if a.literal else a.replace
+        mutated = re.sub(a.find, repl, text, count=a.count).encode("utf-8")
+    except re.error as exc:
+        print(f"REPLACEMENT IS NOT A VALID re.sub TEMPLATE: {exc}", file=sys.stderr)
+        print("Nothing was run. Pass --literal to treat the replacement as literal text "
+              "(disables \1 backreferences).", file=sys.stderr)
+        return 2
     if mutated == original:
         print("MUTATION PRODUCED NO CHANGE - the replacement is identical to the original.",
               file=sys.stderr)

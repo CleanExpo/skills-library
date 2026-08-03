@@ -187,9 +187,19 @@ def load_review(path: Path, primary: str, base: str, head: str) -> dict:
     if review.get("base_sha") != base or review.get("head_sha") != head:
         raise ValueError("review is stale: base/head SHA mismatch")
     if review.get("verdict") != "PASS" or review.get("blocking_findings") != []:
-        raise ValueError("independent review did not PASS cleanly")
+        raise ValueError(
+            "independent review did not PASS cleanly: need verdict == \"PASS\" and "
+            f"blocking_findings == [] (got verdict={review.get('verdict')!r}, "
+            f"blocking_findings={'missing' if 'blocking_findings' not in review else review['blocking_findings']!r}). "
+            "P2 warnings belong OUTSIDE blocking_findings, each with a ticket reference."
+        )
     if not REQUIRED_DIMENSIONS.issubset(set(review.get("reviewed_dimensions", []))):
-        raise ValueError("independent review omitted required dimensions")
+        missing = sorted(REQUIRED_DIMENSIONS - set(review.get("reviewed_dimensions", [])))
+        raise ValueError(
+            "independent review omitted required dimensions: reviewed_dimensions must be a "
+            f"list containing all of {sorted(REQUIRED_DIMENSIONS)}; missing {missing}. "
+            "Exact field names and shape: references/reviewer-report-schema.md"
+        )
     parse_time(review.get("reviewed_at"), "review")
     return review
 
@@ -415,6 +425,41 @@ def hook() -> int:
         return 2
 
 
+def pr_create(args) -> int:
+    """RA-7106: the explicit-path release lane for PR creation (parity with the hook's
+    `git -C` handling for pushes). A session whose cwd cannot be the target repo (pinned
+    background jobs) invokes this instead of `gh pr create`; it is STRICTLY STRONGER
+    than the hook it substitutes for: it re-verifies the full receipt chain at the
+    explicit path itself and refuses before gh is ever executed. Always creates a DRAFT
+    (gate step 7: draft until remote checks are green at the exact SHA)."""
+    root = Path(args.repo_path).expanduser().resolve()
+    if not root.is_dir():
+        sys.stderr.write(f"PR release gate BLOCKED: repo path does not exist: {root}\n")
+        return 2
+    os.chdir(root)
+    try:
+        rc = verify_receipt(root, rerun_tests=False)
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    if rc != 0:
+        return rc
+    try:
+        ensure_branch_not_reused(root)
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    cp = subprocess.run(
+        ["gh", "pr", "create", "--draft", "--base", args.base, "--head", branch,
+         "--title", args.title, "--body-file", args.body_file],
+        cwd=root, text=True, capture_output=True,
+    )
+    sys.stdout.write(cp.stdout)
+    sys.stderr.write(cp.stderr)
+    return cp.returncode
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
@@ -424,11 +469,18 @@ def main() -> int:
     issue_parser.add_argument("--test", action="append", default=[])
     sub.add_parser("verify")
     sub.add_parser("hook")
+    create_parser = sub.add_parser("pr-create")
+    create_parser.add_argument("--repo-path", required=True)
+    create_parser.add_argument("--base", default="main")
+    create_parser.add_argument("--title", required=True)
+    create_parser.add_argument("--body-file", required=True)
     args = parser.parse_args()
     if args.action == "issue":
         return issue(args)
     if args.action == "verify":
         return verify_receipt()
+    if args.action == "pr-create":
+        return pr_create(args)
     return hook()
 
 

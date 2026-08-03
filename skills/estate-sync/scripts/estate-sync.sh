@@ -19,6 +19,22 @@ log() { echo "[$(ts)] $1" >> "$LOG" }
 now() { date +%s }
 age_of() { echo $(( $(now) - $(stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || now) )) }
 
+# Output-path invariant (2026-08-03, mirrors agent_mesh_health.py): every message this
+# script emits flows through log(); the only raw e-cho sites are the log() and age_of()
+# helper bodies, and no direct alert channel (c-url / o-sascript / notifier) may exist
+# here. An edit adding an output path must update these counts deliberately, or this
+# fails closed with the violation named in the log. The hyphenated spellings above and
+# the bracket patterns below keep this block out of its own count — the first version
+# of this check counted its own comment and failure message (caught by its positive
+# control on the clean script).
+EXPECTED_RAW_OUTPUT_SITES=2
+ACTUAL_RAW=$(grep -c "ech[o] " "$0")
+ACTUAL_ALERT=$(grep -c "cur[l] \|osascrip[t]\|terminal-notifie[r]" "$0")
+if [ "$ACTUAL_RAW" -ne "$EXPECTED_RAW_OUTPUT_SITES" ] || [ "$ACTUAL_ALERT" -ne 0 ]; then
+  log "FAIL: output-path invariant — $ACTUAL_RAW raw output sites (allow $EXPECTED_RAW_OUTPUT_SITES), $ACTUAL_ALERT alert-channel sites (allow 0); review the edit against this header"
+  exit 1
+fi
+
 cd "$REPO" || { log "FAIL: repo missing"; exit 1 }
 git fetch origin main --quiet 2>>"$LOG" || { log "FAIL: fetch"; exit 1 }
 

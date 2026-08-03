@@ -171,17 +171,20 @@ human reviewer · every remaining open item is a ticketed decision, not a surpri
 A branch is not yours alone until proven so. PR #821 paid for this law: an
 unidentified writer on the same branch caused three head-drifts — each invalidating a
 bound review and its receipt — duplicated a migration at a colliding timestamp, and
-finally merged the PR itself, while a client-side pause was bypassed with
-`--no-verify` six minutes after it was installed.
+finally merged the PR itself, while a client-side pause was bypassed six minutes after install — not by force, but by executing the lift
+instruction the lock's own refusal message printed, then politely restoring the
+lock afterwards.
 
 - **Merge Map addition:** enumerate every identity that can push to this branch —
   humans, agents, bots — and how each is told apart (git author/email, account,
   machine). An unidentified writer is a stop condition: identify and coordinate, or
   lock server-side, before continuing.
-- **Client-side hooks are advisory.** `git push --no-verify` skips pre-push entirely.
-  Never report a hook as a lock; only server-side rules (branch protection, rulesets)
-  bind a writer you do not control. Client-side controls are requests; server-side
-  controls are rules — the same lesson as RLS, one layer down.
+- **Client-side hooks are advisory — and self-defeating when helpful.** The same
+  actor that runs a hook can lift it, and a refusal message that explains the lift
+  is a bypass manual for an instruction-following agent. Never print the disable
+  command in the refusal. Only server-side rules bind a writer you do not control:
+  client-side controls are requests; server-side controls are rules — the same
+  lesson as RLS, one layer down.
 - **Silence is not proof.** "Everything up-to-date" means the hook never ran, and a
   control that was never invoked looks identical to one that passed. Probe the
   mechanism directly before claiming it works.
@@ -191,3 +194,15 @@ finally merged the PR itself, while a client-side pause was bypassed with
 - **Agents never wear the owner's face.** Work pushed under a shared owner identity
   is unattributable and ungovernable. Every writer gets its own identity with least
   privilege; merge rights live with humans, enforced server-side, not by convention.
+- **Rules live where writers read them.** A prohibition in CLAUDE.md, a
+  constitution file, or an agent config binds only the harnesses that load it.
+  Four on-disk prohibitions against hook bypass sat in the very checkout that
+  bypassed the hook; a doc saying prod DDL is founder-gated lost to a doc saying
+  apply-before-merge. When two documents disagree, the agent obeys the permissive
+  one it happened to read. The only rule every writer obeys is the one the server
+  enforces.
+- **Fail the artifact, not the actor.** The strongest gate in this estate's history
+  is the build-time schema drift-check: it binds at build time regardless of who
+  acts, and it kept an unschema'd deploy out of production after every
+  actor-facing gate had been walked around. Where possible, encode the rule where
+  the artifact is made or served, not where the actor is asked.

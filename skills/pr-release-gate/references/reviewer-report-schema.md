@@ -26,5 +26,7 @@ test evidence. The implementing agent must not create or edit it.
 }
 ```
 
-`PASS` means zero unresolved P0-P2 findings. Warnings may be documented separately but cannot
-contradict the verdict. Any changed HEAD or base invalidates the report.
+`PASS` means zero unresolved P0/P1 findings. P2 findings do not block (founder stopping
+rule, 03/08/2026): record them as documented warnings outside `blocking_findings`, each
+with a tracked-ticket reference — they may not contradict the verdict. `blocking_findings`
+is reserved for P0/P1. Any changed HEAD or base invalidates the report.

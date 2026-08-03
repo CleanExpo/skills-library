@@ -37,11 +37,18 @@ because implementation stopped.
    **Complete when:** the reviewer writes a SHA-bound report using
    [`references/reviewer-report-schema.md`](references/reviewer-report-schema.md).
 
-5. **Drain findings.** Any P0-P2 finding blocks release. Fix it, rerun every affected gate,
+5. **Drain findings.** P0 and P1 findings block release: fix, rerun every affected gate,
    create a new commit and send the new SHA back to the independent reviewer. A PASS for an
    older SHA is invalid. If the reviewer is unavailable or crashes, queue the work and stop;
    never self-certify.
-   **Complete when:** the exact final HEAD has `PASS` with zero unresolved blockers.
+   P2 findings do NOT block (founder stopping rule, 03/08/2026): file each as a tracked
+   ticket and have the reviewer record it as a documented warning outside
+   `blocking_findings` — verdict `PASS` when no P0/P1 remains. Rationale: a reviewer
+   instructed to default to FAIL always finds something, so a gate that blocks on every
+   severity terminates only on luck, never on the code being good. Severity
+   classification stays the reviewer's call; the disposition of P2s is policy.
+   **Complete when:** the exact final HEAD has `PASS` with zero unresolved P0/P1
+   blockers and every documented P2 carries a ticket reference.
 
 6. **Issue the receipt.** Run the bundled recorder with all required test commands. It
    executes the commands and binds their exit codes plus the independent report to the exact

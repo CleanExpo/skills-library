@@ -10,9 +10,6 @@ question — see [`control-design`](../control-design/SKILL.md). Reading a verdi
 write: [`control-readout`](../control-readout/SKILL.md). Claiming your own work is done:
 [`proof-discipline`](../proof-discipline/SKILL.md).
 
-Split out of `control-design` on 2026-08-03, which had grown to 495 lines. Soundness and scope
-read as one topic while writing and as two topics while debugging.
-
 **The one line to carry:** *a right conclusion from a blind instrument reports identically to
 rigour.* Absence of evidence is evidence of absence only for the surface the instrument actually
 traversed.
@@ -35,14 +32,7 @@ and reported ~13 unauthenticated routes with exploit chains. Next.js 16 had rena
 `proxy.ts`; it gated seven prefixes and every finding collapsed. **The passing positive control
 is what made the wrong conclusion feel earned.** A live `curl` returning 401 is what caught it.
 
-```bash
-# WRONG — proves the glob runs, not that the name is right
-ls **/middleware.ts || echo "no central auth"     # the NAME is an untested assumption
-
-# RIGHT — search for behaviour, then ask reality
-grep -rlE "PROTECTED_API|PUBLIC_API|verifySession" --include="*.ts" . | head
-curl -s -o /dev/null -w "%{http_code}" https://prod.example/api/thing   # 401 ≠ your model
-```
+Search-for-behaviour vs search-for-filename, and the live probe that catches it: [`worked-examples.md`](references/worked-examples.md) §1.
 
 - Framework-defined filenames are **version-dependent**. Check the convention for the version in
   `package.json` before reading absence of a file as absence of a mechanism.
@@ -152,9 +142,6 @@ test — arm A in `docs/` DETECTED, arm B in `.harness/` missed, because `secret
 with an instrument that reaches them, the files were clean **and** a live-shaped
 `TELEGRAM_BOT_TOKEN` was sitting in the blind spot.
 
-Across three such cases in two days, two conclusions held and one failed — and **nothing in the
-output distinguished them at the time.** All three read as clean.
-
 **Before planting:** What property do I suspect the instrument is blind to? Does my canary vary
 that property and nothing else? Which arm lands on the surface my claim will name? If both arms
 detect, my canary proves reachability and **not** cleanliness — the real run still has to happen.
@@ -167,10 +154,9 @@ Sits alongside *"a review is never coverage"* and fails the same way: both mista
 about* the work for the work. A gap you wrote down is still open. Writing it down changes who is
 surprised, not whether it is exploitable.
 
-**Earned 2026-08-02, and the shape is almost comic.** The hardening review brief I authored told
-the reviewer to check *"nested objects, arrays of objects"* — and I then shipped a guard that
-checked only top-level keys. The reviewer found precisely the thing I had written down.
-`proposals` is an array of objects; the entire payload sat one level below where I was looking.
+*In one line:* my own review brief told the reviewer to check *"arrays of objects"*, and I then
+shipped a guard checking only top-level keys — the reviewer found precisely the thing I had
+written down. Full account: [`references/worked-examples.md`](references/worked-examples.md) §5.
 
 **Recurred 2026-08-03, and my first diagnosis of it was itself mode 7** — full account in
 [`references/worked-examples.md`](references/worked-examples.md) §4. Short version: a claimed

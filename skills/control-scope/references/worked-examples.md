@@ -1,7 +1,11 @@
 # Control Scope — worked examples in full
 
-Three incidents behind the rules in `SKILL.md`. Each is an occasion where a *sound* instrument
-was aimed at the wrong surface and produced output indistinguishable from a clean result.
+The incidents behind the rules in `SKILL.md` — §1–§5 below. Each is an occasion where a *sound*
+instrument was aimed at the wrong surface and produced output indistinguishable from a clean
+result.
+
+`control-scope` was split out of `control-design` on 2026-08-03, which had grown to 495 lines.
+Soundness and scope read as one topic while writing and as two topics while debugging.
 
 ## 1. Mode 7 — the positive control that validated the instrument, not the aim
 
@@ -123,3 +127,21 @@ workflow list — as though it does. "Named but never built" at least invites so
 to have checked out. And before trusting one that does exist, confirm it runs on the branch you
 care about. Per `control-readout`: a control that never executed has unknown state, not good
 state.
+
+## 5. Naming the risk — the brief that described the gap I then shipped
+
+*2026-08-02.*
+
+The hardening review brief I authored told the reviewer to check *"nested objects, arrays of
+objects"* — and I then shipped a guard that checked only top-level keys. The reviewer found
+precisely the thing I had written down. `proposals` is an array of objects; the entire payload
+sat one level below where I was looking.
+
+The shape is almost comic, and that is what makes it worth keeping: the gap was not unknown,
+unconsidered or hard to see. It was *written down, by me, in the document commissioning the
+check* — and written down is where it stayed. Awareness travelled into prose instead of into a
+control, and prose does not fail a build.
+
+**The rule:** a gap you wrote down is still open. Writing it down changes who is surprised, not
+whether it is exploitable. Either build the check, or record it as a deferral with a named
+blocker and an unblock condition, so the next reader can tell a decision from an intention.

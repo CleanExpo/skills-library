@@ -19,7 +19,9 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
 | "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |
 | "verified" / "it's green" / "tests pass" / "done" / "complete" / "fixed" / "shipped" / before marking ANY gate, test or task passing — and before asserting any fact not yet checked against the live system | `proof-discipline` |
-| "add a check" / "write a test for" / "gate this" / "skip or exclude this path" / "assert that" / designing any guard, exclusion, fixture or missing-config branch — BEFORE the control exists, not when its result is read | `control-design` |
+| "add a check" / "write a test for" / "gate this" / "assert that" / "guard against" / designing any guard, fixture or missing-config branch — BEFORE the control exists. Answers: will this FIRE when the defect is present? | `control-design` |
+| "confirmed" / "nothing found" / "scanned clean" / "no matches" / "sampled" / "-maxdepth" / "--include" / "the broad search timed out" / planting a canary / narrowing a search / enumerating a guarded surface. Answers: what did it LOOK AT, and what may I claim? | `control-scope` |
+| "already failing" / "pre-existing" / "same before and after" / "not caused by my change" / "just the environment" / "skipped" / "no results" / "it was already red" / reading ANY verdict you did not write — the read-path half of `control-design`, for when its result IS read | `control-readout` |
 | /goal Stop-hook re-fires the same "Condition unsatisfied" verdict across turns / unsatisfiable goal loop / judge won't pass on structurally-blocked residual / stop-start with no state change | `goal-circuit-breaker` |
 | "/session-handoff" / handoff before stopping/switching/PR/handing to another agent | `session-handoff` |
 | "/resume-from-handoff" / pick up from a prior handoff, verify state, continue | `resume-from-handoff` |

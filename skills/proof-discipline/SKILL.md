@@ -84,6 +84,68 @@ escape is always the same shape — go around the check and ask reality directly
 these four was broken open by an external observation, never by more careful reading of the
 same source.
 
+## THE REPAIR PATH REMOVES THE CONTROL
+
+A control fails honestly. The obvious repair is reasonable. Applying it deletes coverage, and
+the suite goes green with **less** protection than before the failure.
+
+This is the nastier sibling of *the test that encodes pre-fix behaviour*. There, the test
+argues for reverting the fix, and the argument is visible — you can see the test defending the
+bug. Here nothing argues with you: the failure is genuine, the repair is correct-looking, and
+the loss is silent.
+
+**The instance (2026-08-04, Pi-Dev-Ops).** The API auth classifier walked `app/api` with a
+hardcoded `/api` URL prefix. Moving a route out of that root made it **undiscovered, not
+unclassified** — and "every surface is classified" only inspects what was discovered. What
+*did* fail was phantom detection: declared entries with no handler on disk. The obvious repair
+is to delete the stale declarations. Do that, and the moved routes — the ones about to be
+exposed at a public front door — are outside classification entirely, with a green suite.
+
+**Ask, on every failing control, before repairing it:** *does this repair restore the
+property, or only silence the report?* If the fix is "delete the assertion / delete the
+declaration / narrow the scope", you are removing the control. Repair the aim instead.
+
+**Two corollaries earned in the same change:**
+- **A floor cannot detect a relocation.** `SURFACES.length > 10` passed at 28 surfaces while
+  the moved ones were invisible; the survivors hold the count up. Replace floors with a
+  **relocation canary** — plant an artefact on the surface the claim covers, outside the old
+  scope, and require discovery to find it. Prove it both ways: narrow the scope, watch it fail
+  by name; restore, watch it pass.
+- **Discover by what a thing IS, not where it lives.** A walk root is a fixed list of one, and
+  adding a second root makes it a fixed list of two. A fixed list is legitimate only when it
+  enumerates *rules*, never *surfaces*.
+
+### Negative controls: use the tool, do not hand-roll it
+
+A mutation that silently fails to apply reads exactly like a control that is working. This
+recurred three times before being wired, which is the signal that prose was the wrong
+container — **a lesson that keeps recurring does not need restating, it needs a tool.**
+
+    ~/.claude/skills/proof-discipline/mutate-assert.py \
+      --file <path> --find <regex> --replace <text> --run "<cmd>" --expect-fail
+
+Exit 2 means the target never matched and **nothing was run** — there is no result to
+misread. Exit 1 means the control stayed green with its subject broken, which is the real
+finding. The file is restored byte-identically in a `finally`, so it will not renormalise
+line endings. Do not open-code a mutate-run-restore loop; that is the exact shape that
+failed.
+
+## A DEFAULT BRANCH IS THE UNTESTED BRANCH
+
+When a parameter has a fallback, tests supply the parameter. The default path is the one
+nobody exercises — and it is where the wrong destination, the loop, and the unvalidated input
+all sit.
+
+**The instance.** A login page reads `?redirect=`, falling back to a hardcoded path. Three
+defects lived on the no-param branch at once: the fallback pointed outside the zone (a
+post-login 404 on success), the login path was inside its own protected prefix (redirect
+loop), and the param was passed to `router.push` unvalidated (an open redirect, which on a
+public login page is a phishing primitive). A redirect round-trip test always supplies the
+param, so it passes over all three.
+
+Three defects behind one blind spot is not coincidence — it is a test-design defect. **Probe
+the default branch explicitly**, by omitting the parameter, not by supplying a typical one.
+
 ## AN UNCLASSIFIED THING IS NOT MERELY UNGUARDED — SUSPECT IT IS ALSO BROKEN
 
 The most useful correlation of 2026-08-02, and it was visible only once two separate

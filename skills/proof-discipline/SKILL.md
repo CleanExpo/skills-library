@@ -124,11 +124,15 @@ container — **a lesson that keeps recurring does not need restating, it needs 
     ~/.claude/skills/proof-discipline/mutate-assert.py \
       --file <path> --find <regex> --replace <text> --run "<cmd>" --expect-fail
 
-Exit 2 means the target never matched and **nothing was run** — there is no result to
-misread. Exit 1 means the control stayed green with its subject broken, which is the real
-finding. The file is restored byte-identically in a `finally`, so it will not renormalise
-line endings. Do not open-code a mutate-run-restore loop; that is the exact shape that
-failed.
+**Three answers, not two.** Exit 2 means the target never matched and **nothing was run**.
+Exit 3 means the mutated program did not RUN - a syntax, name or import error the mutation
+itself introduced. Exit 1 means the control stayed green with its subject broken, which is
+the real finding. Under `--expect-fail` a crashing mutant makes the command fail, so before
+exit 3 existed it printed *PASS - the control fired* over a program that never ran. The tool
+re-runs the ORIGINAL when it sees a crash signature, so a command that was already broken is
+reported as such rather than credited to the mutation. The file is restored byte-identically
+in a `finally`, so it will not renormalise line endings. Do not open-code a
+mutate-run-restore loop; that is the exact shape that failed.
 
 ## A DEFAULT BRANCH IS THE UNTESTED BRANCH
 

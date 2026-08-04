@@ -1,6 +1,6 @@
 ---
 name: control-design
-description: Use BEFORE writing or changing any check, test, gate, guard, assertion, fixture or startup config branch — while the control is being built. Answers ONE question, will this fire when the defect is present. Catches controls that cannot fail, negative controls that planted nothing, fixtures that write literal secrets, verifications that require handling the thing they protect, and missing-config branches that invent a credential instead of refusing to start. Triggers on "add a check", "write a test for", "gate this", "assert that", "guard against", or any first run of a new control.
+description: Use BEFORE writing or changing any check, test, gate, guard or assertion — while the control is being built. Answers ONE question, will this fire when the defect is present. Catches controls that cannot fail, negative controls that planted nothing, probes answered by a guard before they reach the subject, floors that cannot detect a relocation, and checks that enumerate documents while the surface is what those documents need. Triggers on "add a check", "write a test for", "gate this", "assert that", "guard against", or any first run of a new control. Secrets in fixtures, verifications and startup branches moved to credential-custody.
 ---
 
 # Control Design — will this control fire when the defect is present?
@@ -9,9 +9,14 @@ description: Use BEFORE writing or changing any check, test, gate, guard, assert
 different question with a different failure mode — see [`control-scope`](../control-scope/SKILL.md).
 Reading a verdict you did not write: [`control-readout`](../control-readout/SKILL.md).
 Claiming your own work is done: [`proof-discipline`](../proof-discipline/SKILL.md).
+Anything that has to HANDLE a secret: [`credential-custody`](../credential-custody/SKILL.md).
 
 Split from a 480-line file on 2026-08-02, and split again on 2026-08-03 when it had grown
-back to 495. The recurring cause is that soundness and scope read as one topic while writing
+back to 495, and a third time on 2026-08-04 at 232 lines, when the three credential-handling
+sections left for [`credential-custody`](../credential-custody/SKILL.md) — they had ridden along
+since the first split without ever answering this file's question.
+
+The recurring cause is that soundness and scope read as one topic while writing
 and as two topics while debugging. The risk being removed is not length — it is that the half
 you needed sat inside a document you opened for the other reason.
 
@@ -155,77 +160,3 @@ an asset path.
 
 **Ask of any path-prefix rule: what else did that prefix just capture?** Probe one of those, and
 probe a near-miss — `/_nextdoor`, or `?ref=/_next/x` — so the boundary is asserted, not assumed.
-
-## Test fixtures generate secret-shaped values; they never write them as literals
-
-A secrets scanner **cannot tell a fixture from a credential by reading it.** That is correct
-behaviour, and the reason the estate's JWT pattern is deliberately broad enough to match public
-anon keys.
-
-**Rule:** a test needing a password, token, secret or key generates it at runtime
-(`randomBytes(24).toString("hex")`). Never a literal, however obviously fake.
-
-**Why the obvious alternative is the trap.** When a fixture trips the scanner, adding a skip
-prefix or widening the placeholder regex looks like the reasonable fix. It is not: it narrows
-the scanner permanently to accommodate one file, and **that is the path by which a real secret
-eventually walks through.** The fix that stops today's alarm is the one that disables tomorrow's.
-
-Two instances, both caught by the scanner rather than by review: a hardcoded probe password in
-`scripts/route-exercise.mjs`, and `const KS_SECRET = "kill-switch-shared-secret"` failing CI on
-PR #603. Its sibling one line above escaped only by accident — `"kill-switch-test-secret"`
-contains `test-secret`, which the placeholder regex excludes. Both fixed by generating the
-value, not by teaching the scanner to look away.
-
-## A verification that requires handling the thing it protects is a design failure
-
-**No matter how careful the handling instructions are.** If a procedure says *retrieve the
-secret, paste it here, and be careful* — the design is already wrong. Careful handling is not a
-control; it is a request that every future operator be careful every time, and it fails the day
-someone is tired or pastes into the wrong window.
-
-**The test:** can the verification run without any human ever seeing the value? If not,
-redesign the verification, do not improve the instructions.
-
-*2026-08-02.* `KILL_SWITCH_SECRET` was generated straight into Vercel through a pipe and
-deliberately never read back — held by nobody. The verification then designed to prove it
-worked asked the founder to **retrieve it from the dashboard and paste it into a `curl`**. It
-landed in the agent transcript, exactly the place the design existed to avoid; the secret had to
-be rotated. The *remediation* then repeated the shape — "add the new value to the GitHub
-Environment" required retrieving and pasting again. **A design failure of this kind recurs in
-its own fix**, because the instinct that produced it is still operating.
-
-The correct design costs nothing: **generate once and dual-write** — one freshly generated value
-piped into both stores in a single command.
-
-**The honest part.** The manual probe was recommended before the CI proof for a real reason: it
-is debuggable, one command, immediate answer. That benefit is real and is why it felt
-reasonable. It was outweighed. **When the convenient path requires handling the protected thing,
-the convenience is being purchased with the protection.** Build the plumbing.
-
-## A service that invents its own credential has no failure mode — it has a silent reconfiguration mode
-
-```python
-if not _raw_password:  _raw_password = secrets.token_urlsafe(24)   # app/server/config.py
-else: SESSION_SECRET = secrets.token_hex(32); _SECRET_FILE.write_text(SESSION_SECRET)
-```
-
-When `TAO_PASSWORD` is unset the server generates a random password, logs it once, and persists
-a bcrypt hash. Usually written as convenience — "so it still boots" — and it is the most
-dangerous shape a missing-config branch can take.
-
-**A missing credential is a loud, diagnosable fault. An invented one is not a fault at all.**
-The service starts, reports healthy, and rejects every legitimate client. Nothing logs an error,
-because from the service's point of view nothing went wrong. The symptom appears at the
-*caller*, as an auth failure, routing the investigation to the caller's credential — the one
-thing that is not broken.
-
-Worse with ephemeral storage: persistence is to a container filesystem, so **a redeploy can
-rotate the credential to a value nobody holds**, at a moment unrelated to any change anyone made.
-
-**The correct behaviour is refuse-to-start.** An unavailable service is diagnosable in seconds;
-an inaccessible one is not. Auto-generation is defensible only for a genuinely single-user local
-dev default, and even then must be impossible in a deployed environment.
-
-*Recorded 2026-08-02 as a proposal, not a change.* Whether Pi CEO upstream actually had
-`TAO_PASSWORD` unset was never established. The finding stands regardless: the branch exists,
-and while it exists this fault is always available.

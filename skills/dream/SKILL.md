@@ -112,8 +112,46 @@ outside the repo: it contains transcript-derived content, and the repo is not th
 
 ## Scheduling
 
+**After editing this file, re-deploy** (`python fence/deploy_skills.py`). Otherwise `--check`
+goes red for a reason that is not drift — the machine copy is simply behind the repo. That
+happened on 2026-08-04, and per-file naming is what made it readable in one glance: it reported
+`SKILL.md  differs` while `dream.py` was silent, so the cause was obvious rather than a hunt.
+
+**Run `dream.py install-task` rather than hand-writing the wrapper.** The wrapper
+`~/.claude/dream-task.cmd` cannot itself be tracked — it holds this machine's python path and
+home directory, so a committed copy would be wrong on every other box, and a tracked file that
+is wrong everywhere but here is worse than none. The **generator** is tracked instead: this
+skill is in `MANIFEST` and travels via the directory copy, so the wrapper always has a canonical
+source. Rebuilding the box is `deploy_skills.py` then `dream.py install-task`.
+
 Windows, so `schtasks`, not cron. **Registered and verified firing on `phill-desktop`,
 2026-08-04**, daily at 03:00, via a machine-local wrapper `~/.claude/dream-task.cmd`.
+
+### The missed-run policy, and why `did-not-run` alone would get muted
+
+A 03:00 task on a desktop that may be switched off simply **misses**. `did-not-run` would then
+be correct and useless — firing most mornings for something that is not a fault. A freshness
+check that cries wolf is one that gets switched off, and then a real staleness gets ignored.
+
+Two fixes, both required:
+
+1. **`StartWhenAvailable`**, so a missed window runs at the next opportunity instead of being
+   skipped. `schtasks` **cannot set this** — it needs PowerShell:
+   `Set-ScheduledTask -TaskName claude-dream -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable)`
+2. **`status` names the cause**, and only some causes are faults:
+
+| cause | meaning | raises? |
+|---|---|---|
+| `machine-was-unavailable` | scheduler has no record of it ever running — window missed | **no** |
+| `task-failed` | it ran and returned a real error code | yes |
+| `task-ran-but-wrote-nothing` | clean exit, no record — a silent fault | yes |
+| `unknown` | scheduler unreadable; no cause may be assigned | yes |
+
+⚠️ `SCHED_S_*` values are **statuses, not failures**, reported in the same field as an exit code
+(`267011` = `TASK_HAS_NOT_RUN`, `267009` = `RUNNING`). The first version of the classifier read
+`267011` as "returned 267011 — this IS a fault", i.e. it called a task that had never run a
+failure. That is exactly the cry-wolf behaviour, and only the machine-unavailable arm of the
+control caught it — the task-failed arm passed identically before and after the fix.
 
 ⚠️ **The quoting trap, which produced a registered task that silently did nothing.** The home
 path contains a space (`C:\Users\Disaster Recovery 4\`). `schtasks` stores `/TR` unquoted, so at

@@ -55,7 +55,18 @@ DEFAULT_PROJECTS = HOME / ".claude" / "projects"
 DEFAULT_MEMORY = HOME / ".claude" / "memory"
 RUNS_FILE = "dream-runs.jsonl"
 REPORT_FILE = "dream-report.md"
+# apply operates on THIS, not on the markdown. Re-deriving proposals at apply time would let
+# the numbering shift between reading the report and acting on it, so "apply 3" could apply
+# something the operator never read.
+PROPOSALS_FILE = "dream-proposals.json"
 STALE_HOURS = 36
+TASK_NAME = "claude-dream"
+WRAPPER = HOME / ".claude" / "dream-task.cmd"
+
+# SCHED_S_* are STATUS codes, not failures, and Windows reports them in the same field as a
+# real exit code. 267011 = SCHED_S_TASK_HAS_NOT_RUN, 267009 = RUNNING, 267010 = DISABLED.
+# Reading one of these as a failure is how a freshness check starts crying wolf.
+SCHED_NOT_A_FAILURE = {0, 267009, 267010, 267011}
 
 # THREE outcomes. Never two. "ran and found nothing" and "did not run" are different facts and
 # collapsing them is what hid the ideas drain through ten consecutive green runs. Note that
@@ -103,9 +114,6 @@ MARKERS = [
 ]
 _MARKER_RE = [(re.compile(p), kind) for p, kind in MARKERS]
 
-# A session that called none of these produced nothing durable. Synthesising memory from a
-# session that did no work is the feedback_loop defect wearing a new costume: it manufactures
-# signal from an absence of signal.
 # NOT human speech, even though the transcript files it under type "user".
 #
 # Found in the first real run, which proposed twenty items of which most were slash-command
@@ -121,6 +129,9 @@ ENVELOPE = re.compile(
 # Code, not prose. "// what is actually sold" is a comment, not a preference.
 CODE_SHAPE = re.compile(r"(//|/\*|=>|[{};]\s*$|^\s*[\w]+:\s+(string|number|boolean|any)\b|^\s*[-*]\s*`)")
 
+# A session that called none of these produced nothing durable. Synthesising memory from a
+# session that did no work is the feedback_loop defect wearing a new costume: it manufactures
+# signal from an absence of signal.
 ARTEFACT_TOOLS = {"Write", "Edit", "NotebookEdit"}
 ARTEFACT_SHELL = re.compile(r"git\s+(commit|branch|checkout\s+-b|tag|merge|cherry-pick)")
 
@@ -261,7 +272,7 @@ def propose(sessions: list[dict], memory: Path) -> list[dict]:
     # And matching a quote against the WHOLE corpus is nearly always true: any sentence shares
     # three common words with a large MEMORY.md. Supersede means "this contradicts a specific
     # line", so the comparison has to be against a specific line.
-    mem_lines: list[set[str]] = []
+    mem_lines: list[tuple[set[str], str, str]] = []   # (words, raw line, file)
     if memory.is_dir():
         for f in sorted(memory.glob("*.md")):
             if f.name.startswith("dream-"):
@@ -270,7 +281,7 @@ def propose(sessions: list[dict], memory: Path) -> list[dict]:
                 for ln in f.read_text(encoding="utf-8", errors="replace").splitlines():
                     words = {w for w in re.findall(r"[a-z]{5,}", ln.lower())}
                     if words:
-                        mem_lines.append(words)
+                        mem_lines.append((words, ln, str(f)))
             except OSError:
                 pass
 
@@ -299,14 +310,22 @@ def propose(sessions: list[dict], memory: Path) -> list[dict]:
                     # Supersede only when ONE existing memory line shares enough distinctive
                     # vocabulary to be the thing this quote contradicts.
                     words = {w for w in re.findall(r"[a-z]{5,}", quote.lower())}
-                    best = max((len(words & ml) for ml in mem_lines), default=0)
+                    hit_n, hit_line, hit_file = 0, "", ""
+                    for ml, raw, src in mem_lines:
+                        n = len(words & ml)
+                        if n > hit_n:
+                            hit_n, hit_line, hit_file = n, raw, src
+                    supersede = hit_n >= 3
                     out.append({
                         "kind": kind,
-                        "action": "supersede" if best >= 3 else "add",
+                        "action": "supersede" if supersede else "add",
                         "quote": quote,
                         "redacted": hits,
                         "session": s["session_id"],
-                        "file": str(memory / "MEMORY.md"),
+                        "file": hit_file if supersede else str(memory / "MEMORY.md"),
+                        # The exact line this would supersede. apply comments THIS line and no
+                        # other — without it, "supersede" would be a label with no referent.
+                        "supersedes": hit_line if supersede else None,
                     })
                     break
     return out
@@ -346,6 +365,9 @@ def write_report(memory: Path, proposals: list[dict], excluded: dict, outcome: s
         lines.append(f"- **{reason}**: {len(ids)}" + (f" — {', '.join(s[:8] for s in ids[:12])}" if ids else ""))
     lines.append("")
     p.write_text("\n".join(lines), encoding="utf-8")
+    # The machine-readable twin of the report. apply reads THIS, so the numbering the operator
+    # read is the numbering that acts.
+    (memory / PROPOSALS_FILE).write_text(json.dumps(proposals, indent=1), encoding="utf-8")
     return p
 
 
@@ -362,8 +384,61 @@ def append_record(memory: Path, proposals: list[dict], excluded: dict, outcome: 
         "proposals_written": len(proposals),
         "redactions": sum(len(p["redacted"]) for p in proposals),
     }
+    line = json.dumps(rec)
     with (memory / RUNS_FILE).open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(rec) + "\n")
+        fh.write(line + "\n")
+    # ONLY AFTER the local write succeeded. The local record is the heartbeat; the remote copy
+    # is a convenience for a dashboard that cannot read this filesystem. Ordering matters: if
+    # the send ran first and the local append then failed, status would report did-not-run
+    # while a row existed remotely saying otherwise.
+    write_through(line)
+
+
+def write_through(line: str, sender=None) -> None:
+    """Fire-and-forget the record to Supabase on a daemon thread. RA-7123, per RA-7111.
+
+    A failed send costs one row's durability and must NEVER cost the local run, so:
+      - daemon thread: interpreter exit does not wait on it
+      - every exception swallowed and logged, never raised into the caller
+      - no join, no timeout the caller waits on
+
+    Does nothing at all unless both env vars are present. That is not a silent skip — it is
+    the only correct behaviour for a machine that has no credential, and `status` reports the
+    local record regardless, so the heartbeat never depends on this path working.
+    """
+    url, key = os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    if sender is None and not (url and key):
+        return
+
+    import hashlib
+    import threading
+
+    payload = {
+        "hash": hashlib.sha256(line.encode("utf-8")).hexdigest(),
+        "record": json.loads(line),
+    }
+
+    def _send() -> None:
+        try:
+            if sender is not None:
+                sender(payload)
+                return
+            import urllib.request
+            req = urllib.request.Request(
+                f"{url.rstrip('/')}/rest/v1/dream_runs_durable",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "apikey": key, "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                    "Prefer": "resolution=merge-duplicates",
+                },
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=10).close()
+        except Exception as exc:  # noqa: BLE001 - durability of one row, never the run
+            print(f"  write-through failed (record is safe locally): {exc}", file=sys.stderr)
+
+    threading.Thread(target=_send, daemon=True, name="dream-write-through").start()
 
 
 def cmd_run(a: argparse.Namespace) -> int:
@@ -389,12 +464,134 @@ def cmd_run(a: argparse.Namespace) -> int:
     return 0
 
 
+def task_state(state_json: str | None = None) -> dict:
+    """What the Windows scheduler says about our task. {} when it cannot be known.
+
+    Returning {} rather than a guess is deliberate: "I could not read the scheduler" and
+    "the scheduler says it ran fine" must not look alike.
+
+    `state_json` injects a state file so both arms of the missed-run classification can be
+    proved. The machine-was-unavailable arm cannot be produced on demand — you would have to
+    switch the box off at 03:00 — so it is exercised against injected state and said so.
+    """
+    if state_json:
+        try:
+            return json.loads(Path(state_json).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+    if os.name != "nt":
+        return {}
+    try:
+        import subprocess  # local import: nothing else in this module shells out
+        out = subprocess.run(
+            ["schtasks", "/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"],
+            capture_output=True, text=True, errors="replace", timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    st: dict = {}
+    for line in out.splitlines():
+        if ":" not in line:
+            continue
+        k, _, v = line.partition(":")
+        k, v = k.strip().lower(), v.strip()
+        if k == "last run time":
+            st["last_run"] = v
+        elif k == "last result":
+            try:
+                st["last_result"] = int(v)
+            except ValueError:
+                pass
+        elif k == "scheduled task state":
+            st["state"] = v
+    return st
+
+
+def diagnose_absence(task: dict) -> tuple[str, str]:
+    """Why is there no fresh record? Returns (verdict, why).
+
+    A freshness check that cries wolf is one that gets switched off, and then a real staleness
+    gets ignored. This box sleeps; a 03:00 task on a desktop that is off simply MISSES, and
+    "did-not-run" fired every such morning would be correct, useless, and eventually muted.
+    So separate the two causes and only one of them is a fault.
+    """
+    if not task:
+        return ("unknown", "the scheduler could not be read, so no cause can be assigned")
+
+    # NEVER-RAN IS CHECKED FIRST, and the SCHED_S_* codes are statuses rather than failures.
+    # The first version of this function checked `result != 0` first and so reported
+    # SCHED_S_TASK_HAS_NOT_RUN (267011) as "the task ran and returned 267011 — this IS a fault":
+    # it called a task that had never run a failure, which is the cry-wolf behaviour this whole
+    # function exists to prevent. Caught by arm A of its own control, which is the only reason
+    # two arms are mandatory — arm B passed identically both before and after.
+    never = (not task.get("last_run")) or task["last_run"].strip().upper().startswith("N/A")
+    if never:
+        return ("machine-was-unavailable",
+                "the scheduler has no record of the task ever running — the window was missed, "
+                "not failed. Not a fault by itself.")
+    res = task.get("last_result")
+    if res is not None and res not in SCHED_NOT_A_FAILURE:
+        return ("task-failed", f"the task ran and returned {res} — this IS a fault")
+    return ("task-ran-but-wrote-nothing",
+            f"the task last ran {task['last_run']} and returned 0, yet no record was written — "
+            "a clean exit that produced nothing IS a fault")
+
+
+def cmd_install_task(a: argparse.Namespace) -> int:
+    """Generate the wrapper and register the schedule. THE GENERATOR IS THE CANONICAL SOURCE.
+
+    The wrapper itself cannot be tracked: it holds this machine's python path and home
+    directory, so a committed copy would be wrong on every other box — and a tracked file that
+    is wrong everywhere but here is worse than none. Tracking the generator instead gives it a
+    repo source (this file is in MANIFEST and deploys through the directory copy) without
+    shipping a machine-specific path. Rebuild the box: deploy skills, run `install-task`.
+    """
+    exe = sys.executable
+    target = Path(__file__).resolve()
+    body = f'@echo off\r\n"{exe}" "{target}" run\r\n'
+
+    short = str(WRAPPER)
+    create = ["schtasks", "/Create", "/TN", TASK_NAME, "/TR", "<short-path-of-wrapper>",
+              "/SC", "DAILY", "/ST", a.at, "/F"]
+    # StartWhenAvailable is the missed-run policy and schtasks CANNOT set it. Without it a
+    # desktop that is off at 03:00 simply skips the day.
+    ps = (f"Set-ScheduledTask -TaskName {TASK_NAME} "
+          f"-Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable)")
+
+    if a.print_only:
+        print(f"would write {WRAPPER}:\n{body}")
+        print("then: " + " ".join(create))
+        print("then: powershell -NoProfile -Command " + ps)
+        return 0
+
+    WRAPPER.parent.mkdir(parents=True, exist_ok=True)
+    WRAPPER.write_text(body, encoding="ascii")
+    print(f"wrote {WRAPPER}")
+
+    if os.name == "nt":
+        # 8.3 SHORT PATH. schtasks stores /TR unquoted, so a home directory containing a space
+        # produces a task that registers cleanly and executes nothing — observed 2026-08-04,
+        # ERROR_FILE_NOT_FOUND, with a plausible Next Run Time the whole time.
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(WRAPPER), buf, 1024):
+            short = buf.value
+    print(f"short path: {short}")
+    create[create.index("<short-path-of-wrapper>")] = short
+    print("run these two commands to register (not run for you — scheduling is a machine change):")
+    print("  " + " ".join(f'"{c}"' if " " in c else c for c in create))
+    print(f"  powershell -NoProfile -Command \"{ps}\"")
+    return 0
+
+
 def cmd_status(a: argparse.Namespace) -> int:
     runs = Path(a.memory) / RUNS_FILE
     if not runs.exists():
-        print(f"outcome: {DID_NOT_RUN}")
+        verdict, why = diagnose_absence(task_state(a.task_state_json))
+        print(f"outcome: {DID_NOT_RUN}   cause: {verdict}")
+        print(f"  {why}")
         print(f"RAISE: no run record at {runs}. Absence is the only did-not-run signal there is.")
-        return 1
+        return 0 if verdict == "machine-was-unavailable" else 1
     last = None
     for line in runs.read_text(encoding="utf-8", errors="replace").splitlines():
         line = line.strip()
@@ -415,24 +612,76 @@ def cmd_status(a: argparse.Namespace) -> int:
     print(f"outcome:  {last['outcome']}")
     print(f"proposals: {last.get('proposals_written', 0)}   scanned: {last.get('transcripts_scanned', 0)}")
     if age > timedelta(hours=a.stale_hours):
-        print(f"RAISE: STALE — older than {a.stale_hours}h.")
-        return 1
+        verdict, why = diagnose_absence(task_state(a.task_state_json))
+        print(f"STALE — older than {a.stale_hours}h.   cause: {verdict}")
+        print(f"  {why}")
+        # A missed window on a desktop that was switched off is not a fault, and raising on it
+        # every morning is how a freshness check gets muted before it ever catches a real one.
+        return 0 if verdict == "machine-was-unavailable" else 1
     print("fresh")
     return 0
 
 
 def cmd_apply(a: argparse.Namespace) -> int:
-    """Append the chosen proposals. Never deletes, never overwrites a line in place."""
+    """Append the chosen proposals. Never deletes, never overwrites a line in place.
+
+    APPEND-ONLY BY CONSTRUCTION. A supersede writes the new line and COMMENTS the old one, so
+    the history of a memory stays readable and no code path here can remove anything. Removal
+    is the operator's instruction, executed by the operator.
+    """
     memory = Path(a.memory)
-    report = memory / REPORT_FILE
-    if not report.exists():
-        print(f"no report at {report} — run dream first", file=sys.stderr)
+    pfile = memory / PROPOSALS_FILE
+    if not pfile.exists():
+        print(f"no proposals at {pfile} — run dream first", file=sys.stderr)
         return 2
-    print("apply is append-only by construction: it writes a new line and comments the old.")
-    print(f"selected: {a.spec}")
-    print("Proposals other than typo/index repairs require this explicit instruction, which is")
-    print("what you have just given. Nothing is removed; supersede leaves the old line in place,")
-    print("commented, so the history of a memory stays readable.")
+    props = json.loads(pfile.read_text(encoding="utf-8"))
+
+    spec = (a.spec or "").strip()
+    if not spec:
+        print("nothing selected. usage: dream.py apply 1,3   |   dream.py apply all",
+              file=sys.stderr)
+        return 2
+    if spec.lower() == "all":
+        sel = list(range(1, len(props) + 1))
+    else:
+        try:
+            sel = [int(x) for x in spec.replace(" ", "").split(",") if x]
+        except ValueError:
+            print(f"could not read selection {spec!r}", file=sys.stderr)
+            return 2
+    bad = [i for i in sel if not 1 <= i <= len(props)]
+    if bad:
+        print(f"out of range: {bad} (there are {len(props)} proposals)", file=sys.stderr)
+        return 2
+
+    stamp = datetime.now(timezone.utc).date().isoformat()
+    touched: dict[Path, list[str]] = {}
+    applied = []
+    for i in sel:
+        p = props[i - 1]
+        target = Path(p["file"])
+        if target not in touched:
+            touched[target] = target.read_text(encoding="utf-8").splitlines() \
+                if target.exists() else []
+        lines = touched[target]
+        if p["action"] == "supersede" and p.get("supersedes"):
+            old = p["supersedes"]
+            for n, ln in enumerate(lines):
+                if ln == old:
+                    lines[n] = f"<!-- superseded {stamp} by dream: {ln} -->"
+                    break
+        # The line carries [synthesised] into the memory file itself, so a later reader cannot
+        # mistake an inferred statement for an observed one.
+        lines.append(f"- [synthesised {stamp}] {p['quote']}")
+        applied.append((i, p["action"], target.name))
+
+    for target, lines in touched.items():
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    print(f"applied {len(applied)} proposal(s):")
+    for i, action, name in applied:
+        print(f"  {i}. {action} -> {name}")
+    print("append-only: nothing was deleted; superseded lines are commented, not removed.")
     return 0
 
 
@@ -465,7 +714,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="dream", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", nargs="?", default="run",
-                    choices=["run", "status", "apply", "selftest"])
+                    choices=["run", "status", "apply", "selftest", "install-task"])
     ap.add_argument("spec", nargs="?", default="", help="apply: 1,3 or all")
     ap.add_argument("--projects", default=str(DEFAULT_PROJECTS))
     ap.add_argument("--memory", default=str(DEFAULT_MEMORY))
@@ -474,12 +723,16 @@ def main() -> int:
     ap.add_argument("--exclude-session", default=None)
     ap.add_argument("--limit", type=int, default=10)
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--task-state-json", default=None,
+                    help="inject scheduler state (proves the missed-run arms)")
+    ap.add_argument("--print-only", action="store_true")
+    ap.add_argument("--at", default="03:00")
     a = ap.parse_args()
     if a.selftest:
         a.command = "selftest"
     try:
-        return {"run": cmd_run, "status": cmd_status,
-                "apply": cmd_apply, "selftest": cmd_selftest}[a.command](a)
+        return {"run": cmd_run, "status": cmd_status, "apply": cmd_apply,
+                "selftest": cmd_selftest, "install-task": cmd_install_task}[a.command](a)
     except Exception as exc:  # noqa: BLE001 - a crash must not masquerade as "nothing to propose"
         print(f"dream could not complete: {exc}", file=sys.stderr)
         print("No record was written. status will report did-not-run, which is correct.",

@@ -37,6 +37,10 @@ Exit codes:
 Bytes in, bytes out: line endings are preserved, so this will not renormalise a file whose
 blob is mixed. See the .gitattributes note in Pi-Dev-Ops for why that matters.
 """
+# PEP 604 (`str | None`) is evaluated at def-time on 3.9, so this file crashed at import
+# under the macOS system python3 that its own `#!/usr/bin/env python3` shebang selects.
+from __future__ import annotations
+
 import argparse
 import ast
 import re

@@ -110,6 +110,26 @@ Three habits that catch all five:
 - **Assert the scan did work**: blobs read > 0, files scanned > 0, paths exercised > 0. A
   checker that examined nothing must fail, not pass.
 
+## A page is not a surface — what it NEEDS is classified separately
+
+**A control that enumerates documents has not enumerated the surface.** Walk the route tree and
+you have found pages and endpoints. What each one needs in order to *work* — its bundle, its
+styles, its data calls — is classified by a different rule, usually a path prefix. A change to
+paths moves those across a security boundary without touching the document, and the control
+stays green because everything it asserts about the document is still true.
+
+**It presents as broken, not blocked**, which is what makes it expensive. A blocked page sends
+you to the auth config. A page that renders unstyled, whose bundle 302s, sends you to the CDN,
+the build, the deploy — the investigation starts in the wrong system entirely.
+
+*2026-08-04, Pi-Dev-Ops.* Setting `assetPrefix` for a multi-zone move put every `/_next/*` URL
+inside `/command-centre`, a protected prefix. The **public** login page's own CSS and JS were
+then answered with a redirect to login. Twenty-two auth assertions stayed green; not one probed
+an asset path.
+
+**Ask of any path-prefix rule: what else did that prefix just capture?** Probe one of those, and
+probe a near-miss — `/_nextdoor`, or `?ref=/_next/x` — so the boundary is asserted, not assumed.
+
 ## Test fixtures generate secret-shaped values; they never write them as literals
 
 A secrets scanner **cannot tell a fixture from a credential by reading it.** That is correct

@@ -30,6 +30,7 @@ it go red on purpose and watch it.
 | 5 | **Observed-not-proven security** | "0 leak" seen once, in geometry where a leak could not show | rebuild fixture with tenants interleaved; run via signed JWT + real role; assert exact id-set |
 | 6 | **Vacuous control** | "I broke it and the check caught it" — but the thing you broke was never there | assert the PRECONDITION first (below) |
 | 7 | **Misaimed instrument** | "I searched, found nothing, and proved my search works" | a scope failure → [`control-scope`](../control-scope/SKILL.md) |
+| 8 | **Answered by the guard** | a real, confident answer from a path that never touched the subject | craft the input to PASS the guard; if the two states now differ, the old probe was measuring the guard |
 
 ## 6 in full — verify the precondition before trusting the control
 
@@ -109,6 +110,31 @@ Three habits that catch all five:
 - **Never measure an exit code through a pipe.** `cmd > file; echo $?`, never `cmd | head`.
 - **Assert the scan did work**: blobs read > 0, files scanned > 0, paths exercised > 0. A
   checker that examined nothing must fail, not pass.
+
+## A control must REACH the code path that would reveal the defect
+
+Sharper than "the reassuring field cannot fail", and a different fault. Here the control
+**ran**, returned a **real** answer, and answered a **different question** — because the
+subject sits behind a guard that replies first.
+
+*2026-08-04, DR-NRPG.* A watcher decided `webhook_secret_configured` from "HTTP 400 mentioning
+signature". The handler validates the signature *header* before it reads
+`STRIPE_WEBHOOK_SECRET`, so an unsigned request is answered by the guard, not by the thing
+being measured — and gets that 400 whether the secret exists or not. The field read `true` for
+every run the watcher had ever made. It was false.
+
+**The discriminating fixture is a PAIR, and it belongs on the live endpoint, not in a file:**
+
+    unsigned            ->  400 "Missing Stripe signature"        <- the guard talking
+    signed-but-invalid  ->  500 "Missing STRIPE_WEBHOOK_SECRET"   <- the subject talking
+
+Same endpoint, same second, opposite verdicts. Craft the input so it **passes the guard and
+fails at the subject**. If both states still produce the same response, the probe cannot see
+the subject and owes you *undetermined* — not a verdict.
+
+**Ask of any probe: what is the first thing that could answer this, and is it the thing I am
+asking about?** Ordering decides who replies — header before secret, auth before handler,
+validation before write — and the earliest replier wins.
 
 ## A page is not a surface — what it NEEDS is classified separately
 

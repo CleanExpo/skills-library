@@ -134,6 +134,27 @@ reported as such rather than credited to the mutation. The file is restored byte
 in a `finally`, so it will not renormalise line endings. Do not open-code a
 mutate-run-restore loop; that is the exact shape that failed.
 
+### A COUNTING PROBE NEEDS A KNOWN-N FIXTURE, NOT A NON-EMPTY ASSERTION
+
+`mutate-assert.py` cannot catch this class, and that is the point: it proves a probe **found
+something**. It cannot prove the probe is **counting the right thing**. The target matches, the
+output is non-empty, the control fires — and the number is still wrong.
+
+Every instance returned a plausible, specific number that nobody had a known-correct value to
+compare against:
+
+| probe | reported | actual | mechanism |
+|---|---|---|---|
+| `grep -c $'\r' f` | 120 / 53 / 83 | 0 | `$'\r'` did not expand → `grep -c ''` matches every line, so the counts were file *lengths* |
+| `find -maxdepth 4` | 146 | 1,021 | depth cap silently truncated the walk |
+| `MANIFEST*` glob | 83 | 19 | matched a JSON schema that was not the skills manifest |
+
+**The rule: before believing a count, plant a fixture whose N you chose, and assert the probe
+returns exactly that N.** Three CRLF lines → expect 3. Nine files at depth 6 → expect 9. If the
+probe cannot see the planted fixture, every number it has ever produced is uninterpreted.
+
+A count is a measurement. `> 0` is not a calibration.
+
 ## A DEFAULT BRANCH IS THE UNTESTED BRANCH
 
 When a parameter has a fallback, tests supply the parameter. The default path is the one

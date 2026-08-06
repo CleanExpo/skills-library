@@ -464,6 +464,26 @@ def t17_own_sync_commit_still_pushes(tmp: Path) -> None:
         "T17: the foreign-commit guard is over-reaching and blocked the script's own sync commit")
 
 
+def t18_powershell_holds_foreign_commits_before_pushing(tmp: Path) -> None:
+    """Windows must carry the same non-sync-commit guard as macOS/Linux.
+
+    No live Windows box is reachable from this environment (no pwsh, no
+    Task Scheduler host, no documented remote access in connections.md), so
+    this is a structural proof, same contract as T6/T7/T11: the guard that
+    matches commit subjects against the chore(sync) pattern and skips before
+    ever reaching `git push` must exist and be correctly ordered relative to
+    the push line. Native end-to-end execution is run on Windows itself.
+    """
+    del tmp
+    source = POWERSHELL_SCRIPT.read_text()
+    guard = source.find(r"-notmatch '^chore\(sync\): .* auto-sync '")
+    held_skip = source.find("non-sync commit(s) ahead of origin/main")
+    push = source.find("git push origin main")
+    assert 0 <= guard < held_skip < push, (
+        "T18: PowerShell's foreign-commit guard is missing or does not "
+        "precede the push line — a non-sync commit on main could still ship")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -478,7 +498,8 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t14_hold_stops_the_sync_and_a_stale_hold_does_not_wedge_it,
          t15_global_pre_push_hook_blocks_the_test_remote,
          t16_foreign_commit_on_main_is_not_auto_pushed,
-         t17_own_sync_commit_still_pushes)
+         t17_own_sync_commit_still_pushes,
+         t18_powershell_holds_foreign_commits_before_pushing)
 
 
 

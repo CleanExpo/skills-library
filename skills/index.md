@@ -1,6 +1,6 @@
 ---
 type: skill-index
-updated: 2026-07-29
+updated: 2026-08-06
 ---
 
 # Skills Index — Pure-Doc Router
@@ -62,6 +62,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
 | "/build-tournament" / "compete mode" / "tournament this build" / high-stakes page/component/app where contestants should compete (creative-variant briefs stay with `output-tournament`) | `build-tournament` |
+| "/gauntlet-loop" / "gauntlet this" / "loop until it beats X" / want a paste-ready prompt that holds a fresh session to a real named bar (upstream of the build; `build-tournament` runs the contest itself) | `gauntlet-loop` |
 | "/inbox-triage" / "triage my inbox" / "morning email pass" / "what's in my email" | `inbox-triage` |
 | "/daily-intel-brief" / "morning brief" / "what moved overnight" / "what's trending in {domain} today" | `daily-intel-brief` |
 | "/content-cascade" / "repurpose this video into posts" / "cascade the new {brand} video" / video→blog/LinkedIn/X | `content-cascade` |

@@ -48,6 +48,12 @@ GH_EXPLICIT_REPO = re.compile(
 GH_REPO_ASSIGN = re.compile(
     r"(?:^|[\s;&|])(?:env\s+)?GH_REPO=(?:\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
 )
+# File-descriptor redirections (`2>&1`, `>&2`, `&>log`, `2>&-`) contain `&`, which shlex's
+# punctuation_chars treats as a command separator. Left alone they split a single command into
+# multiple segments and every release check below then misreads it as a compound command.
+# Stripped before lexing; this can only ever remove characters, so a real `&&`/`&` separator
+# survives and the gate still fails closed.
+FD_REDIRECT = re.compile(r"\d*[<>]&(?:\d+-?|-)|&>>?")
 GIT_TARGET_OVERRIDE = re.compile(
     r"(?:^|[\s;&|])(?:env\s+)?(?:GIT_DIR|GIT_WORK_TREE)=(?:\"[^\"]+\"|'[^']+'|[^\s;&|]+)"
     r"|\bgit\b(?:(?![;&|]).)*?--(?:git-dir|work-tree)(?:=|\s+)\S+"
@@ -95,7 +101,7 @@ def is_release_command(command: str) -> bool:
 
 def shell_segments(command: str) -> list[list[str]]:
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+        lexer = shlex.shlex(FD_REDIRECT.sub(" ", command), posix=True, punctuation_chars=";&|")
         lexer.whitespace_split = True
         lexer.commenters = ""
         tokens = list(lexer)
@@ -127,6 +133,22 @@ def gh_pr_action(tokens: list[str]) -> str | None:
 
 def literal_gh_pr_actions(command: str) -> list[str | None]:
     return [action for tokens in shell_segments(command) if (action := gh_pr_action(tokens)) is not None]
+
+
+def is_push_invocation(command: str) -> bool:
+    """True when the command really invokes `git push`.
+
+    `GIT_PUSH` is a cheap prefilter that also matches the word "push" inside a quoted commit
+    message, which used to route ordinary `git commit` calls into the release path and block
+    them. Confirm at token level. If lexing failed (empty segments) keep the regex verdict so
+    an unparseable command still fails closed.
+    """
+    if not GIT_PUSH.search(command):
+        return False
+    segments = shell_segments(command)
+    if not segments:
+        return True
+    return any("git" in tokens and "push" in tokens for tokens in segments)
 
 
 def release_targets(command: str, default: str | None = None) -> list[str | None]:
@@ -387,14 +409,15 @@ def hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
-    if not GIT_PUSH.search(command) and not has_gh_release:
+    is_push = is_push_invocation(command)
+    if not is_push and not has_gh_release:
         return 0
     if has_gh_release and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command) or os.environ.get("GH_REPO")
     ):
         sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
         return 2
-    if GIT_PUSH.search(command) and (
+    if is_push and (
         GIT_TARGET_OVERRIDE.search(command) or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")
     ):
         sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
@@ -403,7 +426,12 @@ def hook() -> int:
         default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
-            raise ValueError("release command must target exactly one explicit repository context")
+            raise ValueError(
+                "release command must target exactly one explicit repository context "
+                f"(parsed {len(shell_segments(command))} command segment(s) from "
+                f"{command.strip()!r}). Run the release action as a single unchained command, "
+                "e.g. `git -C <repo> push`."
+            )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
         # Vault exemption: brain-1 is a direct-to-main Obsidian docs repo, not a PR-flow code

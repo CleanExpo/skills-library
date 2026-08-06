@@ -316,5 +316,67 @@ class GateTests(unittest.TestCase):
             self.assertIn("relative global core.hooksPath", result.stderr)
 
 
+REPO = "/tmp/some-repo"
+
+
+class CommandClassificationTests(unittest.TestCase):
+    """Regression cover for 06/08/2026: a trailing `2>&1` split one command into two segments,
+    so every real push was rejected as a compound command; and the word "push" inside a quoted
+    commit message routed ordinary commits into the release path and blocked them too."""
+
+    def test_redirections_do_not_split_a_single_command(self):
+        for command in (
+            "git push 2>&1",
+            "git push origin feature 2>&1",
+            "git push --set-upstream origin feature 2>&1",
+            "git push > /tmp/out.log 2>&1",
+            "git push &> /tmp/out.log",
+            "git push 2>&-",
+            f"git -C {REPO} push 2>&1",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(len(gate.shell_segments(command)), 1)
+                self.assertEqual(len(gate.release_targets(command, REPO)), 1)
+
+    def test_chained_commands_still_yield_no_target(self):
+        for command in (
+            "cd /tmp && git push",
+            "git push && gh pr merge 1",
+            'git commit -m "x" && git push origin main',
+            "git push | tee log",
+            "git push; gh pr create",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(gate.release_targets(command, REPO), [])
+
+    def test_quoted_push_in_a_commit_message_is_not_a_push(self):
+        for command in (
+            'git commit -m "never auto-push a non-sync commit"',
+            'git -C /tmp commit -m "only sync commits may be auto-pushed" 2>&1',
+            'git commit -m "guard the git push line in the script"',
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(gate.is_push_invocation(command))
+        # The regex prefilter really does match these, so the token check is what saves them.
+        self.assertTrue(gate.GIT_PUSH.search('git commit -m "never auto-push a commit"'))
+        self.assertTrue(gate.GIT_PUSH.search('git commit -m "guard the git push line"'))
+
+    def test_real_pushes_are_still_detected(self):
+        for command in (
+            "git push",
+            "git push origin feature 2>&1",
+            f"git -C {REPO} push",
+            'git commit -m "x" && git push origin main',
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(gate.is_push_invocation(command))
+
+    def test_unlexable_command_fails_closed_as_a_push(self):
+        command = 'git push "unterminated'
+        self.assertEqual(gate.shell_segments(command), [])
+        self.assertTrue(gate.is_push_invocation(command))
+        self.assertEqual(gate.release_targets(command, REPO), [])
+
+
 if __name__ == "__main__":
     unittest.main()

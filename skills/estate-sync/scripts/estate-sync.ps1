@@ -97,8 +97,29 @@ if ($LASTEXITCODE -ne 0) {
   git commit --quiet -m ("chore(sync): {0} auto-sync {1}" -f $env:COMPUTERNAME, (Get-Date -Format 'dd/MM/yyyy HH:mm:ss')) 2>> $log
   Log 'committed local changes'
 }
-$ahead = git log origin/main..main --oneline 2>$null
-if ($ahead) {
+# skills-library is exempted from the pr-release-gate receipt requirement itself
+# (pr_release_gate.py, commit b3e01d9, 19/07/2026: "automation-synced sync repo").
+# That exemption is about not requiring the heavyweight PR+independent-review
+# machinery for THIS repo's routine housekeeping - it is not a licence for this
+# timer to ship a deliberate commit an interactive session left on main mid-decision.
+# Only this script's OWN auto-sync commits (pure machine-state drift, decided by
+# nobody, reviewed by nothing) are safe to push unattended. Mirrors estate-sync.sh.
+$ahead = @(git log origin/main..main --format='%H%x09%s' 2>$null)
+if ($LASTEXITCODE -ne 0) { Log 'FAIL: could not enumerate commits ahead of origin/main'; exit 1 }
+if ($ahead.Count -gt 0) {
+  $held = $false
+  foreach ($line in $ahead) {
+    $parts = $line -split "`t", 2
+    if ($parts.Count -lt 2) { continue }
+    if ($parts[1] -notmatch '^chore\(sync\): .* auto-sync ') {
+      Log ("  held: {0} {1}" -f $parts[0].Substring(0, 12), $parts[1])
+      $held = $true
+    }
+  }
+  if ($held) {
+    Log 'skip: non-sync commit(s) ahead of origin/main - a session must push these deliberately; auto-push skipped'
+    exit 0
+  }
   git push origin main --quiet 2>> $log
   if ($LASTEXITCODE -eq 0) { Log 'pushed to origin/main' } else { Log 'FAIL: push (retry next cycle)'; exit 1 }
 }

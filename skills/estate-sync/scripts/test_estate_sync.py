@@ -422,6 +422,48 @@ def t15_global_pre_push_hook_blocks_the_test_remote(tmp: Path) -> None:
         f"narrowed. Restore the fixture to push-based seeding and delete this test. out={out}")
 
 
+def t16_foreign_commit_on_main_is_not_auto_pushed(tmp: Path) -> None:
+    """The bug this guard exists for, reproduced.
+
+    On 06/08/2026 an interactive session's `git commit` landed directly on local
+    main (should have gone to a feature branch) and the next 15-minute cycle
+    pushed it to origin unattended, with zero review, before the session had
+    decided how to release it. skills-library is exempt from the receipt-based
+    pr-release-gate itself (deliberately, per pr_release_gate.py) — but that
+    exemption is about not requiring the heavyweight PR machinery for routine
+    housekeeping, not a licence for this cron to ship any commit it happens to
+    find sitting on main. Only the script's own chore(sync) commits may be
+    auto-pushed; anything else must wait for a human/session to push it.
+    """
+    repo, origin = _make_estate(tmp)
+    origin_head_before = _git(origin, "rev-parse", "main")
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# a session's deliberate change\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "feat(demo): a deliberate change a session made directly on main")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert result.returncode == 0, f"T16: guard should skip cleanly, not fail. log={log[-400:]}"
+    assert _git(origin, "rev-parse", "main") == origin_head_before, (
+        "T16: a non-sync commit on local main was auto-pushed to origin unattended")
+    assert "non-sync commit" in log, f"T16: the skip was silent. log={log[-400:]}"
+    assert "ok: in sync" not in log, (
+        f"T16: a held foreign commit was falsely reported in-sync. log={log[-400:]}")
+
+
+def t17_own_sync_commit_still_pushes(tmp: Path) -> None:
+    """POSITIVE CONTROL for T16. Without it, a guard that skips every push would pass T16
+    trivially — this proves the guard still lets the script's own housekeeping through."""
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "demo" / "NEW.md").write_text("# new skill\n")
+
+    _run_sync(repo)
+
+    assert "skills/demo/NEW.md" in _pushed_files(origin), (
+        "T17: the foreign-commit guard is over-reaching and blocked the script's own sync commit")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -434,7 +476,9 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t12_github_unstage_failure_is_non_green,
          t13_recent_edit_is_not_swept_into_a_sync_commit,
          t14_hold_stops_the_sync_and_a_stale_hold_does_not_wedge_it,
-         t15_global_pre_push_hook_blocks_the_test_remote)
+         t15_global_pre_push_hook_blocks_the_test_remote,
+         t16_foreign_commit_on_main_is_not_auto_pushed,
+         t17_own_sync_commit_still_pushes)
 
 
 

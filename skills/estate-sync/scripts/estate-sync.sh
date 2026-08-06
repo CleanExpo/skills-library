@@ -160,7 +160,40 @@ if ! git diff --cached --quiet; then
   git commit --quiet -m "chore(sync): $(hostname -s) auto-sync $(ts)" 2>>"$LOG"
   log "committed local changes"
 fi
-if [ -n "$(git log origin/main..main --oneline 2>/dev/null)" ]; then
+
+# skills-library is exempted from the pr-release-gate receipt requirement itself
+# (pr_release_gate.py, commit b3e01d9, 19/07/2026: "automation-synced sync repo").
+# That exemption is about not requiring the heavyweight PR+independent-review
+# machinery for THIS repo's routine housekeeping — it is not a licence for this
+# timer to ship a deliberate commit an interactive session left on main mid-decision.
+# Only this script's OWN auto-sync commits (pure machine-state drift, decided by
+# nobody, reviewed by nothing) are safe to push unattended. Any other commit ahead
+# of origin/main was authored by a session that made a choice — branch it, PR it,
+# push it themselves — and this cron is not that choice.
+# Concrete: on 06/08/2026 an interactive session's own `git commit` landed on local
+# main and this script pushed it to origin within one 15-minute cycle, with no
+# review of any kind, before the session had decided how to release it.
+AHEAD=$(git log origin/main..main --format='%H%x09%s' 2>>"$LOG")
+if [ $? -ne 0 ]; then
+  log "FAIL: could not enumerate commits ahead of origin/main"
+  exit 1
+fi
+if [ -n "$AHEAD" ]; then
+  HELD=0
+  while IFS=$'\t' read -r sha subject; do
+    [ -z "$sha" ] && continue
+    case "$subject" in
+      "chore(sync): "*" auto-sync "*) ;;
+      *)
+        log "  held: ${sha:0:12} $subject"
+        HELD=1
+        ;;
+    esac
+  done <<< "$AHEAD"
+  if [ "$HELD" -eq 1 ]; then
+    log "skip: non-sync commit(s) ahead of origin/main — a session must push these deliberately; auto-push skipped"
+    exit 0
+  fi
   if git push origin main --quiet 2>>"$LOG"; then
     log "pushed to origin/main"
   else

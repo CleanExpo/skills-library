@@ -18,6 +18,11 @@ You are not doing the work. You are writing the prompt that makes another agent 
 
 If they say run it, you become the lead agent and follow the prompt you just wrote.
 
+**Pair mode.** If they want the Claude Desktop app and the Claude CLI both grinding at once on
+separate projects, dispatch `gauntlet-pair` instead — it emits a surface-shaped prompt for each,
+claims a project per surface so they cannot overlap, and exits on 100% AAA+ rather than a single
+blind win.
+
 ## The bar is the whole trick
 
 Everything else in a gauntlet loop is scaffolding. The loop only produces quality if the thing it compares against is real.

@@ -302,6 +302,81 @@ def t10_concurrent_write_is_not_clobbered() -> None:
             "t10: the concurrent writer's change was lost")
 
 
+def _scan_over(paths):
+    """Run main() against an explicit file list, restoring the real finder after."""
+    real_finder = R.find_hook_files
+    R.find_hook_files = lambda: iter(paths)
+    try:
+        return R.main()
+    finally:
+        R.find_hook_files = real_finder
+
+
+def t11_wrong_shape_json_does_not_abort_the_scan() -> None:
+    """Valid JSON that does not match the hooks schema must not end the scan.
+
+    Codex P1 #2, reproduced 2026-08-08: an entry that was a string made
+    `(entry or {}).get` raise AttributeError. main() had no per-file guard, so the
+    whole scan died on the first such file — and the __main__ wrapper turned that
+    abort into exit 0, so bootstrap reported success while every later file was
+    never examined. t6 only covers SYNTACTICALLY invalid JSON and cannot see this.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        shapes = {
+            "a-entry-is-string.json": {"hooks": {"PostToolUse": ["not a dict"]}},
+            "b-hook-is-string.json": {"hooks": {"PostToolUse": [{"hooks": ["not a dict"]}]}},
+            "c-top-is-list.json": ["top level is a list"],
+        }
+        paths = []
+        for name, doc in shapes.items():
+            p = tmp / name
+            p.write_text(json.dumps(doc))
+            paths.append(p)
+        defective = tmp / "z-defective.json"
+        defective.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        paths.append(defective)
+
+        _scan_over(paths)
+
+        got = json.loads(defective.read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert got == R.GUARDED, (
+            "t11: a malformed-but-valid hooks file aborted the scan, so the defective "
+            "file after it was left unguarded while bootstrap reported success")
+
+
+def t12_one_failing_file_does_not_end_the_scan() -> None:
+    """An unexpected error on one file must cost that file only.
+
+    Separate from t11: t11 proves the shapes no longer raise; this proves the
+    fault-isolation itself works for anything that still does. Without it the
+    `except` branch is never exercised and cannot be trusted.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        boom = tmp / "boom.json"
+        boom.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        later = tmp / "later.json"
+        later.write_text(json.dumps(hooks_doc(UNGUARDED)))
+
+        real_repair = R.repair
+
+        def repair_that_explodes(path):
+            if path.name == "boom.json":
+                raise RuntimeError("simulated unexpected failure")
+            return real_repair(path)
+
+        R.repair = repair_that_explodes
+        try:
+            _scan_over([boom, later])
+        finally:
+            R.repair = real_repair
+
+        got = json.loads(later.read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert got == R.GUARDED, (
+            "t12: a raising file ended the scan; the file after it was never repaired")
+
+
 TESTS = [
     t1_detects_the_defect,
     t2_does_not_flag_the_innocent,
@@ -313,6 +388,8 @@ TESTS = [
     t8_symlink_is_preserved_and_canonical_repaired,
     t9_file_mode_is_preserved,
     t10_concurrent_write_is_not_clobbered,
+    t11_wrong_shape_json_does_not_abort_the_scan,
+    t12_one_failing_file_does_not_end_the_scan,
 ]
 
 

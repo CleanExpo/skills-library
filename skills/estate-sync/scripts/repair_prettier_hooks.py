@@ -105,11 +105,21 @@ def repair(path):
         print(f"note: {target} could not be stat'd, left untouched ({err})")
         return 0
     changed = 0
-    for event, entries in (data.get("hooks") or {}).items():
+    # Every level is shape-checked. A hooks.json can be VALID JSON and still not match
+    # the schema — an entry that is a string made `(entry or {}).get` raise
+    # AttributeError, which aborted the entire scan (Codex P1 #2, reproduced
+    # 2026-08-08). Skipping a malformed entry is right: this script's job is to remove
+    # one specific defect, not to validate someone else's hooks file.
+    hooks_root = data.get("hooks") if isinstance(data, dict) else None
+    for event, entries in (hooks_root or {}).items() if isinstance(hooks_root, dict) else ():
         if not isinstance(entries, list):
             continue
         for entry in entries:
-            for hook in (entry or {}).get("hooks") or []:
+            if not isinstance(entry, dict):
+                continue
+            for hook in entry.get("hooks") or []:
+                if not isinstance(hook, dict):
+                    continue
                 if needs_repair(hook.get("command")):
                     hook["command"] = GUARDED
                     changed += 1
@@ -153,11 +163,24 @@ def repair(path):
 def main():
     total = 0
     files = 0
+    failed = 0
+    # Fault-isolate PER FILE. Without this, one unexpected error aborted the whole
+    # scan and the __main__ wrapper below converted that abort into exit 0 — so
+    # bootstrap reported success while every file after the bad one was never even
+    # looked at. Fail-open is deliberate here (a repair must never break bootstrap),
+    # but SILENT fail-open was the defect. One bad file now costs exactly that file.
     for path in find_hook_files():
         files += 1
-        total += repair(path)
+        try:
+            total += repair(path)
+        except Exception as err:  # noqa: BLE001 — one file must not end the scan
+            failed += 1
+            print(f"note: {path} could not be repaired, scan continues ({type(err).__name__}: {err})")
     if total:
         print(f"prettier-hook-guard: repaired {total} command(s) across {files} file(s)")
+    if failed:
+        # Loud on purpose: a skipped file is a file still carrying the defect.
+        print(f"prettier-hook-guard: {failed} of {files} file(s) FAILED and were left unrepaired")
     return 0
 
 

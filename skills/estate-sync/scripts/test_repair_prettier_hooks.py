@@ -672,6 +672,50 @@ def t19_concurrent_permission_change_is_not_reverted() -> None:
             "the stale pre-repair snapshot")
 
 
+def t20_scan_root_swapped_before_it_is_opened_is_refused() -> None:
+    """The descent is only as trustworthy as the descriptor it starts from.
+
+    Review 2026-08-09 (P1): t18 pinned the component descent, but the SCAN ROOT was
+    still opened by name without O_NOFOLLOW. Renaming the root and dropping a symlink
+    to an outside directory in its place redirected the whole repair off the declared
+    surface in one move — race_fired=True, outside_repaired=True. Distinct from t18:
+    that swap happens after the dirfd exists, this one before it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        root, outside = tmp / "scan-root", tmp / "outside"
+        root.mkdir()
+        outside.mkdir()
+        path = root / "hooks.json"
+        decoy = outside / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        decoy.write_text(json.dumps(hooks_doc(UNGUARDED)))
+
+        real_open, fired = R.os.open, {"n": 0}
+
+        def open_after_swapping_the_root(*a, **k):
+            # Swap immediately before the very first open — the root open, which is
+            # what establishes the trusted descriptor.
+            fired["n"] += 1
+            if fired["n"] == 1:
+                os.rename(root, tmp / "scan-root-moved")
+                root.symlink_to(outside)
+            return real_open(*a, **k)
+
+        R.os.open = open_after_swapping_the_root
+        try:
+            with scan_root(root):
+                R.repair(path)
+        finally:
+            R.os.open = real_open
+
+        assert fired["n"] >= 1, "t20: the root open never happened; the race never fired"
+        outside_cmd = json.loads(decoy.read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert outside_cmd == UNGUARDED, (
+            "t20: a scan root swapped to a symlink before it was opened redirected the "
+            "repair onto a file outside the scan roots")
+
+
 TESTS = [
     t1_detects_the_defect,
     t2_does_not_flag_the_innocent,
@@ -692,6 +736,7 @@ TESTS = [
     t17_no_temp_files_are_left_behind,
     t18_ancestor_swapped_after_the_check_cannot_redirect_the_repair,
     t19_concurrent_permission_change_is_not_reverted,
+    t20_scan_root_swapped_before_it_is_opened_is_refused,
 ]
 
 

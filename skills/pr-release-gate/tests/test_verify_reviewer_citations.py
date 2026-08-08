@@ -241,6 +241,46 @@ def t15_non_ascii_quoted_path_can_anchor_a_genuine_finding() -> None:
         "t15: a genuine finding under a non-ASCII path was rejected")
 
 
+def t16_combining_mark_does_not_open_a_boundary() -> None:
+    """P1 (review 2026-08-09) — `\\w` does not match a combining mark.
+
+    In the decomposed form of `café_call` the fabricated fragment `cafe` is followed
+    by U+0301, which `\\w` calls a non-word character — so the fragment looked like it
+    ended on a token boundary and the CLI accepted it. Reopening the exact
+    false-accept t13 closes, through a valid non-ASCII identifier.
+    """
+    decomposed = "café_call"
+    assert decomposed.isidentifier(), "t16: fixture is not a real identifier"
+    diff = diff_for("app.py", [f"    result = {decomposed}(user_input)"])
+    assert run_cli(finding("app.py", "cafe"), diff) == 2, (
+        "t16: a fragment ending just before a combining mark anchored")
+    assert run_cli(finding("app.py", decomposed), diff) == 0, (
+        "t16: the genuine whole identifier was rejected")
+
+
+def t17_all_non_ascii_identifier_anchors() -> None:
+    """P1 (review 2026-08-09) — the specificity rule was ASCII-only.
+
+    `[A-Za-z_][A-Za-z0-9_]{2,}` found no identifier in `危险调用`, so a complete,
+    specific citation was reported as naming nothing and the blocker was discarded
+    unread. The false-REJECT direction: it erases real findings.
+    """
+    diff = diff_for("app.py", ["    result = 危险调用(user_input)"])
+    assert run_cli(finding("app.py", "危险调用"), diff) == 0, (
+        "t17: a genuine all-non-ASCII identifier citation was rejected")
+
+
+def t18_mid_identifier_fragment_of_a_unicode_identifier_is_rejected() -> None:
+    """Widening the alphabet must not widen the false-accept surface with it.
+
+    Recognising Unicode identifiers is only safe if the boundary rule speaks the same
+    alphabet — otherwise a slice of a CJK identifier becomes the new "dan".
+    """
+    diff = diff_for("app.py", ["    result = 危险调用(user_input)"])
+    assert run_cli(finding("app.py", "危险调"), diff) == 2, (
+        "t18: a mid-identifier slice of a Unicode identifier anchored")
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -257,6 +297,9 @@ TESTS = [
     t13_mid_identifier_fragments_are_rejected,
     t14_boundary_respecting_fragments_still_anchor,
     t15_non_ascii_quoted_path_can_anchor_a_genuine_finding,
+    t16_combining_mark_does_not_open_a_boundary,
+    t17_all_non_ascii_identifier_anchors,
+    t18_mid_identifier_fragment_of_a_unicode_identifier_is_rejected,
 ]
 
 

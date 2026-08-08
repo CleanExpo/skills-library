@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import unicodedata
 
 
 def norm(s: str) -> str:
@@ -142,8 +143,28 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
 # citation as a reviewer can give (review 2026-08-09). Specificity, not length: a
 # fragment anchors when it contains an identifier of at least three characters, so
 # `os.system(` qualifies via `system` while "a", "}", "()" and "  " do not.
-_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+# Both rules must speak the SAME alphabet, and it is Unicode, not ASCII.
+#
+# `[A-Za-z_][A-Za-z0-9_]{2,}` rejected `危险调用` as "naming nothing" — a complete,
+# specific Python identifier discarded unread, the false-REJECT direction (review
+# 2026-08-09, P1). `[^\W\d]` is a word character that is not a digit, i.e. any Unicode
+# letter or underscore, so a non-ASCII identifier qualifies on the same terms an ASCII
+# one does.
+_IDENTIFIER = re.compile(r"[^\W\d]\w{2,}")
 _WORD = re.compile(r"\w")
+
+
+def _is_word_char(ch: str) -> bool:
+    """Word character for boundary purposes, INCLUDING combining marks.
+
+    `\\w` does not match a combining mark, so in the decomposed form of `café_call`
+    the fabricated fragment `cafe` appeared to end on a boundary — the next character
+    is U+0301, which `\\w` calls a non-word character. The real CLI accepted it
+    (review 2026-08-09, P1): the same false-accept class the boundary rule was added
+    to close, reachable again through a valid non-ASCII identifier. A mark is part of
+    the grapheme it follows, so it must count as inside a token.
+    """
+    return bool(_WORD.match(ch)) or unicodedata.category(ch).startswith("M")
 
 
 def _fragment_anchors(quoted: str, line: str) -> bool:
@@ -163,8 +184,10 @@ def _fragment_anchors(quoted: str, line: str) -> bool:
     start = line.find(quoted)
     while start != -1:
         end = start + len(quoted)
-        left_ok = not (_WORD.match(quoted[0]) and start > 0 and _WORD.match(line[start - 1]))
-        right_ok = not (_WORD.match(quoted[-1]) and end < len(line) and _WORD.match(line[end]))
+        left_ok = not (_is_word_char(quoted[0]) and start > 0
+                       and _is_word_char(line[start - 1]))
+        right_ok = not (_is_word_char(quoted[-1]) and end < len(line)
+                        and _is_word_char(line[end]))
         if left_ok and right_ok:
             return True
         start = line.find(quoted, start + 1)

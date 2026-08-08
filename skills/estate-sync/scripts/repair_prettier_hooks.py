@@ -114,9 +114,28 @@ def _confined_parent_fd(target: Path):
             relative = target.relative_to(root_resolved)
         except (ValueError, OSError):
             continue
+        # O_NOFOLLOW on the ROOT too. Protecting the component descent while opening
+        # the root itself by name left the whole confinement defeatable in one move:
+        # renaming the root and dropping a symlink to an outside directory in its
+        # place redirected the repair off the surface entirely (review 2026-08-09, P1
+        # — race_fired=True, outside_repaired=True, inside_untouched=True). The
+        # descent is only as trustworthy as the descriptor it starts from.
         try:
-            dfd = os.open(str(root_resolved), os.O_RDONLY | os.O_DIRECTORY)
+            dfd = os.open(str(root_resolved),
+                          os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
+            continue
+        # ...and confirm the descriptor is the directory we resolved, not a
+        # replacement that appeared under the same name. O_NOFOLLOW alone refuses a
+        # symlink; this also refuses a directory swapped in by rename.
+        try:
+            opened, named = os.fstat(dfd), os.stat(str(root_resolved),
+                                                   follow_symlinks=False)
+            if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
+                os.close(dfd)
+                continue
+        except OSError:
+            os.close(dfd)
             continue
         try:
             for part in relative.parts[:-1]:

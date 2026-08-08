@@ -42,6 +42,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "scheduled task" / "cron" / "cron job for Claude" | `curator-scheduled-tasks` |
 | "deploy" / "CI/CD" / "merging PRs" / "tunnel" / "LaunchAgent" | `curator-deployment` |
 | `git push` / `gh pr create` / `gh pr ready` / `gh pr merge` / opening or updating any pull request | `pr-release-gate` |
+| "quality checks failed" / "PR is unstable" / "emoji guard" / "lucide guard" / "au-english" / "check:no-emoji" / "green locally red in CI" / BEFORE any push in RestoreAssist — runs the ~10 extra CI Quality-Checks guards the release-gate recorder misses, so a locally-green branch never opens UNSTABLE | `ci-quality-parity` |
 | "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
 | "grill me" / "interview me" / "stress-test this plan" / "find the rabbit holes" — sketch before code | `grill-me` |

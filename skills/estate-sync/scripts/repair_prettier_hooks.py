@@ -120,17 +120,28 @@ def _confined_parent_fd(target: Path):
         # place redirected the repair off the surface entirely (review 2026-08-09, P1
         # — race_fired=True, outside_repaired=True, inside_untouched=True). The
         # descent is only as trustworthy as the descriptor it starts from.
+        # Snapshot the root's identity BEFORE reopening it. Comparing fstat(dfd) with a
+        # stat() taken afterwards proved nothing: a root replaced by an ordinary
+        # directory before the open is observed identically by both, so the check
+        # agreed with itself and the repair rewrote a hooks.json the scan had never
+        # discovered (review 2026-08-09, P1 — the previous comment here claimed this
+        # case was refused, and it was not). Taking the snapshot first means a swap
+        # landing at the open is a mismatch.
+        #
+        # What this does NOT close: a swap that happens before the snapshot. Detecting
+        # that needs a descriptor for the root's PARENT, which lies outside this
+        # script's declared surface — ROOTS are $HOME and $HOME/Developer.
+        try:
+            named = os.stat(str(root_resolved), follow_symlinks=False)
+        except OSError:
+            continue
         try:
             dfd = os.open(str(root_resolved),
                           os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except OSError:
             continue
-        # ...and confirm the descriptor is the directory we resolved, not a
-        # replacement that appeared under the same name. O_NOFOLLOW alone refuses a
-        # symlink; this also refuses a directory swapped in by rename.
         try:
-            opened, named = os.fstat(dfd), os.stat(str(root_resolved),
-                                                   follow_symlinks=False)
+            opened = os.fstat(dfd)
             if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino):
                 os.close(dfd)
                 continue

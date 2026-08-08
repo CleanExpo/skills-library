@@ -716,6 +716,49 @@ def t20_scan_root_swapped_before_it_is_opened_is_refused() -> None:
             "repair onto a file outside the scan roots")
 
 
+def t21_scan_root_replaced_by_a_directory_is_refused() -> None:
+    """A root swapped for an ordinary DIRECTORY, not a symlink.
+
+    Review 2026-08-09 (P1): O_NOFOLLOW refuses a symlink, and the identity check that
+    was supposed to catch the rest compared fstat(dfd) against a stat() taken
+    AFTERWARDS — so a directory swapped in before the open was observed identically by
+    both and the check agreed with itself. The repair then rewrote a hooks.json the
+    scan had never discovered. The snapshot is now taken before the open, so the two
+    observations straddle the swap instead of both landing after it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        root, impostor = tmp / "scan-root", tmp / "impostor"
+        root.mkdir()
+        impostor.mkdir()
+        path = root / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        (impostor / "hooks.json").write_text(json.dumps(hooks_doc(UNGUARDED)))
+
+        real_open, fired = R.os.open, {"n": 0}
+
+        def open_after_replacing_the_root(*a, **k):
+            fired["n"] += 1
+            if fired["n"] == 1:
+                os.rename(root, tmp / "scan-root-moved")
+                os.rename(impostor, root)  # a real directory, not a link
+            return real_open(*a, **k)
+
+        R.os.open = open_after_replacing_the_root
+        try:
+            with scan_root(root):
+                R.repair(path)
+        finally:
+            R.os.open = real_open
+
+        assert fired["n"] >= 1, "t21: the root open never happened; the race never fired"
+        planted = json.loads((root / "hooks.json").read_text())
+        planted_cmd = planted["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert planted_cmd == UNGUARDED, (
+            "t21: a directory swapped in for the scan root was repaired — an "
+            "unannounced edit of a file the scan never discovered")
+
+
 TESTS = [
     t1_detects_the_defect,
     t2_does_not_flag_the_innocent,
@@ -737,6 +780,7 @@ TESTS = [
     t18_ancestor_swapped_after_the_check_cannot_redirect_the_repair,
     t19_concurrent_permission_change_is_not_reverted,
     t20_scan_root_swapped_before_it_is_opened_is_refused,
+    t21_scan_root_replaced_by_a_directory_is_refused,
 ]
 
 

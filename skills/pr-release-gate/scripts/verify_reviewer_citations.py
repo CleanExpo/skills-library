@@ -22,6 +22,12 @@ def norm(s: str) -> str:
     s = s.replace("‘", "'").replace("’", "'")
     s = s.replace("“", '"').replace("”", '"')
     s = s.replace("‑", "-").replace("–", "-").replace("—", "-")
+    # Canonical composition, both sides. A reviewer quoting the NFC spelling of
+    # `café_call` failed against a diff line holding the canonically equivalent NFD
+    # spelling — visually and semantically the same text, one accepted, one discarded
+    # unread (review 2026-08-09, P1). Normalising here covers both directions, because
+    # every comparison in this file goes through norm().
+    s = unicodedata.normalize("NFC", s)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -136,22 +142,30 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
     return files
 
 
-# A substring quote must NAME something. The single character "a" once anchored
-# against `dangerous_call()` and passed as evidence, which is the opposite of what this
-# script proves. The first fix was a 12-character floor, but a raw length cliff is the
-# wrong instrument: it rejected `os.system(` — 10 characters and about as specific a
-# citation as a reviewer can give (review 2026-08-09). Specificity, not length: a
-# fragment anchors when it contains an identifier of at least three characters, so
-# `os.system(` qualifies via `system` while "a", "}", "()" and "  " do not.
-# Both rules must speak the SAME alphabet, and it is Unicode, not ASCII.
+# SPECIFICITY, and nothing more. This rule exists only to kill degenerate quotes —
+# "a", "}", "()", "  " — that name nothing at all. Every attempt to make it carry more
+# weight has produced a false REJECT, which is the direction that erases real findings:
+# first a 12-character floor (killed `os.system(`), then a required 3-character
+# identifier COMPONENT, which killed `fs.rm(`, `db.tx(` and `io.cp(` — exact, complete
+# member calls whose longest component is two characters (review 2026-08-09, P1).
 #
-# `[A-Za-z_][A-Za-z0-9_]{2,}` rejected `危险调用` as "naming nothing" — a complete,
-# specific Python identifier discarded unread, the false-REJECT direction (review
-# 2026-08-09, P1). `[^\W\d]` is a word character that is not a digit, i.e. any Unicode
-# letter or underscore, so a non-ASCII identifier qualifies on the same terms an ASCII
-# one does.
-_IDENTIFIER = re.compile(r"[^\W\d]\w{2,}")
+# The work of rejecting fabricated fragments belongs to the boundary rule below, which
+# does it structurally rather than by counting. So: three characters, at least one of
+# them a letter, in any alphabet.
+_LETTER = re.compile(r"[^\W\d_]")
+
+
+def _is_specific(quoted: str) -> bool:
+    return len(quoted) >= 3 and bool(_LETTER.search(quoted))
+
+
 _WORD = re.compile(r"\w")
+# ZWNJ (U+200C) and ZWJ (U+200D) are IdentifierPart characters in JavaScript, so
+# `dangerous` sitting in front of one inside `dangerous<ZWNJ>_call` was NOT at a token
+# boundary — but `\w` does not match them, so the fabricated fragment was accepted
+# (review 2026-08-09, P1). Same class as the combining-mark hole, different code point.
+# Written as escapes on purpose: these characters are invisible in a diff.
+_JOINERS = "\u200c\u200d"
 
 
 def _is_word_char(ch: str) -> bool:
@@ -164,7 +178,8 @@ def _is_word_char(ch: str) -> bool:
     to close, reachable again through a valid non-ASCII identifier. A mark is part of
     the grapheme it follows, so it must count as inside a token.
     """
-    return bool(_WORD.match(ch)) or unicodedata.category(ch).startswith("M")
+    return (bool(_WORD.match(ch)) or unicodedata.category(ch).startswith("M")
+            or ch in _JOINERS)
 
 
 def _fragment_anchors(quoted: str, line: str) -> bool:
@@ -198,7 +213,7 @@ def anchors(quoted: str, lines: list[str]) -> bool:
     """True when `quoted` is real evidence about a line in this file's post-image."""
     if any(quoted == norm(l) for l in lines):
         return True  # a whole-line match is always evidence, however short
-    if not _IDENTIFIER.search(quoted):
+    if not _is_specific(quoted):
         return False  # a fragment that names nothing proves nothing
     return any(_fragment_anchors(quoted, norm(l)) for l in lines)
 
@@ -238,10 +253,11 @@ def main() -> int:
             continue
         if anchors(quoted, lines):
             print(f"  ANCHORED   [{sev}] {path}: {quoted[:70]}")
-        elif not _IDENTIFIER.search(quoted):
+        elif not _is_specific(quoted):
             unanchored.append((i, sev, path,
-                               "quoted_line names nothing (no identifier of 3+ characters) and "
-                               "matches no line exactly — quote the expression or the whole line"))
+                               "quoted_line names nothing (needs 3+ characters including a "
+                               "letter) and matches no line exactly — quote the expression "
+                               "or the whole line"))
         else:
             unanchored.append((i, sev, path, "quoted_line is absent from that file's diff"))
 

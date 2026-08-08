@@ -281,6 +281,56 @@ def t18_mid_identifier_fragment_of_a_unicode_identifier_is_rejected() -> None:
         "t18: a mid-identifier slice of a Unicode identifier anchored")
 
 
+def t19_zero_width_joiners_do_not_open_a_boundary() -> None:
+    """P1 (review 2026-08-09) — ZWNJ/ZWJ are IdentifierPart in JavaScript.
+
+    `\\w` does not match U+200C or U+200D, so `dangerous` sitting immediately before one
+    inside a real JS identifier looked like it ended on a boundary and the CLI accepted
+    the fabricated fragment. Same class as the combining-mark hole, different code
+    point — which is why the boundary alphabet, not a list of known cases, is what got
+    fixed.
+    """
+    for joiner in ("‌", "‍"):
+        diff = diff_for("app.js", [f"    dangerous{joiner}_call(userInput)"])
+        assert run_cli(finding("app.js", "dangerous"), diff) == 2, (
+            f"t19: fragment anchored across U+{ord(joiner):04X}")
+
+
+def t20_canonically_equivalent_spellings_match() -> None:
+    """P1 (review 2026-08-09) — matching was not canonically normalised.
+
+    A reviewer quoting the NFC spelling of `café_call` was rejected against a diff line
+    holding the canonically equivalent NFD spelling. The two are the same text by
+    Unicode's own definition; rejecting one discards a real blocker unread. Both
+    directions are covered, because the model may emit either form.
+    """
+    import unicodedata
+    nfc, nfd = unicodedata.normalize("NFC", "café_call"), unicodedata.normalize("NFD", "café_call")
+    assert nfc != nfd, "t20: fixture is not actually a normalisation pair"
+    for quoted, source in ((nfc, nfd), (nfd, nfc)):
+        diff = diff_for("app.py", [f"    result = {source}(user_input)"])
+        assert run_cli(finding("app.py", quoted), diff) == 0, (
+            "t20: a canonically equivalent spelling was rejected")
+
+
+def t21_short_component_member_calls_anchor() -> None:
+    """P1 (review 2026-08-09) — the specificity rule was a length cliff again.
+
+    Requiring one 3+ character identifier COMPONENT rejected `fs.rm(`, `db.tx(` and
+    `io.cp(` — exact, complete member calls that name precisely what a reviewer means.
+    This is the third time this rule has produced a false reject (12-character floor,
+    then 3-character component); the boundary rule now carries the load and this only
+    kills degenerate quotes.
+    """
+    diff = diff_for("app.js", ["    await fs.rm(target)", "    db.tx(run)", "    io.cp(a, b)"])
+    for genuine in ("fs.rm(", "db.tx(", "io.cp("):
+        assert run_cli(finding("app.js", genuine), diff) == 0, (
+            f"t21: the legitimate member call {genuine!r} was rejected")
+    for degenerate in ("a", "}", "()", "  ", "((", "1.2"):
+        assert run_cli(finding("app.js", degenerate), diff) == 2, (
+            f"t21: the degenerate quote {degenerate!r} anchored")
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -300,6 +350,9 @@ TESTS = [
     t16_combining_mark_does_not_open_a_boundary,
     t17_all_non_ascii_identifier_anchors,
     t18_mid_identifier_fragment_of_a_unicode_identifier_is_rejected,
+    t19_zero_width_joiners_do_not_open_a_boundary,
+    t20_canonically_equivalent_spellings_match,
+    t21_short_component_member_calls_anchor,
 ]
 
 

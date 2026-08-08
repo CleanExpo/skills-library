@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""The post-edit Prettier hook guard must actually fire, and must be WIRED.
+
+WHY THIS EXISTS. repair_prettier_hooks.py is a safety control, and on 2026-08-08
+it was found in the state its own docstring warns about: tracked in the repo since
+2026-07-29, present on every machine, invoked by none — the bootstrap.sh line that
+calls it was sitting uncommitted in a working tree. A control nothing calls is
+indistinguishable from a control that passes.
+
+So this file tests two separable things, and the second is the one that was broken:
+
+  1. THE REPAIR      does the script detect and rewrite the defective command
+  2. THE WIRING      does bootstrap.sh actually invoke the script
+
+The interesting test is t5. Everything else checks strings; t5 runs both command
+variants through a real shell with an instrumented `npx` and asserts on whether
+prettier was INVOKED. That is the only test here that could have caught the
+original defect, because the defect is shell semantics, not text:
+
+    npx prettier --write "$CLAUDE_FILE_PATH"
+
+with the variable unset expands to a bare `prettier --write`, which formats the
+whole working tree. `2>/dev/null || true` then hides it. Reading the string tells
+you nothing; running it tells you everything.
+
+Stdlib only, no pytest. Mirrors test_symlinks.py.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import repair_prettier_hooks as R  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[3]
+
+# The exact defect, as found live in two worktrees on 2026-08-08.
+UNGUARDED = 'npx prettier --write "$CLAUDE_FILE_PATH" 2>/dev/null || true'
+
+
+def hooks_doc(command: str) -> dict:
+    """A minimal .codex/hooks.json carrying one PostToolUse hook plus a sibling.
+
+    The sibling exists so a repair that clobbers unrelated hooks fails loudly.
+    """
+    return {
+        "hooks": {
+            "PostToolUse": [
+                {"matcher": "Write|Edit",
+                 "hooks": [{"type": "command", "command": command}]}
+            ],
+            "Stop": [
+                {"hooks": [{"type": "command",
+                            "command": "bash .codex/hooks/stop-verifier.sh"}]}
+            ],
+        }
+    }
+
+
+def t1_detects_the_defect() -> None:
+    """POSITIVE CONTROL. The real defective command must be flagged."""
+    assert R.needs_repair(UNGUARDED), (
+        "t1: the live defective command was NOT flagged — needs_repair() is broken, "
+        "so every 'clean' result from this script is vacuous")
+
+
+def t2_does_not_flag_the_innocent() -> None:
+    """NEGATIVE CONTROLS. A check that flags everything is not a check."""
+    cases = {
+        "already guarded": R.GUARDED,
+        "not prettier": 'eslint --fix "$CLAUDE_FILE_PATH"',
+        "no file variable": "npx prettier --write .",
+        "read-only prettier": 'npx prettier --check "$CLAUDE_FILE_PATH"',
+        "non-string command": None,
+    }
+    wrong = [name for name, cmd in cases.items() if R.needs_repair(cmd)]
+    assert not wrong, f"t2: flagged commands that are not the defect: {wrong}"
+
+
+def t3_repairs_and_preserves() -> None:
+    """The rewrite must replace the defect and leave sibling hooks alone."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED), indent=2))
+
+        changed = R.repair(path)
+        assert changed == 1, f"t3: expected 1 repair, got {changed}"
+
+        data = json.loads(path.read_text())
+        got = data["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert got == R.GUARDED, f"t3: command not replaced with the guard, got: {got}"
+        assert data["hooks"]["PostToolUse"][0]["matcher"] == "Write|Edit", \
+            "t3: repair dropped the matcher"
+        assert data["hooks"]["Stop"][0]["hooks"][0]["command"].startswith("bash "), \
+            "t3: repair clobbered an unrelated hook — blast radius is wrong"
+
+
+def t4_idempotent() -> None:
+    """A second run must leave the file BYTE-identical.
+
+    bootstrap runs on every sync; a non-idempotent repair would churn the file
+    forever and mask real drift.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED), indent=2))
+        R.repair(path)
+
+        before = path.read_bytes()
+        changed = R.repair(path)
+        after = path.read_bytes()
+
+        assert changed == 0, f"t4: re-run reported {changed} repair(s), expected 0"
+        assert before == after, "t4: re-run rewrote an already-guarded file"
+
+
+def t5_guard_actually_suppresses_invocation() -> None:
+    """THE REAL TEST. Run both variants in a shell and see if prettier is called.
+
+    Four inputs, because the defect has three distinct triggers (unset, empty,
+    directory) and one case that must keep working (a real file). A guard that
+    also suppressed the file case would be a silent regression, not a fix.
+    """
+    bash = shutil.which("bash")
+    assert bash, "t5: no bash on PATH — cannot test shell semantics, refusing to pass"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "bin").mkdir()
+        (tmp / "tree").mkdir()
+        target = tmp / "tree" / "a.js"
+        target.write_text("x\n")
+
+        # An `npx` that records its arguments instead of formatting anything.
+        fake = tmp / "bin" / "npx"
+        fake.write_text('#!/bin/sh\necho "INVOKED $*" >> "$LOG"\n')
+        fake.chmod(0o755)
+
+        log = tmp / "npx.log"
+        inputs = {
+            "unset": None,
+            "empty": "",
+            "directory": str(tmp / "tree"),
+            "real file": str(target),
+        }
+        # (variant, input) -> should prettier run?
+        expected = {
+            (UNGUARDED, "unset"): True,       # the defect: bare `prettier --write`
+            (UNGUARDED, "empty"): True,
+            (UNGUARDED, "directory"): True,   # the defect: formats a whole tree
+            (UNGUARDED, "real file"): True,
+            (R.GUARDED, "unset"): False,
+            (R.GUARDED, "empty"): False,
+            (R.GUARDED, "directory"): False,
+            (R.GUARDED, "real file"): True,   # must still do its job
+        }
+
+        failures = []
+        for (command, case), should_run in expected.items():
+            log.write_text("")
+            env = {"PATH": f"{tmp / 'bin'}:/usr/bin:/bin", "LOG": str(log)}
+            if inputs[case] is not None:
+                env["CLAUDE_FILE_PATH"] = inputs[case]
+            subprocess.run([bash, "-c", command], env=env, timeout=30,
+                           capture_output=True)
+            did_run = "INVOKED" in log.read_text()
+            if did_run is not should_run:
+                variant = "guarded" if command == R.GUARDED else "unguarded"
+                failures.append(
+                    f"{variant}/{case}: prettier "
+                    f"{'ran' if did_run else 'did not run'}, expected the opposite")
+
+        assert not failures, "t5: shell semantics wrong:\n    " + "\n    ".join(failures)
+
+
+def t6_malformed_json_is_left_alone() -> None:
+    """A hooks.json that does not parse must survive untouched.
+
+    Rewriting it would disable EVERY hook in that file, turning a formatting
+    nuisance into a disabled safety gate.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hooks.json"
+        path.write_text("{ not json")
+        assert R.repair(path) == 0, "t6: reported a repair on unparseable JSON"
+        assert path.read_text() == "{ not json", "t6: rewrote unparseable JSON"
+
+
+def t7_bootstrap_actually_invokes_it() -> None:
+    """THE WIRING GATE. This is the check that was missing.
+
+    The script shipped to every machine on 2026-07-29 and ran on none, because
+    nothing called it. Tracked-and-uninvoked is the estate's recurring failure
+    class; assert the call site exists rather than assuming it.
+    """
+    bootstrap = REPO / "bootstrap.sh"
+    assert bootstrap.is_file(), f"t7: no bootstrap.sh at {bootstrap}"
+
+    text = bootstrap.read_text()
+    assert "repair_prettier_hooks.py" in text, (
+        "t7: bootstrap.sh does not invoke repair_prettier_hooks.py. The guard is "
+        "tracked on every machine and executes on none — exactly the "
+        "wired-is-not-synced defect it was written to fix.")
+
+
+TESTS = [
+    t1_detects_the_defect,
+    t2_does_not_flag_the_innocent,
+    t3_repairs_and_preserves,
+    t4_idempotent,
+    t5_guard_actually_suppresses_invocation,
+    t6_malformed_json_is_left_alone,
+    t7_bootstrap_actually_invokes_it,
+]
+
+
+def main() -> int:
+    failures = []
+    for t in TESTS:
+        try:
+            t()
+            print(f"PASS  {t.__name__}")
+        except AssertionError as e:
+            print(f"FAIL  {t.__name__}: {e}")
+            failures.append(t.__name__)
+    n = len(TESTS)
+    print(f"\n{n - len(failures)}/{n} passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

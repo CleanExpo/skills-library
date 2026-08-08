@@ -63,6 +63,19 @@ if [ -f "$DEST/skills/supabase-write-gate/scripts/install_supabase_write_gate.py
     echo "note: supabase-write-gate install skipped (see message above)"
 fi
 
+# Post-edit Prettier hook guard — `npx prettier --write "$CLAUDE_FILE_PATH"` in a
+# repo's .codex/hooks.json formats the WHOLE TREE when that variable is unset,
+# empty or a directory, and `2>/dev/null || true` hides it. On 2026-07-29 the
+# RA-7090 branch was found with ~1,345 tracked files silently reformatted, and two
+# independent reviews had run against a tree it may have rewritten underneath them.
+# `.codex/` is gitignored everywhere, so this cannot travel in a commit — same
+# wired-is-not-synced class as the hooks above. Idempotent: already-guarded files
+# are left byte-identical.
+if [ -f "$DEST/skills/estate-sync/scripts/repair_prettier_hooks.py" ]; then
+  python3 "$DEST/skills/estate-sync/scripts/repair_prettier_hooks.py" || \
+    echo "note: prettier-hook-guard skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

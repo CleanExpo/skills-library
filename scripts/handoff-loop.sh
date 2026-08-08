@@ -131,6 +131,7 @@ skip() {
   gate "tests: reviewer fail-closed"   python3 skills/enforcement-loop/install/test_reviewer.py
   gate "tests: symlink integrity"      python3 skills/estate-sync/scripts/test_symlinks.py
   gate "tests: estate-sync .github"    python3 skills/estate-sync/scripts/test_estate_sync.py
+  gate "tests: prettier-hook guard"    python3 skills/estate-sync/scripts/test_repair_prettier_hooks.py
 
   # audits.
   # The positive control is the load-bearing one: it sabotages the code on purpose and proves each

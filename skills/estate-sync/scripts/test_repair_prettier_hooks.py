@@ -517,17 +517,159 @@ def t16_chmod_failure_aborts_the_swap() -> None:
         assert got_cmd == UNGUARDED, "t16: content was swapped despite the abort"
 
 
+def _strays(directory: Path) -> list[str]:
+    return [p.name for p in directory.iterdir()
+            if ".tmp" in p.name or p.name.startswith(".hooks-repair-")]
+
+
 def t17_no_temp_files_are_left_behind() -> None:
-    """Every exit path must clean up its temp file, including the abort paths."""
+    """Every exit path must clean up its temp file, INCLUDING the abort paths.
+
+    Review 2026-08-09 (P0): the original t17 ran only a successful replacement and
+    then a no-op. On success the rename transfers ownership and on the no-op no temp
+    is ever created, so the cleanup branch this test names was never executed —
+    deleting the unlink left t17 green. It could not fail under the defect it
+    guards, which is the same could-not-fail class it was written to catch.
+
+    Each case below reaches an abort with a temp file already on disk: the
+    digest-mismatch abort and the chmod-failure abort.
+    """
+    # Case 1: success then no-op — the original coverage, kept.
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         path = tmp / "hooks.json"
         path.write_text(json.dumps(hooks_doc(UNGUARDED)))
         with scan_root(tmp):
             R.repair(path)
-            R.repair(path)  # second run is a no-op
-        strays = [p.name for p in tmp.iterdir() if ".tmp" in p.name or p.name.startswith(".hooks-repair-")]
-        assert not strays, f"t17: temp files left behind: {strays}"
+            R.repair(path)
+        assert not _strays(tmp), f"t17: temp left after success/no-op: {_strays(tmp)}"
+
+    # Case 2: the digest-mismatch abort, reached with a temp file on disk.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        path = tmp / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        real_loads, calls = R.json.loads, {"n": 0}
+
+        def loads_then_race(s, *a, **k):
+            calls["n"] += 1
+            if calls["n"] == 2:  # the temp parse-check: the temp now exists
+                doc = json.loads(path.read_text())
+                doc["MARKER"] = "CHANGED"
+                path.write_text(json.dumps(doc))
+            return real_loads(s, *a, **k)
+
+        R.json.loads = loads_then_race
+        try:
+            with scan_root(tmp):
+                changed = R.repair(path)
+        finally:
+            R.json.loads = real_loads
+        assert changed == 0, "t17: swapped despite a concurrent content change"
+        assert not _strays(tmp), f"t17: temp left after the digest abort: {_strays(tmp)}"
+
+    # Case 3: the chmod-failure abort, reached with a temp file on disk.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        path = tmp / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        real_chmod = R.os.chmod
+
+        def chmod_that_fails(*a, **k):
+            raise PermissionError("simulated chmod failure")
+
+        R.os.chmod = chmod_that_fails
+        try:
+            with scan_root(tmp):
+                changed = R.repair(path)
+        finally:
+            R.os.chmod = real_chmod
+        assert changed == 0, "t17: swapped despite being unable to preserve the mode"
+        assert not _strays(tmp), f"t17: temp left after the chmod abort: {_strays(tmp)}"
+
+
+def t18_ancestor_swapped_after_the_check_cannot_redirect_the_repair() -> None:
+    """Confinement must survive an ancestor being swapped mid-repair.
+
+    Review 2026-08-09 (P1): confinement was checked on a PATHNAME and every later
+    operation re-resolved that same name. Renaming an ancestor and dropping a symlink
+    to an outside directory in its place redirected the read, the temp write and the
+    swap outside ROOTS — outside_repaired=True, inside_untouched=True. The window
+    spanned almost the whole of repair(), far wider than the accepted final
+    re-read-to-rename residual.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        root, outside = tmp / "scan-root", tmp / "outside"
+        (root / "project" / ".codex").mkdir(parents=True)
+        (outside / ".codex").mkdir(parents=True)
+        path = root / "project" / ".codex" / "hooks.json"
+        decoy = outside / ".codex" / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        decoy.write_text(json.dumps(hooks_doc(UNGUARDED)))
+
+        real_loads, calls = R.json.loads, {"n": 0}
+
+        def loads_then_swap(s, *a, **k):
+            # Call 1 is the parse of the file just read — by then confinement has been
+            # decided, so this is exactly the window the finding describes.
+            calls["n"] += 1
+            if calls["n"] == 1:
+                os.rename(root / "project", root / "project-moved")
+                (root / "project").symlink_to(outside)
+            return real_loads(s, *a, **k)
+
+        R.json.loads = loads_then_swap
+        try:
+            with scan_root(root):
+                R.repair(path)
+        finally:
+            R.json.loads = real_loads
+
+        outside_cmd = json.loads(decoy.read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        moved = root / "project-moved" / ".codex" / "hooks.json"
+        moved_cmd = json.loads(moved.read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert outside_cmd == UNGUARDED, (
+            "t18: an ancestor swapped after the confinement check redirected the "
+            "repair onto a file outside the scan roots")
+        assert moved_cmd == R.GUARDED, (
+            "t18: the pinned directory was not the one repaired")
+
+
+def t19_concurrent_permission_change_is_not_reverted() -> None:
+    """A concurrent chmod is an edit, and must be declined like a content edit.
+
+    Review 2026-08-09 (P1): the mode was snapshotted before the temp existed and then
+    applied blind at swap time. A writer that hardened 0644 -> 0600 without touching a
+    byte was silently reverted — the content digest sees bytes only, so nothing
+    noticed.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        path = tmp / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        os.chmod(path, 0o644)
+
+        real_loads, calls = R.json.loads, {"n": 0}
+
+        def loads_then_chmod(s, *a, **k):
+            calls["n"] += 1
+            if calls["n"] == 2:  # the temp parse-check, before the pre-swap compare
+                os.chmod(path, 0o600)
+            return real_loads(s, *a, **k)
+
+        R.json.loads = loads_then_chmod
+        try:
+            with scan_root(tmp):
+                changed = R.repair(path)
+        finally:
+            R.json.loads = real_loads
+
+        got_mode = stat.S_IMODE(path.stat().st_mode)
+        assert changed == 0, "t19: swapped despite a concurrent permission change"
+        assert got_mode == 0o600, (
+            f"t19: concurrent hardening was reverted — mode is {oct(got_mode)}, "
+            "the stale pre-repair snapshot")
 
 
 TESTS = [
@@ -548,6 +690,8 @@ TESTS = [
     t15_concurrent_write_detected_even_if_mtime_is_restored,
     t16_chmod_failure_aborts_the_swap,
     t17_no_temp_files_are_left_behind,
+    t18_ancestor_swapped_after_the_check_cannot_redirect_the_repair,
+    t19_concurrent_permission_change_is_not_reverted,
 ]
 
 

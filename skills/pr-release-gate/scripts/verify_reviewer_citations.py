@@ -24,13 +24,42 @@ def norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_C_ESCAPE = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11,
+             '"': 0x22, "\\": 0x5C}
+
+
 def _unquote(tok: str) -> str:
-    """Undo git's C-quoting of a path containing spaces or non-ASCII bytes."""
+    """Undo git's C-quoting of a path containing spaces or non-ASCII bytes.
+
+    Git escapes each BYTE outside printable ASCII as a three-digit octal, so a UTF-8
+    path arrives as a byte sequence, not as characters. The first implementation ran
+    `unicode_escape`, which decodes those octals to Latin-1 code points: `caf\\303\\251.py`
+    became `cafÃ©.py`, the index key never matched the real path, and a genuine finding
+    on that file was rejected unread (review 2026-08-09, P1). Decode to bytes first,
+    then decode the bytes as UTF-8 — the encoding git itself assumes.
+    """
     if len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"':
-        try:
-            return tok[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
-        except Exception:  # noqa: BLE001 — a weird path must not kill the parse
-            return tok[1:-1]
+        body, out, i = tok[1:-1], bytearray(), 0
+        while i < len(body):
+            ch = body[i]
+            if ch != "\\" or i + 1 >= len(body):
+                out.extend(ch.encode("utf-8"))
+                i += 1
+                continue
+            nxt = body[i + 1]
+            octal = body[i + 1:i + 4]
+            if len(octal) == 3 and all(c in "01234567" for c in octal):
+                out.append(int(octal, 8))
+                i += 4
+            elif nxt in _C_ESCAPE:
+                out.append(_C_ESCAPE[nxt])
+                i += 2
+            else:  # unknown escape: keep the escaped character literally
+                out.extend(nxt.encode("utf-8"))
+                i += 2
+        # surrogateescape, not strict: a path that is not valid UTF-8 is still a path,
+        # and must round-trip to a key rather than raise and drop the file.
+        return out.decode("utf-8", "surrogateescape")
     return tok
 
 
@@ -114,6 +143,32 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
 # fragment anchors when it contains an identifier of at least three characters, so
 # `os.system(` qualifies via `system` while "a", "}", "()" and "  " do not.
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_WORD = re.compile(r"\w")
+
+
+def _fragment_anchors(quoted: str, line: str) -> bool:
+    """True when `quoted` occurs in `line` ON TOKEN BOUNDARIES.
+
+    A bare `in` test accepted arbitrary slices of a longer identifier: against
+    `dangerous_call()` the fragments "dan", "ger" and "call" each satisfied the
+    identifier rule and the substring test, so a fabricated citation could be made
+    to look mechanically anchored (review 2026-08-09, P1). Requiring the fragment's
+    own leading/trailing WORD characters to sit on a token boundary rejects all
+    three, while `os.system(`, `dangerous_call` and `system` — the specific
+    citations a reviewer legitimately gives — still anchor.
+
+    Every occurrence is tried, not just the first: a fragment may sit mid-identifier
+    once and on a boundary later in the same line.
+    """
+    start = line.find(quoted)
+    while start != -1:
+        end = start + len(quoted)
+        left_ok = not (_WORD.match(quoted[0]) and start > 0 and _WORD.match(line[start - 1]))
+        right_ok = not (_WORD.match(quoted[-1]) and end < len(line) and _WORD.match(line[end]))
+        if left_ok and right_ok:
+            return True
+        start = line.find(quoted, start + 1)
+    return False
 
 
 def anchors(quoted: str, lines: list[str]) -> bool:
@@ -122,7 +177,7 @@ def anchors(quoted: str, lines: list[str]) -> bool:
         return True  # a whole-line match is always evidence, however short
     if not _IDENTIFIER.search(quoted):
         return False  # a fragment that names nothing proves nothing
-    return any(quoted in norm(l) for l in lines)
+    return any(_fragment_anchors(quoted, norm(l)) for l in lines)
 
 
 def resolve(path: str, files: dict[str, list[str]]) -> list[str] | None:

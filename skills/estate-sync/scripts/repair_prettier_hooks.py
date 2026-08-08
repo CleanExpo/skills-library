@@ -27,9 +27,9 @@ Exit 0 always — a repair failure must never fail bootstrap.
 import hashlib
 import json
 import os
+import secrets
 import stat
 import sys
-import tempfile
 from pathlib import Path
 
 # The guard: run only when the variable is non-empty AND names a regular file.
@@ -64,6 +64,71 @@ def _within_scan_roots(target: Path) -> bool:
         except (ValueError, OSError):
             continue
     return False
+
+
+def _create_temp(dfd):
+    """Create an unpredictably-named temp file inside the pinned directory.
+
+    The temp name must be UNPREDICTABLE. A fixed `hooks.json.tmp` is a name an
+    attacker (or a stale link) can pre-create as a symlink: writing then followed it
+    and destroyed an unrelated file, leaving hooks.json pointing at the victim
+    (review 2026-08-09: victim_overwritten=True, hooks_points_to_victim=True).
+    O_CREAT|O_EXCL|O_NOFOLLOW at mode 0600, relative to the pinned dirfd, cannot
+    follow a link and cannot land outside the confined directory.
+
+    Returns the name (relative to `dfd`), or None if no name could be claimed.
+    """
+    for _ in range(10):
+        candidate = f".hooks-repair-{secrets.token_hex(8)}.json.tmp"
+        try:
+            os.close(os.open(candidate,
+                             os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                             0o600, dir_fd=dfd))
+            return candidate
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+    return None
+
+
+def _confined_parent_fd(target: Path):
+    """Open `target`'s parent by descending from a scan root with no-follow opens.
+
+    Checking confinement on a PATHNAME and then reopening that same pathname is a
+    race: renaming an ancestor and dropping a symlink in its place redirected the
+    whole repair outside ROOTS, and the window spanned the read, the parse, the temp
+    write, the digest check, the chmod and the swap (review 2026-08-09, P1 —
+    outside_repaired=True, inside_untouched=True). Descending component by component
+    with O_NOFOLLOW and keeping the resulting descriptor pins the real directory
+    INODE, so a later swap of any ancestor cannot redirect the operations that follow:
+    every one of them is issued relative to this descriptor, not re-resolved from the
+    name.
+
+    Returns an open dirfd the caller must close, or None when the path leaves the
+    declared surface or any ancestor component is a symlink.
+    """
+    for root in ROOTS:
+        try:
+            root_resolved = root.resolve()
+            relative = target.relative_to(root_resolved)
+        except (ValueError, OSError):
+            continue
+        try:
+            dfd = os.open(str(root_resolved), os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
+            continue
+        try:
+            for part in relative.parts[:-1]:
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                              dir_fd=dfd)
+                os.close(dfd)
+                dfd = nxt
+            return dfd
+        except OSError:
+            os.close(dfd)
+            return None
+    return None
 
 
 def find_hook_files():
@@ -111,7 +176,7 @@ def repair(path):
     #     link command guarded    : True     <- reported success
     #     CANONICAL still UNGUARDED: True    <- the actual defect
     # Resolving first fixes the real file and leaves the link a link.
-    target = path.resolve() if path.is_symlink() else path
+    target = path.resolve()
 
     # ...but a link may point ANYWHERE. Resolving without this check let a hooks.json
     # symlinked to ../outside-root.json be rewritten outside the declared depth-3 scan
@@ -122,8 +187,37 @@ def repair(path):
         print(f"note: {path} resolves outside the scan roots ({target}); left untouched")
         return 0
 
+    # Pin the parent DIRECTORY, not its name. Everything below is issued relative to
+    # this descriptor so that an ancestor swapped after the check above cannot move
+    # the operation off the confined surface.
+    dfd = _confined_parent_fd(target)
+    if dfd is None:
+        print(f"note: {target} could not be opened inside a scan root "
+              f"(symlinked ancestor or vanished); left untouched")
+        return 0
     try:
-        raw = target.read_bytes()
+        return _repair_confined(path, target, dfd)
+    finally:
+        os.close(dfd)
+
+
+def _repair_confined(path, target, dfd):
+    name = target.name
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+    except OSError as err:
+        print(f"note: {target} could not be opened, left untouched ({err})")
+        return 0
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read()
+            # The mode is read from the OPEN descriptor, so it describes the same
+            # inode the content came from.
+            mode = stat.S_IMODE(os.fstat(fh.fileno()).st_mode)
+    except OSError as err:
+        print(f"note: {target} could not be read, left untouched ({err})")
+        return 0
+    try:
         data = json.loads(raw.decode("utf-8"))
     except Exception as err:
         print(f"note: {target} did not parse, left untouched ({err})")
@@ -134,11 +228,6 @@ def repair(path):
     # bytes changed. A hash of what we actually parsed cannot be spoofed by touching
     # timestamps.
     pre_digest = hashlib.sha256(raw).hexdigest()
-    try:
-        mode = stat.S_IMODE(target.stat().st_mode)
-    except OSError as err:
-        print(f"note: {target} could not be stat'd, left untouched ({err})")
-        return 0
     changed = 0
     # Every level is shape-checked. A hooks.json can be VALID JSON and still not match
     # the schema — an entry that is a string made `(entry or {}).get` raise
@@ -169,19 +258,31 @@ def repair(path):
     # and destroyed an unrelated file, leaving hooks.json pointing at the victim
     # (review 2026-08-09: victim_overwritten=True, hooks_points_to_victim=True).
     # mkstemp creates with O_CREAT|O_EXCL and mode 0600, so it cannot follow a link.
-    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".hooks-repair-",
-                                    suffix=".json.tmp")
-    tmp = Path(tmp_name)
+    tmp_name = _create_temp(dfd)
+    if tmp_name is None:
+        print(f"note: could not create a temp file beside {target}; left untouched")
+        return 0
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        wfd = os.open(tmp_name, os.O_WRONLY | os.O_NOFOLLOW, dir_fd=dfd)
+        with os.fdopen(wfd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps(data, indent=2) + "\n")
-        json.loads(tmp.read_text(encoding="utf-8"))  # parse-check before replacing
+        vfd = os.open(tmp_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+        with os.fdopen(vfd, "r", encoding="utf-8") as fh:
+            json.loads(fh.read())  # parse-check before replacing
 
-        # Re-read and compare CONTENT, not metadata. Losing another process's edit
-        # silently disables whatever it just configured, and a metadata check is
-        # defeated by a writer that restores the original mtime.
+        # Re-read and compare CONTENT **and MODE**, not metadata. Losing another
+        # process's edit silently disables whatever it just configured, and a metadata
+        # check is defeated by a writer that restores the original mtime. The mode was
+        # snapshotted before the temp existed and then applied blind, so a concurrent
+        # `chmod 0644 -> 0600` was silently reverted by the swap without changing a
+        # single byte of content (review 2026-08-09, P1). A permission hardening is
+        # exactly as much a concurrent edit as a content change, and is declined the
+        # same way.
         try:
-            now_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            cfd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+            with os.fdopen(cfd, "rb") as fh:
+                now_digest = hashlib.sha256(fh.read()).hexdigest()
+                now_mode = stat.S_IMODE(os.fstat(fh.fileno()).st_mode)
         except OSError as err:
             print(f"note: {target} vanished mid-repair, left untouched ({err})")
             return 0
@@ -189,24 +290,34 @@ def repair(path):
             print(f"note: {target} changed while being repaired — NOT overwriting; "
                   f"re-run bootstrap to retry")
             return 0
+        if now_mode != mode:
+            print(f"note: {target} mode changed {oct(mode)} -> {oct(now_mode)} while "
+                  f"being repaired — NOT overwriting; re-run bootstrap to retry")
+            return 0
 
-        # Preserve the original mode. os.replace adopts the TEMP file's permissions,
+        # Preserve the original mode. The rename adopts the TEMP file's permissions,
         # so 0600 and 0444 both became 0644 — the latter a permission downgrade.
         # A chmod failure must ABORT: previously it printed and swapped anyway, which
         # is the destructive half of the operation with the wrong mode attached.
+        hfd = os.open(tmp_name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
         try:
-            os.chmod(tmp, mode)
+            os.chmod(hfd, mode)
         except OSError as err:
             print(f"note: could not preserve mode {oct(mode)} on {target} ({err}); "
                   f"NOT swapping — the file keeps its original mode and content")
             return 0
+        finally:
+            os.close(hfd)
 
-        os.replace(tmp_name, target)
-        tmp = None  # ownership transferred; nothing to clean up
+        # os.rename, not os.replace: both are POSIX rename(2) with identical
+        # overwrite semantics, but only rename exposes the dir_fd arguments this
+        # confinement depends on (os.replace in os.supports_dir_fd is False here).
+        os.rename(tmp_name, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        tmp_name = None  # ownership transferred; nothing to clean up
     finally:
-        if tmp is not None:
+        if tmp_name is not None:
             try:
-                tmp.unlink()
+                os.unlink(tmp_name, dir_fd=dfd)
             except OSError:
                 pass
 

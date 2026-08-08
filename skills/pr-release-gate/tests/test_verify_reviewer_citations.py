@@ -195,6 +195,52 @@ def t12_quoted_path_file_can_anchor_a_genuine_finding() -> None:
     assert rc == 0, "t12: a genuine finding in a space-containing path was rejected"
 
 
+def t13_mid_identifier_fragments_are_rejected() -> None:
+    """P1 (review 2026-08-09) — the identifier rule checked SHAPE, not boundaries.
+
+    "a" was killed by requiring an identifier of 3+ characters, but any three-letter
+    slice of a longer identifier still satisfied that rule and the unbounded substring
+    test. Against `dangerous_call()` the fabricated quotes "dan", "ger" and "call" each
+    returned exit 0 — a reviewer could invent a citation from thin air and have it
+    accepted as mechanically anchored.
+    """
+    diff = diff_for("app.py", ["    dangerous_call()"])
+    for fabricated in ("dan", "ger", "call"):
+        assert run_cli(finding("app.py", fabricated), diff) == 2, (
+            f"t13: fabricated mid-identifier fragment {fabricated!r} anchored against "
+            "dangerous_call()")
+
+
+def t14_boundary_respecting_fragments_still_anchor() -> None:
+    """The boundary rule must not become the previous round's false-reject.
+
+    Fixing a false-accept by rejecting genuine specific citations is the failure this
+    file exists to prevent — `os.system(`, a whole identifier, and a leading fragment
+    that ends on a boundary are all legitimate evidence.
+    """
+    diff = diff_for("app.py", ['    os.system("rm -rf /")', "    dangerous_call()"])
+    for genuine in ('os.system(', "dangerous_call", "system", "dangerous_call()"):
+        assert run_cli(finding("app.py", genuine), diff) == 0, (
+            f"t14: genuine citation {genuine!r} was rejected")
+
+
+def t15_non_ascii_quoted_path_can_anchor_a_genuine_finding() -> None:
+    """P1 (review 2026-08-09) — C-quoted UTF-8 paths were decoded to mojibake.
+
+    Git escapes each non-ASCII BYTE as a three-digit octal. Decoding those with
+    `unicode_escape` produced Latin-1 code points, so `caf\\303\\251.py` indexed as
+    `cafÃ©.py`, never matched the real path, and a genuine finding on that file was
+    rejected unread — the false-REJECT direction, which erases real findings.
+    """
+    quoted = 'caf\\303\\251.py'
+    diff = (f'diff --git "a/{quoted}" "b/{quoted}"\n--- "a/{quoted}"\n+++ "b/{quoted}"\n'
+            '@@ -0,0 +1 @@\n+    dangerous_call()\n')
+    idx = V.diff_index(diff)
+    assert "café.py" in idx, f"t15: non-ASCII path not indexed as itself; got {list(idx)}"
+    assert run_cli(finding("café.py", "dangerous_call()"), diff) == 0, (
+        "t15: a genuine finding under a non-ASCII path was rejected")
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -208,6 +254,9 @@ TESTS = [
     t10_fragment_naming_nothing_still_rejected,
     t11_combined_diff_is_indexed_under_its_own_file,
     t12_quoted_path_file_can_anchor_a_genuine_finding,
+    t13_mid_identifier_fragments_are_rejected,
+    t14_boundary_respecting_fragments_still_anchor,
+    t15_non_ascii_quoted_path_can_anchor_a_genuine_finding,
 ]
 
 

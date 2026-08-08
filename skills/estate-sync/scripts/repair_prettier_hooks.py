@@ -24,10 +24,12 @@ bootstrap, not assumed present.
 Idempotent: a hooks file already carrying the guard is left untouched.
 Exit 0 always — a repair failure must never fail bootstrap.
 """
+import hashlib
 import json
 import os
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 # The guard: run only when the variable is non-empty AND names a regular file.
@@ -41,6 +43,27 @@ GUARDED = (
 # Search roots. Depth-limited so this stays fast on a large home directory.
 ROOTS = [Path.home(), Path.home() / "Developer"]
 MAX_DEPTH = 3
+
+
+def _within_scan_roots(target: Path) -> bool:
+    """True when `target` lies inside a declared scan root.
+
+    Resolving a symlink is what makes the canonical file repairable, but a link can
+    point anywhere — so the resolved path must be re-checked against the surface this
+    script is allowed to touch. ROOTS are resolved too, so a symlinked $HOME does not
+    produce a spurious mismatch.
+    """
+    try:
+        target = target.resolve()
+    except OSError:
+        return False
+    for root in ROOTS:
+        try:
+            target.relative_to(root.resolve())
+            return True
+        except (ValueError, OSError):
+            continue
+    return False
 
 
 def find_hook_files():
@@ -89,18 +112,30 @@ def repair(path):
     #     CANONICAL still UNGUARDED: True    <- the actual defect
     # Resolving first fixes the real file and leaves the link a link.
     target = path.resolve() if path.is_symlink() else path
+
+    # ...but a link may point ANYWHERE. Resolving without this check let a hooks.json
+    # symlinked to ../outside-root.json be rewritten outside the declared depth-3 scan
+    # surface (review 2026-08-09: outside_target_repaired=True,
+    # target_within_scan_root=False). This script's mandate is what find_hook_files
+    # scans; writing beyond it is not a repair, it is an unannounced edit.
+    if not _within_scan_roots(target):
+        print(f"note: {path} resolves outside the scan roots ({target}); left untouched")
+        return 0
+
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
+        raw = target.read_bytes()
+        data = json.loads(raw.decode("utf-8"))
     except Exception as err:
         print(f"note: {target} did not parse, left untouched ({err})")
         return 0
-    # Identity captured at read time. Everything below is a read-modify-write, so a
-    # writer landing in that gap would otherwise be silently clobbered by our stale
-    # pre-image (reproduced: a marker written before replace vanished).
+    # Identity is the CONTENT we read, not its metadata. An (mtime_ns, size) snapshot
+    # was defeated two ways: a writer landing between read and stat was never seen at
+    # all, and a writer that restored the original mtime went undetected even when the
+    # bytes changed. A hash of what we actually parsed cannot be spoofed by touching
+    # timestamps.
+    pre_digest = hashlib.sha256(raw).hexdigest()
     try:
-        st = target.stat()
-        pre = (st.st_mtime_ns, st.st_size)
-        mode = stat.S_IMODE(st.st_mode)
+        mode = stat.S_IMODE(target.stat().st_mode)
     except OSError as err:
         print(f"note: {target} could not be stat'd, left untouched ({err})")
         return 0
@@ -125,37 +160,56 @@ def repair(path):
                     changed += 1
     if not changed:
         return 0
-    # Write via a temp file beside the target, then replace, so an interrupted
-    # write cannot leave a malformed hooks.json — which would be ignored
-    # wholesale and silently disable EVERY hook in it.
-    tmp = target.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    json.loads(tmp.read_text(encoding="utf-8"))  # parse-check before replacing
-
-    # Re-check identity immediately before the swap. Narrow but real: losing another
-    # process's edit to a hooks file silently disables whatever it just configured.
-    # Skipping is the safe outcome — the next bootstrap run repairs it.
+    # Write via a temp file beside the target, then replace, so an interrupted write
+    # cannot leave a malformed hooks.json — which would be ignored wholesale and
+    # silently disable EVERY hook in it.
+    #
+    # The temp name must be UNPREDICTABLE. A fixed `hooks.json.tmp` is a name an
+    # attacker (or a stale link) can pre-create as a symlink: writing then followed it
+    # and destroyed an unrelated file, leaving hooks.json pointing at the victim
+    # (review 2026-08-09: victim_overwritten=True, hooks_points_to_victim=True).
+    # mkstemp creates with O_CREAT|O_EXCL and mode 0600, so it cannot follow a link.
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=".hooks-repair-",
+                                    suffix=".json.tmp")
+    tmp = Path(tmp_name)
     try:
-        now = target.stat()
-    except OSError as err:
-        tmp.unlink(missing_ok=True)
-        print(f"note: {target} vanished mid-repair, left untouched ({err})")
-        return 0
-    if (now.st_mtime_ns, now.st_size) != pre:
-        tmp.unlink(missing_ok=True)
-        print(f"note: {target} changed while being repaired — NOT overwriting; "
-              f"re-run bootstrap to retry")
-        return 0
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, indent=2) + "\n")
+        json.loads(tmp.read_text(encoding="utf-8"))  # parse-check before replacing
 
-    # Preserve the original mode. os.replace takes the temp file's permissions, so
-    # 0600 and 0444 both silently became 0644 — the second turns a read-only hooks
-    # file writable, which is a permission downgrade nobody asked for.
-    try:
-        os.chmod(tmp, mode)
-    except OSError as err:
-        print(f"note: could not preserve mode {oct(mode)} on {target} ({err})")
+        # Re-read and compare CONTENT, not metadata. Losing another process's edit
+        # silently disables whatever it just configured, and a metadata check is
+        # defeated by a writer that restores the original mtime.
+        try:
+            now_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        except OSError as err:
+            print(f"note: {target} vanished mid-repair, left untouched ({err})")
+            return 0
+        if now_digest != pre_digest:
+            print(f"note: {target} changed while being repaired — NOT overwriting; "
+                  f"re-run bootstrap to retry")
+            return 0
 
-    tmp.replace(target)
+        # Preserve the original mode. os.replace adopts the TEMP file's permissions,
+        # so 0600 and 0444 both became 0644 — the latter a permission downgrade.
+        # A chmod failure must ABORT: previously it printed and swapped anyway, which
+        # is the destructive half of the operation with the wrong mode attached.
+        try:
+            os.chmod(tmp, mode)
+        except OSError as err:
+            print(f"note: could not preserve mode {oct(mode)} on {target} ({err}); "
+                  f"NOT swapping — the file keeps its original mode and content")
+            return 0
+
+        os.replace(tmp_name, target)
+        tmp = None  # ownership transferred; nothing to clean up
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
     print(f"repaired unguarded prettier hook: {target} ({changed} command(s))")
     return changed
 

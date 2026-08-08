@@ -27,6 +27,7 @@ Stdlib only, no pytest. Mirrors test_symlinks.py.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -43,6 +44,24 @@ REPO = Path(__file__).resolve().parents[3]
 
 # The exact defect, as found live in two worktrees on 2026-08-08.
 UNGUARDED = 'npx prettier --write "$CLAUDE_FILE_PATH" 2>/dev/null || true'
+
+
+@contextlib.contextmanager
+def scan_root(path):
+    """Declare `path` as a scan root for the duration.
+
+    repair() refuses to write outside ROOTS (review 2026-08-09: resolving a symlink
+    otherwise let it edit files beyond the declared surface). Fixtures live under
+    TMPDIR, which is NOT under $HOME, so without this every repair() call returns 0 —
+    and tests that merely assert "nothing was broken" would pass VACUOUSLY. Declaring
+    the root keeps each test exercising the real write path.
+    """
+    original = R.ROOTS
+    R.ROOTS = [Path(path)]
+    try:
+        yield
+    finally:
+        R.ROOTS = original
 
 
 def hooks_doc(command: str) -> dict:
@@ -377,6 +396,140 @@ def t12_one_failing_file_does_not_end_the_scan() -> None:
             "t12: a raising file ended the scan; the file after it was never repaired")
 
 
+def t13_symlink_outside_scan_roots_is_declined() -> None:
+    """Resolving a link must not let the scanner write beyond its declared surface.
+
+    Review 2026-08-09: a hooks.json symlinked to ../outside-root.json was repaired
+    even though the target lay outside ROOTS (outside_target_repaired=True,
+    target_within_scan_root=False). Fixing the false-green of P1 #1 by resolving
+    introduced an unannounced edit outside the scan surface.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        root = tmp / "scan-root"
+        (root / "project" / ".codex").mkdir(parents=True)
+        outside = tmp / "outside-root.json"
+        outside.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        link = root / "project" / ".codex" / "hooks.json"
+        link.symlink_to(outside)
+
+        with scan_root(root):
+            changed = R.repair(link)
+
+        got = json.loads(outside.read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert changed == 0, "t13: repaired a target outside the scan roots"
+        assert got == UNGUARDED, (
+            "t13: a file OUTSIDE the declared scan roots was rewritten")
+
+
+def t14_preexisting_temp_symlink_cannot_be_followed() -> None:
+    """The temp file must not be a predictable, pre-emptable name.
+
+    Review 2026-08-09: `hooks.json.tmp` pre-created as a symlink to an unrelated file
+    was followed — victim_overwritten=True, hooks_points_to_victim=True. mkstemp
+    creates O_CREAT|O_EXCL with an unpredictable name, so there is nothing to pre-empt.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        path = tmp / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        victim = tmp / "outside-victim.txt"
+        victim.write_text("PRECIOUS")
+        (tmp / "hooks.json.tmp").symlink_to(victim)
+
+        with scan_root(tmp):
+            R.repair(path)
+
+        assert victim.read_text() == "PRECIOUS", (
+            "t14: the repair followed a pre-created temp symlink and destroyed an "
+            "unrelated file")
+        assert not path.is_symlink(), "t14: hooks.json was turned into a symlink"
+
+
+def t15_concurrent_write_detected_even_if_mtime_is_restored() -> None:
+    """Identity must be the CONTENT, not the metadata.
+
+    Review 2026-08-09: a writer that changed four bytes and restored the exact
+    original mtime defeated the (mtime_ns, size) check entirely, and a writer landing
+    between read and stat was never seen at all.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        path = tmp / "hooks.json"
+        doc = hooks_doc(UNGUARDED)
+        doc["MARKER"] = "AAAA"
+        path.write_text(json.dumps(doc))
+        original = path.stat()
+
+        real_loads = R.json.loads
+        calls = {"n": 0}
+
+        def loads_with_race(s, *a, **k):
+            calls["n"] += 1
+            if calls["n"] == 2:  # the tmp parse-check, before the pre-replace compare
+                d = json.loads(path.read_text())
+                d["MARKER"] = "BBBB"
+                path.write_text(json.dumps(d))
+                os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            return real_loads(s, *a, **k)
+
+        R.json.loads = loads_with_race
+        try:
+            with scan_root(tmp):
+                changed = R.repair(path)
+        finally:
+            R.json.loads = real_loads
+
+        assert changed == 0, "t15: overwrote a file whose CONTENT changed under it"
+        assert json.loads(path.read_text())["MARKER"] == "BBBB", (
+            "t15: the concurrent writer's change was lost because the check trusted "
+            "mtime, which the writer restored")
+
+
+def t16_chmod_failure_aborts_the_swap() -> None:
+    """If the mode cannot be preserved, do not perform the destructive half.
+
+    Review 2026-08-09: a PermissionError from chmod was printed and the swap happened
+    anyway, leaving final_mode=0o644 on a file that was 0600.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        path = tmp / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        os.chmod(path, 0o600)
+
+        real_chmod = R.os.chmod
+
+        def chmod_that_fails(*a, **k):
+            raise PermissionError("simulated chmod failure")
+
+        R.os.chmod = chmod_that_fails
+        try:
+            with scan_root(tmp):
+                changed = R.repair(path)
+        finally:
+            R.os.chmod = real_chmod
+
+        got_mode = stat.S_IMODE(path.stat().st_mode)
+        got_cmd = json.loads(path.read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        assert changed == 0, "t16: swapped despite being unable to preserve the mode"
+        assert got_mode == 0o600, f"t16: mode became {oct(got_mode)} after a chmod failure"
+        assert got_cmd == UNGUARDED, "t16: content was swapped despite the abort"
+
+
+def t17_no_temp_files_are_left_behind() -> None:
+    """Every exit path must clean up its temp file, including the abort paths."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        path = tmp / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        with scan_root(tmp):
+            R.repair(path)
+            R.repair(path)  # second run is a no-op
+        strays = [p.name for p in tmp.iterdir() if ".tmp" in p.name or p.name.startswith(".hooks-repair-")]
+        assert not strays, f"t17: temp files left behind: {strays}"
+
+
 TESTS = [
     t1_detects_the_defect,
     t2_does_not_flag_the_innocent,
@@ -390,10 +543,22 @@ TESTS = [
     t10_concurrent_write_is_not_clobbered,
     t11_wrong_shape_json_does_not_abort_the_scan,
     t12_one_failing_file_does_not_end_the_scan,
+    t13_symlink_outside_scan_roots_is_declined,
+    t14_preexisting_temp_symlink_cannot_be_followed,
+    t15_concurrent_write_detected_even_if_mtime_is_restored,
+    t16_chmod_failure_aborts_the_swap,
+    t17_no_temp_files_are_left_behind,
 ]
 
 
 def main() -> int:
+    # Declare TMPDIR as the scan surface for the whole suite. repair() refuses to
+    # write outside ROOTS, and every fixture here lives under TMPDIR (not $HOME), so
+    # without this every repair() returns 0 — and the tests that assert "nothing was
+    # broken" would pass VACUOUSLY while exercising none of the write path. Tests
+    # that need the boundary to FIRE set their own roots via scan_root().
+    R.ROOTS = [Path(tempfile.gettempdir())]
+
     failures = []
     for t in TESTS:
         try:

@@ -24,6 +24,37 @@ def norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _unquote(tok: str) -> str:
+    """Undo git's C-quoting of a path containing spaces or non-ASCII bytes."""
+    if len(tok) >= 2 and tok[0] == '"' and tok[-1] == '"':
+        try:
+            return tok[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        except Exception:  # noqa: BLE001 — a weird path must not kill the parse
+            return tok[1:-1]
+    return tok
+
+
+def _header_paths(line: str) -> list[str]:
+    """Extract the paths named by any `diff ...` header, quoted or not.
+
+    Handles `diff --git a/x b/x`, `diff --git "a/has space.py" "b/has space.py"`, and
+    the combined forms `diff --cc <path>` / `diff --combined <path>`. Returning [] means
+    "unparsable", which the caller treats as a hard file boundary.
+
+    Quoted paths previously matched no branch at all, so such a file could never anchor
+    ANY finding — a total false-reject on real changed files (review 2026-08-09).
+    """
+    if line.startswith(("diff --cc ", "diff --combined ")):
+        raw = line.split(" ", 2)[2].strip()
+        return [_unquote(raw)] if raw else []
+    if not line.startswith("diff --git "):
+        return []
+    # Tokenise the remainder into quoted or bare paths.
+    toks = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', line[len("diff --git "):])
+    paths = [re.sub(r"^[ab]/", "", _unquote(t)) for t in toks]
+    return paths if len(paths) >= 2 else []
+
+
 def diff_index(diff_text: str) -> dict[str, list[str]]:
     """Map each file path in the diff to the lines that EXIST AFTER the change —
     additions and context only.
@@ -42,48 +73,55 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
     """
     files: dict[str, list[str]] = {}
     current: list[str] | None = None
-    in_hunk = False
+    markers = 0  # marker columns in the current hunk; 0 == not inside a hunk
     for line in diff_text.splitlines():
-        m = re.match(r"^diff --git a/(\S+) b/(\S+)", line)
-        if m:
-            for path in {m.group(1), m.group(2)}:
-                files.setdefault(path, [])
-            current = files[m.group(2)]
-            in_hunk = False
-            continue
-        if line.startswith("diff --git"):
-            # A `diff --git` we could not parse (e.g. a C-quoted path containing a
-            # space). Drop out of the previous file rather than folding this file's
-            # lines into it — mis-attribution is the false-ACCEPT direction.
-            current = None
-            in_hunk = False
+        if line.startswith("diff "):
+            paths = _header_paths(line)
+            if paths:
+                for p in paths:
+                    files.setdefault(p, [])
+                current = files[paths[-1]]  # post-image path is last
+            else:
+                # A header shape we cannot parse. Drop the previous file rather than
+                # folding this one's lines into it — misattribution is the
+                # false-ACCEPT direction for a rejection tool.
+                current = None
+            markers = 0
             continue
         if current is None:
             continue
         if line.startswith("@@"):
-            in_hunk = True
+            # `@@` = 1 marker column; `@@@` = 2 (a combined/merge diff, `diff --cc`).
+            # Treating a combined hunk as ordinary shifted every line by one column
+            # and left its content attributed to the previous file.
+            markers = len(line) - len(line.lstrip("@")) - 1
+            markers = max(markers, 1)
             continue
-        if not in_hunk:
+        if not markers:
             continue  # still in this file's header block
-        if line[:1] in ("+", " "):
-            current.append(line[1:])
+        prefix, content = line[:markers], line[markers:]
+        # A line survives into the post-image when no parent marks it removed.
+        if prefix and all(c in "+ " for c in prefix):
+            current.append(content)
     return files
 
 
-# Below this length a quote may only anchor by matching a whole line EXACTLY.
-# The gate previously accepted any substring, so the single character "a" anchored
-# against a diff adding `dangerous_call()` and passed as evidence (Codex P1 #4,
-# reproduced 2026-08-08) — which is the opposite of what this script claims to prove.
-# Short exact quotes (`}`, `pass`) stay valid; short FRAGMENTS do not.
-MIN_SUBSTRING_ANCHOR = 12
+# A substring quote must NAME something. The single character "a" once anchored
+# against `dangerous_call()` and passed as evidence, which is the opposite of what this
+# script proves. The first fix was a 12-character floor, but a raw length cliff is the
+# wrong instrument: it rejected `os.system(` — 10 characters and about as specific a
+# citation as a reviewer can give (review 2026-08-09). Specificity, not length: a
+# fragment anchors when it contains an identifier of at least three characters, so
+# `os.system(` qualifies via `system` while "a", "}", "()" and "  " do not.
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
 
 
 def anchors(quoted: str, lines: list[str]) -> bool:
     """True when `quoted` is real evidence about a line in this file's post-image."""
     if any(quoted == norm(l) for l in lines):
-        return True
-    if len(quoted) < MIN_SUBSTRING_ANCHOR:
-        return False
+        return True  # a whole-line match is always evidence, however short
+    if not _IDENTIFIER.search(quoted):
+        return False  # a fragment that names nothing proves nothing
     return any(quoted in norm(l) for l in lines)
 
 
@@ -122,10 +160,10 @@ def main() -> int:
             continue
         if anchors(quoted, lines):
             print(f"  ANCHORED   [{sev}] {path}: {quoted[:70]}")
-        elif len(quoted) < MIN_SUBSTRING_ANCHOR:
+        elif not _IDENTIFIER.search(quoted):
             unanchored.append((i, sev, path,
-                               f"quoted_line is only {len(quoted)} char(s) and matches no line "
-                               f"exactly — too short to be evidence; quote the whole line"))
+                               "quoted_line names nothing (no identifier of 3+ characters) and "
+                               "matches no line exactly — quote the expression or the whole line"))
         else:
             unanchored.append((i, sev, path, "quoted_line is absent from that file's diff"))
 

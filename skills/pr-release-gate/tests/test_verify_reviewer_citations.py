@@ -136,6 +136,65 @@ def t8_unparsed_diff_header_does_not_fold_into_previous_file() -> None:
         "t8: a spaced-path file's lines folded into the previous file's index")
 
 
+def t9_short_but_specific_expression_anchors() -> None:
+    """P1 #5 — the length cliff was the wrong instrument.
+
+    A 12-character floor rejected `os.system(` (10 chars) — about as specific a citation
+    as a reviewer can give about a dangerous call. Rejected findings are discarded
+    unread, so this erased real P0/P1s. Specificity, not length: a fragment must name
+    something.
+    """
+    diff = diff_for("app.py", ["result = os.system(user_input)"])
+    lines = V.diff_index(diff)["app.py"]
+    assert V.anchors(V.norm("os.system("), lines), (
+        "t9: a unique 10-character expression was refused by a length rule")
+    rc = run_cli(finding("app.py", "os.system("), diff)
+    assert rc == 0, "t9: the gate rejected a genuine, specific citation"
+
+
+def t10_fragment_naming_nothing_still_rejected() -> None:
+    """The specificity rule must not re-open the false-accept it replaced."""
+    diff = diff_for("app.py", ["result = os.system(user_input)"])
+    lines = V.diff_index(diff)["app.py"]
+    for junk in ("a", "}", "()", "  ", "= "):
+        assert not V.anchors(V.norm(junk), lines), (
+            f"t10: fragment {junk!r} anchored — it names nothing")
+
+
+def t11_combined_diff_is_indexed_under_its_own_file() -> None:
+    """P1 #6 — `diff --cc` sections folded into the previous file.
+
+    A combined hunk uses one marker column PER PARENT (`@@@` = 2), so parsing it as an
+    ordinary hunk shifted every line and left beta.py's content attributed to alpha.py
+    while beta.py was absent entirely.
+    """
+    diff = (diff_for("alpha.py", ["ALPHA_ONLY"])
+            + "diff --cc beta.py\nindex 1111111,2222222..3333333\n--- a/beta.py\n"
+              "+++ b/beta.py\n@@@ -1,1 -1,1 +1,1 @@@\n++BETA_COMBINED\n")
+    idx = V.diff_index(diff)
+    assert "beta.py" in idx, "t11: the combined-diff file was not indexed at all"
+    assert any("BETA_COMBINED" in l for l in idx["beta.py"]), (
+        "t11: combined-diff content was not captured under its own file")
+    assert not any("BETA" in l for l in idx.get("alpha.py", [])), (
+        "t11: combined-diff content folded into the previous file")
+
+
+def t12_quoted_path_file_can_anchor_a_genuine_finding() -> None:
+    """P1 #7 — quoted paths could not anchor ANYTHING.
+
+    Dropping the previous file on an unparsable header stopped misattribution but made
+    every space-containing path unanchorable: a real finding in such a file was rejected
+    "file does not appear in the diff". Fixing a false-accept by creating a total
+    false-reject is not a fix.
+    """
+    diff = ('diff --git "a/has space.py" "b/has space.py"\n'
+            '--- "a/has space.py"\n+++ "b/has space.py"\n@@ -0,0 +1 @@\n+dangerous_call()\n')
+    idx = V.diff_index(diff)
+    assert "has space.py" in idx, f"t12: quoted path not indexed; got {list(idx)}"
+    rc = run_cli(finding("has space.py", "dangerous_call()"), diff)
+    assert rc == 0, "t12: a genuine finding in a space-containing path was rejected"
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -145,6 +204,10 @@ TESTS = [
     t6_one_character_quote_does_not_anchor,
     t7_short_exact_quotes_still_anchor,
     t8_unparsed_diff_header_does_not_fold_into_previous_file,
+    t9_short_but_specific_expression_anchors,
+    t10_fragment_naming_nothing_still_rejected,
+    t11_combined_diff_is_indexed_under_its_own_file,
+    t12_quoted_path_file_can_anchor_a_genuine_finding,
 ]
 
 

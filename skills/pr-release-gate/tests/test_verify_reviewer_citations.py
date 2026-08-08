@@ -326,7 +326,10 @@ def t21_short_component_member_calls_anchor() -> None:
     for genuine in ("fs.rm(", "db.tx(", "io.cp("):
         assert run_cli(finding("app.js", genuine), diff) == 0, (
             f"t21: the legitimate member call {genuine!r} was rejected")
-    for degenerate in ("a", "}", "()", "  ", "((", "1.2"):
+    # `1.2` is deliberately NOT in this list: a numeric literal is a legitimate thing
+    # to cite, and the rule that used to reject it is the same rule that rejected
+    # `>= 3` (see t24).
+    for degenerate in ("a", "}", "()", "  ", "(("):
         assert run_cli(finding("app.js", degenerate), diff) == 2, (
             f"t21: the degenerate quote {degenerate!r} anchored")
 
@@ -362,6 +365,39 @@ def t23_degenerate_expression_fragments_are_rejected() -> None:
         "t23: raising the floor rejected a legitimate member call")
 
 
+def t24_operator_and_threshold_citations_anchor() -> None:
+    """P1 (review 2026-08-09) — the letter requirement discarded operator citations.
+
+    A reviewer alleging that a numeric threshold is wrong quotes the threshold. Under
+    the previous rule `>= 3` contained no letter and was rejected unread, which is the
+    false-REJECT direction on exactly the kind of finding this gate exists to carry.
+    """
+    diff = diff_for("app.py", ["    return len(ident) >= 3 and bool(x)",
+                               "    if retries > 5:"])
+    for genuine in (">= 3", "len(ident)", "retries > 5"):
+        assert run_cli(finding("app.py", genuine), diff) == 0, (
+            f"t24: the operator citation {genuine!r} was discarded")
+    # `> 5` is two non-whitespace characters and stays below the floor — the same
+    # floor that rejects `s =`. Quote the comparison, not the tail of it.
+    assert run_cli(finding("app.py", "> 5"), diff) == 2, (
+        "t24: a two-character fragment cleared the specificity floor")
+
+
+def t25_dollar_sign_is_an_identifier_part() -> None:
+    """`$` is IdentifierPart in JavaScript, so it does not open a token boundary.
+
+    Raised as a P2 in review 2026-08-09 — reachable only via a synthetic diff, since
+    this repository has no dollar-sign identifiers. Fixed here anyway: it is one
+    character in the same alphabet the other three rounds kept re-opening, and leaving
+    a known hole in a rejection tool to be closed later is how this file got its
+    history.
+    """
+    for name in ("dangerous$_call", "dangerous$call"):
+        diff = diff_for("app.js", [f"    {name}(userInput)"])
+        assert run_cli(finding("app.js", "dangerous"), diff) == 2, (
+            f"t25: fragment anchored across the $ in {name}")
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -386,6 +422,8 @@ TESTS = [
     t21_short_component_member_calls_anchor,
     t22_every_unicode_identifier_continuation_closes_the_boundary,
     t23_degenerate_expression_fragments_are_rejected,
+    t24_operator_and_threshold_citations_anchor,
+    t25_dollar_sign_is_an_identifier_part,
 ]
 
 

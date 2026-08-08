@@ -142,27 +142,16 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
     return files
 
 
-# SPECIFICITY, and nothing more. This rule exists only to kill degenerate quotes —
-# "a", "}", "()", "  " — that name nothing at all. Every attempt to make it carry more
-# weight has produced a false REJECT, which is the direction that erases real findings:
-# first a 12-character floor (killed `os.system(`), then a required 3-character
-# identifier COMPONENT, which killed `fs.rm(`, `db.tx(` and `io.cp(` — exact, complete
-# member calls whose longest component is two characters (review 2026-08-09, P1).
+# Rejecting fabricated fragments is the BOUNDARY rule's job, and it does it
+# structurally. The specificity rule (further down) only has to clear a floor; every
+# version of it that tried to do more got caught pulling one way or the other.
 #
-# The work of rejecting fabricated fragments belongs to the boundary rule below, which
-# does it structurally rather than by counting. This rule only has to clear the floor.
-#
-# "three characters including a letter" was too low: `s =` passed (review 2026-08-09,
-# P1) — three characters, one letter, and evidence of nothing. Counting the IDENTIFIER
-# characters instead of all characters keeps every legitimate citation that motivated
-# the relaxation (`fs.rm(` has four: f, s, r, m) and drops the degenerate ones.
-_LETTER = re.compile(r"[^\W\d_]")
-# ZWNJ (U+200C) and ZWJ (U+200D) are IdentifierPart characters in JavaScript, so
-# `dangerous` sitting in front of one inside `dangerous<ZWNJ>_call` was NOT at a token
-# boundary — but `\w` does not match them, so the fabricated fragment was accepted
-# (review 2026-08-09, P1). Same class as the combining-mark hole, different code point.
-# Written as escapes on purpose: these characters are invisible in a diff.
-_JOINERS = "\u200c\u200d"
+# ZWNJ (U+200C), ZWJ (U+200D) and `$` are IdentifierPart in JavaScript but are not
+# Python identifier characters, so they must be added to the ID_Continue judgement
+# _is_word_char asks. Without them a fabricated fragment ending just in front of one
+# looks like it stopped at a token boundary. Escapes on purpose: the first two are
+# invisible in a diff.
+_JOINERS = "\u200c\u200d$"
 
 
 def _is_word_char(ch: str) -> bool:
@@ -183,9 +172,22 @@ def _is_word_char(ch: str) -> bool:
 
 
 def _is_specific(quoted: str) -> bool:
-    """True when `quoted` names enough to be evidence at all."""
-    ident = [c for c in quoted if _is_word_char(c)]
-    return len(ident) >= 3 and bool(_LETTER.search(quoted))
+    """True when `quoted` is more than a stray character or two.
+
+    Five rounds of review moved this rule in both directions, and every version that
+    looked at the KIND of character got caught: a 12-character floor killed
+    `os.system(`; a 3-character identifier component killed `fs.rm(`; "3 characters
+    including a letter" accepted `s =` and still killed `>= 3` — a citation of the very
+    threshold this line defines, which a reviewer alleging the threshold is wrong would
+    naturally quote (review 2026-08-09, P1, both directions on this one line).
+
+    Counting non-whitespace characters separates every case those rounds produced,
+    because the thing that makes `s =` useless is that there is almost nothing there —
+    not that it lacks an identifier. Judging whether an anchored quote SUPPORTS the
+    claim built on it is a different question, and not one a substring test can answer;
+    reviewer-report-schema.md already says so.
+    """
+    return sum(1 for c in quoted if not c.isspace()) >= 3
 
 
 def _fragment_anchors(quoted: str, line: str) -> bool:

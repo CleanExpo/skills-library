@@ -197,15 +197,28 @@ def t7_bootstrap_actually_invokes_it() -> None:
     The script shipped to every machine on 2026-07-29 and ran on none, because
     nothing called it. Tracked-and-uninvoked is the estate's recurring failure
     class; assert the call site exists rather than assuming it.
+
+    Comments do not count. A plain substring search over the whole file passes on
+    a bootstrap.sh where the invocation is commented out — the script name also
+    appears in prose — so this strips comment lines first and requires the name to
+    survive in EXECUTABLE text. Caught in independent review 2026-08-08: the
+    original form of this test could not fail under the defect it names, which is
+    the same could-not-fail class as the bug it guards.
     """
     bootstrap = REPO / "bootstrap.sh"
     assert bootstrap.is_file(), f"t7: no bootstrap.sh at {bootstrap}"
 
-    text = bootstrap.read_text()
-    assert "repair_prettier_hooks.py" in text, (
-        "t7: bootstrap.sh does not invoke repair_prettier_hooks.py. The guard is "
-        "tracked on every machine and executes on none — exactly the "
-        "wired-is-not-synced defect it was written to fix.")
+    executable = [ln for ln in bootstrap.read_text().splitlines()
+                  if not ln.lstrip().startswith("#")]
+    invocations = [ln for ln in executable if "repair_prettier_hooks.py" in ln]
+
+    assert invocations, (
+        "t7: bootstrap.sh does not INVOKE repair_prettier_hooks.py in any "
+        "non-comment line. The guard is tracked on every machine and executes on "
+        "none — exactly the wired-is-not-synced defect it was written to fix.")
+    assert any("python3" in ln for ln in invocations), (
+        "t7: repair_prettier_hooks.py appears in executable text but is never run "
+        f"by an interpreter. Lines found: {invocations}")
 
 
 TESTS = [

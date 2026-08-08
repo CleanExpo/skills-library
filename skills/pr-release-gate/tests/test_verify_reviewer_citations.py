@@ -331,6 +331,37 @@ def t21_short_component_member_calls_anchor() -> None:
             f"t21: the degenerate quote {degenerate!r} anchored")
 
 
+def t22_every_unicode_identifier_continuation_closes_the_boundary() -> None:
+    """P1 (review 2026-08-09) — enumerating the exceptions kept losing.
+
+    Three rounds, three code points the hand-written alphabet had not thought of:
+    U+0301, then ZWNJ/ZWJ, then U+00B7 MIDDLE DOT and U+203F UNDERTIE. Each is a valid
+    identifier continuation, so a fragment ending in front of one is NOT at a token
+    boundary. The rule now asks Unicode's own ID_Continue judgement instead of listing
+    characters, and this test pins the classes that broke it.
+    """
+    for cont in ("́", "‌", "‍", "·", "‿", "0", "_"):
+        diff = diff_for("app.js", [f"    dangerous{cont}_call(userInput)"])
+        assert run_cli(finding("app.js", "dangerous"), diff) == 2, (
+            f"t22: fragment anchored across U+{ord(cont):04X}, a valid identifier "
+            "continuation")
+
+
+def t23_degenerate_expression_fragments_are_rejected() -> None:
+    """P1 (review 2026-08-09) — "3 characters including a letter" was too low a floor.
+
+    `s =` cleared it: three characters, one letter, and evidence of nothing. Counting
+    IDENTIFIER characters rather than all characters keeps `fs.rm(` (four: f, s, r, m)
+    while dropping fragments that are mostly punctuation and whitespace.
+    """
+    diff = diff_for("app.js", ["    let s = fs.rm(target)"])
+    for degenerate in ("s =", "s", "= f", " = "):
+        assert run_cli(finding("app.js", degenerate), diff) == 2, (
+            f"t23: the degenerate quote {degenerate!r} was accepted as evidence")
+    assert run_cli(finding("app.js", "fs.rm("), diff) == 0, (
+        "t23: raising the floor rejected a legitimate member call")
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -353,6 +384,8 @@ TESTS = [
     t19_zero_width_joiners_do_not_open_a_boundary,
     t20_canonically_equivalent_spellings_match,
     t21_short_component_member_calls_anchor,
+    t22_every_unicode_identifier_continuation_closes_the_boundary,
+    t23_degenerate_expression_fragments_are_rejected,
 ]
 
 

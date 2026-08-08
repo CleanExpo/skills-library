@@ -150,16 +150,13 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
 # member calls whose longest component is two characters (review 2026-08-09, P1).
 #
 # The work of rejecting fabricated fragments belongs to the boundary rule below, which
-# does it structurally rather than by counting. So: three characters, at least one of
-# them a letter, in any alphabet.
+# does it structurally rather than by counting. This rule only has to clear the floor.
+#
+# "three characters including a letter" was too low: `s =` passed (review 2026-08-09,
+# P1) — three characters, one letter, and evidence of nothing. Counting the IDENTIFIER
+# characters instead of all characters keeps every legitimate citation that motivated
+# the relaxation (`fs.rm(` has four: f, s, r, m) and drops the degenerate ones.
 _LETTER = re.compile(r"[^\W\d_]")
-
-
-def _is_specific(quoted: str) -> bool:
-    return len(quoted) >= 3 and bool(_LETTER.search(quoted))
-
-
-_WORD = re.compile(r"\w")
 # ZWNJ (U+200C) and ZWJ (U+200D) are IdentifierPart characters in JavaScript, so
 # `dangerous` sitting in front of one inside `dangerous<ZWNJ>_call` was NOT at a token
 # boundary — but `\w` does not match them, so the fabricated fragment was accepted
@@ -169,17 +166,26 @@ _JOINERS = "\u200c\u200d"
 
 
 def _is_word_char(ch: str) -> bool:
-    """Word character for boundary purposes, INCLUDING combining marks.
+    """True when `ch` can occur INSIDE an identifier.
 
-    `\\w` does not match a combining mark, so in the decomposed form of `café_call`
-    the fabricated fragment `cafe` appeared to end on a boundary — the next character
-    is U+0301, which `\\w` calls a non-word character. The real CLI accepted it
-    (review 2026-08-09, P1): the same false-accept class the boundary rule was added
-    to close, reachable again through a valid non-ASCII identifier. A mark is part of
-    the grapheme it follows, so it must count as inside a token.
+    Three consecutive reviews found a hole here, each a character class the previous
+    rule had not thought of: `\\w` misses combining marks (U+0301), then it misses
+    ZWNJ/ZWJ, then it misses U+00B7 MIDDLE DOT and U+203F UNDERTIE. Enumerating the
+    exceptions was always going to lose that game — every round found another code
+    point, and the ones it found were the ones a reviewer happened to try.
+
+    So stop enumerating and ASK. `("a" + ch).isidentifier()` is Unicode's own
+    ID_Continue judgement, which already covers letters, digits, underscore, marks,
+    connector punctuation and Other_ID_Continue. Only ZWNJ and ZWJ need adding: they
+    are IdentifierPart in JavaScript but not in Python.
     """
-    return (bool(_WORD.match(ch)) or unicodedata.category(ch).startswith("M")
-            or ch in _JOINERS)
+    return ("a" + ch).isidentifier() or ch in _JOINERS
+
+
+def _is_specific(quoted: str) -> bool:
+    """True when `quoted` names enough to be evidence at all."""
+    ident = [c for c in quoted if _is_word_char(c)]
+    return len(ident) >= 3 and bool(_LETTER.search(quoted))
 
 
 def _fragment_anchors(quoted: str, line: str) -> bool:

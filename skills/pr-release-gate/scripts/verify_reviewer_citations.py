@@ -171,23 +171,31 @@ def _is_word_char(ch: str) -> bool:
     return ("a" + ch).isidentifier() or ch in _JOINERS
 
 
+# A fragment that boundary-matches more lines than this identifies none of them.
+# Three is a judgement, not a discovery: it admits a citation repeated across a couple
+# of nearby hunks while rejecting punctuation that occurs on every line of a file. A
+# reviewer whose quote is genuinely that common should quote the whole line, which
+# always anchors — the rejection message says so.
+_MAX_MATCHING_LINES = 3
+
+
 def _is_specific(quoted: str) -> bool:
-    """True when `quoted` is more than a stray character or two.
+    """True when `quoted` is more than a single stray character.
 
-    Five rounds of review moved this rule in both directions, and every version that
-    looked at the KIND of character got caught: a 12-character floor killed
-    `os.system(`; a 3-character identifier component killed `fs.rm(`; "3 characters
-    including a letter" accepted `s =` and still killed `>= 3` — a citation of the very
-    threshold this line defines, which a reviewer alleging the threshold is wrong would
-    naturally quote (review 2026-08-09, P1, both directions on this one line).
+    SIX rounds of review moved this rule, alternately widening and narrowing it, and
+    every version that judged the fragment IN ISOLATION was caught: a 12-character
+    floor killed `os.system(`; a 3-character identifier component killed `fs.rm(`;
+    "3 characters including a letter" killed `>= 3`; three non-whitespace characters
+    killed `> 5` — while a two-character floor would readmit `()`, which was the
+    original defect.
 
-    Counting non-whitespace characters separates every case those rounds produced,
-    because the thing that makes `s =` useless is that there is almost nothing there —
-    not that it lacks an identifier. Judging whether an anchored quote SUPPORTS the
-    claim built on it is a different question, and not one a substring test can answer;
-    reviewer-report-schema.md already says so.
+    The last two demands are unsatisfiable together by any length rule: `> 5` and `s =`
+    are both two non-whitespace characters. So length stopped being the question. What
+    actually distinguishes them is whether the quote IDENTIFIES a line, and that is
+    measured against the file, not read off the fragment — see `anchors`. This is now
+    only a floor against a single character, which can never identify anything.
     """
-    return sum(1 for c in quoted if not c.isspace()) >= 3
+    return sum(1 for c in quoted if not c.isspace()) >= 2
 
 
 def _fragment_anchors(quoted: str, line: str) -> bool:
@@ -218,12 +226,20 @@ def _fragment_anchors(quoted: str, line: str) -> bool:
 
 
 def anchors(quoted: str, lines: list[str]) -> bool:
-    """True when `quoted` is real evidence about a line in this file's post-image."""
+    """True when `quoted` is real evidence about a line in this file's post-image.
+
+    A fragment must both occur on token boundaries AND single out a small number of
+    lines. Discriminativeness is what the earlier length floors were reaching for and
+    kept missing: `> 5` and `()` are the same length, but in a real file the first
+    picks out one line and the second picks out most of them. Measuring that against
+    the file answers the question the fragment alone cannot.
+    """
     if any(quoted == norm(l) for l in lines):
         return True  # a whole-line match is always evidence, however short
     if not _is_specific(quoted):
-        return False  # a fragment that names nothing proves nothing
-    return any(_fragment_anchors(quoted, norm(l)) for l in lines)
+        return False  # one character can never identify a line
+    hits = sum(1 for l in lines if _fragment_anchors(quoted, norm(l)))
+    return 1 <= hits <= _MAX_MATCHING_LINES
 
 
 def resolve(path: str, files: dict[str, list[str]]) -> list[str] | None:
@@ -263,9 +279,13 @@ def main() -> int:
             print(f"  ANCHORED   [{sev}] {path}: {quoted[:70]}")
         elif not _is_specific(quoted):
             unanchored.append((i, sev, path,
-                               "quoted_line names nothing (needs 3+ characters including a "
-                               "letter) and matches no line exactly — quote the expression "
-                               "or the whole line"))
+                               "quoted_line is a single character and matches no line "
+                               "exactly — quote the expression or the whole line"))
+        elif sum(1 for l in lines if _fragment_anchors(quoted, norm(l))) > _MAX_MATCHING_LINES:
+            unanchored.append((i, sev, path,
+                               f"quoted_line matches more than {_MAX_MATCHING_LINES} lines "
+                               "in that file, so it identifies none of them — quote the "
+                               "whole line, which always anchors"))
         else:
             unanchored.append((i, sev, path, "quoted_line is absent from that file's diff"))
 

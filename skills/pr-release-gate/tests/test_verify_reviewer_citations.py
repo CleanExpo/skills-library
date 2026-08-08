@@ -350,19 +350,26 @@ def t22_every_unicode_identifier_continuation_closes_the_boundary() -> None:
             "continuation")
 
 
-def t23_degenerate_expression_fragments_are_rejected() -> None:
-    """P1 (review 2026-08-09) — "3 characters including a letter" was too low a floor.
+def t23_non_identifying_fragments_are_rejected() -> None:
+    """A quote that matches most of the file identifies none of it.
 
-    `s =` cleared it: three characters, one letter, and evidence of nothing. Counting
-    IDENTIFIER characters rather than all characters keeps `fs.rm(` (four: f, s, r, m)
-    while dropping fragments that are mostly punctuation and whitespace.
+    This test replaces a length-based one. Six rounds of review pulled the length floor
+    both ways until the demands became unsatisfiable together — `> 5` had to be
+    accepted and `s =` rejected, and they are the same length. The rule now measures
+    whether the quote singles out a line, which is what those floors were reaching for.
+
+    `s =` is no longer asserted here: against a one-line fixture it identifies that
+    line, and whether it SUPPORTS the finding built on it is the sufficiency question
+    tracked in #29, not something a substring test decides.
     """
-    diff = diff_for("app.js", ["    let s = fs.rm(target)"])
-    for degenerate in ("s =", "s", "= f", " = "):
-        assert run_cli(finding("app.js", degenerate), diff) == 2, (
-            f"t23: the degenerate quote {degenerate!r} was accepted as evidence")
-    assert run_cli(finding("app.js", "fs.rm("), diff) == 0, (
-        "t23: raising the floor rejected a legitimate member call")
+    diff = diff_for("app.py", ["    alpha()", "    beta()", "    gamma()",
+                               "    delta()", "    epsilon()"])
+    assert run_cli(finding("app.py", "()"), diff) == 2, (
+        "t23: a fragment matching every line was accepted as evidence about one")
+    assert run_cli(finding("app.py", "a"), diff) == 2, (
+        "t23: a single character was accepted")
+    assert run_cli(finding("app.py", "gamma()"), diff) == 0, (
+        "t23: a fragment that singles out one line was rejected")
 
 
 def t24_operator_and_threshold_citations_anchor() -> None:
@@ -374,13 +381,13 @@ def t24_operator_and_threshold_citations_anchor() -> None:
     """
     diff = diff_for("app.py", ["    return len(ident) >= 3 and bool(x)",
                                "    if retries > 5:"])
-    for genuine in (">= 3", "len(ident)", "retries > 5"):
+    # `> 5` is included deliberately. An earlier revision of this test asserted it was
+    # correctly rejected for being two non-whitespace characters; review 2026-08-09
+    # showed that was a false reject of exactly the citation a reviewer would give for
+    # a changed retry limit, and the assertion was wrong, not the finding.
+    for genuine in (">= 3", "len(ident)", "retries > 5", "> 5"):
         assert run_cli(finding("app.py", genuine), diff) == 0, (
             f"t24: the operator citation {genuine!r} was discarded")
-    # `> 5` is two non-whitespace characters and stays below the floor — the same
-    # floor that rejects `s =`. Quote the comparison, not the tail of it.
-    assert run_cli(finding("app.py", "> 5"), diff) == 2, (
-        "t24: a two-character fragment cleared the specificity floor")
 
 
 def t25_dollar_sign_is_an_identifier_part() -> None:
@@ -421,7 +428,7 @@ TESTS = [
     t20_canonically_equivalent_spellings_match,
     t21_short_component_member_calls_anchor,
     t22_every_unicode_identifier_continuation_closes_the_boundary,
-    t23_degenerate_expression_fragments_are_rejected,
+    t23_non_identifying_fragments_are_rejected,
     t24_operator_and_threshold_citations_anchor,
     t25_dollar_sign_is_an_identifier_part,
 ]

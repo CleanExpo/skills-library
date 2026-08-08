@@ -31,25 +31,60 @@ def diff_index(diff_text: str) -> dict[str, list[str]]:
     Removed lines are excluded deliberately. Round 7 quoted a `-` line
     ("CARSI is an Australian IICRC-aligned...") and reported it as a live defect,
     when the diff was the commit that DELETED it. A quote is only evidence about
-    the head if the line survives at the head."""
+    the head if the line survives at the head.
+
+    Header lines are identified by POSITION, not by prefix. Matching on prefix
+    discarded real added source: a line whose own text begins `+++` is encoded in the
+    hunk as `++++...`, which `startswith("+++")` swallowed — and with a one-line file
+    that emptied the whole index, so a genuine finding was rejected as unanchored and,
+    per this gate's contract, discarded unread. Reproduced 2026-08-08 (Codex P1 #3).
+    After a `@@` hunk header every line is content, so prefixes stop being ambiguous.
+    """
     files: dict[str, list[str]] = {}
     current: list[str] | None = None
+    in_hunk = False
     for line in diff_text.splitlines():
         m = re.match(r"^diff --git a/(\S+) b/(\S+)", line)
         if m:
             for path in {m.group(1), m.group(2)}:
                 files.setdefault(path, [])
             current = files[m.group(2)]
+            in_hunk = False
+            continue
+        if line.startswith("diff --git"):
+            # A `diff --git` we could not parse (e.g. a C-quoted path containing a
+            # space). Drop out of the previous file rather than folding this file's
+            # lines into it — mis-attribution is the false-ACCEPT direction.
+            current = None
+            in_hunk = False
             continue
         if current is None:
             continue
-        if line.startswith(("+++", "---", "@@", "index ", "new file", "deleted file",
-                            "similarity ", "rename ", "old mode", "new mode",
-                            "Binary files")):
+        if line.startswith("@@"):
+            in_hunk = True
             continue
+        if not in_hunk:
+            continue  # still in this file's header block
         if line[:1] in ("+", " "):
             current.append(line[1:])
     return files
+
+
+# Below this length a quote may only anchor by matching a whole line EXACTLY.
+# The gate previously accepted any substring, so the single character "a" anchored
+# against a diff adding `dangerous_call()` and passed as evidence (Codex P1 #4,
+# reproduced 2026-08-08) — which is the opposite of what this script claims to prove.
+# Short exact quotes (`}`, `pass`) stay valid; short FRAGMENTS do not.
+MIN_SUBSTRING_ANCHOR = 12
+
+
+def anchors(quoted: str, lines: list[str]) -> bool:
+    """True when `quoted` is real evidence about a line in this file's post-image."""
+    if any(quoted == norm(l) for l in lines):
+        return True
+    if len(quoted) < MIN_SUBSTRING_ANCHOR:
+        return False
+    return any(quoted in norm(l) for l in lines)
 
 
 def resolve(path: str, files: dict[str, list[str]]) -> list[str] | None:
@@ -85,10 +120,12 @@ def main() -> int:
         if lines is None:
             unanchored.append((i, sev, path, "file does not appear in the diff"))
             continue
-        # A quote anchors if it is a whole diff line, or a substring of one.
-        hit = any(quoted == norm(l) or quoted in norm(l) for l in lines)
-        if hit:
+        if anchors(quoted, lines):
             print(f"  ANCHORED   [{sev}] {path}: {quoted[:70]}")
+        elif len(quoted) < MIN_SUBSTRING_ANCHOR:
+            unanchored.append((i, sev, path,
+                               f"quoted_line is only {len(quoted)} char(s) and matches no line "
+                               f"exactly — too short to be evidence; quote the whole line"))
         else:
             unanchored.append((i, sev, path, "quoted_line is absent from that file's diff"))
 

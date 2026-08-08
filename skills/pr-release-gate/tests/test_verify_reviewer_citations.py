@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""The citation verifier decides whether a blocking finding may be discarded unread.
+
+It shipped with NO test of its own, in the same delta that added a full suite elsewhere
+precisely because untested enforcement is this estate's recurring failure. Two P1s were
+living in it (Codex, 2026-08-08), one in each direction:
+
+  P1 #3  FALSE REJECT — an added source line whose text begins `+++` was swallowed by a
+         prefix-based header check. With a one-line file that emptied the index, so a
+         genuine finding was rejected and, per this gate's contract, discarded unread.
+  P1 #4  FALSE ACCEPT — `quoted in norm(line)` is an unbounded substring match, so the
+         single character "a" anchored against `dangerous_call()` and passed as evidence.
+
+Both directions are covered below, because a rejection tool that fails either way is
+worse than none: one erases real findings, the other blesses fabricated ones.
+
+Stdlib only, no pytest. Mirrors test_pr_release_gate.py's loader.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "verify_reviewer_citations.py"
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+V = load("verify_reviewer_citations", SCRIPT)
+
+
+def diff_for(path: str, added: list[str], removed: list[str] | None = None) -> str:
+    body = "".join(f"-{l}\n" for l in (removed or [])) + "".join(f"+{l}\n" for l in added)
+    return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+            f"@@ -0,0 +1 @@\n{body}")
+
+
+def run_cli(report: dict, diff: str) -> int:
+    """Exercise the real entry point, not just the helpers — exit codes are the API."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        rp, dp = tmp / "r.json", tmp / "d.txt"
+        rp.write_text(json.dumps(report))
+        dp.write_text(diff)
+        return subprocess.run([sys.executable, str(SCRIPT), str(rp), str(dp)],
+                              capture_output=True, text=True).returncode
+
+
+def finding(file: str, quoted: str) -> dict:
+    return {"blocking_findings": [{"severity": "P1", "file": file, "quoted_line": quoted}]}
+
+
+def t1_real_line_under_correct_file_is_accepted() -> None:
+    """POSITIVE CONTROL. Without this, every 'rejected' result below is meaningless."""
+    rc = run_cli(finding("x.py", "dangerous_call()"), diff_for("x.py", ["dangerous_call()"]))
+    assert rc == 0, f"t1: a genuine citation was rejected (exit {rc})"
+
+
+def t2_real_line_under_wrong_file_is_rejected() -> None:
+    """The round-4 failure mode: a real line attributed to the wrong file."""
+    diff = diff_for("x.py", ["dangerous_call()"]) + diff_for("other.py", ["harmless()"])
+    rc = run_cli(finding("other.py", "dangerous_call()"), diff)
+    assert rc == 2, "t2: a line quoted under the wrong file was accepted"
+
+
+def t3_removed_line_is_rejected() -> None:
+    """The round-7 failure mode: quoting a `-` line, i.e. the branch's own fix."""
+    diff = diff_for("x.py", ["safe_call()"], removed=["dangerous_call()"])
+    rc = run_cli(finding("x.py", "dangerous_call()"), diff)
+    assert rc == 2, "t3: a REMOVED line anchored a finding about the head"
+
+
+def t4_absent_line_is_rejected() -> None:
+    rc = run_cli(finding("x.py", "never_written_anywhere()"), diff_for("x.py", ["dangerous_call()"]))
+    assert rc == 2, "t4: a line that appears nowhere was accepted"
+
+
+def t5_added_line_beginning_with_plusplusplus_is_indexed() -> None:
+    """P1 #3 — FALSE REJECT direction.
+
+    Source text `+++dangerous_call()` is encoded in the hunk as `++++dangerous_call()`.
+    A prefix-based header check swallowed it and emptied the file's index entirely.
+    """
+    idx = V.diff_index(diff_for("x.py", ["+++dangerous_call()"]))
+    assert idx.get("x.py"), "t5: the file's index came back EMPTY — real added lines were discarded"
+    assert any("dangerous_call" in l for l in idx["x.py"]), (
+        "t5: an added source line beginning with +++ was skipped as a diff header")
+    rc = run_cli(finding("x.py", "+++dangerous_call()"), diff_for("x.py", ["+++dangerous_call()"]))
+    assert rc == 0, "t5: a genuine finding was rejected because its line looked like a header"
+
+
+def t6_one_character_quote_does_not_anchor() -> None:
+    """P1 #4 — FALSE ACCEPT direction. A fragment is not evidence."""
+    # Assert on the real CLI first. Probing V.anchors() first would raise
+    # AttributeError on any build that lacks it, reddening this test for the wrong
+    # reason and hiding whether the DEFECT is present.
+    rc = run_cli(finding("y.py", "a"), diff_for("y.py", ["dangerous_call()"]))
+    assert rc == 2, "t6: a one-character quoted_line passed the gate"
+    lines = V.diff_index(diff_for("y.py", ["dangerous_call()"]))["y.py"]
+    assert not V.anchors(V.norm("a"), lines), "t6: a one-character quote anchored"
+
+
+def t7_short_exact_quotes_still_anchor() -> None:
+    """The length floor must not break legitimate short lines quoted in FULL.
+
+    Guards against fixing the false-accept by creating a false-reject.
+    """
+    # Via the CLI, so this is meaningful on any build — including one with no
+    # anchors() helper, where it should still PASS rather than error.
+    rc = run_cli(finding("z.py", "pass"), diff_for("z.py", ["pass"]))
+    assert rc == 0, "t7: a short but EXACT whole-line quote was refused"
+
+
+def t8_unparsed_diff_header_does_not_fold_into_previous_file() -> None:
+    """A `diff --git` we cannot parse must end the previous file, not extend it.
+
+    Otherwise the unparsed file's lines are attributed to its predecessor — the
+    false-ACCEPT direction for a rejection tool.
+    """
+    diff = (diff_for("alpha.py", ["ALPHA_ONLY"])
+            + 'diff --git "a/has space.py" "b/has space.py"\n'
+              '--- "a/has space.py"\n+++ "b/has space.py"\n@@ -0,0 +1 @@\n+BETA_LEAKED\n')
+    idx = V.diff_index(diff)
+    assert not any("BETA_LEAKED" in l for l in idx.get("alpha.py", [])), (
+        "t8: a spaced-path file's lines folded into the previous file's index")
+
+
+TESTS = [
+    t1_real_line_under_correct_file_is_accepted,
+    t2_real_line_under_wrong_file_is_rejected,
+    t3_removed_line_is_rejected,
+    t4_absent_line_is_rejected,
+    t5_added_line_beginning_with_plusplusplus_is_indexed,
+    t6_one_character_quote_does_not_anchor,
+    t7_short_exact_quotes_still_anchor,
+    t8_unparsed_diff_header_does_not_fold_into_previous_file,
+]
+
+
+def main() -> int:
+    failures = []
+    for t in TESTS:
+        try:
+            t()
+            print(f"PASS  {t.__name__}")
+        except AssertionError as e:
+            print(f"FAIL  {t.__name__}: {e}")
+            failures.append(t.__name__)
+    n = len(TESTS)
+    print(f"\n{n - len(failures)}/{n} passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

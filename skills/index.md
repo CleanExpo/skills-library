@@ -63,6 +63,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
 | "/build-tournament" / "compete mode" / "tournament this build" / high-stakes page/component/app where contestants should compete (creative-variant briefs stay with `output-tournament`) | `build-tournament` |
 | "/gauntlet-loop" / "gauntlet this" / "loop until it beats X" / want a paste-ready prompt that holds a fresh session to a real named bar (upstream of the build; `build-tournament` runs the contest itself) | `gauntlet-loop` |
+| "/gauntlet-ship" / "ship the backlog" / "get X production ready" / "grind the go-live list" / "what's blocking launch and fix it" — gauntlet whose bar is a production-observable gate per item, ranked by what blocks selling. Use instead of `gauntlet-loop` whenever the goal is launch rather than beating a rival | `gauntlet-ship` |
 | "/inbox-triage" / "triage my inbox" / "morning email pass" / "what's in my email" | `inbox-triage` |
 | "/daily-intel-brief" / "morning brief" / "what moved overnight" / "what's trending in {domain} today" | `daily-intel-brief` |
 | "/content-cascade" / "repurpose this video into posts" / "cascade the new {brand} video" / video→blog/LinkedIn/X | `content-cascade` |

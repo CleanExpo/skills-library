@@ -18,10 +18,18 @@ You are not doing the work. You are writing the prompt that makes another agent 
 
 If they say run it, you become the lead agent and follow the prompt you just wrote.
 
+**Ship mode.** If the goal is getting a real product to market rather than beating a named rival —
+"ship it", "get X production ready", "grind the go-live backlog", "what's blocking launch" —
+dispatch `gauntlet-ship` instead. A ship backlog has no single external bar, so this skill will
+happily pick the one surface that *does* have one and polish it while the dangerous items go
+untouched. That is not hypothetical; it is what the 2026-08-07 run did. `gauntlet-ship` makes the
+bar a production-observable gate per item and ranks by what actually blocks selling.
+
 **Pair mode.** If they want the Claude Desktop app and the Claude CLI both grinding at once on
 separate projects, dispatch `gauntlet-pair` instead — it emits a surface-shaped prompt for each,
 claims a project per surface so they cannot overlap, and exits on 100% AAA+ rather than a single
-blind win.
+blind win. Pair and ship compose: a pair run may hold a `gauntlet-ship` board on one surface and a
+`gauntlet-loop` board on the other.
 
 ## The bar is the whole trick
 
@@ -135,4 +143,7 @@ Fan out subagents and ultracode.
 - **The builder judging its own work.** The critic must be a separate agent with fresh context. It should not know how hard the builder tried.
 - **A soft critic.** Say "harsh" in the prompt and give it a binary job: which one is better, A or B. Scores out of 10 drift upward every round.
 - **Named exit after N rounds.** The exit is winning the comparison, or the user stopping the run. Never a round count.
+- **An exit no critic can grant.** The other end of the same mistake. If the condition is "the critic has nothing left to say", a harsh critic never gets there and the run dies mid-grind instead of finishing. Scope the remaining gap to the piece and to the bar — see the AAA+ qualifiers in `gauntlet-pair`.
+- **Grinding through a stall.** If a full sweep moves nothing, the loop cannot reach its exit from here. Stop and hand to `goal-circuit-breaker`. Restating the same blocker in fresh words is not progress.
+- **A ship backlog forced onto one bar.** If the goal is to launch, use `gauntlet-ship`. This skill will pick the surface with the nicest reference and polish it past the point of value.
 - **Over-specifying.** Every extra instruction is one fewer decision the agent makes with its own judgment. Minimal wins.

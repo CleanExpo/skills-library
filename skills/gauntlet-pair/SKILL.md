@@ -28,9 +28,26 @@ Per piece:
 | **A** | Built, blind comparison run, the bar won |
 | **AA** | Ours won the blind comparison once |
 | **AAA** | Ours won again, judged by a critic with **fresh context** that never saw the earlier rounds |
-| **AAA+** | At AAA, and a fresh critic asked only "name the single biggest remaining gap" returns nothing actionable |
+| **AAA+** | At AAA, and a fresh critic asked only "name the single biggest remaining gap" names nothing that is both **in this piece's scope** and **material to the bar** |
 
 **100%** means every piece sits at AAA+ **at the same time**. Not the average. Not most of them.
+
+### The two qualifiers on AAA+ are load-bearing
+
+Without them AAA+ is unreachable. A harsh critic asked for the biggest remaining gap on any real
+codebase always names one — that is the job it was given. An exit condition a competent critic can
+never satisfy is not a high bar, it is a loop that cannot terminate, and the run dies of stall
+instead of finishing.
+
+So a named gap blocks AAA+ only when both hold:
+
+- **In scope.** It belongs to this piece. A gap in a neighbouring file is real work, and it goes on
+  the board as its own piece — it does not hold this one down.
+- **Material to the bar.** The bar would beat us on it. A gap the reference artifact also has is an
+  observation about the category, not a deficit against the bar.
+
+Anything failing either test is **recorded and spawned, never suppressed**. The board grows; the
+piece finishes. A critic that names nothing at all is a soft critic and its verdict is discarded.
 
 Why this cannot drift:
 
@@ -43,7 +60,21 @@ Why this cannot drift:
   what a score out of 10 does.
 
 A piece can **regress**. If a later change drops any piece below AAA+, the board is no longer
-100% and the loop resumes. The run ends when a full sweep moves nothing, or the user stops it.
+100% and the loop resumes.
+
+### Stalling is an exit, and it must be taken
+
+The run ends three ways: the board holds at 100%, the user stops it, or **a full sweep moves no
+piece's rung**. That third one is mandatory, not optional. A sweep that changes nothing means the
+loop cannot reach its exit from where it is standing, and grinding further only burns the session.
+
+On a stall: stop, release the claim, and hand to `goal-circuit-breaker` to classify the residual.
+Report what is actually blocking. Do not re-emit the same board in different words — a restated
+blocker reads as progress and is not.
+
+Claims carry a 12-hour staleness marker for this reason. A `[STALE]` claim on `claim.mjs status`
+means a previous run died mid-grind; read its board section before reclaiming, then reclaim with
+`--force`. Leaving stale claims in place is how a project ends up looking busy while nothing runs.
 
 ## Flow
 

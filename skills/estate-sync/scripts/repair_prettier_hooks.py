@@ -26,6 +26,7 @@ Exit 0 always — a repair failure must never fail bootstrap.
 """
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -79,10 +80,29 @@ def needs_repair(cmd):
 
 
 def repair(path):
+    # Repair the file the path actually RESOLVES to. `tmp.replace(path)` swaps the
+    # symlink itself for a regular file, so the link got a guarded copy, the script
+    # printed success, and the canonical file every other tool reads stayed
+    # unguarded — a false green. Reproduced 2026-08-08:
+    #     link is still a symlink : False
+    #     link command guarded    : True     <- reported success
+    #     CANONICAL still UNGUARDED: True    <- the actual defect
+    # Resolving first fixes the real file and leaves the link a link.
+    target = path.resolve() if path.is_symlink() else path
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(target.read_text(encoding="utf-8"))
     except Exception as err:
-        print(f"note: {path} did not parse, left untouched ({err})")
+        print(f"note: {target} did not parse, left untouched ({err})")
+        return 0
+    # Identity captured at read time. Everything below is a read-modify-write, so a
+    # writer landing in that gap would otherwise be silently clobbered by our stale
+    # pre-image (reproduced: a marker written before replace vanished).
+    try:
+        st = target.stat()
+        pre = (st.st_mtime_ns, st.st_size)
+        mode = stat.S_IMODE(st.st_mode)
+    except OSError as err:
+        print(f"note: {target} could not be stat'd, left untouched ({err})")
         return 0
     changed = 0
     for event, entries in (data.get("hooks") or {}).items():
@@ -98,11 +118,35 @@ def repair(path):
     # Write via a temp file beside the target, then replace, so an interrupted
     # write cannot leave a malformed hooks.json — which would be ignored
     # wholesale and silently disable EVERY hook in it.
-    tmp = path.with_suffix(".json.tmp")
+    tmp = target.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     json.loads(tmp.read_text(encoding="utf-8"))  # parse-check before replacing
-    tmp.replace(path)
-    print(f"repaired unguarded prettier hook: {path} ({changed} command(s))")
+
+    # Re-check identity immediately before the swap. Narrow but real: losing another
+    # process's edit to a hooks file silently disables whatever it just configured.
+    # Skipping is the safe outcome — the next bootstrap run repairs it.
+    try:
+        now = target.stat()
+    except OSError as err:
+        tmp.unlink(missing_ok=True)
+        print(f"note: {target} vanished mid-repair, left untouched ({err})")
+        return 0
+    if (now.st_mtime_ns, now.st_size) != pre:
+        tmp.unlink(missing_ok=True)
+        print(f"note: {target} changed while being repaired — NOT overwriting; "
+              f"re-run bootstrap to retry")
+        return 0
+
+    # Preserve the original mode. os.replace takes the temp file's permissions, so
+    # 0600 and 0444 both silently became 0644 — the second turns a read-only hooks
+    # file writable, which is a permission downgrade nobody asked for.
+    try:
+        os.chmod(tmp, mode)
+    except OSError as err:
+        print(f"note: could not preserve mode {oct(mode)} on {target} ({err})")
+
+    tmp.replace(target)
+    print(f"repaired unguarded prettier hook: {target} ({changed} command(s))")
     return changed
 
 

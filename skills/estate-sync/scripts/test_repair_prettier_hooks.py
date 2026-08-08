@@ -28,7 +28,9 @@ Stdlib only, no pytest. Mirrors test_symlinks.py.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -221,6 +223,85 @@ def t7_bootstrap_actually_invokes_it() -> None:
         f"by an interpreter. Lines found: {invocations}")
 
 
+def t8_symlink_is_preserved_and_canonical_repaired() -> None:
+    """A symlinked hooks.json must stay a link, and the REAL file must get guarded.
+
+    Independently reproduced 2026-08-08 (Codex P1 #1): `tmp.replace(path)` swapped the
+    symlink for a regular file, so the link got a guarded copy and the script printed
+    success while the canonical file every other tool reads stayed unguarded. A false
+    green — the worst shape of this bug, because it reports the opposite of the truth.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        canonical = tmp / "real-hooks.json"
+        canonical.write_text(json.dumps(hooks_doc(UNGUARDED)))
+        link = tmp / "hooks.json"
+        link.symlink_to(canonical)
+
+        R.repair(link)
+
+        def command_in(p):
+            return json.loads(Path(p).read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+
+        assert link.is_symlink(), "t8: repair replaced the symlink with a regular file"
+        assert command_in(canonical) == R.GUARDED, (
+            "t8: the CANONICAL target was left unguarded — the link may look repaired "
+            "while the file everything actually reads is still defective")
+
+
+def t9_file_mode_is_preserved() -> None:
+    """0600 and 0444 must survive the repair.
+
+    os.replace adopts the TEMP file's permissions, so both silently became 0644.
+    The 0444 case is a permission DOWNGRADE: a read-only hooks file becomes writable.
+    """
+    for want in (0o600, 0o444):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "hooks.json"
+            path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+            os.chmod(path, want)
+
+            R.repair(path)
+
+            got = stat.S_IMODE(path.stat().st_mode)
+            assert got == want, f"t9: mode {oct(want)} became {oct(got)}"
+
+
+def t10_concurrent_write_is_not_clobbered() -> None:
+    """A writer landing mid-repair must not be silently overwritten.
+
+    repair() is a read-modify-write; without an identity check it writes its stale
+    pre-image over whatever arrived in the gap, silently disabling whatever that
+    process just configured. Declining is the correct outcome — the next bootstrap
+    run retries. Injected at the tmp parse-check, i.e. before the pre-replace stat.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "hooks.json"
+        path.write_text(json.dumps(hooks_doc(UNGUARDED)))
+
+        real_loads = R.json.loads
+        calls = {"n": 0}
+
+        def loads_with_race(s, *a, **k):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                doc = json.loads(path.read_text())
+                doc["CONCURRENT_MARKER"] = "another-process"
+                path.write_text(json.dumps(doc))
+            return real_loads(s, *a, **k)
+
+        R.json.loads = loads_with_race
+        try:
+            changed = R.repair(path)
+        finally:
+            R.json.loads = real_loads
+
+        final = json.loads(path.read_text())
+        assert changed == 0, "t10: repair overwrote a file that changed under it"
+        assert "CONCURRENT_MARKER" in final, (
+            "t10: the concurrent writer's change was lost")
+
+
 TESTS = [
     t1_detects_the_defect,
     t2_does_not_flag_the_innocent,
@@ -229,6 +310,9 @@ TESTS = [
     t5_guard_actually_suppresses_invocation,
     t6_malformed_json_is_left_alone,
     t7_bootstrap_actually_invokes_it,
+    t8_symlink_is_preserved_and_canonical_repaired,
+    t9_file_mode_is_preserved,
+    t10_concurrent_write_is_not_clobbered,
 ]
 
 

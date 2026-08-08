@@ -16,19 +16,39 @@ import sys
 import unicodedata
 
 
-def norm(s: str) -> str:
-    """Collapse whitespace and strip quote-style noise so cosmetic differences
-    between what the model echoed and what the diff holds do not matter."""
+def _canon(s: str) -> str:
+    """Presentation noise only: quote styles, dash styles, Unicode composition.
+
+    Canonical composition matters in both directions. A reviewer quoting the NFC
+    spelling of `café_call` failed against a diff line holding the canonically
+    equivalent NFD spelling — the same text by Unicode's own definition, one accepted
+    and one discarded unread (review 2026-08-09, P1).
+    """
     s = s.replace("‘", "'").replace("’", "'")
     s = s.replace("“", '"').replace("”", '"')
     s = s.replace("‑", "-").replace("–", "-").replace("—", "-")
-    # Canonical composition, both sides. A reviewer quoting the NFC spelling of
-    # `café_call` failed against a diff line holding the canonically equivalent NFD
-    # spelling — visually and semantically the same text, one accepted, one discarded
-    # unread (review 2026-08-09, P1). Normalising here covers both directions, because
-    # every comparison in this file goes through norm().
-    s = unicodedata.normalize("NFC", s)
-    return re.sub(r"\s+", " ", s).strip()
+    return unicodedata.normalize("NFC", s)
+
+
+def norm(s: str) -> str:
+    """Outer whitespace and presentation noise only. Internal spacing is CONTENT.
+
+    This used to collapse every internal whitespace run to a single space, so that a
+    model echoing a line with different spacing still matched. That tolerance accepted
+    a line nobody wrote: against the real diff, a quote carrying two spaces inside a
+    Python string literal matched a source line holding one, and the CLI printed
+    ANCHORED (review 2026-08-09, P1). Splitting the rule so that only the whole-line
+    hatch was strict did not fix it either — the fragment path re-admitted the same
+    fabrication, because both sides were still being collapsed before comparison.
+
+    So the collapsing is gone. A quote must carry the spacing the line actually has.
+    Leading and trailing whitespace is still forgiven, because re-indentation is
+    presentation; a space inside a literal is not. The quote-style and dash
+    substitutions in `_canon` stay for the same reason — a model really does swap
+    typographic quotes — and neither can manufacture a line that does not exist,
+    because both map many spellings of the SAME character, not different content.
+    """
+    return _canon(s).strip()
 
 
 _C_ESCAPE = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11,
@@ -228,17 +248,21 @@ def _fragment_anchors(quoted: str, line: str) -> bool:
 def anchors(quoted: str, lines: list[str]) -> bool:
     """True when `quoted` is real evidence about a line in this file's post-image.
 
+    Takes the RAW quote and chooses the normalisation per check: exact for the
+    whole-line hatch, collapsing for fragments.
+
     A fragment must both occur on token boundaries AND single out a small number of
     lines. Discriminativeness is what the earlier length floors were reaching for and
     kept missing: `> 5` and `()` are the same length, but in a real file the first
     picks out one line and the second picks out most of them. Measuring that against
     the file answers the question the fragment alone cannot.
     """
-    if any(quoted == norm(l) for l in lines):
+    if any(norm(quoted) == norm(l) for l in lines):
         return True  # a whole-line match is always evidence, however short
-    if not _is_specific(quoted):
+    fragment = norm(quoted)
+    if not _is_specific(fragment):
         return False  # one character can never identify a line
-    hits = sum(1 for l in lines if _fragment_anchors(quoted, norm(l)))
+    hits = sum(1 for l in lines if _fragment_anchors(fragment, norm(l)))
     return 1 <= hits <= _MAX_MATCHING_LINES
 
 
@@ -265,7 +289,11 @@ def main() -> int:
     unanchored = []
     for i, f in enumerate(findings, 1):
         path = (f.get("file") or "").strip()
-        quoted = norm(f.get("quoted_line") or "")
+        # Pass the RAW quote to anchors(); it decides which normalisation each check
+        # gets. Normalising here once and reusing that value for both is what let a
+        # collapsed line reach the exact-match hatch.
+        raw = f.get("quoted_line") or ""
+        quoted = norm(raw)
         sev = f.get("severity", "?")
         lines = resolve(path, files)
 
@@ -275,7 +303,7 @@ def main() -> int:
         if lines is None:
             unanchored.append((i, sev, path, "file does not appear in the diff"))
             continue
-        if anchors(quoted, lines):
+        if anchors(raw, lines):
             print(f"  ANCHORED   [{sev}] {path}: {quoted[:70]}")
         elif not _is_specific(quoted):
             unanchored.append((i, sev, path,

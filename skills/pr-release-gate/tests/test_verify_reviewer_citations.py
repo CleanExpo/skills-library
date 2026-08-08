@@ -405,6 +405,27 @@ def t25_dollar_sign_is_an_identifier_part() -> None:
             f"t25: fragment anchored across the $ in {name}")
 
 
+def t26_internal_whitespace_is_content_not_presentation() -> None:
+    """P1 (review 2026-08-09) — collapsing whitespace manufactured a source line.
+
+    `norm()` collapsed every internal whitespace run, so a quote carrying two spaces
+    inside a string literal compared equal to a source line holding one. Against the
+    real repository diff the CLI printed ANCHORED for a line nobody had written — a
+    fabricated citation accepted from the exact inputs this tool receives.
+
+    Both directions matter: the fabrication must be rejected, and re-indentation must
+    still be forgiven, since leading whitespace really is presentation.
+    """
+    real = '    x = call("a b")'
+    diff = diff_for("app.py", [real])
+    assert run_cli(finding("app.py", '    x = call("a  b")'), diff) == 2, (
+        "t26: a line with altered whitespace INSIDE a string literal anchored")
+    assert run_cli(finding("app.py", real), diff) == 0, (
+        "t26: the verbatim line was rejected")
+    assert run_cli(finding("app.py", 'x = call("a b")'), diff) == 0, (
+        "t26: the same line at a different indent was rejected")
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -431,6 +452,7 @@ TESTS = [
     t23_non_identifying_fragments_are_rejected,
     t24_operator_and_threshold_citations_anchor,
     t25_dollar_sign_is_an_identifier_part,
+    t26_internal_whitespace_is_content_not_presentation,
 ]
 
 

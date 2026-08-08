@@ -17,16 +17,22 @@ import unicodedata
 
 
 def _canon(s: str) -> str:
-    """Presentation noise only: quote styles, dash styles, Unicode composition.
+    """Canonical Unicode equivalence, and NOTHING else.
 
-    Canonical composition matters in both directions. A reviewer quoting the NFC
-    spelling of `café_call` failed against a diff line holding the canonically
-    equivalent NFD spelling — the same text by Unicode's own definition, one accepted
-    and one discarded unread (review 2026-08-09, P1).
+    NFC belongs here: canonical composition maps different SPELLINGS of the same
+    character onto one value, which is Unicode's own definition of "the same text". A
+    reviewer quoting the NFC form of `café_call` was otherwise rejected against a diff
+    line holding the canonically equivalent NFD form (review 2026-08-09, P1).
+
+    The quote-style and dash-style substitutions that used to sit here did NOT have
+    that property, and the previous commit's claim that they could not manufacture a
+    line was wrong. `'` and `’` are different characters that can change what a string
+    literal contains; folding them let a fabricated line — a real source line with its
+    quotes swapped, or its em dash replaced by a hyphen — compare equal to one that
+    exists and pass the unrestricted whole-line hatch (review 2026-08-09, P1). The
+    tolerance for a model that retypes typography is not worth a rule that accepts
+    text nobody wrote; a reviewer that mangles quotes can re-quote.
     """
-    s = s.replace("‘", "'").replace("’", "'")
-    s = s.replace("“", '"').replace("”", '"')
-    s = s.replace("‑", "-").replace("–", "-").replace("—", "-")
     return unicodedata.normalize("NFC", s)
 
 
@@ -267,13 +273,23 @@ def anchors(quoted: str, lines: list[str]) -> bool:
 
 
 def resolve(path: str, files: dict[str, list[str]]) -> list[str] | None:
+    """Map a reviewer's file path onto a path in the diff, or None.
+
+    Tolerates a leading `a/` or `b/` and a path the model SHORTENED to a unique suffix
+    of a real one. It does not tolerate the reverse. `stripped.endswith("/" + k)` used
+    to accept a reviewer path merely because a real path was a suffix of it, so
+    `not-a-real-tree/skills/.../verify_reviewer_citations.py` resolved to the real file
+    and a genuine line anchored under an invented path (review 2026-08-09, P1) — which
+    is the wrong-file false-accept this verifier exists to reject, arrived at from the
+    other end. Shortening a path is a plausible model abbreviation; lengthening one is
+    a claim about a tree that does not exist.
+    """
     if path in files:
         return files[path]
-    # tolerate a leading a/ or b/, or a path the model shortened to a suffix
     stripped = re.sub(r"^[ab]/", "", path)
     if stripped in files:
         return files[stripped]
-    matches = [v for k, v in files.items() if k.endswith("/" + stripped) or stripped.endswith("/" + k)]
+    matches = [v for k, v in files.items() if k.endswith("/" + stripped)]
     return matches[0] if len(matches) == 1 else None
 
 

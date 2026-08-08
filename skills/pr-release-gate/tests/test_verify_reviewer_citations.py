@@ -426,6 +426,42 @@ def t26_internal_whitespace_is_content_not_presentation() -> None:
         "t26: the same line at a different indent was rejected")
 
 
+def t27_typography_folding_cannot_manufacture_a_line() -> None:
+    """P1 (review 2026-08-09) — quote and dash folding accepted absent lines.
+
+    `'` and `’` are different characters and can change what a string literal holds, as
+    can an em dash versus a hyphen. Folding them before the unrestricted whole-line
+    hatch let a real source line with its typography swapped compare equal to one that
+    exists. Only canonical Unicode equivalence survives in `_canon`, because that maps
+    spellings of the SAME character rather than different ones.
+    """
+    real_quote = """    s = s.replace("'", "'")"""
+    diff = diff_for("app.py", [real_quote, "    # equivalent NFD spelling — see above"])
+    assert run_cli(finding("app.py", '    s = s.replace("‘", "’")'), diff) == 2, (
+        "t27: a line with its quotes swapped for curly ones anchored")
+    assert run_cli(finding("app.py", "    # equivalent NFD spelling - see above"), diff) == 2, (
+        "t27: a line with its em dash replaced by a hyphen anchored")
+    assert run_cli(finding("app.py", real_quote), diff) == 0, (
+        "t27: the verbatim line was rejected")
+
+
+def t28_invented_path_prefix_does_not_resolve() -> None:
+    """P1 (review 2026-08-09) — resolve() accepted a LENGTHENED path.
+
+    A reviewer naming `not-a-real-tree/<real path>` had a genuine line anchored under
+    that invented path, because the reverse-suffix condition accepted a real path
+    merely for being a suffix of the reviewer's. That is the wrong-file false-accept
+    this verifier exists to reject, reached from the other end.
+    """
+    diff = diff_for("skills/pkg/scripts/app.py", ["    def _canon(s):"])
+    assert run_cli(finding("not-a-real-tree/skills/pkg/scripts/app.py", "    def _canon(s):"),
+                   diff) == 2, (
+        "t28: a genuine line anchored under an invented path prefix")
+    # A SHORTENED path is still tolerated: that is a plausible abbreviation.
+    assert run_cli(finding("scripts/app.py", "    def _canon(s):"), diff) == 0, (
+        "t28: a legitimately shortened path stopped resolving")
+
+
 TESTS = [
     t1_real_line_under_correct_file_is_accepted,
     t2_real_line_under_wrong_file_is_rejected,
@@ -453,6 +489,8 @@ TESTS = [
     t24_operator_and_threshold_citations_anchor,
     t25_dollar_sign_is_an_identifier_part,
     t26_internal_whitespace_is_content_not_presentation,
+    t27_typography_folding_cannot_manufacture_a_line,
+    t28_invented_path_prefix_does_not_resolve,
 ]
 
 

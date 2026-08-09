@@ -183,17 +183,55 @@ def t2g_the_validator_and_the_schema_describe_the_same_report() -> None:
             f"validate_report.py exposes no {attr}: the admissible shape is not stated as "
             "closed code, which means it is interpreting a schema again — the design four "
             "review rounds defeated")
-    assert vr.TOP == set(schema["required"]) == set(schema["properties"]), (
-        f"top-level fields disagree: validator {sorted(vr.TOP)} vs schema "
-        f"{sorted(schema['properties'])}")
-    for name in ("blocking_findings", "advisory_findings"):
-        item = schema["properties"][name]["items"]
-        assert vr.FINDING == set(item["required"]) == set(item["properties"]), (
-            f"{name} finding fields disagree: validator {sorted(vr.FINDING)} vs schema "
-            f"{sorted(item['properties'])}")
-        assert vr.SEVERITIES[name] == set(item["properties"]["severity"]["enum"]), (
-            f"{name} severities disagree: {vr.SEVERITIES[name]} vs "
-            f"{item['properties']['severity']['enum']}")
+
+    # Comparing field NAMES is not enough: a schema whose `schema` property changed from
+    # integer to string would still match name-for-name while the validator went on
+    # requiring an int. So state the ENTIRE schema this validator implements, literally,
+    # and demand the shipped file equal it. Closed code guarded by a closed expectation —
+    # when the contract changes, both sides change together or this test says so.
+    finding = {
+        "type": "object", "additionalProperties": False,
+        "required": sorted(vr.FINDING),
+        "properties": {k: {"type": "string"} for k in sorted(vr.FINDING - {"severity"})},
+    }
+
+    def bucket(name):
+        f = json.loads(json.dumps(finding))
+        f["properties"]["severity"] = {"type": "string",
+                                       "enum": sorted(vr.SEVERITIES[name])}
+        return {"type": "array", "items": f}
+
+    expected = {
+        "type": "object", "additionalProperties": False, "required": sorted(vr.TOP),
+        "properties": {
+            "schema": {"type": "integer"},
+            "verdict": {"type": "string", "enum": ["PASS", "FAIL"]},
+            "blocking_findings": bucket("blocking_findings"),
+            "advisory_findings": bucket("advisory_findings"),
+            "independent_research": {"type": "array", "items": {"type": "string"}},
+            "unchallenged": {"type": "array", "items": {"type": "string"}},
+        },
+    }
+
+    def canon(node):
+        """Order-insensitive comparison: required[] and enum[] are sets in meaning."""
+        if isinstance(node, dict):
+            return {k: sorted(v) if k in ("required", "enum") else canon(v)
+                    for k, v in sorted(node.items())}
+        return node
+
+    assert canon(schema) == canon(expected), (
+        "challenge-schema.json and validate_report.py have drifted apart.\n"
+        f"  schema file: {json.dumps(canon(schema), sort_keys=True)}\n"
+        f"  validator:   {json.dumps(canon(expected), sort_keys=True)}\n"
+        "  Change both together, and update this expectation deliberately.")
+
+    # One DECLARED divergence: the validator additionally requires finding strings to be
+    # non-empty, which JSON Schema cannot express here. Asserted so it stays deliberate.
+    assert vr.check({**json.loads(VALID_REPORT), "verdict": "FAIL", "blocking_findings": [
+        {"severity": "P0", "claim": "c", "defect": "d", "evidence": "e", "fix": "  "}]}), (
+        "the non-empty-string rule is documented as intentionally stricter than the "
+        "schema, but the validator no longer enforces it")
 
 
 def t2h_a_conforming_report_is_admissible() -> None:

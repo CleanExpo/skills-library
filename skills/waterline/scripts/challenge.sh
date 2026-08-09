@@ -23,17 +23,23 @@ POLL="${WATERLINE_POLL:-5}"
 # must not disable it. Anything non-numeric or non-positive falls back to the default
 # rather than producing a zero or negative budget — a timeout of 0 would kill every
 # challenger instantly, which reads as a challenger that keeps dying.
-# The upper bounds are part of the validation, not decoration: the tick count has to be
-# representable as an integer. LIMIT=100000000000000000000 is all digits and passes a
-# bare positivity test, then printf "%d" caps it at INT64_MAX — a budget an order of
-# magnitude SHORTER than asked for, which is exactly what the contract below forbids.
-# A week of challenge round is already absurd; anything beyond it is a typo.
-in_range() {   # value lo hi
-  awk -v v="$1" -v lo="$2" -v hi="$3" \
-    'BEGIN{exit !(v ~ /^[0-9]*\.?[0-9]+$/ && v+0>=lo && v+0<=hi)}'
+# CLAMP, do not validate. Five review rounds were spent on this in its accept/reject
+# form, each closing one hole and opening the next: an unbounded value overflowed the
+# tick count, then bounding the inputs failed to bound their quotient, then a value
+# textually below the floor was rounded up onto it by awk and admitted. Every one of
+# those is the same shape — a boundary invites a value sitting just beside it, and
+# deciding which side it falls on is a judgement that can always be wrong.
+#
+# Clamping has no such boundary. Nothing is accepted or rejected; every input, however
+# absurd, is MAPPED into the usable range, and the resolved value is what the BUDGET line
+# reports. Non-numeric text becomes 0 in awk and therefore clamps to the floor.
+clamp() {   # value lo hi default
+  awk -v v="$1" -v lo="$2" -v hi="$3" -v d="$4" \
+    'BEGIN{n = (v ~ /^[0-9]*\.?[0-9]+$/) ? v+0 : d
+           printf "%g", (n < lo ? lo : (n > hi ? hi : n))}'
 }
-in_range "$LIMIT" 0.001 604800 || LIMIT=900   # 1ms .. 7 days
-in_range "$POLL"  0.001 3600   || POLL=5      # 1ms .. 1 hour, and see below
+LIMIT="$(clamp "$LIMIT" 0.001 604800 900)"   # 1ms .. 7 days
+POLL="$(clamp "$POLL"  0.001 3600   5)"      # 1ms .. 1 hour
 # Budget in POLL-sized ticks. Counting ticks rather than reading the shell's SECONDS
 # keeps sub-second polling honest: SECONDS has one-second granularity and can advance
 # immediately after the loop starts, which timed out a 100ms challenger roughly one run

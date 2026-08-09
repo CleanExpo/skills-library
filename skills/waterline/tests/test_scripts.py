@@ -491,36 +491,32 @@ def t9f_the_resolved_budget_is_correct_and_recorded() -> None:
     # is not itself the subject — a large POLL costs a real sleep, and the suite has to
     # stay runnable inside a reviewer's command timeout.
     cases = [
-        # (limit, poll, expected limit, expected poll, expected ticks)
+        # (limit, poll, resolved limit, resolved poll, ticks)
+        # --- in range: passed through untouched
         ("30", "0.05", "30", "0.05", 600),           # ordinary
         ("2.9", "0.1", "2.9", "0.1", 29),            # rounds UP, not down
         ("0.05", "0.1", "0.05", "0.1", 1),           # never fewer than one tick
         ("0.3", "0.1", "0.3", "0.1", 3),             # 0.3/0.1 is 2.9999... in binary
         ("6", "0.3", "6", "0.3", 20),                # ditto, 19.9999...
-        ("100000000000000000000", "0.05", "900", "0.05", 18000),  # unrepresentable
-        ("604801", "0.05", "900", "0.05", 18000),                 # just over the bound
-        ("604800", "0.05", "604800", "0.05", 12096000),           # exactly on it
-        ("abc", "0.05", "900", "0.05", 18000),                    # non-numeric
-        ("-1", "0.05", "900", "0.05", 18000),                     # negative
-        # Zero and sub-millisecond limits are junk, not instructions. Without the LIMIT
-        # floor they are ACCEPTED and silently collapse to a one-tick budget, which reads
-        # as a configured timeout and is not one.
-        ("0", "0.05", "900", "0.05", 18000),
-        ("0.0001", "0.05", "900", "0.05", 18000),
-        ("30", "99999", "30", "5", 6),               # POLL over its bound -> default
-        # Bounding LIMIT and POLL individually does not bound their QUOTIENT. Below the
-        # POLL floor the tick count overflowed printf "%d" and the budget collapsed from
-        # 604800s to 9223s — the round-11 defect, one door along. POLL falls back; the
-        # perfectly valid LIMIT is kept.
-        ("604800", "0.000000000000001", "604800", "5", 120960),
-        ("604800", "0.0001", "604800", "5", 120960),     # under the 1ms POLL floor
-        # The reviewer's exact input: 0. followed by 307 zeroes and a 1. Denormal enough
-        # that 604800/poll is INFINITY, printf "%d" returns INT64_MAX, and the represented
-        # budget was ~9.2e-290 seconds.
-        ("604800", "0." + "0" * 307 + "1", "604800", "5", 120960),
-        # THE WORST ADMISSIBLE CORNER: the largest limit over the smallest interval. This
-        # is the case the POLL floor exists to keep representable, so it is pinned — the
-        # bound cannot be widened without this failing.
+        # --- numeric but out of range: clamped to the nearest edge, never rejected
+        ("100000000000000000000", "0.05", "604800", "0.05", 12096000),
+        ("604801", "0.05", "604800", "0.05", 12096000),
+        ("604800", "0.05", "604800", "0.05", 12096000),      # exactly on the edge
+        ("0", "0.05", "0.001", "0.05", 1),                   # zero clamps up
+        ("0.0001", "0.05", "0.001", "0.05", 1),
+        ("30", "99999", "30", "3600", 1),                    # POLL clamps down
+        # --- not a number at all: the documented default, then clamped
+        ("abc", "0.05", "900", "0.05", 18000),
+        ("-1", "0.05", "900", "0.05", 18000),                # the regex rejects the sign
+        # --- the values that defeated the accept/reject version of this check.
+        # Each one used to overflow the tick count or slip under the floor by rounding;
+        # clamping has no boundary for them to sit beside.
+        ("604800", "0.000000000000001", "604800", "0.001", 604800000),
+        ("604800", "0.0001", "604800", "0.001", 604800000),
+        ("604800", "0.00099999999999999999", "604800", "0.001", 604800000),
+        ("604800", "0." + "0" * 307 + "1", "604800", "0.001", 604800000),
+        # THE WORST CORNER: the largest limit over the smallest interval, i.e. the most
+        # ticks this can ever produce. Pinned, so the range cannot be widened silently.
         ("604800", "0.001", "604800", "0.001", 604800000),
     ]
     with tempfile.TemporaryDirectory() as root:

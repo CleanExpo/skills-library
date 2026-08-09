@@ -105,6 +105,50 @@ def t2_schema_incomplete_report_is_not_a_verdict() -> None:
         assert "CLASS=NO_VERDICT" in out, out
 
 
+def t2b_fully_keyed_but_wrong_types_is_not_a_verdict() -> None:
+    """The reviewer's exploit against the required-key-presence version of this check:
+    every key present, every value wrong. It cleared, and anchor.py then exited 0."""
+    with tempfile.TemporaryDirectory() as tmp:
+        payload = json.dumps({
+            "schema": "not-an-integer", "verdict": "NOT-A-VERDICT",
+            "blocking_findings": {}, "advisory_findings": {},
+            "independent_research": {}, "unchallenged": ["something"],
+        })
+        out = challenge(Path(tmp), payload, rc=0)
+        assert "CLASS=VERDICT" not in out, (
+            f"a fully-keyed but schema-invalid payload cleared the round: {out!r}")
+
+
+def t2c_blocking_findings_as_an_object_is_not_a_verdict() -> None:
+    """The array/object confusion specifically: anchor.py iterates blocking_findings, and
+    an empty dict iterates as zero findings — a clean pass by type error."""
+    with tempfile.TemporaryDirectory() as tmp:
+        body = json.loads(VALID_REPORT)
+        body["blocking_findings"] = {}
+        out = challenge(Path(tmp), json.dumps(body), rc=0)
+        assert "CLASS=VERDICT" not in out, out
+
+
+def t2d_a_finding_missing_its_fields_is_not_a_verdict() -> None:
+    """Per-item required fields count too: anchor.py indexes f['claim'] unconditionally."""
+    with tempfile.TemporaryDirectory() as tmp:
+        body = json.loads(VALID_REPORT)
+        body["verdict"] = "FAIL"
+        body["blocking_findings"] = [{"severity": "P0", "claim": "x"}]   # no defect/evidence/fix
+        out = challenge(Path(tmp), json.dumps(body), rc=0)
+        assert "CLASS=VERDICT" not in out, out
+
+
+def t2e_an_unexpected_key_is_not_a_verdict() -> None:
+    """additionalProperties:false is part of the contract; honouring it costs nothing and
+    catches a report shaped for some other schema."""
+    with tempfile.TemporaryDirectory() as tmp:
+        body = json.loads(VALID_REPORT)
+        body["confidence"] = 0.9
+        out = challenge(Path(tmp), json.dumps(body), rc=0)
+        assert "CLASS=VERDICT" not in out, out
+
+
 def t3_a_complete_report_still_passes() -> None:
     """The negative control. Without it, 'never emit VERDICT' would satisfy t1 and t2."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -163,6 +207,10 @@ def t8_a_present_gate_is_read_and_bounded() -> None:
 TESTS = (
     t1_crashed_run_is_not_a_verdict,
     t2_schema_incomplete_report_is_not_a_verdict,
+    t2b_fully_keyed_but_wrong_types_is_not_a_verdict,
+    t2c_blocking_findings_as_an_object_is_not_a_verdict,
+    t2d_a_finding_missing_its_fields_is_not_a_verdict,
+    t2e_an_unexpected_key_is_not_a_verdict,
     t3_a_complete_report_still_passes,
     t4_quota_is_not_a_verdict,
     t5_missing_brief_is_refused,

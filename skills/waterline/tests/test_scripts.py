@@ -29,6 +29,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -53,7 +54,8 @@ exit "${MOCK_RC:-0}"
 
 
 def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool = True,
-              timeout: str = "30", hang: str = "") -> str:
+              timeout: str = "30", hang: str = "", poll: str = "0.05",
+              proc_timeout: int = 120) -> str:
     """Run challenge.sh against a mock challenger. Returns its CLASS= line."""
     d = tmp / "round"
     d.mkdir(parents=True, exist_ok=True)
@@ -63,13 +65,13 @@ def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool =
     mock.write_text(MOCK)
     mock.chmod(0o755)
     env = dict(os.environ, CODEX_BIN=str(mock), MOCK_RC=str(rc), MOCK_LOG=log,
-               WATERLINE_TIMEOUT=timeout, WATERLINE_POLL="0.05", MOCK_SLEEP=hang)
+               WATERLINE_TIMEOUT=timeout, WATERLINE_POLL=poll, MOCK_SLEEP=hang)
     if body is not None:
         env["MOCK_BODY"] = body
     else:
         env.pop("MOCK_BODY", None)
     p = subprocess.run(["bash", str(CHALLENGE), str(d)], capture_output=True, text=True,
-                       env=env, timeout=120)
+                       env=env, timeout=proc_timeout)
     return p.stdout.strip()
 
 
@@ -272,7 +274,10 @@ def t2k_every_stated_rule_is_enforced_end_to_end() -> None:
         "a blocking severity in the advisory bucket":
             {"advisory_findings": [finding_of(severity="P0")]},
         "unchallenged holding a non-string": {"unchallenged": [1]},
+        "unchallenged as a string": {"unchallenged": "a boundary"},
         "independent_research as a string": {"independent_research": "a source"},
+        "independent_research holding a non-string": {"independent_research": [1]},
+        "independent_research holding an object": {"independent_research": [{"url": "x"}]},
     }
     with tempfile.TemporaryDirectory() as root:
         for i, (label, over) in enumerate(cases.items()):
@@ -379,14 +384,55 @@ def t7_missing_gate_still_stops() -> None:
 
 
 def t9_a_hung_challenger_times_out() -> None:
-    """The wait loop now measures elapsed with SECONDS so the poll interval can be
-    fractional. That is the loop enforcing 'silence is not a pass', so prove it still
-    kills a challenger that never returns — and still calls it a TIMEOUT, not a verdict.
-    """
+    """The wait loop enforces 'silence, timeout or crash is not a pass'. Prove it still
+    kills a challenger that never returns, and still calls it TIMEOUT, not a verdict."""
     with tempfile.TemporaryDirectory() as tmp:
         out = challenge(Path(tmp), VALID_REPORT, rc=0, timeout="1", hang="30")
         assert "CLASS=TIMEOUT" in out, f"a hung challenger was not timed out: {out!r}"
         assert "CLASS=VERDICT" not in out, out
+
+
+def t9b_the_poll_interval_is_actually_fractional() -> None:
+    """t9 alone survives a POLL=5 mutant — a one-second budget times out either way, so
+    it proves the kill path and nothing about the interval. This binds to the interval
+    itself: a challenger that answers in 100ms must be reaped in well under one 5s tick.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        start = time.monotonic()
+        out = challenge(Path(tmp), VALID_REPORT, rc=0, hang="0.1")
+        elapsed = time.monotonic() - start
+        assert "CLASS=VERDICT" in out, out
+        assert elapsed < 2.5, (
+            f"a 100ms challenger took {elapsed:.1f}s — the poll interval is not being "
+            "honoured, so the suite is back to one 5s tick per invocation")
+
+
+def t9c_a_junk_poll_interval_cannot_disable_the_timeout() -> None:
+    """WATERLINE_POLL is an env input to the control that stops a silent challenger
+    clearing a round, so a junk value must fall back rather than open the gate.
+
+    The property under test is that the TIMEOUT still fires — not that an ordinary round
+    still works. A first version of this test asserted the latter and survived the mutant
+    that deletes the validation: with POLL=0 the budget divides by zero, the loop
+    busy-spins forever, and a fast challenger still returns a verdict on its way past.
+    So each case here hangs the challenger; the loop must reap it regardless.
+
+    Empty string is not a case: `${WATERLINE_POLL:-5}` substitutes the default before
+    validation ever sees it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, poll in enumerate(("0", "-1", "abc")):
+            d = Path(tmp) / f"p{i}"
+            d.mkdir()
+            try:
+                out = challenge(d, VALID_REPORT, rc=0, poll=poll, timeout="1",
+                                hang="60", proc_timeout=45)
+            except subprocess.TimeoutExpired:
+                raise AssertionError(
+                    f"POLL={poll!r} disabled the timeout — the loop never reaped a hung "
+                    "challenger, so silence would wait forever instead of failing closed")
+            assert "CLASS=TIMEOUT" in out, (
+                f"POLL={poll!r} did not fall back to a working budget: {out!r}")
 
 
 def t8_a_present_gate_is_read_and_bounded() -> None:
@@ -420,6 +466,8 @@ TESTS = (
     t7_missing_gate_still_stops,
     t8_a_present_gate_is_read_and_bounded,
     t9_a_hung_challenger_times_out,
+    t9b_the_poll_interval_is_actually_fractional,
+    t9c_a_junk_poll_interval_cannot_disable_the_timeout,
 )
 
 

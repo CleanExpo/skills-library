@@ -19,6 +19,19 @@ CODEX="${CODEX_BIN:-$HOME/.local/bin/codex}"
 LIMIT="${WATERLINE_TIMEOUT:-900}"
 POLL="${WATERLINE_POLL:-5}"
 
+# Both are env inputs to the loop that enforces "silence is not a pass", so a junk value
+# must not disable it. Anything non-numeric or non-positive falls back to the default
+# rather than producing a zero or negative budget — a timeout of 0 would kill every
+# challenger instantly, which reads as a challenger that keeps dying.
+is_pos() { awk -v v="$1" 'BEGIN{exit !(v+0>0 && v ~ /^[0-9]*\.?[0-9]+$/)}'; }
+is_pos "$LIMIT" || LIMIT=900
+is_pos "$POLL"  || POLL=5
+# Budget in POLL-sized ticks. Counting ticks rather than reading the shell's SECONDS
+# keeps sub-second polling honest: SECONDS has one-second granularity and can advance
+# immediately after the loop starts, which timed out a 100ms challenger roughly one run
+# in ten.
+MAX_TICKS="$(awk -v l="$LIMIT" -v p="$POLL" 'BEGIN{n=l/p; printf "%d", (n<1 ? 1 : n)}')"
+
 [ -r "$DIR/brief.md" ] || { echo "CLASS=NO_VERDICT reason=no-brief"; exit 0; }
 
 # Design briefs run in a scratch dir with the user config dropped, so the challenger does
@@ -48,15 +61,18 @@ for MODEL in gpt-5.6-terra gpt-5.6-luna gpt-5.6-sol; do
     - < "$DIR/brief.md" > "$DIR/run.log" 2>&1 &
   PID=$!
 
-  # Elapsed comes from SECONDS rather than an accumulator, so POLL may be fractional.
-  # It matters: the poll tick is a floor on every invocation, and at 5s the test suite
-  # became slow enough that an independent reviewer could not finish a gate run inside
-  # its own command timeout. A review that cannot run the suite is not a review.
-  START=$SECONDS
+  # The poll tick is a floor on every invocation, and at a fixed 5s the test suite grew
+  # slow enough that an independent reviewer could not finish a gate run inside its own
+  # command timeout. A review that cannot run the suite is not a review — hence a
+  # tunable, fractional POLL.
+  TICKS=0
   while kill -0 "$PID" 2>/dev/null; do
-    [ "$((SECONDS - START))" -ge "$LIMIT" ] && { kill -9 "$PID" 2>/dev/null
-      wait "$PID" 2>/dev/null
-      echo "CLASS=TIMEOUT model=$MODEL waited=$((SECONDS - START))s"; exit 0; }
+    TICKS=$((TICKS + 1))
+    if [ "$TICKS" -ge "$MAX_TICKS" ]; then
+      kill -9 "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
+      WAITED="$(awk -v t="$TICKS" -v p="$POLL" 'BEGIN{printf "%g", t*p}')"
+      echo "CLASS=TIMEOUT model=$MODEL waited=${WAITED}s"; exit 0
+    fi
     sleep "$POLL"
   done
   wait "$PID"; RC=$?

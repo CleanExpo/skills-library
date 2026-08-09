@@ -31,14 +31,19 @@ def load(d):
 
 
 def claims(d):
-    _, _, rp = load(d)
+    """The ANCHORED claims of a round — the same set STALL compares against this round.
+    Anchoring must be applied to both sides: an unanchored claim was discarded unread, so
+    counting it here would dilute the overlap and hide a stall in the one case the loop
+    exists for — a challenger that invents claims."""
+    _, bp, rp = load(d)
     if not rp.exists():
         return set()
     try:
         r = json.loads(rp.read_text())
+        hay = norm(bp.read_bytes().decode("utf-8", "replace"))
     except (json.JSONDecodeError, OSError):
         return set()
-    return {norm(f["claim"]) for f in r.get("blocking_findings", [])}
+    return {norm(f["claim"]) for f in r.get("blocking_findings", []) if norm(f["claim"]) in hay}
 
 
 def main():

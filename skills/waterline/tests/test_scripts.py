@@ -444,16 +444,27 @@ def t9d_a_one_tick_budget_still_permits_its_interval() -> None:
     challenger at zero elapsed time and reported TIMEOUT. A healthy challenger wrongly
     reported as timed out is a false clean by another route — the caller retries, and a
     round that never ran looks exactly like a round that found nothing.
+
+    Asserted as a LOWER BOUND on elapsed time, deliberately. Two earlier versions asked
+    whether a fast challenger finished before its deadline — 20ms against 200ms, then
+    20ms against 1s — and both flaked, at 1-in-3 and 1-in-30, because process startup
+    and machine load are counted in that race and neither is bounded. Any "finished in
+    time" assertion is a coin toss under load. "Waited at least one interval" is not:
+    load can only push elapsed UP, so the test cannot fail for being slow. Same property,
+    one-sided.
     """
-    for label, timeout, poll in (("TIMEOUT == POLL", "0.2", "0.2"),
-                                 ("TIMEOUT < POLL", "0.1", "0.3")):
+    for label, timeout, poll in (("TIMEOUT == POLL", "1", "1"),
+                                 ("TIMEOUT < POLL", "0.4", "1")):
         with tempfile.TemporaryDirectory() as tmp:
+            start = time.monotonic()
             out = challenge(Path(tmp), VALID_REPORT, rc=0, timeout=timeout, poll=poll,
-                            hang="0.02")
-            assert "CLASS=TIMEOUT" not in out, (
-                f"{label}: a healthy challenger was killed before its one tick elapsed: "
-                f"{out!r}")
-            assert "CLASS=VERDICT" in out, f"{label}: {out!r}"
+                            hang="30", proc_timeout=45)
+            elapsed = time.monotonic() - start
+            assert "CLASS=TIMEOUT" in out, f"{label}: a hung challenger must time out: {out!r}"
+            assert elapsed >= 0.9, (
+                f"{label}: the one-tick budget was spent at {elapsed:.2f}s, i.e. before "
+                "the interval it represents had elapsed — a healthy challenger answering "
+                "inside that interval would be killed and reported TIMEOUT")
 
 
 def t8_a_present_gate_is_read_and_bounded() -> None:

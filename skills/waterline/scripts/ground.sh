@@ -32,8 +32,18 @@ echo "GROUND project=$PROJECT pack=${PACK:-none} gate=$CONST"
 echo "--- waterline gate (read live, never cached) ---"
 awk -v h="$GATE_HEADING" 'index($0,h){f=1} f&&/^### /&&!index($0,h){exit} f' "$CONST"
 
-BRAIN="$HOME/2nd Brain/2nd Brain/_system/brain.js"
-if [ -n "${2:-}" ] && [ -r "$BRAIN" ]; then
+# The vault checkout is named differently across the estate (~/2nd-brain here, ~/2nd Brain
+# there), so resolve it by glob. A hardcoded spelling disables recall on every machine that
+# uses the other one, silently — which is the failure this whole script is shaped to avoid.
+BRAIN="$(ls "$HOME"/2nd*/"2nd Brain"/_system/brain.js 2>/dev/null | head -1)"
+if [ -n "${2:-}" ]; then
   echo "--- recall ---"
-  node "$BRAIN" find "$2" 2>/dev/null || echo "recall{ go_external: true, reason: miss }"
+  # Phase 3 is gated on recall.go_external, so recall must ALWAYS state a result. Printing
+  # nothing when the vault is absent left the caller with no gate at all and read as if
+  # grounding had succeeded.
+  if [ -n "$BRAIN" ] && [ -r "$BRAIN" ]; then
+    node "$BRAIN" find "$2" 2>/dev/null || echo "recall{ go_external: true, reason: miss }"
+  else
+    echo "recall{ go_external: true, reason: unavailable }"
+  fi
 fi

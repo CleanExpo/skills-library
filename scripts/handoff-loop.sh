@@ -138,6 +138,7 @@ skip() {
   # the same wired-but-never-exercised class as #30 itself, and as t7 before it).
   gate "tests: pr-release-gate"        python3 skills/pr-release-gate/tests/test_pr_release_gate.py
   gate "tests: waterline anchor"       python3 skills/waterline/tests/test_anchor.py
+  gate "tests: waterline scripts"      python3 skills/waterline/tests/test_scripts.py
 
   # audits.
   # The positive control is the load-bearing one: it sabotages the code on purpose and proves each

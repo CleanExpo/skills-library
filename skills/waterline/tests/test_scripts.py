@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""challenge.sh and ground.sh are the two places /waterline can clear itself by accident.
+
+WHY. Both scripts exist to turn a rule an agent must remember into a control with an exit
+code. Both were found, in independent review of the release that added them, to have a
+path that returns SUCCESS while doing nothing:
+
+  challenge.sh  cleared CLASS=VERDICT on a run that had crashed, as long as the file it
+                left behind was parseable. `{}` is parseable. anchor.py then reads its
+                absent blocking_findings as zero findings, so a failed challenge round
+                became a clean pass — the exact thing rule 3 of the skill forbids.
+
+  ground.sh     printed no recall section at all when the vault was not at the one
+                hard-coded path, and still exited 0. Phase 3 is gated on
+                recall.go_external, so the caller was left with no gate and no signal
+                that the gate was missing.
+
+Both are the estate's dominant defect class: the save-half is real, the use-half never
+runs, and the green looks identical either way. Tested here with a mock challenger
+(CODEX_BIN is overridable precisely so this is possible) and a synthetic HOME.
+
+Stdlib only, no pytest.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+CHALLENGE, GROUND = SCRIPTS / "challenge.sh", SCRIPTS / "ground.sh"
+
+VALID_REPORT = json.dumps({
+    "schema": 1, "verdict": "PASS", "blocking_findings": [], "advisory_findings": [],
+    "independent_research": [], "unchallenged": ["the parts I did not read"],
+})
+
+MOCK = """#!/usr/bin/env bash
+out=""
+while [ $# -gt 0 ]; do
+  case "$1" in --output-last-message) out="$2"; shift 2 ;; *) shift ;; esac
+done
+cat > /dev/null
+[ -n "${MOCK_BODY:-}" ] && printf '%s' "$MOCK_BODY" > "$out"
+[ -n "${MOCK_LOG:-}" ] && printf '%s\\n' "$MOCK_LOG"
+exit "${MOCK_RC:-0}"
+"""
+
+
+def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool = True) -> str:
+    """Run challenge.sh against a mock challenger. Returns its CLASS= line."""
+    d = tmp / "round"
+    d.mkdir(parents=True, exist_ok=True)
+    if brief:
+        (d / "brief.md").write_text("The bar is p95 under 200ms.\n")
+    mock = tmp / "mock-codex"
+    mock.write_text(MOCK)
+    mock.chmod(0o755)
+    env = dict(os.environ, CODEX_BIN=str(mock), MOCK_RC=str(rc), MOCK_LOG=log,
+               WATERLINE_TIMEOUT="30")
+    if body is not None:
+        env["MOCK_BODY"] = body
+    else:
+        env.pop("MOCK_BODY", None)
+    p = subprocess.run(["bash", str(CHALLENGE), str(d)], capture_output=True, text=True,
+                       env=env, timeout=120)
+    return p.stdout.strip()
+
+
+def ground(root: Path, home: Path, goal: str = "some goal") -> tuple[int, str]:
+    env = dict(os.environ, HOME=str(home))
+    p = subprocess.run(["bash", str(GROUND), str(root), goal], capture_output=True,
+                       text=True, env=env, timeout=120)
+    return p.returncode, p.stdout + p.stderr
+
+
+def with_gate(d: Path) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "CONSTITUTION.md").write_text(
+        "# C\n\n### The Waterline — autonomy gate\n\nClass 0 is free.\n\n### Other\n\nno\n")
+    return d
+
+
+# --- challenge.sh -----------------------------------------------------------------
+
+def t1_crashed_run_is_not_a_verdict() -> None:
+    """THE REGRESSION. Parseable-but-empty JSON from a failed 400 run used to clear."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = challenge(Path(tmp), "{}", rc=1, log="HTTP 400 Bad Request")
+        assert "CLASS=VERDICT" not in out, (
+            f"a crashed challenger cleared the round: {out!r}. `{{}}` parses, and "
+            "anchor.py reads its absent blocking_findings as a clean pass.")
+        assert "CLASS=CLASSIFIER_KILL" in out, out
+
+
+def t2_schema_incomplete_report_is_not_a_verdict() -> None:
+    """Parseable is not valid: a report missing the schema's required keys is no verdict."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = challenge(Path(tmp), '{"verdict": "PASS"}', rc=0)
+        assert "CLASS=VERDICT" not in out, f"an incomplete report cleared the round: {out!r}"
+        assert "CLASS=NO_VERDICT" in out, out
+
+
+def t3_a_complete_report_still_passes() -> None:
+    """The negative control. Without it, 'never emit VERDICT' would satisfy t1 and t2."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = challenge(Path(tmp), VALID_REPORT, rc=0)
+        assert "CLASS=VERDICT" in out, (
+            f"a schema-valid report from a clean run must still be a verdict: {out!r}")
+
+
+def t4_quota_is_not_a_verdict() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        out = challenge(Path(tmp), None, rc=1, log="429 rate limit reached")
+        assert "CLASS=QUOTA" in out, out
+
+
+def t5_missing_brief_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        out = challenge(Path(tmp), VALID_REPORT, rc=0, brief=False)
+        assert "CLASS=NO_VERDICT" in out and "no-brief" in out, out
+
+
+# --- ground.sh --------------------------------------------------------------------
+
+def t6_recall_always_states_a_result() -> None:
+    """THE REGRESSION. No vault on this machine must not mean silence."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp) / "home"          # deliberately has no 2nd* checkout
+        home.mkdir()
+        rc, out = ground(with_gate(Path(tmp) / "proj"), home)
+        assert rc == 0, f"a readable gate is still grounded (rc={rc}):\n{out}"
+        assert "--- recall ---" in out, f"recall section vanished entirely:\n{out}"
+        assert "go_external: true" in out and "unavailable" in out, (
+            "phase 3 is gated on recall.go_external, so an unavailable vault must SAY so "
+            f"rather than print nothing:\n{out}")
+
+
+def t7_missing_gate_still_stops() -> None:
+    """The gate check must keep failing closed — the recall change must not soften it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        nogate = Path(tmp) / "proj"
+        nogate.mkdir()
+        rc, out = ground(nogate, Path(tmp))
+        assert rc == 2, f"a missing waterline gate must exit 2, got {rc}:\n{out}"
+        assert "gate=MISSING" in out, out
+
+
+def t8_a_present_gate_is_read_and_bounded() -> None:
+    """Positive control for t7: prove the gate check can succeed, and stops at the next
+    heading rather than swallowing the rest of the constitution."""
+    with tempfile.TemporaryDirectory() as tmp:
+        rc, out = ground(with_gate(Path(tmp) / "proj"), Path(tmp))
+        assert rc == 0, out
+        assert "Class 0 is free." in out, out
+        assert "### Other" not in out, f"gate extraction ran past its section:\n{out}"
+
+
+TESTS = (
+    t1_crashed_run_is_not_a_verdict,
+    t2_schema_incomplete_report_is_not_a_verdict,
+    t3_a_complete_report_still_passes,
+    t4_quota_is_not_a_verdict,
+    t5_missing_brief_is_refused,
+    t6_recall_always_states_a_result,
+    t7_missing_gate_still_stops,
+    t8_a_present_gate_is_read_and_bounded,
+)
+
+
+def main() -> int:
+    failures = []
+    for t in TESTS:
+        try:
+            t()
+            print(f"PASS  {t.__name__}")
+        except AssertionError as e:
+            print(f"FAIL  {t.__name__}: {e}")
+            failures.append(t.__name__)
+    n = len(TESTS)
+    print(f"\n{n - len(failures)}/{n} passed")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

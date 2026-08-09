@@ -62,13 +62,25 @@ for MODEL in gpt-5.6-terra gpt-5.6-luna gpt-5.6-sol; do
   if grep -qiE '429|rate limit|quota|usage limit' "$DIR/run.log"; then
     echo "CLASS=QUOTA model=$MODEL"; exit 0; fi
 
-  if [ -s "$DIR/report.json" ] && python3 -c "import json,sys; json.load(open(sys.argv[1]))" \
-       "$DIR/report.json" 2>/dev/null; then
-    echo "CLASS=VERDICT model=$MODEL"; exit 0; fi
-
-  # No report and a non-zero exit that is not quota is the classifier-kill signature.
+  # Classify the FAILURE first. A run that crashed cannot clear anything, however
+  # well-formed the JSON it left behind — rule 3, silence/timeout/crash is not a pass.
+  # This check used to sit below the verdict branch, so a 400 that still wrote a file
+  # was cleared as VERDICT.
   # The partial log has twice held a real defect — the caller MUST read it before retrying.
   [ "$RC" -ne 0 ] && { echo "CLASS=CLASSIFIER_KILL model=$MODEL rc=$RC log=$DIR/run.log"; exit 0; }
+
+  # Parseable is not valid. `{}` is legal JSON, and anchor.py reads its absent
+  # blocking_findings as zero findings — i.e. a clean pass manufactured out of a failed
+  # run. Require the schema's own required keys, read from the schema file rather than
+  # restated here, so the check cannot drift away from the contract it enforces.
+  VALID=1
+  [ -s "$DIR/report.json" ] && python3 -c '
+import json, sys
+schema, report = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+sys.exit(1 if [k for k in schema["required"] if k not in report] else 0)
+' "$SKILL_DIR/references/challenge-schema.json" "$DIR/report.json" 2>/dev/null && VALID=0
+
+  [ "$VALID" -eq 0 ] && { echo "CLASS=VERDICT model=$MODEL"; exit 0; }
   echo "CLASS=NO_VERDICT model=$MODEL reason=empty-or-invalid-report"; exit 0
 done
 

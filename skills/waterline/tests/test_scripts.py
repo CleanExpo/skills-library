@@ -55,7 +55,7 @@ exit "${MOCK_RC:-0}"
 
 def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool = True,
               timeout: str = "30", hang: str = "", poll: str = "0.05",
-              proc_timeout: int = 120) -> str:
+              proc_timeout: int = 120, want_stderr: bool = False) -> str:
     """Run challenge.sh against a mock challenger. Returns its CLASS= line."""
     d = tmp / "round"
     d.mkdir(parents=True, exist_ok=True)
@@ -72,7 +72,7 @@ def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool =
         env.pop("MOCK_BODY", None)
     p = subprocess.run(["bash", str(CHALLENGE), str(d)], capture_output=True, text=True,
                        env=env, timeout=proc_timeout)
-    return p.stdout.strip()
+    return p.stderr.strip() if want_stderr else p.stdout.strip()
 
 
 def ground(root: Path, home: Path, goal: str = "some goal") -> tuple[int, str]:
@@ -479,6 +479,49 @@ def t9d_a_one_tick_budget_still_permits_its_interval() -> None:
         assert "CLASS=VERDICT" in out, out
 
 
+def t9f_the_resolved_budget_is_correct_and_recorded() -> None:
+    """The BUDGET line reports what the round actually got, and it must never be short.
+
+    This is the only way to test the resolution. Every out-of-range LIMIT is effectively
+    infinite in wall-clock terms, so no timing observation can tell a correct budget from
+    a broken one — LIMIT=1e20 passed a bare positivity check and then printf "%d" capped
+    the tick count at INT64_MAX, an order of magnitude short, entirely invisibly.
+    """
+    # The BUDGET line is printed before the wait loop, so POLL is kept small wherever it
+    # is not itself the subject — a large POLL costs a real sleep, and the suite has to
+    # stay runnable inside a reviewer's command timeout.
+    cases = [
+        # (limit, poll, expected limit, expected poll, expected ticks)
+        ("30", "0.05", "30", "0.05", 600),           # ordinary
+        ("2.9", "0.1", "2.9", "0.1", 29),            # rounds UP, not down
+        ("0.05", "0.1", "0.05", "0.1", 1),           # never fewer than one tick
+        ("0.3", "0.1", "0.3", "0.1", 3),             # 0.3/0.1 is 2.9999... in binary
+        ("6", "0.3", "6", "0.3", 20),                # ditto, 19.9999...
+        ("100000000000000000000", "0.05", "900", "0.05", 18000),  # unrepresentable
+        ("604801", "0.05", "900", "0.05", 18000),                 # just over the bound
+        ("604800", "0.05", "604800", "0.05", 12096000),           # exactly on it
+        ("abc", "0.05", "900", "0.05", 18000),                    # non-numeric
+        ("-1", "0.05", "900", "0.05", 18000),                     # negative
+        ("30", "99999", "30", "5", 6),               # POLL out of range -> default
+    ]
+    with tempfile.TemporaryDirectory() as root:
+        for i, (limit, poll, xl, xp, xt) in enumerate(cases):
+            d = Path(root) / f"b{i}"
+            d.mkdir()
+            # brief=False: the BUDGET line is emitted at startup, before the brief check
+            # short-circuits, so no challenger needs to run. Eleven real rounds cost ten
+            # seconds; eleven early exits cost half of one.
+            err = challenge(d, VALID_REPORT, rc=0, timeout=limit, poll=poll,
+                            brief=False, want_stderr=True)
+            line = [ln for ln in err.splitlines() if ln.startswith("BUDGET")]
+            assert line, f"limit={limit} poll={poll}: no BUDGET line recorded:\n{err}"
+            expected = f"BUDGET limit={xl} poll={xp} ticks={xt}"
+            assert line[0] == expected, (
+                f"limit={limit} poll={poll}\n  got:      {line[0]}\n  expected: {expected}")
+            assert float(xt) * float(xp) >= float(xl) - 1e-9, (
+                f"the expectation itself grants less than the limit: {expected}")
+
+
 def t9e_the_budget_is_never_shorter_than_the_configured_timeout() -> None:
     """LIMIT is rounded UP to a tick boundary, never down.
 
@@ -532,6 +575,7 @@ TESTS = (
     t9c_a_junk_poll_interval_cannot_disable_the_timeout,
     t9d_a_one_tick_budget_still_permits_its_interval,
     t9e_the_budget_is_never_shorter_than_the_configured_timeout,
+    t9f_the_resolved_budget_is_correct_and_recorded,
 )
 
 

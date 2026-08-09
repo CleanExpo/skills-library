@@ -23,15 +23,23 @@ POLL="${WATERLINE_POLL:-5}"
 # must not disable it. Anything non-numeric or non-positive falls back to the default
 # rather than producing a zero or negative budget — a timeout of 0 would kill every
 # challenger instantly, which reads as a challenger that keeps dying.
-is_pos() { awk -v v="$1" 'BEGIN{exit !(v+0>0 && v ~ /^[0-9]*\.?[0-9]+$/)}'; }
-is_pos "$LIMIT" || LIMIT=900
-is_pos "$POLL"  || POLL=5
+# The upper bounds are part of the validation, not decoration: the tick count has to be
+# representable as an integer. LIMIT=100000000000000000000 is all digits and passes a
+# bare positivity test, then printf "%d" caps it at INT64_MAX — a budget an order of
+# magnitude SHORTER than asked for, which is exactly what the contract below forbids.
+# A week of challenge round is already absurd; anything beyond it is a typo.
+in_range() {
+  awk -v v="$1" -v m="$2" 'BEGIN{exit !(v ~ /^[0-9]*\.?[0-9]+$/ && v+0>0 && v+0<=m)}'
+}
+in_range "$LIMIT" 604800 || LIMIT=900   # 7 days
+in_range "$POLL"  3600   || POLL=5      # 1 hour
 # Budget in POLL-sized ticks. Counting ticks rather than reading the shell's SECONDS
 # keeps sub-second polling honest: SECONDS has one-second granularity and can advance
 # immediately after the loop starts, which timed out a 100ms challenger roughly one run
 # in ten.
 #
-# CONTRACT: the effective budget is whole ticks and never fewer than one, so it is
+# CONTRACT, for any ACCEPTED limit (see the range check above; a rejected one becomes the
+# default): the effective budget is whole ticks and never fewer than one, so it is
 # LIMIT rounded UP to a tick boundary. Never down. Flooring looked harmless and was not:
 # LIMIT=2.9 with POLL=1 gave two ticks, timing a challenger out 0.9s EARLY. The error
 # must always run toward granting more time, because a budget shorter than the
@@ -40,6 +48,14 @@ is_pos "$POLL"  || POLL=5
 # found nothing.
 MAX_TICKS="$(awk -v l="$LIMIT" -v p="$POLL" \
   'BEGIN{n=l/p; printf "%d", (n<=1 ? 1 : (n==int(n) ? n : int(n)+1))}')"
+
+# Announce the budget the round actually got, on stderr, where it joins the caller's log.
+# Two of these values may differ from what the environment asked for, and a silently
+# substituted default is the kind of thing you want in the record before a round goes
+# wrong rather than after. It is also the only way to test the resolution itself: every
+# out-of-range LIMIT is effectively infinite, so no timing observation can distinguish
+# a correct budget from a broken one.
+printf 'BUDGET limit=%s poll=%s ticks=%s\n' "$LIMIT" "$POLL" "$MAX_TICKS" >&2
 
 [ -r "$DIR/brief.md" ] || { echo "CLASS=NO_VERDICT reason=no-brief"; exit 0; }
 

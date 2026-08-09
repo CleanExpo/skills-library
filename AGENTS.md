@@ -43,3 +43,18 @@ Some skills are symlinks into machine-local checkouts (`marketing-*` → Pi-CEO/
 - **L3+4 log** — `hooks/discipline/violation_log.py` (Stop): pattern-detects discipline violations on emit, appends to `controller-violations.jsonl` (the data source L1 reflects back).
 - **L6 panel+veto** — `hooks/Stop/03_quality_gate.py` forks three `hooks/discipline/reviewer.py` roles (qa-lead / brand-guardian / contrarian) via `claude --print --model haiku`, minority-veto → `pending-rewrite.json`, which L1 injects as a REWRITE-REQUIRED block next turn.
 Plus `hooks/Stop/04_evidence_gate.py` (blocks pure-narrative "done") and `hooks/PreToolUse/standards_claim_egress_gate.py` (fails closed on unverified standards claims). The Mini has run this loop for 8,357+ verdicts; other machines must be installer-wired to match.
+
+## A repository opts OUT of the release gate by declaring it, not by being recognised (2026-08-09)
+
+The gate used to decide which repositories it applied to by *inspecting* them — first `"skills-library" in origin_url` (#30: the repo that ships the gate exempted itself, and `verify` returned 0 printing nothing, which read as a pass), then a classifier over git remotes and URLs. Seven review rounds took that classifier apart and the blocker counts did not converge — 2, 2, no-review, 3, 3, 1, 3 — each round finding a spelling the last rule had not considered. It was deleted rather than tuned an eighth time (#31).
+
+**The mechanism now:** a repository declares its own exemption by committing a regular file named `.pr-release-gate-exempt` at its root. Nothing else exempts anything.
+
+- The gate reads the **tree entry** at HEAD, not the object it resolves to: mode `100644`/`100755` **and** type `blob`. A committed directory of that name, and a committed symlink (mode `120000`, type `blob`), each exempted a repository under earlier forms.
+- Lookup uses `--no-replace-objects`, so a `refs/replace` substitution cannot swap in a tree carrying the marker.
+- Uncommitted or merely staged does not count. Declaring is a committed, reviewable act.
+- It is consulted at **one** decision point, inside `verify_receipt`. An earlier form also checked it in the push hook; refusing there fell through to `verify_receipt`, which asked again without the command and returned 0 — so the hook's check decided nothing. Two places deciding one thing is how #30 got its duplicate.
+- Scope is the declared repository's own pushes. The gate does not try to work out where a push points; a revision that refused the exemption when the command held a URL-shaped token was wrong in both directions (missed local paths and `file://`, misread `release.candidate:refs/heads/x` as a repository).
+- Exemption **announces on stderr**. Silence is what let #30 survive.
+
+**A marker only exempts where it is pushed.** `~/2nd-brain` carries `6b1ae91` unpushed as of this writing, so that vault is exempt on one machine and fully gated everywhere else. That direction fails safe; the reverse would not. This repo declares nothing and is gated unconditionally.

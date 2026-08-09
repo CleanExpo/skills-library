@@ -513,7 +513,15 @@ def t9f_the_resolved_budget_is_correct_and_recorded() -> None:
         # clamping has no boundary for them to sit beside.
         ("604800", "0.000000000000001", "604800", "0.001", 604800000),
         ("604800", "0.0001", "604800", "0.001", 604800000),
-        ("604800", "0.00099999999999999999", "604800", "0.001", 604800000),
+        # Textually below the floor, but its numeric value IS the floor — awk, sleep and
+        # the tick arithmetic all parse it to the same double, so it is echoed as supplied
+        # and behaves identically to "0.001". The guarantee here is numeric, not textual.
+        ("604800", "0.00099999999999999999", "604800", "0.00099999999999999999", 604800000),
+        # In-range values are echoed BYTE-IDENTICALLY, never reformatted. Printing them
+        # back through "%g" cost six significant figures: 1.000001 became 1, so the budget
+        # came out SHORTER than the configured timeout — the spurious-TIMEOUT path again.
+        ("1.000001", "1", "1.000001", "1", 2),
+        ("0.001000001", "0.001", "0.001000001", "0.001", 2),
         ("604800", "0." + "0" * 307 + "1", "604800", "0.001", 604800000),
         # THE WORST CORNER: the largest limit over the smallest interval, i.e. the most
         # ticks this can ever produce. Pinned, so the range cannot be widened silently.

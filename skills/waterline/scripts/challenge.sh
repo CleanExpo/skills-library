@@ -33,10 +33,17 @@ POLL="${WATERLINE_POLL:-5}"
 # Clamping has no such boundary. Nothing is accepted or rejected; every input, however
 # absurd, is MAPPED into the usable range, and the resolved value is what the BUDGET line
 # reports. Non-numeric text becomes 0 in awk and therefore clamps to the floor.
+# An in-range value is echoed BYTE-IDENTICALLY rather than reformatted. Printing it back
+# through "%g" cost six significant figures — 1.000001 came out as 1, so the budget was
+# shorter than the configured timeout, which is the spurious-TIMEOUT path all over again.
+# Only a value that actually needs changing is replaced, and then by a literal bound.
 clamp() {   # value lo hi default
-  awk -v v="$1" -v lo="$2" -v hi="$3" -v d="$4" \
-    'BEGIN{n = (v ~ /^[0-9]*\.?[0-9]+$/) ? v+0 : d
-           printf "%g", (n < lo ? lo : (n > hi ? hi : n))}'
+  awk -v v="$1" -v lo="$2" -v hi="$3" -v d="$4" 'BEGIN{
+    if (v !~ /^[0-9]*\.?[0-9]+$/) { print d; exit }
+    if (v+0 < lo) { print lo; exit }
+    if (v+0 > hi) { print hi; exit }
+    print v
+  }'
 }
 LIMIT="$(clamp "$LIMIT" 0.001 604800 900)"   # 1ms .. 7 days
 POLL="$(clamp "$POLL"  0.001 3600   5)"      # 1ms .. 1 hour

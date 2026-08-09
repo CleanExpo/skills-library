@@ -37,12 +37,30 @@ CHECK = {
 }
 
 
-def validate(node, schema, path="report") -> list[str]:
-    unknown = set(schema) - KNOWN
-    if unknown:
-        return [f"{path}: schema uses unsupported keyword(s) {sorted(unknown)} — this "
-                f"validator would silently skip them, so it refuses instead"]
+def check_schema(schema, path="schema") -> list[str]:
+    """Walk the WHOLE schema up front and refuse any keyword this validator does not
+    implement.
 
+    Deliberately separate from validate(). Checking keywords during validation only
+    inspects the branches the document happens to reach, so an unsupported keyword under
+    `items` went unnoticed whenever the array was empty — the schema looked enforced and
+    was not. The schema is a fixed, tiny file; walk all of it, always.
+    """
+    if not isinstance(schema, dict):
+        return [f"{path}: schema node is not an object"]
+    errs = [f"{path}: unsupported keyword(s) {sorted(set(schema) - KNOWN)} — this "
+            f"validator would silently skip them, so it refuses instead"] \
+        if set(schema) - KNOWN else []
+    if schema.get("type") not in (None, *CHECK):
+        errs.append(f"{path}: unsupported type {schema['type']!r}")
+    for k, sub in schema.get("properties", {}).items():
+        errs += check_schema(sub, f"{path}.properties.{k}")
+    if "items" in schema:
+        errs += check_schema(schema["items"], f"{path}.items")
+    return errs
+
+
+def validate(node, schema, path="report") -> list[str]:
     errs: list[str] = []
     t = schema.get("type")
     if t and not CHECK[t](node):
@@ -79,9 +97,13 @@ def main() -> int:
         print(f"unreadable: {e}", file=sys.stderr)
         return 2
 
-    errs = validate(report, schema)
+    errs = check_schema(schema) or validate(report, schema)
     if errs:
-        print("; ".join(errs[:6]), file=sys.stderr)
+        # ONE line, always. The caller embeds this in a `CLASS=NO_VERDICT reason=...`
+        # line that it parses by line, and error text quotes attacker-chosen JSON keys —
+        # a key containing a newline was demonstrated injecting a second, forged
+        # `CLASS=VERDICT` line. Collapsing all whitespace closes that, at the source.
+        print(" ".join("; ".join(errs[:6]).split())[:400], file=sys.stderr)
         return 1
     return 0
 

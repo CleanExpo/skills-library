@@ -31,13 +31,15 @@ is_pos "$POLL"  || POLL=5
 # immediately after the loop starts, which timed out a 100ms challenger roughly one run
 # in ten.
 #
-# CONTRACT: the effective budget is whole ticks, and never fewer than one — so it is
-# max(LIMIT, POLL) rounded down to a tick boundary, not LIMIT exactly. Setting LIMIT
-# below POLL therefore buys one POLL, not less. The error is always in the direction of
-# giving the challenger MORE time; a budget shorter than a poll interval could only
-# produce a spurious TIMEOUT, and since the caller retries on TIMEOUT, a round that was
-# never allowed to run is indistinguishable from one that found nothing.
-MAX_TICKS="$(awk -v l="$LIMIT" -v p="$POLL" 'BEGIN{n=l/p; printf "%d", (n<1 ? 1 : n)}')"
+# CONTRACT: the effective budget is whole ticks and never fewer than one, so it is
+# LIMIT rounded UP to a tick boundary. Never down. Flooring looked harmless and was not:
+# LIMIT=2.9 with POLL=1 gave two ticks, timing a challenger out 0.9s EARLY. The error
+# must always run toward granting more time, because a budget shorter than the
+# configured one can only produce a spurious TIMEOUT — and since the caller retries on
+# TIMEOUT, a round that was never allowed to run is indistinguishable from one that
+# found nothing.
+MAX_TICKS="$(awk -v l="$LIMIT" -v p="$POLL" \
+  'BEGIN{n=l/p; printf "%d", (n<=1 ? 1 : (n==int(n) ? n : int(n)+1))}')"
 
 [ -r "$DIR/brief.md" ] || { echo "CLASS=NO_VERDICT reason=no-brief"; exit 0; }
 

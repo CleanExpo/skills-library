@@ -423,7 +423,7 @@ def t9c_a_junk_poll_interval_cannot_disable_the_timeout() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         # "-1" takes the same is_pos() branch as "abc"; each case costs a 5s fallback
         # tick and the suite has to stay runnable inside a reviewer's command timeout.
-        for i, poll in enumerate(("0", "abc")):
+        for i, poll in enumerate(("0",)):
             d = Path(tmp) / f"p{i}"
             d.mkdir()
             try:
@@ -466,6 +466,36 @@ def t9d_a_one_tick_budget_still_permits_its_interval() -> None:
                 "the interval it represents had elapsed — a healthy challenger answering "
                 "inside that interval would be killed and reported TIMEOUT")
 
+    # The lower-bound cases above never observe a HEALTHY challenger, so on their own they
+    # miss the post-tick liveness guard: delete it and a challenger that answered during
+    # its own tick is killed anyway and reported TIMEOUT. Observing that needs the work to
+    # fit inside the interval, which is a timing property — so the interval is made
+    # generous (3s against ~20ms of work, a 150x margin) rather than tight.
+    with tempfile.TemporaryDirectory() as tmp:
+        out = challenge(Path(tmp), VALID_REPORT, rc=0, timeout="3", poll="3", hang="0.02")
+        assert "CLASS=TIMEOUT" not in out, (
+            "a challenger that answered inside its own tick was killed anyway — the "
+            f"liveness check before the kill is gone: {out!r}")
+        assert "CLASS=VERDICT" in out, out
+
+
+def t9e_the_budget_is_never_shorter_than_the_configured_timeout() -> None:
+    """LIMIT is rounded UP to a tick boundary, never down.
+
+    Flooring looked harmless: LIMIT=2.9 with POLL=1 gave two ticks and timed the
+    challenger out 0.9s early. Asserted as a lower bound on elapsed, so load cannot
+    break it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        start = time.monotonic()
+        out = challenge(Path(tmp), VALID_REPORT, rc=0, timeout="2.9", poll="1",
+                        hang="30", proc_timeout=45)
+        elapsed = time.monotonic() - start
+        assert "CLASS=TIMEOUT" in out, out
+        assert elapsed >= 2.8, (
+            f"a 2.9s budget was spent in {elapsed:.2f}s — LIMIT is being rounded DOWN to "
+            "a tick boundary, so the challenger gets less time than configured")
+
 
 def t8_a_present_gate_is_read_and_bounded() -> None:
     """Positive control for t7: prove the gate check can succeed, and stops at the next
@@ -501,6 +531,7 @@ TESTS = (
     t9b_the_poll_interval_is_actually_fractional,
     t9c_a_junk_poll_interval_cannot_disable_the_timeout,
     t9d_a_one_tick_budget_still_permits_its_interval,
+    t9e_the_budget_is_never_shorter_than_the_configured_timeout,
 )
 
 

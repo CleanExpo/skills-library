@@ -73,19 +73,21 @@ for MODEL in gpt-5.6-terra gpt-5.6-luna gpt-5.6-sol; do
   # carrying all six keys with `verdict: "NOT-A-VERDICT"` and `blocking_findings: {}`.
   # Both mint the zero-findings clearance this gate exists to withhold, so the FULL
   # schema is enforced, once, in validate_report.py against the schema file itself.
-  # The reason text quotes keys the challenger chose, and this script's whole output
-  # contract is one CLASS= line. A key containing a newline was demonstrated injecting a
-  # forged second `CLASS=VERDICT` line, so newlines die here as well as in the validator
-  # — pipefail keeps the validator's exit status through the tr.
-  VALID=1; WHY=""
+  # The validator's detail quotes key names the challenger chose. It is written to a file
+  # and NEVER interpolated into the line below: this script's contract with its caller is
+  # one CLASS= line, and text that reaches it can forge one. A newline once appended a
+  # second `CLASS=VERDICT`; stripping newlines then left `CLASS=VERDICT` sitting inside
+  # the reason for a token grep to find. Every field on the line is now a value this
+  # script chose.
+  VALID=1
   if [ -s "$DIR/report.json" ]; then
-    WHY="$(python3 "$SKILL_DIR/scripts/validate_report.py" \
-           "$SKILL_DIR/references/challenge-schema.json" "$DIR/report.json" 2>&1 \
-           | tr -d '\n\r')" && VALID=0
+    python3 "$SKILL_DIR/scripts/validate_report.py" "$DIR/report.json" \
+      2> "$DIR/validate.log" && VALID=0
   fi
 
   [ "$VALID" -eq 0 ] && { echo "CLASS=VERDICT model=$MODEL"; exit 0; }
-  echo "CLASS=NO_VERDICT model=$MODEL reason=${WHY:-empty-report}"; exit 0
+  echo "CLASS=NO_VERDICT model=$MODEL reason=invalid-report detail=$DIR/validate.log"
+  exit 0
 done
 
 echo "CLASS=NO_VERDICT reason=no-model-served-by-plan"; exit 0

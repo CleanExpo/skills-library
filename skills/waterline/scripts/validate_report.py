@@ -1,24 +1,32 @@
 #!/usr/bin/env python3
-"""Validate a challenge report against challenge-schema.json. Exit 0 = valid.
+"""Decide whether a challenge report is admissible. Exit 0 = admissible.
 
-    validate_report.py <schema.json> <report.json>
+    validate_report.py <report.json>
 
-WHY THIS EXISTS AS A FILE. challenge.sh's pass boundary is "the challenger returned a
-report that satisfies the schema". Two weaker spellings of that check have already been
-caught in review: `json.load()` alone (`{}` parses, and anchor.py reads absent
-blocking_findings as zero findings), then required-key PRESENCE alone (a payload with all
-six keys but `verdict: "NOT-A-VERDICT"` and `blocking_findings: {}` still cleared). Both
-minted the zero-anchored-findings clearance the gate exists to withhold. The lesson is
-that a partial validator reads exactly like a real one from the outside, so the contract
-is enforced once, here, against the schema file itself.
+WHY IT IS SHAPED LIKE THIS. This is the pass boundary of the whole challenge loop: what
+gets past here becomes a clearance. Four spellings of it have now been defeated in
+independent review, each one a check that LOOKED like the real thing:
 
-Deliberately not `jsonschema`: this repo's scripts are stdlib-only, and a challenge round
-must not fail because a machine is missing a package. Supports precisely the constructs
-challenge-schema.json uses — type, required, properties, additionalProperties, items,
-enum — and REFUSES a schema containing anything else rather than ignoring it, because a
-keyword silently skipped is how a validator stops validating.
+    json.load() alone            `{}` decodes, and anchor.py reads absent
+                                 blocking_findings as zero findings
+    required-key presence        all six keys present, every value wrong
+    partial JSON-Schema walk     unsupported keyword under an unvisited `items`
+    ...the same walk, fixed      schema-valued additionalProperties, and keyword
+                                 values that were themselves malformed
 
-Prints one line of errors on stderr; prints nothing when valid.
+The pattern is the lesson, not the individual holes: a validator that INTERPRETS a
+schema is an open surface, and an open surface loses to an adversary every time. Each
+repair closed one hole and opened the next.
+
+So this no longer interprets anything. The admissible shape is written out here, in
+full, as closed code — an allowlist, not a search for bad things. There is no traversal
+to have a gap in and no keyword that can be silently skipped, because no keyword is
+read at all. challenge-schema.json remains the contract handed to the challenger via
+--output-schema; tests/test_scripts.py asserts this file and that one still describe the
+same report, so the two cannot drift apart unnoticed.
+
+Detail goes to stderr for the caller to log. The caller must NEVER interpolate it into
+its own output: it quotes key names the challenger chose.
 """
 
 from __future__ import annotations
@@ -26,84 +34,70 @@ from __future__ import annotations
 import json
 import sys
 
-KNOWN = {"type", "required", "properties", "additionalProperties", "items", "enum"}
-
-CHECK = {
-    "object": lambda v: isinstance(v, dict),
-    "array": lambda v: isinstance(v, list),
-    "string": lambda v: isinstance(v, str),
-    # bool is a subclass of int in Python; `true` is not an integer here.
-    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
-}
+TOP = {"schema", "verdict", "blocking_findings", "advisory_findings",
+       "independent_research", "unchallenged"}
+FINDING = {"severity", "claim", "defect", "evidence", "fix"}
+SEVERITIES = {"blocking_findings": {"P0", "P1"}, "advisory_findings": {"P2"}}
 
 
-def check_schema(schema, path="schema") -> list[str]:
-    """Walk the WHOLE schema up front and refuse any keyword this validator does not
-    implement.
-
-    Deliberately separate from validate(). Checking keywords during validation only
-    inspects the branches the document happens to reach, so an unsupported keyword under
-    `items` went unnoticed whenever the array was empty — the schema looked enforced and
-    was not. The schema is a fixed, tiny file; walk all of it, always.
-    """
-    if not isinstance(schema, dict):
-        return [f"{path}: schema node is not an object"]
-    errs = [f"{path}: unsupported keyword(s) {sorted(set(schema) - KNOWN)} — this "
-            f"validator would silently skip them, so it refuses instead"] \
-        if set(schema) - KNOWN else []
-    if schema.get("type") not in (None, *CHECK):
-        errs.append(f"{path}: unsupported type {schema['type']!r}")
-    for k, sub in schema.get("properties", {}).items():
-        errs += check_schema(sub, f"{path}.properties.{k}")
-    if "items" in schema:
-        errs += check_schema(schema["items"], f"{path}.items")
-    return errs
+def is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)   # `true` is not an integer
 
 
-def validate(node, schema, path="report") -> list[str]:
+def check_findings(value, name: str, errs: list[str]) -> None:
+    if not isinstance(value, list):
+        errs.append(f"{name}: must be an array")
+        return
+    for i, f in enumerate(value):
+        at = f"{name}[{i}]"
+        if not isinstance(f, dict):
+            errs.append(f"{at}: must be an object")
+            continue
+        if set(f) != FINDING:
+            errs.append(f"{at}: fields must be exactly {sorted(FINDING)}")
+            continue
+        if f["severity"] not in SEVERITIES[name]:
+            errs.append(f"{at}.severity: must be one of {sorted(SEVERITIES[name])}")
+        for k in FINDING - {"severity"}:
+            if not isinstance(f[k], str) or not f[k].strip():
+                errs.append(f"{at}.{k}: must be a non-empty string")
+
+
+def check(report) -> list[str]:
+    if not isinstance(report, dict):
+        return ["report: must be a JSON object"]
+
     errs: list[str] = []
-    t = schema.get("type")
-    if t and not CHECK[t](node):
-        return [f"{path}: expected {t}, got {type(node).__name__}"]
+    for k in sorted(TOP - set(report)):
+        errs.append(f"{k}: required key missing")
+    for k in sorted(set(report) - TOP):
+        errs.append(f"{k!r}: unexpected key")
+    if errs:
+        return errs
 
-    if "enum" in schema and node not in schema["enum"]:
-        errs.append(f"{path}: {node!r} is not one of {schema['enum']}")
-
-    if t == "object":
-        props = schema.get("properties", {})
-        for k in schema.get("required", []):
-            if k not in node:
-                errs.append(f"{path}.{k}: required key missing")
-        if schema.get("additionalProperties") is False:
-            for k in node:
-                if k not in props:
-                    errs.append(f"{path}.{k}: unexpected key")
-        for k, sub in props.items():
-            if k in node:
-                errs += validate(node[k], sub, f"{path}.{k}")
-
-    if t == "array" and "items" in schema:
-        for i, v in enumerate(node):
-            errs += validate(v, schema["items"], f"{path}[{i}]")
-
+    if not is_int(report["schema"]):
+        errs.append("schema: must be an integer")
+    if report["verdict"] not in ("PASS", "FAIL"):
+        errs.append("verdict: must be PASS or FAIL")
+    for name in SEVERITIES:
+        check_findings(report[name], name, errs)
+    for name in ("independent_research", "unchallenged"):
+        v = report[name]
+        if not isinstance(v, list) or not all(isinstance(s, str) for s in v):
+            errs.append(f"{name}: must be an array of strings")
     return errs
 
 
 def main() -> int:
     try:
-        schema = json.load(open(sys.argv[1]))
-        report = json.load(open(sys.argv[2]))
+        report = json.load(open(sys.argv[1]))
     except (OSError, json.JSONDecodeError, IndexError) as e:
         print(f"unreadable: {e}", file=sys.stderr)
         return 2
 
-    errs = check_schema(schema) or validate(report, schema)
+    errs = check(report)
     if errs:
-        # ONE line, always. The caller embeds this in a `CLASS=NO_VERDICT reason=...`
-        # line that it parses by line, and error text quotes attacker-chosen JSON keys —
-        # a key containing a newline was demonstrated injecting a second, forged
-        # `CLASS=VERDICT` line. Collapsing all whitespace closes that, at the source.
-        print(" ".join("; ".join(errs[:6]).split())[:400], file=sys.stderr)
+        print("; ".join(errs), file=sys.stderr)
         return 1
     return 0
 

@@ -28,11 +28,12 @@ POLL="${WATERLINE_POLL:-5}"
 # bare positivity test, then printf "%d" caps it at INT64_MAX — a budget an order of
 # magnitude SHORTER than asked for, which is exactly what the contract below forbids.
 # A week of challenge round is already absurd; anything beyond it is a typo.
-in_range() {
-  awk -v v="$1" -v m="$2" 'BEGIN{exit !(v ~ /^[0-9]*\.?[0-9]+$/ && v+0>0 && v+0<=m)}'
+in_range() {   # value lo hi
+  awk -v v="$1" -v lo="$2" -v hi="$3" \
+    'BEGIN{exit !(v ~ /^[0-9]*\.?[0-9]+$/ && v+0>=lo && v+0<=hi)}'
 }
-in_range "$LIMIT" 604800 || LIMIT=900   # 7 days
-in_range "$POLL"  3600   || POLL=5      # 1 hour
+in_range "$LIMIT" 0.001 604800 || LIMIT=900   # 1ms .. 7 days
+in_range "$POLL"  0.001 3600   || POLL=5      # 1ms .. 1 hour, and see below
 # Budget in POLL-sized ticks. Counting ticks rather than reading the shell's SECONDS
 # keeps sub-second polling honest: SECONDS has one-second granularity and can advance
 # immediately after the loop starts, which timed out a 100ms challenger roughly one run
@@ -48,6 +49,14 @@ in_range "$POLL"  3600   || POLL=5      # 1 hour
 # found nothing.
 MAX_TICKS="$(awk -v l="$LIMIT" -v p="$POLL" \
   'BEGIN{n=l/p; printf "%d", (n<=1 ? 1 : (n==int(n) ? n : int(n)+1))}')"
+
+# The POLL floor is what keeps this representable, and it is the reason the floor exists
+# at all: bounding LIMIT and POLL individually does not bound their QUOTIENT. Without it,
+# the smallest POLL the regex admits wanted 6e20 ticks for a 7-day limit, printf "%d"
+# capped that at INT64_MAX, and the budget came out at 9223s instead of 604800 — the same
+# overflow as the round-11 finding, one door along. At the worst admissible corner
+# (604800 / 0.001) the count is 6.048e8, nine orders inside INT64_MAX and exact in a
+# double. t9f pins that corner so the bound cannot be widened without the test saying so.
 
 # Announce the budget the round actually got, on stderr, where it joins the caller's log.
 # Two of these values may differ from what the environment asked for, and a silently

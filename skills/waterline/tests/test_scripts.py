@@ -502,7 +502,26 @@ def t9f_the_resolved_budget_is_correct_and_recorded() -> None:
         ("604800", "0.05", "604800", "0.05", 12096000),           # exactly on it
         ("abc", "0.05", "900", "0.05", 18000),                    # non-numeric
         ("-1", "0.05", "900", "0.05", 18000),                     # negative
-        ("30", "99999", "30", "5", 6),               # POLL out of range -> default
+        # Zero and sub-millisecond limits are junk, not instructions. Without the LIMIT
+        # floor they are ACCEPTED and silently collapse to a one-tick budget, which reads
+        # as a configured timeout and is not one.
+        ("0", "0.05", "900", "0.05", 18000),
+        ("0.0001", "0.05", "900", "0.05", 18000),
+        ("30", "99999", "30", "5", 6),               # POLL over its bound -> default
+        # Bounding LIMIT and POLL individually does not bound their QUOTIENT. Below the
+        # POLL floor the tick count overflowed printf "%d" and the budget collapsed from
+        # 604800s to 9223s — the round-11 defect, one door along. POLL falls back; the
+        # perfectly valid LIMIT is kept.
+        ("604800", "0.000000000000001", "604800", "5", 120960),
+        ("604800", "0.0001", "604800", "5", 120960),     # under the 1ms POLL floor
+        # The reviewer's exact input: 0. followed by 307 zeroes and a 1. Denormal enough
+        # that 604800/poll is INFINITY, printf "%d" returns INT64_MAX, and the represented
+        # budget was ~9.2e-290 seconds.
+        ("604800", "0." + "0" * 307 + "1", "604800", "5", 120960),
+        # THE WORST ADMISSIBLE CORNER: the largest limit over the smallest interval. This
+        # is the case the POLL floor exists to keep representable, so it is pinned — the
+        # bound cannot be widened without this failing.
+        ("604800", "0.001", "604800", "0.001", 604800000),
     ]
     with tempfile.TemporaryDirectory() as root:
         for i, (limit, poll, xl, xp, xt) in enumerate(cases):

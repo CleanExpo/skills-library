@@ -65,15 +65,18 @@ for MODEL in gpt-5.6-terra gpt-5.6-luna gpt-5.6-sol; do
   # slow enough that an independent reviewer could not finish a gate run inside its own
   # command timeout. A review that cannot run the suite is not a review — hence a
   # tunable, fractional POLL.
+  # Sleep BEFORE counting the tick: a budget of one tick has to permit one interval.
+  # Counting first killed a healthy 100ms challenger outright whenever TIMEOUT <= POLL,
+  # and a spurious TIMEOUT is a false clean by another route, since the caller retries.
   TICKS=0
   while kill -0 "$PID" 2>/dev/null; do
+    sleep "$POLL"
     TICKS=$((TICKS + 1))
-    if [ "$TICKS" -ge "$MAX_TICKS" ]; then
+    if [ "$TICKS" -ge "$MAX_TICKS" ] && kill -0 "$PID" 2>/dev/null; then
       kill -9 "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
       WAITED="$(awk -v t="$TICKS" -v p="$POLL" 'BEGIN{printf "%g", t*p}')"
       echo "CLASS=TIMEOUT model=$MODEL waited=${WAITED}s"; exit 0
     fi
-    sleep "$POLL"
   done
   wait "$PID"; RC=$?
 

@@ -421,7 +421,9 @@ def t9c_a_junk_poll_interval_cannot_disable_the_timeout() -> None:
     validation ever sees it.
     """
     with tempfile.TemporaryDirectory() as tmp:
-        for i, poll in enumerate(("0", "-1", "abc")):
+        # "-1" takes the same is_pos() branch as "abc"; each case costs a 5s fallback
+        # tick and the suite has to stay runnable inside a reviewer's command timeout.
+        for i, poll in enumerate(("0", "abc")):
             d = Path(tmp) / f"p{i}"
             d.mkdir()
             try:
@@ -433,6 +435,25 @@ def t9c_a_junk_poll_interval_cannot_disable_the_timeout() -> None:
                     "challenger, so silence would wait forever instead of failing closed")
             assert "CLASS=TIMEOUT" in out, (
                 f"POLL={poll!r} did not fall back to a working budget: {out!r}")
+
+
+def t9d_a_one_tick_budget_still_permits_its_interval() -> None:
+    """The boundary where TIMEOUT <= POLL, i.e. a budget of exactly one tick.
+
+    The tick check used to run BEFORE the first sleep, so a one-tick budget killed the
+    challenger at zero elapsed time and reported TIMEOUT. A healthy challenger wrongly
+    reported as timed out is a false clean by another route — the caller retries, and a
+    round that never ran looks exactly like a round that found nothing.
+    """
+    for label, timeout, poll in (("TIMEOUT == POLL", "0.2", "0.2"),
+                                 ("TIMEOUT < POLL", "0.1", "0.3")):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = challenge(Path(tmp), VALID_REPORT, rc=0, timeout=timeout, poll=poll,
+                            hang="0.02")
+            assert "CLASS=TIMEOUT" not in out, (
+                f"{label}: a healthy challenger was killed before its one tick elapsed: "
+                f"{out!r}")
+            assert "CLASS=VERDICT" in out, f"{label}: {out!r}"
 
 
 def t8_a_present_gate_is_read_and_bounded() -> None:
@@ -468,6 +489,7 @@ TESTS = (
     t9_a_hung_challenger_times_out,
     t9b_the_poll_interval_is_actually_fractional,
     t9c_a_junk_poll_interval_cannot_disable_the_timeout,
+    t9d_a_one_tick_budget_still_permits_its_interval,
 )
 
 

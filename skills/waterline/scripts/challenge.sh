@@ -17,6 +17,7 @@ REPO="${3:-}"
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CODEX="${CODEX_BIN:-$HOME/.local/bin/codex}"
 LIMIT="${WATERLINE_TIMEOUT:-900}"
+POLL="${WATERLINE_POLL:-5}"
 
 [ -r "$DIR/brief.md" ] || { echo "CLASS=NO_VERDICT reason=no-brief"; exit 0; }
 
@@ -47,11 +48,16 @@ for MODEL in gpt-5.6-terra gpt-5.6-luna gpt-5.6-sol; do
     - < "$DIR/brief.md" > "$DIR/run.log" 2>&1 &
   PID=$!
 
-  WAITED=0
+  # Elapsed comes from SECONDS rather than an accumulator, so POLL may be fractional.
+  # It matters: the poll tick is a floor on every invocation, and at 5s the test suite
+  # became slow enough that an independent reviewer could not finish a gate run inside
+  # its own command timeout. A review that cannot run the suite is not a review.
+  START=$SECONDS
   while kill -0 "$PID" 2>/dev/null; do
-    [ "$WAITED" -ge "$LIMIT" ] && { kill -9 "$PID" 2>/dev/null; wait "$PID" 2>/dev/null
-      echo "CLASS=TIMEOUT model=$MODEL waited=${WAITED}s"; exit 0; }
-    sleep 5; WAITED=$((WAITED + 5))
+    [ "$((SECONDS - START))" -ge "$LIMIT" ] && { kill -9 "$PID" 2>/dev/null
+      wait "$PID" 2>/dev/null
+      echo "CLASS=TIMEOUT model=$MODEL waited=$((SECONDS - START))s"; exit 0; }
+    sleep "$POLL"
   done
   wait "$PID"; RC=$?
 

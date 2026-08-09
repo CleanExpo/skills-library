@@ -45,13 +45,15 @@ while [ $# -gt 0 ]; do
   case "$1" in --output-last-message) out="$2"; shift 2 ;; *) shift ;; esac
 done
 cat > /dev/null
+[ -n "${MOCK_SLEEP:-}" ] && sleep "$MOCK_SLEEP"
 [ -n "${MOCK_BODY:-}" ] && printf '%s' "$MOCK_BODY" > "$out"
 [ -n "${MOCK_LOG:-}" ] && printf '%s\\n' "$MOCK_LOG"
 exit "${MOCK_RC:-0}"
 """
 
 
-def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool = True) -> str:
+def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool = True,
+              timeout: str = "30", hang: str = "") -> str:
     """Run challenge.sh against a mock challenger. Returns its CLASS= line."""
     d = tmp / "round"
     d.mkdir(parents=True, exist_ok=True)
@@ -61,7 +63,7 @@ def challenge(tmp: Path, body: str | None, rc: int, log: str = "", brief: bool =
     mock.write_text(MOCK)
     mock.chmod(0o755)
     env = dict(os.environ, CODEX_BIN=str(mock), MOCK_RC=str(rc), MOCK_LOG=log,
-               WATERLINE_TIMEOUT="30")
+               WATERLINE_TIMEOUT=timeout, WATERLINE_POLL="0.05", MOCK_SLEEP=hang)
     if body is not None:
         env["MOCK_BODY"] = body
     else:
@@ -214,11 +216,18 @@ def t2g_the_validator_and_the_schema_describe_the_same_report() -> None:
     }
 
     def canon(node):
-        """Order-insensitive comparison: required[] and enum[] are sets in meaning."""
+        """Order-insensitive on required[]/enum[], but TYPE-STRICT everywhere.
+
+        Python's False == 0 and True == 1, so a plain == on the decoded JSON let
+        `additionalProperties: false` drift to `0` unnoticed. Every scalar carries its
+        type name into the comparison.
+        """
         if isinstance(node, dict):
-            return {k: sorted(v) if k in ("required", "enum") else canon(v)
+            return {k: sorted(map(repr, v)) if k in ("required", "enum") else canon(v)
                     for k, v in sorted(node.items())}
-        return node
+        if isinstance(node, list):
+            return [canon(v) for v in node]
+        return [type(node).__name__, node]
 
     assert canon(schema) == canon(expected), (
         "challenge-schema.json and validate_report.py have drifted apart.\n"
@@ -226,12 +235,62 @@ def t2g_the_validator_and_the_schema_describe_the_same_report() -> None:
         f"  validator:   {json.dumps(canon(expected), sort_keys=True)}\n"
         "  Change both together, and update this expectation deliberately.")
 
-    # One DECLARED divergence: the validator additionally requires finding strings to be
-    # non-empty, which JSON Schema cannot express here. Asserted so it stays deliberate.
-    assert vr.check({**json.loads(VALID_REPORT), "verdict": "FAIL", "blocking_findings": [
-        {"severity": "P0", "claim": "c", "defect": "d", "evidence": "e", "fix": "  "}]}), (
-        "the non-empty-string rule is documented as intentionally stricter than the "
-        "schema, but the validator no longer enforces it")
+
+def finding_of(**over) -> dict:
+    return {"severity": "P1", "claim": "c", "defect": "d", "evidence": "e", "fix": "f", **over}
+
+
+def t2k_every_stated_rule_is_enforced_end_to_end() -> None:
+    """Assert the validator's BEHAVIOUR through the real CLI, one case per rule.
+
+    t2g compares constants — TOP, FINDING, SEVERITIES and the schema. Constants are not
+    conduct: weakening is_int() to admit `true`, or dropping the non-empty check, left
+    t2g perfectly green while the boundary opened. Anything the validator claims to
+    reject must be shown rejected on the path challenge.sh actually takes.
+    """
+    base = json.loads(VALID_REPORT)
+    cases = {
+        "schema as a bool (True == 1 in Python)": {"schema": True},
+        "schema as a float": {"schema": 1.5},
+        "schema as a numeric string": {"schema": "1"},
+        "verdict in the wrong case": {"verdict": "pass"},
+        "verdict invented": {"verdict": "MAYBE"},
+        "blocking_findings as a string": {"blocking_findings": "none"},
+        "a finding that is not an object": {"verdict": "FAIL", "blocking_findings": ["x"]},
+        "a finding with an extra field":
+            {"verdict": "FAIL", "blocking_findings": [finding_of(confidence="high")]},
+        "a finding missing a field":
+            {"verdict": "FAIL", "blocking_findings": [{"severity": "P1", "claim": "c"}]},
+        "a whitespace-only finding field":
+            {"verdict": "FAIL", "blocking_findings": [finding_of(evidence="   ")]},
+        "an empty finding field":
+            {"verdict": "FAIL", "blocking_findings": [finding_of(fix="")]},
+        "a non-string finding field":
+            {"verdict": "FAIL", "blocking_findings": [finding_of(claim=42)]},
+        "an advisory severity in the blocking bucket":
+            {"verdict": "FAIL", "blocking_findings": [finding_of(severity="P2")]},
+        "a blocking severity in the advisory bucket":
+            {"advisory_findings": [finding_of(severity="P0")]},
+        "unchallenged holding a non-string": {"unchallenged": [1]},
+        "independent_research as a string": {"independent_research": "a source"},
+    }
+    with tempfile.TemporaryDirectory() as root:
+        for i, (label, over) in enumerate(cases.items()):
+            d = Path(root) / f"c{i}"
+            d.mkdir()
+            out = challenge(d, json.dumps({**base, **over}), rc=0)
+            assert "CLASS=VERDICT" not in out, f"cleared a round on {label}: {out!r}"
+
+
+def t2l_the_conforming_report_still_clears_end_to_end() -> None:
+    """t2k's positive control. Sixteen rejections prove nothing if everything is rejected."""
+    with tempfile.TemporaryDirectory() as tmp:
+        body = {**json.loads(VALID_REPORT), "verdict": "FAIL",
+                "blocking_findings": [finding_of()],
+                "advisory_findings": [finding_of(severity="P2")],
+                "independent_research": ["a source"]}
+        out = challenge(Path(tmp), json.dumps(body), rc=0)
+        assert "CLASS=VERDICT" in out, f"a fully conforming report was refused: {out!r}"
 
 
 def t2h_a_conforming_report_is_admissible() -> None:
@@ -319,6 +378,17 @@ def t7_missing_gate_still_stops() -> None:
         assert "gate=MISSING" in out, out
 
 
+def t9_a_hung_challenger_times_out() -> None:
+    """The wait loop now measures elapsed with SECONDS so the poll interval can be
+    fractional. That is the loop enforcing 'silence is not a pass', so prove it still
+    kills a challenger that never returns — and still calls it a TIMEOUT, not a verdict.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        out = challenge(Path(tmp), VALID_REPORT, rc=0, timeout="1", hang="30")
+        assert "CLASS=TIMEOUT" in out, f"a hung challenger was not timed out: {out!r}"
+        assert "CLASS=VERDICT" not in out, out
+
+
 def t8_a_present_gate_is_read_and_bounded() -> None:
     """Positive control for t7: prove the gate check can succeed, and stops at the next
     heading rather than swallowing the rest of the constitution."""
@@ -341,12 +411,15 @@ TESTS = (
     t2h_a_conforming_report_is_admissible,
     t2i_a_populated_conforming_report_is_admissible,
     t2j_a_finding_severity_from_the_wrong_bucket_is_refused,
+    t2k_every_stated_rule_is_enforced_end_to_end,
+    t2l_the_conforming_report_still_clears_end_to_end,
     t3_a_complete_report_still_passes,
     t4_quota_is_not_a_verdict,
     t5_missing_brief_is_refused,
     t6_recall_always_states_a_result,
     t7_missing_gate_still_stops,
     t8_a_present_gate_is_read_and_bounded,
+    t9_a_hung_challenger_times_out,
 )
 
 

@@ -133,6 +133,10 @@ skip() {
   gate "tests: estate-sync .github"    python3 skills/estate-sync/scripts/test_estate_sync.py
   gate "tests: prettier-hook guard"    python3 skills/estate-sync/scripts/test_repair_prettier_hooks.py
   gate "tests: citation verifier"      python3 skills/pr-release-gate/tests/test_verify_reviewer_citations.py
+  # The release gate's OWN suite was never registered here, so the 17 tests covering the
+  # thing that gates every release did not run on any release (found while fixing #30 —
+  # the same wired-but-never-exercised class as #30 itself, and as t7 before it).
+  gate "tests: pr-release-gate"        python3 skills/pr-release-gate/tests/test_pr_release_gate.py
 
   # audits.
   # The positive control is the load-bearing one: it sabotages the code on purpose and proves each

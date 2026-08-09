@@ -271,13 +271,32 @@ def sign(receipt: dict) -> str:
     return hmac.new(key(), canonical(receipt), hashlib.sha256).hexdigest()
 
 
+# Variables git exports to its own hooks, every one of which redirects a `git` child at
+# some OTHER repository. `git push` sets GIT_DIR, so re-running a suite from inside the
+# push hook handed every git call in those tests the pushing repository instead of their
+# own fixtures: two suites that had just passed came back 6/18 and 1 failure with 11
+# errors, and the gate blocked a release that was in fact green. Reproduced directly —
+# `GIT_DIR=... python3 <suite>` fails identically, and unset it passes.
+GIT_REDIRECT_VARS = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+    "GIT_PREFIX", "GIT_QUARANTINE_PATH", "GIT_CONFIG", "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM", "GIT_INDEX_VERSION",
+)
+
+
+def clean_test_env() -> dict:
+    """The ambient environment minus anything that would redirect a `git` child."""
+    return {k: v for k, v in os.environ.items() if k not in GIT_REDIRECT_VARS}
+
+
 def run_tests(root: Path, tests: list[dict]) -> None:
     for test in tests:
         command = str(test.get("command", "")).strip()
         if not command or test.get("exit_code") != 0:
             raise ValueError("receipt contains missing or failed tests")
         print(f"PR release gate: running {command}", flush=True)
-        result = subprocess.run(command, cwd=root, shell=True)
+        result = subprocess.run(command, cwd=root, shell=True, env=clean_test_env())
         if result.returncode:
             raise ValueError(f"verification failed ({result.returncode}): {command}")
 
@@ -314,20 +333,115 @@ def issue(args: argparse.Namespace) -> int:
     return verify_receipt(root, rerun_tests=False)
 
 
-def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
-    root, head, base = repo_state(root)
-    # Vault exemption: brain-1 is a direct-to-main Obsidian docs repo, not a PR-flow code repo.
+# WHICH REPOSITORIES ARE EXEMPT, and how we know.
+#
+# The exemption covers repositories that have no release flow for a receipt to bind to
+# — in practice the Obsidian notes vault, which is direct-to-main prose with no tests.
+#
+# It used to name `skills-library`, which is THIS repository, the one that ships this
+# gate: `verify` returned 0 without checking the receipt, its HMAC, the SHA binding, the
+# review report, the worktree or the tests, and printed nothing while doing it (#30).
+#
+# What replaced that was a classifier over git remotes, and seven rounds of independent
+# review took it apart without converging — blocker counts 2, 2, (refused), 3, 3, 1, 3.
+# Each round found a form the previous one had not considered: substrings matching
+# `brain-10`; a bare name matching that name under any owner; the fetch url standing in
+# for the push destination; only the first pushurl of a remote; only the remote named
+# `origin`; a repo with no remotes qualifying vacuously; query strings; hostname case;
+# owner/repo case, which GitHub folds; a read-only mirror counted as writable; and push
+# options parsed as the destination. That is not a rule with bugs in it, it is the wrong
+# shape — detection of a thing, rather than proof of it (#31).
+#
+# So the repository DECLARES itself, and the declaration must be COMMITTED. Presence at
+# HEAD, not merely on disk, so it cannot be conjured to slip one push through and cannot
+# arrive without appearing in a diff someone can read. There is no URL to parse, no
+# remote to enumerate, no case to fold; every finding in the list above stops existing
+# rather than being handled.
+EXEMPT_MARKER = ".pr-release-gate-exempt"
+
+
+# A declaration is an ordinary file. Anything else committed under that name is not one.
+REGULAR_FILE_MODES = ("100644", "100755")
+
+
+def declares_exemption(root: Path) -> bool:
+    """True when `root` has COMMITTED an exemption marker FILE at HEAD.
+
+    The tree ENTRY is read, not just the object it resolves to, because three different
+    things resolve under one path name and only one of them is a declaration:
+
+    - `cat-file -e` succeeds for any object at all, so a committed DIRECTORY called
+      `.pr-release-gate-exempt`, with anything inside it, exempted the repository.
+    - checking the object TYPE then still accepted a committed SYMLINK, which is mode
+      120000 but type `blob` — so a link pointing anywhere counted as a declaration.
+
+    Both from review, 2026-08-09. The mode settles it: 100644 or 100755, and a blob.
+
+    `--no-replace-objects` because the lookup otherwise honours `refs/replace`, and a
+    replacement ref could substitute a tree that carries the marker for one that does
+    not — the declaration would then not be in the actual HEAD commit at all.
+    """
     try:
-        origin_url = subprocess.run(
-            ["git", "-C", str(root), "remote", "get-url", "origin"],
+        result = subprocess.run(
+            ["git", "-C", str(root), "--no-replace-objects",
+             "ls-tree", "HEAD", "--", EXEMPT_MARKER],
             capture_output=True, text=True,
-        ).stdout.strip()
+        )
     except Exception:
-        origin_url = ""
-    root_str = str(root)
-    if ("brain-1" in origin_url or "skills-library" in origin_url
-            or "2nd-brain" in root_str or "2nd Brain" in root_str):
+        return False
+    if result.returncode != 0:
+        return False
+    fields = result.stdout.split()
+    return len(fields) >= 2 and fields[0] in REGULAR_FILE_MODES and fields[1] == "blob"
+
+
+def vault_exemption(root: Path) -> bool:
+    """True when `root` has declared itself exempt by committing the marker.
+
+    ONE decision point, reached only from `verify_receipt`. An earlier form checked the
+    exemption in the push hook AS WELL, and refusing it there fell through to
+    `verify_receipt`, which asked again without the command and returned 0 — so the
+    hook's extra check decided nothing at all (review 2026-08-09, P1). Two places
+    deciding one thing is how #30 got its duplicate in the first place.
+
+    It announces on stderr. A silent `return 0` is indistinguishable from a pass, which
+    is how #30 survived: `verify` printed nothing and the empty output was read as one.
+
+    SCOPE, stated rather than guessed at. This exempts pushes of a repository that has
+    declared it has no release flow. It does NOT try to work out where a given push
+    command points. A previous revision refused the exemption when the command contained
+    a URL-shaped token, and review found the grammar wrong in both directions — it
+    missed local paths and `file://`, and it misread an ordinary dotted refspec such as
+    `release.candidate:refs/heads/x` as a repository. Growing that grammar is the same
+    losing move as the remote classifier this replaced (#31), so it is gone. A declared
+    repository is trusted for its own pushes; declaring one is a committed, reviewable
+    act, and the repositories that matter here — this one included — declare nothing and
+    are gated unconditionally.
+    """
+    if not declares_exemption(root):
+        return False
+    sys.stderr.write(
+        f"PR release gate EXEMPT: {root} carries a committed {EXEMPT_MARKER}; "
+        "NO receipt was verified and NO tests were re-run\n")
+    return True
+
+
+def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
+    # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
+    # raises without it. A declared repository that has no such ref — a fresh clone, a
+    # vault tracking a differently named branch — would otherwise be blocked by a
+    # lookup it is exempt from needing. Caught when the hook stopped short-circuiting
+    # and started routing every push through here.
+    try:
+        resolved = Path(run_git("rev-parse", "--show-toplevel", cwd=root)).resolve()
+    except Exception:
+        # A bare repository has no worktree, so `--show-toplevel` fails. It can still
+        # carry a committed marker, and refusing it here would block a declared
+        # repository on a lookup it is exempt from needing (review 2026-08-09, P1).
+        resolved = Path(root or os.getcwd()).resolve()
+    if vault_exemption(resolved):
         return 0
+    root, head, base = repo_state(root)
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")
@@ -434,19 +548,6 @@ def hook() -> int:
             )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
-        # Vault exemption: brain-1 is a direct-to-main Obsidian docs repo, not a PR-flow code
-        # repo. Match on the resolved repo path (cwd-independent) or its origin remote.
-        try:
-            origin_url = subprocess.run(
-                ["git", "-C", str(target), "remote", "get-url", "origin"],
-                capture_output=True, text=True,
-            ).stdout.strip()
-        except Exception:
-            origin_url = ""
-        target_str = str(target)
-        if ("brain-1" in origin_url or "skills-library" in origin_url
-                or "2nd-brain" in target_str or "2nd Brain" in target_str):
-            return 0
         return verify_receipt()
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")

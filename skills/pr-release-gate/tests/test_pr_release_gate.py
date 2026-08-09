@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -317,6 +319,248 @@ class GateTests(unittest.TestCase):
 
 
 REPO = "/tmp/some-repo"
+
+
+class ReceiptVerificationEnvTests(unittest.TestCase):
+    """The receipt's tests are re-run from inside the push hook, where git has already
+    exported GIT_DIR. Inheriting it pointed every `git` call in those suites at the
+    pushing repository instead of their own fixtures, so two suites that had just passed
+    came back red and the gate blocked a release that was green.
+    """
+
+    def test_git_redirect_vars_are_stripped(self):
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_QUARANTINE_PATH"):
+            self.assertIn(name, gate.GIT_REDIRECT_VARS, name)
+        polluted = dict(os.environ, GIT_DIR="/somewhere/.git", GIT_WORK_TREE="/somewhere")
+        original = os.environ.copy()
+        os.environ.update({"GIT_DIR": "/somewhere/.git", "GIT_WORK_TREE": "/somewhere"})
+        try:
+            cleaned = gate.clean_test_env()
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+        self.assertNotIn("GIT_DIR", cleaned)
+        self.assertNotIn("GIT_WORK_TREE", cleaned)
+        self.assertEqual(cleaned.get("PATH"), polluted.get("PATH"),
+                         "stripping went too far and removed the ambient PATH")
+
+    def test_a_receipt_test_runs_without_an_inherited_git_dir(self):
+        """End to end: the command a receipt re-runs must not see GIT_DIR.
+
+        Asserted on the command's own view of the environment, not on the helper, so a
+        future change that stops passing `env=` is caught.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.sh"
+            probe.write_text('#!/bin/sh\ntest -z "$GIT_DIR" || exit 3\n')
+            probe.chmod(0o755)
+            original = os.environ.copy()
+            os.environ["GIT_DIR"] = "/somewhere/.git"
+            try:
+                gate.run_tests(Path(tmp), [{"command": str(probe), "exit_code": 0}])
+            finally:
+                os.environ.clear()
+                os.environ.update(original)
+
+
+class ExemptionMarkerTests(unittest.TestCase):
+    """#30/#31 — who may skip the receipt chain, and how the gate knows.
+
+    #30: the gate exempted `skills-library`, the repository that ships it, and returned
+    0 in silence. What replaced that was a classifier over git remotes, and seven review
+    rounds took it apart without converging — blocker counts 2, 2, (refused), 3, 3, 1, 3
+    — each finding a URL or remote form the previous rule had not considered.
+
+    So the repository declares itself, and the declaration must be committed. These
+    tests pin the two halves that matter: a declaration nobody committed does not count,
+    and a declaration does not travel to some other repository named in the command.
+    """
+
+    def _repo(self, parent: Path, name: str, marker: str | None = None) -> Path:
+        """A git repo with one commit; `marker` is 'committed', 'untracked' or None."""
+        repo = parent / name
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+        (repo / "README").write_text("x\n")
+        subprocess.run(["git", "add", "README"], cwd=repo, check=True)
+        if marker == "committed":
+            (repo / gate.EXEMPT_MARKER).write_text("notes vault: no release flow\n")
+            subprocess.run(["git", "add", gate.EXEMPT_MARKER], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+        if marker == "untracked":
+            (repo / gate.EXEMPT_MARKER).write_text("not committed\n")
+        return repo
+
+    def test_this_repository_is_not_exempt(self):
+        """The repo that ships the gate carries no marker, so it is subject to it."""
+        self.assertFalse(gate.declares_exemption(ROOT.parents[1]),
+                         "the repository that ships the release gate declares itself exempt")
+
+    def test_a_repository_without_a_marker_is_not_exempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(gate.vault_exemption(self._repo(Path(tmp), "plain")))
+
+    def test_an_uncommitted_marker_does_not_exempt(self):
+        """Presence at HEAD, not on disk.
+
+        A marker that is merely present could be created to slip one push through and
+        removed after, leaving nothing in any diff. Committing it puts the declaration
+        in the history where it can be read.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "sneaky", marker="untracked")
+            self.assertTrue((repo / gate.EXEMPT_MARKER).exists(), "fixture is wrong")
+            self.assertFalse(gate.vault_exemption(repo),
+                             "an uncommitted marker exempted the repository")
+
+    def test_a_staged_but_uncommitted_marker_does_not_exempt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "staged", marker="untracked")
+            subprocess.run(["git", "add", gate.EXEMPT_MARKER], cwd=repo, check=True)
+            self.assertFalse(gate.vault_exemption(repo),
+                             "a staged marker exempted the repository before it was committed")
+
+    def test_a_committed_marker_exempts_and_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "vault", marker="committed")
+            captured = io.StringIO()
+            with contextlib.redirect_stderr(captured):
+                self.assertTrue(gate.vault_exemption(repo))
+            self.assertIn("EXEMPT", captured.getvalue(),
+                          "an exemption that returns 0 silently is unreviewable")
+
+    def test_a_committed_directory_is_not_a_declaration(self):
+        """P1 (review 2026-08-09) — `cat-file -e` resolves trees as happily as blobs.
+
+        A committed DIRECTORY named `.pr-release-gate-exempt`, with anything inside it,
+        resolved and exempted the repository. A declaration is a file, so the object
+        type is checked rather than its mere existence.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "dir-marker")
+            (repo / gate.EXEMPT_MARKER).mkdir()
+            (repo / gate.EXEMPT_MARKER / "keep").write_text("x\n")
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "dir"], cwd=repo, check=True)
+            self.assertFalse(gate.declares_exemption(repo),
+                             "a committed directory was accepted as a declaration")
+
+    def test_a_committed_symlink_is_not_a_declaration(self):
+        """P1 (review 2026-08-09) — a symlink is mode 120000 but object type `blob`.
+
+        Checking the type alone accepted one, so a link committed under the marker name
+        — pointing anywhere at all — counted as a declaration. The tree ENTRY mode is
+        what distinguishes a file from a link.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "link-marker")
+            (repo / "elsewhere").write_text("not a declaration\n")
+            (repo / gate.EXEMPT_MARKER).symlink_to("elsewhere")
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "link"], cwd=repo, check=True)
+            mode = subprocess.run(["git", "ls-tree", "HEAD", "--", gate.EXEMPT_MARKER],
+                                  cwd=repo, capture_output=True, text=True).stdout.split()
+            self.assertEqual(mode[0], "120000", "fixture did not commit a symlink")
+            self.assertFalse(gate.declares_exemption(repo),
+                             "a committed symlink was accepted as a declaration")
+
+    def test_a_replace_ref_cannot_forge_a_declaration(self):
+        """P1 (review 2026-08-09) — the lookup honoured `refs/replace`.
+
+        A replacement ref can substitute one commit for another during traversal, so a
+        repository whose real HEAD carries no marker could present a replaced HEAD that
+        does. The declaration must be in the actual commit.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "replaced")
+            real_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
+                                       capture_output=True, text=True).stdout.strip()
+            (repo / gate.EXEMPT_MARKER).write_text("declared\n")
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "declared"], cwd=repo, check=True)
+            declared = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo,
+                                      capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "reset", "-q", "--hard", real_head], cwd=repo, check=True)
+            subprocess.run(["git", "replace", real_head, declared], cwd=repo, check=True)
+            self.assertFalse(gate.declares_exemption(repo),
+                             "a refs/replace substitution forged a declaration")
+
+    def test_a_bare_repository_can_declare_itself(self):
+        """P1 (review 2026-08-09) — `--show-toplevel` fails without a worktree.
+
+        A bare repository carrying a committed marker was refused before the exemption
+        was ever evaluated, blocking a declared repository on a lookup it is exempt
+        from needing.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self._repo(Path(tmp), "src", marker="committed")
+            bare = Path(tmp) / "bare.git"
+            subprocess.run(["git", "clone", "-q", "--bare", str(source), str(bare)],
+                           check=True)
+            self.assertTrue(gate.declares_exemption(bare),
+                            "a bare repository's committed marker was not seen")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gate.verify_receipt(bare), 0,
+                                 "a declared bare repository was refused")
+
+    def test_a_declared_repository_is_exempt_for_its_pushes(self):
+        """SCOPE, pinned deliberately rather than left to be rediscovered.
+
+        A previous revision also refused the exemption when the command contained a
+        URL-shaped token. Review found that grammar wrong in both directions — it missed
+        local paths and `file://`, and misread an ordinary dotted refspec such as
+        `release.candidate:refs/heads/x` as a repository — and, decisively, refusing it
+        in the hook fell through to `verify_receipt`, which asked again without the
+        command and returned 0, so the check decided nothing.
+
+        Declaring a repository is a committed, reviewable act, and it is trusted for its
+        own pushes. The repositories that matter here declare nothing and are gated
+        unconditionally, which `test_this_repository_is_not_exempt` pins.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "vault", marker="committed")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertTrue(gate.vault_exemption(repo))
+
+    def test_the_exemption_has_exactly_one_decision_point(self):
+        """The hook must not decide the exemption separately from `verify_receipt`.
+
+        It used to, and the two disagreed: the hook refused, then fell through to
+        `verify_receipt`, which allowed. Two places deciding one thing is how #30
+        acquired its duplicate in the first place.
+        """
+        source = (ROOT / "scripts" / "pr_release_gate.py").read_text()
+        calls = [line for line in source.splitlines()
+                 if "vault_exemption(" in line and not line.lstrip().startswith("#")
+                 and "def vault_exemption" not in line]
+        self.assertEqual(len(calls), 1,
+                         f"vault_exemption is consulted in {len(calls)} places: {calls}")
+        self.assertIn("verify_receipt", source[:source.index(calls[0])].rsplit("def ", 1)[-1],
+                      "the single call site is not inside verify_receipt")
+
+    def test_push_hook_does_not_exempt_a_repository_without_a_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "plain")
+            payload = json.dumps({"tool_input": {"command": f'git -C "{repo}" push origin main'}})
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=payload, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertNotIn("EXEMPT", result.stderr)
+
+    def test_push_hook_exempts_a_declared_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(Path(tmp), "vault", marker="committed")
+            payload = json.dumps({"tool_input": {"command": f'git -C "{repo}" push origin main'}})
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=payload, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("EXEMPT", result.stderr)
 
 
 class CommandClassificationTests(unittest.TestCase):

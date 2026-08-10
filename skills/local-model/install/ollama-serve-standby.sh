@@ -20,11 +20,16 @@ PIDFILE="$HOME/.ollama/logs/standby-serve.pid"
 PROBE="http://127.0.0.1:${PORT}/api/tags"
 healthy() { curl -sf -m 5 "$PROBE" >/dev/null 2>&1; }
 
-# Full identity of a pid, not just its number. A pid is reusable, and a loose match on the
-# string "ollama" would also match the GUI app's own server — the one process this script
-# must never fight. `lstart` changes when a pid is recycled, so start time plus the exact
-# command line identifies the process we started, or nothing at all.
-identify() { ps -p "$1" -o lstart=,command= 2>/dev/null; }
+# Identity of a pid beyond its number. A pid is reusable, and a loose match on the string
+# "ollama" would also match the GUI app's own server — the one process this script must
+# never fight. Start time is the discriminator: it is set at fork and a recycled pid gets
+# a new one.
+#
+# Start time ONLY, deliberately. Including the command line looked stronger and was in fact
+# fatal: `ps` reports the pre-exec command right after `&`, and the command line changes
+# again once the binary resolves its own path, so a recorded command never matched the live
+# one and the whole reclaim path was silently dead. Start time is stable across exec.
+identify() { ps -p "$1" -o lstart= 2>/dev/null; }
 
 # Reclaim an orphan from a previous supervisor. This script used to `exec`, so it BECAME
 # the server and could not orphan one; supervising it as a child reintroduced that class.

@@ -129,6 +129,47 @@ def is_release_command(command: str) -> bool:
     return bool(GIT_PUSH.search(command) or GH_PR_RELEASE.search(command))
 
 
+# Raw-text segment split, used only by the obfuscation checks. It deliberately
+# does NOT use shell_segments(): shlex chokes on the very substitution syntax we
+# are trying to detect, and its lex-failure path returns [], which would read as
+# "nothing to see here" on exactly the input that matters most.
+RAW_SEGMENT_SPLIT = re.compile(r"(?:\|\||&&|[;&|\n\r])")
+GIT_OR_GH = re.compile(r"\b(?:git|gh)\b")
+# Release intent in raw text. Broader than GIT_PUSH on purpose: it fires on the
+# bare word, so a push buried in a long script still trips the multiline refusal.
+RELEASE_INTENT = re.compile(r"\bpush\b|\bgh\b(?:(?![;&|]).)*?\bpr\b")
+# git flags that consume the following token, so the subcommand scan skips both.
+GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exec-path"}
+
+
+def substitution_near_git(command: str) -> bool:
+    """True when shell substitution sits in the same segment as git/gh.
+
+    Substitution is banned around release commands because it can hide the verb
+    itself: `git p$(echo u)sh` defeats every token-level check in this file. The
+    ban used to trigger on GIT_INVOCATION -- the bare word "git" anywhere in the
+    command -- so an unrelated `$(...)` elsewhere on the line killed `git status`,
+    `git log` and `git commit`. Scoping it to the segment that actually contains
+    git or gh keeps the evasion blocked and lets ordinary work through.
+    """
+    return any(
+        GIT_OR_GH.search(segment) and SHELL_SUBSTITUTION.search(segment)
+        for segment in RAW_SEGMENT_SPLIT.split(command)
+    )
+
+
+def git_subcommand(tokens: list[str]) -> str | None:
+    """The git subcommand in a segment: first non-flag token after `git`."""
+    try:
+        index = tokens.index("git") + 1
+    except ValueError:
+        return None
+    while index < len(tokens) and tokens[index].startswith("-"):
+        flag = tokens[index].split("=", 1)[0]
+        index += 2 if flag in GIT_VALUE_FLAGS and "=" not in tokens[index] else 1
+    return tokens[index] if index < len(tokens) else None
+
+
 def shell_segments(command: str) -> list[list[str]]:
     try:
         lexer = shlex.shlex(FD_REDIRECT.sub(" ", command), posix=True, punctuation_chars=";&|")
@@ -178,7 +219,7 @@ def is_push_invocation(command: str) -> bool:
     segments = shell_segments(command)
     if not segments:
         return True
-    return any("git" in tokens and "push" in tokens for tokens in segments)
+    return any(git_subcommand(tokens) == "push" for tokens in segments)
 
 
 def is_branch_deletion_only(command: str) -> bool:
@@ -598,14 +639,10 @@ def hook() -> int:
     ):
         log_human_override(command)
         return 0
-    if ("\n" in command or "\r" in command) and (
-        GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
-    ):
+    if ("\n" in command or "\r" in command) and RELEASE_INTENT.search(command):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
         return 2
-    if SHELL_SUBSTITUTION.search(command) and (
-        GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
-    ):
+    if substitution_near_git(command):
         sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
         return 2
     if GIT_INVOCATION.search(command) and NO_VERIFY.search(command):

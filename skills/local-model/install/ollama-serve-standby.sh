@@ -29,7 +29,9 @@ healthy() { curl -sf -m 5 "$PROBE" >/dev/null 2>&1; }
 # fatal: `ps` reports the pre-exec command right after `&`, and the command line changes
 # again once the binary resolves its own path, so a recorded command never matched the live
 # one and the whole reclaim path was silently dead. Start time is stable across exec.
-identify() { ps -p "$1" -o lstart= 2>/dev/null; }
+# LC_ALL=C so the two calls cannot disagree on date formatting: a locale change between
+# writing the pidfile and reading it back would otherwise read as a different process.
+identify() { LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null; }
 
 # Reclaim an orphan from a previous supervisor. This script used to `exec`, so it BECAME
 # the server and could not orphan one; supervising it as a child reintroduced that class.

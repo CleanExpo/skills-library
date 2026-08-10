@@ -114,6 +114,8 @@ def run_suite(tree: Path, klass: str = ""):
 
 def main() -> int:
     failures = []
+    killed_classes = set()
+    declared = []
 
     baseline = run_suite(SKILL)
     if baseline.returncode != 0:
@@ -136,10 +138,10 @@ def main() -> int:
             res = run_suite(tree, m["guards"])
             if res.returncode == 0:
                 if m.get("expect_survivable"):
-                    # Declared, not discovered. A mutant nobody can kill is recorded with
-                    # its reason so the suite never reads as covering more than it does.
-                    print(f"  SURVIVES      {m['name']}  (declared)")
-                    print(f"                {m['why_survivable']}")
+                    # Declared, not discovered. Validated after the loop, not here: judging it
+                    # inline would depend on mutant ORDER, so moving the declaration above its
+                    # killed sibling would silently change the verdict.
+                    declared.append(m)
                     continue
                 print(f"  NOT DETECTED  {m['name']}")
                 print(f"                {m['guards']} stayed green under the defect")
@@ -150,17 +152,33 @@ def main() -> int:
                     if line.startswith(("FAIL:", "ERROR:")):
                         first = line
                         break
+                killed_classes.add(m["guards"])
                 print(f"  detected      {m['name']}")
                 if first:
                     print(f"                -> {first}")
+
+    # A survivable declaration is not self-certifying. Left unchecked it would let a genuinely
+    # dead control be waved through by labelling its only mutant survivable, so a declaration
+    # holds ONLY while some OTHER mutant of the same guard class was killed this run. That
+    # keeps the class provably alive and narrows the declaration to the one path that cannot
+    # be provoked, rather than excusing the whole control.
+    for m in declared:
+        if m["guards"] not in killed_classes:
+            print(f"  INVALID       {m['name']}")
+            print(f"                declared survivable, but no other mutant of "
+                  f"{m['guards']} was killed — that class is unproven")
+            failures.append(m["name"] + " (unproven survivable declaration)")
+        else:
+            print(f"  SURVIVES      {m['name']}  (declared; {m['guards']} proven "
+                  f"live by another mutant)")
+            print(f"                {m['why_survivable']}")
 
     print()
     if failures:
         print(f"{len(failures)} mutant(s) survived — those controls cannot fail")
         return 1
-    declared = sum(1 for m in MUTANTS if m.get("expect_survivable"))
-    print(f"all {len(MUTANTS) - declared} killable mutants detected"
-          + (f"; {declared} declared survivable" if declared else ""))
+    print(f"all {len(MUTANTS) - len(declared)} killable mutants detected"
+          + (f"; {len(declared)} declared survivable and validated" if declared else ""))
     return 0
 
 

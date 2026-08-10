@@ -99,7 +99,7 @@ failure that check exists to catch.
 ## Verifying it still works
 
 ```bash
-python3 ~/.claude/skills/crew/tests/test_crew.py     # 16 controls
+python3 ~/.claude/skills/crew/tests/test_crew.py     # 22 controls
 python3 ~/.claude/skills/crew/tests/mutate_crew.py   # each control, proven able to fail
 ```
 

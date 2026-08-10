@@ -100,10 +100,16 @@ failure that check exists to catch.
 
 ```bash
 python3 ~/.claude/skills/crew/tests/test_crew.py     # 22 controls
-python3 ~/.claude/skills/crew/tests/mutate_crew.py   # each control, proven able to fail
+python3 ~/.claude/skills/crew/tests/mutate_crew.py   # 8 of those 22, proven able to fail
 ```
 
 The mutation harness is the one that matters. It reintroduces each defect into a throwaway
 copy and asserts the guarding control goes red — concurrent appends, the optional mirror,
 absent-is-not-broken, the fail-closed risk gate, and the registry parser's scope. One mutant
 is declared survivable with its reason rather than quietly counted as covered.
+
+**Its scope is 8 mutants against 22 controls, not all 22.** Six of the seven test classes have
+at least one mutant; `GroundingStamp` has none, so the grounding stamp's controls have never
+been shown able to fail. That is the same guard whose seam defects F1 and F3 describe — the
+suite stays green while both reproduce. Read a green mutation run as "these 8 defects are
+guarded", never as "every control is proven".

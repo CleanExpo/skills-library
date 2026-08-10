@@ -15,8 +15,30 @@ PORT=11434
 POLL_SECS=10
 STRIKES=3
 
+PIDFILE="$HOME/.ollama/logs/standby-serve.pid"
+
 PROBE="http://127.0.0.1:${PORT}/api/tags"
 healthy() { curl -sf -m 5 "$PROBE" >/dev/null 2>&1; }
+
+# Reclaim an orphan from a previous supervisor. This script used to `exec`, so it BECAME
+# the server and could not orphan one; supervising it as a child reintroduced that class.
+# launchd escalates SIGTERM to an untrappable SIGKILL, and the trap below cannot run then,
+# so a killed supervisor can leave `ollama serve` alive holding the port. A HEALTHY orphan
+# is doing its job — the stand-by loop below waits for it. A HUNG one is the exact state
+# this whole script exists to clear, and nothing else will ever clear it. Only a pid we
+# recorded ourselves is eligible, and only while it still looks like ollama, so a recycled
+# pid cannot make us kill an unrelated process.
+if [ -f "$PIDFILE" ]; then
+  orphan=$(cat "$PIDFILE" 2>/dev/null)
+  if [ -n "$orphan" ] && ps -p "$orphan" -o command= 2>/dev/null | grep -q '[o]llama' \
+     && ! healthy; then
+    echo "reclaiming hung orphan serve (pid $orphan) left by a previous supervisor" >&2
+    kill "$orphan" 2>/dev/null
+    sleep 2
+    kill -9 "$orphan" 2>/dev/null
+  fi
+  rm -f "$PIDFILE"
+fi
 
 # Someone is already serving. Stand by rather than racing them for the port — a second
 # `serve` would exit immediately on bind failure and thrash under KeepAlive.
@@ -26,7 +48,8 @@ done
 
 "$OLLAMA" serve &
 SERVER=$!
-trap 'kill "$SERVER" 2>/dev/null; exit 0' TERM INT
+echo "$SERVER" > "$PIDFILE"
+trap 'kill "$SERVER" 2>/dev/null; rm -f "$PIDFILE"; exit 0' TERM INT
 
 # Post-start liveness. The stand-by probe above only proves the port was free at start,
 # so it cannot see a serve that comes up and later hangs: the process stays alive and
@@ -38,7 +61,9 @@ fails=0
 while kill -0 "$SERVER" 2>/dev/null; do
   sleep "$POLL_SECS"
   if healthy; then
-    fails=0
+    # Decay rather than reset. A flat reset lets a server that answers one probe in three
+    # flap forever without ever reaching STRIKES, which is the failure this loop is for.
+    [ "$fails" -gt 0 ] && fails=$((fails - 1))
     continue
   fi
   fails=$((fails + 1))
@@ -48,8 +73,10 @@ while kill -0 "$SERVER" 2>/dev/null; do
   kill "$SERVER" 2>/dev/null
   sleep 2
   kill -9 "$SERVER" 2>/dev/null
+  rm -f "$PIDFILE"
   exit 1
 done
 
 # Server exited on its own; surface its status so launchd logs the real cause.
+rm -f "$PIDFILE"
 wait "$SERVER"

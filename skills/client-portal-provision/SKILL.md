@@ -18,8 +18,7 @@ Triggered after a client's deposit clears, this skill drives the **Hour-1 client
 1. **Validates inputs:** kebab-case slug, contact email, signed-SOW path in the wiki. Refuses if any missing — Phill is the only one allowed to dispatch without a signed SOW.
 2. **Shells out** to the live provisioner worker:
    ```bash
-   cd ~/Pi-Dev-Ops && \
-     /Users/phill-mac/.pyenv/versions/3.13.13/bin/python -m swarm.inbox.provisioner
+   cd ~/Pi-Dev-Ops && python3 -m swarm.inbox.provisioner
    ```
    (The worker is also wired as `ai.pidev.provisioner` LaunchAgent on /60s — this skill is for forced/manual invocation, e.g. "we need this NOW not next minute".)
 3. **Health-checks the 5 artefacts:**
@@ -40,7 +39,7 @@ psql/REST query nexus_clients WHERE slug=${SLUG}  # client row exists
 
 # 1. Dispatch
 cd ~/Pi-Dev-Ops
-/Users/phill-mac/.pyenv/versions/3.13.13/bin/python -m swarm.inbox.provisioner
+python3 -m swarm.inbox.provisioner
 
 # 2. Verify via PostgREST
 curl -H "apikey: $SUPABASE_UNITE_GROUP_SERVICE_KEY" \

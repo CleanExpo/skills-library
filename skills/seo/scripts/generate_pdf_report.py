@@ -1,4 +1,4 @@
-#!/Users/phill-mac/.claude/skills/seo/.venv/bin/python3
+#!/usr/bin/env python3
 """Generate a client-ready PDF SEO report from a JSON audit file.
 
 Usage:

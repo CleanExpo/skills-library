@@ -1,4 +1,4 @@
-#!/Users/phill-mac/.claude/skills/seo/.venv/bin/python3
+#!/usr/bin/env python3
 """DataForSEO API client used by every script in this skill pack.
 
 Reads credentials from one of:
@@ -49,6 +49,23 @@ def _load_env_file(path: Path) -> None:
             os.environ[key] = value
 
 
+_PLACEHOLDER_MARKERS = ("your_", "your-", "yourlogin", "changeme", "_here", "xxxx", "<", "example.com")
+
+
+def _is_placeholder(value: str) -> bool:
+    """A non-empty credential that is obviously unfilled template text.
+
+    A presence check alone is not enough. `cp .env.example .env` is the
+    documented setup step, so placeholder text arrives as a NON-EMPTY value,
+    passes `if not login`, and gets sent to DataForSEO — which answers 401 and
+    surfaces as a traceback rather than "you haven't set your credentials".
+    Observed 2026-08-10. The example file now ships empty values; this catches
+    any .env already copied from the old one.
+    """
+    lowered = value.lower()
+    return any(marker in lowered for marker in _PLACEHOLDER_MARKERS)
+
+
 def _get_credentials() -> tuple[str, str]:
     if "DATAFORSEO_LOGIN" not in os.environ or "DATAFORSEO_PASSWORD" not in os.environ:
         for env_file in _candidate_env_files():
@@ -56,11 +73,13 @@ def _get_credentials() -> tuple[str, str]:
 
     login = os.environ.get("DATAFORSEO_LOGIN", "").strip()
     password = os.environ.get("DATAFORSEO_PASSWORD", "").strip()
-    if not login or not password:
+    if not login or not password or _is_placeholder(login) or _is_placeholder(password):
         sys.stderr.write(
-            "ERROR: DataForSEO credentials missing.\n"
+            "ERROR: DataForSEO credentials missing or still placeholders.\n"
             "Set DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD as env vars,\n"
-            "or create ~/.claude/skills/seo/.env with those keys.\n"
+            "or fill them in at ~/.claude/skills/seo/.env (copy .env.example).\n"
+            "API password is the string at https://app.dataforseo.com/api-access\n"
+            "(NOT your account login password).\n"
             "Sign up: https://dataforseo.com/register\n"
         )
         sys.exit(2)

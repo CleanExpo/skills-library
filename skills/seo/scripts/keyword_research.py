@@ -1,4 +1,4 @@
-#!/Users/phill-mac/.claude/skills/seo/.venv/bin/python3
+#!/usr/bin/env python3
 """Keyword research via DataForSEO Keywords Data + Labs APIs.
 
 Usage:

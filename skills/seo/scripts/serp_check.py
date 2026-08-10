@@ -1,4 +1,4 @@
-#!/Users/phill-mac/.claude/skills/seo/.venv/bin/python3
+#!/usr/bin/env python3
 """SERP rank checks via DataForSEO SERP API (live, organic).
 
 Usage:

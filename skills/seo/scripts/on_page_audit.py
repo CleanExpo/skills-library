@@ -1,4 +1,4 @@
-#!/Users/phill-mac/.claude/skills/seo/.venv/bin/python3
+#!/usr/bin/env python3
 """Technical SEO audit via DataForSEO On-Page API.
 
 This uses the *instant_pages* endpoint for single-page audits (synchronous,

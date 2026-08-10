@@ -55,8 +55,26 @@ never put them in tool output, never commit them to git.
 
 The exact script invocation and output spec for every command above are in
 [`references/commands.md`](references/commands.md). Read it for the requested command before
-running — all scripts live at `~/.claude/skills/seo/scripts/`, have shebangs pinned to the
-skill's isolated venv, and are called directly (no `python3` prefix).
+running.
+
+**Always invoke through the launcher — never call the scripts directly.**
+
+```bash
+./run.sh backlinks summary --domain example.com      # macOS / Linux / Git Bash
+```
+```powershell
+.\run.ps1 backlinks summary --domain example.com     # Windows PowerShell
+```
+
+The launcher resolves this skill's own venv (`.venv/bin/python` or
+`.venv/Scripts/python.exe`) and refuses to run without it, rather than falling
+back to a system Python that lacks the dependencies.
+
+Calling a script directly is only correct on macOS/Linux. The shebang is
+`#!/usr/bin/env python3`, which Windows ignores entirely — you would silently
+get system Python and an ImportError from deep inside the script. It previously
+pointed at one specific Mac's venv interpreter, so it resolved on exactly one
+machine (corrected 2026-08-10).
 
 ---
 

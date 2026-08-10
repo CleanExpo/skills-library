@@ -30,30 +30,27 @@ The wiki is the strategy. Read it first.
 
 ## Phase 0: Claim a ticket
 
-```bash
-# Get next agent-ready ticket from Linear
-LINEAR_KEY=$(grep LINEAR_API_KEY ~/.hermes/.env | cut -d= -f2- | tr -d '"')
-python3 -c "
-import urllib.request, json, ssl
-key = open('/root/.hermes/.env' if os.path.exists('/root') else '/Users/phill-mac/.hermes/.env').read()
-import re, os
-k = re.search(r'LINEAR_API_KEY=(.+)', key).group(1).strip().strip('\"')
-q = '{issues(filter:{labels:{name:{eq:\"agent-ready\"}} state:{type:{in:[\"backlog\"]}} } orderBy:priority first:1){nodes{id identifier title description team{name} assignee{name}}}}'
-payload = json.dumps({'query': q}).encode()
-req = urllib.request.Request('https://api.linear.app/graphql', data=payload, headers={'Authorization': k, 'Content-Type': 'application/json'})
-ctx = ssl.create_default_context()
-with urllib.request.urlopen(req, context=ctx, timeout=10) as r:
-    d = json.loads(r.read())
-    issues = d.get('data',{}).get('issues',{}).get('nodes',[])
-    if issues:
-        i = issues[0]
-        print(f'TICKET: {i[\"identifier\"]}')
-        print(f'TITLE: {i[\"title\"]}')
-        print(f'TEAM: {i[\"team\"][\"name\"]}')
-    else:
-        print('NO_TICKET: no agent-ready tickets in backlog')
-"
+**Use the Linear MCP connector. Never read an API key from a file.**
+
+Load the tools you need in ONE ToolSearch call:
+
 ```
+ToolSearch: "select:list_issues,get_issue,save_issue,create_attachment,list_issue_statuses"
+```
+
+Then claim the highest-priority agent-ready ticket:
+
+1. `list_issues` with `label: "agent-ready"`, state type `backlog`, ordered by priority, limit 1.
+2. If nothing comes back, report `NO_TICKET: no agent-ready tickets in backlog` and stop.
+3. Otherwise record the identifier, title, team and description — Phase 1 needs all four.
+
+**Why this replaced a shell block (2026-08-10).** The previous Phase 0 scraped
+`LINEAR_API_KEY` out of `~/.hermes/.env`, with a hardcoded `/Users/phill-mac/...`
+fallback that cannot resolve off that one Mac, and it called `os.path.exists`
+one line before `import os` — a `NameError` before it ever reached Linear. It
+had been dead code on every machine but one. The connector is OAuth-based:
+nothing has to hold, read or paste a credential, which is the point. See
+`credential-custody`.
 
 ## Phase 1: Understand the work
 
@@ -83,19 +80,34 @@ Add middleware.ts or next.config.js security headers — see Design.md for patte
 
 ## Phase 4: Commit and PR
 
+Commit locally:
+
 ```bash
 cd /tmp/pm-core-work
 git add -A
 git commit -m "fix: [PM-Core auto] $TICKET_TITLE"
-git push origin $BRANCH
-gh pr create --title "fix: [PM-Core] $TICKET_TITLE" \
-  --body "Automated fix by PM-Core agent. Ticket: $TICKET_ID. Review required before merge." \
-  --base main
 ```
+
+**STOP. Do not push and do not open a PR from here.**
+
+`git push` and `gh pr create` are release actions. The global PR release law in
+`CLAUDE.md` requires `pr-release-gate` to be loaded and SATISFIED first —
+testing and an independent second-agent review both bound to the exact final
+commit. Load `pr-release-gate` and follow it. If review evidence is missing,
+stale, failed or unavailable, queue the work and stop; never self-certify.
+
+This block previously ran `git push origin $BRANCH` followed immediately by
+`gh pr create`, which an autonomous run would have executed with no gate at all
+(corrected 2026-08-10).
 
 ## Phase 5: Update Linear ticket
 
-Mark ticket as "In Progress" and add PR link as attachment.
+Via the same MCP connector — no key, no `curl`:
+
+1. `list_issue_statuses` for the ticket's team to get the real "In Progress" status id.
+   Do not hardcode a status name; teams rename them.
+2. `save_issue` with that status id.
+3. `create_attachment` with the PR URL and the PR title.
 
 ## Phase 6: Report
 

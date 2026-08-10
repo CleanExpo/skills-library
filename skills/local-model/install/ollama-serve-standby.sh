@@ -20,18 +20,25 @@ PIDFILE="$HOME/.ollama/logs/standby-serve.pid"
 PROBE="http://127.0.0.1:${PORT}/api/tags"
 healthy() { curl -sf -m 5 "$PROBE" >/dev/null 2>&1; }
 
+# Full identity of a pid, not just its number. A pid is reusable, and a loose match on the
+# string "ollama" would also match the GUI app's own server — the one process this script
+# must never fight. `lstart` changes when a pid is recycled, so start time plus the exact
+# command line identifies the process we started, or nothing at all.
+identify() { ps -p "$1" -o lstart=,command= 2>/dev/null; }
+
 # Reclaim an orphan from a previous supervisor. This script used to `exec`, so it BECAME
 # the server and could not orphan one; supervising it as a child reintroduced that class.
 # launchd escalates SIGTERM to an untrappable SIGKILL, and the trap below cannot run then,
 # so a killed supervisor can leave `ollama serve` alive holding the port. A HEALTHY orphan
 # is doing its job — the stand-by loop below waits for it. A HUNG one is the exact state
-# this whole script exists to clear, and nothing else will ever clear it. Only a pid we
-# recorded ourselves is eligible, and only while it still looks like ollama, so a recycled
-# pid cannot make us kill an unrelated process.
+# this whole script exists to clear, and nothing else will ever clear it. We signal only a
+# process whose recorded identity still matches exactly, so neither pid reuse nor another
+# ollama on this machine can be hit by mistake.
 if [ -f "$PIDFILE" ]; then
-  orphan=$(cat "$PIDFILE" 2>/dev/null)
-  if [ -n "$orphan" ] && ps -p "$orphan" -o command= 2>/dev/null | grep -q '[o]llama' \
-     && ! healthy; then
+  orphan=$(sed -n 1p "$PIDFILE" 2>/dev/null)
+  recorded=$(sed -n 2p "$PIDFILE" 2>/dev/null)
+  if [ -n "$orphan" ] && [ -n "$recorded" ] \
+     && [ "$(identify "$orphan")" = "$recorded" ] && ! healthy; then
     echo "reclaiming hung orphan serve (pid $orphan) left by a previous supervisor" >&2
     kill "$orphan" 2>/dev/null
     sleep 2
@@ -48,7 +55,10 @@ done
 
 "$OLLAMA" serve &
 SERVER=$!
-echo "$SERVER" > "$PIDFILE"
+# The installer creates this directory, but a wrapper that cannot write the pidfile
+# silently loses its only handle on the orphan, so do not depend on that.
+mkdir -p "$(dirname "$PIDFILE")" 2>/dev/null
+printf '%s\n%s\n' "$SERVER" "$(identify "$SERVER")" > "$PIDFILE"
 trap 'kill "$SERVER" 2>/dev/null; rm -f "$PIDFILE"; exit 0' TERM INT
 
 # Post-start liveness. The stand-by probe above only proves the port was free at start,

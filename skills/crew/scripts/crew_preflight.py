@@ -25,10 +25,17 @@ from pathlib import Path
 REGISTRY = Path.home() / "Pi-CEO" / ".harness" / "agents" / "registry.yaml"
 
 
+# The vault is checked out as `2nd Brain` on one machine and `2nd-brain` on another, so the
+# name cannot be hardcoded. It is also not a free glob: `~/2nd*` would execute brain.js from
+# any directory that happens to start with those characters. Naming both known checkouts keeps
+# the cross-machine property without widening what may be run.
+VAULT_DIRS = ("2nd Brain", "2nd-brain")
+
+
 def find_brain_js():
-    """Resolve brain.js on either vault checkout. Never hardcode one machine's path."""
-    for parent in sorted(Path.home().glob("2nd*")):
-        cand = parent / "2nd Brain" / "_system" / "brain.js"
+    """Resolve brain.js on either known vault checkout. Never hardcode one machine's path."""
+    for name in VAULT_DIRS:
+        cand = Path.home() / name / "2nd Brain" / "_system" / "brain.js"
         if cand.exists():
             return cand
     return None
@@ -76,7 +83,16 @@ def load_registry(path=REGISTRY):
             continue
         m = re.match(r"^\s*-\s*id:\s*(\S+)\s*$", raw)
         if m:
+            # YAML permits `id: "scout"`. Captured raw, the quotes become part of the key and
+            # every lookup misses, which fails closed but silently makes the whole crew
+            # undispatchable. Strip one matched pair; an unbalanced quote is left alone so it
+            # still misses rather than resolving to something unintended.
             current = m.group(1)
+            for q in ('"', "'"):
+                if len(current) >= 2 and current[0] == q and current[-1] == q:
+                    current = current[1:-1]
+                    break
+            current = current or None
             continue
         m = re.match(r"^\s*risk_tier_ceiling:\s*(\d+)\s*$", raw)
         if m and current:

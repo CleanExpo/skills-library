@@ -72,6 +72,27 @@ MUTANTS = [
         "guards": "RiskTierGate",
     },
     {
+        "name": "quoted registry ids keep their quotes",
+        "file": "scripts/crew_preflight.py",
+        "old": "            for q in ('\"', \"'\"):",
+        "new": "            for q in ():",
+        "guards": "RiskTierGate",
+    },
+    {
+        "name": "brain.js resolved by a bare ~/2nd* glob",
+        "file": "scripts/crew_preflight.py",
+        "old": 'VAULT_DIRS = ("2nd Brain", "2nd-brain")',
+        "new": 'VAULT_DIRS = tuple(p.name for p in Path.home().glob("2nd*"))',
+        "guards": "BrainJsResolution",
+    },
+    {
+        "name": "log CLI lets the failure escape as a traceback",
+        "file": "scripts/crew_log.py",
+        "old": "    except (TimeoutError, OSError) as exc:",
+        "new": "    except (TimeoutError,) as exc:",
+        "guards": "LogFailureIsLoud",
+    },
+    {
         "name": "registry parser also reads accepted_projection_drift ids",
         "file": "scripts/crew_preflight.py",
         "old": '        if in_agents and re.match(r"^[A-Za-z_]", raw):\n'

@@ -202,6 +202,59 @@ accepted_projection_drift:
     def test_missing_registry_file_yields_no_roles(self):
         self.assertEqual(crew_preflight.load_registry(Path("/nonexistent/registry.yaml")), {})
 
+    def test_quoted_ids_resolve(self):
+        """YAML allows `id: "scout"`. Captured raw, the quotes join the key and every lookup
+        misses -- fail-closed, but it makes the entire crew silently undispatchable."""
+        roles = self._roles('version: 1\nagents:\n'
+                            '  - id: "scout"\n    risk_tier_ceiling: 0\n'
+                            "  - id: 'builder'\n    risk_tier_ceiling: 1\n")
+        self.assertEqual(roles, {"scout": 0, "builder": 1})
+        ok, _ = crew_preflight.check_role("scout", 0, roles)
+        self.assertTrue(ok)
+
+    def test_unbalanced_quote_does_not_resolve_to_a_real_role(self):
+        roles = self._roles('version: 1\nagents:\n  - id: "scout\n    risk_tier_ceiling: 0\n')
+        self.assertNotIn("scout", roles)
+
+
+class BrainJsResolution(unittest.TestCase):
+    def test_only_known_vault_names_are_searched(self):
+        """A bare ~/2nd* glob would run brain.js out of any directory starting with '2nd'."""
+        self.assertEqual(crew_preflight.VAULT_DIRS, ("2nd Brain", "2nd-brain"))
+
+    def test_resolves_on_this_machine(self):
+        self.assertIsNotNone(crew_preflight.find_brain_js())
+
+
+class LogFailureIsLoud(unittest.TestCase):
+    def test_cli_reports_a_lost_record_instead_of_a_traceback(self):
+        """A dropped evidence record must exit non-zero with a legible reason: a caller that
+        reads a traceback as 'crashed' may retry, but one that reads exit 0 assumes it
+        landed."""
+        with tempfile.TemporaryDirectory() as td:
+            # Redirect HOME, then put a FILE where the log's parent directory must be, so
+            # mkdir(parents=True) raises. This drives the real CLI failure path rather than
+            # asserting a range of acceptable exit codes, which would assert nothing.
+            state = Path(td) / ".claude" / "state"
+            state.mkdir(parents=True)
+            (state / "crew").write_text("not a directory")
+            r = subprocess.run(
+                [sys.executable, str(SCRIPTS / "crew_log.py"), "--type", "t",
+                 "--session", "s"],
+                capture_output=True, text=True, env=dict(os.environ, HOME=td))
+            self.assertEqual(r.returncode, 1, f"expected a clean failure, got {r.stdout!r}")
+            self.assertIn('"written": false', r.stderr.lower())
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_emit_raises_rather_than_silently_dropping(self):
+        with tempfile.TemporaryDirectory() as td:
+            blocked = Path(td) / "runs.jsonl"
+            blocked.mkdir()
+            crew_log.PRIMARY = blocked
+            crew_log.MIRROR_DIR = Path(td) / "absent"
+            with self.assertRaises(OSError):
+                crew_log.emit({"type": "t", "session_id": "s"})
+
 
 class GroundingStamp(unittest.TestCase):
     def test_stamp_is_one_of_the_known_states(self):

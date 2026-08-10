@@ -117,12 +117,20 @@ def main() -> int:
         k, _, v = pair.partition("=")
         fields[k] = v
 
-    status = emit({
-        "type": args.type,
-        "actor_role": args.role,
-        "session_id": args.session,
-        "fields": fields,
-    })
+    try:
+        status = emit({
+            "type": args.type,
+            "actor_role": args.role,
+            "session_id": args.session,
+            "fields": fields,
+        })
+    except (TimeoutError, OSError) as exc:
+        # A dropped record must be loud and legible. Raising through as a traceback reads as
+        # a crashed dispatcher; a named failure with a non-zero exit lets the caller record
+        # that the evidence log lost this event rather than assume it landed.
+        print(json.dumps({"error": str(exc), "written": False}, sort_keys=True),
+              file=sys.stderr)
+        return 1
     print(json.dumps(status, sort_keys=True))
     return 0
 

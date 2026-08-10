@@ -622,5 +622,163 @@ class CommandClassificationTests(unittest.TestCase):
         self.assertEqual(gate.release_targets(command, REPO), [])
 
 
+class BranchDeletionExemptionTests(unittest.TestCase):
+    """Cover for 09/08/2026: `git push origin --delete <merged-branch>` demanded a release
+    receipt it could never satisfy -- the receipt binds to the current head, and cleanup
+    happens AFTER the merge moved it. The deletes went through `gh api` instead, which is how
+    a guard stops measuring anything. The exemption waives the RECEIPT only; every other
+    refusal still applies. The publishing forms matter far more than the happy path here,
+    because a wrong `True` waives a gate."""
+
+    def test_a_plain_branch_delete_is_exempt(self):
+        for command in (
+            "git push origin --delete feature/done",
+            "git push origin -d feature/done",
+            f"git -C {REPO} push origin --delete feature/done",
+            "git push origin --delete feature/one feature/two",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(gate.is_branch_deletion_only(command))
+
+    def test_forms_that_could_publish_are_not_exempt(self):
+        for command in (
+            # No --delete at all: an ordinary push.
+            "git push origin feature/done",
+            # A refspec can publish even alongside --delete.
+            "git push origin --delete HEAD:main",
+            "git push origin --delete feature/done main:main",
+            # Leading + is a force refspec.
+            "git push origin --delete +feature/done",
+            # These act on refs the command never names.
+            "git push origin --delete --mirror",
+            "git push origin --delete --all",
+            "git push origin --delete --tags feature/done",
+            "git push origin --delete --prune feature/done",
+            "git push origin -u --delete feature/done",
+            # Chained: a delete stapled to something else must not launder the something else.
+            "git push origin --delete feature/done && git push origin main",
+            "git push origin --delete feature/done; git push origin main",
+            # Deleting a trunk is not cleanup.
+            "git push origin --delete main",
+            "git push origin --delete master",
+            "git push origin --delete develop",
+            "git push origin --delete refs/heads/main",
+            # Nothing named to delete.
+            "git push --delete",
+            "git push origin --delete",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(gate.is_branch_deletion_only(command))
+
+    def test_a_value_taking_flag_cannot_smuggle_the_delete_word(self):
+        """Demonstrated against a real remote, 2026-08-09: this PUBLISHED a commit at rc=0.
+
+        Git consumes `--delete` as the VALUE of `--push-option`, so the effective command is an
+        ordinary publishing push carrying a push-option named `--delete`. A membership test over
+        the token list cannot see that: position, not presence, decides what a token means once
+        a value-taking flag is in play.
+        """
+        for command in (
+            "git push -o --delete origin feature/x",
+            "git push --push-option --delete origin feature/x",
+            "git push --push-option=--delete origin feature/x",
+            "git push -o=--delete origin feature/x",
+            "git push --repo --delete origin feature/x",
+            "git push --receive-pack --delete origin feature/x",
+            "git push --exec --delete origin feature/x",
+            # Still disqualifying alongside a genuine delete: the static read can no longer say
+            # which token git will treat as the ref.
+            "git push -o ci.skip origin --delete feature/done",
+            # Raised by an independent review and confirmed by running it against a real
+            # remote: git swallows `--delete` as the value here too. It happens to abort
+            # ("fatal: bad recurse-submodules argument: --delete") because the value is
+            # enum-checked, so it cannot publish -- but that is git's validation saving us,
+            # not this guard, and the guard read the command wrongly either way.
+            "git push --recurse-submodules --delete origin feature",
+            "git push --signed --delete origin feature",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(gate.is_branch_deletion_only(command))
+
+    def test_deleting_a_tag_is_not_branch_cleanup(self):
+        """Demonstrated against a real remote, 2026-08-09: this REMOVED a release tag at rc=0.
+
+        `tag` selects the tag namespace and `refs/tags/...` names it outright. Unlike a merged
+        branch, a deleted tag is not reconstructible from the remote.
+        """
+        for command in (
+            "git push origin --delete tag v1.0",
+            "git push origin --delete refs/tags/v1.0",
+            "git push origin -d tag v1.0",
+            "git push origin --delete refs/tags/release-2026-08",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(gate.is_branch_deletion_only(command))
+
+    def test_only_the_two_admissible_shapes_are_recognised(self):
+        """The exemption is a positive shape match. An unrecognised program or an alias is not
+        reasoned about -- it simply falls through to the gate."""
+        for command in (
+            "/usr/bin/git push origin --delete feature/done",
+            "sudo git push origin --delete feature/done",
+            "git -c alias.nuke=push nuke origin --delete feature/done",
+            "$(echo git) push origin --delete feature/done",
+            "g$(true)it push origin --delete feature/done",
+            "git -C push origin --delete feature/done",
+            'git push "unterminated --delete feature/done',
+            # The program must be the FIRST token, not merely present somewhere. A branch
+            # named `git` puts the word in the token list while another program runs:
+            # mutation control found this one -- every other case here stayed green when the
+            # shape match was loosened to `"git" in tokens`, because the later `rest[0] ==
+            # "push"` requirement masked it.
+            "sudo push origin --delete git",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(gate.is_branch_deletion_only(command))
+
+    def test_the_hook_waives_a_delete_and_still_blocks_a_publish(self):
+        """End to end through the real hook: the waiver must be narrow enough that an ordinary
+        publish alongside it is still refused, and force is still refused even for a delete.
+
+        The hook is pointed at an empty NON-REPOSITORY directory on purpose. Any command that
+        is not waived reaches `verify_receipt()`, and `verify_receipt` RE-RUNS the test commands
+        recorded in the receipt. In this repository that command is `scripts/handoff-loop.sh`,
+        which runs this very suite -- so with a valid receipt present in the worktree, driving
+        the hook into the receipt path from inside a test forks a new suite per case, each of
+        which forks again. That is not hypothetical: it was hit here on 2026-08-10 and had to be
+        killed. Resolving to a non-repository makes `repo_state()` fail immediately, so these
+        cases assert the refusal without ever entering the receipt path, and the suite's
+        behaviour no longer depends on whether a receipt happens to exist.
+        """
+        def run(command, cwd):
+            return subprocess.run(
+                ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                input=json.dumps({
+                    "tool_name": "Bash",
+                    "tool_input": {"command": command, "cwd": cwd},
+                }),
+                text=True, capture_output=True, check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as outside:
+            waived = run("git push origin --delete feature/done", outside)
+            self.assertEqual(waived.returncode, 0, waived.stderr)
+            # A silent 0 is indistinguishable from a pass, so the waiver must announce itself.
+            self.assertIn("branch-deletion push", waived.stderr)
+
+            for command in (
+                "git push origin feature/done",
+                "git push origin --delete tag v1.0",
+                "git push -o --delete origin feature/x",
+                "git push --force origin --delete feature/done",
+                "git push --no-verify origin --delete feature/done",
+            ):
+                with self.subTest(command=command):
+                    result = run(command, outside)
+                    self.assertEqual(result.returncode, 2, command)
+                    # None of these may be waived; the refusal must come from somewhere else.
+                    self.assertNotIn("branch-deletion push", result.stderr, command)
+
+
 if __name__ == "__main__":
     unittest.main()

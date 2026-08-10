@@ -36,6 +36,36 @@ GH_PR_RELEASE = re.compile(
 )
 NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "close", "reopen", "review", "edit", "lock", "unlock"}
 RELEASE_ACTIONS = {"create", "ready", "merge"}
+# --- branch-deletion exemption -------------------------------------------------------------
+# Refs a delete must never be waved through for, even with an explicit `--delete`. Deleting a
+# trunk is not cleanup, and `HEAD` resolves to whatever is checked out.
+DELETION_PROTECTED_REFS = {"main", "master", "develop", "trunk", "release", "HEAD"}
+# Flags that make a `--delete` push act on refs the command never names, so the static read can
+# no longer say the push publishes nothing.
+DELETION_DISQUALIFYING_FLAGS = {
+    "--mirror", "--all", "--tags", "--follow-tags", "--prune", "--force", "-f",
+    "--force-with-lease", "--porcelain-force", "--set-upstream", "-u",
+}
+# Flags of `git push` that consume the FOLLOWING token as their value. While one is present no
+# other token's meaning can be read by membership, because git may be treating it as an argument
+# rather than as a flag: `git push -o --delete origin feature/x` publishes at rc=0 (demonstrated
+# against a real remote 2026-08-09) precisely because `--delete` is the value of `--push-option`
+# there, not a request to delete anything. Refused outright rather than parsed positionally --
+# reproducing git's option grammar is the losing move this file keeps relearning.
+#
+# `--recurse-submodules` and `--signed` are here on an independent review's finding
+# (2026-08-09, head 17f1f1a). They validate their value against an enum, so
+# `git push --recurse-submodules --delete origin feature` aborts with "bad
+# recurse-submodules argument: --delete" rather than publishing -- verified by running it
+# against a real remote, remote heads unchanged. But git DID swallow `--delete` as the
+# value, so the guard's read of that command was wrong and only git's own enum check stood
+# between it and a waived receipt. Membership here does not depend on whether a particular
+# flag happens to reject a particular value. Widening this set can only ever narrow the
+# exemption, so the bar for adding a flag is "it consumes the next token", nothing more.
+DELETION_VALUE_FLAGS = {
+    "-o", "--push-option", "--repo", "--receive-pack", "--exec",
+    "--recurse-submodules", "--signed",
+}
 NO_VERIFY = re.compile(r"--no-verify\b")
 FORCE = re.compile(r"(?:--force(?:-with-lease)?|-f\b)")
 PUSH_INTENT = re.compile(r"\bpush\b")
@@ -149,6 +179,74 @@ def is_push_invocation(command: str) -> bool:
     if not segments:
         return True
     return any("git" in tokens and "push" in tokens for tokens in segments)
+
+
+def is_branch_deletion_only(command: str) -> bool:
+    """True only for `git push <remote> --delete <branch>...` forms that cannot publish.
+
+    Deleting an already-merged branch releases no code, so demanding a release receipt for it
+    is a false positive -- and the receipt binds to the CURRENT head, so cleanup after a merge
+    can never satisfy it. On 2026-08-09 that blocked routine tidy-up and the deletes went
+    through `gh api` instead; a guard that pushes ordinary work onto a side channel has stopped
+    measuring anything.
+
+    Recognised by POSITIVE SHAPE, not by parsing git's option grammar. Only two spellings are
+    admissible -- `git push ...` and `git -C <path> push ...` -- and everything else, including
+    `/usr/bin/git` and any alias, simply is not exempt. That asymmetry is deliberate: this
+    function's `True` waives a receipt, so an unrecognised shape must fall through to the gate
+    rather than be reasoned about. Two bypasses were demonstrated against a real remote by an
+    independent review on 2026-08-09, and both came from reading tokens rather than shapes:
+
+      `git push -o --delete origin feature/x` PUBLISHED a commit at rc=0, because git consumed
+      `--delete` as the value of `--push-option` while a membership test still saw the word.
+
+      `git push origin --delete tag v1.0` REMOVED a release tag at rc=0, because nothing here
+      distinguished the tag namespace from a plain branch name.
+
+    Force and `--no-verify` are refused earlier and unconditionally; this never sees them.
+    """
+    if SHELL_SUBSTITUTION.search(command):
+        return False
+    segments = shell_segments(command)
+    if len(segments) != 1:
+        return False
+    tokens = segments[0]
+    if not tokens or tokens[0] != "git":
+        return False
+    rest = tokens[1:]
+    if rest[:1] == ["-C"]:
+        if len(rest) < 3:
+            return False
+        rest = rest[2:]
+    if rest[:1] != ["push"]:
+        return False
+    args = rest[1:]
+    for token in args:
+        # A value-taking flag first: while one is present, no later token's meaning can be read
+        # by membership or by position, because git may be consuming it as an argument.
+        if token in DELETION_VALUE_FLAGS or any(
+            token.startswith(flag + "=") for flag in DELETION_VALUE_FLAGS
+        ):
+            return False
+        # A refspec can publish (`HEAD:main`) or force (`+ref`), and these flags act on refs
+        # this function never named.
+        if ":" in token or token.startswith("+"):
+            return False
+        if token in DELETION_DISQUALIFYING_FLAGS:
+            return False
+        # `tag` selects the tag namespace and `refs/tags/...` names it outright. Deleting a
+        # release marker is not the post-merge cleanup this exemption describes, and unlike a
+        # merged branch it is not reconstructible from the remote.
+        if token == "tag" or token.startswith("refs/tags/"):
+            return False
+        if token.rstrip("/").rsplit("/", 1)[-1] in DELETION_PROTECTED_REFS:
+            return False
+    if not any(token in {"--delete", "-d"} for token in args):
+        return False
+    # `git push --delete` with no ref names deletes nothing; the exemption describes
+    # `git push <remote> --delete <branch>` and nothing shorter.
+    operands = [token for token in args if not token.startswith("-")]
+    return len(operands) >= 2
 
 
 def release_targets(command: str, default: str | None = None) -> list[str | None]:
@@ -536,6 +634,14 @@ def hook() -> int:
     ):
         sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
         return 2
+    # Deliberately LAST of the refusals: force, --no-verify and target-directory overrides are
+    # all rejected above and unconditionally, so this can only ever waive the RECEIPT, never
+    # another check. It announces, because a silent `return 0` is indistinguishable from a pass
+    # -- that is exactly how #30 survived.
+    if is_push and not has_gh_release and is_branch_deletion_only(command):
+        sys.stderr.write(
+            "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
+        return 0
     try:
         default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
         targets = release_targets(command, str(default_cwd))

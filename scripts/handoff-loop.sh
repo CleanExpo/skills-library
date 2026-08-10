@@ -139,6 +139,11 @@ skip() {
   gate "tests: pr-release-gate"        python3 skills/pr-release-gate/tests/test_pr_release_gate.py
   gate "tests: waterline anchor"       python3 skills/waterline/tests/test_anchor.py
   gate "tests: waterline scripts"      python3 skills/waterline/tests/test_scripts.py
+  gate "tests: crew"                   python3 skills/crew/tests/test_crew.py
+  # Registered alongside the suite, not instead of it. The crew controls guard three findings
+  # from the brief's challenge rounds, and a control nobody has seen fail is not evidence —
+  # two of these five mutants survived on first run and the tests were too weak, not the code.
+  gate "tests: crew mutation controls" python3 skills/crew/tests/mutate_crew.py
 
   # audits.
   # The positive control is the load-bearing one: it sabotages the code on purpose and proves each

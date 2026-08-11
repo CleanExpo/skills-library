@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -357,7 +358,14 @@ class ReceiptVerificationEnvTests(unittest.TestCase):
             original = os.environ.copy()
             os.environ["GIT_DIR"] = "/somewhere/.git"
             try:
-                gate.run_tests(Path(tmp), [{"command": str(probe), "exit_code": 0}])
+                # run_tests uses shell=True (receipts carry real shell commands), so an
+                # unquoted probe path containing a space — e.g. when TMPDIR is
+                # /Volumes/Storage Unit/... — is word-split by /bin/sh and fails with 127.
+                # That is a harness artefact, not a gate defect; quote the path.
+                gate.run_tests(
+                    Path(tmp),
+                    [{"command": shlex.quote(str(probe)), "exit_code": 0}],
+                )
             finally:
                 os.environ.clear()
                 os.environ.update(original)

@@ -64,6 +64,29 @@ string and run it rather than reading the regex.
 }
 ```
 
+## What a blocking finding must carry
+
+Undocumented until 2026-08-13, when review 14 was rejected on all 16 of its findings for
+using field names that every report in the estate already used. Each entry of
+`blocking_findings` needs `title`, `severity`, `file`, plus one name from each pair:
+
+```json
+{
+  "id": "P0-SCOPE-DIFF-MISSES-UNCOMMITTED-WORK",
+  "severity": "P0",
+  "title": "The scope guard inspects base..HEAD and never sees a dirty worktree",
+  "file": "agents/spm/lib/scope.py",
+  "line": 118,
+  "quoted_line": "    args.append(f\"{base_sha}..HEAD\" if base_sha else \"HEAD\")",
+  "reproduction": "…what you RAN and what it printed. `demonstration` is accepted too.",
+  "suggested_fix": "…what closes it. `required_fix` is accepted too."
+}
+```
+
+`quoted_line` must appear in the post-image of the diff **under the file it names** —
+`verify_reviewer_citations.py` indexes `+` and context lines only, and discards findings
+that fail. `id`, `line`, `where` and `why_it_matters` are conventional and unchecked.
+
 ## What PASS means
 
 `PASS` is an **enumerable checklist**, not an absence of objections. Both clauses must hold:

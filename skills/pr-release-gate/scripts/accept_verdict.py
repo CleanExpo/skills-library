@@ -34,7 +34,26 @@ gate = _load_gate()
 
 EXPECTED_DIMENSIONS = ["architecture", "correctness", "security", "tests",
                        "error-handling", "duplication", "conventions"]
-REQUIRED_FINDING_FIELDS = ("title", "severity", "file", "demonstration", "required_fix")
+
+# WHAT A FINDING MUST CARRY, and why two of these are pairs (2026-08-13).
+#
+# This tuple used to be flat: title, severity, file, demonstration, required_fix.
+# Nothing documented it — not reviewer-brief.md, not reviewer-report-schema.md —
+# and every reviewer report ever written in this estate (ten on disk under
+# .spm/reviewer-report-*.json) uses `reproduction` and `suggested_fix` instead.
+# Review 14 was rejected on all 16 findings for it, with the substance intact and
+# every citation anchored: the recorder was enforcing a vocabulary that appeared
+# in no brief and no report.
+#
+# Named as alternatives rather than renamed, because both spellings now exist in
+# reports on disk and neither is wrong. The requirement is unchanged and
+# unweakened: a finding must still say how it was DEMONSTRATED and what would FIX
+# it, under one of the two accepted names, non-empty.
+REQUIRED_FINDING_FIELDS = ("title", "severity", "file")
+REQUIRED_FINDING_ALTERNATIVES = (
+    ("reproduction", "demonstration"),
+    ("suggested_fix", "required_fix"),
+)
 
 
 def check(report_path: str, log_path: str, expected_head: str, repo: str) -> list[str]:
@@ -107,6 +126,10 @@ def check(report_path: str, log_path: str, expected_head: str, repo: str) -> lis
         for field in REQUIRED_FINDING_FIELDS:
             if not (f.get(field) or "").strip():
                 problems.append(f"finding {i} has empty {field}")
+        for names in REQUIRED_FINDING_ALTERNATIVES:
+            if not any((f.get(n) or "").strip() for n in names):
+                problems.append(
+                    f"finding {i} carries none of {' / '.join(names)}")
 
     # 7. Not a stale artefact from an earlier run: the report must be newer than the
     #    commit it claims to review.

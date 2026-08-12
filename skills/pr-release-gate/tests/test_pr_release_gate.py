@@ -788,5 +788,128 @@ class BranchDeletionExemptionTests(unittest.TestCase):
                     self.assertNotIn("branch-deletion push", result.stderr, command)
 
 
+class ReviewChecklistTests(unittest.TestCase):
+    """PASS is an enumerable checklist, and each clause must be able to REFUSE one.
+
+    Schema 1 defined PASS as an absence of findings and checked coverage against a
+    seven-string constant, so a reviewer that read a fraction of the diff and found
+    nothing returned a legitimate PASS. Every test below plants the specific defect
+    that regime could not see, and requires the gate to reject it.
+    """
+
+    @contextlib.contextmanager
+    def _repo(self):
+        with tempfile.TemporaryDirectory() as raw:
+            repo = Path(raw)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.email", "test@example.com")
+            git(repo, "config", "user.name", "Test")
+            (repo / "base.txt").write_text("base\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "base")
+            base = git(repo, "rev-parse", "HEAD")
+            git(repo, "switch", "-qc", "feature")
+            (repo / "one.py").write_text("one\n")
+            (repo / "two.py").write_text("two\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "change")
+            head = git(repo, "rev-parse", "HEAD")
+            yield repo, base, head
+
+    def _review(self, repo: Path, base: str, head: str, **overrides) -> Path:
+        report = {
+            "schema": gate.REVIEW_SCHEMA,
+            "implementation_agent": "claude",
+            "reviewer_agent": "codex",
+            "reviewer_session_id": "independent",
+            "base_sha": base, "head_sha": head,
+            "verdict": "PASS", "blocking_findings": [],
+            "checklist": [
+                {"id": name, "verdict": "PASS", "evidence": f"discharged {name}"}
+                for name in sorted(gate.REVIEW_CHECKLIST)
+            ],
+            "coverage": {"reviewed": ["one.py", "two.py"], "not_reviewed": []},
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        report.update(overrides)
+        path = repo / "reviewer-report.json"
+        path.write_text(json.dumps(report))
+        return path
+
+    def _load(self, path: Path, repo: Path, base: str, head: str):
+        return gate.load_review(path, "claude", base, head, repo)
+
+    # The control: without this passing, every rejection below could be rejecting
+    # for some unrelated reason and the suite would prove nothing.
+    def test_a_complete_schema_2_pass_is_accepted(self):
+        with self._repo() as (repo, base, head):
+            review = self._load(self._review(repo, base, head), repo, base, head)
+            self.assertEqual(review["verdict"], "PASS")
+
+    def test_schema_1_cannot_release(self):
+        with self._repo() as (repo, base, head):
+            path = self._review(repo, base, head, schema=1,
+                                reviewed_dimensions=sorted(gate.REQUIRED_DIMENSIONS))
+            with self.assertRaisesRegex(ValueError, "schema must be 2"):
+                self._load(path, repo, base, head)
+
+    def test_a_ledger_that_omits_a_changed_file_is_refused(self):
+        """The failure schema 1 could not see: clean report over a partial read."""
+        with self._repo() as (repo, base, head):
+            path = self._review(repo, base, head,
+                                coverage={"reviewed": ["one.py"], "not_reviewed": []})
+            with self.assertRaisesRegex(ValueError, "omits 1 changed file"):
+                self._load(path, repo, base, head)
+
+    def test_a_ledger_from_another_head_is_refused(self):
+        with self._repo() as (repo, base, head):
+            path = self._review(repo, base, head, coverage={
+                "reviewed": ["one.py", "two.py", "elsewhere.py"], "not_reviewed": []})
+            with self.assertRaisesRegex(ValueError, "not in this diff"):
+                self._load(path, repo, base, head)
+
+    def test_a_not_reviewed_file_needs_a_reason_but_is_allowed_with_one(self):
+        with self._repo() as (repo, base, head):
+            silent = self._review(repo, base, head, coverage={
+                "reviewed": ["one.py"], "not_reviewed": [{"path": "two.py"}]})
+            with self.assertRaisesRegex(ValueError, "carries no reason"):
+                self._load(silent, repo, base, head)
+
+            stated = self._review(repo, base, head, coverage={
+                "reviewed": ["one.py"],
+                "not_reviewed": [{"path": "two.py", "reason": "generated"}]})
+            buffer = io.StringIO()
+            with contextlib.redirect_stdout(buffer):
+                self._load(stated, repo, base, head)
+            self.assertIn("two.py", buffer.getvalue())
+
+    def test_every_checklist_item_must_be_present_answered_and_evidenced(self):
+        with self._repo() as (repo, base, head):
+            full = [{"id": n, "verdict": "PASS", "evidence": "e"}
+                    for n in sorted(gate.REVIEW_CHECKLIST)]
+            cases = {
+                "omits required items": full[1:],
+                "has no evidence": [{**full[0], "evidence": "  "}, *full[1:]],
+                "is not one of": [{**full[0], "verdict": "SKIPPED"}, *full[1:]],
+                "N/A without a reason": [{**full[0], "verdict": "N/A"}, *full[1:]],
+                "unknown items": [*full, {"id": "invented", "verdict": "PASS",
+                                          "evidence": "e"}],
+            }
+            for expected, checklist in cases.items():
+                with self.subTest(expected=expected):
+                    path = self._review(repo, base, head, checklist=checklist)
+                    with self.assertRaisesRegex(ValueError, expected):
+                        self._load(path, repo, base, head)
+
+    def test_a_missing_checklist_is_refused(self):
+        with self._repo() as (repo, base, head):
+            report = json.loads(self._review(repo, base, head).read_text())
+            del report["checklist"]
+            path = repo / "reviewer-report.json"
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, "no `checklist` list"):
+                self._load(path, repo, base, head)
+
+
 if __name__ == "__main__":
     unittest.main()

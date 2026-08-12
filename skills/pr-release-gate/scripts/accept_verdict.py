@@ -11,11 +11,26 @@ Exit 1 = not actionable; the reason says what is missing. Never treat exit 1 as 
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+
+def _load_gate():
+    """The checklist has ONE owner. Two copies of eight ids drift, and the brief's
+    own header records what drift between brief and schema already cost."""
+    path = Path(__file__).resolve().parent / "pr_release_gate.py"
+    spec = importlib.util.spec_from_file_location("pr_release_gate_for_verdict", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = _load_gate()
 
 EXPECTED_DIMENSIONS = ["architecture", "correctness", "security", "tests",
                        "error-handling", "duplication", "conventions"]
@@ -58,9 +73,34 @@ def check(report_path: str, log_path: str, expected_head: str, repo: str) -> lis
         problems.append("FAIL with no blocking findings gives nothing to act on")
 
     # 5. The reviewer covered its contract rather than writing a stub.
-    dims = d.get("reviewed_dimensions") or []
-    if list(dims) != EXPECTED_DIMENSIONS:
-        problems.append(f"reviewed_dimensions is not the standard seven: {dims}")
+    #
+    # Schema 1 checked this against a CONSTANT — the seven strings below — which a
+    # reviewer discharged by copying them out of the schema example. Five rounds on
+    # one branch declared byte-identical dimensions while returning 3, 2, 1, 11 and
+    # 11 findings, so the field carried no information about what was read. Schema 2
+    # replaces it with a per-item checklist and a coverage ledger checked against the
+    # real diff (pr_release_gate.check_review_checklist / check_review_coverage).
+    #
+    # A PASS must be schema 2: it is the verdict that releases code. A FAIL may still
+    # be schema 1, because a FAIL's payload is its findings and every drain loop in
+    # flight across the estate keeps working.
+    schema = d.get("schema")
+    if verdict == "PASS" and schema != gate.REVIEW_SCHEMA:
+        problems.append(
+            f"PASS carries schema {schema!r}; a releasing verdict requires schema "
+            f"{gate.REVIEW_SCHEMA} with `checklist` and `coverage`")
+    elif schema == gate.REVIEW_SCHEMA:
+        try:
+            gate.check_review_checklist(d)
+            gate.check_review_coverage(
+                d, gate.changed_files(Path(repo), d.get("base_sha") or "",
+                                      expected_head))
+        except (ValueError, subprocess.SubprocessError, OSError) as e:
+            problems.append(str(e))
+    else:
+        dims = d.get("reviewed_dimensions") or []
+        if list(dims) != EXPECTED_DIMENSIONS:
+            problems.append(f"reviewed_dimensions is not the standard seven: {dims}")
 
     # 6. Every finding is actionable. A finding without a demonstration is an opinion.
     for i, f in enumerate(findings, 1):

@@ -24,10 +24,69 @@ ENGINEERING_GATE = (
     Path.home() / ".claude" / "skills" / "engineering-requirements"
     / "scripts" / "engineering_gate.py"
 )
+# The schema-1 coverage field. Kept because schema-1 reports still exist and
+# accept_verdict.py still reads them; NOT used to admit a PASS any more, and the
+# reason is the whole point of REVIEW_SCHEMA 2 below.
 REQUIRED_DIMENSIONS = {
     "architecture", "correctness", "security", "tests", "error-handling",
     "duplication", "conventions",
 }
+
+# WHY A SECOND REVIEW SCHEMA (2026-08-13)
+#
+# Schema 1 defined PASS as an ABSENCE: "zero unresolved P0/P1". Nothing in it
+# distinguished a reviewer that read the whole diff and found nothing from one
+# that read a tenth of it and found nothing, and `reviewed_dimensions` — the
+# field meant to carry coverage — was validated against a CONSTANT, so a
+# reviewer discharged it by copying seven strings out of the schema example.
+#
+# Measured, on one branch (feature/spm-software-factory, 13 rounds, 0 PASS):
+# five consecutive rounds declared byte-identical `reviewed_dimensions` while
+# returning 3, 2, 1, 11 and 11 blocking findings. The rounds that returned 1-3
+# were not cleaner heads; they were narrower reads, and the report could not
+# say so. A bar that a fraction-of-the-surface read satisfies is not a bar.
+#
+# Schema 2 replaces the constant with two things a reviewer cannot satisfy by
+# copying: a per-item checklist where every item carries the evidence that
+# discharged it, and a coverage ledger checked against the real changed-file
+# set computed HERE, from git, not from the report. PASS now means "every
+# obligation below was answered, with evidence" AND "no unresolved P0/P1",
+# instead of the second clause alone.
+#
+# Schema 1 is still readable for a FAIL — a drain loop in flight anywhere in
+# the estate keeps working, because findings are the payload of a FAIL and they
+# do not depend on this. Only a PASS, the verdict that releases code, requires
+# schema 2.
+REVIEW_SCHEMA = 2
+
+# Eight obligations. Each names what DISCHARGES it, because "reviewed for X" is
+# the claim schema 1 could not check. Deliberately finite: eight falsifiable
+# items beat fifteen aspirational ones.
+REVIEW_CHECKLIST = {
+    "coverage-ledger":
+        "Every file in the two-dot diff appears in `coverage`, each not-reviewed "
+        "entry carrying a reason.",
+    "plan-conformance":
+        "The diff implements what was approved, not something adjacent to it.",
+    "weakened-checks":
+        "Searched for removed assertions, added skips, silenced linters, tests "
+        "that assert nothing, and swallowed errors. Name the search.",
+    "mutation-control":
+        "Every test claiming to prevent X was DEMONSTRATED failing under a mutant "
+        "reintroducing X, and the source restored byte-identical.",
+    "guard-falsification":
+        "For each guard or allow-list, the bad input was PLANTED AND RUN. Reading "
+        "the regex does not discharge this.",
+    "clean-environment-suite":
+        "Suites run once, exactly as CI invokes them, under "
+        "`env -i HOME=... PATH=... TERM=dumb`. Record the counts.",
+    "blast-radius":
+        "Direct callers of every changed function or contract were examined.",
+    "outbound-actions":
+        "Nothing in the diff creates an account, sends a message, publishes, "
+        "purchases, or pushes.",
+}
+CHECKLIST_VERDICTS = {"PASS", "N/A"}
 GIT_PUSH = re.compile(r"\bgit\b(?:(?![;&|]).)*?\bpush\b")
 GIT_INVOCATION = re.compile(r"\bgit\b")
 GH_PR_ANY = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\b")
@@ -334,10 +393,101 @@ def parse_time(value: str, label: str) -> datetime:
     return parsed
 
 
-def load_review(path: Path, primary: str, base: str, head: str) -> dict:
+def changed_files(root: Path, base: str, head: str) -> set[str]:
+    """The two-dot changed set, by the SAME definition has_content_delta uses.
+
+    Computed here rather than read from the report: a ledger the report also
+    supplies its own denominator for is the seven-dimensions bug again.
+    """
+    merge_base = run_git("merge-base", base, head, cwd=root)
+    return {p for p in run_git("diff", "--name-only", merge_base, head,
+                               cwd=root).splitlines() if p.strip()}
+
+
+def check_review_checklist(review: dict) -> None:
+    """Every obligation answered, with the evidence that answered it."""
+    items = review.get("checklist")
+    if not isinstance(items, list):
+        raise ValueError(
+            "schema 2 review has no `checklist` list. PASS is an enumerable "
+            f"checklist, not an absence of findings; required ids: "
+            f"{sorted(REVIEW_CHECKLIST)}")
+    seen = {}
+    for entry in items:
+        if not isinstance(entry, dict):
+            raise ValueError(f"checklist entry is not an object: {entry!r}")
+        seen[str(entry.get("id", "")).strip()] = entry
+
+    missing = sorted(set(REVIEW_CHECKLIST) - set(seen))
+    unknown = sorted(set(seen) - set(REVIEW_CHECKLIST))
+    if missing:
+        raise ValueError(f"checklist omits required items: {missing}")
+    if unknown:
+        raise ValueError(f"checklist carries unknown items: {unknown}")
+
+    for item_id, entry in sorted(seen.items()):
+        verdict = str(entry.get("verdict", "")).strip()
+        if verdict not in CHECKLIST_VERDICTS:
+            raise ValueError(
+                f"checklist item {item_id!r} verdict {verdict!r} is not one of "
+                f"{sorted(CHECKLIST_VERDICTS)} — a FAIL here is a blocking "
+                "finding, and an unanswered item is not a PASS")
+        if not str(entry.get("evidence", "")).strip():
+            raise ValueError(
+                f"checklist item {item_id!r} has no evidence. What discharges "
+                f"it: {REVIEW_CHECKLIST[item_id]}")
+        if verdict == "N/A" and not str(entry.get("reason", "")).strip():
+            raise ValueError(
+                f"checklist item {item_id!r} is N/A without a reason")
+
+
+def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
+    """The ledger must account for the real changed set. Returns not-reviewed paths."""
+    coverage = review.get("coverage")
+    if not isinstance(coverage, dict):
+        raise ValueError("schema 2 review has no `coverage` object")
+    reviewed = [str(p) for p in (coverage.get("reviewed") or [])]
+    skipped = coverage.get("not_reviewed") or []
+    if not isinstance(skipped, list):
+        raise ValueError("`coverage.not_reviewed` must be a list")
+
+    skipped_paths = []
+    for entry in skipped:
+        if not isinstance(entry, dict):
+            raise ValueError(f"not_reviewed entry is not an object: {entry!r}")
+        path = str(entry.get("path", "")).strip()
+        if not path:
+            raise ValueError("a not_reviewed entry has no path")
+        if not str(entry.get("reason", "")).strip():
+            raise ValueError(f"not_reviewed {path!r} carries no reason")
+        skipped_paths.append(path)
+
+    accounted = set(reviewed) | set(skipped_paths)
+    unaccounted = sorted(changed - accounted)
+    if unaccounted:
+        raise ValueError(
+            f"coverage ledger omits {len(unaccounted)} changed file(s): "
+            f"{unaccounted[:10]}{' ...' if len(unaccounted) > 10 else ''}. "
+            "A PASS must account for every file it released.")
+    foreign = sorted(accounted - changed)
+    if foreign:
+        raise ValueError(
+            f"coverage ledger names {len(foreign)} path(s) not in this diff: "
+            f"{foreign[:10]}{' ...' if len(foreign) > 10 else ''}. "
+            "A ledger from another head is not evidence for this one.")
+    return sorted(skipped_paths)
+
+
+def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> dict:
     review = json.loads(path.read_text())
-    if review.get("schema") != SCHEMA:
-        raise ValueError("review schema must be 1")
+    if review.get("schema") != REVIEW_SCHEMA:
+        raise ValueError(
+            f"review schema must be {REVIEW_SCHEMA} for a PASS (got "
+            f"{review.get('schema')!r}). Schema 1 defined PASS as an absence of "
+            "findings and could not distinguish a full read from a narrow one; "
+            "a releasing verdict now carries `checklist` and `coverage`. Schema "
+            "1 remains readable for a FAIL. Shape: "
+            "references/reviewer-report-schema.md")
     if review.get("implementation_agent", "").lower() != primary.lower():
         raise ValueError("review implementation_agent does not match primary")
     reviewer = str(review.get("reviewer_agent", "")).strip().lower()
@@ -354,13 +504,14 @@ def load_review(path: Path, primary: str, base: str, head: str) -> dict:
             f"blocking_findings={'missing' if 'blocking_findings' not in review else review['blocking_findings']!r}). "
             "P2 warnings belong OUTSIDE blocking_findings, each with a ticket reference."
         )
-    if not REQUIRED_DIMENSIONS.issubset(set(review.get("reviewed_dimensions", []))):
-        missing = sorted(REQUIRED_DIMENSIONS - set(review.get("reviewed_dimensions", [])))
-        raise ValueError(
-            "independent review omitted required dimensions: reviewed_dimensions must be a "
-            f"list containing all of {sorted(REQUIRED_DIMENSIONS)}; missing {missing}. "
-            "Exact field names and shape: references/reviewer-report-schema.md"
-        )
+    check_review_checklist(review)
+    not_reviewed = check_review_coverage(review, changed_files(root, base, head))
+    if not_reviewed:
+        # Not a refusal — a PASS may legitimately skip a lockfile or a generated
+        # artefact. But it is said out loud, every time, rather than living
+        # silently inside a report nobody re-opens.
+        print(f"PR release gate: this PASS declares {len(not_reviewed)} changed "
+              f"file(s) NOT reviewed: {not_reviewed}", flush=True)
     parse_time(review.get("reviewed_at"), "review")
     return review
 
@@ -447,7 +598,7 @@ def issue(args: argparse.Namespace) -> int:
     ensure_branch_not_reused(root)
     check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
-    review = load_review(review_path, args.primary_agent, base, head)
+    review = load_review(review_path, args.primary_agent, base, head, root)
     tests = [{"command": command, "exit_code": 0} for command in args.test]
     if not tests:
         raise ValueError("at least one repository verification command is required")

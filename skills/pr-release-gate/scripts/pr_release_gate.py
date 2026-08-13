@@ -750,7 +750,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     actual_hash = hashlib.sha256(review_path.read_bytes()).hexdigest()
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
-    load_review(review_path, receipt["primary_agent"], base, head)
+    load_review(review_path, receipt["primary_agent"], base, head, root)
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")

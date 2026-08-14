@@ -90,8 +90,13 @@ def check(report) -> list[str]:
 
 def main() -> int:
     try:
-        report = json.load(open(sys.argv[1]))
-    except (OSError, json.JSONDecodeError, IndexError) as e:
+        # encoding is load-bearing: without it Windows decodes as cp1252 and any
+        # smart quote the challenger writes raises UnicodeDecodeError, which the
+        # caller classifies as NO_VERDICT — a real FAIL verdict with findings was
+        # discarded as an invalid report on 2026-08-14 for exactly this reason.
+        with open(sys.argv[1], encoding="utf-8") as fh:
+            report = json.load(fh)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, IndexError) as e:
         print(f"unreadable: {e}", file=sys.stderr)
         return 2
 

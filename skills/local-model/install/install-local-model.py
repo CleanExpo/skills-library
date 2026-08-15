@@ -47,7 +47,14 @@ def main() -> int:
         "ThrottleInterval": 15,
         "StandardOutPath": str(LOGDIR / "keepalive.out.log"),
         "StandardErrorPath": str(LOGDIR / "keepalive.err.log"),
-        "EnvironmentVariables": {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        "EnvironmentVariables": {
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            **(
+                {"OLLAMA_MODELS": "/Volumes/Storage Unit/AI-Models/Ollama"}
+                if Path("/Volumes/Storage Unit/AI-Models/Ollama").exists()
+                else {}
+            ),
+        },
     }
 
     PLIST.parent.mkdir(parents=True, exist_ok=True)

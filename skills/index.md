@@ -59,6 +59,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
 | "/context-cockpit" / "audit my context" / "trim MCP tools" / "why is this session heavy" / "clear vs compact" / model ladder / red MCP | `context-cockpit` |
 | "use both machines" / "use the fleet" / "use the mini" / "split the work" / "use all the compute" / adding a node / ANY task big enough that one box is the bottleneck — founder directive 2026-07-29 | `fleet-compute` |
+| "Mac Mini disk" / "Macintosh HD is full" / "save on the external drive" / "don't write models to internal SSD" / Ollama/HF/Codex/Docker paths on Phills-Mac-mini | `mac-mini-external-storage` |
 | "/crew" / "dispatch the crew" / "run the roles on this" / work wanting several independent lenses at once (map + plan + build + verify + review + security + CI + release) with a live view of what each is doing | `crew` |
 | "which skills do I need" / before a multi-domain task when the right skills aren't obvious / about to read the 243-skill README to decide / prevent context bloat by loading only the skills a task earns (then check them in) | `skill-selector` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |

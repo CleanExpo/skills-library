@@ -35,6 +35,10 @@ if [ "$ACTUAL_RAW" -ne "$EXPECTED_RAW_OUTPUT_SITES" ] || [ "$ACTUAL_ALERT" -ne 0
   exit 1
 fi
 
+# Machine-local pre-hook (Mini reclaim, etc). Absent on other hosts — skip.
+HOOK="$HOME/.local/bin/estate-sync-pre-hook.sh"
+[ -f "$HOOK" ] && /bin/zsh "$HOOK" || true
+
 cd "$REPO" || { log "FAIL: repo missing"; exit 1 }
 git fetch origin main --quiet 2>>"$LOG" || { log "FAIL: fetch"; exit 1 }
 

@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -591,6 +592,263 @@ def run_tests(root: Path, tests: list[dict]) -> None:
             raise ValueError(f"verification failed ({result.returncode}): {command}")
 
 
+# --- provisioning --------------------------------------------------------------------------
+# WHY THIS EXISTS. Step 3 used to run the repository's checks against whatever environment the
+# shell happened to inherit, and an inherited environment is not the one CI measures. Observed
+# 2026-08-16 in Synthex: `npm run type-check` on origin/main @ f6795c99 exited 1 with 90 errors
+# on this host while the SAME commit was green in GitHub CI. Nothing was wrong with the commit.
+# Two GENERATED artefacts were stale, from two different generators:
+#
+#   89 of the 90 errors  ->  node_modules/.prisma/client, absent until `prisma generate`.
+#    the last 1 error    ->  packages/brand-config/dist, absent until that package is built.
+#
+# The second is the instructive one. `dist/` is gitignored, the package is pulled in with a
+# `file:` spec and reparse-pointed into node_modules, and the root package.json declares no
+# `workspaces` -- so `npm ci` alone does NOT rebuild it and no amount of reinstalling would
+# have. A gate that reads a stale artefact reports the ENVIRONMENT, not the candidate.
+#
+# So this is a rule, not a pair of remembered commands: install the way the repo's own CI
+# installs, run the declared generators, then build every locally-linked package whose built
+# output a compiler would resolve -- all discovered by parsing the repo, none of it named here.
+#
+# It fails CLOSED in both directions. A provisioning step that fails raises, so a red gate can
+# never be dressed up as green; and the Node assert refuses rather than repairing, because
+# installing or switching a runtime is not a gate's job.
+NODE_VERSION_FILE = ".node-version"
+NODE_MAJOR = re.compile(r"(\d+)")
+DEPENDENCY_FIELDS = ("dependencies", "devDependencies", "optionalDependencies")
+FILE_SPEC = "file:"
+# Fields through which a package publishes something a compiler resolves. A package with a
+# build script but no declared entrypoint emits nothing the checks read, so building it would
+# be busywork inside a release gate.
+ENTRYPOINT_FIELDS = ("main", "module", "types", "typings", "exports")
+# The package manager is DECLARED by the repository, never guessed at from what happens to be on
+# PATH. `(invocation, flags this gate adds to make it reproducible)`. Estate reality checked
+# 2026-08-16: Synthex and CARSI are npm, RestoreAssist and Authority-Site declare
+# `packageManager: pnpm@9`, so a hardcoded `npm ci` would have blocked half of it on an install
+# failure that says nothing whatever about the candidate.
+FROZEN_INSTALLS = {
+    "npm": ("npm ci", ()),
+    "pnpm": ("pnpm install", ("--frozen-lockfile",)),
+}
+LOCKFILE_MANAGERS = (
+    ("package-lock.json", "npm"),
+    ("npm-shrinkwrap.json", "npm"),
+    ("pnpm-lock.yaml", "pnpm"),
+    ("yarn.lock", "yarn"),
+    ("bun.lockb", "bun"),
+)
+
+
+def read_manifest(path: Path) -> dict:
+    """A `package.json` as a dict. Absent is empty; present-but-unreadable BLOCKS.
+
+    Returning `{}` for a manifest that exists was a silent skip of exactly the kind this
+    provisioning step was built to remove: a manifest that failed to parse declared no `file:`
+    dependencies and no `engines`, so the gate provisioned nothing and said so cheerfully. Found
+    here 2026-08-16 by a fixture whose `package.json` carried a UTF-8 BOM -- `utf-8` rejects the
+    BOM, `utf-8-sig` accepts both, and either way an unreadable manifest is now a refusal.
+    """
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"cannot read {path}, so its declarations cannot be provisioned: {exc}")
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    return data
+
+
+def running_node_major() -> int | None:
+    """The major of the `node` on PATH, or None when there is no `node` to ask."""
+    try:
+        result = subprocess.run(["node", "--version"], text=True, capture_output=True, check=False)
+    except OSError:
+        return None
+    match = NODE_MAJOR.search(result.stdout) if result.returncode == 0 else None
+    return int(match.group(1)) if match else None
+
+
+def declared_node_requirements(root: Path) -> list[tuple[str, str]]:
+    """`[(source, spec)]` the repository itself declares. Nothing is inferred."""
+    declared: list[tuple[str, str]] = []
+    pinned = root / NODE_VERSION_FILE
+    if pinned.is_file():
+        # utf-8-sig: a BOM otherwise survives into the refusal message as a stray glyph.
+        value = pinned.read_text(encoding="utf-8-sig", errors="replace").strip()
+        if value:
+            declared.append((NODE_VERSION_FILE, value))
+    engines = read_manifest(root / "package.json").get("engines")
+    if isinstance(engines, dict) and str(engines.get("node", "")).strip():
+        declared.append(("package.json engines.node", str(engines["node"]).strip()))
+    return declared
+
+
+def node_requirement_met(spec: str, major: int) -> bool:
+    """`>=N`/`>N` read as a floor, `||` as alternatives, every other spelling pins the major.
+
+    Deliberately shallow -- reproducing semver range grammar is the losing move this file keeps
+    relearning elsewhere, and the failure being defended against is a whole major apart. `||` is
+    handled because it is not an edge case in this estate: RestoreAssist declares
+    `"20.x || 22.x"`, and reading only the first alternative would have REFUSED a perfectly
+    valid Node 22 host. A false refusal is cheap to notice but it stops releases.
+    """
+    return any(_alternative_met(part, major) for part in spec.split("||"))
+
+
+def _alternative_met(spec: str, major: int) -> bool:
+    match = NODE_MAJOR.search(spec)
+    if not match:
+        return True
+    required = int(match.group(1))
+    return major >= required if spec.lstrip().startswith((">=", ">")) else major == required
+
+
+def node_version_problems(root: Path, major: int | None) -> list[str]:
+    declared = declared_node_requirements(root)
+    if not declared:
+        return []
+    if major is None:
+        return [f"{source} requires Node {spec}, but no usable `node` is on PATH"
+                for source, spec in declared]
+    return [f"{source} requires Node {spec}, but this host is running Node {major}.x"
+            for source, spec in declared if not node_requirement_met(spec, major)]
+
+
+def assert_node_version(root: Path) -> None:
+    problems = node_version_problems(root, running_node_major())
+    if not problems:
+        return
+    raise ValueError(
+        "NODE VERSION MISMATCH -- provisioning refused, NO check has run and NOTHING was "
+        "skipped.\n  " + "\n  ".join(problems)
+        + "\nThis gate does not install or switch Node: a runtime the gate installed is not "
+        "the runtime the release was measured on. Re-run the gate on a host at the declared "
+        "version (e.g. `nvm use`), then restart at step 3."
+    )
+
+
+def declared_package_manager(root: Path) -> tuple[str, str]:
+    """`(manager, where it said so)`. The corepack field first, then the committed lockfile."""
+    declared = str(read_manifest(root / "package.json").get("packageManager", "")).strip()
+    if declared:
+        return declared.split("@", 1)[0].lower(), "package.json packageManager"
+    for lockfile, manager in LOCKFILE_MANAGERS:
+        if (root / lockfile).is_file():
+            return manager, lockfile
+    return "", "no packageManager field and no lockfile at the repository root"
+
+
+def workflow_flags(root: Path, invocation: str) -> tuple[str, ...]:
+    """Flags this repository's OWN workflows pass to `invocation`.
+
+    Read from `.github/workflows/` rather than hardcoded, because they are a property of the
+    repo -- Synthex cannot install without `--legacy-peer-deps`, most repos need nothing. Most
+    frequent spelling wins, ties broken lexicographically, so the answer is deterministic.
+    """
+    pattern = re.compile(r"\b" + r"\s+".join(map(re.escape, invocation.split())) + r"\b([^\n\r#]*)")
+    counts: Counter[tuple[str, ...]] = Counter()
+    for suffix in ("*.yml", "*.yaml"):
+        for workflow in sorted((root / ".github" / "workflows").glob(suffix)):
+            try:
+                text = workflow.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for tail in pattern.findall(text):
+                head = re.split(r"[;&|]", tail)[0]
+                counts[tuple(token for token in head.split() if token.startswith("-"))] += 1
+    if not counts:
+        return ()
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
+def install_command(root: Path) -> str:
+    manager, source = declared_package_manager(root)
+    if not manager:
+        raise ValueError(
+            f"cannot provision {root}: {source}. This step will not guess one -- declare it "
+            "with `packageManager`, or commit the lockfile, so the install is reproducible."
+        )
+    if manager not in FROZEN_INSTALLS:
+        raise ValueError(
+            f"cannot provision {root}: {source} declares {manager}, and this step installs "
+            f"only {sorted(FROZEN_INSTALLS)} reproducibly. Teach it {manager} rather than "
+            "letting checks run against an environment nobody established."
+        )
+    invocation, frozen = FROZEN_INSTALLS[manager]
+    flags = list(frozen)
+    for flag in workflow_flags(root, invocation):
+        if flag not in flags:
+            flags.append(flag)
+    return " ".join((invocation, *flags))
+
+
+def linked_package_dirs(root: Path) -> list[Path]:
+    """Directories the root manifest pulls in with a `file:` spec, in declaration order."""
+    manifest = read_manifest(root / "package.json")
+    dirs: list[Path] = []
+    for field in DEPENDENCY_FIELDS:
+        section = manifest.get(field)
+        if not isinstance(section, dict):
+            continue
+        for spec in section.values():
+            if not isinstance(spec, str) or not spec.startswith(FILE_SPEC):
+                continue
+            target = (root / spec[len(FILE_SPEC):]).resolve()
+            if target.is_dir() and target not in dirs:
+                dirs.append(target)
+    return dirs
+
+
+def declares_entrypoint(value) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, dict):
+        return any(declares_entrypoint(item) for item in value.values())
+    if isinstance(value, list):
+        return any(declares_entrypoint(item) for item in value)
+    return False
+
+
+def provision_steps(root: Path) -> list[tuple[Path, str]]:
+    """Every command that must run before any check, in order. Pure -- nothing executes."""
+    if not (root / "package.json").is_file():
+        return []
+    steps = [(root, install_command(root))]
+    if (root / "prisma" / "schema.prisma").is_file():
+        steps.append((root, "npx prisma generate"))
+    for package in linked_package_dirs(root):
+        manifest = read_manifest(package / "package.json")
+        scripts = manifest.get("scripts")
+        if not isinstance(scripts, dict) or not str(scripts.get("build", "")).strip():
+            continue
+        if not any(declares_entrypoint(manifest.get(field)) for field in ENTRYPOINT_FIELDS):
+            continue
+        steps.append((package, "npm run build"))
+    return steps
+
+
+def provision(root: Path) -> None:
+    """Establish every generated artefact the checks read, before any check runs."""
+    assert_node_version(root)
+    steps = provision_steps(root)
+    for cwd, command in steps:
+        print(f"PR release gate: provisioning `{command}` in {cwd}", flush=True)
+        result = subprocess.run(command, cwd=cwd, shell=True, env=clean_test_env())
+        if result.returncode:
+            raise ValueError(f"provisioning failed ({result.returncode}): `{command}` in {cwd}")
+    print(f"PR release gate: provisioned {len(steps)} step(s) in {root}", flush=True)
+
+
+def provision_root(path: str | None) -> Path:
+    start = Path(path).expanduser().resolve() if path else Path(os.getcwd()).resolve()
+    try:
+        return Path(run_git("rev-parse", "--show-toplevel", cwd=start)).resolve()
+    except Exception:
+        return start
+
+
 def issue(args: argparse.Namespace) -> int:
     root, head, base = repo_state()
     if not clean(root) or not has_content_delta(root, base, head):
@@ -602,6 +860,9 @@ def issue(args: argparse.Namespace) -> int:
     tests = [{"command": command, "exit_code": 0} for command in args.test]
     if not tests:
         raise ValueError("at least one repository verification command is required")
+    # Before ANY exit code is bound to this head: the artefacts those commands read must be the
+    # ones this commit generates, not whatever the shell inherited.
+    provision(root)
     run_tests(root, tests)
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
@@ -892,6 +1153,8 @@ def main() -> int:
     issue_parser.add_argument("--test", action="append", default=[])
     sub.add_parser("verify")
     sub.add_parser("hook")
+    provision_parser = sub.add_parser("provision")
+    provision_parser.add_argument("--repo-path", default=None)
     create_parser = sub.add_parser("pr-create")
     create_parser.add_argument("--repo-path", required=True)
     create_parser.add_argument("--base", default="main")
@@ -902,6 +1165,9 @@ def main() -> int:
         return issue(args)
     if args.action == "verify":
         return verify_receipt()
+    if args.action == "provision":
+        provision(provision_root(args.repo_path))
+        return 0
     if args.action == "pr-create":
         return pr_create(args)
     return hook()

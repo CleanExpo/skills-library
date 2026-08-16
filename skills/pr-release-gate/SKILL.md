@@ -23,11 +23,26 @@ because implementation stopped.
    open. Confirm the remaining diff contains only the requested coherent change.
    **Complete when:** a non-empty, scoped content delta exists.
 
-3. **Test the exact commit.** Commit the candidate, leave the worktree clean, then run the
-   repository's complete relevant definition of done: type-check, lint, tests, build and
-   project guards. Fix failures and repeat, at most three test-fix cycles before reporting
-   blocked. CI after opening a PR does not replace this step.
-   **Complete when:** every required local command exits zero on the candidate HEAD.
+3. **Provision, then test the exact commit.** Commit the candidate, leave the worktree clean,
+   then establish every generated artefact those checks read — a shell's inherited environment
+   is not the one CI measures, and a stale artefact makes the gate report the environment
+   instead of the candidate:
+
+   ```bash
+   python3 ~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py provision
+   ```
+
+   It asserts the repo's declared Node version and refuses a mismatch rather than switching it,
+   installs with the package manager the repo declares carrying its own CI's flags, runs the
+   generated-artefact steps the repo declares (`prisma generate` for a schema), and builds
+   every `file:`-linked package whose output a compiler resolves — each discovered by parsing
+   the repository, none of it hardcoded. A provisioning step that fails blocks; it never warns.
+   Then run the repository's complete relevant definition of done: type-check, lint, tests,
+   build and project guards. Fix failures and repeat, at most three test-fix cycles before
+   reporting blocked. CI after opening a PR does not replace this step; the step 6 recorder
+   provisions again before it binds any exit code to the head.
+   **Complete when:** provisioning exits zero and every required local command exits zero on
+   the candidate HEAD.
 
 4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
    agent or its subagents. **Codex is one option, not the requirement.** Pick in this order:

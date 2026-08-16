@@ -8,6 +8,7 @@ import os
 import secrets
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 HOME = Path.home()
@@ -26,9 +27,29 @@ def install_key() -> None:
             handle.write(secrets.token_bytes(32))
 
 
+def hook_command() -> str:
+    """The PreToolUse command string.
+
+    GATE is quoted because a home directory may contain spaces. Unquoted, an installed
+    hook on such a host shatters on the first space -- `C:\\Users\\Disaster Recovery 4\\...`
+    reached python as `C:\\Users\\Disaster`, which resolved against the process CWD and
+    failed with "can't open file". The hook then returned non-zero on EVERY Bash call,
+    so it blocked all shell use while adjudicating no push at all: a control that fails
+    closed on everything is indistinguishable from a control that works, until you look.
+    Observed 2026-08-16 on PHILL_DESKTOP. Line 117 of this file already quoted GATE for
+    the `verify` command; this one did not.
+
+    On Windows `/usr/bin/env python3` also resolves to the WindowsApps stub, so the
+    interpreter is chosen per-platform rather than assumed POSIX.
+    """
+    if os.name == "nt":
+        return f'"{sys.executable}" "{GATE}" hook'
+    return f'/usr/bin/env python3 "{GATE}" hook'
+
+
 def install_claude_hook() -> None:
     data = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
-    command = f"/usr/bin/env python3 {GATE} hook"
+    command = hook_command()
     entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
     if not any(any(h.get("command") == command for h in item.get("hooks", [])) for item in pre):

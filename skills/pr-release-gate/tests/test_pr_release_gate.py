@@ -960,6 +960,253 @@ class ReviewChecklistTests(unittest.TestCase):
             path.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "no `checklist` list"):
                 self._load(path, repo, base, head)
+class ProvisioningTests(unittest.TestCase):
+    """Cover for 16/08/2026: step 3 ran the repository's checks against an INHERITED
+    environment it never established.
+
+    In Synthex, `npm run type-check` on origin/main @ f6795c99 exited 1 with 90 errors on a
+    developer host while the same commit was green in CI. Two generated artefacts were stale:
+    `node_modules/.prisma/client` (89 errors) and a `file:`-linked package's `dist` (1 error).
+    The second could not be fixed by reinstalling at all -- `dist/` is gitignored, the package
+    is reparse-pointed into node_modules, and the root manifest declares no `workspaces`.
+
+    These pin the RULE rather than those two commands: the steps are discovered by parsing the
+    repository, a failing step blocks, and a wrong runtime refuses instead of being repaired.
+    """
+
+    def _write(self, path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _npm_lock(self, root: Path) -> None:
+        """The declaration that makes `npm` this fixture's package manager."""
+        self._write(root / "package-lock.json", json.dumps({"lockfileVersion": 3}))
+
+    def test_a_declared_node_mismatch_is_a_problem_and_a_match_is_not(self):
+        """Positive control first: the same check must return empty on a matching host, or an
+        always-fires assert would look identical to a working one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / ".node-version", "22.14.0\n")
+            problems = gate.node_version_problems(root, 20)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn(".node-version", problems[0])
+            self.assertIn("22.14.0", problems[0])
+            self.assertIn("20", problems[0])
+            self.assertEqual(gate.node_version_problems(root, 22), [])
+
+    def test_an_undeclared_node_version_asserts_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({"name": "x", "version": "1.0.0"}))
+            self.assertEqual(gate.node_version_problems(root, 20), [])
+            gate.assert_node_version(root)
+
+    def test_engines_node_is_read_and_a_floor_stays_a_floor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json",
+                        json.dumps({"name": "x", "engines": {"node": ">=22"}}))
+            self.assertEqual(len(gate.node_version_problems(root, 20)), 1)
+            self.assertEqual(gate.node_version_problems(root, 24), [])
+            self._write(root / "package.json",
+                        json.dumps({"name": "x", "engines": {"node": "22.x"}}))
+            self.assertEqual(len(gate.node_version_problems(root, 24)), 1,
+                             "a pinned major accepted a different major")
+
+    def test_alternatives_in_an_engines_range_are_all_admissible(self):
+        """RestoreAssist declares `"20.x || 22.x"`. Reading only the first alternative would
+        have refused a valid Node 22 host and stopped releases on it."""
+        for major, expected in ((20, 0), (22, 0), (18, 1)):
+            self.assertEqual(
+                gate.node_requirement_met("20.x || 22.x", major), expected == 0, major)
+
+    def test_a_missing_node_is_reported_not_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / ".node-version", "22\n")
+            problems = gate.node_version_problems(root, None)
+            self.assertEqual(len(problems), 1, problems)
+            self.assertIn("PATH", problems[0])
+
+    def test_the_node_assert_runs_before_any_provisioning_step(self):
+        """The refusal must arrive before `npm ci` is attempted, not after it fails.
+
+        The fixture has no lockfile, so `npm ci` would exit non-zero if it ran; the raised
+        message says which of the two happened.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({"name": "x", "version": "1.0.0"}))
+            self._write(root / ".node-version", "99\n")
+            with self.assertRaises(ValueError) as caught:
+                gate.provision(root)
+            self.assertIn("NODE VERSION MISMATCH", str(caught.exception))
+            self.assertNotIn("provisioning failed", str(caught.exception))
+            self.assertFalse((root / "node_modules").exists(),
+                             "provisioning installed despite refusing the runtime")
+
+    def test_file_dependencies_are_discovered_by_parsing_the_manifest(self):
+        """The generic half. Three dependencies, one qualifying, and nothing is matched by
+        name -- the fixture's package names appear nowhere in the gate source."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({
+                "name": "app",
+                "dependencies": {
+                    "left-pad": "^1.3.0",
+                    "@acme/theme-tokens": "file:./packages/theme-tokens",
+                    "@acme/plain-notes": "file:./packages/plain-notes",
+                },
+            }))
+            # Qualifies: a build script AND a declared entrypoint the compiler resolves.
+            self._write(root / "packages/theme-tokens/package.json", json.dumps({
+                "name": "@acme/theme-tokens", "main": "dist/index.js",
+                "scripts": {"build": "tsc -p ."},
+            }))
+            # Does not: no build script, so there is no generated output to establish.
+            self._write(root / "packages/plain-notes/package.json", json.dumps({
+                "name": "@acme/plain-notes", "main": "index.js",
+            }))
+            self._npm_lock(root)
+            steps = gate.provision_steps(root)
+            self.assertEqual(steps[0], (root, "npm ci"))
+            builds = [(cwd, command) for cwd, command in steps if command == "npm run build"]
+            self.assertEqual(
+                builds, [((root / "packages/theme-tokens").resolve(), "npm run build")], steps)
+            source = (ROOT / "scripts" / "pr_release_gate.py").read_text(encoding="utf-8")
+            for hardcoded in ("theme-tokens", "plain-notes"):
+                self.assertNotIn(hardcoded, source,
+                                 "discovery is matching a package name, not parsing")
+
+    def test_a_registry_dependency_is_never_built(self):
+        """Negative control for the discovery above: same shape, `file:` removed."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({
+                "name": "app", "dependencies": {"@acme/theme-tokens": "^1.0.0"},
+            }))
+            self._write(root / "packages/theme-tokens/package.json", json.dumps({
+                "name": "@acme/theme-tokens", "main": "dist/index.js",
+                "scripts": {"build": "tsc -p ."},
+            }))
+            self._npm_lock(root)
+            self.assertEqual(gate.provision_steps(root), [(root, "npm ci")])
+
+    def test_a_linked_package_with_no_entrypoint_is_not_built(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({
+                "name": "app", "devDependencies": {"@acme/scripts": "file:./tools/scripts"},
+            }))
+            self._write(root / "tools/scripts/package.json", json.dumps({
+                "name": "@acme/scripts", "scripts": {"build": "echo nothing published"},
+            }))
+            self._npm_lock(root)
+            self.assertEqual(gate.provision_steps(root), [(root, "npm ci")])
+
+    def test_install_flags_come_from_the_repositorys_own_workflows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({"name": "app"}))
+            self._write(root / "package-lock.json", json.dumps({"lockfileVersion": 3}))
+            self.assertEqual(gate.install_command(root), "npm ci")
+            self._write(root / ".github/workflows/ci.yml",
+                        "jobs:\n  lint:\n    steps:\n      - run: npm ci --legacy-peer-deps\n"
+                        "  build:\n    steps:\n      - run: npm ci --legacy-peer-deps\n")
+            self.assertEqual(gate.install_command(root), "npm ci --legacy-peer-deps")
+            self.assertEqual(gate.provision_steps(root)[0],
+                             (root, "npm ci --legacy-peer-deps"))
+
+    def test_the_package_manager_is_the_one_the_repository_declares(self):
+        """Estate reality 2026-08-16: Synthex and CARSI are npm, RestoreAssist and
+        Authority-Site declare `packageManager: pnpm@9`. A hardcoded `npm ci` would have
+        blocked half the estate on an install failure that says nothing about the candidate.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json",
+                        json.dumps({"name": "app", "packageManager": "pnpm@9.15.9"}))
+            self.assertEqual(gate.declared_package_manager(root)[0], "pnpm")
+            self.assertEqual(gate.install_command(root), "pnpm install --frozen-lockfile")
+            # No corepack field: the committed lockfile decides.
+            self._write(root / "package.json", json.dumps({"name": "app"}))
+            self._write(root / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+            self.assertEqual(gate.install_command(root), "pnpm install --frozen-lockfile")
+
+    def test_an_undecidable_package_manager_blocks_rather_than_guessing(self):
+        for manifest in (
+            {"name": "app"},                                  # nothing declared at all
+            {"name": "app", "packageManager": "yarn@4.1.0"},  # declared, but unsupported here
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._write(root / "package.json", json.dumps(manifest))
+                with self.assertRaisesRegex(ValueError, "cannot provision"):
+                    gate.provision_steps(root)
+
+    def test_prisma_generate_is_declared_by_the_schema_being_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({"name": "app"}))
+            self._npm_lock(root)
+            self.assertNotIn((root, "npx prisma generate"), gate.provision_steps(root))
+            self._write(root / "prisma/schema.prisma", "generator client {}\n")
+            steps = gate.provision_steps(root)
+            self.assertEqual(steps, [(root, "npm ci"), (root, "npx prisma generate")])
+
+    def test_a_manifest_with_a_byte_order_mark_is_still_parsed(self):
+        """Found 16/08/2026 by a fixture, not by review: a BOM made the manifest parse fail,
+        the failure returned `{}`, and `{}` declares no `file:` dependencies -- so the gate
+        provisioned nothing and reported success. The silent skip this step exists to remove,
+        reproduced inside the step itself.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package.json").write_bytes(b"\xef\xbb\xbf" + json.dumps({
+                "name": "app", "dependencies": {"@acme/kit": "file:./vendored/kit"},
+            }).encode())
+            self._write(root / "vendored/kit/package.json", json.dumps({
+                "name": "@acme/kit", "main": "dist/index.js", "scripts": {"build": "tsc"},
+            }))
+            self._npm_lock(root)
+            self.assertEqual(
+                gate.provision_steps(root),
+                [(root, "npm ci"), ((root / "vendored/kit").resolve(), "npm run build")])
+
+    def test_an_unreadable_manifest_blocks_rather_than_provisioning_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", "{ not json at all")
+            with self.assertRaisesRegex(ValueError, "cannot read"):
+                gate.provision_steps(root)
+
+    def test_a_non_node_repository_provisions_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(gate.provision_steps(Path(tmp)), [])
+
+    def test_a_failing_provisioning_step_blocks(self):
+        """Provisioning must never be able to make a red gate look green, so a step that
+        fails raises rather than warning. The fixture's lockfile does not satisfy its
+        manifest, which `npm ci` refuses outright -- a real failure, not a stubbed one.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json", json.dumps({
+                "name": "app", "version": "1.0.0", "dependencies": {"left-pad": "^1.3.0"},
+            }))
+            self._npm_lock(root)
+            with self.assertRaisesRegex(ValueError, "provisioning failed"):
+                gate.provision(root)
+
+    def test_the_recorder_provisions_before_it_runs_any_test(self):
+        """The receipt binds exit codes to a head; those exit codes must come from a
+        provisioned tree, so the call order inside `issue` is part of the contract."""
+        source = (ROOT / "scripts" / "pr_release_gate.py").read_text(encoding="utf-8")
+        body = source.split("def issue(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("provision(root)", body)
+        self.assertLess(body.index("provision(root)"), body.index("run_tests(root"),
+                        "tests are recorded before the artefacts they read are established")
 
 
 if __name__ == "__main__":

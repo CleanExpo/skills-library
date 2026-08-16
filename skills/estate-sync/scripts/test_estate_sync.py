@@ -22,6 +22,7 @@ Stdlib only, no pytest. Requires git plus zsh on POSIX or Windows PowerShell.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import os
 import shutil
@@ -112,6 +113,20 @@ def _run_sync_result(repo: Path, path: str = "", quiet_secs: str = "0",
                           env=env)
 
 
+def _receipt(repo: Path, *paths: str) -> None:
+    """Write the gate receipt that authorises the sync to publish these exact files.
+
+    Deliberately an INDEPENDENT implementation of the receipt format rather than a call
+    to `estate-sync.ps1 -Receipt`: a test that produced its input with the code under
+    test would pass just as happily if both sides agreed on the wrong thing.
+    """
+    lines = ["# test receipt"]
+    for p in paths:
+        digest = hashlib.sha256((repo / p).read_bytes()).hexdigest()
+        lines.append(f"{digest}  {p}")
+    (repo / ".estate-sync-receipt").write_text("\n".join(lines) + "\n")
+
+
 def _pushed_files(origin: Path) -> set[str]:
     out = subprocess.run(["git", "--git-dir", str(origin), "ls-tree", "-r",
                           "--name-only", "main"],
@@ -151,6 +166,7 @@ def t2_ordinary_work_still_syncs(tmp: Path) -> None:
     repo, origin = _make_estate(tmp)
     (repo / "skills" / "demo" / "NEW.md").write_text("# new skill\n")
     (repo / "skills" / "demo" / "SKILL.md").write_text("# demo edited\n")
+    _receipt(repo, "skills/demo/NEW.md", "skills/demo/SKILL.md")
 
     out = _run_sync(repo)
 
@@ -167,6 +183,7 @@ def t3_mixed_edit_pushes_skill_not_workflow(tmp: Path) -> None:
     repo, origin = _make_estate(tmp)
     (repo / "skills" / "demo" / "SKILL.md").write_text("# demo edited\n")
     (repo / ".github" / "workflows" / "ci.yml").write_text("name: ci\non: [push]\n# WIP\n")
+    _receipt(repo, "skills/demo/SKILL.md")
 
     _run_sync(repo)
 
@@ -225,10 +242,16 @@ def t7_powershell_suppresses_github_before_commit(tmp: Path) -> None:
     """Windows must not auto-commit executable GitHub configuration."""
     del tmp  # source-order contract; native execution is run on Windows
     source = POWERSHELL_SCRIPT.read_text()
-    suppression = source.find("git restore --staged .github")
+    # As of 16/08/2026 the dedicated `git restore --staged .github` was generalised into a
+    # never-sync sweep that runs over everything staged. The guarantee this test exists for
+    # is unchanged — executable CI config must be unstaged before any commit — so assert the
+    # mechanism that now provides it, and that .github is still one of its members.
+    listed = source.find("'.github/'")
+    sweep = source.find("REFUSED: unstaged never-sync path")
     commit = source.find("git commit --quiet")
-    assert 0 <= suppression < commit, (
-        "T7: PowerShell does not suppress .github before auto-commit")
+    assert 0 <= listed, "T7: .github is not in the PowerShell never-sync list"
+    assert 0 <= sweep < commit, (
+        "T7: PowerShell does not sweep never-sync paths out of the index before auto-commit")
 
 
 def t8_powershell_supports_throwaway_repo_override(tmp: Path) -> None:
@@ -300,6 +323,11 @@ def t12_github_unstage_failure_is_non_green(tmp: Path) -> None:
     (repo / "skills" / "demo" / "SKILL.md").write_text("# must not push\n")
     (repo / ".github" / "workflows" / "ci.yml").write_text(
         "name: WIP-BYPASS\non: [push]\n")
+    # Force the workflow into the index first. Since 16/08/2026 the Windows gate refuses to
+    # STAGE a never-sync path at all, so the unstage branch this test exists to exercise is
+    # only reachable if something else put it there — which is exactly the corruption the
+    # branch is defence against. Harmless on POSIX, where `git add .` stages it anyway.
+    _git(repo, "add", "-f", ".github")
     bindir = tmp / "bin"
     bindir.mkdir()
     real_git = shutil.which("git")
@@ -309,7 +337,7 @@ def t12_github_unstage_failure_is_non_green(tmp: Path) -> None:
         wrapper.write_text(
             "@echo off\n"
             "echo %* | %SystemRoot%\\System32\\findstr.exe "
-            "/C:\"restore --staged .github\" >nul\n"
+            "/C:\"restore --staged\" >nul\n"
             "if not errorlevel 1 exit /b 128\n"
             f'"{real_git}" %*\n')
         path = f"{bindir}{os.pathsep}{os.environ['PATH']}"
@@ -317,7 +345,7 @@ def t12_github_unstage_failure_is_non_green(tmp: Path) -> None:
         wrapper = bindir / "git"
         wrapper.write_text(
             "#!/bin/sh\n"
-            "case \" $* \" in *' restore --staged .github '*) exit 128;; esac\n"
+            "case \" $* \" in *' restore --staged '*) exit 128;; esac\n"
             f'exec "{real_git}" "$@"\n')
         wrapper.chmod(0o755)
         path = f"{bindir}:/usr/bin:/bin"
@@ -357,6 +385,7 @@ def t13_recent_edit_is_not_swept_into_a_sync_commit(tmp: Path) -> None:
     """
     repo, _ = _make_estate(tmp)
     (repo / "skills" / "fresh.md").write_text("an agent is still writing this\n")
+    _receipt(repo, "skills/fresh.md")  # control arm: the gate must not be what blocks it
     before = _head(repo)
     _run_sync_result(repo, quiet_secs="0")
     assert _head(repo) != before, (
@@ -378,6 +407,7 @@ def t14_hold_stops_the_sync_and_a_stale_hold_does_not_wedge_it(tmp: Path) -> Non
     repo, _ = _make_estate(tmp)
     (repo / ".estate-sync-hold").write_text("")
     (repo / "skills" / "held.md").write_text("work in progress\n")
+    _receipt(repo, "skills/held.md")  # so the stale-hold arm is testing the HOLD, not the gate
     before = _head(repo)
 
     _run_sync_result(repo, quiet_secs="0", hold_max_secs="3600")
@@ -457,6 +487,7 @@ def t17_own_sync_commit_still_pushes(tmp: Path) -> None:
     trivially — this proves the guard still lets the script's own housekeeping through."""
     repo, origin = _make_estate(tmp)
     (repo / "skills" / "demo" / "NEW.md").write_text("# new skill\n")
+    _receipt(repo, "skills/demo/NEW.md")
 
     _run_sync(repo)
 
@@ -484,6 +515,118 @@ def t18_powershell_holds_foreign_commits_before_pushing(tmp: Path) -> None:
         "precede the push line — a non-sync commit on main could still ship")
 
 
+GATED_SCRIPT = POWERSHELL_SCRIPT if os.name == "nt" else SCRIPT
+
+
+def _require_gate() -> None:
+    """t19-t22 test the receipt gate. Fail loudly where it is not implemented.
+
+    This is deliberately NOT a skip. estate-sync.sh on the Mac Mini pushes to the same
+    PUBLIC origin and has not been gated (16/08/2026); a skip here would render green and
+    the estate would carry a hole it had a passing test suite for. Delete this shim when
+    the .sh carries the gate.
+    """
+    if ".estate-sync-receipt" not in GATED_SCRIPT.read_text():
+        raise AssertionError(
+            f"{GATED_SCRIPT.name} has no receipt gate — this machine can still publish "
+            "unreceipted third-party edits to the PUBLIC origin. Founder item, 16/08/2026.")
+
+
+def t19_unreceipted_edit_is_refused_not_published(tmp: Path) -> None:
+    """THE FIX. An edit this script did not author must never become a public commit.
+
+    Reproduces 16/08/2026: an agent edited skills/session-handoff/SKILL.md at ~14:53 and
+    deliberately did not commit it; the 15:09:49 cycle published it as aac5efe.
+    """
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    origin_head_before = _git(origin, "rev-parse", "main")
+    before = _head(repo)
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# edited by someone else, uncommitted\n")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _head(repo) == before, "T19: an unreceipted foreign edit was committed"
+    assert _git(origin, "rev-parse", "main") == origin_head_before, (
+        "T19: an unreceipted foreign edit was PUBLISHED")
+    assert "REFUSED: skills/demo/SKILL.md" in log, (
+        f"T19: the refusal was silent — an operator cannot tell edits are piling up. log={log[-400:]}")
+    assert result.returncode == 0, "T19: a refusal is a normal steady state, not a failure"
+
+
+def t20_receipt_is_one_shot_and_content_bound(tmp: Path) -> None:
+    """A receipt authorises a VERSION, not a filename.
+
+    Without the hash binding, an author could receipt a file a foreign process then
+    rewrites before the timer fires — the exact race the gate exists to close.
+    """
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    origin_head_before = _git(origin, "rev-parse", "main")
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# the content the author signed\n")
+    _receipt(repo, "skills/demo/SKILL.md")
+    (repo / "skills" / "demo" / "SKILL.md").write_text("# SWAPPED after signing\n")
+
+    _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "SWAPPED" not in _origin_content(origin, "skills/demo/SKILL.md"), (
+        "T20: content swapped after the receipt was written was still published")
+    assert _git(origin, "rev-parse", "main") == origin_head_before, "T20: the swap was published"
+    assert "changed after the receipt" in log, f"T20: the refusal was silent. log={log[-400:]}"
+
+
+def t21_session_handoffs_are_never_published(tmp: Path) -> None:
+    """Handoffs are transcripts of private estate work and origin is PUBLIC.
+
+    Asserts the TRACKED case specifically: 23 handoffs are already committed, and git
+    never ignores a tracked path, so .gitignore alone cannot hold this line.
+    """
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    handoff = repo / "docs" / "session-handoffs" / "old.md"
+    handoff.parent.mkdir(parents=True, exist_ok=True)
+    handoff.write_text("# an already-tracked handoff\n")
+    _git(repo, "add", "-f", "docs/session-handoffs/old.md")
+    _git(repo, "commit", "-qm", "seed a tracked handoff")
+    _seed_origin(repo, origin)
+    origin_head_before = _git(origin, "rev-parse", "main")
+    handoff.write_text("# prod db identities and what is unguarded\n")
+    _receipt(repo, "docs/session-handoffs/old.md")  # even WITH a receipt
+
+    _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "unguarded" not in _origin_content(origin, "docs/session-handoffs/old.md"), (
+        "T21: an edit to a tracked session handoff was published to the public origin")
+    assert _git(origin, "rev-parse", "main") == origin_head_before, "T21: the handoff edit shipped"
+    assert "never-sync path" in log, f"T21: the refusal was silent. log={log[-400:]}"
+
+
+def t22_secret_in_the_payload_refuses_the_whole_push(tmp: Path) -> None:
+    """A receipt proves someone named the file, not that they read every line of it.
+
+    The planted value is AWS's own published example key, never a live credential.
+    """
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    origin_head_before = _git(origin, "rev-parse", "main")
+    (repo / "skills" / "demo" / "notes.md").write_text(
+        "aws_access_key_id = AKIA" + "IOSFODNN7EXAMPLE\n")
+    _receipt(repo, "skills/demo/notes.md")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(origin, "rev-parse", "main") == origin_head_before, (
+        "T22: a credential-shaped value was pushed to the public origin")
+    assert "SECRET-SCAN" in log, f"T22: the scan did not fire. log={log[-400:]}"
+    assert "AKIA" + "IOSFODNN7EXAMPLE" not in log, (
+        "T22: the scanner logged the secret it found — the log is not a safe place for it")
+    assert result.returncode != 0, "T22: a blocked push reported green"
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -499,7 +642,11 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t15_global_pre_push_hook_blocks_the_test_remote,
          t16_foreign_commit_on_main_is_not_auto_pushed,
          t17_own_sync_commit_still_pushes,
-         t18_powershell_holds_foreign_commits_before_pushing)
+         t18_powershell_holds_foreign_commits_before_pushing,
+         t19_unreceipted_edit_is_refused_not_published,
+         t20_receipt_is_one_shot_and_content_bound,
+         t21_session_handoffs_are_never_published,
+         t22_secret_in_the_payload_refuses_the_whole_push)
 
 
 

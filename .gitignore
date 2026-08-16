@@ -15,16 +15,16 @@
 # required — git will not descend into an ignored directory to find an unignored file.
 !.github/
 !.github/**
-# Session handoffs. The /session-handoff -> /resume-from-handoff pair is a cross-machine
-# contract, and a handoff that cannot sync cannot be resumed anywhere but the box that wrote
-# it — which is this file's recurring bug (FABLE_PLAYBOOK.md, hooks/, .github/, absolute
-# symlinks). Found 2026-07-16 by /session-handoff writing a report that could never reach the
-# Mini. All three lines are required: `*` matches at every level, and git will not descend into
-# an ignored directory, so each parent must be unignored before its contents can be.
-# Scoped to session-handoffs only — the rest of docs/ stays ignored by default.
-!docs/
-!docs/session-handoffs/
-!docs/session-handoffs/**
+# Session handoffs are NOT allowlisted. They were, from 2026-07-16 (so /session-handoff ->
+# /resume-from-handoff could work across machines), until 2026-08-16 — when it was established
+# that this repo's origin, CleanExpo/skills-library, is PUBLIC. A handoff is a transcript of
+# private estate work: repo names, prod database identities, credential locations, what is
+# broken and unguarded. Cross-machine resume is not worth publishing that to the internet, so
+# the three `!docs/...` lines were removed and docs/ falls back to the deny-all `*` at line 1.
+# This stops NEW handoffs being seen at all. It CANNOT stop the 23 already-tracked ones being
+# re-published on edit, because git never ignores a tracked path — that is enforced instead by
+# the never-sync list in skills/estate-sync/scripts/estate-sync.ps1. Deleting those 23 files or
+# purging them from public history is a founder decision and was deliberately not taken here.
 # The gate runner both handoff skills have named as their Phase 0 since they were written — and
 # which, until 2026-07-16, did not exist. `scripts/` was never unignored, so the deny-all `*`
 # above meant the repo structurally could not hold it, and every /session-handoff silently took

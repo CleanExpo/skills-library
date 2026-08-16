@@ -1,6 +1,25 @@
-﻿# estate-sync (Windows) - propagate skills-library updates in BOTH directions.
+# estate-sync (Windows) - propagate skills-library updates in BOTH directions.
 # Runs via Task Scheduler every 15 min (install-task.ps1). Trunk-based: main only;
 # feature branches are fetched but never disturbed. Conflicts abort + skip push.
+#
+# GATED PUBLISH (16/08/2026). origin is a PUBLIC repo. Until today this ran a blanket
+# `git add` over the whole tree and pushed whatever happened to be on disk, so an edit
+# made by anyone - another agent, another session, a half-finished thought - became a
+# public commit within 15 minutes. Observed: at ~14:53 an agent edited
+# skills/session-handoff/SKILL.md and deliberately did not commit it; at 15:09:49 this
+# script published it as aac5efe, and again at 15:24:49 as ca51c94.
+# This timer can no longer commit a change it was not explicitly given a receipt for.
+# Every dirty path is either matched against .estate-sync-receipt (path + sha256,
+# one-shot, expiring) or REFUSED BY NAME in the log. Pull is untouched, so skills/ and
+# agents/ still arrive from origin every cycle; only the unattended PUBLISH is gated.
+#
+# To publish deliberately:
+#   powershell -File estate-sync.ps1 -Receipt -Path skills/foo/SKILL.md,agents/bar.md
+# then let the next cycle run (or run this script with no arguments).
+param(
+  [switch]$Receipt,
+  [string[]]$Path = @()
+)
 $ErrorActionPreference = 'Continue'
 # Test-only override. Task Scheduler never sets this, so production is unchanged.
 $repo = if ($env:ESTATE_SYNC_REPO) { $env:ESTATE_SYNC_REPO } else { Join-Path $env:USERPROFILE '.claude' }
@@ -11,9 +30,112 @@ $log = Join-Path $logDir 'estate-sync.log'
 # "chore(sync)" commit. Both overridable for tests only, mirroring estate-sync.sh.
 $quietSecs = if ($env:ESTATE_SYNC_QUIET_SECS) { [int]$env:ESTATE_SYNC_QUIET_SECS } else { 300 }
 $holdMaxSecs = if ($env:ESTATE_SYNC_HOLD_MAX_SECS) { [int]$env:ESTATE_SYNC_HOLD_MAX_SECS } else { 3600 }
+# A receipt is a permit for ONE cycle, not a standing licence: it expires by age and is
+# deleted the moment it is spent, so a forgotten receipt cannot authorise tomorrow's
+# unrelated edit to the same file.
+$receiptMaxSecs = if ($env:ESTATE_SYNC_RECEIPT_MAX_SECS) { [int]$env:ESTATE_SYNC_RECEIPT_MAX_SECS } else { 3600 }
 $hold = Join-Path $repo '.estate-sync-hold'
+$receiptFile = Join-Path $repo '.estate-sync-receipt'
 function Log($m) { "[{0}] {1}" -f (Get-Date -Format 'dd/MM/yyyy HH:mm:ss'), $m | Add-Content $log }
 function AgeSecs($path) { [int]((Get-Date) - (Get-Item $path).LastWriteTime).TotalSeconds }
+
+# Paths this timer must never publish, receipt or not.
+#  .github/                      - workflows EXECUTE on push (was the 2026-07-16 hazard).
+#  docs/session-handoffs/        - handoffs are session transcripts of private estate work
+#                                  and origin is PUBLIC. The gitignore allowlist for them was
+#                                  removed on 16/08/2026, which stops NEW ones being seen at
+#                                  all; the 23 already-tracked files are not ignorable by
+#                                  gitignore (git never ignores a tracked path), so this list
+#                                  is what stops their future EDITS being published. The
+#                                  existing 23 are deliberately left in place - deleting them
+#                                  or rewriting history is a founder decision, not this
+#                                  script's.
+#  enforcement code              - a workflow that lands wrong is red and visible; a gate that
+#                                  lands wrong is GREEN and silently changes what every agent
+#                                  on every machine may do. Mirrors ENFORCEMENT_PATHS in
+#                                  estate-sync.sh, which the .ps1 had never carried.
+#  skills/estate-sync/scripts/   - this script IS the gate. It must be committed by a human
+#                                  who read the diff, never by itself.
+# Asymmetric on purpose: pull --rebase still brings all of these DOWN from origin, so a
+# reviewed change still reaches every machine automatically. Only the unattended PUSH stops.
+$neverSync = @(
+  '.github/',
+  'docs/session-handoffs/',
+  'bootstrap.sh',
+  'skills/pr-release-gate/scripts/',
+  'skills/engineering-requirements/scripts/',
+  'skills/supabase-write-gate/scripts/',
+  'skills/enforcement-loop/install/',
+  'skills/estate-sync/scripts/'
+)
+function IsNeverSync($p) {
+  foreach ($n in $neverSync) {
+    if ($n.EndsWith('/')) { if ($p.StartsWith($n)) { return $true } }
+    elseif ($p -eq $n) { return $true }
+  }
+  return $false
+}
+
+# Secret shapes refused in the diff about to be published. High-precision provider
+# prefixes only: a generic /password\s*=/ would false-positive across a repo of prose and
+# stall the sync, and a stalled sync gets disabled. Every pattern's variable part begins
+# with a character class, so the pattern list cannot match ITSELF if this file is ever in a
+# diff (the failure mode estate-sync.sh's output-path invariant hit on its first version).
+# Matches are logged by pattern name and file only - never the matched text.
+$secretPatterns = [ordered]@{
+  'aws-access-key-id'  = 'AKIA[0-9A-Z]{16}'
+  'anthropic-key'      = 'sk-ant-[A-Za-z0-9_-]{16,}'
+  'openai-key'         = 'sk-[A-Za-z0-9]{32,}'
+  'github-token'       = 'gh[pousr]_[A-Za-z0-9]{30,}'
+  'github-pat'         = 'github_pat_[A-Za-z0-9_]{20,}'
+  'google-api-key'     = 'AIza[0-9A-Za-z_-]{30,}'
+  'slack-token'        = 'xox[baprs]-[A-Za-z0-9-]{10,}'
+  'stripe-live-key'    = '[sr]k_live_[0-9a-zA-Z]{20,}'
+  'gitlab-pat'         = 'glpat-[A-Za-z0-9_-]{18,}'
+  'jwt'                = 'eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}'
+  'private-key-block'  = '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+}
+
+# -Receipt: write the permit. Deliberately a separate invocation - the act of naming the
+# files is the gate, and a mode that could infer them from the dirty tree would just be
+# `git add .` with extra steps.
+if ($Receipt) {
+  if (-not (Test-Path $repo)) { Write-Output "repo missing: $repo"; exit 1 }
+  Set-Location $repo
+  # `powershell -File` hands every argument over as a literal string, so `-Path a,b,c`
+  # arrives as ONE path named "a,b,c" and the whole request is refused as "not a file".
+  # Split here so the documented invocation - and the Task Scheduler style of call this
+  # script is already launched with - both work.
+  $Path = @($Path | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+  if ($Path.Count -eq 0) {
+    Write-Output 'usage: estate-sync.ps1 -Receipt -Path <repo-relative-path>[,<path>...]'
+    exit 2
+  }
+  $lines = @(
+    ("# estate-sync receipt written {0} by {1}" -f (Get-Date -Format 'dd/MM/yyyy HH:mm:ss'), $env:USERNAME),
+    ("# One-shot: consumed by the next sync cycle, and ignored after {0}s." -f $receiptMaxSecs)
+  )
+  $bad = $false
+  foreach ($p in $Path) {
+    $rel = ($p -replace '\\', '/') -replace '^\./', ''
+    $full = Join-Path $repo $rel
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+      Write-Output "REFUSED to receipt (not a file): $rel"; $bad = $true; continue
+    }
+    if (IsNeverSync $rel) {
+      Write-Output "REFUSED to receipt (never-sync path): $rel"; $bad = $true; continue
+    }
+    $lines += "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -LiteralPath $full).Hash.ToLower(), $rel
+  }
+  # Fail closed: a partial receipt would silently publish the subset that passed while the
+  # author believes the whole set was refused.
+  if ($bad) { Write-Output 'no receipt written'; Log 'REFUSED: receipt request rejected; no receipt written'; exit 1 }
+  Set-Content -LiteralPath $receiptFile -Value $lines -Encoding UTF8
+  $named = ($Path -join ', ')
+  Write-Output "receipt written for $($Path.Count) path(s): $named"
+  Log "receipt written for $($Path.Count) path(s): $named"
+  exit 0
+}
 
 Set-Location $repo
 git fetch origin main --quiet 2>> $log
@@ -54,13 +176,10 @@ if (Test-Path $hold) {
   Log ("hold is stale ({0}s >= {1}s) - ignoring it and syncing" -f $holdAge, $holdMaxSecs)
 }
 
-# Quiescence. `git add .` below sweeps whatever is on disk at this instant, so a file
-# written seconds ago by a running session becomes a chore(sync) commit - the change
-# lands under a message that explains nothing and the author's own commit finds nothing
-# left to record. Observed twice on 2026-07-29. Skipping the whole cycle rather than the
-# recent files is deliberate: staging a subset would commit a partial change set.
-# `seen` is the sentinel, not the age - a file written in the same second has age 0, and
-# using 0 to mean "nothing measured" would disable the guard for the freshest edit.
+# Quiescence. Kept although the receipt gate below now strictly dominates it: it costs one
+# cycle of latency and it is the guard that already caught two mid-edit sweeps on
+# 2026-07-29. `seen` is the sentinel, not the age - a file written in the same second has
+# age 0, and using 0 to mean "nothing measured" would disable the guard for the freshest edit.
 $seen = $false; $newest = 0; $recent = ''
 foreach ($line in @(git status --porcelain 2>> $log)) {
   if ($line.Length -le 3) { continue }
@@ -75,27 +194,66 @@ if ($seen -and ($newest -lt $quietSecs)) {
   exit 0
 }
 
-# Never stage deletions (symlinked-away dirs read as deleted) nor symlinks
-git add --ignore-removal . 2>> $log
+# Read the receipt. Absent or stale is not an error - it is the normal state of a machine
+# nobody is publishing from, and it means the same thing as an empty receipt: stage nothing.
+$receiptEntries = @{}
+$receiptState = 'no receipt present'
+if (Test-Path $receiptFile) {
+  $rAge = AgeSecs $receiptFile
+  if ($rAge -ge $receiptMaxSecs) {
+    $receiptState = "receipt stale ({0}s >= {1}s)" -f $rAge, $receiptMaxSecs
+    Log ("REFUSED: {0} - write a fresh one to publish" -f $receiptState)
+  } else {
+    foreach ($line in @(Get-Content -LiteralPath $receiptFile -Encoding UTF8)) {
+      $t = $line.Trim()
+      if (($t -eq '') -or $t.StartsWith('#')) { continue }
+      $parts = $t -split '\s+', 2
+      if ($parts.Count -lt 2) { continue }
+      $receiptEntries[$parts[1].Trim()] = $parts[0].ToLower()
+    }
+    $receiptState = "receipt covers $($receiptEntries.Count) path(s)"
+  }
+}
+
+# THE GATE. Every dirty path is named and decided individually; nothing is sweepable.
+# -uall so an untracked directory is enumerated as its files, otherwise a refusal would
+# name a directory and hide what is inside it.
+$toStage = @()
+foreach ($line in @(git status --porcelain -uall 2>> $log)) {
+  if ($line.Length -le 3) { continue }
+  $p = $line.Substring(3).Trim()
+  if ($p.StartsWith('"') -and $p.EndsWith('"')) { $p = $p.Substring(1, $p.Length - 2) }
+  if (IsNeverSync $p) { Log "REFUSED: $p (never-sync path - this timer must not publish it)"; continue }
+  if (-not $receiptEntries.ContainsKey($p)) { Log "REFUSED: $p (no gate receipt - $receiptState)"; continue }
+  $full = Join-Path $repo $p
+  if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { Log "REFUSED: $p (receipted but not a readable file)"; continue }
+  $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $full).Hash.ToLower()
+  if ($h -ne $receiptEntries[$p]) { Log "REFUSED: $p (content changed after the receipt was written)"; continue }
+  $toStage += $p
+}
+if ($toStage.Count -gt 0) { git add --ignore-removal -- $toStage 2>> $log }
 # Never stage symlinks (they carry machine-absolute targets)
 git diff --cached --name-only | ForEach-Object {
   $p = Join-Path $repo $_
   if ((Test-Path $p) -and ((Get-Item $p -Force).LinkType)) { git restore --staged $_; Log "unstaged symlink: $_" }
 }
-# Pull .github changes down, but never auto-commit executable CI configuration.
-git diff --cached --quiet -- .github 2>$null
-if ($LASTEXITCODE -ne 0) {
-  git restore --staged .github 2>> $log
-  if ($LASTEXITCODE -ne 0) {
-    Log 'FAIL: could not unstage .github; commit and push skipped'
-    exit 1
+# Defence in depth: if the staging logic above is ever wrong, a never-sync path still does
+# not reach a commit. Fails closed rather than committing what it could not unstage.
+foreach ($f in @(git diff --cached --name-only)) {
+  if (IsNeverSync $f) {
+    git restore --staged -- $f 2>> $log
+    if ($LASTEXITCODE -ne 0) { Log "FAIL: could not unstage never-sync path $f; commit and push skipped"; exit 1 }
+    Log "REFUSED: unstaged never-sync path $f"
   }
-  Log 'skipped .github (CI config must be committed deliberately, not auto-synced)'
 }
 git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) {
-  git commit --quiet -m ("chore(sync): {0} auto-sync {1}" -f $env:COMPUTERNAME, (Get-Date -Format 'dd/MM/yyyy HH:mm:ss')) 2>> $log
-  Log 'committed local changes'
+  $staged = @(git diff --cached --name-only)
+  git commit --quiet -m ("chore(sync): {0} auto-sync {1} [receipted: {2} file(s)]" -f $env:COMPUTERNAME, (Get-Date -Format 'dd/MM/yyyy HH:mm:ss'), $staged.Count) 2>> $log
+  if ($LASTEXITCODE -ne 0) { Log 'FAIL: commit; nothing published'; exit 1 }
+  Log ("committed {0} receipted file(s): {1}" -f $staged.Count, ($staged -join ', '))
+  Remove-Item -LiteralPath $receiptFile -Force -ErrorAction SilentlyContinue
+  Log 'receipt consumed'
 }
 # skills-library is exempted from the pr-release-gate receipt requirement itself
 # (pr_release_gate.py, commit b3e01d9, 19/07/2026: "automation-synced sync repo").
@@ -120,7 +278,27 @@ if ($ahead.Count -gt 0) {
     Log 'skip: non-sync commit(s) ahead of origin/main - a session must push these deliberately; auto-push skipped'
     exit 0
   }
+  # Last check before the payload becomes public and permanent. A receipt proves someone
+  # named the file; it does not prove they read every line of it.
+  $diff = @(git diff origin/main..HEAD 2>> $log)
+  if ($LASTEXITCODE -ne 0) { Log 'FAIL: could not diff the push payload for secrets; push skipped'; exit 1 }
+  $inFile = ''
+  $hits = 0
+  foreach ($dl in $diff) {
+    if ($dl.StartsWith('+++ b/')) { $inFile = $dl.Substring(6); continue }
+    if ((-not $dl.StartsWith('+')) -or $dl.StartsWith('+++')) { continue }
+    foreach ($name in $secretPatterns.Keys) {
+      if ($dl -cmatch $secretPatterns[$name]) {
+        Log "SECRET-SCAN: $name matched in $inFile (value not logged)"
+        $hits++
+      }
+    }
+  }
+  if ($hits -gt 0) {
+    Log ("REFUSED: push blocked - {0} secret-shaped match(es) in the diff about to be published; reconcile by hand" -f $hits)
+    exit 1
+  }
   git push origin main --quiet 2>> $log
-  if ($LASTEXITCODE -eq 0) { Log 'pushed to origin/main' } else { Log 'FAIL: push (retry next cycle)'; exit 1 }
+  if ($LASTEXITCODE -eq 0) { Log ("PUSHED to origin/main: {0} commit(s), secret-scan clean" -f $ahead.Count) } else { Log 'FAIL: push (retry next cycle)'; exit 1 }
 }
 Log 'ok: in sync'

@@ -23,6 +23,30 @@ Trunk-based: main only; a repo sitting on a feature branch is fetched but never 
 - **Completion criterion:** `~/.claude/logs/estate-sync.log` shows an `ok: in sync`
   line within 15 minutes of install.
 
+## Publishing is gated (16/08/2026)
+
+`origin` (CleanExpo/skills-library) is a **public** repo, and until 16/08/2026 the timer ran
+`git add .` and published whatever was on disk — third-party edits included (proof: `aac5efe`,
+a `skills/session-handoff/SKILL.md` edit an agent had deliberately not committed). The Windows
+timer can no longer commit anything it was not explicitly given a receipt for.
+
+- **Pull is ungated and unchanged.** `skills/`, `agents/` and everything else still arrive from
+  origin every cycle. Only the unattended *push* is gated.
+- **To publish**, name the files yourself:
+  `powershell -File ~/.claude/skills/estate-sync/scripts/estate-sync.ps1 -Receipt -Path skills/a/SKILL.md,agents/b.md`
+  → writes `.estate-sync-receipt` (path + sha256, untracked). The next cycle commits exactly
+  those files, then deletes the receipt. One-shot, expires after 1h, and a file whose content
+  changed after signing is refused — a receipt authorises a *version*, not a filename.
+- **Everything else is refused by name in the log**, never committed: `REFUSED: <path> (reason)`.
+  A `REFUSED` line is normal, not a fault — it means someone edited a file and did not ask for
+  it to be published.
+- **Never publishable, receipt or not:** `.github/`, `docs/session-handoffs/`, `bootstrap.sh`,
+  the enforcement-script dirs, and `skills/estate-sync/scripts/` itself. Commit those by hand.
+- **Every push is secret-scanned** against the diff it is about to publish; one hit refuses the
+  whole push (exit 1) and logs the pattern name and file, never the value.
+- ⚠️ `estate-sync.sh` (macOS/Mac Mini) has **not** received this gate yet — that machine can
+  still publish ungated work to the same public repo.
+
 ## Health check / troubleshooting
 
 1. `tail -5 ~/.claude/logs/estate-sync.log` — expect `ok: in sync` lines every ~15 min.

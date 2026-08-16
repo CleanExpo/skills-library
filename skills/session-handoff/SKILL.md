@@ -28,10 +28,18 @@ Runs the definition-of-done gates (clean → deps → generated-files → type �
 build → audits), logging to `.handoff-logs/handoff-<ts>.log`. **Exit 0** → write the handoff.
 **Non-zero** → write a **BLOCKED** handoff naming the failing gate; do not claim ready.
 
-**Where the script is absent** (most repos — it is Pi-Dev-Ops-shaped), run that repo's own
-declared definition-of-done commands instead, and record the exact commands chosen in §6.
-Absence never skips Phase 0 and never reads as green: an unrun gate blocks the handoff exactly
-as a failing one does.
+**That path is `~/.claude/scripts/handoff-loop.sh`, and it gates the skills-library repo only.**
+It maps this pipeline onto a shell + Python tree and SKIPs type/lint/build with stated reasons,
+so it is the wrong instrument for a product repo — and written bare above it resolves against
+whatever repo you are standing in, where it does not exist. Therefore:
+
+- **In `~/.claude`** — run it.
+- **Anywhere else** — do not hunt for it, and never point it at a tree it was not written for
+  (it `cd`s to `git rev-parse --show-toplevel`, so it will happily gate the wrong repo). Run
+  that repo's own declared definition-of-done commands, and record the exact commands in §6.
+
+Either way, an unrun gate blocks the handoff exactly as a failing one does. "No script found"
+is never a route to green.
 
 ## Phase 0.5 — Definition of Done & ship classification (before writing the report)
 

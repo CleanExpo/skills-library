@@ -28,6 +28,11 @@ Runs the definition-of-done gates (clean → deps → generated-files → type �
 build → audits), logging to `.handoff-logs/handoff-<ts>.log`. **Exit 0** → write the handoff.
 **Non-zero** → write a **BLOCKED** handoff naming the failing gate; do not claim ready.
 
+**Where the script is absent** (most repos — it is Pi-Dev-Ops-shaped), run that repo's own
+declared definition-of-done commands instead, and record the exact commands chosen in §6.
+Absence never skips Phase 0 and never reads as green: an unrun gate blocks the handoff exactly
+as a failing one does.
+
 ## Phase 0.5 — Definition of Done & ship classification (before writing the report)
 
 Phase 0 proves the tree *green*; Phase 0.5 proves the session *finished* — a green tree can hide

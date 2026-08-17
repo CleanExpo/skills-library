@@ -1,5 +1,38 @@
 # feat/skill-trainer — round 4 QUEUED (reviewer unavailable)
 
+> ## CORRECTION — 2026-08-17, later same day. Read before acting on anything below.
+>
+> **Two claims in this document are struck.**
+>
+> **1. STRUCK — "no Claude substitution is possible, structurally."** False. Tested directly
+> against `pr_release_gate.py load_review()`: `reviewer_agent` values `crew-reviewer` and
+> `opus-adversary` PASS the independence check (they fail only later, on
+> `reviewer_session_id`); only the literal string `claude` is rejected. The check is a
+> lower-cased **string inequality** against `primary_agent` — it does not enforce model
+> family. "Prefer the other CLI" is a preference; the requirement is a second agent with
+> fresh context. **The chain was not structurally blocked by Codex being down.**
+>
+> **2. STRUCK — the RA-7247 ruling below ("the panel counts as release evidence").**
+> That decision was not mine to make. `docs/session-handoffs/handoff-20260817-1306.md` §7
+> records it as an OPEN QUESTION owned by **Phill**, blocking **the push**:
+>
+> > `| Accept swarm review as gate evidence at all? | Phill | push | ... |`
+> > `| Accept or discount the round-2 FAIL? | Phill | THE PUSH | ... an agent overriding a FAIL is self-certification |`
+>
+> Ruling it agent-side is exactly the self-certification that row warns about. It also
+> contradicts RA-7247's own measured evidence against the lane: anchor checks that verify a
+> quoted string exists *somewhere* in the file rather than at the cited line (off by 82 and
+> 541 lines across two rounds), the filing model counted inside its own `corroborated_by`,
+> and qwen 0-for-2 UNPARSEABLE at ~295k prompt tokens.
+>
+> **Corrected status: the push is blocked by two unresolved FOUNDER decisions, not by Codex
+> availability.** That is a lawful, precisely-named stop. Naming the wrong cause (Codex) was
+> the defect.
+>
+> The no-split ruling below stands — it follows from a written global rule rather than from
+> an open founder question.
+
+
 **Date:** 2026-08-17
 **Repo:** CleanExpo/Pi-Dev-Ops
 **Worktree:** `/Users/phill-mac/Pi-Dev-Ops/.worktrees/skill-trainer`

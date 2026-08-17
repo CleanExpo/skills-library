@@ -50,29 +50,50 @@ import urllib.request
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 VERIFIER = pathlib.Path(__file__).with_name("verify_reviewer_citations.py")
 
-# Measured 2026-08-17 on a 284k-token prompt. `ok` = returned parseable schema-2 JSON
-# AND independently reproduced the reference finding two paid models found.
-TIERS = {
-    # Zero cost. dots3 and openrouter/free both reproduced the reference finding.
-    "free": [
-        "dots-studio/dots-3-note-preview:free",
-        "openrouter/free",
-        "nvidia/nemotron-3.5-lightning:free",
-    ],
-    # Cheap paid, used when the free tier is thin or a second family is wanted.
-    "cheap": [
-        "deepseek/deepseek-v4-pro",
-        "qwen/qwen3.8-27b",
-        "google/gemini-3.7-flash",
-    ],
-    # Free breadth plus one strong paid anchor. Default for release gating.
-    "mixed": [
-        "dots-studio/dots-3-note-preview:free",
-        "openrouter/free",
-        "deepseek/deepseek-v4-pro",
-        "x-ai/grok-4.6",
-    ],
-}
+TIERS_CONFIG = pathlib.Path(__file__).with_name("swarm_tiers.json")
+
+
+def load_tiers(path: pathlib.Path = TIERS_CONFIG) -> dict[str, list[str]]:
+    """Read the MEASURED tier definitions from swarm_tiers.json.
+
+    Tiers are data, not code, because they are benchmark output: swarm_bench.py
+    scored 142 models against real defects and the winners are recorded there. When
+    the benchmark is re-run the config changes and this script needs no edit.
+
+    There is deliberately NO hardcoded fallback. An earlier revision carried its
+    tiers inline, the config was added later, and the two silently disagreed on all
+    four tiers — `--tier mixed` kept running a guessed list containing two models the
+    benchmark had since scored badly (x-ai/grok-4.6 at 2/4, and openrouter/free,
+    which returned a schema template instead of a report). A fallback would have
+    hidden exactly that drift, so a missing or malformed config is a hard error:
+    running an unmeasured panel and calling it the measured one is the failure this
+    file exists to prevent.
+    """
+    try:
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
+        raise SystemExit(
+            f"swarm tier config missing: {path}\n"
+            "Tiers are benchmark output, not defaults. Re-create it with swarm_bench.py, "
+            "or pass --models explicitly."
+        )
+    except json.JSONDecodeError as e:
+        raise SystemExit(f"swarm tier config is not valid JSON: {path}: {e}")
+
+    tiers = raw.get("tiers")
+    if not isinstance(tiers, dict) or not tiers:
+        raise SystemExit(f"swarm tier config has no 'tiers' object: {path}")
+
+    out: dict[str, list[str]] = {}
+    for name, spec in tiers.items():
+        models = [m.get("id") for m in (spec or {}).get("models", []) if m.get("id")]
+        if not models:
+            raise SystemExit(f"swarm tier '{name}' lists no models in {path}")
+        out[name] = models
+    return out
+
+
+TIERS = load_tiers()
 
 SYSTEM = """You are an INDEPENDENT RELEASE REVIEWER. REFUTE, do not bless. Default FAIL when uncertain.
 Return ONE JSON object, nothing else, no markdown fence:

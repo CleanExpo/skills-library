@@ -1,0 +1,64 @@
+{
+  "_install": "mv ~/Downloads/swarm_tiers.json ~/.claude/skills/pr-release-gate/scripts/  — written here because the background-isolation guard blocks writes into the shared ~/.claude checkout.",
+
+  "_provenance": "MEASURED, not chosen by reputation. swarm_bench.py ran 142 feasible OpenRouter models (text, ctx>=320k) against swarm_bench_corpus.json - four real defects from the 2026-08-17 Pi-Dev-Ops release-gate session - scoring whether each named the actual mechanism. Result: 7 perfect, 84 partial, 51 zero. Raw: /tmp/swarm-bench-results.json.",
+
+  "_headline": "nvidia/nemotron-3.5-lightning:free scored 4/4 at $0.00 and was the fastest model in the whole field (26.8s), outscoring claude-opus-5 (2/4), openai/gpt-5 (3/4), claude-opus-4.6 (3/4) and x-ai/grok-4.6 (2/4). Frontier badge did not predict defect detection on this corpus.",
+
+  "_caveat": "Measured the same day: nemotron scored 4/4 on the compact corpus but MISATTRIBUTED a finding on a 284k-token whole-diff review, filing a third-party-IP P0 against scripts/handoff-loop.sh, which contains no such text. Focused tasks and whole-diff dumps are different jobs. Prefer chunked review, and never run this swarm without citation verification - that finding is precisely what verify_reviewer_citations.py discards.",
+
+  "_cost_basis": "USD per full ~300k-token review (300k prompt + 8k completion).",
+
+  "tiers": {
+    "free": {
+      "cost_usd": 0.0,
+      "models": [
+        {"id": "nvidia/nemotron-3.5-lightning:free", "score": "4/4", "secs": 26.8, "cost": 0.0},
+        {"id": "dots-studio/dots-3-note-preview:free", "score": "3/4", "secs": 49.4, "cost": 0.0}
+      ],
+      "note": "Only two free models scored >=3/4; both are here."
+    },
+    "cheap": {
+      "cost_usd": 0.051,
+      "models": [
+        {"id": "qwen/qwen3.7-flash", "score": "3/4", "secs": 44.4, "cost": 0.0100},
+        {"id": "deepseek/deepseek-v4-flash", "score": "3/4", "secs": 63.1, "cost": 0.0194},
+        {"id": "qwen/qwen3.5-flash-02-23", "score": "3/4", "secs": 29.0, "cost": 0.0216}
+      ]
+    },
+    "mixed": {
+      "cost_usd": 0.242,
+      "models": [
+        {"id": "nvidia/nemotron-3.5-lightning:free", "score": "4/4", "secs": 26.8, "cost": 0.0},
+        {"id": "qwen/qwen3.5-plus-20260420", "score": "4/4", "secs": 94.8, "cost": 0.1044},
+        {"id": "deepseek/deepseek-v4-pro", "score": "4/4", "secs": 61.5, "cost": 0.1375}
+      ],
+      "note": "DEFAULT for release gating. Three independent families, every one a 4/4 scorer."
+    },
+    "max": {
+      "cost_usd": 3.036,
+      "models": [
+        {"id": "nvidia/nemotron-3.5-lightning:free", "score": "4/4", "cost": 0.0},
+        {"id": "qwen/qwen3.5-plus-20260420", "score": "4/4", "cost": 0.1044},
+        {"id": "deepseek/deepseek-v4-pro", "score": "4/4", "cost": 0.1375},
+        {"id": "qwen/qwen3.7-max", "score": "4/4", "cost": 0.4779},
+        {"id": "qwen/qwen3.8-2.4t-a95b", "score": "4/4", "cost": 0.6480},
+        {"id": "qwen/qwen3.8-max", "score": "4/4", "cost": 0.6480},
+        {"id": "moonshotai/kimi-k3", "score": "4/4", "cost": 1.0200}
+      ],
+      "note": "Every 4/4 scorer in the field."
+    }
+  },
+
+  "_notable_underperformers": [
+    {"id": "anthropic/claude-opus-5", "score": "2/4"},
+    {"id": "anthropic/claude-opus-4.8", "score": "2/4"},
+    {"id": "anthropic/claude-opus-4.7", "score": "2/4"},
+    {"id": "anthropic/claude-opus-4.6", "score": "3/4"},
+    {"id": "openai/gpt-5", "score": "3/4"},
+    {"id": "openai/gpt-5.5", "score": "2/4"},
+    {"id": "x-ai/grok-4.6", "score": "2/4"},
+    {"id": "x-ai/grok-4.5", "score": "2/4"}
+  ],
+  "_underperformer_note": "Recorded to stop reputation-based tier selection creeping back in. This is one corpus of four defects, so it measures defect-mechanism naming on THESE defects, not general capability - but it is measurement, which is more than the previous tier list had."
+}

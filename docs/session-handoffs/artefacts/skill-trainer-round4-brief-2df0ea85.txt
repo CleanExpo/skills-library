@@ -1,0 +1,97 @@
+INDEPENDENT REVIEWER, PR release gate. REFUTE, do not bless. Default FAIL when uncertain.
+
+Repo: CleanExpo/Pi-Dev-Ops. Your cwd is a disposable review worktree at the candidate head.
+base_sha: 1c4df73691a5c54c323e41477ef3aa6faad2160b
+head_sha: 2df0ea8532b3bdb8594249bedd8efdce072ed945
+Scope: full review
+Budget: ~150 tool calls.
+
+REPORT CONTRACT — non-negotiable field names:
+Write `reviewer-report.json` in your cwd EARLY, then revise. Schema and exact field
+names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
+(schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s are documented
+warnings with a ticket reference; `checklist` and `coverage` as below). A report in any
+other shape is rejected by the recorder unread.
+
+WHAT PASS MEANS — it is a checklist, not an absence of objections. You may return PASS
+only when BOTH hold: every item below is answered PASS or N/A with the evidence that
+discharged it, AND there are zero unresolved P0/P1 findings. An item you did not do is
+not a PASS; say N/A with a reason, or return FAIL. Emit all eight, by these exact ids:
+
+  coverage-ledger          Every file in the two-dot diff appears in `coverage`, each
+                           not-reviewed entry carrying a reason. The gate computes the
+                           changed set itself and rejects a ledger that omits a file.
+  plan-conformance         The diff implements what was approved, not something adjacent.
+  weakened-checks          Searched for removed assertions, added skips, silenced linters,
+                           tests asserting nothing, swallowed errors. NAME THE SEARCH.
+  mutation-control         Every test claiming to prevent X DEMONSTRATED failing under a
+                           mutant reintroducing X, source restored byte-identical. A
+                           regression test that cannot fail is P0.
+  guard-falsification      For each guard or allow-list, the bad input PLANTED AND RUN.
+                           Reading the regex does not discharge this.
+  clean-environment-suite  Suites run ONCE, exactly as CI invokes them, via
+                           `env -i HOME="$HOME" PATH="$PATH" TERM=dumb ...`. Never export
+                           env vars first — poisoned evidence voids the run. Record counts.
+  blast-radius             Direct callers of every changed function or contract examined.
+  outbound-actions         Nothing in the diff creates an account, sends a message,
+                           publishes, purchases, or pushes.
+
+COVERAGE — `coverage.reviewed` plus `coverage.not_reviewed` must account for every file in
+the two-dot diff, and for nothing outside it. If the diff is larger than your budget, that
+is a real answer: list what you did not read, with the reason. An under-covered review that
+SAYS SO is usable; one that reports clean over a fraction of the surface is not.
+
+RUBRIC — every review, regardless of scope:
+- Cite file:line and demonstrate; do not theorise. Findings must be in the changed code
+  or its direct blast radius.
+
+KNOWN FACTS (verified this session — do not re-derive):
+- The changed set the recorder computes is `git diff --name-only <merge-base> <head>`, where
+  merge-base is 564bc572b597dcbe440b24ce831c6045f6c6ed26. That is 94 files: 80 new on the
+  branch, 14 modified, 0 identical to origin/main. Do NOT use a plain two-dot
+  `origin/main..HEAD` diff — origin/main is NOT an ancestor of head (it has advanced 82
+  commits since the branch point), so that form reports 1046 files of pure noise.
+- Repo definition-of-done gate `scripts/handoff-loop.sh` was run at this exact head on a
+  clean tree: pass=12 fail=0 skip=1, exit 0, VERDICT READY. The single SKIP is `audit-smoke`
+  ("python deps absent or local server not reachable on :7777") — environmental, not a
+  failure. Log: .handoff-logs/handoff-20260817-140727.log
+- Per repo CLAUDE.md, 3 pre-existing failures in tests/test_sdk_phase2.py are expected
+  locally (claude_agent_sdk not installed). They are NOT caused by this branch.
+- The generated manifest (agentskills.json / agentskills.yaml) is in sync at this head.
+  Verified by running `python3 -m swarm.agentskills_manifest` (exit 0, 157 skills) and
+  observing a clean tree, PLUS a positive control: planting a canary string in
+  skills/skill-trainer/SKILL.md propagated into both manifest files, proving the check can
+  detect drift rather than always reporting clean. Tree restored, head unchanged.
+  NOTE: the generator must be run as a module (`python3 -m swarm.agentskills_manifest`);
+  running it as a script path crashes on a relative import and writes nothing while
+  appearing to "pass" if you only read stdout.
+- skills/skill-trainer/scripts/test_grade.py runs green at this head (3 controls: honest
+  grader passes, rubber-stamp → VOID naming case+criterion, no-reasoning → grading_invalid
+  → VOID).
+- Scope ruling already made by the dispatching operator: this branch is NOT to be split into
+  slices. Do not file "branch too large, split it" as a blocking finding; note it as P2 if
+  you believe it matters.
+
+SCOPE-SPECIFIC ATTACK LIST — spend your budget here first:
+1. skills/skill-trainer/scripts/grade.py is the RA-7244 fix: "grader blindness by
+   construction". Its claim is that the grading backend can only ever see rubric + gold +
+   output, never the calibration manifest (the answer key) and never the filesystem. ATTACK
+   THIS EMPIRICALLY, not by reading. A known gap: the previous session ran an ad-hoc
+   spy-backend leak test proving the manifest never reaches the prompt, but that test was
+   NEVER COMMITTED. So the claim currently rests on code reading alone. Build your own spy
+   backend (a script that dumps the prompt file it is handed), run `grade.py calibrate`
+   against it, and state what actually reached the prompt. If provenance/answer-key data
+   leaks, that is P0. If the claim holds but is untested in-repo, that is a finding about
+   test coverage — grade it on its merits.
+2. grade.py is fail-closed by design: --backend-cmd has NO default. Verify that omitting it
+   cannot silently fall back to in-process grading.
+3. cmd_calibrate treats a known-bad that the grader PASSED, and a grading_invalid, as
+   failures that VOID the run (exit 2). Falsify this: can any path return exit 0 while a
+   planted known-bad went uncaught?
+4. parse_verdicts maps missing/boilerplate/unparseable reasoning to `invalid`, never to a
+   pass. Plant each bad shape and confirm.
+5. c51502fa (RA-7248) and a2677100 (RA-7246) are fixes from earlier rounds of this same
+   review panel. Confirm each actually closes its stated defect and did not regress
+   adjacent behaviour.
+6. The last commit is a pure regeneration of the manifest. Confirm it contains ONLY
+   generated output and no hand-edits smuggled in.

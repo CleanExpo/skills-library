@@ -12,19 +12,38 @@ Adding a node is one entry in NODES. Nothing else changes.
     fleet.py dispatch --all-remote --prompt-file /tmp/job.md
     fleet.py collect                    # gather finished job outputs
 """
-import argparse, json, os, shlex, subprocess, sys, time, uuid
+import argparse, json, os, shlex, socket, subprocess, sys, time, uuid
 
 # --- Fleet registry -------------------------------------------------------------
 # runtimes: which agent CLIs are USABLE on that node, not merely installed.
 #   claude-ssh:  Claude Code CLI authenticates over a non-interactive SSH shell
 #   codex-ssh:   Codex CLI runs headless over SSH (always sandboxed)
+# Which node is LOCAL is detected at runtime, never hardcoded. It used to be pinned to
+# "macbook" with host=None, so a session running on the Mac mini read its own node as
+# UNREACHABLE and quoted that as evidence — then tried to ssh into the machine it was already
+# running on, seven times, before anyone ran `hostname`. A map that asserts where you are is
+# worse than no map, because it is believed. (2026-08-18)
+def _local_node() -> str:
+    h = socket.gethostname().lower()
+    for name, marks in (
+        ("mini", ("mac-mini", "macmini")),
+        ("macbook", ("macbook",)),
+        ("windows", ("desktop", "phill-desktop")),
+    ):
+        if any(m in h for m in marks):
+            return name
+    return ""
+
+
+LOCAL_NODE = _local_node()
+
 NODES = {
     "macbook": {
-        "host": None,                       # local
+        "host": "macbook-ts",
         "shell": "zsh -lc",
-        "home": os.path.expanduser("~"),
+        "home": "/Users/phill-mac",
         "runtimes": ["claude-local", "codex-local"],
-        "notes": "primary; the session you are talking to runs here",
+        "notes": "primary dev node",
     },
     "mini": {
         "host": "mini-ts",
@@ -68,7 +87,10 @@ def remote(node, script, timeout=60):
     first word and everything after the first `;` runs in the login shell instead.
     """
     n = NODES[node]
-    if n["host"] is None:
+    # Run locally when this IS the local machine, decided by hostname at runtime. Keying this
+    # off a hardcoded host=None made a session on the mini ssh to itself and read the result
+    # as UNREACHABLE.
+    if node == LOCAL_NODE or n["host"] is None:
         return run(["zsh", "-lc", script], timeout)
     wrapped = f"{n['shell']} {shlex.quote(script)}"
     return run(SSH + [n["host"], wrapped], timeout)

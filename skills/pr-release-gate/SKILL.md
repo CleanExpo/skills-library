@@ -29,9 +29,32 @@ because implementation stopped.
    blocked. CI after opening a PR does not replace this step.
    **Complete when:** every required local command exits zero on the candidate HEAD.
 
-4. **Independent review.** Dispatch a second agent (fresh context, never the implementing
-   agent or its subagents; prefer the other CLI — Claude builds → Codex reviews, and vice
-   versa) using the brief template in
+4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
+   agent or its subagents. **Codex is one option, not the requirement.** Pick in this order:
+
+   1. **OpenRouter swarm** — `scripts/swarm_review.py`, three finders proposing and a filter
+      adjudicating. Non-Anthropic, so it gives real model diversity, and it is **$0.00**.
+      Measured on `swarm_bench_corpus.json` (142 models, four real defects):
+      `nemotron-3.5-lightning:free` scored **4/4** and was the fastest in the field,
+      outscoring `claude-opus-5` (2/4), `openai/gpt-5` (3/4) and `grok-4.6` (2/4). Frontier
+      badge did not predict defect detection. **Chunk the diff** — see the caveat below.
+   2. **A second Max-plan CLI** — a different vendor's subscription reviewer, no metered spend.
+   3. **Codex** — only when 1 and 2 are unavailable or have disagreed. It is metered, so it is
+      the expensive option, not the default one.
+
+   Codex being unavailable is **not** a reason to stop. It was treated as one on 2026-08-18,
+   which blocked a release for a day while the free swarm sat unused in this very directory.
+
+   **Two rules for any reviewer, from measured failures:**
+   - **Chunk under the context budget and check coverage.** `swarm_review.py` silently
+     truncated a 283,638-char diff to 90,000 — 30 of 87 files reviewed, the security file not
+     among them, `0 findings` reported. Fixed to warn, but always compare files-reviewed
+     against `git diff --name-only`.
+   - **Prove the reviewer can fail before quoting its pass.** Plant a real defect in the same
+     content type and confirm it fires. Four such controls (TypeScript, `.mjs`, markdown,
+     Python) took minutes and are what makes a clean verdict evidence rather than silence.
+
+   Use the brief template in
    [`references/reviewer-brief.md`](references/reviewer-brief.md) — the brief carries only
    what varies (SHAs, scope, budget, known facts); the template carries the report contract
    and the review rubric, including the mutation-control requirement.

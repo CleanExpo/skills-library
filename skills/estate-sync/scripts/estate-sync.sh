@@ -48,6 +48,28 @@ if [ "$BRANCH" != "main" ]; then
   exit 0
 fi
 
+# Freshness is sampled BEFORE the pull, and this ordering is the whole point.
+# `git pull --rebase --autostash` stashes dirty tracked files, rebases, then pops — and the
+# pop REWRITES those files, setting their mtime to now. Sampling afterwards therefore always
+# measured the pop, never the human edit: the guard read "changed 0s ago" every cycle and
+# skipped staging forever. Measured 2026-08-18 — cycles at 09:26, 09:41 and 09:53 all skipped
+# the same file at 0-1s old, while 21 commits sat unpushed for eight days behind it, including
+# the fixes to the release gate that was blocking the manual push.
+PRE_SEEN=0
+PRE_NEWEST=0
+PRE_RECENT=""
+PRE_CHANGED=$(git status --porcelain 2>>"$LOG" | sed 's/^...//')
+if [ -n "$PRE_CHANGED" ]; then
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    [ -e "$REPO/$f" ] || continue
+    A=$(age_of "$REPO/$f")
+    if [ "$PRE_SEEN" -eq 0 ] || [ "$A" -lt "$PRE_NEWEST" ]; then
+      PRE_NEWEST=$A; PRE_RECENT="$f"; PRE_SEEN=1
+    fi
+  done <<< "$PRE_CHANGED"
+fi
+
 if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   git rebase --abort 2>/dev/null
   log "CONFLICT: pull --rebase failed — manual reconcile needed; push skipped"
@@ -91,20 +113,14 @@ fi
 # SEEN is the sentinel, not NEWEST. A file written in the same second this runs has an
 # age of exactly 0, and using 0 to mean "nothing measured" silently disables the guard
 # for the freshest possible edit — precisely the case it exists to catch. t13 caught this.
-SEEN=0
-NEWEST=0
-CHANGED=$(git status --porcelain 2>>"$LOG" | sed 's/^...//')
-if [ -n "$CHANGED" ]; then
-  while IFS= read -r f; do
-    [ -z "$f" ] && continue
-    [ -e "$REPO/$f" ] || continue
-    A=$(age_of "$REPO/$f")
-    if [ "$SEEN" -eq 0 ] || [ "$A" -lt "$NEWEST" ]; then NEWEST=$A; RECENT="$f"; SEEN=1; fi
-  done <<< "$CHANGED"
-  if [ "$SEEN" -eq 1 ] && [ "$NEWEST" -lt "$QUIET_SECS" ]; then
-    log "skip: ${RECENT} changed ${NEWEST}s ago (<${QUIET_SECS}s) — session may be mid-edit; nothing staged"
-    exit 0
-  fi
+# Uses the PRE-pull sample above, never a fresh stat: after --autostash pops, every dirty
+# tracked file reads as 0s old regardless of when a human last touched it.
+SEEN=$PRE_SEEN
+NEWEST=$PRE_NEWEST
+RECENT="$PRE_RECENT"
+if [ "$SEEN" -eq 1 ] && [ "$NEWEST" -lt "$QUIET_SECS" ]; then
+  log "skip: ${RECENT} changed ${NEWEST}s ago (<${QUIET_SECS}s) — session may be mid-edit; nothing staged"
+  exit 0
 fi
 
 # Safe selective push: gitignore allowlists sync paths; never stage DELETIONS

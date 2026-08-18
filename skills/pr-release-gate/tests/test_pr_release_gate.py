@@ -846,6 +846,57 @@ class ReviewChecklistTests(unittest.TestCase):
             review = self._load(self._review(repo, base, head), repo, base, head)
             self.assertEqual(review["verdict"], "PASS")
 
+    # --- receipt-to-SHA binding -----------------------------------------------------------
+    # Added 2026-08-18 after a mutation control exposed the gap: replacing the staleness check
+    # in load_review with `if False:` left all 41 tests green. The single most important
+    # property of a receipt — that it belongs to THIS commit — was asserted nowhere, so a
+    # regression permitting a receipt from an older head would have shipped green.
+    def test_stale_base_sha_is_rejected(self):
+        with self._repo() as (repo, base, head):
+            stale = self._review(repo, base, head, base_sha="0" * 40)
+            with self.assertRaises(ValueError) as caught:
+                self._load(stale, repo, base, head)
+            self.assertIn("stale", str(caught.exception).lower())
+
+    def test_stale_head_sha_is_rejected(self):
+        with self._repo() as (repo, base, head):
+            stale = self._review(repo, base, head, head_sha="0" * 40)
+            with self.assertRaises(ValueError) as caught:
+                self._load(stale, repo, base, head)
+            self.assertIn("stale", str(caught.exception).lower())
+
+    def test_receipt_from_a_previous_head_cannot_release_the_current_one(self):
+        # The realistic shape: a genuine PASS was issued, then another commit landed. The old
+        # receipt must not carry the new head.
+        with self._repo() as (repo, base, head):
+            (repo / "three.py").write_text("three\n")
+            git(repo, "add", ".")
+            git(repo, "commit", "-qm", "later change")
+            new_head = git(repo, "rev-parse", "HEAD")
+            old_receipt = self._review(repo, base, head)
+            with self.assertRaises(ValueError):
+                self._load(old_receipt, repo, base, new_head)
+
+    # --- worktree cleanliness -------------------------------------------------------------
+    # Same mutation control: making clean() return True unconditionally also left 41 tests
+    # green, so nothing asserted that a dirty tree blocks a release. Uncommitted content is
+    # content nobody reviewed.
+    def test_clean_detects_a_dirty_worktree(self):
+        with self._repo() as (repo, base, head):
+            self.assertTrue(gate.clean(repo))
+            (repo / "unreviewed.py").write_text("never reviewed\n")
+            git(repo, "add", ".")
+            self.assertFalse(
+                gate.clean(repo),
+                "a staged, uncommitted file must make the worktree unclean — otherwise "
+                "content nobody reviewed rides along with a release",
+            )
+
+    def test_clean_detects_an_untracked_file(self):
+        with self._repo() as (repo, base, head):
+            (repo / "stray.py").write_text("untracked\n")
+            self.assertFalse(gate.clean(repo))
+
     def test_schema_1_cannot_release(self):
         with self._repo() as (repo, base, head):
             path = self._review(repo, base, head, schema=1,

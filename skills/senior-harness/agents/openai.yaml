@@ -1,0 +1,15 @@
+interface:
+  display_name: Senior Harness
+  short_description: Diagnose full-stack failures and prevent repeat defects
+  default_prompt: Run Senior Harness across this system. Prove root causes, expose
+    unproven layers, execute permitted repairs, and add recurrence controls. Keep
+    protected live actions approval-gated.
+  icon_small: assets/icon.svg
+  icon_large: assets/icon.svg
+policy:
+  products:
+  - chatgpt
+  - codex
+  - api
+  - atlas
+  allow_implicit_invocation: true

@@ -1,6 +1,6 @@
 ---
 type: skill-index
-updated: 2026-08-06
+updated: 2026-08-25
 ---
 
 # Skills Index — Pure-Doc Router
@@ -19,6 +19,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/bench" / "/boris" / "engineering requirements" / "engineer this" / "what am I missing" / "review this properly" / before ANY spec or non-trivial change becomes code — dispatches the 17-seat principal-engineer bench in parallel, merges to a machine-checked `engineering.md`, blocks until all ten categories are answered (fires automatically at `/spm` step 7a) | `engineering-requirements` |
 | "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
 | "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |
+| "/senior-harness" / full-system overhaul / recurring regressions / false-green evidence / diagnose and repair an entire software or AI system | `senior-harness` |
 | "verified" / "it's green" / "tests pass" / "done" / "complete" / "fixed" / "shipped" / before marking ANY gate, test or task passing — and before asserting any fact not yet checked against the live system | `proof-discipline` |
 | "add a check" / "write a test for" / "gate this" / "assert that" / "guard against" / designing any guard or assertion — BEFORE the control exists. Answers: will this FIRE when the defect is present? | `control-design` |
 | "add it to the fixture" / "paste the token" / "retrieve it from the dashboard" / "so it still boots" / "generate a default if unset" / any test, runbook or startup branch that names a credential. Answers: does anything have to TOUCH the secret? | `credential-custody` |

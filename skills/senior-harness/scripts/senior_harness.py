@@ -112,6 +112,11 @@ def identifier_hash(value: str) -> str:
     ).hexdigest()
 
 
+def is_windows() -> bool:
+    """Return the runtime platform without mutating process-wide ``os.name``."""
+    return os.name == "nt"
+
+
 def stable_file_metadata(value: os.stat_result) -> tuple[int, ...]:
     """Fields that must remain stable for a trustworthy file read."""
     return (
@@ -1554,7 +1559,7 @@ class Harness:
 
 
 def write_atomic(path: pathlib.Path, content: str) -> None:
-    if os.name == "nt":
+    if is_windows():
         raise OSError(
             "owner-only file ACL output is unavailable on Windows; use stdout"
         )
@@ -1587,7 +1592,7 @@ def main() -> int:
     parser.add_argument("--fail-on", choices=("failed", "unproven", "never"), default="failed")
     parser.add_argument("--expected-repository", help="canonical owner/name identity")
     args = parser.parse_args()
-    if args.output and os.name == "nt":
+    if args.output and is_windows():
         print(
             json.dumps(
                 {

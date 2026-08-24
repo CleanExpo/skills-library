@@ -19,7 +19,13 @@ SCRIPT = pathlib.Path(__file__).with_name("senior_harness.py")
 PIN = "11bd71901bbe5b1630ceea73d27597364c9af683"
 sys.path.insert(0, str(SCRIPT.parent))
 
-from senior_harness import Harness, main, workflow_action_references
+from senior_harness import (
+    Harness,
+    is_windows,
+    main,
+    workflow_action_references,
+    write_atomic,
+)
 
 
 class SeniorHarnessTests(unittest.TestCase):
@@ -409,7 +415,7 @@ class SeniorHarnessTests(unittest.TestCase):
         root = self.make_repo()
         output = root / "receipt.json"
         stderr = io.StringIO()
-        with mock.patch("senior_harness.os.name", "nt"), mock.patch.object(
+        with mock.patch("senior_harness.is_windows", return_value=True), mock.patch.object(
             sys,
             "argv",
             [str(SCRIPT), str(root), "--output", str(output)],
@@ -422,6 +428,24 @@ class SeniorHarnessTests(unittest.TestCase):
         writer.assert_not_called()
         self.assertFalse(output.exists())
         self.assertIn("owner-only ACL", stderr.getvalue())
+
+    def test_windows_detection_maps_runtime_name_without_global_mutation(self):
+        for runtime_name, expected in (("nt", True), ("posix", False)):
+            with self.subTest(runtime_name=runtime_name):
+                runtime_os = mock.Mock(wraps=os)
+                runtime_os.name = runtime_name
+                with mock.patch("senior_harness.os", runtime_os):
+                    self.assertIs(is_windows(), expected)
+
+    def test_write_atomic_fails_closed_without_acl_proof(self):
+        root = self.make_repo()
+        output = root / "receipt.json"
+
+        with mock.patch("senior_harness.is_windows", return_value=True):
+            with self.assertRaisesRegex(OSError, "owner-only file ACL"):
+                write_atomic(output, "{}\n")
+
+        self.assertFalse(output.exists())
 
     def test_quoted_full_sha_action_is_accepted(self):
         root = self.make_repo()

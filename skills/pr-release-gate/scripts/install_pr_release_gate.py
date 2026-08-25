@@ -105,9 +105,45 @@ if [ -x "$repo_hook" ] && [ "$repo_hook" != "$0" ]; then
   "$repo_hook" "$@" < "$payload"
 fi
 
+# BRANCH-DELETION EXEMPTION, mirrored from pr_release_gate.py.
+# Deleting a merged branch publishes nothing, and the Python gate exempts it
+# (DELETION_PROTECTED_REFS / DELETION_DISQUALIFYING_FLAGS). But that exemption
+# parses a COMMAND LINE, and a pre-push hook never sees one -- it gets refs on
+# stdin. So the gate's own exemption was unreachable from here and every
+# post-merge `git push --delete` was refused for a missing receipt, which is
+# what happened cleaning up a merged branch on 25/08/2026.
+#
+# Pointing this hook at the `hook` subcommand does NOT fix that: hook() does
+# json.load(sys.stdin) expecting Claude Code's tool_input schema, so git's ref
+# lines would raise and block EVERY push. The exemption has to be mirrored here,
+# against the refs this hook actually receives.
+#
+# Of the refs this loop gates -- refs/heads/* only -- exactly one is waved
+# through: a deletion (all-zero local sha) of a non-protected branch. A real
+# update, a protected branch, or a mixed push carrying both a deletion and an
+# update all still set needs_gate and demand the receipt.
+#
+# PRE-EXISTING GAP, deliberately not closed here: refs outside refs/heads/*
+# never set needs_gate, so a tag-only push has always bypassed this hook. That
+# predates this exemption -- the original loop was
+#   case "$remote_ref" in refs/heads/*) needs_gate=1 ;; esac
+# -- and closing it would gate every tag push in every repo on this machine,
+# which is a separate decision from post-merge branch cleanup. Named here so the
+# next reader does not mistake this loop for tag coverage it has never had.
 needs_gate=0
 while read local_ref local_sha remote_ref remote_sha; do
-  case "$remote_ref" in refs/heads/*) needs_gate=1 ;; esac
+  case "$remote_ref" in
+    refs/heads/*) ;;
+    *) continue ;;
+  esac
+  if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
+    case "${{remote_ref#refs/heads/}}" in
+      main|master|develop|trunk|release|HEAD) needs_gate=1 ;;
+      *) ;;
+    esac
+  else
+    needs_gate=1
+  fi
 done < "$payload"
 [ "$needs_gate" -eq 0 ] && exit 0
 

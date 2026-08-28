@@ -43,7 +43,13 @@ import urllib.request
 MUST_STAY_PRIVATE = "CleanExpo/skills-library"
 PUBLIC_CONTROL = "anthropics/claude-plugins-community"  # must always answer 200 anonymously
 CACHE = os.path.join(os.path.expanduser("~"), ".claude", "cache", "repo-visibility.json")
-TTL_SECONDS = 6 * 60 * 60
+# Default 6h suits a per-session check. estate-sync publishes every 15 minutes, so it sets
+# REPO_VISIBILITY_TTL=900 — a 6-hour-old verdict would allow ~24 pushes to a repo that had
+# already gone public. Anonymous GitHub API is 60 req/hr per IP; two probes per 15 min is 8/hr.
+try:
+    TTL_SECONDS = int(os.environ.get("REPO_VISIBILITY_TTL", 6 * 60 * 60))
+except ValueError:
+    TTL_SECONDS = 6 * 60 * 60
 TIMEOUT = 15
 
 EXIT_PRIVATE, EXIT_PUBLIC, EXIT_UNKNOWN, EXIT_BROKEN = 0, 1, 2, 3

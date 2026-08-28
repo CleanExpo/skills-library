@@ -2,6 +2,14 @@
 
 Behavioral guidelines to reduce common LLM coding mistakes. Merge with project-specific instructions as needed.
 
+## How to talk to me — loads on every task
+
+@communication-contract.md
+
+That file is the communication law: banned phrases, reference points, aliases, hard
+operational boundaries. Doctrine below governs *what* is true; that file governs *how* it
+is said. Both bind. Relative path on purpose so it resolves on every machine.
+
 **Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
 
 ## 0. Operating doctrine — always loaded
@@ -55,8 +63,15 @@ compensation, and they still catch real errors (a `grep` whose alternation silen
 nothing; a test suite that "passed" because 19 DB-gated files skipped). Restore the import only
 if you move to a model that needs the scaffolding.
 
-`skills/nexus/SKILL.md` still states the playbook "is already in context" — that is now stale
-and should be reworded when that skill is next touched.
+**Resolved 2026-08-26.** `skills/nexus/SKILL.md` no longer claims the playbook "is already in
+context" — line 30 now documents the removal and why. Verified by reading the file, not assumed.
+
+Keep this correction as a worked example, because the note above was itself stale for weeks: the
+skill got fixed and the line pointing at it did not, so every session since loaded a false claim
+about another file's state. **A note that describes some other file's condition is a claim with a
+shelf life.** Either act on it and delete it in the same pass, or make it a check that can fail —
+never leave it as prose in a file that loads on every task. Prose cannot notice it has gone out of
+date; that is what a control is for. See [[stale-instruction-drift]].
 
 ## 1. Think Before Coding
 

@@ -53,7 +53,26 @@ def _sha(path: Path) -> str:
 
 
 def _run(home: Path, installer: Path = INSTALLER) -> tuple[int, str]:
-    env = dict(os.environ, HOME=str(home))
+    # USERPROFILE is set alongside HOME because the sandbox DID NOT HOLD ON
+    # WINDOWS, and every run of this suite reverted the live hook install.
+    #
+    # install-enforcement-loop.py:31 resolves its target with
+    # `os.path.expanduser("~")`. On POSIX that reads $HOME, so this sandbox
+    # worked and the Mac Mini was never affected. On Windows expanduser prefers
+    # USERPROFILE, so HOME was ignored, "~" resolved to the REAL profile, and
+    # the installer wrote the repo's older hook copies straight over the live
+    # ones in C:\Users\<user>\.claude\hooks.
+    #
+    # Measured 2026-08-17: selfproof 6/6 immediately before `handoff-loop.sh`,
+    # 1/6 immediately after, three times. It is what silently reverted the
+    # 15:31 install at 17:49 (co-timed with a /session-handoff gate run) and
+    # again at 09:12Z. The test believed it was isolated; on one platform it was
+    # writing to the real system it was meant to be testing a copy of.
+    #
+    # Do not remove either variable. HOME alone is a POSIX-only sandbox, and a
+    # sandbox that holds on the machine you develop on and leaks on the machine
+    # you deploy to is worse than none - it fails invisibly, and only there.
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     r = subprocess.run(
         [sys.executable, str(installer)],
         env=env, capture_output=True, text=True, timeout=60,

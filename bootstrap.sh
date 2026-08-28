@@ -86,6 +86,16 @@ if [ -f "$DEST/skills/local-model/install/install-local-model.py" ]; then
     echo "note: local-model keepalive install skipped (see message above)"
 fi
 
+# Model-switch hooks (Claude Code >= 2.1.251). PreModelSwitch confirms a deliberate
+# move off the Opus family; PostModelSwitch records EVERY change, including the
+# source="auto" fallback and source="resume" cases that PreModelSwitch never sees
+# and nothing can block. settings.json is gitignored, so these must be installed
+# here or they exist on one machine only.
+if [ -f "$DEST/scripts/install-model-switch-hooks.py" ]; then
+  python3 "$DEST/scripts/install-model-switch-hooks.py" || \
+    echo "note: model-switch hook install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

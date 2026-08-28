@@ -64,7 +64,7 @@ Don't just concatenate agent outputs. Read them, find the points of agreement an
 ## Pairing with other skills
 
 - **opus-adversary**: spawn the Opus reviewer in the same message as the implementation-verification agents, so review and verification happen concurrently.
-- **codex-adversarial**: do **not** parallelize Codex calls — Plus quota is too tight to spam multiple at once.
+- **adversarial-review**: do **not** parallelize Codex calls — Plus quota is too tight to spam multiple at once.
 
 ## Anti-patterns
 

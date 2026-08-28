@@ -48,7 +48,7 @@ If zero gaps remain, **skip the grill**, state assumptions in one line, and buil
 | Web page / prototype / UI | `ui-ux-pro-max` + `ui-component-builder` + `design-system` |
 | Report / proposal / doc | `docx` (or `pdf` for fixed layout) + brand tokens |
 | Poster / static visual | `design-canvas-html` |
-| Campaign imagery / video | `artlist-mcp` (stills/short) or `remotion-orchestrator` (rendered video) — spend gate applies |
+| Campaign imagery / video | `artlist-mcp` (stills/short) or `video-director` (rendered video) — spend gate applies |
 | Brand / style system | `design-system` + `brand-ambassador` |
 | Spreadsheet / model | `xlsx` |
 | Many competing directions | `output-tournament` to diverge, judge, synthesise a winner |

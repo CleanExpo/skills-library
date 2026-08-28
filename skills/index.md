@@ -38,6 +38,10 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "E-E-A-T" / "EEAT" / "experience expertise authoritativeness trust" / "trust signals" / "author authority" / "does this look credible" | `eeat` |
 | "write/draft copy" / "post" / "caption" / "email sequence" / "landing page" / "ad copy" / "headline" / "thought leadership" / ANY client-or-public-facing words before they ship | `nexus-copywriter` |
 | "what do we know about" / "have we decided" / "is there prior context" / recall from the wiki / ground this in the vault / ANY question or plan that could turn on prior estate context | `nexus-recall` |
+| "search for" / "look up" / "find out" / "what's the latest on" / "who is" / any web question not answerable from context or the vault | `nexus-search` |
+| a pasted URL / "read this page" / "extract" / "scrape" / "grab the content" / "summarise this link" / a list of links to process | `nexus-extract` |
+| "research" / "deep dive" / "look into" / "competitive landscape" / "build me a picture of" / any question one search cannot honestly answer | `nexus-research` |
+| "enrich this list" / "fill in the details for" / "build me a table of" / a CSV or list of companies/people/domains needing columns completed | `nexus-enrich` |
 | "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
 | "onboard {client}" / "spin up portal for" / "new client setup" | `client-portal-provision` |
 | "scope statement" / "SOW" / "draft scope" | `sow-draft` |
@@ -78,12 +82,14 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "build/make/design me a {deck / poster / web page / report / brand look / prototype}" from a short, underspecified prompt | `creative-director` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
-Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP, `browser-harness`, `vibetest`, and carries the Fable 5 browser rules.
+Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP and `browser-harness`, and carries the Fable 5 browser rules. (`vibetest` was named here but exists nowhere in the estate; `browser-harness` is a symlink to `~/Developer/browser-harness`, so it resolves on the Mini and is dangling on Windows.)
 Vercel prod incidents: `vercel-prod-debug` — "production is down" / all `/api` 500 but pages 200 / deploy URL 401 / CLI deploy succeeded but live domain stale / smoke test red against prod alias.
 
 ## Deprecated aliases (redirect to canonical above)
 
-`remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `opus-adversary` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer`
+`remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `adversarial-review` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer`
+
+All five are gone from disk (2026-08-29) — these rows redirect prose, not live skills. `codex-adversarial` pointed at `opus-adversary` until 2026-08-29; wrong, because that is the Claude-native reviewer and sending the cross-vendor escalation back to it collapses the independence the gate exists for.
 
 ## The Library
 

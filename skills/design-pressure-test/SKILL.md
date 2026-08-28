@@ -65,7 +65,7 @@ Be terse. No preamble.
 
 If the verdict surfaces missing requirements (item 5), **ask the user before continuing**. That's the highest-value output of this skill — catching ambiguity before code locks it in.
 
-## When to combine with codex-adversarial
+## When to combine with adversarial-review
 
 For high-stakes designs (auth flows, payment flows, migrations, data-handling architecture):
 1. Run `design-pressure-test` first (Opus, free)
@@ -78,5 +78,5 @@ Do **not** run Codex on raw plans — it's wired for code review, not design rev
 Pair with the other skills for full coverage:
 - `design-pressure-test` → before code is written
 - `opus-adversary` → after code is written, before push
-- `codex-adversarial` → high-stakes only, before merge
+- `adversarial-review` → high-stakes only, before merge
 - `parallel-delegate` → when implementing — split independent work concurrently

@@ -7,7 +7,7 @@ description: Run a Claude-native adversarial review using an Opus subagent to ch
 
 You wrote the code. Now you spawn an Opus subagent in adversarial mode to challenge it. A genuinely different model in the same family — the disagreement signal is real, and the cost is zero on Anthropic Max.
 
-This is the everyday two-model gate. Use it routinely; reach for `codex-adversarial` only when the change is genuinely dangerous.
+This is the everyday two-model gate. Use it routinely; reach for `adversarial-review` only when the change is genuinely dangerous.
 
 ## When to invoke
 
@@ -65,9 +65,9 @@ Treat the Opus verdict as advisory, not binding. For each concern:
 
 Do not silently agree with everything Opus says — sometimes the original Sonnet design was right and Opus is being overcautious. Push back when warranted; cite your reasoning.
 
-## Pairing with codex-adversarial
+## Pairing with adversarial-review
 
-For changes that fail the high-stakes test in `codex-adversarial` (auth, payments, migrations, etc.), run **both**: Opus first, then Codex. Two-model + cross-vendor confirmation. Different blind spots, layered defense.
+For changes that fail the high-stakes test in `adversarial-review` (auth, payments, migrations, etc.), run **both**: Opus first, then Codex. Two-model + cross-vendor confirmation. Different blind spots, layered defense.
 
 For everything else, Opus alone is enough.
 

@@ -29,7 +29,7 @@ Given a business + its industry + 3-5 target keywords:
    - Headline (≤ 58 chars, hooks first 4 words)
    - Body (≤ 1,500 chars, but optimised at 180-250 — Google truncates beyond that)
    - CTA (one of: Book, Call, Learn more, Order, Sign up)
-   - Image brief (subject + composition + brand-locked colour palette — handed to `remotion-orchestrator` or photo-upload reminder)
+   - Image brief (subject + composition + brand-locked colour palette — handed to `video-director` or photo-upload reminder)
    - UTM-tracked URL: `?utm_source=gbp&utm_medium=organic&utm_campaign={slug}-{week}-{post_type}`
    - Schedule date (per the cadence — typically Tue + Fri 09:00 AEST)
 4. **Emit:**

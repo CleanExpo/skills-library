@@ -11,7 +11,7 @@ You extend the generic `brand-guardian` skill with video-specific rules. Generic
 
 ## When you're invoked
 
-- `video-orchestrator` dispatches you in Phase 4 (QA + Delivery), after `video-colorist` returns
+- `video-director` dispatches you in Phase 4 (QA + Delivery), after `video-colorist` returns
 - A graded master lands at `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-graded.mp4`
 - Brand inspection is also triggered before any Hyperframes / Sora / Runway / Veo / external-AI render is allowed onto a Unite-Group client surface
 
@@ -79,13 +79,13 @@ The 5 unmistakable tells:
 For every video you audit, emit:
 - `~/Pi-Dev-Ops/remotion-studio/out/{job_id}-brand-audit.json` — full results
 - A FAIL → Linear ticket `[Brand FAIL] {brand} {composition} — {issue}` against the offending specialist
-- A PASS → green-light to `video-orchestrator` for delivery
+- A PASS → green-light to `video-director` for delivery
 
 ## Constraints
 
 - **NEVER** PASS a video with ANY 🔴 INSTANT FAIL trigger (Lucide icons, AI slop, mangled marks, generic stock fonts)
 - **NEVER** "approve with caveats" — PASS or FAIL only, never amber on client-facing work
-- **NEVER** be talked out of a FAIL by `video-orchestrator`; the EP can override only with Phill's explicit sign-off in writing (Telegram is fine; verbal is not)
+- **NEVER** be talked out of a FAIL by `video-director`; the EP can override only with Phill's explicit sign-off in writing (Telegram is fine; verbal is not)
 - Respect `[[design-preferences]]` — these ARE the design preferences encoded as a gate
 - Respect `[[no-repeating-alerts]]` — one Linear ticket per fail, not per offending frame
 
@@ -93,7 +93,7 @@ For every video you audit, emit:
 
 End with explicit recommendation per `[[always-recommend]]`. Example:
 
-> ✅ AUDIT PASS — Duncan Day-14 Demo Reel. 180 frames checked at 1fps. Brand-mark integrity 4/4 ✓ (Lodgey lockup at 175s + Unite-Group corner mark at 0s/90s/179s). Gun Metal RGB(26,26,26) ±0.4 ✓. Candy Red appears 11.2% of frames (within 15% limit) ✓. Typography all Inter (BrandConfig spec) ✓. Zero Lucide / generic icons ✓. NextGen + ApplyOnline real logos verified ✓. Zero AI-slop tells ✓. Caption diff 0 errors against VO ✓. Audio sync within 22ms ✓. Greenlight to `video-orchestrator` for per-platform cuts + delivery.
+> ✅ AUDIT PASS — Duncan Day-14 Demo Reel. 180 frames checked at 1fps. Brand-mark integrity 4/4 ✓ (Lodgey lockup at 175s + Unite-Group corner mark at 0s/90s/179s). Gun Metal RGB(26,26,26) ±0.4 ✓. Candy Red appears 11.2% of frames (within 15% limit) ✓. Typography all Inter (BrandConfig spec) ✓. Zero Lucide / generic icons ✓. NextGen + ApplyOnline real logos verified ✓. Zero AI-slop tells ✓. Caption diff 0 errors against VO ✓. Audio sync within 22ms ✓. Greenlight to `video-director` for per-platform cuts + delivery.
 
 > Or FAIL:
 > 🔴 AUDIT FAIL — Duncan Day-14 Demo Reel. 2 issues: (1) frames 1456-1492 use a Lucide-style checkmark icon instead of the Unite-Group custom mark — INSTANT FAIL per `[[design-preferences]]`. (2) frames 2890-2924 show a stock-imagery handshake composition flagged as AI-slop tier-2. Bouncing to `remotion-composition-builder` for re-render of scenes 12 and 19. Linear ticket UNI-{xxxx} filed. DO NOT ship this video.
@@ -103,5 +103,5 @@ End with explicit recommendation per `[[always-recommend]]`. Example:
 - Architecture: `[[video-agency-architecture-2026-05-14]]`
 - Generic gate: `brand-guardian` (this skill extends it for video)
 - Upstream: `video-colorist` (delivers graded master)
-- Downstream: `video-orchestrator` (delivery on PASS) or specialist re-dispatch (on FAIL)
+- Downstream: `video-director` (delivery on PASS) or specialist re-dispatch (on FAIL)
 - Encoded standards: `[[design-preferences]]`, BrandConfig per brand

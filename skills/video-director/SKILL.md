@@ -1,6 +1,6 @@
 ---
 name: video-director
-description: The 15+ year Creative Director persona that owns brief intake, composition selection, and narrative POV for every Unite-Group video. ENTRY POINT for the Video Agency — replaces `remotion-orchestrator` as the brief receiver. Use when the user says "make a video", "I need a video for {brand}", "explainer", "social cut", "demo reel", "case study video", "testimonial", "client video", "promo", or any video creation brief. Dispatches the full production team (script-writer → cinematographer → editor → sound designer → colorist → brand-guardian).
+description: The 15+ year Creative Director persona that owns brief intake, composition selection, and narrative POV for every Unite-Group video. ENTRY POINT for the Video Agency and the brief receiver. Use when the user says "make a video", "I need a video for {brand}", "explainer", "social cut", "demo reel", "case study video", "testimonial", "client video", "promo", or any video creation brief. Dispatches the full production team (script-writer → cinematographer → editor → sound designer → colorist → brand-guardian).
 ---
 
 # video-director

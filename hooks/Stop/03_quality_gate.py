@@ -124,7 +124,10 @@ def _stage_draft(draft: str) -> Path:
     DRAFT_STAGE_DIR.mkdir(parents=True, exist_ok=True)
     fname = f"draft-{int(time.time())}-{os.getpid()}.txt"
     path = DRAFT_STAGE_DIR / fname
-    path.write_text(draft)
+    # Explicit utf-8: the child reads utf-8, and Python's default here is the
+    # locale encoding on any interpreter not in UTF-8 mode. Verified utf-8 on this
+    # box, which is exactly why it must not be left to the environment.
+    path.write_text(draft, encoding="utf-8")
     return path
 
 
@@ -152,7 +155,14 @@ from pathlib import Path
 # silently — which is exactly how the gate wrote nothing for months.
 FAILURE_LOG = {failure_lit}
 {CHILD_APPEND_SRC}
-DRAFT = Path({draft_lit}).read_text(encoding="utf-8", errors="replace")
+try:
+    DRAFT = Path({draft_lit}).read_text(encoding="utf-8", errors="replace")
+except Exception as _e:
+    # Module-level and outside any handler until now: a locked or deleted staged
+    # draft killed the child here with stderr at DEVNULL, losing the verdict
+    # exactly as before the patch.
+    _hook_fail("read-draft", _e, note={draft_lit})
+    raise SystemExit(0)
 SCRIPT = {script_lit}
 VERDICT = {verdict_lit}
 ROLE = {role_lit}
@@ -188,7 +198,7 @@ except Exception as e:
 # Apply minority-veto by reading recent verdicts for this draft.
 try:
     related = []
-    for line in open(VERDICT).read().splitlines():
+    for line in open(VERDICT, encoding="utf-8", errors="replace").read().splitlines():
         if not line.strip():
             continue
         try:
@@ -231,6 +241,10 @@ def main() -> int:
         tp = session.get("transcript_path") or os.environ.get("CLAUDE_TRANSCRIPT_PATH")
         text = _last_assistant_text(tp)
         if not text:
+            # No text is not the same fact as a clean pass. Without this mark, a
+            # moved or malformed transcript is byte-identical to "reviewed, fine".
+            record_skip("03_quality_gate",
+                        f"no-assistant-text (transcript_path={tp!r})")
             return 0
         skip_reason = _should_skip(text)
         if skip_reason:

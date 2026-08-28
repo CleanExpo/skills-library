@@ -84,7 +84,13 @@ def record_failure(hook: str, where: str, exc: BaseException | None = None,
     """A control hit an error and is about to exit as if nothing happened."""
     rec = _base(hook, where, "FAILURE")
     if exc is not None:
-        rec["error"] = f"{type(exc).__name__}: {exc}"
+        # str(exc) can itself raise. A reporter that dies inside an exception
+        # handler converts a swallowed error into a crashed hook — the one thing
+        # this module promises never to do.
+        try:
+            rec["error"] = f"{type(exc).__name__}: {exc}"
+        except Exception:
+            rec["error"] = f"{type(exc).__name__}: <unprintable>"
         try:
             rec["traceback"] = "".join(
                 traceback.format_exception(type(exc), exc, exc.__traceback__)

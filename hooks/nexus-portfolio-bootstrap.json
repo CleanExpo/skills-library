@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "source": "CleanExpo/Unite-Group:.portfolio/PORTFOLIO.yaml",
+  "updatedAt": "2026-07-18",
+  "repositories": [
+    "CleanExpo/Unite-Group",
+    "CleanExpo/Synthex",
+    "CleanExpo/RestoreAssist",
+    "CleanExpo/Disaster-Recovery",
+    "CleanExpo/DR-NRPG",
+    "CleanExpo/ATO",
+    "CleanExpo/Pi-Dev-Ops",
+    "CleanExpo/CARSI",
+    "CleanExpo/CCW-CRM"
+  ],
+  "excludedNotes": {
+    "CleanExpo/Unite-Hub": "Merged into CleanExpo/Unite-Group",
+    "CleanExpo/brain-1": "Merged into CleanExpo/Unite-Group docs/brain",
+    "CleanExpo/NEXUS": "Shared package workspace; not a registered portfolio product"
+  }
+}

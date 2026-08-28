@@ -40,6 +40,19 @@
 # same bug as .github/ and scripts/ above. Both lines required, for the reason stated at line 22.
 !agents/
 !agents/**
+# The enforcement hooks themselves. Line 13 above named hooks/ as an example of this
+# exact bug in the same breath as .github/ — and then never fixed it. Measured
+# 2026-08-29: 6 of 7 hooks could not report their own failure, 03_quality_gate had
+# spawned zero reviewers on Windows since it was written (Popen("/usr/bin/env") plus a
+# C:\Users path parsed as a truncated \U escape), and none of that could propagate
+# because this file ignored the whole tree. Tenth instance of the same bug. A control
+# that exists on one machine is not a control. Both lines required, per line 22.
+!hooks/
+!hooks/**
+hooks/**/__pycache__/
+hooks/**/*.pyc
+# Point-in-time backups from the 2026-08-17 session; 21 files, no reason to sync.
+hooks/**/*.bak-*
 !skills/
 !skills/**
 skills/deprecated/

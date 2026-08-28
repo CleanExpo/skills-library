@@ -96,6 +96,15 @@ if [ -f "$DEST/scripts/install-model-switch-hooks.py" ]; then
     echo "note: model-switch hook install skipped (see message above)"
 fi
 
+# Repo-visibility guard. ~/.claude auto-pushes to CleanExpo/skills-library every 15 minutes.
+# That repo is private as of 2026-08-29, and things were re-enabled on that basis. This fails
+# loudly if it ever becomes public again. Fail-closed: unknown is never a pass, and it carries
+# a positive control so a blocked network cannot masquerade as "private, all good".
+if [ -f "$DEST/scripts/install-repo-visibility-guard.py" ]; then
+  python3 "$DEST/scripts/install-repo-visibility-guard.py" || \
+    echo "note: repo-visibility guard install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

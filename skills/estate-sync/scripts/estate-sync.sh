@@ -166,6 +166,13 @@ ENFORCEMENT_PATHS=(
   "skills/engineering-requirements/scripts"
   "skills/supabase-write-gate/scripts"
   "skills/enforcement-loop/install"
+  # Same class as enforcement-loop/install directly above: this directory installs
+  # 04_evidence_gate.py and its hook_failure dependency into ~/.claude/hooks/ and
+  # registers the gate in settings.json. A half-written copy propagating on the
+  # 15-minute timer changes what every agent on every machine may claim as verified,
+  # and does it green. The omission was found on 2026-08-29 while fixing three
+  # silent fail-open paths in that gate.
+  "skills/forge/install"
 )
 for p in "${ENFORCEMENT_PATHS[@]}"; do
   if ! git diff --cached --quiet -- "$p" 2>/dev/null; then

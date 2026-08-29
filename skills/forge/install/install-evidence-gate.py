@@ -93,8 +93,19 @@ def probe(gate_path):
 def main():
     if not os.path.exists(SRC):
         print(f"skip: source hook not found at {SRC}"); return 0
+    # A missing dependency is fatal here, not a warning. It used to warn and carry on,
+    # letting the probe decide — but the probe only proves `hook_failure` was
+    # IMPORTABLE, and after <stage> the interpreter searches the rest of sys.path.
+    # An ambient module of that name (PYTHONPATH, site-packages, the working
+    # directory) satisfied the import and the sentinel, so the installer registered a
+    # gate whose reporter came from somewhere it never declared and may not exist on
+    # the next run. Absence of DEP_SRC is already known here; refuse on it directly
+    # rather than treating import-resolution-from-anywhere as proof of installation.
+    # Found by independent review 2026-08-29.
     if not os.path.exists(DEP_SRC):
-        print(f"warn: {DEP_SRC} missing — gate will fall back to stderr for failures")
+        print(f"FAIL: required dependency missing at {DEP_SRC}")
+        print("nothing was installed or registered; any existing hook is untouched")
+        return 1
 
     # Stage and probe BEFORE replacing anything. The previous version copied over the
     # live gate first, so on an upgrade a failed probe returned 1 having already
@@ -110,8 +121,7 @@ def main():
         stage_gate = os.path.join(stage_stop, "04_evidence_gate.py")
         shutil.copyfile(SRC, stage_gate)
         os.chmod(stage_gate, 0o755)
-        if os.path.exists(DEP_SRC):
-            shutil.copyfile(DEP_SRC, os.path.join(stage, "hook_failure.py"))
+        shutil.copyfile(DEP_SRC, os.path.join(stage, "hook_failure.py"))
 
         reason = probe(stage_gate)
         if reason:
@@ -124,8 +134,7 @@ def main():
         # is left with the new module and the old gate — both of which work. The other
         # order leaves a new gate whose module is missing or stale, which is precisely
         # the ship-both-or-neither state this installer exists to prevent.
-        if os.path.exists(DEP_SRC):
-            atomic_install(DEP_SRC, DEP_DST)
+        atomic_install(DEP_SRC, DEP_DST)
         atomic_install(stage_gate, DST)
     finally:
         shutil.rmtree(stage, ignore_errors=True)

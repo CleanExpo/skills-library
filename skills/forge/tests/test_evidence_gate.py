@@ -221,6 +221,36 @@ class InstallerProbe(unittest.TestCase):
                   for p in os.listdir(d) if p.startswith(".install-tmp-")]
         self.assertEqual(leaked, [], f"temp siblings leaked: {leaked}")
 
+    def test_ambient_module_does_not_satisfy_a_missing_dependency(self):
+        """Regression for the P1 found by independent review 2026-08-29.
+
+        A missing DEP_SRC used to warn and let the probe decide. But the probe only
+        proves hook_failure was IMPORTABLE, and after <stage> the interpreter searches
+        the rest of sys.path — so a same-named module on PYTHONPATH, in site-packages,
+        or in the working directory satisfied both the import and the sentinel. The
+        installer then registered a gate whose reporter came from somewhere it never
+        declared and might not exist on the next run.
+
+        This also repairs test_missing_dependency_refuses_to_register, which passed
+        only because no ambient hook_failure happened to exist in the test
+        environment — a control that would have stopped discriminating the moment one
+        did, without anything going red.
+        """
+        home, script = self.sandbox(with_dep=False)
+        ambient = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, ambient, ignore_errors=True)
+        with open(os.path.join(ambient, "hook_failure.py"), "w", encoding="utf-8") as f:
+            f.write("def record_failure(*a, **k):\n    pass\n"
+                    "def record_skip(*a, **k):\n    pass\n")
+
+        r = self.install(home, script, {"PYTHONPATH": ambient})
+        self.assertEqual(r.returncode, 1,
+                         "an ambient hook_failure satisfied a missing dependency")
+        self.assertIn("required dependency missing", r.stdout)
+        self.assertEqual(self.registered(home), [])
+        self.assertFalse(os.path.exists(os.path.join(home, ".claude", "hooks", "Stop",
+                                                     "04_evidence_gate.py")))
+
     def test_probe_is_not_disarmed_by_the_gates_own_bypass(self):
         """Regression for the P1 found by independent review 2026-08-29.
 

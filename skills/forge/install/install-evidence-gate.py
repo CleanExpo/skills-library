@@ -6,7 +6,7 @@ settings.json after 03_quality_gate (or at the end of the first Stop group).
 Safe to re-run: does nothing if already installed. Run by bootstrap.sh, or直接:
   python3 ~/.claude/skills/forge/install/install-evidence-gate.py
 """
-import json, os, shutil, subprocess, sys
+import json, os, shutil, subprocess, sys, tempfile
 
 HOME = os.environ["HOME"]
 INSTALL_DIR = os.path.join(HOME, ".claude", "skills", "forge", "install")
@@ -23,41 +23,79 @@ DEP_DST = os.path.join(HOOKS_DIR, "hook_failure.py")
 SETTINGS = os.path.join(HOME, ".claude", "settings.json")
 CMD = f"/usr/bin/env python3 {DST}"
 
+def probe(gate_path):
+    """Run a candidate gate exactly as the registered hook runs it.
+
+    Returns None when the candidate is sound, else the reason it is not.
+
+    Three ways this probe could pass while the hook was broken, all found by
+    independent review on 2026-08-29 and all closed here:
+      1. SKIP_EVIDENCE_GATE=1 in the installer's environment makes the gate return
+         before it ever touches hook_failure, so a broken import yields empty stderr
+         and the probe reads as a pass. The bypass is stripped for the probe only.
+      2. sys.executable is not necessarily the interpreter the hook runs under —
+         CMD invokes `/usr/bin/env python3`. Installing from a virtualenv would
+         probe a different Python with a different sys.path than production.
+      3. Absence of the fallback markers was treated as success. A gate that dies
+         before main() — a SystemExit at import, a signal, any crash — also emits no
+         markers. Absence of a bad sign is not a good sign, so success now requires a
+         POSITIVE sentinel: `{}` on stdin must produce the absent-transcript
+         systemMessage, which only a gate that imported cleanly and reached main()
+         can emit. Exit status is checked too.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "SKIP_EVIDENCE_GATE"}
+    try:
+        r = subprocess.run(["/usr/bin/env", "python3", gate_path], input="{}",
+                           capture_output=True, text=True, timeout=30, env=env)
+    except subprocess.TimeoutExpired:
+        return "gate did not terminate within 30s"
+    if "[hook-failure:no-module]" in r.stderr or "[hook-skip:no-module]" in r.stderr:
+        return "cannot import hook_failure — failures would go unlogged"
+    if r.returncode != 0:
+        return f"gate exited {r.returncode}: {(r.stderr or '').strip()[:200]}"
+    if "transcript_path absent" not in r.stdout:
+        return ("gate produced no execution sentinel — it did not reach main(); "
+                f"stdout={(r.stdout or '').strip()[:120]!r}")
+    return None
+
+
 def main():
     if not os.path.exists(SRC):
         print(f"skip: source hook not found at {SRC}"); return 0
-    os.makedirs(DST_DIR, exist_ok=True)
-    shutil.copyfile(SRC, DST)
-    os.chmod(DST, 0o755)
-
-    if os.path.exists(DEP_SRC):
-        shutil.copyfile(DEP_SRC, DEP_DST)
-        os.chmod(DEP_DST, 0o755)
-    else:
+    if not os.path.exists(DEP_SRC):
         print(f"warn: {DEP_SRC} missing — gate will fall back to stderr for failures")
 
-    # Prove the installed gate imports the real module rather than its stderr
-    # fallback. Asserting the file was copied is not the same as proving the import
-    # resolves from where the hook actually runs, and the fallback is silent by
-    # design, so nothing downstream would report the difference.
-    #
-    # Two ways this probe could pass while the real hook is broken, both found by
-    # independent review 2026-08-29 and both closed here:
-    #   1. SKIP_EVIDENCE_GATE=1 in the installer's environment makes the gate return
-    #      before it ever touches hook_failure, so a broken import yields empty stderr
-    #      and the probe reads as a pass. The bypass is stripped for the probe only.
-    #   2. sys.executable is not necessarily the interpreter the hook runs under —
-    #      CMD invokes `/usr/bin/env python3`. Installing from a virtualenv would
-    #      probe a different Python with a different sys.path than production.
-    # The probe now runs the exact command string registered in settings.json.
-    probe_env = {k: v for k, v in os.environ.items() if k != "SKIP_EVIDENCE_GATE"}
-    probe = subprocess.run(
-        ["/usr/bin/env", "python3", DST], input="{}", capture_output=True, text=True,
-        timeout=30, env=probe_env,
-    )
-    if "[hook-failure:no-module]" in probe.stderr or "[hook-skip:no-module]" in probe.stderr:
-        print("FAIL: installed gate cannot import hook_failure — failures would go unlogged")
-        return 1
+    # Stage and probe BEFORE replacing anything. The previous version copied over the
+    # live gate first, so on an upgrade a failed probe returned 1 having already
+    # overwritten a working hook with the broken candidate — leaving it registered and
+    # active. The fresh-install tests could not see this, because on a fresh install
+    # there is nothing to clobber. Found by independent review 2026-08-29.
+    # Layout mirrors production: the gate resolves hook_failure from its parent's
+    # parent, so the candidate must sit at <stage>/Stop/ with the module at <stage>/.
+    stage = tempfile.mkdtemp(prefix="evidence-gate-stage-")
+    try:
+        stage_stop = os.path.join(stage, "Stop")
+        os.makedirs(stage_stop)
+        stage_gate = os.path.join(stage_stop, "04_evidence_gate.py")
+        shutil.copyfile(SRC, stage_gate)
+        os.chmod(stage_gate, 0o755)
+        if os.path.exists(DEP_SRC):
+            shutil.copyfile(DEP_SRC, os.path.join(stage, "hook_failure.py"))
+
+        reason = probe(stage_gate)
+        if reason:
+            print(f"FAIL: {reason}")
+            print("nothing was installed or registered; any existing hook is untouched")
+            return 1
+
+        os.makedirs(DST_DIR, exist_ok=True)
+        shutil.copyfile(stage_gate, DST)
+        os.chmod(DST, 0o755)
+        if os.path.exists(DEP_SRC):
+            shutil.copyfile(DEP_SRC, DEP_DST)
+            os.chmod(DEP_DST, 0o755)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
     if not os.path.exists(SETTINGS):
         print("note: no settings.json — hook copied but not registered (register manually)"); return 0

@@ -142,6 +142,50 @@ class InstallerProbe(unittest.TestCase):
         self.assertEqual(self.install(home, script).returncode, 1)
         self.assertEqual(self.registered(home), [])
 
+    def test_gate_that_never_reaches_main_is_rejected(self):
+        """Regression for the P1 found by independent review 2026-08-29.
+
+        The probe used to treat absence of the fallback markers as success. A gate
+        that dies before main() — SystemExit at import, a crash, a signal — also
+        emits no markers, so it read as a pass. Absence of a bad sign is not a good
+        sign; success must require a positive execution sentinel.
+        """
+        home, script = self.sandbox(with_dep=True)
+        # Exits 0, writes nothing, never reaches main(). Empty stderr, no markers.
+        gate = os.path.join(home, ".claude", "skills", "forge", "install",
+                            "04_evidence_gate.py")
+        with open(gate, "w", encoding="utf-8") as f:
+            f.write("import sys\nsys.exit(0)\n")
+        r = self.install(home, script)
+        self.assertEqual(r.returncode, 1, "silent-death gate passed the probe")
+        self.assertIn("sentinel", r.stdout)
+        self.assertEqual(self.registered(home), [])
+
+    def test_failed_upgrade_does_not_clobber_a_working_gate(self):
+        """Regression for the P1 found by independent review 2026-08-29.
+
+        The installer copied over the live gate BEFORE probing it, so a failed
+        upgrade returned 1 having already replaced a working hook with the broken
+        candidate, which stayed registered and active. Fresh-install tests cannot see
+        this: on a fresh install there is nothing to clobber.
+        """
+        home, script = self.sandbox(with_dep=True)
+        self.assertEqual(self.install(home, script).returncode, 0)
+        installed = os.path.join(home, ".claude", "hooks", "Stop", "04_evidence_gate.py")
+        good = open(installed, "rb").read()
+        registered_before = self.registered(home)
+
+        # Now break the SOURCE and re-run, as a bad upgrade would.
+        src = os.path.join(home, ".claude", "skills", "forge", "install")
+        with open(os.path.join(src, "04_evidence_gate.py"), "w", encoding="utf-8") as f:
+            f.write("import sys\nsys.exit(3)\n")
+        r = self.install(home, script)
+
+        self.assertEqual(r.returncode, 1, "broken upgrade was accepted")
+        self.assertEqual(open(installed, "rb").read(), good,
+                         "a failed upgrade overwrote the working gate")
+        self.assertEqual(self.registered(home), registered_before)
+
     def test_probe_is_not_disarmed_by_the_gates_own_bypass(self):
         """Regression for the P1 found by independent review 2026-08-29.
 

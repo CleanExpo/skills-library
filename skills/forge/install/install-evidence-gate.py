@@ -40,8 +40,20 @@ def main():
     # fallback. Asserting the file was copied is not the same as proving the import
     # resolves from where the hook actually runs, and the fallback is silent by
     # design, so nothing downstream would report the difference.
+    #
+    # Two ways this probe could pass while the real hook is broken, both found by
+    # independent review 2026-08-29 and both closed here:
+    #   1. SKIP_EVIDENCE_GATE=1 in the installer's environment makes the gate return
+    #      before it ever touches hook_failure, so a broken import yields empty stderr
+    #      and the probe reads as a pass. The bypass is stripped for the probe only.
+    #   2. sys.executable is not necessarily the interpreter the hook runs under —
+    #      CMD invokes `/usr/bin/env python3`. Installing from a virtualenv would
+    #      probe a different Python with a different sys.path than production.
+    # The probe now runs the exact command string registered in settings.json.
+    probe_env = {k: v for k, v in os.environ.items() if k != "SKIP_EVIDENCE_GATE"}
     probe = subprocess.run(
-        [sys.executable, DST], input="{}", capture_output=True, text=True, timeout=30,
+        ["/usr/bin/env", "python3", DST], input="{}", capture_output=True, text=True,
+        timeout=30, env=probe_env,
     )
     if "[hook-failure:no-module]" in probe.stderr or "[hook-skip:no-module]" in probe.stderr:
         print("FAIL: installed gate cannot import hook_failure — failures would go unlogged")

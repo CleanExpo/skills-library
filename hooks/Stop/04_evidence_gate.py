@@ -22,11 +22,25 @@ try:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from hook_failure import record_failure, record_skip
 except Exception:  # noqa: BLE001
+    # Guarded for the same reason as the real module's last-resort write: these
+    # reporters are called BEFORE the fail-open systemMessage is printed, so a closed
+    # or broken stderr here would kill the hook before the operator learns the gate
+    # did not run. Found by independent review 2026-08-29.
+    # Formatting happens INSIDE the guard. An f-string built at the call site is
+    # evaluated before the guarded function is entered, so an argument whose __repr__
+    # or __str__ raises would escape — the same hole the real module had one layer
+    # down. Found by independent review 2026-08-29.
+    def _shim(*parts):
+        try:
+            sys.stderr.write(" ".join(str(p) for p in parts) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+
     def record_failure(hook, where, exc=None, note=None):
-        sys.stderr.write(f"[hook-failure:no-module] {hook} {where} {exc!r} {note!r}\n")
+        _shim("[hook-failure:no-module]", hook, where, exc, note)
 
     def record_skip(hook, reason):
-        sys.stderr.write(f"[hook-skip:no-module] {hook} {reason}\n")
+        _shim("[hook-skip:no-module]", hook, reason)
 
 CLAIM = re.compile(
     r"\b(all tests pass|tests? (are )?passing|build (succeeds|passes|is green)|"
@@ -49,12 +63,39 @@ def main():
         payload = json.load(sys.stdin)
     except Exception as e:
         record_failure("04_evidence_gate", "read-stdin", e)
-        return  # fail open
+        # Same rule as the transcript-scan handler below: the turn proceeds, but the
+        # operator is TOLD the gate did not run. Recording to the hook-failure log is
+        # not enough — the agent never reads that file, so a silent return still looks
+        # exactly like a clean pass. This was the SECOND fail-open path; only the
+        # transcript one was announced. Found by independent review 2026-08-29.
+        print(json.dumps({
+            "systemMessage": (
+                "Evidence gate (04) DID NOT RUN: the hook payload could not be read "
+                f"({type(e).__name__}). Completion claims this turn are UNVERIFIED by "
+                "this gate."
+            )
+        }))
+        return  # fail open, but not silently
     if payload.get("stop_hook_active"):
         return
     path = payload.get("transcript_path")
     if not path or not os.path.exists(path):
-        return
+        # The THIRD fail-open path, and the last silent one. Same rule as the two
+        # handlers around it: no transcript means the turn cannot be scanned, so the
+        # gate did not run — and a check that could not run must never look like a
+        # check that passed. This one was easy to miss because it reads as ordinary
+        # input validation rather than as error handling. Found 2026-08-29 by a
+        # control that fed the gate a nonexistent transcript_path and got silence
+        # back, indistinguishable from a clean pass.
+        reason = "transcript_path absent from payload" if not path else "transcript file does not exist"
+        record_skip("04_evidence_gate", reason)
+        print(json.dumps({
+            "systemMessage": (
+                f"Evidence gate (04) DID NOT RUN: {reason}. Completion claims this "
+                "turn are UNVERIFIED by this gate."
+            )
+        }))
+        return  # fail open, but not silently
     try:
         turn = []  # entries after the last real user message
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -95,7 +136,19 @@ def main():
             }))
     except Exception as e:
         record_failure("04_evidence_gate", "scan-transcript", e)
-        return  # fail open, always
+        # Fail OPEN, but never SILENT. A Stop hook that fails closed on an unreadable
+        # transcript cannot be satisfied by any assistant action, so it livelocks the
+        # session — the failure goal-circuit-breaker exists for. The turn proceeds, but
+        # the operator is TOLD the gate did not run: a check that could not run must
+        # never look like a check that passed. Found by independent review 2026-08-29.
+        print(json.dumps({
+            "systemMessage": (
+                "Evidence gate (04) DID NOT RUN: the transcript could not be scanned "
+                f"({type(e).__name__}). Completion claims this turn are UNVERIFIED by "
+                "this gate."
+            )
+        }))
+        return
 
 if __name__ == "__main__":
     main()

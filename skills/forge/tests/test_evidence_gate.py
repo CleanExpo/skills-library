@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Controls for 04_evidence_gate.py and its installer.
+
+Every test here is a control in the strict sense: it asserts the guard FIRES on a
+planted defect, not merely that a clean run stays quiet. A gate that returns zero
+on everything passes a suite built only from happy paths, which is how the three
+silent fail-opens this file now covers survived for months.
+
+Stdlib only, no network, no writes outside a temp dir. Run:
+    python3 skills/forge/tests/test_evidence_gate.py
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INSTALL = os.path.join(os.path.dirname(HERE), "install")
+GATE = os.path.join(INSTALL, "04_evidence_gate.py")
+INSTALLER = os.path.join(INSTALL, "install-evidence-gate.py")
+DEP = os.path.join(INSTALL, "hook_failure.py")
+
+CLAIM = "All tests pass and the task is complete."
+
+
+def transcript(path, with_tool_use):
+    """A minimal turn: one user message, then the assistant's reply."""
+    lines = [{"type": "user", "message": {"role": "user", "content": "is it done?"}}]
+    if with_tool_use:
+        lines.append({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}]}})
+        lines.append({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}})
+    lines.append({"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": CLAIM}]}})
+    with open(path, "w", encoding="utf-8") as f:
+        for e in lines:
+            f.write(json.dumps(e) + "\n")
+    return path
+
+
+def run_gate(payload, home, env_extra=None):
+    env = dict(os.environ, HOME=home)
+    env.pop("SKIP_EVIDENCE_GATE", None)
+    if env_extra:
+        env.update(env_extra)
+    return subprocess.run([sys.executable, GATE], input=payload,
+                          capture_output=True, text=True, timeout=30, env=env)
+
+
+class GateBehaviour(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_blocks_completion_claim_with_zero_tool_use(self):
+        """The defect the gate exists for. If this stops failing, the gate is dead."""
+        t = transcript(os.path.join(self.tmp, "t.jsonl"), with_tool_use=False)
+        out = run_gate(json.dumps({"transcript_path": t}), self.tmp).stdout
+        self.assertIn('"decision": "block"', out)
+
+    def test_allows_same_claim_when_the_turn_used_a_tool(self):
+        """Negative control: without this, a gate that blocks everything would pass above."""
+        t = transcript(os.path.join(self.tmp, "t.jsonl"), with_tool_use=True)
+        self.assertEqual(run_gate(json.dumps({"transcript_path": t}), self.tmp).stdout.strip(), "")
+
+    def test_unreadable_stdin_announces(self):
+        out = run_gate("not json", self.tmp).stdout
+        self.assertIn("DID NOT RUN", out)
+
+    def test_absent_transcript_path_announces(self):
+        out = run_gate("{}", self.tmp).stdout
+        self.assertIn("transcript_path absent", out)
+
+    def test_missing_transcript_file_announces(self):
+        out = run_gate(json.dumps({"transcript_path": "/nonexistent/x.jsonl"}), self.tmp).stdout
+        self.assertIn("transcript file does not exist", out)
+
+    def test_stop_hook_active_stays_silent(self):
+        """Must never double-fire inside one stop cycle."""
+        self.assertEqual(run_gate(json.dumps({"stop_hook_active": True}), self.tmp).stdout.strip(), "")
+
+    def test_skip_env_var_stays_silent(self):
+        out = run_gate("{}", self.tmp, {"SKIP_EVIDENCE_GATE": "1"}).stdout
+        self.assertEqual(out.strip(), "")
+
+    def test_failures_reach_a_durable_log_not_just_stderr(self):
+        r = run_gate("not json", self.tmp)
+        self.assertNotIn("no-module", r.stderr)  # the real module, not the fallback shim
+        log = os.path.join(self.tmp, "Pi-CEO", ".harness", "swarm", "hook-failures.jsonl")
+        self.assertTrue(os.path.exists(log), "no durable record written")
+        self.assertIn("04_evidence_gate", open(log, encoding="utf-8").read())
+
+
+class InstallerProbe(unittest.TestCase):
+    """The installer must refuse to register a gate whose reporter is broken."""
+
+    def sandbox(self, with_dep):
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        dst = os.path.join(home, ".claude", "skills", "forge", "install")
+        os.makedirs(dst)
+        shutil.copyfile(GATE, os.path.join(dst, "04_evidence_gate.py"))
+        shutil.copyfile(INSTALLER, os.path.join(dst, "install-evidence-gate.py"))
+        if with_dep:
+            shutil.copyfile(DEP, os.path.join(dst, "hook_failure.py"))
+        with open(os.path.join(home, ".claude", "settings.json"), "w") as f:
+            json.dump({"hooks": {"Stop": [{"hooks": []}]}}, f)
+        return home, os.path.join(dst, "install-evidence-gate.py")
+
+    def install(self, home, script, env_extra=None):
+        env = dict(os.environ, HOME=home)
+        env.pop("SKIP_EVIDENCE_GATE", None)
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run([sys.executable, script], capture_output=True, text=True,
+                              timeout=60, env=env)
+
+    def registered(self, home):
+        with open(os.path.join(home, ".claude", "settings.json"), encoding="utf-8") as f:
+            s = json.load(f)
+        return [h["command"] for h in s["hooks"]["Stop"][0]["hooks"]]
+
+    def test_clean_install_succeeds_and_registers(self):
+        home, script = self.sandbox(with_dep=True)
+        self.assertEqual(self.install(home, script).returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(home, ".claude", "hooks", "hook_failure.py")))
+        self.assertTrue(any("04_evidence_gate.py" in c for c in self.registered(home)))
+
+    def test_rerun_is_idempotent(self):
+        home, script = self.sandbox(with_dep=True)
+        self.install(home, script)
+        self.assertEqual(self.install(home, script).returncode, 0)
+        self.assertEqual(len([c for c in self.registered(home) if "04_evidence_gate.py" in c]), 1)
+
+    def test_missing_dependency_refuses_to_register(self):
+        home, script = self.sandbox(with_dep=False)
+        self.assertEqual(self.install(home, script).returncode, 1)
+        self.assertEqual(self.registered(home), [])
+
+    def test_probe_is_not_disarmed_by_the_gates_own_bypass(self):
+        """Regression for the P1 found by independent review 2026-08-29.
+
+        SKIP_EVIDENCE_GATE=1 makes the gate return before it touches hook_failure,
+        so an inherited bypass produced empty stderr and the probe read as a pass —
+        registering a gate whose failures would go unlogged. The probe must strip
+        the bypass, so a broken import is caught even with it set.
+        """
+        home, script = self.sandbox(with_dep=False)
+        r = self.install(home, script, {"SKIP_EVIDENCE_GATE": "1"})
+        self.assertEqual(r.returncode, 1, "probe false-PASSed under the inherited bypass")
+        self.assertEqual(self.registered(home), [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

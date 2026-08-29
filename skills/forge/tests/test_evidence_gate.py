@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Controls for 04_evidence_gate.py and its installer.
+"""Behavioural controls for 04_evidence_gate.py and its installer.
+
+Deliberately relocatable: every path is resolved relative to this file, so the
+suite runs correctly from a COPY of skills/forge/ outside the repo. That is how
+skills/enforcement-loop/install/positive_control.py sabotages it — a suite that
+only works in situ cannot be proven able to fail. The repo-rooted drift check
+lives in check_copies_in_step.py for exactly this reason.
 
 Every test here is a control in the strict sense: it asserts the guard FIRES on a
 planted defect, not merely that a clean run stays quiet. A gate that returns zero
@@ -94,40 +100,6 @@ class GateBehaviour(unittest.TestCase):
         log = os.path.join(self.tmp, "Pi-CEO", ".harness", "swarm", "hook-failures.jsonl")
         self.assertTrue(os.path.exists(log), "no durable record written")
         self.assertIn("04_evidence_gate", open(log, encoding="utf-8").read())
-
-
-class TrackedCopiesMustNotDrift(unittest.TestCase):
-    """The repo tracks the gate and its reporter TWICE — once as installer source under
-    skills/forge/install/, once as the installed artefact under hooks/. Nothing checked
-    that they agreed, and they did not: measured 29/08/2026 on origin/main, the two
-    copies of 04_evidence_gate.py differed by 26 lines, the forge copy being 20 lines
-    older and missing the hook_failure import and the UTF-8 decoding fixes entirely.
-
-    Whichever copy a reader opened, they learned something false about the other. That
-    is the defect this class exists to make impossible to reintroduce quietly: a fork
-    between two tracked copies of an enforcement control is not a style issue, it is two
-    different gates wearing one name.
-    """
-
-    REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-
-    def assert_same(self, rel_a, rel_b):
-        a, b = os.path.join(self.REPO, rel_a), os.path.join(self.REPO, rel_b)
-        for p in (a, b):
-            self.assertTrue(os.path.exists(p), f"missing tracked copy: {p}")
-        with open(a, "rb") as fa, open(b, "rb") as fb:
-            da, db = fa.read(), fb.read()
-        self.assertEqual(da, db,
-                         f"{rel_a} and {rel_b} have drifted. They are the same control; "
-                         "update both in the same commit or stop tracking one of them.")
-
-    def test_gate_source_and_installed_copy_are_identical(self):
-        self.assert_same("skills/forge/install/04_evidence_gate.py",
-                         "hooks/Stop/04_evidence_gate.py")
-
-    def test_reporter_source_and_installed_copy_are_identical(self):
-        self.assert_same("skills/forge/install/hook_failure.py",
-                         "hooks/hook_failure.py")
 
 
 class ReporterCannotKillTheHook(unittest.TestCase):
@@ -367,4 +339,10 @@ class InstallerProbe(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    # Results go to STDOUT, not unittest's default stderr. positive_control.py
+    # greps stdout for the test that caught each sabotage; on stderr every forge
+    # sabotage reported "went red, but <test> was not what caught it" — the
+    # control could not attribute the failure and read as broken. The other
+    # suites in this workflow already print to stdout.
+    runner = unittest.TextTestRunner(stream=sys.stdout, verbosity=2)
+    unittest.main(testRunner=runner)

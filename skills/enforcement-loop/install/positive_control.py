@@ -105,6 +105,57 @@ SABOTAGES = [
         "old": 'if ! git diff --cached --quiet -- .github 2>/dev/null; then',
         "new": 'if false; then',
     },
+    # ── forge evidence gate ────────────────────────────────────────────────
+    # Added 29/08/2026 when skills/forge/install came under this workflow. The
+    # gate had three fail-open paths that returned SILENTLY, so a turn it never
+    # scanned read as a turn it approved — the same class this whole harness
+    # exists for, one layer down. `dir` is skills/forge because the suite lives
+    # in tests/ and the code in install/; the suite is deliberately relocatable
+    # so it survives being copied out of the repo like this.
+    {
+        "name": "evidence-gate:never-blocks",
+        "why": "the gate approves every completion claim, including one backed by zero "
+               "tool calls — the control is dead and every green it emits is worthless",
+        "dir": "skills/forge",
+        "target": "install/04_evidence_gate.py",
+        "suite": "tests/test_evidence_gate.py",
+        "must_catch": "test_blocks_completion_claim_with_zero_tool_use",
+        "old": "if CLAIM.search(final_text) and not RETRACTION.search(final_text):",
+        "new": "if False:",
+    },
+    {
+        "name": "evidence-gate:silent-fail-open",
+        "why": "reverts the 29/08/2026 fix: an absent transcript returns silently, so a "
+               "gate that could not run is byte-identical to one that passed",
+        "dir": "skills/forge",
+        "target": "install/04_evidence_gate.py",
+        "suite": "tests/test_evidence_gate.py",
+        "must_catch": "test_absent_transcript_path_announces",
+        "old": '        reason = "transcript_path absent from payload" if not path else "transcript file does not exist"',
+        "new": '        return\n        reason = "transcript_path absent from payload" if not path else "transcript file does not exist"',
+    },
+    {
+        "name": "installer:probe-disarmed-by-bypass",
+        "why": "the import probe inherits SKIP_EVIDENCE_GATE, so the gate returns before "
+               "it runs and a broken reporter registers as healthy",
+        "dir": "skills/forge",
+        "target": "install/install-evidence-gate.py",
+        "suite": "tests/test_evidence_gate.py",
+        "must_catch": "test_probe_is_not_disarmed_by_the_gates_own_bypass",
+        "old": 'env = {k: v for k, v in os.environ.items() if k != "SKIP_EVIDENCE_GATE"}',
+        "new": "env = dict(os.environ)",
+    },
+    {
+        "name": "installer:clobbers-on-failed-upgrade",
+        "why": "the candidate is copied over the live gate BEFORE it is probed, so a "
+               "failed upgrade leaves the broken hook installed and registered",
+        "dir": "skills/forge",
+        "target": "install/install-evidence-gate.py",
+        "suite": "tests/test_evidence_gate.py",
+        "must_catch": "test_failed_upgrade_does_not_clobber_a_working_gate",
+        "old": "        reason = probe(stage_gate)",
+        "new": "        atomic_install(stage_gate, DST)\n        reason = probe(stage_gate)",
+    },
 ]
 
 

@@ -50,15 +50,38 @@ def _write(record: dict) -> None:
             pass
 
 
+def _safe_repr(obj):
+    """repr() runs arbitrary code and can raise. Never let it out of a reporter."""
+    try:
+        return repr(obj)
+    except Exception:  # noqa: BLE001
+        try:
+            return f"<unreprable {type(obj).__name__}>"
+        except Exception:  # noqa: BLE001
+            return "<unreprable>"
+
+
+# Both public reporters are total: nothing they are handed can make them raise. The
+# guard has to be OUTSIDE _write, because the record was built by evaluating repr(exc)
+# in the caller's frame — an exception whose __repr__ raised escaped before _write was
+# ever entered. The gate calls these before printing its fail-open systemMessage, so
+# any escape here suppresses the operator notification. Found by independent review
+# 2026-08-29, one round after the same contract was fixed one layer down.
 def record_failure(hook, where, exc=None, note=None):
-    _write({
-        "kind": "failure",
-        "hook": hook,
-        "where": where,
-        "exc": repr(exc) if exc is not None else None,
-        "note": note,
-    })
+    try:
+        _write({
+            "kind": "failure",
+            "hook": hook,
+            "where": where,
+            "exc": _safe_repr(exc) if exc is not None else None,
+            "note": note,
+        })
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def record_skip(hook, reason):
-    _write({"kind": "skip", "hook": hook, "reason": reason})
+    try:
+        _write({"kind": "skip", "hook": hook, "reason": reason})
+    except Exception:  # noqa: BLE001
+        pass

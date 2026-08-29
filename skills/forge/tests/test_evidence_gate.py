@@ -115,6 +115,33 @@ class ReporterCannotKillTheHook(unittest.TestCase):
                               text=True, timeout=30, env=env,
                               preexec_fn=lambda: os.close(2))
 
+    def test_reporters_survive_an_argument_whose_repr_raises(self):
+        """Regression for the P1 found by independent review 2026-08-29.
+
+        record_failure built its record by evaluating repr(exc) in the caller's frame,
+        so an exception whose __repr__ raised escaped before _write was entered — past
+        every guard inside it. The same shape existed in the gate's fallback shims,
+        which formatted their f-string at the call site. Both reporters must be total:
+        nothing handed to them can make them raise.
+        """
+        script = (
+            "import sys\n"
+            f"sys.path.insert(0, {INSTALL!r})\n"
+            "import hook_failure\n"
+            "class Nasty(Exception):\n"
+            "    def __repr__(self): raise RuntimeError('repr exploded')\n"
+            "    def __str__(self): raise RuntimeError('str exploded')\n"
+            "hook_failure.record_failure('h', 'w', Nasty(), Nasty())\n"
+            "hook_failure.record_skip('h', Nasty())\n"
+            "print('SURVIVED')\n"
+        )
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, ignore_errors=True)
+        r = subprocess.run([sys.executable, "-c", script], capture_output=True,
+                           text=True, timeout=30, env=dict(os.environ, HOME=home))
+        self.assertIn("SURVIVED", r.stdout,
+                      f"a reporter raised on a hostile argument: {r.stderr!r}")
+
     def test_gate_still_announces_when_logging_and_stderr_both_fail(self):
         fd, blocker = tempfile.mkstemp()  # a FILE where a home directory is expected
         os.close(fd)

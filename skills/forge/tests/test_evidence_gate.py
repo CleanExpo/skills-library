@@ -186,6 +186,41 @@ class InstallerProbe(unittest.TestCase):
                          "a failed upgrade overwrote the working gate")
         self.assertEqual(self.registered(home), registered_before)
 
+    def test_upgrade_replaces_the_gate_rather_than_truncating_it(self):
+        """Regression for the P1 found by independent review 2026-08-29.
+
+        Installation used shutil.copyfile, which opens the live destination for
+        truncating replacement — an interruption mid-write leaves the registered gate
+        empty or half-written, silently disabling an enforcement hook.
+
+        Atomicity itself cannot be simulated here, but the mechanism is observable:
+        os.replace swaps in a new file, so the destination's INODE changes across an
+        upgrade. copyfile writes through the existing inode and leaves it unchanged.
+        Asserting only byte-completeness would pass on both implementations and prove
+        nothing; the inode is what distinguishes them.
+        """
+        home, script = self.sandbox(with_dep=True)
+        self.assertEqual(self.install(home, script).returncode, 0)
+        hooks = os.path.join(home, ".claude", "hooks")
+        installed = os.path.join(hooks, "Stop", "04_evidence_gate.py")
+        first_inode = os.stat(installed).st_ino
+
+        # A real content change, still a valid gate, so the second run genuinely copies.
+        src_gate = os.path.join(home, ".claude", "skills", "forge", "install",
+                                "04_evidence_gate.py")
+        with open(src_gate, "a", encoding="utf-8") as f:
+            f.write("\n# upgraded\n")
+        self.assertEqual(self.install(home, script).returncode, 0)
+
+        self.assertNotEqual(os.stat(installed).st_ino, first_inode,
+                            "gate was written through the existing inode (truncating "
+                            "in place), not atomically replaced")
+        self.assertEqual(open(installed, "rb").read(), open(src_gate, "rb").read(),
+                         "upgraded gate did not land byte-complete")
+        leaked = [p for d in (hooks, os.path.join(hooks, "Stop"))
+                  for p in os.listdir(d) if p.startswith(".install-tmp-")]
+        self.assertEqual(leaked, [], f"temp siblings leaked: {leaked}")
+
     def test_probe_is_not_disarmed_by_the_gates_own_bypass(self):
         """Regression for the P1 found by independent review 2026-08-29.
 

@@ -23,6 +23,37 @@ DEP_DST = os.path.join(HOOKS_DIR, "hook_failure.py")
 SETTINGS = os.path.join(HOME, ".claude", "settings.json")
 CMD = f"/usr/bin/env python3 {DST}"
 
+def atomic_install(src, dst):
+    """Replace dst with src's contents atomically, or not at all.
+
+    shutil.copyfile opens the destination for truncating replacement, so an I/O
+    error, a full disk, or an interruption mid-write leaves the LIVE registered gate
+    empty or half-written — a worse state than the one being upgraded from, and it
+    disables an enforcement hook silently. Found by independent review 2026-08-29.
+
+    Writing a temp sibling in the destination directory (same filesystem, so
+    os.replace is atomic) means a reader ever only sees the whole old file or the
+    whole new one. fsync before the rename so the rename cannot land ahead of the
+    data it points at.
+    """
+    d = os.path.dirname(dst)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".install-tmp-")
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as f:
+            shutil.copyfileobj(f, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def probe(gate_path):
     """Run a candidate gate exactly as the registered hook runs it.
 
@@ -89,11 +120,13 @@ def main():
             return 1
 
         os.makedirs(DST_DIR, exist_ok=True)
-        shutil.copyfile(stage_gate, DST)
-        os.chmod(DST, 0o755)
+        # Dependency FIRST, then the gate. If the run dies between them, the machine
+        # is left with the new module and the old gate — both of which work. The other
+        # order leaves a new gate whose module is missing or stale, which is precisely
+        # the ship-both-or-neither state this installer exists to prevent.
         if os.path.exists(DEP_SRC):
-            shutil.copyfile(DEP_SRC, DEP_DST)
-            os.chmod(DEP_DST, 0o755)
+            atomic_install(DEP_SRC, DEP_DST)
+        atomic_install(stage_gate, DST)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 

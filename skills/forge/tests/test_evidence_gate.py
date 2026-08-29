@@ -96,6 +96,35 @@ class GateBehaviour(unittest.TestCase):
         self.assertIn("04_evidence_gate", open(log, encoding="utf-8").read())
 
 
+class ReporterCannotKillTheHook(unittest.TestCase):
+    """Regression for the P1 found by independent review 2026-08-29.
+
+    record_failure/record_skip run BEFORE the gate prints its fail-open
+    systemMessage. Their last-resort diagnostic went to stderr unguarded, so with the
+    durable log unwritable AND stderr closed the reporter raised, killing the hook
+    before the operator was ever told the gate did not run — the exact silent failure
+    the whole change set is about, reintroduced one layer down.
+    """
+
+    def run_with_stderr_closed(self, home):
+        # HOME points at a regular file, so the logger's mkdir fails and the stderr
+        # fallback is reached; fd 2 is closed, so an unguarded write there raises.
+        env = dict(os.environ, HOME=home)
+        env.pop("SKIP_EVIDENCE_GATE", None)
+        return subprocess.run([sys.executable, GATE], input="{}", capture_output=True,
+                              text=True, timeout=30, env=env,
+                              preexec_fn=lambda: os.close(2))
+
+    def test_gate_still_announces_when_logging_and_stderr_both_fail(self):
+        fd, blocker = tempfile.mkstemp()  # a FILE where a home directory is expected
+        os.close(fd)
+        self.addCleanup(os.unlink, blocker)
+        r = self.run_with_stderr_closed(blocker)
+        self.assertEqual(r.returncode, 0, f"reporter took the hook down: {r.stderr!r}")
+        self.assertIn("DID NOT RUN", r.stdout,
+                      "operator notification was lost when the reporter failed")
+
+
 class InstallerProbe(unittest.TestCase):
     """The installer must refuse to register a gate whose reporter is broken."""
 

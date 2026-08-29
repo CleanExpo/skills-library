@@ -37,7 +37,17 @@ def _write(record: dict) -> None:
         with LOG_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
     except Exception as e:  # noqa: BLE001
-        sys.stderr.write(f"[hook-failure:unloggable] {record!r} {e!r}\n")
+        # The last-resort diagnostic must not become the thing that raises. If the
+        # durable write failed AND stderr is closed or broken, this write propagates
+        # out of record_failure/record_skip — and the gate calls those BEFORE printing
+        # its fail-open systemMessage, so a dead stderr would kill the hook before the
+        # operator was ever told the gate did not run. Losing the diagnostic is
+        # acceptable; losing the notification is the failure this module exists to
+        # prevent. Found by independent review 2026-08-29.
+        try:
+            sys.stderr.write(f"[hook-failure:unloggable] {record!r} {e!r}\n")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def record_failure(hook, where, exc=None, note=None):

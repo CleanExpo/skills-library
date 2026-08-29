@@ -22,11 +22,21 @@ try:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from hook_failure import record_failure, record_skip
 except Exception:  # noqa: BLE001
+    # Guarded for the same reason as the real module's last-resort write: these
+    # reporters are called BEFORE the fail-open systemMessage is printed, so a closed
+    # or broken stderr here would kill the hook before the operator learns the gate
+    # did not run. Found by independent review 2026-08-29.
+    def _shim(msg):
+        try:
+            sys.stderr.write(msg)
+        except Exception:  # noqa: BLE001
+            pass
+
     def record_failure(hook, where, exc=None, note=None):
-        sys.stderr.write(f"[hook-failure:no-module] {hook} {where} {exc!r} {note!r}\n")
+        _shim(f"[hook-failure:no-module] {hook} {where} {exc!r} {note!r}\n")
 
     def record_skip(hook, reason):
-        sys.stderr.write(f"[hook-skip:no-module] {hook} {reason}\n")
+        _shim(f"[hook-skip:no-module] {hook} {reason}\n")
 
 CLAIM = re.compile(
     r"\b(all tests pass|tests? (are )?passing|build (succeeds|passes|is green)|"

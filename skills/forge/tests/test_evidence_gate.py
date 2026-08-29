@@ -344,15 +344,26 @@ class InstallerProbe(unittest.TestCase):
     def test_probe_is_not_disarmed_by_the_gates_own_bypass(self):
         """Regression for the P1 found by independent review 2026-08-29.
 
-        SKIP_EVIDENCE_GATE=1 makes the gate return before it touches hook_failure,
-        so an inherited bypass produced empty stderr and the probe read as a pass —
-        registering a gate whose failures would go unlogged. The probe must strip
-        the bypass, so a broken import is caught even with it set.
+        SKIP_EVIDENCE_GATE=1 makes the gate return before it does anything, so an
+        installer that let the bypass through to its probe saw an empty run and read
+        it as a pass. The probe must strip the variable for its own invocation.
+
+        This test was itself rejected on 29/08/2026 for asserting the wrong thing. It
+        used with_dep=False, so the installer returned 1 at the fatal missing-dependency
+        check BEFORE the probe was reached: it asserted returncode == 1 and passed
+        vacuously, satisfied by a failure that had nothing to do with the bypass.
+
+        Inverted to a claim only the fix can satisfy. Dependency present, gate sound,
+        bypass set in the installer's environment: stripping it means the probe's gate
+        runs properly, emits the sentinel, and the install SUCCEEDS. Leaving it inherited
+        means the probe's gate returns silently, the sentinel is absent, and the install
+        fails. Success under the bypass is now the evidence.
         """
-        home, script = self.sandbox(with_dep=False)
+        home, script = self.sandbox(with_dep=True)
         r = self.install(home, script, {"SKIP_EVIDENCE_GATE": "1"})
-        self.assertEqual(r.returncode, 1, "probe false-PASSed under the inherited bypass")
-        self.assertEqual(self.registered(home), [])
+        self.assertEqual(r.returncode, 0,
+                         f"probe was disarmed by the inherited bypass: {r.stdout!r}")
+        self.assertTrue(any("04_evidence_gate.py" in c for c in self.registered(home)))
 
 
 if __name__ == "__main__":

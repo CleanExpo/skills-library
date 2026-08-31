@@ -255,8 +255,25 @@ def _sql_scan_text(sql: str) -> str | None:
 #   {"project_id": "<ref>", "expires_at": "<unix seconds>", "reason": "..."}
 # An AGENT CREATING THIS FILE IS A VIOLATION, not a workaround. It is deliberately
 # a path the founder writes by hand, and every use is logged below.
-BREAK_GLASS = Path.home() / ".claude" / ".supabase-write-approved.json"
-AUDIT_LOG = Path.home() / ".claude" / "logs" / "supabase-write-gate.jsonl"
+# Path.home() RAISES RuntimeError when it cannot resolve a home directory, and this runs
+# at module scope -- outside the exit-code guard at the bottom of this file, which can
+# only ever wrap main(). A raise here kills the process with exit 1 before any handler
+# exists, and Claude Code treats a non-2 exit as non-blocking, so the write it was meant
+# to gate would proceed. Found by independent review at 98be12ff, which noted the general
+# module-scope hole; this is the one concrete thing up here that can actually fail.
+#
+# Resolved defensively rather than moved: these two constants are read all over the file,
+# and a sentinel path that cannot exist makes the break-glass check fail CLOSED (no
+# approval file found) rather than crash.
+def _home() -> Path:
+    try:
+        return Path.home()
+    except Exception:
+        return Path("/nonexistent-home-supabase-write-gate")
+
+
+BREAK_GLASS = _home() / ".claude" / ".supabase-write-approved.json"
+AUDIT_LOG = _home() / ".claude" / "logs" / "supabase-write-gate.jsonl"
 
 
 def audit(record: dict) -> None:

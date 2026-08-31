@@ -330,8 +330,25 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             # tier, never lower it, so it cannot unblock anything that is gated today.
             # The quoted form is kept too, because removing quotes changes word
             # boundaries and a rule may depend on the original spacing.
+            # THREE SPELLINGS OF ONE EVASION, found one round apart. The shell lets a
+            # token be split by a newline continuation, by quotes, or by a backslash
+            # escape, and reassembles all three into the same command:
+            #
+            #     rm \<newline>-rf /   "rm" -rf /   r"m" -rf /   r\m -rf /
+            #
+            # all run `rm -rf /`, and \brm\b matches none of the last three. Measured
+            # ungated at L1; bash resolves the first word of each to exactly "rm".
+            # Rather than a fourth special case later, the classifier now matches every
+            # de-obfuscated form of the command as well as the literal one.
+            #
+            # This can only ever RAISE a tier, never lower one, so it cannot unblock
+            # anything gated today. The literal form is kept in the set because removing
+            # quotes or backslashes changes word boundaries, and a rule may depend on the
+            # original spacing.
             dequoted = norm.replace('"', "").replace("'", "")
-            candidates = (norm, dequoted) if dequoted != norm else (norm,)
+            unescaped = re.sub(r"\\(.)", r"\1", norm)
+            both = re.sub(r"\\(.)", r"\1", dequoted)
+            candidates = tuple({norm, dequoted, unescaped, both})
 
             # Credential-file access, verb-independent (scrub example/sample envs first).
             scrubbed = _CRED_EXAMPLE.sub("", norm)
@@ -340,9 +357,12 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             # Same blind spot as the Write/Edit path rules below.
             if _CRED_TOKEN.search(scrubbed) or _CRED_TOKEN.search(_norm_path(scrubbed)):
                 return 3, "credential-file access"
-            scrubbed_dq = _CRED_EXAMPLE.sub("", dequoted)
-            if _CRED_TOKEN.search(scrubbed_dq) or _CRED_TOKEN.search(_norm_path(scrubbed_dq)):
-                return 3, "credential-file access (quotes removed)"
+            for cand in candidates:
+                if cand == norm:
+                    continue
+                sc = _CRED_EXAMPLE.sub("", cand)
+                if _CRED_TOKEN.search(sc) or _CRED_TOKEN.search(_norm_path(sc)):
+                    return 3, "credential-file access (obfuscation removed)"
 
             best = (1, "bash (no danger pattern)")
             for rx, tier, rule in _BASH_COMPILED:

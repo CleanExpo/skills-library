@@ -198,6 +198,11 @@ skip() {
   # copy-if-absent preserved the exact fail-open runtime this branch fixes, and a fresh
   # install left the consent boundary unregistered.
   gate "tests: phone gate installer"   python3 hooks/phone/test_installer.py
+  # The state layer, asserted at its SOURCE. A mutant reverting _load_state survived
+  # the exit-code suite: the entrypoint guard absorbs the crash and returns 2, which
+  # is right for the gate and blind for the two hooks that share _load_state and have
+  # no such guard. A control measuring one layer down is not a control for this one.
+  gate "tests: phone state file shape" python3 hooks/phone/test_state_file.py
   # The control that proves the activation check can FAIL. Registered alongside it,
   # never instead of it: a check nobody has watched return each verdict is not evidence.
   gate "tests: phone gate activation control" python3 hooks/phone/check_phone_gate_active.py --self-test

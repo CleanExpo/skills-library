@@ -1,0 +1,194 @@
+# Skills vendored into this repo, and skills that still cannot travel.
+#
+# WHY THIS FILE EXISTS.
+# 145 of the 360 entries in skills/ were tracked SYMLINKS pointing outside this
+# repository — 132 into a sibling checkout of CleanExpo/Pi-Dev-Ops, 13 into
+# machine-local directories. On the MacBook, where those siblings exist, they resolved
+# fine. Everywhere else — this cloud container, a fresh clone, and CRITICALLY the
+# Windows node, where git checks a symlink out as a plain text file containing the
+# target path unless core.symlinks is on — the skill silently did not exist. The
+# router still pointed at it; the Skill tool just failed.
+#
+# bootstrap.sh knew and did nothing about it. Line 108: "Report dangling skill symlinks
+# (machine-local deps not present here)" — it prints a note and moves on. Nothing
+# clones the sibling. So the estate's answer to "this skill is missing on most of your
+# machines" was a log line.
+#
+# That is the twelfth instance of the class .gitignore documents eleven times:
+# infrastructure that cannot sync is infrastructure that silently does not exist.
+# test_symlinks.py catches only ABSOLUTE targets and its docstring is explicit that it
+# cannot check resolution, because CI has no sibling repos. So nothing anywhere
+# measured this.
+#
+# The 132 with a reachable upstream are now VENDORED — real files, in this repo, on
+# every machine. The remaining 13 are declared below with the reason each is stuck.
+# A tracked symlink that escapes the repo and is NOT declared here fails the build.
+#
+# THE TRADE, STATED. Vendoring duplicates content, and duplication drifts. The upstream
+# SHA below is the antidote: scripts/check-skill-portability.py diffs the vendored copy
+# against the upstream when that checkout is available and reports any divergence.
+# Pi-Dev-Ops remains the upstream — edit a vendored skill THERE and re-vendor, or the
+# drift check will name it.
+#
+# BEHAVIOUR CHANGE ON THE MAC: ~/.claude/skills/<name> was a symlink into
+# ~/Pi-Dev-Ops/skills/<name>. It is now a real directory. An edit made through that
+# path no longer writes into Pi-Dev-Ops.
+
+upstream pi-dev-ops https://github.com/CleanExpo/Pi-Dev-Ops fbe23f8cc6ac01712abea51c16e1706b902ac508
+
+# ---- vendored: 132 skills, 146 files, 1.6 MB ------------------------------------
+vendor skills/afk-agent skills/afk-agent
+vendor skills/agent-expert skills/agent-expert
+vendor skills/agent-workflow skills/agent-workflow
+vendor skills/agentic-layer skills/agentic-layer
+vendor skills/agentic-loop skills/agentic-loop
+vendor skills/agentic-review skills/agentic-review
+vendor skills/agentskills-manifest skills/agentskills-manifest
+vendor skills/analyst skills/analyst
+vendor skills/analyzing-customer-patterns skills/analyzing-customer-patterns
+vendor skills/architecture skills/architecture
+vendor skills/audit-emit skills/audit-emit
+vendor skills/auto-generator skills/auto-generator
+vendor skills/big-three skills/big-three
+vendor skills/boardroom skills/boardroom
+vendor skills/brand-ambassador skills/brand-ambassador
+vendor skills/browser-routing skills/browser-routing
+vendor skills/calendar-watcher skills/calendar-watcher
+vendor skills/carsi-course-production skills/carsi-course-production
+vendor skills/ceo-mode skills/ceo-mode
+vendor skills/cfo skills/cfo
+vendor skills/claim-verifier skills/claim-verifier
+vendor skills/claude skills/claude
+vendor skills/claude-max-runtime skills/claude-max-runtime
+vendor skills/claude-runtime skills/claude-runtime
+vendor skills/closed-loop-prompt skills/closed-loop-prompt
+vendor skills/cmo-growth skills/cmo-growth
+vendor skills/compound-development-loop skills/compound-development-loop
+vendor skills/connecting-meta-facebook-instagram skills/connecting-meta-facebook-instagram
+vendor skills/context-compressor skills/context-compressor
+vendor skills/cross-tool-flow skills/cross-tool-flow
+vendor skills/cs-tier1 skills/cs-tier1
+vendor skills/cto skills/cto
+vendor skills/daily-6-pager skills/daily-6-pager
+vendor skills/define-spec skills/define-spec
+vendor skills/deployment skills/deployment
+vendor skills/design-approve skills/design-approve
+vendor skills/design-audit skills/design-audit
+vendor skills/design-board skills/design-board
+vendor skills/design-canvas-html skills/design-canvas-html
+vendor skills/design-family-coherence skills/design-family-coherence
+vendor skills/design-intelligence skills/design-intelligence
+vendor skills/design-iterate skills/design-iterate
+vendor skills/design-system skills/design-system
+vendor skills/dispatcher-core skills/dispatcher-core
+vendor skills/email-listener skills/email-listener
+vendor skills/forward-planner skills/forward-planner
+vendor skills/geo-optimization skills/geo-optimization
+vendor skills/grill-me skills/grill-me
+vendor skills/growth-sustainability-data skills/growth-sustainability-data
+vendor skills/hooks-system skills/hooks-system
+vendor skills/intent-parser skills/intent-parser
+vendor skills/kill-switch-binding skills/kill-switch-binding
+vendor skills/launch-charter skills/launch-charter
+vendor skills/launch-enhance-debloat skills/launch-enhance-debloat
+vendor skills/launch-project-audit skills/launch-project-audit
+vendor skills/launch-review skills/launch-review
+vendor skills/leverage-audit skills/leverage-audit
+vendor skills/maintenance-manager skills/maintenance-manager
+vendor skills/margot-bridge skills/margot-bridge
+vendor skills/margot-routing skills/margot-routing
+vendor skills/margot-sandcastle-bridge skills/margot-sandcastle-bridge
+vendor skills/marketing-analytics-attribution skills/marketing-analytics-attribution
+vendor skills/marketing-campaign-planner skills/marketing-campaign-planner
+vendor skills/marketing-channel-strategist skills/marketing-channel-strategist
+vendor skills/marketing-copywriter skills/marketing-copywriter
+vendor skills/marketing-icp-research skills/marketing-icp-research
+vendor skills/marketing-launch-runbook skills/marketing-launch-runbook
+vendor skills/marketing-orchestrator skills/marketing-orchestrator
+vendor skills/marketing-positioning skills/marketing-positioning
+vendor skills/marketing-seo-researcher skills/marketing-seo-researcher
+vendor skills/marketing-social-content skills/marketing-social-content
+vendor skills/meta-curator skills/meta-curator
+vendor skills/nexus skills/nexus
+vendor skills/northstar-shipit skills/northstar-shipit
+vendor skills/pi-ceo-docparser skills/pi-ceo-docparser
+vendor skills/pi-dev-linear-contract skills/pi-dev-linear-contract
+vendor skills/pi-integration skills/pi-integration
+vendor skills/pi-seo-health-monitor skills/pi-seo-health-monitor
+vendor skills/pi-seo-remediation skills/pi-seo-remediation
+vendor skills/pi-seo-scanner skills/pi-seo-scanner
+vendor skills/pii-redactor skills/pii-redactor
+vendor skills/piter-framework skills/piter-framework
+vendor skills/product-manager skills/product-manager
+vendor skills/remotion-brand-codify skills/remotion-brand-codify
+vendor skills/remotion-brand-research skills/remotion-brand-research
+vendor skills/remotion-composition-builder skills/remotion-composition-builder
+vendor skills/remotion-designer skills/remotion-designer
+vendor skills/remotion-direction skills/remotion-direction
+vendor skills/remotion-editing skills/remotion-editing
+vendor skills/remotion-integrations skills/remotion-integrations
+vendor skills/remotion-marketing-strategist skills/remotion-marketing-strategist
+vendor skills/remotion-motion-language skills/remotion-motion-language
+vendor skills/remotion-production skills/remotion-production
+vendor skills/remotion-professionalism skills/remotion-professionalism
+vendor skills/remotion-render-pipeline skills/remotion-render-pipeline
+vendor skills/remotion-screen-storyteller skills/remotion-screen-storyteller
+vendor skills/remotion-script skills/remotion-script
+vendor skills/review-command skills/review-command
+vendor skills/sandcastle-runner skills/sandcastle-runner
+vendor skills/scheduled-tasks skills/scheduled-tasks
+vendor skills/security skills/security
+vendor skills/security-audit skills/security-audit
+vendor skills/ship-chain skills/ship-chain
+vendor skills/ship-it skills/ship-it
+vendor skills/ship-release skills/ship-release
+vendor skills/skybridge-rollout skills/skybridge-rollout
+vendor skills/storm skills/storm
+vendor skills/tao-boomerang skills/tao-boomerang
+vendor skills/tao-codebase-wiki skills/tao-codebase-wiki
+vendor skills/tao-context-mode skills/tao-context-mode
+vendor skills/tao-context-vcc skills/tao-context-vcc
+vendor skills/tao-judge skills/tao-judge
+vendor skills/tao-loop skills/tao-loop
+vendor skills/tao-skills skills/tao-skills
+vendor skills/tao-tdd-pipeline skills/tao-tdd-pipeline
+vendor skills/technical-plan skills/technical-plan
+vendor skills/telegram-draft-for-review skills/telegram-draft-for-review
+vendor skills/terminal-orchestrator skills/terminal-orchestrator
+vendor skills/tier-architect skills/tier-architect
+vendor skills/tier-evaluator skills/tier-evaluator
+vendor skills/tier-orchestrator skills/tier-orchestrator
+vendor skills/tier-worker skills/tier-worker
+vendor skills/token-budgeter skills/token-budgeter
+vendor skills/ui-component-builder skills/ui-component-builder
+vendor skills/ui-ux-pro-max skills/ui-ux-pro-max
+vendor skills/unite-group-ci-recovery skills/unite-group-ci-recovery
+vendor skills/vercel-env-puller skills/vercel-env-puller
+vendor skills/verify-test skills/verify-test
+vendor skills/visual-qa skills/visual-qa
+vendor skills/wiki-lint skills/wiki-lint
+vendor skills/wiki-query skills/wiki-query
+vendor skills/zte-maturity skills/zte-maturity
+
+# ---- unportable: still symlinks, still missing off the MacBook -------------------
+# Each of these points at a directory that is NOT in any repository this estate can
+# reach — searched Pi-Dev-Ops, skills-library, RestoreAssist and the local filesystem
+# on 31/08/2026, no matches. They cannot be vendored from here. They are declared so
+# the gap is counted rather than discovered again, and so a NEW undeclared escape
+# fails the build.
+#
+# To fix one: publish its source to a repo the estate can clone, then vendor it. Until
+# then, treat these skills as MacBook-only and do not build anything that assumes them.
+unportable skills/browser-harness ../../Developer/browser-harness  # ~/Developer is a machine-local working dir, in no repo
+unportable skills/composio-cli ../../.agents/skills/composio-cli  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/defuddle ../../.agents/skills/defuddle  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/humanizer ../../.agents/skills/humanizer  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/json-canvas ../../.agents/skills/json-canvas  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/loopy ../../.agents/skills/loopy  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/make-interfaces-feel-better ../../.agents/skills/make-interfaces-feel-better  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/obsidian-bases ../../.agents/skills/obsidian-bases  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/obsidian-cli ../../.agents/skills/obsidian-cli  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/obsidian-markdown ../../.agents/skills/obsidian-markdown  # ~/.agents is a machine-local skills dir, in no repo
+unportable skills/supabase ../../2nd Brain/.agents/skills/supabase  # inside the Obsidian vault, which is not a git repo
+unportable skills/supabase-postgres-best-practices ../../2nd Brain/.agents/skills/supabase-postgres-best-practices  # inside the Obsidian vault, which is not a git repo
+unportable skills/video-use ../../Developer/video-use  # ~/Developer is a machine-local working dir, in no repo

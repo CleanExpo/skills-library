@@ -104,6 +104,19 @@ jobs:
       # does not mention FAILS. Adding a test now forces a decision about whether CI
       # runs it. Same shape as .gitignore's deny-all + allowlist, which that file's own
       # comments record getting wrong eleven times.
+      # SKILL PORTABILITY. 145 of 360 entries in skills/ were tracked symlinks pointing
+      # outside the repo. They resolved on the MacBook and nowhere else — and on Windows
+      # git checks a symlink out as a plain TEXT FILE containing the target path unless
+      # core.symlinks is on, so the skill appeared to exist and contained one line of
+      # nonsense. bootstrap.sh:108 printed "unavailable on this machine" and continued.
+      # 132 are now vendored; the remaining 13 are declared with reasons. A new
+      # undeclared escape fails here.
+      - name: Skill portability self-test (prove the check can fail)
+        run: python3 scripts/check-skill-portability.py --self-test
+
+      - name: Every skill exists on every machine that clones this repo
+        run: python3 scripts/check-skill-portability.py
+
       - name: Manifest coverage self-test (prove the check can fail)
         run: python3 scripts/run-estate-checks.py --self-test
 

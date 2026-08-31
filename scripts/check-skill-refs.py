@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""A SKILL.md that names a file is making a promise. This checks the ones we can decide.
+
+WHY, AND WHY THIS NAME. 132 skills were vendored in on 31/08/2026 from a sibling
+checkout where they had only ever run on one machine. The obvious next question is "do
+they run?" — and that question cannot be answered by reading markdown. This script is
+deliberately NOT called check-skill-runnable: it never touches the machine a skill would
+run on, so it must not claim a verdict about one.
+
+What it can decide, and does:
+
+  A. IN-TREE REFERENCES. A skill naming `scripts/foo.py` or `references/bar.md` is telling
+     an agent to open that file. 20 such files do not exist. This is decidable with
+     near-zero ambiguity because the prefix set is conventional skill layout.
+
+  B. ESCAPING LINKS. A markdown link walking `../../` out of the skill directory to
+     somewhere that does not exist. 16 of these, across 6 skills, and every one points at
+     a Pi-Dev-Ops monorepo sibling — `remotion-studio/`, `app/server/`, `swarm/`, `seo/`.
+     Symlinks were one way the monorepo assumption travelled into this repo; relative
+     links were the other, and nothing measured them. This is `check-skill-portability`'s
+     escapes_repo doctrine applied to a second surface.
+
+  C. SUBSTRATE ROOTS. Every `~/`-rooted path, classified against scripts/skill-substrate.txt.
+     An UNDECLARED root fails: that is a dependency nobody decided on.
+
+What it deliberately does NOT decide, because it cannot:
+
+  - "Does this skill need a path that is missing." There are ~1,700 path-shaped tokens in
+    this corpus. `pi-seo-scanner` is 110 lines of pure doctrine with zero runtime
+    dependencies and names nine filenames inside a FALSE-POSITIVE-PATTERNS TABLE. Telling
+    a read from a write from an illustration requires reading the prose. A gate that fires
+    on those is a gate someone mutes, and it takes the real findings with it.
+  - "Does this skill need an API key." Extractable, but every skill that names one already
+    documents graceful degradation. A missing key is a documented degradation, not a block.
+  - Sibling-skill dispatch. 434 backtick tokens look like skill names and name no skill;
+    the top of that list is `aria-label`, `prefers-reduced-motion` and `cta-primary`.
+    Requiring a dispatch verb nearby cuts it to 19 at roughly 40% precision. Not gateable.
+    It IS reported, because inside that noise `remotion-orchestrator` is named 18 times
+    and was deleted in ccd5943.
+
+    python3 scripts/check-skill-refs.py              # the gate
+    python3 scripts/check-skill-refs.py --report     # the un-gateable signal, exit 0
+    python3 scripts/check-skill-refs.py --self-test  # prove every check can fail
+
+Stdlib only.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "scripts" / "skill-refs-manifest.txt"
+SUBSTRATE = ROOT / "scripts" / "skill-substrate.txt"
+
+# Conventional skill-layout directories. `lib/` is deliberately absent: two skills cite a
+# `lib/...` path belonging to a DIFFERENT codebase in worked examples (adversarial-review
+# quotes `lib/auth-secret.ts` from a review it performed elsewhere; ai-website-generate
+# cites Synthex source under a Provenance heading). Adding `lib` costs two false positives
+# and buys nothing.
+CONV = ("scripts", "references", "assets", "install", "tests", "templates",
+        "fixtures", "examples", "hooks", "schemas", "prompts")
+
+REF_RX = re.compile(r"[`\"'(]((?:%s)/[A-Za-z0-9._/-]+\.[A-Za-z0-9]+)[`\"')]" % "|".join(CONV))
+LINK_RX = re.compile(r"\]\(([^)\s]+)\)")
+# Roots with spaces in them are real here — `~/2nd Brain` (the Obsidian vault) and
+# `~/Fabel Prompt Engineer` — and they are written three ways: plain, `$HOME`-prefixed, and
+# shell-escaped as `~/2nd\ Brain`. But a naive "<word> <word>" rule swallowed the next token
+# of a shell command: `git -C ~/.claude log` produced a root called "~/.claude log", and
+# `~/skills-library add` another.
+#
+# The rule that separates them: a space continues the root only when the following word is
+# CAPITALISED. Directory names in this estate are capitalised; the shell verbs that follow a
+# path — log, add, commit, status — are not. Controls for both directions are in self_test.
+HOME_RX = re.compile(r"(?:~|\$HOME)/([A-Za-z0-9._-]+(?:(?:\\ | )[A-Z][A-Za-z0-9._-]*)*)")
+# `~/...` appears in prose as an ellipsis, not a directory. A root that is only dots is
+# never a real path.
+DOTS_ONLY = re.compile(r"^\.+$")
+DISPATCH_RX = re.compile(r"(dispatch|invoke|call|hands off to|delegate|route to|spawn)", re.I)
+SKILLNAME_RX = re.compile(r"`([a-z][a-z0-9]*(?:-[a-z0-9]+){1,4})`")
+
+
+class Finding:
+    __slots__ = ("kind", "skill", "target", "note")
+
+    def __init__(self, kind, skill, target, note=""):
+        self.kind, self.skill, self.target, self.note = kind, skill, target, note
+
+    def key(self):
+        return f"{self.kind} {self.skill} {self.target}"
+
+    def __repr__(self):
+        return self.key() + (f"  ({self.note})" if self.note else "")
+
+
+def discover_skills(root: Path) -> list[Path]:
+    """Every directory under skills/ carrying a SKILL.md.
+
+    Uses the filesystem rather than git so a skill added-but-not-committed is still seen —
+    the moment a contributor is deciding, which is when the check is worth something.
+    """
+    d = root / "skills"
+    return sorted(p for p in d.iterdir() if p.is_dir() and (p / "SKILL.md").exists())
+
+
+def body_of(skill_dir: Path) -> str:
+    return (skill_dir / "SKILL.md").read_text(encoding="utf-8", errors="replace")
+
+
+def extract_refs(body: str) -> set[str]:
+    return set(REF_RX.findall(body))
+
+
+def resolve_ref(skill_dir: Path, root: Path, ref: str) -> bool:
+    """Skill-relative first, then repo root.
+
+    The dual root is real, not defensive: `session-handoff` and `resume-from-handoff` both
+    name `scripts/handoff-loop.sh`, which lives at the repo root, not inside those skills.
+    """
+    return (skill_dir / ref).exists() or (root / ref).exists()
+
+
+def extract_links(body: str) -> list[str]:
+    out = []
+    for tgt in LINK_RX.findall(body):
+        if tgt.startswith(("http://", "https://", "#", "mailto:", "<")):
+            continue
+        out.append(tgt)
+    return out
+
+
+def check_refs(skills: list[Path], root: Path) -> list[Finding]:
+    findings = []
+    for sd in skills:
+        body = body_of(sd)
+        for ref in sorted(extract_refs(body)):
+            if not resolve_ref(sd, root, ref):
+                findings.append(Finding("missing", sd.name, ref))
+        for tgt in sorted(set(extract_links(body))):
+            if not tgt.startswith("../"):
+                continue  # in-skill links are covered by `missing` above
+            if (sd / tgt).resolve().exists():
+                continue  # a legal cross-skill or repo-root link
+            findings.append(Finding("offsite", sd.name, tgt))
+    return findings
+
+
+def parse_substrate(path: Path) -> tuple[dict[str, str], list[str]]:
+    """-> ({root: kind}, errors). Mirrors parse_manifest in the sibling checkers."""
+    roots, errors = {}, []
+    if not path.exists():
+        return {}, [f"{path.name} is missing — nothing declares which roots are expected"]
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        decl, _, comment = line.partition("#")
+        parts = decl.split(None, 1)
+        if len(parts) != 2 or parts[0] not in ("self", "external", "runtime"):
+            errors.append(f"{path.name}:{n}: expected `self|external|runtime <root>  # why`")
+            continue
+        kind, root = parts[0], parts[1].strip()
+        if not comment.strip():
+            errors.append(f"{path.name}:{n}: `{root}` has no reason.")
+        # Strip the prefix, not the characters. `"~/Home".lstrip("$HOME/")` removes the
+        # leading H, o, m and e and yields "ome" — lstrip takes a character SET.
+        for prefix in ("~/", "$HOME/"):
+            if root.startswith(prefix):
+                root = root[len(prefix):]
+                break
+        roots[root] = kind
+    return roots, errors
+
+
+def check_substrate(skills: list[Path], roots: dict[str, str]) -> tuple[list[Finding], dict]:
+    """Classify every ~/-rooted reference. Undeclared is the failure; declared is data."""
+    findings, tally = [], {"self": set(), "external": {}, "runtime": set()}
+    for sd in skills:
+        body = body_of(sd)
+        for root in sorted({r.replace("\\ ", " ") for r in HOME_RX.findall(body)}):
+            if DOTS_ONLY.match(root):
+                continue
+            kind = roots.get(root)
+            if kind is None:
+                findings.append(Finding("undeclared-root", sd.name, "~/" + root))
+            elif kind == "self":
+                tally["self"].add(sd.name)
+            elif kind == "external":
+                tally["external"].setdefault(root, set()).add(sd.name)
+            else:
+                tally["runtime"].add(sd.name)
+        if ".harness/" in body:
+            tally["runtime"].add(sd.name)
+    return findings, tally
+
+
+def parse_manifest(path: Path) -> tuple[dict[str, str], list[str]]:
+    declared, errors = {}, []
+    if not path.exists():
+        return {}, [f"{path.name} is missing — nothing records which promises are broken"]
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        decl, _, comment = line.partition("#")
+        parts = decl.split()
+        if len(parts) != 3 or parts[0] not in ("missing", "offsite"):
+            errors.append(f"{path.name}:{n}: expected `missing|offsite <skill> <target>  # why`")
+            continue
+        if not comment.strip():
+            errors.append(f"{path.name}:{n}: `{parts[1]} {parts[2]}` has no reason. "
+                          f"A broken promise is only allowed to stand if somebody said why.")
+        key = " ".join(parts)
+        if key in declared:
+            errors.append(f"{path.name}:{n}: declared twice")
+        declared[key] = comment.strip()
+    return declared, errors
+
+
+def check_declarations(findings: list[Finding], declared: dict[str, str]) -> list[str]:
+    """Undeclared findings fail. So do declarations that no longer apply.
+
+    The second half is the one that gets skipped, and it is what stops an exception list
+    rotting into a list of everything anyone found inconvenient.
+    """
+    problems = []
+    live = {f.key() for f in findings}
+    for f in findings:
+        if f.key() not in declared:
+            problems.append(
+                f"UNDECLARED: {f.kind} {f.skill} -> {f.target}\n"
+                f"    The SKILL.md tells an agent to open this and it is not there. Fix it, "
+                f"or add `{f.key()}  # <why>` to {MANIFEST.name}.")
+    for key in sorted(declared):
+        if key not in live:
+            problems.append(
+                f"FIXED BUT STILL DECLARED: {key}\n"
+                f"    This resolves now. Drop the line so the count of broken skills stays true.")
+    return problems
+
+
+def report(skills: list[Path], root: Path) -> None:
+    """The un-gateable signal. Printed for a human; never fails a build."""
+    known = {p.name for p in skills} | {p.name for p in (root / "skills").iterdir() if p.is_dir()}
+    absent: dict[str, set[str]] = {}
+    for sd in skills:
+        body = body_of(sd)
+        for line in body.splitlines():
+            if not DISPATCH_RX.search(line):
+                continue
+            for tok in SKILLNAME_RX.findall(line):
+                if tok not in known:
+                    absent.setdefault(tok, set()).add(sd.name)
+    print("\n--- REPORT (not a gate; precision is roughly 40%, read it with that in mind) ---")
+    print("Names that look like a skill, appear beside a dispatch verb, and match no skill:")
+    for tok, users in sorted(absent.items(), key=lambda kv: -len(kv[1])):
+        print(f"  {tok:34} named by {len(users)}: {', '.join(sorted(users)[:4])}"
+              + (" …" if len(users) > 4 else ""))
+    if not absent:
+        print("  (none)")
+
+
+def self_test() -> int:
+    """Every check must fire on a bad input AND stay silent on a good one.
+
+    Without the second half a checker that returned a finding for every input would
+    satisfy each positive control and fail every real build.
+    """
+    import shutil
+    import tempfile
+    failed = 0
+
+    def expect(name, ok):
+        nonlocal failed
+        print(f"{'ok  ' if ok else 'FAIL'}  {name}")
+        failed += 0 if ok else 1
+
+    d = Path(tempfile.mkdtemp(prefix="skill-refs-"))
+    try:
+        (d / "skills" / "good").mkdir(parents=True)
+        (d / "skills" / "good" / "scripts").mkdir()
+        (d / "skills" / "good" / "scripts" / "run.py").write_text("x")
+        (d / "skills" / "good" / "SKILL.md").write_text(
+            "---\nname: good\ndescription: d\n---\nRun `scripts/run.py`.\n")
+        (d / "skills" / "bad").mkdir(parents=True)
+        (d / "skills" / "bad" / "SKILL.md").write_text(
+            "---\nname: bad\ndescription: d\n---\nRun `scripts/gone.py`.\n"
+            "See [it](../../elsewhere/thing.ts).\nReads `~/Undeclared/x`.\n")
+
+        skills = discover_skills(d)
+        expect("both fixtures are discovered", len(skills) == 2)
+
+        found = check_refs(skills, d)
+        expect("a broken in-tree reference is caught",
+               any(f.kind == "missing" and f.target == "scripts/gone.py" for f in found))
+        expect("an unresolved escaping link is caught",
+               any(f.kind == "offsite" and "elsewhere" in f.target for f in found))
+        expect("a reference that RESOLVES produces nothing",
+               not any(f.skill == "good" for f in found))
+
+        # The negative control that separates "fires correctly" from "fires always".
+        clean = check_refs([p for p in skills if p.name == "good"], d)
+        expect("a clean skill produces no findings at all", clean == [])
+
+        roots = {"Undeclared2": "external", ".claude": "self"}
+        sub_found, _ = check_substrate(skills, roots)
+        expect("an undeclared ~/ root is caught",
+               any(f.kind == "undeclared-root" and f.target == "~/Undeclared" for f in sub_found))
+        sub_ok, _ = check_substrate(skills, {"Undeclared": "external", ".claude": "self"})
+        expect("a declared ~/ root is not reported",
+               not any(f.kind == "undeclared-root" for f in sub_ok))
+
+        # ~/.claude is this repo. Reporting it missing would flag 203 fine references.
+        (d / "skills" / "selfref").mkdir(parents=True)
+        (d / "skills" / "selfref" / "SKILL.md").write_text(
+            "---\nname: selfref\ndescription: d\n---\nAt `~/.claude/skills/x`.\n")
+        sr, _ = check_substrate(discover_skills(d), {".claude": "self"})
+        expect("a ~/.claude reference is NOT reported as a missing dependency",
+               not any(f.skill == "selfref" for f in sr))
+
+        # The root extractor, both directions. These are the subtleties that silently
+        # break: a shell verb after a path looks exactly like a second path segment.
+        def root_of(text):
+            return {r.replace("\\ ", " ") for r in HOME_RX.findall(text)}
+        for text, want in [
+            ("git -C ~/.claude log --oneline", {".claude"}),
+            ("~/skills-library add -A", {"skills-library"}),
+            ("read ~/2nd Brain/Wiki/index.md", {"2nd Brain"}),
+            ("read ~/2nd\\ Brain/Wiki/index.md", {"2nd Brain"}),
+            ("$HOME/2nd Brain/x", {"2nd Brain"}),
+            ("~/Fabel Prompt Engineer/scripts/x.py", {"Fabel Prompt Engineer"}),
+            ("~/Pi-Dev-Ops/marketing-studio/templates", {"Pi-Dev-Ops"}),
+        ]:
+            expect(f"root extraction: {text!r} -> {sorted(want)}", root_of(text) == want)
+
+        f = Finding("missing", "bad", "scripts/gone.py")
+        expect("an undeclared finding fails", check_declarations([f], {}) != [])
+        expect("a declared finding passes",
+               check_declarations([f], {f.key(): "why"}) == [])
+        expect("a stale declaration fails",
+               any("FIXED BUT STILL DECLARED" in p
+                   for p in check_declarations([], {"missing x y": "why"})))
+
+        m = d / "m.txt"
+        m.write_text("missing a b\n")
+        _, errs = parse_manifest(m)
+        expect("a declaration with no reason is rejected",
+               any("no reason" in e for e in errs))
+        m.write_text("missing a b  # why\nmissing a b  # again\n")
+        _, errs = parse_manifest(m)
+        expect("a duplicate declaration is rejected", any("twice" in e for e in errs))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+    print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
+    return 1 if failed else 0
+
+
+def main(argv: list[str]) -> int:
+    if "--self-test" in argv:
+        return self_test()
+
+    skills = discover_skills(ROOT)
+    roots, sub_errors = parse_substrate(SUBSTRATE)
+    declared, man_errors = parse_manifest(MANIFEST)
+
+    findings = check_refs(skills, ROOT)
+    sub_findings, tally = check_substrate(skills, roots)
+    findings += sub_findings
+
+    # State the denominator. A clean verdict with no count is worthless — the estate's own
+    # dead-checks doctrine, and the reason check-skill-portability prints DRIFT NOT CHECKED.
+    print(f"scanned {len(skills)} skills carrying a SKILL.md")
+    ext = tally["external"]
+    print(f"  substrate: {len(tally['self'])} reference this repo's own checkout path; "
+          f"{sum(len(v) for v in ext.values())} references reach {len(ext)} external root(s); "
+          f"{len(tally['runtime'])} touch .harness/ runtime state")
+    for root in sorted(ext, key=lambda r: -len(ext[r])):
+        print(f"    ~/{root:22} needed by {len(ext[root])} skill(s)")
+
+    if "--report" in argv:
+        report(skills, ROOT)
+        return 0
+
+    problems = sub_errors + man_errors + check_declarations(findings, declared)
+    kinds = {}
+    for f in findings:
+        kinds[f.kind] = kinds.get(f.kind, 0) + 1
+    print(f"  references: {kinds.get('missing', 0)} named-but-absent, "
+          f"{kinds.get('offsite', 0)} unresolved escaping link(s), "
+          f"{kinds.get('undeclared-root', 0)} undeclared root(s)")
+
+    if problems:
+        print("\nREFERENCE INTEGRITY FAILED:\n")
+        for p in problems:
+            print("  " + p)
+        return 1
+    print(f"\nEvery file these {len(skills)} skills name either exists, or is declared in "
+          f"{MANIFEST.name} with a reason.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

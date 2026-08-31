@@ -53,10 +53,37 @@ def tracked_symlinks(repo: Path = REPO) -> dict[str, str]:
     return links
 
 
+def t0_the_reader_works_on_a_repo_that_has_one() -> None:
+    """Positive control for tracked_symlinks(), replacing an assertion that is about to
+    become a false alarm.
+
+    t1 used to assert `links` was non-empty, on the reasoning that finding none meant the
+    reader was broken. That held while the repo carried ~145 tracked symlinks. On
+    31/08/2026, 132 were vendored into the repo as real files and 13 remain — and when
+    those 13 are resolved too, a healthy repo will legitimately have zero, and t1 would
+    fail with "the check is broken, not the repo" while the repo was perfect.
+
+    So prove the reader works the only way that stays true at zero: build a throwaway repo
+    with a symlink in it and require the reader to find it.
+    """
+    import os
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        repo = Path(d)
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / "real.txt").write_text("x")
+        os.symlink("real.txt", repo / "link.txt")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True,
+                       capture_output=True)
+        found = tracked_symlinks(repo)
+    assert found == {"link.txt": "real.txt"}, (
+        f"tracked_symlinks() could not see a symlink in a repo that provably has one — "
+        f"the reader is broken, so t1's and t2's greens mean nothing. got={found}")
+
+
 def t1_no_absolute_targets() -> None:
     """THE GATE. No tracked symlink may point at an absolute path."""
     links = tracked_symlinks()
-    assert links, "t1: found no tracked symlinks at all — the check is broken, not the repo"
 
     absolute = {p: t for p, t in links.items() if t.startswith("/")}
     if absolute:
@@ -83,7 +110,8 @@ def t2_no_other_machines_home() -> None:
         + "\n".join(f"    {p} -> {t}" for p, t in sorted(foreign.items())))
 
 
-TESTS = (t1_no_absolute_targets, t2_no_other_machines_home)
+TESTS = (t0_the_reader_works_on_a_repo_that_has_one,
+         t1_no_absolute_targets, t2_no_other_machines_home)
 
 
 def main() -> int:

@@ -1,0 +1,160 @@
+name: estate-checks
+
+# WHY THIS EXISTS SEPARATELY FROM enforcement-loop.yml.
+#
+# enforcement-loop.yml runs five checks behind a `paths:` filter. That filter is a bet
+# about where a fault can appear, and this repo keeps losing that bet — the same
+# deny-all-plus-allowlist mistake its own .gitignore documents ELEVEN separate times,
+# each written up after the fact, none of them producing a check that would catch the
+# twelfth.
+#
+# The measurement that prompted this file (2026-08-31): the repo holds 32 test suites.
+# Workflows referenced 4. The other 28 ran nowhere, and thirteen of them PASS — they
+# had simply never been executed by anything but a person remembering to. That is not
+# a coverage gap anyone chose; it is a gap nobody could see, because nothing anywhere
+# recorded which suites CI was supposed to run.
+#
+# This workflow therefore has NO `paths:` filter and does not name test files. It runs
+# a discovery pass against a checked-in manifest, and a suite that exists on disk
+# without a manifest entry fails the build.
+#
+# It deliberately overlaps enforcement-loop.yml on a few suites. That workflow gates
+# the installer and reviewer contracts on the paths that touch them and also covers the
+# Windows leg on windows-latest, which this one does not; this one guarantees that
+# EVERY declared suite runs on EVERY change. Duplicated seconds of runner time are a
+# better trade than a suite that runs only when a path filter happens to match.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# No `paths:` filter, on purpose. Every filter is a bet about where a fault can
+# appear, and every one of these faults appeared somewhere nobody predicted.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: estate-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # gitignore-coverage compares the working tree against git's index and
+          # against origin/main. A shallow clone hides history it needs.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+
+      # PowerShell. pwsh is PREINSTALLED on ubuntu-latest, so this step asserts its
+      # presence rather than installing it — `powershell` is not an Ubuntu apt package,
+      # and an install line that always fails would read as tolerated breakage.
+      #
+      # What it buys, stated precisely, because the previous version of this comment
+      # overclaimed: test_fleet.py hands the Windows payloads to PowerShell's OWN parser
+      # and EXECUTES the runtime probes (Get-Command is cross-platform). It does NOT
+      # execute CAPACITY_PS — Get-CimInstance Win32_ComputerSystem is Windows-only, so
+      # whether that payload returns real numbers is still only provable on Windows.
+      # The syntax half is the half that shipped broken twice, both times rendering as
+      # "node unreachable" and indistinguishable from a switched-off machine, and the
+      # only check standing against it was a substring grep that the literal string
+      # "FLEETCORES FLEETMEM FLEETLOAD" satisfied.
+      #
+      # Failing rather than warning is deliberate: without pwsh those tests SKIP, and a
+      # skip that nobody reads is how the payload stayed unverified in the first place.
+      - name: Assert PowerShell is present (the Windows payload tests skip without it)
+        run: |
+          command -v pwsh || {
+            echo "::error title=pwsh missing::The Windows payload tests would SKIP." \
+                 "A skip is not a pass — the probe that shipped broken twice would go" \
+                 "unverified again."
+            exit 1
+          }
+          pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
+
+      # zsh, so estate-sync's suite runs its zsh-backed tests instead of ERRORING on a
+      # missing interpreter. Those errors are a platform gap rendering as failure — the
+      # exact class this repo keeps paying for — and the suite that guards the sync bus
+      # was committing it: 15 of 22 tests read as breakage on any host without zsh.
+      # `apt-get update` is allowed to fail: a third-party PPA that has gone 403 must not
+      # decide whether this repo's tests run.
+      - name: Install zsh (estate-sync's suite shells out to it)
+        run: |
+          sudo apt-get update -qq || echo "::warning::apt-get update was not clean"
+          sudo apt-get install -y --no-install-recommends zsh
+          zsh --version
+
+      # THE MANIFEST GATE, AND THE REASON THIS WORKFLOW EXISTS.
+      # The first draft of this file named six suites by path. FOUR OF THEM DID NOT
+      # EXIST on this branch — they were written on sibling branches that had not
+      # merged — so it would have been red on its first run for reasons unrelated to
+      # any code. Worse, it was silently incomplete: this repo holds 32 test suites and
+      # CI ran 4, with 28 unrun and nothing recording that. Thirteen of the 28 pass
+      # today and had never been executed by anything but a person remembering to.
+      #
+      # So the runner discovers every test_*.py and checks it against a manifest that
+      # states, for each one, run or skip-and-why. A suite on disk that the manifest
+      # does not mention FAILS. Adding a test now forces a decision about whether CI
+      # runs it. Same shape as .gitignore's deny-all + allowlist, which that file's own
+      # comments record getting wrong eleven times.
+      # PyYAML. senior-harness parses workflow YAML SEMANTICALLY to verify action
+      # references, and without the library it reports SH-SUPPLY-005 "Semantic CI YAML
+      # verification is unavailable" as FAILED — correctly, because it cannot see what it
+      # is meant to check. That is a check behaving well, not a check to silence: with
+      # --fail-on failed it exits 1 rather than passing a scan it could not run.
+      #
+      # It never surfaced before because enforcement-loop.yml does not run this suite —
+      # senior-harness was one of the 28 suites that ran nowhere. The manifest runner
+      # wiring it in is what exposed it, on its first ever CI execution.
+      #
+      # Reproduced locally with `python3 -S` to drop site-packages: exit 1, one FAILED
+      # finding, SH-SUPPLY-005. With PyYAML present: exit 0, 14 UNPROVEN, 0 FAILED.
+      - name: Install PyYAML (senior-harness parses workflow YAML semantically)
+        run: |
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
+          python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+
+      # SKILL PORTABILITY. 145 of 360 entries in skills/ were tracked symlinks pointing
+      # outside the repo. They resolved on the MacBook and nowhere else — and on Windows
+      # git checks a symlink out as a plain TEXT FILE containing the target path unless
+      # core.symlinks is on, so the skill appeared to exist and contained one line of
+      # nonsense. bootstrap.sh:108 printed "unavailable on this machine" and continued.
+      # 132 are now vendored; the remaining 13 are declared with reasons. A new
+      # undeclared escape fails here.
+      - name: Skill portability self-test (prove the check can fail)
+        run: python3 scripts/check-skill-portability.py --self-test
+
+      - name: Every skill exists on every machine that clones this repo
+        run: python3 scripts/check-skill-portability.py
+
+      - name: Manifest coverage self-test (prove the check can fail)
+        run: python3 scripts/run-estate-checks.py --self-test
+
+      - name: Run every suite the manifest declares
+        run: python3 scripts/run-estate-checks.py
+
+      # A suite that cannot fail is a green light wired to nothing. This sabotages the
+      # code under test and REQUIRES each suite to go red through the specific test that
+      # owns that regression. It is also the check that caught the receipt-gate port
+      # disarming its own control within minutes of it being written.
+      # REFERENCE INTEGRITY. A SKILL.md naming a file is telling an agent to open it;
+      # when the file is absent the skill does not error, it silently does less than it
+      # says. Vendoring brought 132 SKILL.md files and left their neighbourhood in the
+      # Pi-Dev-Ops monorepo, so 36 such promises are currently unkeepable — each declared
+      # in scripts/skill-refs-manifest.txt with which of the three forms it is. A NEW
+      # broken reference, or a declaration that has quietly been fixed, fails here.
+      - name: Skill reference self-test (prove the check can fail)
+        run: python3 scripts/check-skill-refs.py --self-test
+
+      - name: Every file a skill names either exists or is declared
+        run: python3 scripts/check-skill-refs.py
+
+      - name: Positive control — prove the suites can fail
+        run: python3 skills/enforcement-loop/install/positive_control.py

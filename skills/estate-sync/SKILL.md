@@ -23,18 +23,25 @@ Trunk-based: main only; a repo sitting on a feature branch is fetched but never 
 - **Completion criterion:** `~/.claude/logs/estate-sync.log` shows an `ok: in sync`
   line within 15 minutes of install.
 
-## Publishing is gated (16/08/2026)
+## Publishing is gated (16/08/2026 Windows, 31/08/2026 macOS)
 
 `origin` (CleanExpo/skills-library) is a **public** repo, and until 16/08/2026 the timer ran
 `git add .` and published whatever was on disk — third-party edits included (proof: `aac5efe`,
-a `skills/session-handoff/SKILL.md` edit an agent had deliberately not committed). The Windows
-timer can no longer commit anything it was not explicitly given a receipt for.
+a `skills/session-handoff/SKILL.md` edit an agent had deliberately not committed). **Neither
+timer can now commit anything it was not explicitly given a receipt for.** The gate landed on
+Windows on 16/08 and on macOS on 31/08; for those fifteen days the Mac Mini could still publish
+ungated work to the same public repo, and the suite carried four tests that failed against
+`estate-sync.sh` the whole time rather than skipping, so the hole could not render green.
 
 - **Pull is ungated and unchanged.** `skills/`, `agents/` and everything else still arrive from
   origin every cycle. Only the unattended *push* is gated.
 - **To publish**, name the files yourself:
-  `powershell -File ~/.claude/skills/estate-sync/scripts/estate-sync.ps1 -Receipt -Path skills/a/SKILL.md,agents/b.md`
-  → writes `.estate-sync-receipt` (path + sha256, untracked). The next cycle commits exactly
+  - macOS/Linux: `zsh ~/.claude/skills/estate-sync/scripts/estate-sync.sh --receipt skills/a/SKILL.md agents/b.md`
+  - Windows: `powershell -File ~/.claude/skills/estate-sync/scripts/estate-sync.ps1 -Receipt -Path skills/a/SKILL.md,agents/b.md`
+
+  (POSIX takes space-separated paths, PowerShell a comma-separated `-Path` — that is
+  `powershell -File`'s argument handling, not a difference of opinion.) Either writes
+  `.estate-sync-receipt` (path + sha256, untracked). The next cycle commits exactly
   those files, then deletes the receipt. One-shot, expires after 1h, and a file whose content
   changed after signing is refused — a receipt authorises a *version*, not a filename.
 - **Everything else is refused by name in the log**, never committed: `REFUSED: <path> (reason)`.
@@ -44,8 +51,15 @@ timer can no longer commit anything it was not explicitly given a receipt for.
   the enforcement-script dirs, and `skills/estate-sync/scripts/` itself. Commit those by hand.
 - **Every push is secret-scanned** against the diff it is about to publish; one hit refuses the
   whole push (exit 1) and logs the pattern name and file, never the value.
-- ⚠️ `estate-sync.sh` (macOS/Mac Mini) has **not** received this gate yet — that machine can
-  still publish ungated work to the same public repo.
+- **Both implementations are now behaviourally identical** and share one suite
+  (`test_estate_sync.py`, 26 tests) which runs the POSIX script on macOS/Linux and the
+  PowerShell script on Windows. Four sabotages in
+  `skills/enforcement-loop/install/positive_control.py` require the gate's four properties —
+  receipt required, receipt content-bound, never-sync defence, secret scan — each to turn its
+  own named test red.
+- **What changes for you day to day:** an edit no longer publishes itself. Write the receipt,
+  or the next cycle logs `REFUSED: <path> (no gate receipt - no receipt present)` and the file
+  stays local indefinitely. That is the intended steady state, not a fault.
 
 ## Health check / troubleshooting
 

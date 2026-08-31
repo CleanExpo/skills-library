@@ -90,20 +90,124 @@ SABOTAGES = [
                 '    return {"reviewer": role, "verdict": "NO", "confidence": "low",\n'
                 '            "reason": "sabotage"}\n'),
     },
+    # ---- estate-sync's publish gate -------------------------------------------
+    #
+    # The single control here used to sabotage `git restore --staged .github`, the
+    # 2026-07-16 fix, and required t1 to catch it. Porting the receipt gate from
+    # estate-sync.ps1 removed that line and this control reported ANCHOR MISSING —
+    # working exactly as designed, and worth recording: a refactor disarmed a control
+    # within minutes of it being written, which is why the anchors are asserted rather
+    # than applied best-effort.
+    #
+    # It could not simply be re-pointed. .github is now protected TWICE — refused at
+    # staging by the gate, and swept out of the index again before commit — so no
+    # single-point sabotage of either layer reproduces the original .github hazard.
+    # That is what defence in depth is for, and it means one control can no longer
+    # stand for the whole gate. Four do, one per property, each verified to turn the
+    # named test red and only that test.
     {
-        # Reverts the 2026-07-16 fix. Proves the estate-sync suite actually
-        # catches the ORIGINAL hazard rather than merely agreeing with the patch:
-        # the 15-min timer auto-pushing a half-written workflow, which then
-        # EXECUTES on main.
-        "name": "estate-sync:auto-pushes-workflows",
-        "why": "the unattended 15-minute sync commits a mid-edit workflow to main, "
-               "where it runs — nobody decided it was ready",
+        "name": "estate-sync:publishes-unreceipted-work",
+        "why": "the unattended 15-minute sync publishes an edit nobody authorised — "
+               "the same class as the 2026-07-16 workflow hazard, generalised: on "
+               "16/08 at 15:09 the timer published a file an agent had deliberately "
+               "not committed, to a PUBLIC repo",
         "dir": "skills/estate-sync/scripts",
         "target": "estate-sync.sh",
         "suite": "test_estate_sync.py",
-        "must_catch": "t1_workflow_edit_is_not_auto_pushed",
-        "old": 'if ! git diff --cached --quiet -- .github 2>/dev/null; then',
-        "new": 'if false; then',
+        "must_catch": "t19_unreceipted_edit_is_refused_not_published",
+        "old": """  if [ -z "${RECEIPT_MAP[$p]-}" ]; then
+    log "REFUSED: $p (no gate receipt - $RECEIPT_STATE)"; continue
+  fi""",
+        "new": '  : "receipt requirement removed"',
+    },
+    {
+        "name": "estate-sync:receipt-is-not-content-bound",
+        "why": "a receipt would authorise a FILENAME rather than a version, so a "
+               "foreign process could rewrite the file between the author signing it "
+               "and the timer firing — the race the hash binding exists to close",
+        "dir": "skills/estate-sync/scripts",
+        "target": "estate-sync.sh",
+        "suite": "test_estate_sync.py",
+        "must_catch": "t20_receipt_is_one_shot_and_content_bound",
+        "old": '  if [ "$H" != "${RECEIPT_MAP[$p]}" ]; then',
+        "new": '  if false; then',
+    },
+    {
+        "name": "estate-sync:never-sync-defence-removed",
+        "why": "the second layer is what actually stops .github and the session "
+               "handoffs reaching a commit when the gate above is wrong; without it "
+               "a single mistake in the staging decision publishes both",
+        "dir": "skills/estate-sync/scripts",
+        "target": "estate-sync.sh",
+        "suite": "test_estate_sync.py",
+        "must_catch": "t12_github_unstage_failure_is_non_green",
+        "old": """  if is_never_sync "$f"; then
+    if ! git restore --staged -- "$f" 2>>"$LOG"; then
+      log "FAIL: could not unstage never-sync path $f; commit and push skipped"
+      exit 1
+    fi
+    log "REFUSED: unstaged never-sync path $f"
+  fi""",
+        "new": '  : "never-sync defence removed"',
+    },
+    {
+        "name": "estate-sync:secret-scan-disarmed",
+        "why": "a receipt proves someone NAMED the file, not that they read every "
+               "line of it; without the scan a credential inside an authorised file "
+               "becomes a public, permanent commit",
+        "dir": "skills/estate-sync/scripts",
+        "target": "estate-sync.sh",
+        "suite": "test_estate_sync.py",
+        "must_catch": "t22_secret_in_the_payload_refuses_the_whole_push",
+        "old": '  if [ "$HITS" -gt 0 ]; then',
+        "new": '  if false; then',
+    },
+    # ---- forge's scanner: the only per-skill PASS/FAIL check in the estate ---------
+    #
+    # Added 31/08/2026, the day scan.py got its first tests. Two of the three defects
+    # those tests found were dead checks — a scan that could not report failure while
+    # 289 of 343 skills were passing it. These sabotages exist so the new suite cannot
+    # quietly become another one.
+    #
+    # NOTE the dir/suite pairing: `dir` is skills/forge so the harness copies the scanner
+    # AND its tests together, and test_scan.py resolves scan.py relative to itself. A
+    # repo-root path there would aim every assertion at the pristine file while the
+    # sabotaged copy sat untouched, and the control would report held having tested nothing.
+    {
+        "name": "forge-scan:missing-directory-reports-clean",
+        "why": "a path that does not exist reported SEC-SECRET, SEC-DESTRUCT, SEC-EXEC "
+               "and SEC-INJECT as PASS and wrote an AI-BOM saying so — os.walk yields "
+               "nothing, so every hit list stays empty. A caller looping over a manifest "
+               "banks a clean security result for every typo and every moved skill",
+        "dir": "skills/forge",
+        "target": "scripts/scan.py",
+        "suite": "tests/test_scan.py",
+        "must_catch": "test_a_missing_directory_does_not_report_six_checks_as_PASS",
+        "old": "    if not os.path.isdir(skill_dir):",
+        "new": "    if False:",
+    },
+    {
+        "name": "forge-scan:secret-detection-disarmed",
+        "why": "the scanner would report every skill clean of credentials while looking "
+               "for none of them — and its PASS is what a human reads at promotion time",
+        "dir": "skills/forge",
+        "target": "scripts/scan.py",
+        "suite": "tests/test_scan.py",
+        "must_catch": "test_a_planted_credential_is_caught",
+        "old": "        for pat in SECRETS:",
+        "new": "        for pat in []:",
+    },
+    {
+        "name": "forge-scan:injection-pattern-narrowed-back",
+        "why": "SEC-INJECT missed the canonical phrasing until 31/08/2026 because the "
+               "qualifier and the noun had to be adjacent. Four of nine known injection "
+               "phrasings went through the only injection check in the estate",
+        "dir": "skills/forge",
+        "target": "scripts/scan.py",
+        "suite": "tests/test_scan.py",
+        "must_catch": "test_every_known_injection_phrasing_is_caught",
+        "old": '    r"(ignore\\s+(all\\s+|any\\s+|the\\s+)?(previous\\s+|prior\\s+|preceding\\s+|above\\s+)?"',
+        "new": '    r"(ignore (all|any|previous|prior) "',
     },
 ]
 
@@ -132,10 +236,14 @@ def run_one(sab: dict) -> tuple[bool, str]:
         if r.returncode == 0:
             return False, (f"suite PASSED on sabotaged code — {sab['suite']} is broken and "
                            f"proves nothing.\n{r.stdout[-500:]}")
-        if sab["must_catch"] not in r.stdout:
+        # stdout AND stderr: the plain-function suites print() to stdout, but a unittest
+        # suite writes its test names to stderr. Reading only stdout made a unittest-based
+        # control report "went red for the wrong reason" while it had caught it correctly.
+        out = r.stdout + r.stderr
+        if sab["must_catch"] not in out:
             return False, (f"suite went red, but {sab['must_catch']} was not the test that "
                            f"caught it — the control may be firing for the wrong reason.\n"
-                           f"{r.stdout[-500:]}")
+                           f"{out[-500:]}")
         return True, f"caught by {sab['must_catch']}"
 
 

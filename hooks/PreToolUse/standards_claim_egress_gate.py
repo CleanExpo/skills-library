@@ -25,10 +25,27 @@ It does not police a human posting by hand (not the risk) or a publish primitive
 outside the matcher. Ships cross-machine via install-standards-egress-gate.py.
 """
 from __future__ import annotations
-import json
-import os
-import re
-import sys
+# IMPORTS INSIDE THE EXIT-CODE GUARANTEE. This gate claims it exits 0 or 2 and
+# nothing else, including when a dependency fails to import - and until now that
+# claim was false here: an ImportError at module scope exits 1, before any handler
+# exists, and Claude Code treats a non-2 exit as a non-blocking error, so the tool
+# runs. Found by independent review at 5666f45a, which was enforcing the claim my
+# own review brief made. A module cannot wrap its own scope without reindenting
+# every line, but the imports are what the claim named, and they can be.
+try:
+    import json
+    import os
+    import re
+    import sys
+except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
+    import os as _os
+    import sys as _sys
+    try:
+        _sys.stderr.write("standards-claim-gate: BLOCKED - a dependency failed to import, "
+                          "so the gate could not load. That is not consent.\n")
+    except BaseException:
+        pass
+    _os._exit(2)
 
 # Licensed section index — top-level sections that EXIST (mirror of the owner's
 # LICENSED standards, RestoreAssist lib/standards/s520-sections.ts / s500).

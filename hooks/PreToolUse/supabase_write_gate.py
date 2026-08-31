@@ -60,15 +60,32 @@ EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
 """
 from __future__ import annotations
 
-import base64
-import json
-import os
-import re
-import shlex
-import stat
-import sys
-import time
-from pathlib import Path
+# IMPORTS INSIDE THE EXIT-CODE GUARANTEE. This gate claims it exits 0 or 2 and
+# nothing else, including when a dependency fails to import - and until now that
+# claim was false here: an ImportError at module scope exits 1, before any handler
+# exists, and Claude Code treats a non-2 exit as a non-blocking error, so the tool
+# runs. Found by independent review at 5666f45a, which was enforcing the claim my
+# own review brief made. A module cannot wrap its own scope without reindenting
+# every line, but the imports are what the claim named, and they can be.
+try:
+    import base64
+    import json
+    import os
+    import re
+    import shlex
+    import stat
+    import sys
+    import time
+    from pathlib import Path
+except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
+    import os as _os
+    import sys as _sys
+    try:
+        _sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
+                          "so the gate could not load. That is not consent.\n")
+    except BaseException:
+        pass
+    _os._exit(2)
 
 # Read-only Supabase MCP tools. Anything not named here is denied.
 READ_TOOLS = frozenset({

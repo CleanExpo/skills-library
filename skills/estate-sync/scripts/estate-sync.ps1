@@ -21,6 +21,37 @@ param(
   [string[]]$Path = @()
 )
 $ErrorActionPreference = 'Continue'
+
+# WHY THIS HELPER EXISTS (31/08/2026). With $ErrorActionPreference = 'Continue', a
+# failing Get-FileHash writes an error and CARRIES ON: the enclosing statement is
+# skipped and the loop keeps going. Both call sites were
+# `(Get-FileHash ... -LiteralPath $full).Hash.ToLower()`, so on failure the append or
+# the comparison silently did not happen and nothing recorded that.
+#
+# Observed on windows-latest: the receipt writer printed "receipt written for 1
+# path(s)" and exited 0 while writing a receipt containing ONLY its two comment lines
+# and no hash at all. Separately, the gate logged "content changed after the receipt
+# was written" for a file nobody had touched (t22, failing on main since before this
+# change) - the same null hash, compared and found unequal.
+#
+# The trigger is a separator mismatch: $rel is normalised to FORWARD slashes because
+# the receipt must match `git status` output, and Join-Path then produces a mixed
+# path like D:\a\estate\skills/demo/NEW.md. Callers now hand this helper a natively
+# separated path, and a hash that cannot be computed is an error, never a silent skip.
+function Get-Sha256OrFail($fullPath, $label) {
+  $result = Get-FileHash -Algorithm SHA256 -LiteralPath $fullPath -ErrorAction SilentlyContinue
+  if ($null -eq $result -or [string]::IsNullOrEmpty($result.Hash)) {
+    return $null
+  }
+  return $result.Hash.ToLower()
+}
+
+# Receipt entries carry forward slashes (git's shape); the filesystem wants the native
+# separator. On Linux and macOS this is a no-op, which is why the fix is testable under
+# pwsh here as well as on Windows.
+function Get-NativePath($repoRoot, $relPath) {
+  return Join-Path $repoRoot ($relPath -replace '/', [System.IO.Path]::DirectorySeparatorChar)
+}
 # Test-only override. Task Scheduler never sets this, so production is unchanged.
 $repo = if ($env:ESTATE_SYNC_REPO) { $env:ESTATE_SYNC_REPO } else { Join-Path $env:USERPROFILE '.claude' }
 $logDir = Join-Path $repo 'logs'
@@ -118,19 +149,35 @@ if ($Receipt) {
   $bad = $false
   foreach ($p in $Path) {
     $rel = ($p -replace '\\', '/') -replace '^\./', ''
-    $full = Join-Path $repo $rel
+    $full = Get-NativePath $repo $rel
     if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
       Write-Output "REFUSED to receipt (not a file): $rel"; $bad = $true; continue
     }
     if (IsNeverSync $rel) {
       Write-Output "REFUSED to receipt (never-sync path): $rel"; $bad = $true; continue
     }
-    $lines += "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -LiteralPath $full).Hash.ToLower(), $rel
+    $hash = Get-Sha256OrFail $full $rel
+    if ($null -eq $hash) {
+      Write-Output "REFUSED to receipt (could not hash): $rel"; $bad = $true; continue
+    }
+    $lines += "{0}  {1}" -f $hash, $rel
   }
   # Fail closed: a partial receipt would silently publish the subset that passed while the
   # author believes the whole set was refused.
   if ($bad) { Write-Output 'no receipt written'; Log 'REFUSED: receipt request rejected; no receipt written'; exit 1 }
   Set-Content -LiteralPath $receiptFile -Value $lines -Encoding UTF8
+  # Read it back. The failure this catches actually happened: "receipt written for 1
+  # path(s)" printed over a file with no hash line in it. A success message that has
+  # not been checked against the artefact is the whole fault class this repo keeps
+  # paying for, and the writer is not exempt from it.
+  $written = @(Get-Content -LiteralPath $receiptFile -ErrorAction SilentlyContinue |
+               Where-Object { $_ -and -not ($_.TrimStart([char]0xFEFF).Trim().StartsWith('#')) })
+  if ($written.Count -ne $Path.Count) {
+    Remove-Item -LiteralPath $receiptFile -Force -ErrorAction SilentlyContinue
+    Write-Output ("FAILED to write receipt: expected {0} entr(ies), the file holds {1}. No receipt written." -f $Path.Count, $written.Count)
+    Log ("FAIL: receipt write verification failed ({0} expected, {1} present); receipt removed" -f $Path.Count, $written.Count)
+    exit 1
+  }
   $named = ($Path -join ', ')
   Write-Output "receipt written for $($Path.Count) path(s): $named"
   Log "receipt written for $($Path.Count) path(s): $named"
@@ -225,9 +272,14 @@ foreach ($line in @(git status --porcelain -uall 2>> $log)) {
   if ($p.StartsWith('"') -and $p.EndsWith('"')) { $p = $p.Substring(1, $p.Length - 2) }
   if (IsNeverSync $p) { Log "REFUSED: $p (never-sync path - this timer must not publish it)"; continue }
   if (-not $receiptEntries.ContainsKey($p)) { Log "REFUSED: $p (no gate receipt - $receiptState)"; continue }
-  $full = Join-Path $repo $p
+  $full = Get-NativePath $repo $p
   if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { Log "REFUSED: $p (receipted but not a readable file)"; continue }
-  $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $full).Hash.ToLower()
+  $h = Get-Sha256OrFail $full $p
+  if ($null -eq $h) {
+    # Distinguish "could not read it" from "it changed". Reporting the second for the
+    # first is what sent t22 chasing a content change nobody had made.
+    Log "REFUSED: $p (could not compute its hash - NOT a content change)"; continue
+  }
   if ($h -ne $receiptEntries[$p]) { Log "REFUSED: $p (content changed after the receipt was written)"; continue }
   $toStage += $p
 }

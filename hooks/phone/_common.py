@@ -122,11 +122,21 @@ def backend_password() -> str:
 
 
 def _load_state() -> dict:
+    """Always a dict. Valid JSON of the wrong SHAPE is not a state file.
+
+    This returned whatever json.loads produced, so a state.json containing `[]`
+    handed callers a list and the very next `state.get("token")` raised
+    AttributeError. state.json is attacker-writable and the caller is an approval
+    gate whose non-2 exit lets the L3 call run, so the wrong shape was a
+    fail-open. Same defect as the unreadable-payload and non-object-response
+    fixes, on the persisted-state side. Found by independent review at 1b083a1c.
+    """
     if STATE_FILE.is_file():
         try:
-            return json.loads(STATE_FILE.read_text())
+            parsed = json.loads(STATE_FILE.read_text())
         except Exception:
             return {}
+        return parsed if isinstance(parsed, dict) else {}
     return {}
 
 
@@ -144,7 +154,12 @@ def get_token() -> str | None:
     state = _load_state()
     tok = state.get("token")
     exp = state.get("token_exp", 0)
-    if tok and exp > time.time() + 60:
+    # `exp > time.time() + 60` raised TypeError on {"token_exp": "never"} -- and
+    # on None, [] or {}. A cached token whose expiry cannot be compared is not a
+    # valid cached token; treat it as absent and re-login rather than raise.
+    if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp != exp:
+        exp = 0
+    if isinstance(tok, str) and tok and exp > time.time() + 60:
         return tok
 
     pw = backend_password()

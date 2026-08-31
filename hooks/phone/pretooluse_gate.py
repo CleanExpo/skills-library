@@ -14,6 +14,13 @@ returned 1 for it. Every refusal here returns 2:
     denied / expired / timeout   -> 2   the call is blocked
     backend unreachable          -> 2   the call is blocked
     payload unreadable           -> 2   the call is blocked
+    ANYTHING ELSE                -> 2   the call is blocked
+
+That last line is the invariant, and it is enforced structurally at the
+entrypoint rather than restated at each return: **this process exits 0 or 2 and
+nothing else.** Every other exit code is a non-blocking error under the Claude
+Code hook contract, which means a crashing gate is an approving gate. See the
+comment on the __main__ guard below, and hooks/phone/test_gate_exit_code_class.py.
 
 The whole point is to not run a destructive op without user consent.
 
@@ -29,16 +36,6 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _common import (  # noqa: E402
-    POLL_INTERVAL,
-    TIMEOUT_S,
-    backend_get,
-    backend_post,
-    log_error,
-    payload_unreadable,
-    read_hook_payload,
-    session_id_from_payload,
-)
 
 
 def _summarise_input(tool_name: str, tool_input: dict) -> tuple[str, str]:
@@ -63,6 +60,21 @@ def _summarise_input(tool_name: str, tool_input: dict) -> tuple[str, str]:
 
 
 def main() -> int:
+    # Imported HERE, not at module scope. _common evaluates TIMEOUT_S and
+    # POLL_INTERVAL on import; when that raised, the process died before main()
+    # existed and no handler could reach it. Inside the function, an import
+    # failure is just another exception the entrypoint below maps to 2.
+    from _common import (
+        POLL_INTERVAL,
+        TIMEOUT_S,
+        backend_get,
+        backend_post,
+        log_error,
+        payload_unreadable,
+        read_hook_payload,
+        session_id_from_payload,
+    )
+
     payload = read_hook_payload()
     unreadable = payload_unreadable(payload)
     if unreadable:
@@ -147,4 +159,29 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # ONE GUARD FOR THE CLASS, not a sixth point-fix.
+    #
+    # Claude Code blocks a PreToolUse call on exit 2 and treats every other
+    # non-zero exit as a non-blocking error -- the tool then RUNS. So an uncaught
+    # traceback is not a crash, it is a silent approval. Five fail-opens of this
+    # exact shape were closed one line at a time over three review rounds
+    # (unreadable stdin, denied/expired/timeout, unparseable env override,
+    # finite-but-huge env override, non-object status body), and the sixth was
+    # found the same way: state.json is attacker-writable, so `[]` raised
+    # AttributeError and {"token_exp": "never"} raised TypeError, both exiting 1.
+    #
+    # Fixing a sixth line predicts a seventh. Instead: every exception becomes 2,
+    # and every return value that is not 0 becomes 2. BaseException, not
+    # Exception -- a KeyboardInterrupt or a SystemExit(1) raised deeper in the
+    # call stack is just as non-blocking as a TypeError.
+    #
+    # Proven by hooks/phone/test_gate_exit_code_class.py, which sweeps malformed
+    # state and asserts the exit code never leaves {0, 2}.
+    try:
+        code = main()
+    except BaseException as exc:  # noqa: BLE001 - deliberate, see above
+        code = exc.code if isinstance(exc, SystemExit) else None
+        print(f"phone-companion: BLOCKED - the gate failed to run "
+              f"({type(exc).__name__}: {exc}). A gate that could not run has not "
+              f"granted consent.", file=sys.stderr)
+    sys.exit(0 if code == 0 else 2)

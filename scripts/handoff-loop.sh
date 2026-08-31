@@ -89,7 +89,7 @@ PLATFORM_GATES=""
 # is a real bug class in this estate: it is what made four hooks read
 # transcripts blind while exiting 0. Classifying those as "platform" would
 # suppress the exact defect family this repo exists to catch. They stay FAILED.
-POSIX_ONLY_RE="No module named '(fcntl|termios|pwd|grp|posix|resource|syslog)'|(zsh|bash|sh|make|xargs|dtrace): command not found|os\.(O_NOFOLLOW|O_DIRECTORY|supports_dir_fd) is unavailable"
+POSIX_ONLY_RE="No module named '(fcntl|termios|pwd|grp|posix|resource|syslog)'|(zsh|bash|sh|make|xargs|dtrace): command not found"
 
 # The gate block below is piped to `tee`, which runs it in a SUBSHELL — so PASS/SKIP/FAIL
 # incremented inside it are lost to this shell on exit. The tally is therefore persisted to a
@@ -157,15 +157,15 @@ skip() {
 
   # lint. zsh -n on the live LaunchAgent script is the real equivalent here: estate-sync.sh runs
   # unattended every 15 minutes on three machines, so a syntax error in it is a production fault.
-  gate "lint: zsh syntax (live LaunchAgent script)" zsh -n skills-library/estate-sync/scripts/estate-sync.sh
+  gate "lint: zsh syntax (live LaunchAgent script)" zsh -n skills/estate-sync/scripts/estate-sync.sh
   gate "lint: bash syntax (this script)" bash -n scripts/handoff-loop.sh
 
   # tests.
   gate "tests: installer properties"   python3 skills/enforcement-loop/install/test_install_enforcement_loop.py
   gate "tests: reviewer fail-closed"   python3 skills/enforcement-loop/install/test_reviewer.py
-  gate "tests: symlink integrity"      python3 skills-library/estate-sync/scripts/test_symlinks.py
-  gate "tests: estate-sync .github"    python3 skills-library/estate-sync/scripts/test_estate_sync.py
-  gate "tests: prettier-hook guard"    python3 skills-library/estate-sync/scripts/test_repair_prettier_hooks.py
+  gate "tests: symlink integrity"      python3 skills/estate-sync/scripts/test_symlinks.py
+  gate "tests: estate-sync .github"    python3 skills/estate-sync/scripts/test_estate_sync.py
+  gate "tests: prettier-hook guard"    python3 skills/estate-sync/scripts/test_repair_prettier_hooks.py
   gate "tests: citation verifier"      python3 skills/pr-release-gate/tests/test_verify_reviewer_citations.py
   # The release gate's OWN suite was never registered here, so the 17 tests covering the
   # thing that gates every release did not run on any release (found while fixing #30 —
@@ -178,12 +178,6 @@ skip() {
   # from the brief's challenge rounds, and a control nobody has seen fail is not evidence —
   # two of these five mutants survived on first run and the tests were too weak, not the code.
   gate "tests: crew mutation controls" python3 skills/crew/tests/mutate_crew.py
-  # The Supabase write gate is the only thing between an agent and ten ACTIVE_HEALTHY
-  # projects, and its controls were never registered here either. Worse, the shell suite
-  # they replace pointed at a username that does not exist on this machine, so `python3
-  # <missing file>` exited 2 and every MUST-BLOCK case "passed" against a hook that never
-  # loaded. Same wired-but-never-exercised class as the release-gate suite above.
-  gate "tests: supabase write gate"    python3 skills/supabase-write-gate/tests/test_supabase_write_gate.py
   # The phone approval gate is the human-consent boundary for every L3 tool call, and
   # NONE of its four suites were registered here — including test_payload_gate.py, which
   # shipped with the 29/08 fail-open fix and has therefore never run in any gate. The
@@ -208,6 +202,12 @@ skip() {
   # never instead of it: a check nobody has watched return each verdict is not evidence.
   gate "tests: phone gate activation control" python3 hooks/phone/check_phone_gate_active.py --self-test
 
+  # NOT WIRED HERE ON PURPOSE. Three gates were registered on this branch for scripts
+  # that live only on the estate branch -- check-unpushed-backlog.py,
+  # check-workflow-paths.py and the supabase-write-gate suite. Registering a gate whose
+  # script this branch does not ship makes it fail for a reason that has nothing to do
+  # with the change under review, and a gate that can only ever be red teaches people to
+  # read past it. All three keep their gate line on the branch that ships them.
   # audits.
   # The positive control is the load-bearing one: it sabotages the code on purpose and proves each
   # test can still return non-null. Per CLAUDE.md, a null result is not evidence until you have
@@ -215,11 +215,6 @@ skip() {
   # control is disarmed — green from the tests above would then be meaningless.
   gate "audit: positive control" python3 skills/enforcement-loop/install/positive_control.py
 
-  # estate-sync strands non-chore(sync) commits with exit 0 (estate-sync.sh:215), so a machine
-  # holding work reports healthy on every 15-minute cycle, forever. Measured 2026-08-29: the Mac
-  # Mini held 37 commits over 11 days, including `efe1613 fix(hooks): close two fail-open holes
-  # in the enforcement gates` — while every other machine ran the worse, silently-fail-open copy
-  # of that same gate. A backlog nobody is told about is a leak, not a queue.
   # Is the phone gate actually RUNNING on this machine, or just present? Independent review
   # at 1b083a1c rejected the install-without-activate trade outright: "documentation does not
   # turn an absent PreToolUse registration into a consent boundary." install-phone-gate.py now
@@ -229,26 +224,12 @@ skip() {
   # so. Reports absent/INERT/ACTIVE; FAILS only on BROKEN — registered but the named script
   # missing, so every tool call loads a hook that cannot run.
   gate "audit: phone gate activation" python3 hooks/phone/check_phone_gate_active.py
-  gate "audit: unpushed backlog" python3 scripts/check-unpushed-backlog.py --repo .
 
   if python3 -c 'import yaml' 2>/dev/null; then
     gate "audit: workflow YAML parses" python3 -c \
       "import yaml; d=yaml.safe_load(open('.github/workflows/enforcement-loop.yml')); print('steps:', sum(len(j.get('steps',[])) for j in d['jobs'].values()))"
   else
     skip "audit: workflow YAML parses" "pyyaml absent (see deps gate)"
-  fi
-
-  # The gate above proves the workflow PARSES. It says nothing about whether the paths
-  # inside it point at anything. 29d3254 moved skills/estate-sync/ to skills-library/,
-  # .github/ is deliberately excluded from estate-sync, so seven references went stale
-  # and stayed syntactically perfect — the parse gate was green throughout. Two of the
-  # seven were `paths:` trigger filters, which fail SILENTLY: a glob matching nothing
-  # just stops firing the workflow, and CI would only have reported the rest after the
-  # very push that shipped the breakage.
-  if python3 -c 'import yaml' 2>/dev/null; then
-    gate "audit: workflow paths resolve" python3 scripts/check-workflow-paths.py
-  else
-    skip "audit: workflow paths resolve" "pyyaml absent (see deps gate)"
   fi
 
   PLATFORM_COUNT=0

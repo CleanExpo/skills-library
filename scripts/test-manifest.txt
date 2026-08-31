@@ -24,6 +24,13 @@
 
 # ---- run ----------------------------------------------------------------------
 run  fence/test_surrogate_crash.py
+run  hooks/phone/test_backend_allowlist.py
+run  hooks/phone/test_gate_exit_code_class.py
+run  hooks/phone/test_gate_status_paths.py
+run  hooks/phone/test_installer.py
+run  hooks/phone/test_payload_gate.py
+run  hooks/phone/test_state_file.py
+run  hooks/phone/test_tier_classifier.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
 run  skills/enforcement-loop/install/test_reviewer.py
 run  skills/estate-mailbox/scripts/test_mailbox.py

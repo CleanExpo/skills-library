@@ -121,7 +121,13 @@ def main() -> int:
         sc, sbody = backend_get(f"/api/phone/gate/{gate_id}/status", timeout=8.0)
         if sc != 200:
             continue
-        st = sbody.get("status")
+        # backend_get returns whatever json.loads produced, which is any JSON type.
+        # A 200 whose body is `7` made this AttributeError: 'int' object has no
+        # attribute 'get' -> exit 1 -> the L3 call proceeded. Same shape as the 29/08
+        # unreadable-payload fix, on the RESPONSE side. An unusable body is not a
+        # verdict: leave st None so no branch matches and the deadline decides, which
+        # now blocks.
+        st = sbody.get("status") if isinstance(sbody, dict) else None
         if st == "approved":
             print(f"phone-companion: approved (gate={gate_id})", file=sys.stderr)
             return 0

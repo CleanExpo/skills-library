@@ -37,7 +37,7 @@ DEFAULT_BACKEND = "https://pi-dev-ops-production.up.railway.app"
 # Non-finite and non-positive values are rejected too, not just unparseable
 # ones: a poll interval of 0, -1, nan or inf either spins, raises out of
 # time.sleep() after the gate is already open, or never advances the deadline.
-def _env_float(name: str, default: float) -> float:
+def _env_float(name: str, default: float, maximum: float) -> float:
     raw = os.environ.get(name)
     if raw is None:
         return default
@@ -45,13 +45,22 @@ def _env_float(name: str, default: float) -> float:
         val = float(raw)
     except (TypeError, ValueError):
         return default
-    if val != val or val in (float("inf"), float("-inf")) or val <= 0:
+    # `> maximum` is the half that was missing. Rejecting nan/inf/zero/negative left
+    # finite-but-absurd wide open: PICEO_GATE_POLL_INTERVAL=1e308 passed validation,
+    # then time.sleep raised OverflowError INSIDE the poll loop -- after the gate was
+    # created and the human was prompted -- so the hook exited 1 and the L3 call
+    # proceeded. Measured 31/08/2026, found by independent review at 498adfb3. This
+    # is the THIRD fail-open in this file in one session, each added while fixing the
+    # previous one, so the bound is explicit rather than "obviously large enough".
+    if val != val or val in (float("inf"), float("-inf")) or val <= 0 or val > maximum:
         return default
     return val
 
 
-TIMEOUT_S = _env_float("PICEO_GATE_TIMEOUT_S", 60.0)
-POLL_INTERVAL = _env_float("PICEO_GATE_POLL_INTERVAL", 2.0)
+# An hour is longer than any human approval is worth waiting for; a minute between
+# polls is longer than any prompt should sit unread.
+TIMEOUT_S = _env_float("PICEO_GATE_TIMEOUT_S", 60.0, 3600.0)
+POLL_INTERVAL = _env_float("PICEO_GATE_POLL_INTERVAL", 2.0, 60.0)
 PROGRESS_THROTTLE_S = 10.0
 
 

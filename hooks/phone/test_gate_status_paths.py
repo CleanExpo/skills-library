@@ -75,7 +75,13 @@ class Stub(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/api/phone/gate/"):
-            self._send(200, {"status": Stub.status_to_serve})
+            # A 200 whose body is valid JSON but NOT an object. The backend is a
+            # separate service; a bad deploy can return this and the gate must not
+            # crash into a non-blocking exit. Found by independent review at 498adfb3.
+            if Stub.status_to_serve == "__non_object_body__":
+                self._send(200, 7)
+            else:
+                self._send(200, {"status": Stub.status_to_serve})
         else:
             self._send(404, {})
 
@@ -165,6 +171,38 @@ with tempfile.TemporaryDirectory() as home:
                 f"crash the gate into a non-blocking exit. stderr={err.strip()[:200]!r}")
         print(f"{'OK ' if ok else 'BAD'} {'BLOCK' if rc == BLOCK else rc} "
               f"(want BLOCK) | denial under malformed override {bad!r}")
+
+    # P0-HUGE-POLL-OVERRIDE-EXITS-ONE. _env_float rejected nan/inf/zero/negative and
+    # accepted finite-but-absurd. time.sleep(1e308) raises OverflowError INSIDE the
+    # poll loop -- after the gate was created and the human was prompted -- so the
+    # hook exits 1 and the L3 call proceeds. Reproduced 31/08/2026:
+    #   POLL_INTERVAL accepted as: 1e+308
+    #   time.sleep -> OverflowError: timestamp too large to convert to C _PyTime_t
+    for huge in ("1e308", "1e18", "99999999999"):
+        rc, err = run_gate("denied", timeout_s=huge, poll=huge, home=home)
+        ok = rc == BLOCK
+        if not ok:
+            failures.append(
+                f"oversized override {huge!r}: expected {BLOCK} (BLOCK), got {rc}. A "
+                f"finite-but-absurd timing value must clamp, never crash the gate into "
+                f"a non-blocking exit. stderr={err.strip()[:200]!r}")
+        print(f"{'OK ' if ok else 'BAD'} {'BLOCK' if rc == BLOCK else rc} "
+              f"(want BLOCK) | denial under oversized override {huge!r}")
+
+    # P0-MALFORMED-STATUS-BODY-EXITS-ONE. backend_get returns whatever json.loads
+    # produced, and the poll loop called sbody.get("status") unguarded. A 200 with
+    # body `7` raised AttributeError: 'int' object has no attribute 'get' -> exit 1
+    # -> the L3 call proceeds. Same shape as the 29/08 unreadable-PAYLOAD fix, on the
+    # RESPONSE side, which nothing had tested.
+    rc, err = run_gate("__non_object_body__", timeout_s="4", poll="0.5", home=home)
+    ok = rc == BLOCK
+    if not ok:
+        failures.append(
+            f"non-object status body: expected {BLOCK} (BLOCK), got {rc}. A backend "
+            f"returning valid non-object JSON must not crash the gate open. "
+            f"stderr={err.strip()[:200]!r}")
+    print(f"{'OK ' if ok else 'BAD'} {'BLOCK' if rc == BLOCK else rc} "
+          f"(want BLOCK) | 200 with non-object JSON body")
 
 srv.shutdown()
 

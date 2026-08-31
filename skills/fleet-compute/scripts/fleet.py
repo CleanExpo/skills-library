@@ -24,6 +24,12 @@ import argparse, json, os, shlex, socket, subprocess, sys, time, uuid
 # running on, seven times, before anyone ran `hostname`. A map that asserts where you are is
 # worse than no map, because it is believed. (2026-08-18)
 def _local_node() -> str:
+    # A managed Claude Code container reports a generic hostname ("vm"), so hostname
+    # marks cannot identify it and it would fall through to "" — indistinguishable from
+    # an unrecognised laptop. CLAUDE_CODE_CONTAINER_ID is set by the runtime there and by
+    # nothing on a workstation, so it is checked FIRST and by presence, never by value.
+    if os.environ.get("CLAUDE_CODE_CONTAINER_ID"):
+        return "cloud"
     h = socket.gethostname().lower()
     for name, marks in (
         ("mini", ("mac-mini", "macmini")),
@@ -63,6 +69,33 @@ NODES = {
         "runtimes": [],                     # fill in once it is up and probed
         "notes": "phill-desktop. Add runtimes after the first successful probe.",
     },
+    # Ephemeral managed Claude Code container (claude.ai/code and the mobile/web app).
+    # It is a real estate member and was invisible here, so `probe` reported a three-node
+    # fleet while a fourth surface was doing work nobody could see.
+    #
+    # local_only is load-bearing. host=None means "run the script locally" (see remote()),
+    # so WITHOUT this flag a probe from the MacBook would run CAPACITY on the MacBook and
+    # print the MacBook's cores under NODE=cloud -- a map asserting where you are, which
+    # this file already records as worse than no map. It is probeable only from inside
+    # itself; from anywhere else it reports unreachable with the reason.
+    #
+    # runtimes is deliberately EMPTY and must stay empty unless something is watched
+    # returning output. Verified 2026-08-31 in a live container: no `codex` binary, no
+    # ~/.codex, no OPENAI_* env, no OpenRouter key (curl returns 000), and Tailscale is
+    # unreachable -- so it can never be an ssh dispatch target. It reaches the estate
+    # over GitHub only.
+    "cloud": {
+        "host": None,
+        "shell": "bash -lc",
+        "home": None,
+        "runtimes": [],
+        "local_only": True,
+        "reach": "github-only",
+        "notes": (
+            "managed Claude Code container; ephemeral. No Tailscale, no Codex, no "
+            "OpenRouter key. Syncs via GitHub (skills/cloud-node). Never an ssh target."
+        ),
+    },
 }
 
 SSH = ["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes"]
@@ -91,7 +124,13 @@ def remote(node, script, timeout=60):
     # off a hardcoded host=None made a session on the mini ssh to itself and read the result
     # as UNREACHABLE.
     if node == LOCAL_NODE or n["host"] is None:
-        return run(["zsh", "-lc", script], timeout)
+        # Use the node's OWN shell. This used to be a hardcoded ["zsh", "-lc"], which
+        # meant any node without zsh -- a Linux container, a Windows box -- failed its
+        # LOCAL probe with "No such file or directory: 'zsh'" and was reported
+        # UNREACHABLE. A missing interpreter and a machine that is switched off produce
+        # the identical row, which is the failure this file already names: a broken query
+        # and a quiet node look the same. (2026-08-31)
+        return run(shlex.split(n["shell"]) + [script], timeout)
     wrapped = f"{n['shell']} {shlex.quote(script)}"
     return run(SSH + [n["host"], wrapped], timeout)
 
@@ -100,9 +139,49 @@ def remote(node, script, timeout=60):
 # parsing silently mis-assigns fields (this bit us: the Mini's memsize parsed as cores).
 CAPACITY = (
     "echo FLEETCORES=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 0); "
-    "echo FLEETMEM=$(sysctl -n hw.memsize 2>/dev/null || echo 0); "
+    # hw.memsize is macOS-only. Without the Linux fallback a Linux node reported
+    # mem_gb=None while cores and load came back fine -- a half-filled row that reads as
+    # a partly-broken machine rather than a probe that only speaks one OS.
+    "echo FLEETMEM=$(sysctl -n hw.memsize 2>/dev/null || "
+    "awk '/MemTotal/{print $2*1024; exit}' /proc/meminfo 2>/dev/null || echo 0); "
     "echo FLEETLOAD=$(uptime | sed 's/.*load averages*: //' | tr -d ',' | awk '{print $1}')"
 )
+
+# The same three facts, in PowerShell. The node table has carried
+# `shell: powershell -NoProfile -Command` for the Windows box since it was added, but every
+# payload sent through it was POSIX -- sysctl, nproc, uptime, $(...), 2>/dev/null. So the
+# Windows probe could never have returned a reading, online or not, and "offline since
+# 2026-07-20" hid a second fault underneath the first. The skill's own rule (declare a
+# runtime only after watching it return output) could not be satisfied for that node by
+# construction. (2026-08-31)
+CAPACITY_PS = (
+    "$c=(Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors; "
+    "$m=(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory; "
+    "$l=(Get-CimInstance Win32_Processor | "
+    "Measure-Object -Property LoadPercentage -Average).Average; "
+    "Write-Output \"FLEETCORES=$c\"; Write-Output \"FLEETMEM=$m\"; "
+    # LoadPercentage is a percentage across all cores; convert to a load-average-like
+    # figure so free_cores means the same thing on every node rather than silently
+    # meaning two different things.
+    "Write-Output (\"FLEETLOAD=\" + [math]::Round($c * $l / 100, 2))"
+)
+
+# Runtime presence, per dialect. Same rule: only ever reports installed-or-not.
+RUNTIME_PROBES = {
+    "posix": {
+        "claude": "claude --version >/dev/null 2>&1 && echo yes || echo no",
+        "codex": "codex --version >/dev/null 2>&1 && echo yes || echo no",
+    },
+    "powershell": {
+        "claude": "if (Get-Command claude -EA SilentlyContinue) {'yes'} else {'no'}",
+        "codex": "if (Get-Command codex -EA SilentlyContinue) {'yes'} else {'no'}",
+    },
+}
+
+
+def dialect(node: str) -> str:
+    """Which script language this node's shell actually speaks."""
+    return "powershell" if "powershell" in NODES[node]["shell"].lower() else "posix"
 
 
 def probe_node(name):
@@ -110,8 +189,23 @@ def probe_node(name):
     out = {"node": name, "host": n["host"] or "local", "reachable": False,
            "cores": None, "mem_gb": None, "load1": None, "free_cores": None,
            "runtimes": {}, "notes": n["notes"]}
-    rc, so, _ = remote(name, CAPACITY, timeout=20)
+    # A local_only node has host=None, which remote() reads as "run it here". Probing one
+    # from another machine would therefore measure THIS machine and label it with that
+    # node's name. Report it honestly instead of inventing a reading.
+    if n.get("local_only") and name != LOCAL_NODE:
+        out["notes"] = (
+            f"{n['notes']} | not probeable from {LOCAL_NODE or 'this host'}: "
+            "local_only node, reachable only from inside itself"
+        )
+        out["runtimes"]["declared"] = n["runtimes"]
+        return out
+    d = dialect(name)
+    rc, so, err = remote(name, CAPACITY_PS if d == "powershell" else CAPACITY, timeout=20)
     if rc != 0 or not so:
+        # Say WHY. An empty row was previously indistinguishable between "host is down",
+        # "ssh refused" and "the payload could not run there".
+        out["error"] = (err or f"no output (rc={rc})")[:200]
+        out["runtimes"]["declared"] = n["runtimes"]
         return out
     out["reachable"] = True
     kv = {}
@@ -130,11 +224,7 @@ def probe_node(name):
         pass
 
     # Runtime auth is the thing that actually decides where work can go.
-    probes = {
-        "claude": "claude --version >/dev/null 2>&1 && echo yes || echo no",
-        "codex": "codex --version >/dev/null 2>&1 && echo yes || echo no",
-    }
-    for k, cmd in probes.items():
+    for k, cmd in RUNTIME_PROBES[d].items():
         rc, so, _ = remote(name, cmd, timeout=25)
         out["runtimes"][k + "_installed"] = (so.strip() == "yes")
     out["runtimes"]["declared"] = n["runtimes"]

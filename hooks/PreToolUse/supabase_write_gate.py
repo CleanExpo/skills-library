@@ -60,6 +60,16 @@ EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
 """
 from __future__ import annotations
 
+# os and sys are imported BEFORE the guard because they are what the guard's own
+# handler needs. The first version imported them inside its except block, so if
+# `import os` was what failed, the fallback `import os as _os` failed too - unhandled,
+# exit 1, fail-open, in the handler written to prevent exactly that. Found by
+# independent review at b0f45e37. If these two cannot be imported the interpreter
+# is not functioning and no in-process guard can help; everything else stays
+# inside the try below.
+import os
+import sys
+
 # IMPORTS INSIDE THE EXIT-CODE GUARANTEE. This gate claims it exits 0 or 2 and
 # nothing else, including when a dependency fails to import - and until now that
 # claim was false here: an ImportError at module scope exits 1, before any handler
@@ -70,22 +80,18 @@ from __future__ import annotations
 try:
     import base64
     import json
-    import os
     import re
     import shlex
     import stat
-    import sys
     import time
     from pathlib import Path
 except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
-    import os as _os
-    import sys as _sys
     try:
-        _sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
+        sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
                           "so the gate could not load. That is not consent.\n")
     except BaseException:
         pass
-    _os._exit(2)
+    os._exit(2)
 
 # Read-only Supabase MCP tools. Anything not named here is denied.
 READ_TOOLS = frozenset({

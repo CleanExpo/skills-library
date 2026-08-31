@@ -64,7 +64,13 @@ def _load_state() -> dict:
     if not STATE_PATH.exists():
         return {}
     try:
-        return json.loads(STATE_PATH.read_text())
+        # Valid JSON of the wrong SHAPE is not state. This returned whatever
+        # json.loads produced, so a state file containing `[]` handed callers a list
+        # and the next .get()/[] raised. Same defect as hooks/phone/_common.py, which
+        # was fixed earlier in this branch while these two were left. Found by
+        # independent review at b0f45e37.
+        _parsed = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        return _parsed if isinstance(_parsed, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
 

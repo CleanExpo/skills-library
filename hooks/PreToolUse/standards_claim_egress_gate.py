@@ -25,6 +25,16 @@ It does not police a human posting by hand (not the risk) or a publish primitive
 outside the matcher. Ships cross-machine via install-standards-egress-gate.py.
 """
 from __future__ import annotations
+# os and sys are imported BEFORE the guard because they are what the guard's own
+# handler needs. The first version imported them inside its except block, so if
+# `import os` was what failed, the fallback `import os as _os` failed too - unhandled,
+# exit 1, fail-open, in the handler written to prevent exactly that. Found by
+# independent review at b0f45e37. If these two cannot be imported the interpreter
+# is not functioning and no in-process guard can help; everything else stays
+# inside the try below.
+import os
+import sys
+
 # IMPORTS INSIDE THE EXIT-CODE GUARANTEE. This gate claims it exits 0 or 2 and
 # nothing else, including when a dependency fails to import - and until now that
 # claim was false here: an ImportError at module scope exits 1, before any handler
@@ -34,18 +44,14 @@ from __future__ import annotations
 # every line, but the imports are what the claim named, and they can be.
 try:
     import json
-    import os
     import re
-    import sys
 except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
-    import os as _os
-    import sys as _sys
     try:
-        _sys.stderr.write("standards-claim-gate: BLOCKED - a dependency failed to import, "
+        sys.stderr.write("standards-claim-gate: BLOCKED - a dependency failed to import, "
                           "so the gate could not load. That is not consent.\n")
     except BaseException:
         pass
-    _os._exit(2)
+    os._exit(2)
 
 # Licensed section index — top-level sections that EXIST (mirror of the owner's
 # LICENSED standards, RestoreAssist lib/standards/s520-sections.ts / s500).

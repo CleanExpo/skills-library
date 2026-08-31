@@ -177,11 +177,31 @@ if __name__ == "__main__":
     #
     # Proven by hooks/phone/test_gate_exit_code_class.py, which sweeps malformed
     # state and asserts the exit code never leaves {0, 2}.
+    # ROUND 4 CLOSED THE HOLE IN THIS GUARD ITSELF. The first version printed the
+    # message and THEN fell through to sys.exit. If that print raised -- stderr
+    # closed, a full disk, an I/O error -- the exception escaped the handler whose
+    # entire job is catching exceptions, and the process exited 1. The guard written
+    # to close the class was the class's last instance. Found by independent review
+    # at f7550f1b and reproduced with a stderr whose write() raises.
+    #
+    # So: the exit code is decided FIRST, explaining it is best-effort, and the exit
+    # itself goes through os._exit. sys.exit runs interpreter shutdown, and a stream
+    # that fails to flush during shutdown changes the process's exit status to 120 --
+    # non-2 again, by a completely different route.
     try:
         code = main()
     except BaseException as exc:  # noqa: BLE001 - deliberate, see above
         code = exc.code if isinstance(exc, SystemExit) else None
-        print(f"phone-companion: BLOCKED - the gate failed to run "
-              f"({type(exc).__name__}: {exc}). A gate that could not run has not "
-              f"granted consent.", file=sys.stderr)
-    sys.exit(0 if code == 0 else 2)
+        try:
+            print(f"phone-companion: BLOCKED - the gate failed to run "
+                  f"({type(exc).__name__}: {exc}). A gate that could not run has not "
+                  f"granted consent.", file=sys.stderr)
+        except BaseException:
+            pass  # a gate that cannot explain itself still has to block
+    status = 0 if code == 0 else 2
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except BaseException:
+            pass
+    os._exit(status)

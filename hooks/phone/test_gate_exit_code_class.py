@@ -192,6 +192,50 @@ with tempfile.TemporaryDirectory() as home:
         print(f"{'OK ' if ok else 'BAD'} {'BLOCK' if rc == BLOCK else rc} "
               f"(want BLOCK) | _common.py unimportable (import-time failure)")
 
+    # ---- THE GUARD'S OWN HOLE. Found by independent review at f7550f1b, and it is
+    # the sharpest finding of the round: the handler prints a message and THEN falls
+    # through to sys.exit. If that print raises -- stderr closed, a full disk, an I/O
+    # error -- the exception escapes the handler that exists to catch exceptions, and
+    # the process exits 1. The class guard had a hole exactly where it was supposed to
+    # be airtight, so this runs the gate's real __main__ with a stderr whose write()
+    # raises, and asserts the exit code survives it.
+    #
+    # A closed fd 2 is NOT sufficient to reproduce this: CPython substitutes something
+    # usable at startup and the gate exits 2 correctly. The object has to be broken.
+    with tempfile.TemporaryDirectory() as broken_home:
+        phone_dir(broken_home)
+        harness = pathlib.Path(broken_home) / "run_with_broken_stderr.py"
+        harness.write_text(
+            "import io, json, runpy, sys, os\n"
+            "class Broken(io.TextIOBase):\n"
+            "    def write(self, s): raise OSError(5, 'Input/output error')\n"
+            "    def flush(self): raise OSError(5, 'Input/output error')\n"
+            "sys.stdin = io.StringIO(sys.argv[2])\n"
+            "sys.stderr = Broken()\n"
+            "try:\n"
+            "    runpy.run_path(sys.argv[1], run_name='__main__')\n"
+            "    code = 0\n"
+            "except SystemExit as e:\n"
+            "    code = e.code if isinstance(e.code, int) else 0\n"
+            "except BaseException:\n"
+            "    code = 1\n"
+            "os._exit(code)\n")
+        env = gate_env(broken_home)
+        env["PICEO_BACKEND_URL"] = "http://127.0.0.1:1"   # unreachable -> the block path
+        r = subprocess.run([sys.executable, str(harness), str(GATE), DESTRUCTIVE],
+                           capture_output=True, text=True, timeout=90, env=env)
+        ok = r.returncode == BLOCK
+        if ok:
+            saw_block = True
+        else:
+            failures.append(
+                f"stderr whose write() raises: expected {BLOCK} (BLOCK), got "
+                f"{r.returncode}. The handler's own print raised, escaped the handler, "
+                f"and the process exited non-2 -- so the guard meant to close this "
+                f"class was itself the last instance of it.")
+        print(f"{'OK ' if ok else 'BAD'} {'BLOCK' if r.returncode == BLOCK else r.returncode} "
+              f"(want BLOCK) | stderr write() raises (the handler's own hole)")
+
     # ---- THE CLASS. Not "these inputs block" but "no input escapes {0, 2}".
     # This is what makes the fix a guard rather than a sixth point-fix.
     SWEEP = [

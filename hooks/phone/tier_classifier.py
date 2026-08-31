@@ -43,7 +43,14 @@ _BASH_RULES = [
     (r"\bxargs\b[^|;&]*\b(rm|unlink|shred)\b", 3, "xargs rm/unlink/shred"),
     (r"\b(truncate|shred)\b", 3, "truncate/shred (irreversible)"),
     (r"\brsync\b[^|;&]*--delete", 3, "rsync --delete (mirror wipe)"),
-    (r"(^|;|&|\|)\s*:?\s*>\s*(?!/dev/null)(?!>)\S", 3, "overwrite/truncate via > redirect"),
+    # This anchored on (^|;|&|\|), so it only saw a redirect at the START of a
+    # command -- and nobody writes it that way. `echo x > file` is the ordinary
+    # spelling and it matched nothing, so overwriting ANY file on disk, including
+    # this gate's own source, scored L1 and ran unattended. Found by independent
+    # review at f7550f1b. The negative lookaheads keep fd plumbing free: 2>&1, >&2,
+    # >/dev/null and &>/dev/null are not file overwrites, and gating them would gate
+    # a large share of ordinary commands.
+    (r">>?\s*(?!/dev/null\b)(?!&)[^\s&|;<>]", 3, "overwrite/append via > redirect"),
     (r"\bcat\s+/dev/null\s*>", 3, "wipe file via /dev/null"),
     (r"\btee\b\s+(?!-a\b)[^-\s]", 3, "tee overwrite"),
     (r"\bdd\b|>\s*/dev/(sd|disk|nvme|rdisk)", 3, "raw disk write"),
@@ -65,7 +72,7 @@ _BASH_RULES = [
     # punctuation after a word, not after a space, so ordinary work stays free -- both are
     # negative controls in test_tier_classifier.py (F10/F11).
     # Widened, never narrowed: a rule that matches more can only ever gate more.
-    (r"\bgit\s+push\b[^|;&]*(--force|--force-with-lease|--mirror|\s-f\b|--delete|--prune|\s[+:]\S)", 3, "force/mirror/delete push"),
+    (r"\bgit\s+push\b[^|;&]*(--force|--force-with-lease|--mirror|\s-f\b|--delete|\s-d\b|--prune|\s[+:]\S)", 3, "force/mirror/delete push"),
     # Destructive git operations that carried no danger pattern at all and ran at L1.
     # Enumerated rather than waited for: the gate already stopped `reset --hard` and
     # `clean -fdx`, so these were the same category with no rule pointed at them.
@@ -109,7 +116,12 @@ _BASH_RULES = [
     # curl picks the method for you: -d/--data*/-F/--form/-T/--json all send a body.
     # Matching only an explicit -X would permit every implicit mutation -- the exact
     # hole closed for `gh api` above, and for the Supabase gate before that.
-    (r"\bcurl\b(?![^|;&]*(?:-X|--request))[^|;&]*\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--json)[\s=]", 3, "curl with a body (implicit POST)"),
+    # `[\s=]` after the flag missed `-d@payload.json`, curl's own documented spelling
+    # for "send this file as the body". Found by independent review at f7550f1b.
+    (r"\bcurl\b(?![^|;&]*(?:-X|--request))[^|;&]*\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--json)[\s=@]", 3, "curl with a body (implicit POST)"),
+    # wget names no method at all: --post-data/--post-file simply make it a POST. The
+    # rule above only understood an explicit --method, so these fell through to L1.
+    (r"\bwget\b[^|;&]*--post-(data|file)", 3, "wget POST (implicit)"),
     # ---- L3: an interpreter running a run-time-computed string ----
     # Every rule in this file matches text that is PRESENT. A payload assembled by
     # command substitution carries none of it, so an interpreter handed $(...) or
@@ -184,6 +196,16 @@ _PATH_RULES = [
     (r"(^|/)\.(netrc|npmrc|pypirc)$", 3, "write to a credential dotfile"),
     (r"(^|/)\.ssh/", 3, "write into ~/.ssh"),
     (r"^/etc/|^/usr/|^/System/", 3, "write to a system path"),
+    # THE GATE DID NOT PROTECT ITSELF. ~/.claude/hooks/ holds this classifier and the
+    # PreToolUse gate that calls it, and writing there scored L1 "local file edit" --
+    # so the single highest-value target on the machine was the one an agent could
+    # overwrite unattended. Replace pretooluse_gate.py with `sys.exit(0)` and every
+    # future L3 call is free, permanently and silently.
+    # Found by independent review at f7550f1b.
+    (r"(^|/)\.claude/hooks/", 3, "write to a Claude hook (this gate's own code)"),
+    # The same move with persistence attached: a shell startup file runs on every new
+    # session, so appending to one survives everything except a human reading it.
+    (r"(^|/)\.(bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|zlogin|profile)$", 3, "write to a shell startup file"),
 ]
 
 # Credential-file token anywhere in a command → L3 regardless of verb (read,
@@ -206,6 +228,22 @@ _COMMAND_FIELDS = frozenset((
 _PAYLOAD_DANGER = re.compile(
     r"\b(drop\s+(table|database|schema|index)|truncate\s+table|delete\s+from"
     r"|alter\s+table\s+\w+\s+drop)\b", re.I)
+
+# `\s+` between the keywords is broken by a comment: `DROP /*! TABLE */ users` is
+# valid SQL that the pattern above cannot see. Strip comments and collapse whitespace
+# before matching, the same normalisation the Bash branch already does for newlines.
+# Found by independent review at f7550f1b.
+# `/*! ... */` is a MySQL EXECUTABLE comment -- MySQL runs what is inside it, so
+# `DROP /*! TABLE */ users` really is `DROP TABLE users`. Stripping it the way an
+# ordinary comment is stripped leaves "DROP users", which matches nothing: the
+# obfuscation would have survived the fix for it. Unwrap those, strip the rest.
+_SQL_EXEC_COMMENT = re.compile(r"/\*!(?:\d+)?(.*?)\*/", re.S)
+_SQL_COMMENT = re.compile(r"/\*.*?\*/|--[^\n]*|#[^\n]*", re.S)
+
+
+def _sql_norm(text: str) -> str:
+    text = _SQL_EXEC_COMMENT.sub(r" \1 ", text)
+    return re.sub(r"\s+", " ", _SQL_COMMENT.sub(" ", text)).strip()
 
 _BASH_COMPILED = [(re.compile(p, re.IGNORECASE), t, r) for p, t, r in _BASH_RULES]
 _PATH_COMPILED = [(re.compile(p, re.IGNORECASE), t, r) for p, t, r in _PATH_RULES]
@@ -241,7 +279,24 @@ def _credential_reference(values) -> bool:
     The module contract has always been "credential-file references gate regardless
     of verb". Bash honoured it; the tools whose entire job is reading did not.
     """
-    blob = " ".join(str(v) for v in values if isinstance(v, (str, int, float)))
+    # Scalars only was the bug: a credential path one level inside a list or a dict
+    # was invisible here, and MCP payloads are nested by nature -- which is exactly
+    # the shape this check was added to read. {"paths": [".env"]} scored L2.
+    # Found by independent review at f7550f1b.
+    flat: list[str] = []
+    stack = list(values)
+    seen = 0
+    while stack and seen < 500:          # bounded: a payload is not a search space
+        item = stack.pop()
+        seen += 1
+        if isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set)):
+            stack.extend(item)
+        elif isinstance(item, (str, int, float)):
+            flat.append(str(item))
+    blob = " ".join(flat)
     scrubbed = _CRED_EXAMPLE.sub("", blob)
     return bool(_CRED_TOKEN.search(scrubbed) or _CRED_TOKEN.search(_norm_path(scrubbed)))
 
@@ -315,7 +370,7 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             tier, rule = classify("Bash", {"command": val})
             if tier >= GATE_TIER:
                 return 3, f"{tool_name} payload runs: {rule}"
-            if _PAYLOAD_DANGER.search(val):
+            if _PAYLOAD_DANGER.search(_sql_norm(val)):
                 return 3, f"{tool_name} payload: destructive statement"
         return 2, f"non-bash tool: {tool_name}"
     except Exception as exc:  # pragma: no cover - defensive

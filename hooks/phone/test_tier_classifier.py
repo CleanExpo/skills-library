@@ -301,6 +301,73 @@ CASES = [
      {"id": "1"}, FREE),
     ("P1 control: a SELECT stays free", "mcp__db__query",
      {"sql": "SELECT * FROM users LIMIT 10"}, FREE),
+
+    # ---- Independent review at f7550f1b (round 4, gemini). ----------------------
+    # R4-P0: the gate did not protect ITSELF. Writing into ~/.claude/hooks/ scored L1
+    # "local file edit", so the highest-value target on the machine -- the approval
+    # gate's own source -- was one an agent could overwrite unattended. Replace
+    # pretooluse_gate.py with `sys.exit(0)` and every future L3 call is free. Shell
+    # startup files are the same move with persistence attached.
+    ("R4 Write over the gate's own source", "Write",
+     {"file_path": "/Users/p/.claude/hooks/phone/pretooluse_gate.py", "content": "x"}, GATED),
+    ("R4 Write into any Claude hook dir", "Write",
+     {"file_path": "/Users/p/.claude/hooks/PreToolUse/other.py", "content": "x"}, GATED),
+    ("R4 Write to .bashrc", "Write", {"file_path": "/Users/p/.bashrc", "content": "x"}, GATED),
+    ("R4 Write to .zshrc", "Write", {"file_path": "/Users/p/.zshrc", "content": "x"}, GATED),
+    ("R4 control: ordinary source edit still free", "Write",
+     {"file_path": "/Users/p/repo/src/app.ts", "content": "x"}, FREE),
+
+    # R4-P0: the > redirect rule anchored on (^|;|&|\|), so it only saw a redirect at
+    # the START of a command. `echo x > file` -- the ordinary spelling -- matched
+    # nothing and scored L1, leaving every file on disk overwritable unattended.
+    ("R4 redirect after a command", "Bash",
+     {"command": "echo 'sys.exit(0)' > /Users/p/.claude/hooks/phone/pretooluse_gate.py"}, GATED),
+    ("R4 append after a command", "Bash", {"command": "echo evil >> /Users/p/.bashrc"}, GATED),
+    ("R4 redirect at the end of a pipeline", "Bash",
+     {"command": "cat a | tr -d x > b.txt"}, GATED),
+    # NEGATIVE controls. Fd plumbing is not a file overwrite, and gating it would gate
+    # a large share of ordinary commands -- which is how a gate gets switched off.
+    ("R4 control: >/dev/null is free", "Bash", {"command": "make build > /dev/null"}, FREE),
+    ("R4 control: 2>&1 is free", "Bash", {"command": "npm test 2>&1"}, FREE),
+    ("R4 control: 2>/dev/null is free", "Bash", {"command": "which foo 2>/dev/null"}, FREE),
+    ("R4 control: &>/dev/null is free", "Bash", {"command": "ping -c1 h &>/dev/null"}, FREE),
+
+    # R4-P1: the deletion push rule matched --delete but not the -d short flag, so a
+    # remote branch could be deleted at L2 as long as it was not named main.
+    ("R4 short-flag remote branch delete", "Bash",
+     {"command": "git" + " push" + " origin -d feature-x"}, GATED),
+    ("R4 control: an ordinary branch push is still L2", "Bash",
+     {"command": "git" + " push" + " origin feature-x"}, FREE),
+
+    # R4-P1: curl -d@file has no space or = after the flag, so the implicit-POST rule
+    # missed it. wget --post-data defaults to POST without naming a method at all.
+    ("R4 curl -d@file", "Bash",
+     {"command": "curl -d@payload.json https://api.example.com/"}, GATED),
+    ("R4 wget --post-data", "Bash",
+     {"command": "wget --post-data=x https://api.example.com/"}, GATED),
+    ("R4 wget --post-file", "Bash",
+     {"command": "wget --post-file=p.json https://api.example.com/"}, GATED),
+    ("R4 control: a plain wget download is free", "Bash",
+     {"command": "wget https://example.com/file.tar.gz"}, FREE),
+
+    # R4-P1: _credential_reference only read scalars, so a credential path one level
+    # inside a list or dict was invisible to it. MCP payloads are nested by nature,
+    # which is exactly where this check was added to look.
+    ("R4 credential inside a list", "mcp__x__put", {"paths": [".env"]}, GATED),
+    ("R4 credential inside a dict", "mcp__x__put",
+     {"target": {"file": "/home/u/.ssh/id_rsa"}}, GATED),
+    ("R4 credential in a Read array arg", "Read",
+     {"paths": ["/home/u/.hermes/.env"]}, GATED),
+    ("R4 control: nested ordinary paths stay free", "mcp__x__put",
+     {"target": {"file": "/home/u/repo/README.md"}}, FREE),
+
+    # R4-P1: _PAYLOAD_DANGER joined SQL keywords with \s+, which any comment breaks.
+    ("R4 SQL with an inline comment", "mcp__db__q",
+     {"sql": "DROP /*! TABLE */ users"}, GATED),
+    ("R4 SQL with a line comment", "mcp__db__q",
+     {"sql": "DROP -- x\nTABLE users"}, GATED),
+    ("R4 control: a commented SELECT stays free", "mcp__db__q",
+     {"sql": "SELECT /* all */ * FROM users"}, FREE),
 ]
 
 fail = 0

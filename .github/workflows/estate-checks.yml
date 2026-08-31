@@ -127,5 +127,17 @@ jobs:
       # code under test and REQUIRES each suite to go red through the specific test that
       # owns that regression. It is also the check that caught the receipt-gate port
       # disarming its own control within minutes of it being written.
+      # REFERENCE INTEGRITY. A SKILL.md naming a file is telling an agent to open it;
+      # when the file is absent the skill does not error, it silently does less than it
+      # says. Vendoring brought 132 SKILL.md files and left their neighbourhood in the
+      # Pi-Dev-Ops monorepo, so 36 such promises are currently unkeepable — each declared
+      # in scripts/skill-refs-manifest.txt with which of the three forms it is. A NEW
+      # broken reference, or a declaration that has quietly been fixed, fails here.
+      - name: Skill reference self-test (prove the check can fail)
+        run: python3 scripts/check-skill-refs.py --self-test
+
+      - name: Every file a skill names either exists or is declared
+        run: python3 scripts/check-skill-refs.py
+
       - name: Positive control — prove the suites can fail
         run: python3 skills/enforcement-loop/install/positive_control.py

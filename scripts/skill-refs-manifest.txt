@@ -1,0 +1,84 @@
+# Every file a SKILL.md names that this repo does not have, and why.
+#
+# A SKILL.md naming a file is an instruction to an agent to open it. When the file is not
+# there the skill does not error — it silently does something less than it says. That is
+# the failure mode this estate keeps paying for, so the promises it cannot keep are
+# written down rather than discovered one at a time.
+#
+# `check-skill-refs.py` fails the build on an undeclared broken reference, AND on a
+# declaration that now resolves. The second half is the one that gets skipped, and it is
+# what stops this file rotting into a list of everything anyone found inconvenient.
+#
+# Format:  missing|offsite <skill> <target>  # why
+# A line with no reason is a format error. "It's missing" is not a reason.
+#
+# ---------------------------------------------------------------------------------
+# THE THREE FORMS OF ONE FAULT
+#
+# Every entry below was authored inside the Pi-Dev-Ops monorepo, where the surrounding
+# directories existed. Vendoring on 31/08/2026 brought the SKILL.md files and left the
+# neighbourhood behind. Checked against CleanExpo/Pi-Dev-Ops @ fbe23f8c, each is one of:
+#
+#   MONOREPO-ROOT   the file exists upstream at the REPO root `scripts/`, not inside the
+#                   skill. The SKILL.md says `scripts/foo.py` meaning "the monorepo's
+#                   scripts dir". 9 skills. Vendorable if the decision changes.
+#   GONE            not in Pi-Dev-Ops either. The reference was already stale upstream.
+#                   7 skills. Nothing to vendor; the SKILL.md is simply wrong.
+#   SIBLING-DIR     a markdown link walking ../../ into a monorepo sibling
+#                   (remotion-studio/, app/server/, swarm/, packages/). 6 skills.
+#
+# This is the same class the symlinks were (instance twelve) and the substrate roots are
+# (thirteen). Symlinks were one way the monorepo assumption travelled; relative links and
+# root-relative script paths were the other two, and nothing measured either.
+# ---------------------------------------------------------------------------------
+
+# ---- MONOREPO-ROOT: exists upstream at Pi-Dev-Ops/scripts/, not inside the skill ----
+missing agent-expert scripts/scan_skill_lessons.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing compound-development-loop scripts/idea_expansion.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing compound-development-loop scripts/process_ideas_inbox.py  # MONOREPO-ROOT: sibling of idea_expansion.py
+missing compound-development-loop scripts/run_capability_loop.py  # MONOREPO-ROOT: sibling of idea_expansion.py
+missing control-readout scripts/check_provisioning.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing control-scope scripts/prove-controls.sh  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing credential-custody scripts/route-exercise.mjs  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing deployment scripts/send_telegram.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing dream scripts/secrets_check.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing sync-claude-sessions scripts/secrets_check.py  # MONOREPO-ROOT: the same upstream file as dream/
+missing verify-test scripts/smoke_test.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing weekly-enhancement-loop scripts/weekly_enhancement_loop.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing weekly-enhancement-loop scripts/launchd/com.piceo.weekly-enhancement-loop.plist  # MONOREPO-ROOT: LaunchAgent plist, macOS-only, lives beside the script above
+
+# ---- GONE: not in Pi-Dev-Ops either; the reference was already stale upstream --------
+# These are not vendoring casualties. Searched CleanExpo/Pi-Dev-Ops @ fbe23f8c by filename
+# across the whole tree: no match. The SKILL.md instructs an agent to open a file that does
+# not exist anywhere, and did not before the move. Each needs the reference removed or the
+# file written — a per-skill decision, not a bulk one.
+missing ci-quality-parity prompts/no-generic-emojis.md  # GONE: absent upstream too
+missing geo-optimization templates/page.llms.liquid  # GONE: absent upstream too; the llms.txt template this skill's own method depends on
+missing nexus-copywriter references/hook-craft.md  # GONE: absent upstream too
+missing seo-report-pdf scripts/generate_pdf_report.py  # GONE: absent upstream too
+missing seo-schema references/schema-types.md  # GONE: absent upstream too
+missing supabase-write-gate hooks/PreToolUse/supabase_write_gate.py  # GONE: the gate's own hook. Absent upstream; the installed copy lives in a machine's ~/.claude/hooks, which does not sync
+missing vercel-env-puller scripts/refresh_env_manifest.py  # GONE: absent upstream too
+
+# ---- SIBLING-DIR: ../../ links into monorepo directories this repo does not have ----
+# remotion-studio/, app/server/, swarm/ and packages/brand-config/ all EXIST in
+# Pi-Dev-Ops @ fbe23f8c — they are simply not this repo. `seo/` does not exist upstream.
+# Per the founder's decision on 31/08/2026: declare the gap, do not vendor. brand-config in
+# particular is a genuine single source of truth for brand voice, and duplicating an SSOT
+# is the divergence class CLAUDE.md warns about by name.
+offsite forward-planner ../../swarm/gap_detector.py  # SIBLING-DIR: Pi-Dev-Ops/swarm/ exists upstream
+offsite remotion-brand-codify ../../../../Synthex/packages/brand-config/src/brands/ra.ts  # SIBLING-DIR: CleanExpo/Synthex, the brand-voice SSOT
+offsite remotion-brand-codify ../../packages/brand-config/src/brands/ra.design.md  # SIBLING-DIR: Pi-Dev-Ops/packages/brand-config/ exists upstream
+offsite remotion-brand-codify ../../remotion-studio/src/brands/CONTRACT.md  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/ exists upstream
+offsite remotion-brand-codify ../../remotion-studio/src/design-systems/_library/  # SIBLING-DIR: the 140-school library design-board treats as mandatory to cite
+offsite remotion-composition-builder ../../remotion-studio/src/brands/CONTRACT.md  # SIBLING-DIR: same upstream file as remotion-brand-codify
+offsite remotion-composition-builder ../../remotion-studio/src/brands/loadDesign.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
+offsite remotion-composition-builder ../../remotion-studio/src/colour/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
+offsite remotion-composition-builder ../../remotion-studio/src/compositions/Explainer.tsx  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
+offsite remotion-composition-builder ../../remotion-studio/src/design/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
+offsite remotion-composition-builder ../../remotion-studio/src/motion/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
+offsite remotion-motion-language ../../remotion-studio/src/motion/index.ts  # SIBLING-DIR: step 5 validates signatureEntry() against this file
+offsite remotion-render-pipeline ../../app/server/telegram_video.py  # SIBLING-DIR: Pi-Dev-Ops/app/server/ exists upstream
+offsite remotion-render-pipeline ../../remotion-studio/render/render.ts  # SIBLING-DIR: the render entrypoint; without it the pipeline has no final step
+offsite remotion-render-pipeline ../../remotion-studio/render/voiceover.ts  # SIBLING-DIR: ElevenLabs synthesis step
+offsite seo-report-pdf ../../seo/scripts/generate_pdf_report.py  # SIBLING-DIR: and `seo/` does NOT exist in Pi-Dev-Ops either — stale upstream as well

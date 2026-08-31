@@ -162,6 +162,53 @@ SABOTAGES = [
         "old": '  if [ "$HITS" -gt 0 ]; then',
         "new": '  if false; then',
     },
+    # ---- forge's scanner: the only per-skill PASS/FAIL check in the estate ---------
+    #
+    # Added 31/08/2026, the day scan.py got its first tests. Two of the three defects
+    # those tests found were dead checks — a scan that could not report failure while
+    # 289 of 343 skills were passing it. These sabotages exist so the new suite cannot
+    # quietly become another one.
+    #
+    # NOTE the dir/suite pairing: `dir` is skills/forge so the harness copies the scanner
+    # AND its tests together, and test_scan.py resolves scan.py relative to itself. A
+    # repo-root path there would aim every assertion at the pristine file while the
+    # sabotaged copy sat untouched, and the control would report held having tested nothing.
+    {
+        "name": "forge-scan:missing-directory-reports-clean",
+        "why": "a path that does not exist reported SEC-SECRET, SEC-DESTRUCT, SEC-EXEC "
+               "and SEC-INJECT as PASS and wrote an AI-BOM saying so — os.walk yields "
+               "nothing, so every hit list stays empty. A caller looping over a manifest "
+               "banks a clean security result for every typo and every moved skill",
+        "dir": "skills/forge",
+        "target": "scripts/scan.py",
+        "suite": "tests/test_scan.py",
+        "must_catch": "test_a_missing_directory_does_not_report_six_checks_as_PASS",
+        "old": "    if not os.path.isdir(skill_dir):",
+        "new": "    if False:",
+    },
+    {
+        "name": "forge-scan:secret-detection-disarmed",
+        "why": "the scanner would report every skill clean of credentials while looking "
+               "for none of them — and its PASS is what a human reads at promotion time",
+        "dir": "skills/forge",
+        "target": "scripts/scan.py",
+        "suite": "tests/test_scan.py",
+        "must_catch": "test_a_planted_credential_is_caught",
+        "old": "        for pat in SECRETS:",
+        "new": "        for pat in []:",
+    },
+    {
+        "name": "forge-scan:injection-pattern-narrowed-back",
+        "why": "SEC-INJECT missed the canonical phrasing until 31/08/2026 because the "
+               "qualifier and the noun had to be adjacent. Four of nine known injection "
+               "phrasings went through the only injection check in the estate",
+        "dir": "skills/forge",
+        "target": "scripts/scan.py",
+        "suite": "tests/test_scan.py",
+        "must_catch": "test_every_known_injection_phrasing_is_caught",
+        "old": '    r"(ignore\\s+(all\\s+|any\\s+|the\\s+)?(previous\\s+|prior\\s+|preceding\\s+|above\\s+)?"',
+        "new": '    r"(ignore (all|any|previous|prior) "',
+    },
 ]
 
 
@@ -189,10 +236,14 @@ def run_one(sab: dict) -> tuple[bool, str]:
         if r.returncode == 0:
             return False, (f"suite PASSED on sabotaged code — {sab['suite']} is broken and "
                            f"proves nothing.\n{r.stdout[-500:]}")
-        if sab["must_catch"] not in r.stdout:
+        # stdout AND stderr: the plain-function suites print() to stdout, but a unittest
+        # suite writes its test names to stderr. Reading only stdout made a unittest-based
+        # control report "went red for the wrong reason" while it had caught it correctly.
+        out = r.stdout + r.stderr
+        if sab["must_catch"] not in out:
             return False, (f"suite went red, but {sab['must_catch']} was not the test that "
                            f"caught it — the control may be firing for the wrong reason.\n"
-                           f"{r.stdout[-500:]}")
+                           f"{out[-500:]}")
         return True, f"caught by {sab['must_catch']}"
 
 

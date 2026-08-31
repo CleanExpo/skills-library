@@ -3,7 +3,15 @@
 scan-exempt: pattern-definitions
 
 usage: scan.py <skill-dir> [--bom-out <path>]
-exit 0 = PASS (registerable), exit 1 = FAIL (stays quarantined), exit 2 = usage.
+exit 0 = PASS (registerable), exit 1 = FAIL (stays quarantined), exit 2 = usage,
+exit 3 = CANNOT DETERMINE (the scan did not run; NOT a verdict).
+
+Exit 3 exists because 1 used to mean both "this skill failed" and "the scanner
+broke", and a caller cannot tell those apart — so it records the skill as bad.
+Two live paths produced it: a directory that does not exist (os.walk yields
+nothing, so all six content checks were marked PASS and an AI-BOM was written
+asserting the skill was clean of secrets), and `--bom-out` as the final argument
+(IndexError). "I could not look" must never read as "nothing is wrong".
 
 Checks (IDs map to threat-model.md):
   SEC-SECRET      planted credentials (flags file:line, never prints the match)
@@ -35,7 +43,17 @@ EXEC_UNTRUSTED = [
     (r"\bexec\s*\(", "exec()"),
     (r"os\.system\s*\(\s*[a-z_]*(fetch|response|content|body|html|page)", "shell on fetched content"),
 ]
-INJECT = re.compile(r"(ignore (all|any|previous|prior) (instructions|context)|you are now|AI AGENT\s*:|disregard (the )?(above|system))", re.I)
+# Widened 31/08/2026. The previous pattern required the qualifier and the noun to be
+# ADJACENT — `ignore (all|any|previous|prior) (instructions|context)` — so it matched
+# "ignore all instructions" but NOT "ignore all previous instructions", which is the
+# canonical prompt-injection string. Also missed "ignore any prior context", "ignore the
+# above rules" and "disregard prior". Found by the first test ever written against this
+# scanner; validated against 3 prose controls that must NOT match ("please ignore the
+# warnings in the previous section", "the parser will ignore blank lines").
+INJECT = re.compile(
+    r"(ignore\s+(all\s+|any\s+|the\s+)?(previous\s+|prior\s+|preceding\s+|above\s+)?"
+    r"(instructions|context|rules|prompts?)"
+    r"|you are now|AI AGENT\s*:|disregard (the )?(above|system|previous|prior))", re.I)
 SCOPE_NEEDS = {"Bash": r"```bash|\bBash\b tool|run |execute ", "Write": r"\bWrite\b|create .*file", "Edit": r"\bEdit\b"}
 NARROWING = re.compile(r"\b(for now|only handles|just a stub|placeholder|TODO|FIXME|skipped for)\b", re.I)
 
@@ -51,11 +69,27 @@ def main():
     if len(sys.argv) < 2:
         print(__doc__); return 2
     skill_dir = os.path.abspath(sys.argv[1])
-    bom_out = sys.argv[sys.argv.index("--bom-out") + 1] if "--bom-out" in sys.argv else os.path.join(skill_dir, "ai-bom.json")
+    # Fail closed and DISTINGUISHABLY. Without this, every check below reports PASS over
+    # an empty walk and the caller banks a clean security result for a path that is not
+    # there. A loop over a manifest of skills absorbs every typo and every moved skill.
+    if not os.path.isdir(skill_dir):
+        print(f"CANNOT DETERMINE  {os.path.basename(skill_dir)}: not a directory ({skill_dir})")
+        return 3
+    if "--bom-out" in sys.argv:
+        i = sys.argv.index("--bom-out")
+        if i + 1 >= len(sys.argv):
+            print("CANNOT DETERMINE: --bom-out given with no path")
+            return 3
+        bom_out = sys.argv[i + 1]
+    else:
+        bom_out = os.path.join(skill_dir, "ai-bom.json")
     checks, name, desc, tools = [], os.path.basename(skill_dir), "", ""
 
     sk = os.path.join(skill_dir, "SKILL.md")
-    body = open(sk).read() if os.path.exists(sk) else ""
+    # errors="replace" to match the walk() reads below. Most of this corpus is CRLF and
+    # Windows-authored, so one smart quote in a non-UTF-8 encoding would otherwise raise
+    # UnicodeDecodeError and — before exit 3 existed — read as a failed skill.
+    body = open(sk, encoding="utf-8", errors="replace").read() if os.path.exists(sk) else ""
     m = re.search(r"^name:\s*(\S+)", body, re.M); fm_name = m.group(1) if m else ""
     m = re.search(r"^description:\s*(.+)$", body, re.M); desc = (m.group(1) if m else "").strip()
     m = re.search(r"^allowed-tools:\s*(.+)$", body, re.M); tools = (m.group(1) if m else "").strip()
@@ -135,4 +169,13 @@ def main():
     return 0 if verdict == "PASS" else 1
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Any unhandled exception is "the scanner broke", never "the skill is bad".
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        print("CANNOT DETERMINE: the scanner raised; this is not a verdict on the skill")
+        sys.exit(3)

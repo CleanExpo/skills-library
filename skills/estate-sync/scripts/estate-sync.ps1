@@ -39,11 +39,30 @@ $ErrorActionPreference = 'Continue'
 # path like D:\a\estate\skills/demo/NEW.md. Callers now hand this helper a natively
 # separated path, and a hash that cannot be computed is an error, never a silent skip.
 function Get-Sha256OrFail($fullPath, $label) {
-  $result = Get-FileHash -Algorithm SHA256 -LiteralPath $fullPath -ErrorAction SilentlyContinue
-  if ($null -eq $result -or [string]::IsNullOrEmpty($result.Hash)) {
+  # .NET directly, NOT Get-FileHash. windows-latest reported
+  #   Get-FileHash : The term 'Get-FileHash' is not recognized as the name of a
+  #   cmdlet ... CommandNotFoundException
+  # for every call. Get-FileHash ships in Microsoft.PowerShell.Utility and is absent
+  # or unloadable in the host the test harness launches, so the whole receipt
+  # mechanism depended on a cmdlet that is not always there.
+  #
+  # SHA256 via System.Security.Cryptography has no module dependency, works on
+  # PowerShell 2.0 through 7.x, and behaves identically on Windows, macOS and Linux.
+  # The receipt format is unchanged: lowercase hex, which is what sha256sum and
+  # shasum emit and what estate-sync.sh writes.
+  $stream = $null
+  $sha = $null
+  try {
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($fullPath)
+    $bytes = $sha.ComputeHash($stream)
+    return ([System.BitConverter]::ToString($bytes) -replace '-', '').ToLower()
+  } catch {
     return $null
+  } finally {
+    if ($null -ne $stream) { $stream.Dispose() }
+    if ($null -ne $sha) { $sha.Dispose() }
   }
-  return $result.Hash.ToLower()
 }
 
 # Receipt entries carry forward slashes (git's shape); the filesystem wants the native

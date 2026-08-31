@@ -392,6 +392,30 @@ CASES = [
      {"command": "npm run build \\\n  --silent"}, FREE),
     ("D1 control: a lone backslash arg is free", "Bash",
      {"command": "printf %s \\\\"}, FREE),
+
+    # ---- Independent review of slice 1, 01/09/2026. -----------------------------
+    # QUOTES SPLIT A TOKEN WITHOUT CHANGING WHAT RUNS. bash reassembles `"rm" -rf /`
+    # and `r"m" -rf /` into exactly `rm -rf /`, but \brm\b matches neither, so both
+    # scored L1 and ran unattended. Measured L1, and both parse under bash -n.
+    ("Q1 quoted command name", "Bash", {"command": '"rm" -rf /tmp/qt'}, GATED),
+    ("Q1 quote splitting the command name", "Bash",
+     {"command": 'r"m" -rf /tmp/qt'}, GATED),
+    ("Q1 single-quoted command name", "Bash", {"command": "'rm' -rf /tmp/qt"}, GATED),
+    ("Q1 quoted credential path", "Bash",
+     {"command": 'cat "/Users/p/.hermes/.env"'}, GATED),
+    ("Q1 quote splitting a credential path", "Bash",
+     {"command": 'cat /Users/p/.herm"es"/.env'}, GATED),
+    # Already caught before the fix -- kept so a later "simplification" cannot quietly
+    # drop the literal match in favour of only the de-quoted one.
+    ("Q1 regression: quote inside the flag", "Bash",
+     {"command": 'rm -r""f /tmp/qt'}, GATED),
+    # NEGATIVE controls. De-quoting must not start gating ordinary quoted arguments.
+    ("Q1 control: quoted path to a normal command", "Bash",
+     {"command": 'cat "/Users/p/repo/README.md"'}, FREE),
+    ("Q1 control: quoted commit message", "Bash",
+     {"command": 'echo "shipping the build"'}, FREE),
+    ("Q1 control: quoted arg with spaces", "Bash",
+     {"command": 'ls -la "/Users/p/My Documents"'}, FREE),
 ]
 
 fail = 0

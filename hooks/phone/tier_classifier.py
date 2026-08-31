@@ -321,6 +321,18 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             norm = re.sub(r"\\[ \t]*\r?\n", " ", raw)
             norm = re.sub(r"\s+", " ", norm)  # closes newline-evasion
 
+            # QUOTES SPLIT A TOKEN WITHOUT CHANGING WHAT RUNS. bash reassembles
+            # `"rm" -rf /` and `r"m" -rf /` into exactly `rm -rf /`, but \brm\b never
+            # matches either, so both scored L1 and ran unattended. Measured; both also
+            # parse. Found by independent review at a664be4a.
+            #
+            # Matching a DE-QUOTED copy as well as the literal one can only ever raise a
+            # tier, never lower it, so it cannot unblock anything that is gated today.
+            # The quoted form is kept too, because removing quotes changes word
+            # boundaries and a rule may depend on the original spacing.
+            dequoted = norm.replace('"', "").replace("'", "")
+            candidates = (norm, dequoted) if dequoted != norm else (norm,)
+
             # Credential-file access, verb-independent (scrub example/sample envs first).
             scrubbed = _CRED_EXAMPLE.sub("", norm)
             # Checked against the slash-normalised form too: _CRED_TOKEN anchors on
@@ -328,10 +340,13 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             # Same blind spot as the Write/Edit path rules below.
             if _CRED_TOKEN.search(scrubbed) or _CRED_TOKEN.search(_norm_path(scrubbed)):
                 return 3, "credential-file access"
+            scrubbed_dq = _CRED_EXAMPLE.sub("", dequoted)
+            if _CRED_TOKEN.search(scrubbed_dq) or _CRED_TOKEN.search(_norm_path(scrubbed_dq)):
+                return 3, "credential-file access (quotes removed)"
 
             best = (1, "bash (no danger pattern)")
             for rx, tier, rule in _BASH_COMPILED:
-                if tier > best[0] and rx.search(norm):
+                if tier > best[0] and any(rx.search(cand) for cand in candidates):
                     best = (tier, rule)
                     if tier == 3:
                         break

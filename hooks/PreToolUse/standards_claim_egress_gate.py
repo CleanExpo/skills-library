@@ -311,5 +311,36 @@ def main() -> int:
     return 2
 
 
+# ONE GUARD FOR THE CLASS. Claude Code blocks a PreToolUse call on exit 2 and treats
+# every other non-zero exit as a NON-BLOCKING error, so the tool runs. An uncaught
+# traceback in a gate is therefore not a crash, it is a silent approval.
+#
+# Ported from hooks/phone/pretooluse_gate.py, where this shape was closed over three
+# review rounds. Independent review at a664be4a found it still open here, and it was
+# reproduced before being fixed: this gate exited 1 on a JSON list payload.
+# Three properties, all load-bearing:
+#
+#   * main() is called INSIDE the guard, so anything it raises is caught;
+#   * the explaining print is itself wrapped, because printing to a broken stderr raised
+#     out of the handler whose whole job is catching exceptions, and exited 1;
+#   * the exit goes through os._exit, because sys.exit runs interpreter shutdown and a
+#     stream that fails to flush there changes the status to 120 - non-2 by another route.
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        _code = main()
+    except BaseException as _exc:  # noqa: BLE001 - deliberate, see above
+        _code = _exc.code if isinstance(_exc, SystemExit) else None
+        try:
+            sys.stderr.write(
+                "standards-claim-gate: BLOCKED - the gate failed to run ("
+                + type(_exc).__name__ + ": " + str(_exc) + "). A gate that could not run "
+                "has not granted consent.\n")
+        except BaseException:
+            pass  # a gate that cannot explain itself still has to block
+    _status = 0 if _code == 0 else 2
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.flush()
+        except BaseException:
+            pass
+    os._exit(_status)

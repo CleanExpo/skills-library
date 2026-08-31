@@ -160,9 +160,50 @@ def run_git(*args: str, cwd: Path | None = None) -> str:
 
 
 def repo_state(cwd: Path | None = None) -> tuple[Path, str, str]:
+    """Return (root, head, base) where base is the MERGE-BASE, not origin/main's tip.
+
+    WHY THIS CHANGED. `base` was `git rev-parse origin/main`, and verify_receipt
+    requires `receipt["base_sha"] == base`. So ANY merge to main invalidated EVERY
+    outstanding receipt on EVERY branch on EVERY machine in the estate. Observed
+    2026-08-31: a five-commit branch of estate-sync security fixes could not be
+    pushed because an unrelated PR had merged to main minutes earlier. Across four
+    surfaces a receipt's lifetime was however long it took someone else to merge.
+
+    THE TIP WAS BUYING NOTHING. Every consumer of `base` already derives the merge
+    base itself before diffing -- has_content_delta (line ~183), changed_files
+    (~403), and the requirements check (~537) each call
+    `git merge-base base head` first. So the reviewed diff is IDENTICAL whether
+    `base` holds the tip or the merge base. The tip only ever affected the equality
+    check in verify_receipt, i.e. it only ever caused invalidation. It added no
+    review coverage in exchange.
+
+    Storing the merge base keeps every property that matters:
+      - the diff each consumer computes is bit-identical to before;
+      - a REBASE still invalidates the receipt, because the merge base moves;
+      - a NEW COMMIT still invalidates it, via head_sha;
+      - and it stops being invalidated by other people's merges, which the reviewer
+        never examined and which the tests do not exercise.
+
+    It is also more correct in one place. has_content_delta compares
+    `tree_entry(root, base, path)` against head. With the tip, a file that main and
+    this branch changed IDENTICALLY compared equal, and the branch read as having no
+    content delta. Against the merge base it correctly reads as changed.
+
+    WHAT IS DELIBERATELY NOT COVERED: this does not assert the branch is current with
+    main. It never did -- re-issuing after a merge re-ran the tests against the same
+    worktree, not against a merged tree, so the old binding produced churn rather
+    than assurance. "Is this branch behind main" is a merge-time question and belongs
+    to the PR's own checks, which evaluate the real merge commit.
+    """
     root = Path(run_git("rev-parse", "--show-toplevel", cwd=cwd)).resolve()
     head = run_git("rev-parse", "HEAD", cwd=root)
-    base = run_git("rev-parse", "origin/main", cwd=root)
+    # Fall back to the tip when there is no common ancestor (an orphan branch, or a
+    # fresh clone whose origin/main is unrelated). Failing closed here would block a
+    # push for a topology the gate has no opinion about.
+    try:
+        base = run_git("merge-base", "HEAD", "origin/main", cwd=root)
+    except Exception:
+        base = run_git("rev-parse", "origin/main", cwd=root)
     return root, head, base
 
 

@@ -36,6 +36,18 @@ if [ -f "$DEST/skills/standards-guard/install/install-standards-egress-gate.py" 
     echo "note: standards-egress-gate install skipped (see message above)"
 fi
 
+# Phone approval gate — the human-consent boundary for L3 (irreversible / secret /
+# prod / destructive) tool calls. Installs the FILES only; it does not register the
+# PreToolUse hook. The gate fails closed, so activating it on a machine whose Telegram
+# backend is unreachable would block every destructive call behind a prompt that can
+# never be answered. Same wired-is-not-synced class as the loop below: hooks/ is
+# gitignored, so without this the gate does not exist on a fresh machine at all.
+# Found by independent review at 498adfb3 (P0-PHONE-HOOK-NOT-INSTALLED).
+if [ -f "$DEST/hooks/phone/install/install-phone-gate.py" ]; then
+  python3 "$DEST/hooks/phone/install/install-phone-gate.py" || \
+    echo "note: phone-gate install skipped (see message above)"
+fi
+
 # Four-layer enforcement loop — the reviewer/veto/rewrite hooks (Pi-CEO Board
 # 2026-05-15). Copy-if-absent + idempotent settings wiring, so a machine that
 # already runs the loop (the Mini) is untouched while a fresh one gets it wired.

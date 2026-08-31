@@ -1,0 +1,71 @@
+# Every filesystem root the skills in this repo reach for, and what it is.
+#
+# WHY A ROOT MANIFEST AND NOT A PER-SKILL ONE.
+# 132 skills were vendored in on 31/08/2026 from a sibling checkout. The SKILL.md prose
+# came with them; the directories that prose reads and writes did not. An audit that day
+# put 28 of 49 GTM skills in a NEEDS-A-PATH bucket — but they are not 28 independent
+# problems. Three roots account for almost all of them. Declaring 28 skills would be a
+# list nobody maintains; declaring the handful of roots is a decision record, and a NEW
+# undeclared root is the thing worth failing a build over.
+#
+# `check-skill-runnable.py` classifies every skill from this file. A `~/`-rooted path
+# whose root is not declared here FAILS — because that is a dependency nobody decided on.
+#
+# Format:
+#   self     <root>  # part of this repo; resolves wherever the repo is checked out
+#   external <root>  # a different repo or directory; skills naming it are NEEDS A PATH
+#   runtime  <root>  # per-project state the skill CREATES; reported, never gated
+# Every line needs a reason. "It's missing" is not a reason — it is the thing to explain.
+
+# ---- self: these resolve, and must never be counted as missing ------------------
+# ~/.claude IS this repository on a real machine — it is the checkout path bootstrap.sh
+# uses. It is the single most-referenced root in the corpus (203 references). Counting it
+# as a missing dependency would flag 203 references that are fine, and a gate that cries
+# wolf 203 times is a gate someone mutes.
+self ~/.claude          # this repo, checked out at ~/.claude on every machine
+self ~/skills-library   # the same repo under its own name; both paths are in use
+
+# ---- external: real, and deliberately not vendored ------------------------------
+# The founder's call on 31/08/2026 was DECLARE THE GAP, DO NOT VENDOR. Both repos below
+# are public and reachable, so vendoring is possible — and was rejected because
+# brand-config is a genuine single source of truth for brand voice, and duplicating an
+# SSOT into a second repo is the divergence class CLAUDE.md warns about by name.
+external ~/Pi-Dev-Ops   # CleanExpo/Pi-Dev-Ops — holds marketing-studio, remotion-studio, preview-canvas
+external ~/Synthex      # CleanExpo/Synthex — packages/brand-config, the brand-voice SSOT
+external ~/Pi-CEO       # operator blueprints and the Synthex working copy; no repo located
+external ~/Pi-SEO       # business-charters consumed by remotion-brand-research; no repo located
+external ~/2nd Brain    # the Obsidian vault. Personal knowledge base, not a repo, does not sync
+external ~/.hermes      # hermes job/runtime state, machine-local by design
+external ~/.codex       # Codex CLI credentials and state; machine-local, never syncs
+external ~/.margot      # margot runtime state, machine-local
+external ~/.composio    # Composio CLI credentials, machine-local
+external ~/.agents      # a machine-local skills directory; source of 9 of the 13 remaining symlinks
+external ~/Developer    # a machine-local working directory; source of 2 remaining symlinks
+external ~/Library      # macOS application support; genuinely OS-specific and correct to be
+external ~/pi-seo-workspace  # pi-seo scratch workspace, created per machine
+
+# ---- runtime: created on first use, so absence is not a fault -------------------
+# `.harness/` is where the launch/ship chain writes audits, pipeline state and lesson logs.
+# Eleven skills name it. Gating on "does .harness/audits/ exist" would fail every skill in
+# a fresh checkout for no reason at all — the directory is an OUTPUT.
+#
+# But the distinction matters in the other direction too, and the report says so: ship-chain,
+# ship-release and pi-seo-health-monitor READ from .harness/ and produce nothing useful
+# against an empty tree. They do not error; they silently do nothing, which is the exact
+# failure mode this repo keeps paying for. Reported as SILENT-ON-EMPTY, not as a pass.
+runtime .harness        # per-project audit/pipeline/lesson state, created by the skills themselves
+
+# ---- external: found by the checker, declared on 31/08/2026 --------------------
+# These surfaced when the root extractor was fixed to handle shell-escaped and
+# multi-word roots. Each is machine-local by nature; none is a repo that could be
+# vendored even if the decision changed.
+external ~/Fabel Prompt Engineer  # a per-machine working directory for prompt authoring
+external ~/Unite-Group     # the Unite Group working checkout; separate product, separate repo
+external ~/faceless-video  # video production scratch, per machine
+external ~/vaults          # Obsidian vault parent used by graphify
+external ~/.cache          # OS cache; correct to be machine-local
+external ~/.config         # XDG config; correct to be machine-local
+external ~/.local          # XDG data/bin; correct to be machine-local
+external ~/.ollama         # local model weights, deliberately never synced
+external ~/.plaud          # Plaud recorder sync directory, per machine
+external ~/.claude.json    # the CLI's own config FILE, not a directory; machine-local by design

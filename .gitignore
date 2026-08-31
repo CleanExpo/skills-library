@@ -32,6 +32,13 @@
 # docs/session-handoffs/ above. Both lines required, for the reason stated at line 22.
 !scripts/
 !scripts/**
+# ...but not compiled bytecode. A .pyc committed on 31/08/2026 by an `git add -A`
+# after running a checker; caught in the same session. The skills/ tree already
+# excluded these, scripts/ did not. Worth naming because this repo also carries
+# skills/enhancement-patrol/, which is a .pyc with NO source file — a compiled
+# artifact of code that is not in the repo, invocable by nothing.
+scripts/__pycache__/
+scripts/**/*.pyc
 # Named agent definitions. agents/boris.md is the Senior Engineer that the engineering-requirements
 # skill spawns by name to gate every spec. skills/ syncs and agents/ never did, so without these
 # lines the gate would exist on every machine while the reviewer it depends on existed only on the
@@ -55,6 +62,18 @@ hooks/**/*.pyc
 hooks/**/*.bak-*
 !skills/
 !skills/**
+# The cross-node mailbox. Nodes cannot reach each other directly — the mini and the
+# PC are behind Tailscale, and the managed cloud container has no Tailscale at all — so
+# the only channel that reaches every surface is this repo. estate/ carries the async
+# messages that make that work: a review packet posted by one node, a verdict returned
+# by another, hours apart, with neither online at the same time.
+#
+# ELEVENTH instance of the bug catalogued from line 13 down. Without both lines the
+# deny-all `*` at line 1 swallows estate/ whole, and a mailbox that cannot sync is a
+# mailbox that structurally does not exist — which is precisely the condition it is
+# being added to fix. Both lines required, per line 22.
+!estate/
+!estate/**
 skills/deprecated/
 skills/in-progress/
 # nested third-party git clone (garrytan/gstack) — must not sync as a gitlink

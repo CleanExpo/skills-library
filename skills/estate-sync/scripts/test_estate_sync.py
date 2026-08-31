@@ -26,6 +26,7 @@ import hashlib
 import inspect
 import os
 import shutil
+import unittest
 import subprocess
 import sys
 import tempfile
@@ -92,21 +93,38 @@ def _run_sync(repo: Path) -> str:
 
 
 def _run_sync_result(repo: Path, path: str = "", quiet_secs: str = "0",
-                     hold_max_secs: str = "3600") -> subprocess.CompletedProcess[str]:
+                     hold_max_secs: str = "3600",
+                     receipt_max_secs: str = "3600") -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.update({"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo),
                 # Tests write a file then sync in the same second, which the quiescence
                 # guard is designed to skip. Default it off so every pre-existing test
                 # still exercises what it was written to exercise; t13/t14 set it back on.
                 "ESTATE_SYNC_QUIET_SECS": quiet_secs,
-                "ESTATE_SYNC_HOLD_MAX_SECS": hold_max_secs})
+                "ESTATE_SYNC_HOLD_MAX_SECS": hold_max_secs,
+                # Expiry is off by default for the same reason: every other test writes
+                # its receipt seconds before syncing. t26 sets it to 0 to make every
+                # receipt stale deterministically, rather than sleeping.
+                "ESTATE_SYNC_RECEIPT_MAX_SECS": receipt_max_secs})
     if os.name == "nt":
         if path:
             env["PATH"] = path
         command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                    "-File", str(POWERSHELL_SCRIPT)]
     else:
-        command = ["/bin/zsh", str(SCRIPT)]
+        # Resolve zsh rather than hardcoding /bin/zsh. On a Linux CI runner or a
+        # container it lives at /usr/bin/zsh, and the hardcoded path made 15 of these
+        # 22 tests raise FileNotFoundError — reported as ERROR, indistinguishable in
+        # a summary from the script being broken. A platform gap rendering as a
+        # failure is the fault class this repo keeps paying for, and the suite that
+        # guards the sync was committing it.
+        zsh = shutil.which("zsh") or "/bin/zsh"
+        if not os.path.exists(zsh):
+            raise unittest.SkipTest(
+                "zsh is not installed on this host, so the POSIX sync path cannot be "
+                "exercised here. This is NOT a pass: the tests did not run. Install "
+                "zsh (CI does) or run this suite on macOS.")
+        command = [zsh, str(SCRIPT)]
         env["PATH"] = path or "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
     return subprocess.run(command,
                           capture_output=True, text=True, timeout=120,
@@ -627,6 +645,140 @@ def t22_secret_in_the_payload_refuses_the_whole_push(tmp: Path) -> None:
     assert result.returncode != 0, "T22: a blocked push reported green"
 
 
+def _write_receipt_via_script(repo: Path, *paths: str) -> subprocess.CompletedProcess[str]:
+    """Invoke the script's OWN receipt-writing mode, unlike _receipt() above.
+
+    _receipt() reimplements the format independently, which is right for t19-t22: a test
+    that produced its input with the code under test would pass just as happily if both
+    sides agreed on the wrong thing. But that independence means nothing in this suite has
+    ever run the mode a HUMAN types. An unusable receipt writer is not a cosmetic defect —
+    it is the whole gate, because an operator who cannot publish deliberately will disable
+    the gate rather than stop publishing.
+    """
+    env = os.environ.copy()
+    env.update({"HOME": str(repo.parent), "ESTATE_SYNC_REPO": str(repo),
+                "ESTATE_SYNC_QUIET_SECS": "0"})
+    if os.name == "nt":
+        command = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                   "-File", str(POWERSHELL_SCRIPT), "-Receipt", "-Path", ",".join(paths)]
+    else:
+        zsh = shutil.which("zsh") or "/bin/zsh"
+        if not os.path.exists(zsh):
+            raise unittest.SkipTest(
+                "zsh is not installed on this host, so the POSIX receipt writer cannot be "
+                "exercised here. This is NOT a pass: the test did not run.")
+        command = [zsh, str(SCRIPT), "--receipt", *paths]
+        env["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+    return subprocess.run(command, capture_output=True, text=True, timeout=120, env=env)
+
+
+def t23_the_receipt_writer_produces_a_receipt_the_gate_accepts(tmp: Path) -> None:
+    """End-to-end on the human path: write the receipt with the script, then sync.
+
+    The two halves of the gate were written from the same description but are separate
+    code. If the writer emits `sha  path` and the reader expects `path  sha`, every test
+    above still passes — they all bypass the writer — and every real publish silently
+    refuses. This is the only test that makes the two halves meet.
+    """
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "demo" / "NEW.md").write_text("# written by a human who meant it\n")
+
+    written = _write_receipt_via_script(repo, "skills/demo/NEW.md")
+    assert written.returncode == 0, (
+        f"T23: the receipt writer failed. out={written.stdout} err={written.stderr}")
+    assert "receipt written" in written.stdout, (
+        f"T23: the writer said nothing an operator could act on. out={written.stdout}")
+
+    # The hash it recorded must be the real one, computed here without the script.
+    body = (repo / ".estate-sync-receipt").read_text()
+    digest = hashlib.sha256((repo / "skills" / "demo" / "NEW.md").read_bytes()).hexdigest()
+    assert digest in body.lower(), (
+        f"T23: the receipt does not carry the file's actual sha256. receipt={body!r}")
+
+    _run_sync(repo)
+
+    assert "skills/demo/NEW.md" in _pushed_files(origin), (
+        "T23: a receipt written by the script itself was not accepted by the script's own "
+        "gate — the publish path a human uses does not work")
+    assert not (repo / ".estate-sync-receipt").exists(), (
+        "T23: the receipt was not consumed — it is a standing licence, not a one-shot, and "
+        "tomorrow's unrelated edit to the same file would publish itself")
+
+
+def t24_the_receipt_writer_fails_closed_on_a_partial_request(tmp: Path) -> None:
+    """One refused path must refuse the whole request.
+
+    A partial receipt is the worst outcome: the author is told some paths were rejected and
+    reasonably assumes nothing was authorised, while the subset that passed publishes on
+    the next cycle.
+    """
+    _require_gate()
+    repo, _ = _make_estate(tmp)
+    (repo / "skills" / "demo" / "NEW.md").write_text("# fine\n")
+    (repo / ".github" / "workflows" / "ci.yml").write_text("name: ci\n# WIP\n")
+
+    written = _write_receipt_via_script(repo, "skills/demo/NEW.md",
+                                        ".github/workflows/ci.yml")
+
+    assert written.returncode != 0, "T24: a refused path still returned success"
+    assert not (repo / ".estate-sync-receipt").exists(), (
+        f"T24: a PARTIAL receipt was written — skills/demo/NEW.md would publish while the "
+        f"author believes the request was refused. out={written.stdout}")
+    assert "never-sync" in written.stdout, (
+        f"T24: the refusal did not say why. out={written.stdout}")
+
+
+def t25_the_receipt_writer_refuses_a_path_that_is_not_a_file(tmp: Path) -> None:
+    """A typo must be reported, not receipted.
+
+    Receipting a non-existent path would put an entry in the file that can never match,
+    which reads to an operator exactly like the gate being broken.
+    """
+    _require_gate()
+    repo, _ = _make_estate(tmp)
+
+    written = _write_receipt_via_script(repo, "skills/demo/TYPO.md")
+
+    assert written.returncode != 0, "T25: a non-existent path was receipted successfully"
+    assert not (repo / ".estate-sync-receipt").exists(), "T25: a receipt was still written"
+    assert "not a file" in written.stdout, (
+        f"T25: the refusal did not name the cause. out={written.stdout}")
+
+
+def t26_a_stale_receipt_authorises_nothing(tmp: Path) -> None:
+    """Expiry is the difference between a permit and a standing licence.
+
+    Found by mutation, not by review: setting the staleness branch to `if false` left the
+    whole suite green, so nothing here had ever proved that a receipt stops working. A
+    receipt that never expires means a file named once in August is publishable in
+    December, including by whatever process happens to have rewritten it since.
+
+    Both arms run with the same receipt and the same edit; only the lifetime differs, so
+    a gate that refused everything could not pass this.
+    """
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    (repo / "skills" / "demo" / "NEW.md").write_text("# authorised in August\n")
+    _receipt(repo, "skills/demo/NEW.md")
+
+    _run_sync_result(repo, receipt_max_secs="0")
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "skills/demo/NEW.md" not in _pushed_files(origin), (
+        "T26: a receipt past its lifetime still authorised a publish")
+    assert "receipt stale" in log, (
+        f"T26: the expiry was silent — an operator cannot tell why nothing published. "
+        f"log={log[-400:]}")
+
+    # Positive control: the same receipt, same file, within its lifetime. Without this a
+    # gate that refused every receipt would pass the first half.
+    _run_sync_result(repo, receipt_max_secs="3600")
+    assert "skills/demo/NEW.md" in _pushed_files(origin), (
+        "T26 control: a receipt inside its lifetime was refused — expiry is over-reaching "
+        "and the gate cannot be used at all")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -646,24 +798,44 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t19_unreceipted_edit_is_refused_not_published,
          t20_receipt_is_one_shot_and_content_bound,
          t21_session_handoffs_are_never_published,
-         t22_secret_in_the_payload_refuses_the_whole_push)
+         t22_secret_in_the_payload_refuses_the_whole_push,
+         t23_the_receipt_writer_produces_a_receipt_the_gate_accepts,
+         t24_the_receipt_writer_fails_closed_on_a_partial_request,
+         t25_the_receipt_writer_refuses_a_path_that_is_not_a_file,
+         t26_a_stale_receipt_authorises_nothing)
 
 
 
 def main() -> int:
-    failures = []
+    failures, skipped = [], []
     for t in TESTS:
         with tempfile.TemporaryDirectory() as d:
             try:
                 t(Path(d))
                 print(f"PASS  {t.__name__}")
+            except unittest.SkipTest as e:
+                # A test that COULD NOT RUN is not a test that failed, and it is not
+                # a test that passed either. Reporting a missing interpreter as ERROR
+                # made 15 of these 22 read as breakage in the sync script — a
+                # platform gap wearing a defect's clothes, in the suite guarding the
+                # bus. Reporting it as PASS would be worse. It gets its own bucket
+                # and the tally names it, so "7/22 passed" can never again be read as
+                # "15 things are broken".
+                print(f"SKIP  {t.__name__}: {e}")
+                skipped.append(t.__name__)
             except AssertionError as e:
                 print(f"FAIL  {t.__name__}: {e}")
                 failures.append(t.__name__)
             except Exception as e:  # noqa: BLE001
                 print(f"ERROR {t.__name__}: {type(e).__name__}: {e}")
                 failures.append(t.__name__)
-    print(f"\n{len(TESTS) - len(failures)}/{len(TESTS)} passed")
+    ran = len(TESTS) - len(skipped)
+    print(f"\n{ran - len(failures)}/{ran} passed"
+          + (f", {len(skipped)} SKIPPED (did not run)" if skipped else ""))
+    if skipped:
+        print("  skipped: " + ", ".join(skipped))
+        print("  A skip is NOT a pass. Install the missing dependency or run this")
+        print("  suite on a host that has it.")
     return 1 if failures else 0
 
 

@@ -178,13 +178,57 @@ skip() {
   # from the brief's challenge rounds, and a control nobody has seen fail is not evidence —
   # two of these five mutants survived on first run and the tests were too weak, not the code.
   gate "tests: crew mutation controls" python3 skills/crew/tests/mutate_crew.py
+  # The phone approval gate is the human-consent boundary for every L3 tool call, and
+  # NONE of its four suites were registered here — including test_payload_gate.py, which
+  # shipped with the 29/08 fail-open fix and has therefore never run in any gate. The
+  # same wired-but-never-exercised class as the three entries above it. Found when an
+  # independent review at 81c300d3 caught the gate returning 1 on an explicit human
+  # Deny: exit 2 blocks a PreToolUse call, every other non-zero lets the tool RUN.
+  gate "tests: phone gate status paths" python3 hooks/phone/test_gate_status_paths.py
+  gate "tests: phone payload gate"     python3 hooks/phone/test_payload_gate.py
+  gate "tests: phone tier classifier"  python3 hooks/phone/test_tier_classifier.py
+  gate "tests: phone backend allowlist" python3 hooks/phone/test_backend_allowlist.py
+  # The CLASS control. The four suites above each pin one instance of the same defect:
+  # a non-2 exit is a non-blocking error, so a crashing gate is an approving gate. Five
+  # were fixed one line at a time across three rounds, each introduced while fixing the
+  # last. This one asserts no input escapes {0, 2} at all, including an import-time
+  # failure no in-process test can observe.
+  gate "tests: phone gate exit-code class" python3 hooks/phone/test_gate_exit_code_class.py
+  # The installer decides whether a machine is gated. Left untested it shipped two P0s:
+  # copy-if-absent preserved the exact fail-open runtime this branch fixes, and a fresh
+  # install left the consent boundary unregistered.
+  gate "tests: phone gate installer"   python3 hooks/phone/test_installer.py
+  # The state layer, asserted at its SOURCE. A mutant reverting _load_state survived
+  # the exit-code suite: the entrypoint guard absorbs the crash and returns 2, which
+  # is right for the gate and blind for the two hooks that share _load_state and have
+  # no such guard. A control measuring one layer down is not a control for this one.
+  gate "tests: phone state file shape" python3 hooks/phone/test_state_file.py
+  # The control that proves the activation check can FAIL. Registered alongside it,
+  # never instead of it: a check nobody has watched return each verdict is not evidence.
+  gate "tests: phone gate activation control" python3 hooks/phone/check_phone_gate_active.py --self-test
 
+  # NOT WIRED HERE ON PURPOSE. Three gates were registered on this branch for scripts
+  # that live only on the estate branch -- check-unpushed-backlog.py,
+  # check-workflow-paths.py and the supabase-write-gate suite. Registering a gate whose
+  # script this branch does not ship makes it fail for a reason that has nothing to do
+  # with the change under review, and a gate that can only ever be red teaches people to
+  # read past it. All three keep their gate line on the branch that ships them.
   # audits.
   # The positive control is the load-bearing one: it sabotages the code on purpose and proves each
   # test can still return non-null. Per CLAUDE.md, a null result is not evidence until you have
   # proven the check can fail. An ANCHOR MISSING here means a refactor moved the code and the
   # control is disarmed — green from the tests above would then be meaningless.
   gate "audit: positive control" python3 skills/enforcement-loop/install/positive_control.py
+
+  # Is the phone gate actually RUNNING on this machine, or just present? Independent review
+  # at 1b083a1c rejected the install-without-activate trade outright: "documentation does not
+  # turn an absent PreToolUse registration into a consent boundary." install-phone-gate.py now
+  # preflights the backend and is all-or-nothing — reachable installs AND registers (ACTIVE),
+  # unreachable writes nothing (absent). It can no longer produce INERT. That verdict is kept
+  # because a machine installed by the older version can still BE inert, and this is what says
+  # so. Reports absent/INERT/ACTIVE; FAILS only on BROKEN — registered but the named script
+  # missing, so every tool call loads a hook that cannot run.
+  gate "audit: phone gate activation" python3 hooks/phone/check_phone_gate_active.py
 
   if python3 -c 'import yaml' 2>/dev/null; then
     gate "audit: workflow YAML parses" python3 -c \

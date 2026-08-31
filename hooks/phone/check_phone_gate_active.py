@@ -93,8 +93,10 @@ def classify(home: Path) -> tuple[str, str]:
     if installed.is_file():
         return "INERT", (
             f"files present at {installed.parent} but NO PreToolUse registration — "
-            "this machine is NOT gated; activation is a deliberate per-machine step "
-            "once the Telegram backend is reachable here")
+            "this machine is NOT gated. The installer no longer produces this state "
+            "(it installs and registers together, or writes nothing), so this is a "
+            "hand-made or pre-31/08/2026 install: re-run "
+            "hooks/phone/install/install-phone-gate.py")
     return "absent", "not installed and not registered on this machine"
 
 

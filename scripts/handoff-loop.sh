@@ -194,6 +194,16 @@ skip() {
   gate "tests: phone payload gate"     python3 hooks/phone/test_payload_gate.py
   gate "tests: phone tier classifier"  python3 hooks/phone/test_tier_classifier.py
   gate "tests: phone backend allowlist" python3 hooks/phone/test_backend_allowlist.py
+  # The CLASS control. The four suites above each pin one instance of the same defect:
+  # a non-2 exit is a non-blocking error, so a crashing gate is an approving gate. Five
+  # were fixed one line at a time across three rounds, each introduced while fixing the
+  # last. This one asserts no input escapes {0, 2} at all, including an import-time
+  # failure no in-process test can observe.
+  gate "tests: phone gate exit-code class" python3 hooks/phone/test_gate_exit_code_class.py
+  # The installer decides whether a machine is gated. Left untested it shipped two P0s:
+  # copy-if-absent preserved the exact fail-open runtime this branch fixes, and a fresh
+  # install left the consent boundary unregistered.
+  gate "tests: phone gate installer"   python3 hooks/phone/test_installer.py
   # The control that proves the activation check can FAIL. Registered alongside it,
   # never instead of it: a check nobody has watched return each verdict is not evidence.
   gate "tests: phone gate activation control" python3 hooks/phone/check_phone_gate_active.py --self-test
@@ -210,13 +220,14 @@ skip() {
   # Mini held 37 commits over 11 days, including `efe1613 fix(hooks): close two fail-open holes
   # in the enforcement gates` — while every other machine ran the worse, silently-fail-open copy
   # of that same gate. A backlog nobody is told about is a leak, not a queue.
-  # Is the phone gate actually RUNNING on this machine, or just present? install-phone-gate.py
-  # installs files without registering the hook, because the gate fails closed (measured:
-  # "backend unreachable (0). Blocking." EXIT=2) and auto-activating it where no Telegram
-  # backend is reachable would block every L3 call behind an unanswerable prompt. That trade
-  # leaves a machine looking protected while inert, which is the assumption CLAUDE.md's
-  # wired-is-not-synced law forbids. Reports absent/INERT/ACTIVE; FAILS only on BROKEN —
-  # registered but the named script missing, so every tool call loads a hook that cannot run.
+  # Is the phone gate actually RUNNING on this machine, or just present? Independent review
+  # at 1b083a1c rejected the install-without-activate trade outright: "documentation does not
+  # turn an absent PreToolUse registration into a consent boundary." install-phone-gate.py now
+  # preflights the backend and is all-or-nothing — reachable installs AND registers (ACTIVE),
+  # unreachable writes nothing (absent). It can no longer produce INERT. That verdict is kept
+  # because a machine installed by the older version can still BE inert, and this is what says
+  # so. Reports absent/INERT/ACTIVE; FAILS only on BROKEN — registered but the named script
+  # missing, so every tool call loads a hook that cannot run.
   gate "audit: phone gate activation" python3 hooks/phone/check_phone_gate_active.py
   gate "audit: unpushed backlog" python3 scripts/check-unpushed-backlog.py --repo .
 

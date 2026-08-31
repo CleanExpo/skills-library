@@ -90,20 +90,77 @@ SABOTAGES = [
                 '    return {"reviewer": role, "verdict": "NO", "confidence": "low",\n'
                 '            "reason": "sabotage"}\n'),
     },
+    # ---- estate-sync's publish gate -------------------------------------------
+    #
+    # The single control here used to sabotage `git restore --staged .github`, the
+    # 2026-07-16 fix, and required t1 to catch it. Porting the receipt gate from
+    # estate-sync.ps1 removed that line and this control reported ANCHOR MISSING —
+    # working exactly as designed, and worth recording: a refactor disarmed a control
+    # within minutes of it being written, which is why the anchors are asserted rather
+    # than applied best-effort.
+    #
+    # It could not simply be re-pointed. .github is now protected TWICE — refused at
+    # staging by the gate, and swept out of the index again before commit — so no
+    # single-point sabotage of either layer reproduces the original .github hazard.
+    # That is what defence in depth is for, and it means one control can no longer
+    # stand for the whole gate. Four do, one per property, each verified to turn the
+    # named test red and only that test.
     {
-        # Reverts the 2026-07-16 fix. Proves the estate-sync suite actually
-        # catches the ORIGINAL hazard rather than merely agreeing with the patch:
-        # the 15-min timer auto-pushing a half-written workflow, which then
-        # EXECUTES on main.
-        "name": "estate-sync:auto-pushes-workflows",
-        "why": "the unattended 15-minute sync commits a mid-edit workflow to main, "
-               "where it runs — nobody decided it was ready",
+        "name": "estate-sync:publishes-unreceipted-work",
+        "why": "the unattended 15-minute sync publishes an edit nobody authorised — "
+               "the same class as the 2026-07-16 workflow hazard, generalised: on "
+               "16/08 at 15:09 the timer published a file an agent had deliberately "
+               "not committed, to a PUBLIC repo",
         "dir": "skills/estate-sync/scripts",
         "target": "estate-sync.sh",
         "suite": "test_estate_sync.py",
-        "must_catch": "t1_workflow_edit_is_not_auto_pushed",
-        "old": 'if ! git diff --cached --quiet -- .github 2>/dev/null; then',
-        "new": 'if false; then',
+        "must_catch": "t19_unreceipted_edit_is_refused_not_published",
+        "old": """  if [ -z "${RECEIPT_MAP[$p]-}" ]; then
+    log "REFUSED: $p (no gate receipt - $RECEIPT_STATE)"; continue
+  fi""",
+        "new": '  : "receipt requirement removed"',
+    },
+    {
+        "name": "estate-sync:receipt-is-not-content-bound",
+        "why": "a receipt would authorise a FILENAME rather than a version, so a "
+               "foreign process could rewrite the file between the author signing it "
+               "and the timer firing — the race the hash binding exists to close",
+        "dir": "skills/estate-sync/scripts",
+        "target": "estate-sync.sh",
+        "suite": "test_estate_sync.py",
+        "must_catch": "t20_receipt_is_one_shot_and_content_bound",
+        "old": '  if [ "$H" != "${RECEIPT_MAP[$p]}" ]; then',
+        "new": '  if false; then',
+    },
+    {
+        "name": "estate-sync:never-sync-defence-removed",
+        "why": "the second layer is what actually stops .github and the session "
+               "handoffs reaching a commit when the gate above is wrong; without it "
+               "a single mistake in the staging decision publishes both",
+        "dir": "skills/estate-sync/scripts",
+        "target": "estate-sync.sh",
+        "suite": "test_estate_sync.py",
+        "must_catch": "t12_github_unstage_failure_is_non_green",
+        "old": """  if is_never_sync "$f"; then
+    if ! git restore --staged -- "$f" 2>>"$LOG"; then
+      log "FAIL: could not unstage never-sync path $f; commit and push skipped"
+      exit 1
+    fi
+    log "REFUSED: unstaged never-sync path $f"
+  fi""",
+        "new": '  : "never-sync defence removed"',
+    },
+    {
+        "name": "estate-sync:secret-scan-disarmed",
+        "why": "a receipt proves someone NAMED the file, not that they read every "
+               "line of it; without the scan a credential inside an authorised file "
+               "becomes a public, permanent commit",
+        "dir": "skills/estate-sync/scripts",
+        "target": "estate-sync.sh",
+        "suite": "test_estate_sync.py",
+        "must_catch": "t22_secret_in_the_payload_refuses_the_whole_push",
+        "old": '  if [ "$HITS" -gt 0 ]; then',
+        "new": '  if false; then',
     },
 ]
 

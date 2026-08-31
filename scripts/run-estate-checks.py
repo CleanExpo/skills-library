@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Run the test suites CI is supposed to run, and prove none was silently dropped.
+
+THE FAULT THIS EXISTS FOR. A workflow that names its test files by path is making a bet
+about where tests live, and the bet is invisible when it loses: a suite that is not named
+does not fail, it simply never runs, and the build stays green. Measured 2026-08-31 in
+this repo: 32 test suites present, 4 named by any workflow, 28 unrun — 13 of which pass
+today and had never been executed by anything but a person remembering to. Nothing
+anywhere recorded that. The first draft of estate-checks.yml then named six suites of
+which four did not exist on the branch, which would have been red on its first run.
+
+So discovery is the source of truth and scripts/test-manifest.txt is the decision record.
+A suite on disk that the manifest does not mention FAILS THE BUILD, because the only way
+a suite can be unrun is if somebody wrote down why.
+
+    python3 scripts/run-estate-checks.py              # run the manifest's `run` set
+    python3 scripts/run-estate-checks.py --list       # print the plan, run nothing
+    python3 scripts/run-estate-checks.py --self-test  # prove the coverage check can fail
+
+Stdlib only.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MANIFEST = ROOT / "scripts" / "test-manifest.txt"
+TIMEOUT = 900
+
+
+def discover(root: Path) -> list[str]:
+    """Every tracked test_*.py. Uses git, so build artefacts and venvs cannot inflate it.
+
+    Falls back to a walk when git is unavailable — but reports which one it used, because
+    "found nothing" from a broken discovery looks exactly like "there is nothing".
+    """
+    try:
+        # --others --exclude-standard so an added-but-not-yet-committed suite is seen
+        # too. A discovery that reads only the index is blind to exactly the file a
+        # contributor just created, which is the moment the decision is being made.
+        out = subprocess.run(["git", "-C", str(root), "ls-files",
+                              "--cached", "--others", "--exclude-standard"],
+                             capture_output=True, text=True, check=True).stdout
+        files = out.splitlines()
+    except Exception:
+        files = [str(p.relative_to(root)) for p in root.rglob("test_*.py")]
+    return sorted(f for f in files
+                  if Path(f).name.startswith("test_") and f.endswith(".py"))
+
+
+def parse_manifest(path: Path) -> tuple[dict[str, str], list[str]]:
+    """-> ({path: 'run'|'skip'}, errors). A skip without a reason is an error."""
+    decisions: dict[str, str] = {}
+    errors: list[str] = []
+    for n, raw in enumerate(path.read_text().splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or parts[0] not in ("run", "skip"):
+            errors.append(f"{path.name}:{n}: expected `run <path>` or `skip <path>  # why`")
+            continue
+        verb, rest = parts
+        target, _, comment = rest.partition("#")
+        target = target.strip()
+        if verb == "skip" and not comment.strip():
+            errors.append(f"{path.name}:{n}: `skip {target}` has no reason. "
+                          f"A suite is only allowed to not run if somebody said why.")
+        if target in decisions:
+            errors.append(f"{path.name}:{n}: {target} is listed twice")
+        decisions[target] = verb
+    return decisions, errors
+
+
+def check_coverage(found: list[str], decisions: dict[str, str]) -> list[str]:
+    """The whole point. Unlisted-on-disk is fatal; listed-but-absent is also fatal.
+
+    The second half matters as much as the first: a manifest entry for a file that no
+    longer exists is how a `run` line quietly becomes a no-op.
+    """
+    problems = []
+    for f in found:
+        if f not in decisions:
+            problems.append(
+                f"NOT IN MANIFEST: {f}\n"
+                f"    A new suite appeared and nothing decided whether CI runs it. Add "
+                f"`run {f}` to scripts/test-manifest.txt, or `skip {f}  # <why>`.")
+    for listed in decisions:
+        if listed not in found:
+            problems.append(
+                f"IN MANIFEST BUT NOT ON DISK: {listed}\n"
+                f"    The path moved or was deleted; this entry now guards nothing.")
+    return problems
+
+
+def run_suite(rel: str) -> tuple[bool, float, str]:
+    start = time.monotonic()
+    try:
+        r = subprocess.run([sys.executable, rel], cwd=str(ROOT), capture_output=True,
+                           text=True, timeout=TIMEOUT)
+        ok, output = r.returncode == 0, (r.stdout + r.stderr)
+    except subprocess.TimeoutExpired:
+        ok, output = False, f"TIMED OUT after {TIMEOUT}s"
+    return ok, time.monotonic() - start, output
+
+
+def self_test() -> int:
+    """Prove check_coverage can return non-empty. A coverage check that cannot fail is
+    the same green-light-wired-to-nothing this file was written to remove, so it does
+    not get to assert its own value without a demonstration."""
+    cases = [
+        ("an undeclared suite on disk is caught",
+         (["a/test_x.py", "b/test_new.py"], {"a/test_x.py": "run"}), "NOT IN MANIFEST"),
+        ("a manifest entry whose file is gone is caught",
+         (["a/test_x.py"], {"a/test_x.py": "run", "b/test_old.py": "skip"}),
+         "IN MANIFEST BUT NOT ON DISK"),
+    ]
+    failed = 0
+    for name, (found, decisions), expect in cases:
+        problems = check_coverage(found, decisions)
+        hit = any(expect in p for p in problems)
+        print(f"{'ok  ' if hit else 'FAIL'}  {name}")
+        failed += 0 if hit else 1
+
+    # The negative control. Without it, a check_coverage that returned a problem for
+    # EVERY input would satisfy both cases above and fail every real build.
+    clean = check_coverage(["a/test_x.py"], {"a/test_x.py": "run"})
+    print(f"{'ok  ' if not clean else 'FAIL'}  a matching pair reports nothing")
+    failed += 0 if not clean else 1
+
+    # And prove a reasonless skip is rejected, since that is the rule that stops the
+    # manifest degenerating into a list of everything anyone found inconvenient.
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
+        fh.write("run a/test_x.py\nskip b/test_y.py\n")
+        tmp = fh.name
+    try:
+        _, errors = parse_manifest(Path(tmp))
+        hit = any("no reason" in e for e in errors)
+        print(f"{'ok  ' if hit else 'FAIL'}  a skip with no reason is rejected")
+        failed += 0 if hit else 1
+    finally:
+        os.unlink(tmp)
+
+    print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
+    return 1 if failed else 0
+
+
+def main(argv: list[str]) -> int:
+    if "--self-test" in argv:
+        return self_test()
+
+    found = discover(ROOT)
+    decisions, errors = parse_manifest(MANIFEST)
+    problems = errors + check_coverage(found, decisions)
+
+    to_run = [f for f in found if decisions.get(f) == "run"]
+    skipped = [f for f in found if decisions.get(f) == "skip"]
+
+    print(f"discovered {len(found)} suite(s): {len(to_run)} to run, {len(skipped)} "
+          f"declared skipped")
+    if problems:
+        print("\nMANIFEST COVERAGE FAILED — the set of suites CI runs is not decided:\n")
+        for p in problems:
+            print("  " + p)
+        return 1
+    if "--list" in argv:
+        for f in to_run:
+            print(f"  run   {f}")
+        for f in skipped:
+            print(f"  skip  {f}")
+        return 0
+    if not to_run:
+        print("\nNo suites to run. That is not a pass — discovery or the manifest is "
+              "wrong, and a build that runs nothing must never report green.")
+        return 1
+
+    failures = []
+    for f in to_run:
+        ok, secs, output = run_suite(f)
+        print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
+        if not ok:
+            failures.append(f)
+            print("\n".join("      " + ln for ln in output.strip().splitlines()[-40:]))
+
+    print(f"\n{len(to_run) - len(failures)}/{len(to_run)} suites passed"
+          + (f"; {len(skipped)} declared skipped (NOT passes — see the manifest for why)"
+             if skipped else ""))
+    if failures:
+        print("failed: " + ", ".join(failures))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

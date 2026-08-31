@@ -10,7 +10,10 @@ failure mode fleet-compute exists to prevent and the one it kept committing:
 """
 import os
 import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -68,6 +71,98 @@ class Dialect(unittest.TestCase):
         for payload in (fleet.CAPACITY, fleet.CAPACITY_PS):
             for key in ("FLEETCORES", "FLEETMEM", "FLEETLOAD"):
                 self.assertIn(key, payload)
+
+
+class PowerShellPayloadActuallyParses(unittest.TestCase):
+    """The Windows payload's only verification was a substring search.
+
+    `assertNotIn("sysctl", CAPACITY_PS)` is satisfied by the literal string
+    "FLEETCORES FLEETMEM FLEETLOAD" — and by anything else that happens not to contain
+    the five banned words, including a payload with an unbalanced brace. The Windows
+    probe shipped broken twice, and both times the failure rendered as "node
+    unreachable", indistinguishable from the machine being switched off.
+
+    PowerShell's own parser settles the syntax question on any platform, so these run on
+    a Linux CI runner. What they CANNOT settle is semantics: Get-CimInstance
+    Win32_ComputerSystem is Windows-only, so whether the payload returns real numbers is
+    still only provable on Windows and is still only structurally claimed here.
+    """
+
+    PARSER = (
+        "$src = [System.IO.File]::ReadAllText($env:FLEET_PS_FILE);"
+        "$errors = $null;"
+        "[System.Management.Automation.Language.Parser]::ParseInput("
+        "$src, [ref]$null, [ref]$errors) | Out-Null;"
+        "if ($errors.Count -gt 0) {"
+        "  $errors | ForEach-Object { Write-Output ('PARSE-ERROR: ' + $_.Message) };"
+        "  exit 1 };"
+        "Write-Output 'PARSE-OK'"
+    )
+
+    @staticmethod
+    def _pwsh():
+        exe = shutil.which("pwsh") or shutil.which("powershell")
+        if not exe:
+            raise unittest.SkipTest(
+                "PowerShell is not installed on this host, so the Windows payload was "
+                "NOT parsed and NOT executed. This is not a pass — it is the same "
+                "unverified state the payload shipped broken in twice. GitHub's "
+                "ubuntu-latest runner has pwsh preinstalled; install it locally to run "
+                "these.")
+        return exe
+
+    def _parse(self, source: str) -> subprocess.CompletedProcess:
+        exe = self._pwsh()
+        with tempfile.NamedTemporaryFile("w", suffix=".ps1", delete=False) as fh:
+            fh.write(source)
+            path = fh.name
+        try:
+            env = dict(os.environ, FLEET_PS_FILE=path)
+            return subprocess.run([exe, "-NoProfile", "-NonInteractive",
+                                   "-Command", self.PARSER],
+                                  capture_output=True, text=True, timeout=120, env=env)
+        finally:
+            os.unlink(path)
+
+    def test_the_capacity_payload_is_valid_powershell(self):
+        r = self._parse(fleet.CAPACITY_PS)
+        self.assertEqual(r.returncode, 0,
+                         f"CAPACITY_PS does not parse: {r.stdout}{r.stderr}")
+
+    def test_the_parser_check_is_load_bearing(self):
+        # Negative control. Without it, a parser invocation that silently did nothing
+        # would make the test above pass for every possible payload, which is exactly
+        # the vacuity the substring grep had.
+        r = self._parse(fleet.CAPACITY_PS + "; if ($x { ")
+        self.assertNotEqual(r.returncode, 0,
+                            "a payload with an unbalanced brace was accepted — the "
+                            "parser check proves nothing")
+        self.assertIn("PARSE-ERROR", r.stdout)
+
+    def test_every_runtime_probe_parses(self):
+        for name, payload in fleet.RUNTIME_PROBES["powershell"].items():
+            with self.subTest(runtime=name):
+                r = self._parse(payload)
+                self.assertEqual(r.returncode, 0,
+                                 f"{name} probe does not parse: {r.stdout}{r.stderr}")
+
+    def test_the_runtime_probes_run_and_answer_yes_or_no(self):
+        """These ARE cross-platform (Get-Command), so execute them, do not just parse.
+
+        A probe that emits nothing, or emits a PowerShell error object, reads to the
+        fleet as an absent runtime rather than as a broken probe — the same
+        indistinguishable-failure class again.
+        """
+        exe = self._pwsh()
+        for name, payload in fleet.RUNTIME_PROBES["powershell"].items():
+            with self.subTest(runtime=name):
+                r = subprocess.run([exe, "-NoProfile", "-NonInteractive",
+                                    "-Command", payload],
+                                   capture_output=True, text=True, timeout=120)
+                self.assertEqual(r.returncode, 0, f"{name} probe errored: {r.stderr}")
+                self.assertIn(r.stdout.strip(), ("yes", "no"),
+                              f"{name} probe answered {r.stdout.strip()!r}, which the "
+                              f"fleet cannot read as a runtime verdict")
 
 
 class PosixCapacity(unittest.TestCase):

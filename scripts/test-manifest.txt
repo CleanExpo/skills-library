@@ -1,0 +1,77 @@
+# Which test suites CI runs, and for every one it does not, why.
+#
+# WHY A MANIFEST AND NOT A LIST IN THE WORKFLOW.
+# The first draft of estate-checks.yml named six suites by path. Four of those paths
+# did not exist on this branch — they were written on sibling branches that had not
+# merged — so the workflow would have gone red on its first run for reasons that had
+# nothing to do with the code. A hardcoded list is a bet about where tests live, and
+# that bet had already lost before the file was committed.
+#
+# Worse, the list was silently INCOMPLETE. Measured 2026-08-31: this repo holds 32 test
+# suites and CI ran 4 of them. Not "4 relevant ones" — 4, with the remaining 28 unrun
+# and nothing anywhere recording that fact. Thirteen of those 28 pass today. They have
+# simply never been executed by anything but a person remembering to.
+#
+# So the runner DISCOVERS every test_*.py and checks it against this file. A suite that
+# appears on disk and is not listed here FAILS THE BUILD. That is the point: adding a
+# test suite now forces a decision about whether CI runs it, instead of the suite
+# quietly joining the 28. The same shape as the deny-all + allowlist in .gitignore,
+# which that file's own comments record getting wrong eleven times.
+#
+# Format:  run  <path>
+#          skip <path>  # why it cannot run here
+# A `skip` needs a reason. "It fails" is not a reason — it is the thing to fix.
+
+# ---- run ----------------------------------------------------------------------
+run  fence/test_surrogate_crash.py
+run  skills/enforcement-loop/install/test_install_enforcement_loop.py
+run  skills/enforcement-loop/install/test_reviewer.py
+run  skills/estate-mailbox/scripts/test_mailbox.py
+run  skills/estate-sync/scripts/test_estate_sync.py
+run  skills/estate-sync/scripts/test_repair_prettier_hooks.py
+run  skills/estate-sync/scripts/test_symlinks.py
+run  skills/fleet-compute/scripts/test_fleet.py
+run  skills/forge/tests/test_evidence_gate.py
+run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
+run  skills/pr-release-gate/tests/test_accept_verdict.py
+run  skills/pr-release-gate/tests/test_pr_release_gate.py
+run  skills/pr-release-gate/tests/test_receipt_base_binding.py
+run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py
+run  skills/senior-harness/scripts/test_senior_harness.py
+run  skills/waterline/tests/test_anchor.py
+run  skills/waterline/tests/test_scripts.py
+
+# ---- skipped, with the reason each was skipped ----------------------------------
+# Third-party runtime dependencies this repo does not vendor or install. Observed
+# 2026-08-31: ModuleNotFoundError for httpx (autoskill) and exa_py (exa-search) before
+# any test body ran. Wiring these in means deciding to install and pin those deps in
+# CI, which is a separate change with its own supply-chain surface.
+skip skills/nexus-scientific/library/autoskill/tests/test_backends.py      # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_cli.py           # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_cluster.py       # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_doctor.py        # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_e2e.py           # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_fetch_window.py  # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_match_skills.py  # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_promote.py       # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_redact.py        # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_run.py           # needs httpx
+skip skills/nexus-scientific/library/autoskill/tests/test_synthesize.py    # needs httpx
+skip skills/nexus-scientific/library/exa-search/tests/test_exa_search.py   # needs exa_py
+
+# Vendored from an upstream repo and still addressing that repo's layout: it opens
+# skills/nexus-scientific/pyproject.toml, which does not exist here, and asserts on
+# SKILL.md content that has since been rewritten. Failing for provenance reasons, not
+# for anything a change to this repo caused.
+skip skills/nexus-scientific/library/open-notebook/scripts/test_open_notebook_skill.py  # vendored; expects upstream layout
+
+# RED, AND NOT BECAUSE OF THE ENVIRONMENT. Both fail on real assertions, so listing
+# them as `run` would land a red build, and listing them without saying this would
+# bury two live defects in a skip list. They are recorded here so the next reader
+# finds them named rather than absent.
+#   crew: 2 failures, "AssertionError: unexpectedly None".
+#   engineering-requirements: "repo has a tracked spec.md but the engineering gate
+#   validator is not installed" — the suite needs an installed validator that the
+#   runner does not have, and the missing-validator path itself then fails 2 asserts.
+skip skills/crew/tests/test_crew.py                                  # RED: 2 real failures, open defect
+skip skills/engineering-requirements/tests/test_engineering_gate.py  # RED: needs the installed validator

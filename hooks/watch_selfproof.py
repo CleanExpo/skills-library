@@ -51,6 +51,16 @@ import socket
 import subprocess
 import sys
 
+# The reporter must never take the hook down with it: if hook_failure.py is
+# missing, fall back to stderr rather than raising.
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from hook_failure import record_failure
+except Exception:  # noqa: BLE001
+    def record_failure(hook, where, exc=None, note=None):
+        sys.stderr.write("[hook-failure:no-module] {} {} {!r} {!r}\n".format(
+            hook, where, exc, note))
+
 TOTAL_CHECKS = 6
 STALE_AFTER_SECONDS = 3600  # two 15-minute intervals plus slack
 
@@ -154,6 +164,11 @@ def run_once():
         proc = subprocess.run([sys.executable, str(sp)],
                               capture_output=True, text=True, timeout=300)
     except Exception as e:
+        # This is the watcher of the prover. When it cannot run selfproof at all,
+        # nothing downstream distinguishes "the prover failed" from "the watcher
+        # failed" — both surface as DEGRADED. Record which one it was.
+        record_failure("watch_selfproof.py", "run_selfproof", e,
+                       note="could not execute {}".format(sp))
         record.update({"k": None, "total": TOTAL_CHECKS, "exit": None,
                        "verdict": "DEGRADED", "reason": "could not run selfproof: {}".format(e)})
         return record

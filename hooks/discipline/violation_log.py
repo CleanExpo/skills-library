@@ -26,7 +26,8 @@ import time
 from pathlib import Path
 
 # The reporter must never take the hook down with it: if hook_failure.py is
-# missing, fall back to stderr rather than raising.
+# missing, fall back to stderr rather than raising. install.py proves the real
+# import works, so this fallback should never be the live path.
 try:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from hook_failure import record_failure, record_skip
@@ -38,7 +39,12 @@ except Exception:  # noqa: BLE001
         sys.stderr.write(f"[hook-skip:no-module] {hook} {reason}\n")
 
 LOG_PATH = Path.home() / "Pi-CEO" / ".harness" / "swarm" / "controller-violations.jsonl"
-LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+try:
+    # At module scope this runs BEFORE main() and outside its guard, so a
+    # failure here killed the hook with a traceback and no record at all.
+    LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+except Exception as _e:  # noqa: BLE001
+    record_failure("violation_log", "module-init-mkdir", _e)
 
 
 PATTERNS = [
@@ -52,6 +58,10 @@ PATTERNS = [
 
 
 def _read_session_input() -> dict:
+    # stdin decodes with the locale codec unless told otherwise. On Windows that
+    # is cp1252, and hook payloads carry UTF-8 transcript text.
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     raw = sys.stdin.read()
     if not raw.strip():
         return {}
@@ -75,8 +85,11 @@ def _last_assistant_text(transcript: Path) -> str:
         return ""
     last = ""
     try:
-        # Explicit encoding: a cp1252 default read is one of the two causes that
-        # silently killed 03_quality_gate for months on this machine.
+        # Explicit encoding, not inherited. The Windows locale default is cp1252
+        # and this transcript is UTF-8, so the bare read_text() raised
+        # UnicodeDecodeError (byte 0x9d, the tail of a curly quote). That is a
+        # ValueError, NOT an OSError, so the handler below did not catch it and
+        # main() has no outer guard — the hook died with a traceback.
         for line in transcript.read_text(encoding="utf-8", errors="replace").splitlines():
             if not line.strip():
                 continue
@@ -90,10 +103,8 @@ def _last_assistant_text(transcript: Path) -> str:
                     if part.get("type") == "text":
                         last = part.get("text", "")
     except (OSError, UnicodeDecodeError) as e:
-        # An unreadable transcript is the failure mode that made this hook look
-        # healthy for months. It must leave a mark, not an empty string.
-        record_failure("violation_log", "read-transcript", e,
-                       note=str(transcript))
+        record_failure("violation_log", "_last_assistant_text", e,
+                       note=f"transcript={transcript}")
         return ""
     return last
 
@@ -133,14 +144,26 @@ def main() -> int:
         "text_len": len(text),
     }
     try:
+        # Snippets are copied verbatim out of the assistant text, so this write
+        # carries whatever the model emitted. cp1252 cannot encode most of it.
         with LOG_PATH.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record) + "\n")
     except (OSError, UnicodeEncodeError) as e:
-        record_failure("violation_log", "write-violations-log", e,
-                       note=str(LOG_PATH))
+        record_failure("violation_log", "append-violation", e,
+                       note=f"{len(violations)} violations detected but not persisted")
         return 0
     return 0
 
 
+def _guarded_main() -> int:
+    """main() had no outer guard at all: any unexpected error escaped as a
+    traceback and the hook died without recording why."""
+    try:
+        return main()
+    except Exception as e:  # noqa: BLE001
+        record_failure("violation_log", "main", e)
+        return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_guarded_main())

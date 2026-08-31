@@ -26,6 +26,15 @@ import re
 import sys
 from pathlib import Path
 
+# The reporter must never take the hook down with it: if hook_failure.py is
+# missing, fall back to stderr rather than raising.
+try:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from hook_failure import record_failure
+except Exception:  # noqa: BLE001
+    def record_failure(hook, where, exc=None, note=None):
+        sys.stderr.write(f"[hook-failure:no-module] {hook} {where} {exc!r} {note!r}\n")
+
 
 # Patterns that mirror L3 regex + semantic extensions
 TOKEN_PATTERNS = [
@@ -111,6 +120,11 @@ def critique(text: str) -> list[dict]:
 
 def _scan_transcript(path: Path) -> dict:
     if not path.exists():
+        # Same shape as a clean scan to any caller counting violations: none found.
+        # A transcript that moved, or a resolver that guessed wrong, would otherwise
+        # report the session as compliant forever.
+        record_failure("discipline/founder_voice_critique.py", "scan_transcript", None,
+                       note=f"transcript not found: {path}")
         return {"error": f"transcript not found: {path}"}
     total_violations = 0
     by_pattern: dict[str, int] = {}
@@ -148,6 +162,11 @@ def _scan_transcript(path: Path) -> dict:
                     "violation_count": len(hits),
                 })
     except OSError as e:
+        # An unreadable transcript scans zero turns and finds zero violations, which
+        # is the same output shape as a clean transcript. Record it, or "no violations"
+        # is what a broken read looks like from the outside.
+        record_failure("discipline/founder_voice_critique.py", "scan_transcript", e,
+                       note=f"transcript unreadable: {path}")
         return {"error": str(e)}
     return {
         "transcript": str(path),

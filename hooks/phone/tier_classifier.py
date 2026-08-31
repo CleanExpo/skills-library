@@ -312,7 +312,14 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
 
         if tool_name == "Bash":
             raw = str(tool_input.get("command", ""))
-            norm = re.sub(r"\s+", " ", raw)  # collapse newlines/continuations — closes newline-evasion
+            # A line CONTINUATION is a backslash followed by the newline, and collapsing
+            # \s+ alone left the backslash behind: `rm \<newline>-rf /tmp/x` became
+            # `rm \ -rf /tmp/x`, which matches no rule and took the L1 default. That is
+            # the evasion this normaliser exists to stop, spelled one character
+            # differently. Found by independent review of the drain merge, 31/08/2026.
+            # Continuations are removed FIRST, then whitespace is collapsed.
+            norm = re.sub(r"\\[ \t]*\r?\n", " ", raw)
+            norm = re.sub(r"\s+", " ", norm)  # closes newline-evasion
 
             # Credential-file access, verb-independent (scrub example/sample envs first).
             scrubbed = _CRED_EXAMPLE.sub("", norm)

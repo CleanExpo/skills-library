@@ -194,6 +194,9 @@ skip() {
   gate "tests: phone payload gate"     python3 hooks/phone/test_payload_gate.py
   gate "tests: phone tier classifier"  python3 hooks/phone/test_tier_classifier.py
   gate "tests: phone backend allowlist" python3 hooks/phone/test_backend_allowlist.py
+  # The control that proves the activation check can FAIL. Registered alongside it,
+  # never instead of it: a check nobody has watched return each verdict is not evidence.
+  gate "tests: phone gate activation control" python3 hooks/phone/check_phone_gate_active.py --self-test
 
   # audits.
   # The positive control is the load-bearing one: it sabotages the code on purpose and proves each
@@ -207,6 +210,14 @@ skip() {
   # Mini held 37 commits over 11 days, including `efe1613 fix(hooks): close two fail-open holes
   # in the enforcement gates` — while every other machine ran the worse, silently-fail-open copy
   # of that same gate. A backlog nobody is told about is a leak, not a queue.
+  # Is the phone gate actually RUNNING on this machine, or just present? install-phone-gate.py
+  # installs files without registering the hook, because the gate fails closed (measured:
+  # "backend unreachable (0). Blocking." EXIT=2) and auto-activating it where no Telegram
+  # backend is reachable would block every L3 call behind an unanswerable prompt. That trade
+  # leaves a machine looking protected while inert, which is the assumption CLAUDE.md's
+  # wired-is-not-synced law forbids. Reports absent/INERT/ACTIVE; FAILS only on BROKEN —
+  # registered but the named script missing, so every tool call loads a hook that cannot run.
+  gate "audit: phone gate activation" python3 hooks/phone/check_phone_gate_active.py
   gate "audit: unpushed backlog" python3 scripts/check-unpushed-backlog.py --repo .
 
   if python3 -c 'import yaml' 2>/dev/null; then

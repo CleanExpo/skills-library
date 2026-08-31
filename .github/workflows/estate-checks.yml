@@ -104,6 +104,23 @@ jobs:
       # does not mention FAILS. Adding a test now forces a decision about whether CI
       # runs it. Same shape as .gitignore's deny-all + allowlist, which that file's own
       # comments record getting wrong eleven times.
+      # PyYAML. senior-harness parses workflow YAML SEMANTICALLY to verify action
+      # references, and without the library it reports SH-SUPPLY-005 "Semantic CI YAML
+      # verification is unavailable" as FAILED — correctly, because it cannot see what it
+      # is meant to check. That is a check behaving well, not a check to silence: with
+      # --fail-on failed it exits 1 rather than passing a scan it could not run.
+      #
+      # It never surfaced before because enforcement-loop.yml does not run this suite —
+      # senior-harness was one of the 28 suites that ran nowhere. The manifest runner
+      # wiring it in is what exposed it, on its first ever CI execution.
+      #
+      # Reproduced locally with `python3 -S` to drop site-packages: exit 1, one FAILED
+      # finding, SH-SUPPLY-005. With PyYAML present: exit 0, 14 UNPROVEN, 0 FAILED.
+      - name: Install PyYAML (senior-harness parses workflow YAML semantically)
+        run: |
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
+          python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+
       # SKILL PORTABILITY. 145 of 360 entries in skills/ were tracked symlinks pointing
       # outside the repo. They resolved on the MacBook and nowhere else — and on Windows
       # git checks a symlink out as a plain TEXT FILE containing the target path unless

@@ -30,6 +30,15 @@ from typing import Tuple
 _BASH_RULES = [
     # ---- L3: filesystem destruction ----
     (r"\brm\s+(-\w*[rf]|[^|;&]*[*?\[]|/|~|\$)", 3, "force/recursive/glob/abs delete"),
+    # The rule above requires a flag, a glob, or an absolute/home/variable path, so
+    # `rm notes.txt` matched nothing at all and took the L1 default = auto-allowed.
+    # The flag was never what made it dangerous: deletion is irreversible, and
+    # irreversible is this ladder's own definition of L3. A denylist has a ceiling
+    # ([[autonomy-gate-denylist-ceiling]]) -- this raises the floor for the whole
+    # verb rather than enumerating one more spelling of it.
+    # Found by independent review at 1b083a1c.
+    (r"\b(rm|unlink|rmdir)\s+\S", 3, "delete a named file or directory"),
+    (r"\bRemove-Item\b\s+\S", 3, "PowerShell delete"),
     (r"\bfind\b[^|;&]*(-delete|-exec\s+(rm|unlink|shred|truncate))", 3, "find -delete / -exec rm"),
     (r"\bxargs\b[^|;&]*\b(rm|unlink|shred)\b", 3, "xargs rm/unlink/shred"),
     (r"\b(truncate|shred)\b", 3, "truncate/shred (irreversible)"),
@@ -184,6 +193,20 @@ _CRED_EXAMPLE = re.compile(r"\.env[.-](example|sample|template|dist)", re.I)
 _ENV_WRITE = re.compile(r"(^|/)\.env(\.[\w-]+)?$", re.I)
 _ENV_WRITE_EXAMPLE = re.compile(r"\.env[.-](example|sample|template|dist)$", re.I)
 
+# An MCP payload field whose VALUE is a command, so it earns the bash rules. "query"
+# is deliberately absent: it usually carries a search string, and gating every search
+# that mentions a dangerous word is how a gate gets switched off.
+_COMMAND_FIELDS = frozenset((
+    "command", "cmd", "script", "code", "sql", "statement", "shell", "exec",
+))
+
+# Destructive SQL with no client binary in front of it. The _BASH_RULES entry needs
+# psql/mysql/sqlite3 to lead, which an MCP database tool never supplies -- it sends
+# the statement alone.
+_PAYLOAD_DANGER = re.compile(
+    r"\b(drop\s+(table|database|schema|index)|truncate\s+table|delete\s+from"
+    r"|alter\s+table\s+\w+\s+drop)\b", re.I)
+
 _BASH_COMPILED = [(re.compile(p, re.IGNORECASE), t, r) for p, t, r in _BASH_RULES]
 _PATH_COMPILED = [(re.compile(p, re.IGNORECASE), t, r) for p, t, r in _PATH_RULES]
 
@@ -210,6 +233,17 @@ def _split_camel(name: str) -> str:
 # separator fixes every path rule at once rather than one regex at a time.
 def _norm_path(p: str) -> str:
     return p.replace("\\", "/")
+
+
+def _credential_reference(values) -> bool:
+    """True when any of these strings names a credential file.
+
+    The module contract has always been "credential-file references gate regardless
+    of verb". Bash honoured it; the tools whose entire job is reading did not.
+    """
+    blob = " ".join(str(v) for v in values if isinstance(v, (str, int, float)))
+    scrubbed = _CRED_EXAMPLE.sub("", blob)
+    return bool(_CRED_TOKEN.search(scrubbed) or _CRED_TOKEN.search(_norm_path(scrubbed)))
 
 
 GATE_TIER = 3  # tiers >= this require human approval
@@ -251,6 +285,13 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             return 1, "local file edit"
 
         if tool_name in ("Read", "Grep", "Glob", "WebFetch", "WebSearch"):
+            # These returned L0 without ever looking at what they were aimed at, so
+            # reading a private key was tier zero while `cat` of the same file was
+            # L3. Exfiltration does not need a write verb. The docstring already
+            # promised this behaviour; only the code disagreed.
+            # Found by independent review at 1b083a1c.
+            if _credential_reference(tool_input.values()):
+                return 3, "credential-file access"
             return 0, "read-only"
 
         low = tool_name.lower()
@@ -262,6 +303,20 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
         # walked through the outward-send check untouched. Review 2026-08-29 round 2.
         if _OUTWARD_TOKENS & set(re.split(r"[^a-z0-9]+", _split_camel(tool_name).lower())):
             return 3, f"outward send/post tool: {tool_name}"
+        # The name was the only thing read. An unknown MCP tool's payload -- the part
+        # that says what the call actually DOES -- was discarded, so mcp__box__run
+        # with {"command": "rm -rf /data"} scored L2 on the strength of its name.
+        # Found by independent review at 1b083a1c.
+        if _credential_reference(tool_input.values()):
+            return 3, f"credential-file reference in {tool_name} payload"
+        for key, val in tool_input.items():
+            if not isinstance(val, str) or str(key).lower() not in _COMMAND_FIELDS:
+                continue
+            tier, rule = classify("Bash", {"command": val})
+            if tier >= GATE_TIER:
+                return 3, f"{tool_name} payload runs: {rule}"
+            if _PAYLOAD_DANGER.search(val):
+                return 3, f"{tool_name} payload: destructive statement"
         return 2, f"non-bash tool: {tool_name}"
     except Exception as exc:  # pragma: no cover - defensive
         return 3, f"classifier error (fail-safe): {exc}"

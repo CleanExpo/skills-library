@@ -24,12 +24,32 @@ on:
       - 'skills/estate-sync/scripts/**'
       - 'bootstrap.sh'
       - '.github/workflows/enforcement-loop.yml'
+      # skills/forge/install/ is the same class as enforcement-loop/install: it
+      # installs 04_evidence_gate.py and hook_failure.py into ~/.claude/hooks/ and
+      # registers the gate in settings.json. It had NO CI at all — its suite ran only
+      # on whichever machine happened to push, which is the "when the only thing
+      # checking the controller is the controller" problem this workflow exists for.
+      # hooks/ is listed too: it holds the installed copy, and the two must not drift.
+      - 'skills/forge/install/**'
+      - 'skills/forge/tests/**'
+      - 'hooks/Stop/04_evidence_gate.py'
+      - 'hooks/hook_failure.py'
   pull_request:
     paths:
       - 'skills/enforcement-loop/install/**'
       - 'skills/estate-sync/scripts/**'
       - 'bootstrap.sh'
       - '.github/workflows/enforcement-loop.yml'
+      # skills/forge/install/ is the same class as enforcement-loop/install: it
+      # installs 04_evidence_gate.py and hook_failure.py into ~/.claude/hooks/ and
+      # registers the gate in settings.json. It had NO CI at all — its suite ran only
+      # on whichever machine happened to push, which is the "when the only thing
+      # checking the controller is the controller" problem this workflow exists for.
+      # hooks/ is listed too: it holds the installed copy, and the two must not drift.
+      - 'skills/forge/install/**'
+      - 'skills/forge/tests/**'
+      - 'hooks/Stop/04_evidence_gate.py'
+      - 'hooks/hook_failure.py'
   workflow_dispatch:
 
 jobs:
@@ -69,6 +89,19 @@ jobs:
       # throwaway bare remote — origin is never touched.
       - name: estate-sync does not auto-push CI config
         run: python3 skills/estate-sync/scripts/test_estate_sync.py
+
+      # The evidence gate blocks turn-end on a completion claim backed by zero tool
+      # calls. Its three fail-open paths used to return SILENTLY, so a turn the gate
+      # never scanned was byte-identical to one it approved.
+      - name: Evidence gate + installer behaviour
+        run: python3 skills/forge/tests/test_evidence_gate.py
+
+      # The gate is tracked TWICE — installer source under skills/forge/install/, the
+      # installed artefact under hooks/. On 29/08/2026 they had drifted 26 lines apart
+      # and two sessions fixed the same gate in different copies on the same day. Kept
+      # out of the suite above so that suite stays relocatable for the sabotage harness.
+      - name: Tracked copies of the gate are in step
+        run: python3 skills/forge/tests/check_copies_in_step.py
 
       # A suite that cannot fail is a green light wired to nothing. This
       # sabotages the code under test and REQUIRES each suite to go red — and

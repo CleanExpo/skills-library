@@ -10,9 +10,29 @@ That file is the communication law: banned phrases, reference points, aliases, h
 operational boundaries. Doctrine below governs *what* is true; that file governs *how* it
 is said. Both bind. Relative path on purpose so it resolves on every machine.
 
-**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment.
+> **Wiring note, 2026-08-29.** `communication-contract.md` is gitignored and is tracked on
+> no branch, so this import currently resolves on the authoring machine ONLY. That is the
+> same "wired is not synced" failure this file warns about two sections down. Until
+> `bootstrap.sh` installs it, treat the contract as absent everywhere else.
+
+**Tradeoff:** These guidelines bias toward caution over speed. For trivial tasks, use judgment — but "trivial" describes the *edit*, never the *lookup*. A rule that says "read X before doing Y" is not waived by your own assessment that this Y is easy; that self-assessment is how every lookup rule in this file has been skipped in practice. If a rule names a trigger, the trigger fires.
 
 ## 0. Operating doctrine — always loaded
+
+### Why we build
+
+We are building the **operating infrastructure of an industry** — credentials, registry, daily
+tooling, community, and the citable dataset — run by one founder and a fleet of agents.
+
+**What good means:** a thing is good when a working practitioner reaches for it on a Tuesday and
+it does not let them down. Not when it demos well. Not when a test passes.
+
+**Therefore: no fake-as-real.** A read that failed must never render as a read that succeeded and
+found nothing; a seed must never be dressed as live; a check that could not run must never report
+as a check that passed.
+
+This states intent, not status. It does not decay, and it is not maintained — everything that
+could be different next Tuesday is fetched at run time, never written down.
 
 ### Global PR release law
 
@@ -22,6 +42,53 @@ the exact final commit. Missing, stale, failed or unavailable review evidence me
 queue the work; never self-certify. An agent must never use `--no-verify`, force push, or
 `PR_RELEASE_GATE_HUMAN_OVERRIDE`. Opening multiple replacement PRs for the same scope is a
 failure: update the existing coherent branch only.
+
+**ONE VENDOR BEING DOWN IS NOT "REVIEW EVIDENCE UNAVAILABLE" (founder directive, 19/08/2026,
+after this recurred repeatedly).** The reviewer is any agent that is not the implementing
+agent — the gate script only checks `reviewer_agent != implementation_agent`, so it has always
+accepted Gemini or OpenRouter. **Codex is one lane of four.** Before reporting any review as
+blocked you MUST run the chain and let it exhaust every lane:
+
+```bash
+python3 ~/.claude/skills/pr-release-gate/scripts/independent_review.py \
+  --brief <brief> --base <sha> --head <sha> --repo <worktree> --out <report.json>
+```
+
+`codex` (OAuth, paid subscription — the only lane with a repo, shell and tools, so the only
+one that can execute a mutant) → `gemini` (`GEMINI_API_KEY` in **`~/CARSI/.env.local`** — the
+`Unite-Group/.env.local` copy is DEAD; free tier) → `openrouter` (`OPENROUTER_API_KEY` in
+`~/.hermes/.env`, **METERED and uncapped** — reach it deliberately, never by default).
+Only when the runner exits 2, having named a reason per lane, is review evidence genuinely
+unavailable. "Blocked on codex quota" is not a valid stop and never was.
+
+**`ollama` was REMOVED as a lane on 29/08/2026 (founder directive).** It could not execute
+mutants, its default model `gpt-oss:120b-cloud` is a cloud pointer rather than a local model
+so the lane was not even free, and the only genuinely local model here (`gemma4:12b`) timed
+out on a 35k-char diff instead of returning a report. A lane that cannot finish is not a
+fallback. Three lanes, not four.
+
+**COST LAW — free and paid-subscription lanes before metered ones (founder directive,
+29/08/2026).** OpenRouter's key is UNCAPPED ($1,495 lifetime as at 29/08/2026). It sat
+SECOND in this chain until 29/08/2026, so every Codex outage landed on metered spend by
+default; it is now THIRD, behind Gemini's free tier, which is why the order above is not
+merely a preference. One fallback is the chain working; a second is a decision not to look. On the FIRST
+`[lane] codex unavailable`, STOP and diagnose Codex, then pass `--lane gemini`
+explicitly for subsequent rounds. Never re-run the default chain into the metered lane
+round after round — a session did exactly that eight times on 29/08/2026.
+
+**Codex and every ChatGPT product run on the PAID SUBSCRIPTION and never use API
+credits.** `ERROR: Your workspace is out of credits. Add credits to continue.` is
+therefore NOT a billing fact: it means the OAuth token in `~/.codex/auth.json` has
+expired and the CLI cannot assert the subscription entitlement. Decode `exp` from that
+file before concluding anything — `codex login status` prints "Logged in using ChatGPT"
+even when the token is dead, so it is not a liveness check. The fix is `codex login`
+(interactive, founder-only). Never buy credits, never switch to an API key, never accept
+a metered fallback in response to that message.
+
+**An exit code is not a verdict.** `codex exec` EXITS 0 when it hits its usage limit and writes
+no report; a session that trusts the status records a review that never happened. Judge every
+lane on the report file. Credentials: search `~/.hermes/.env` FIRST (~26 secrets, the estate's
+densest store) before concluding any key is absent.
 
 **Default:** human merge only. Project instructions may strengthen this law but cannot waive or
 weaken it; a conflict stops the release action.
@@ -40,8 +107,10 @@ No project may claim this exception without satisfying the exact machine-verifia
 
 **Ground every progress claim in a tool result from this session.** Before writing "done", "fixed", "green", or "verified", point at the Bash output, test result, or read that proves it. If something is unverified, say so explicitly — an assertion is not evidence, and "I reasoned it through" is not evidence.
 
+**A NEGATIVE claim needs more evidence than a positive one, not less.** "Missing", "not set", "doesn't exist", "unavailable", "not found", "no results", "blocked", "not possible" are the claims that stop work, and they are the ones agents assert most carelessly — a positive claim gets checked by reality soon after, a false negative just quietly kills the task. Before emitting one, state where you looked and why that set is exhaustive. If you cannot, the honest sentence is "I did not find X in <the places I checked>" — never "X does not exist". Scaling a deliverable down on the strength of an unproven negative is the failure mode this rule exists to stop (2026-08-26: declared an API key absent after three filenames; it was documented in `connections.md` all along, and the whole render pipeline was wrongly reported as unrunnable).
+
 Two corollaries, learned the hard way:
-- **A null result is not evidence until you have proven your check can return non-null.** Run a positive control first. `0 findings` from a broken query looks exactly like `0 findings` from a clean system.
+- **A null result is not evidence until you have proven your check can return non-null.** Run a positive control first. `0 findings` from a broken query looks exactly like `0 findings` from a clean system. **This covers lookups and searches, not just test queries** — "the key isn't there", "no such file", "nothing references it" are null results too, and a search that looked in the wrong place returns exactly what a genuine absence returns.
 - **Shipped is not observed.** A merged fix is a hypothesis until it has run and you have read its output.
 - **Wired is not synced.** Enforcement that runs on one machine may be absent on another. `~/.claude/hooks/` and `settings.json` are gitignored — they do NOT propagate through this repo. A hook only exists on a fresh machine if `bootstrap.sh` installs it (see the enforcement-wiring contract in `AGENTS.md`). Before trusting that a gate is protecting you, confirm it is registered in *this machine's* `settings.json` and prove it fires with a positive control — "the reviewer runs on the Mini" is not evidence it runs here. When the only thing checking the controller is the controller, false-positives are the expected output; wire the external reviewer back in.
 
@@ -72,6 +141,29 @@ about another file's state. **A note that describes some other file's condition 
 shelf life.** Either act on it and delete it in the same pass, or make it a check that can fail —
 never leave it as prose in a file that loads on every task. Prose cannot notice it has gone out of
 date; that is what a control is for. See [[stale-instruction-drift]].
+
+### The quality bar — AAA is a rung, not an adjective
+
+A rung is earned against a bar chosen **per run**, which must be **Named · Fetchable ·
+Comparable**. There is deliberately no fixed estate-wide rubric. Three ladders share rung names
+and do not share meanings, so always say which one:
+
+- **Ladder-C** (`gauntlet-pair`) — artefacts with a fetchable exemplar: copy, design, imagery,
+  video, research, course content. Binary comparisons only; no number is ever assigned.
+- **Ladder-S** (`gauntlet-ship`) — production behaviour. Rung A means the gate was **watched
+  failing** on the live defect. Repo rung AAA = the eight criteria in `prompts/ship-gauntlet.md`.
+- **Judge-100** (`judge`) — decision readiness only. **A judge 100 is not an AAA rung.**
+
+**Claim grammar — mandatory.** An unqualified `AAA`, `AAA+` or `100% AAA+` is `[UNCONFIRMED]` by
+definition and may be discarded by any reader:
+
+```
+AAA-C(bar=<named fetchable artefact>, critic=<fresh-context run ref>, rounds=<n>)
+AAA-S(gate=<exact command>, red-observed=<sha|ts>, prod-observed-by=<agent that did not build it>)
+```
+
+Full doctrine: `skills/waterline/references/estate.md` — the fallback pack any project without
+its own inherits. It grants no autonomy; the waterline still comes live from the project.
 
 ## 1. Think Before Coding
 
@@ -144,7 +236,9 @@ Skills, connections (APIs / CLIs / MCPs), and playbooks live OUT of context and 
 
 - **Skills**: bodies load only when invoked via the Skill tool. Routing map (which skill fires for which phrase): @skills/index.md
   - Relative on purpose: it resolves against this file's own directory, so it loads on every machine. The absolute `/Users/phill-mac/...` path this replaces existed on the Mini and nowhere else, so on any other machine the routing map — and the `proof-discipline` / `task-completion-gate` guards it routes to — silently did not load at all.
-- **Connections** (external APIs, CLIs, MCP servers, where credentials live): read `~/.claude/skills/library/connections.md` when you need to reach an external system and the route isn't obvious.
+- **Connections** (external APIs, CLIs, MCP servers, where credentials live): read `~/.claude/skills/library/connections.md` **the moment a task names any external system or credential — before you check a single `.env`, and with no "is the route obvious?" test.** The route is never obvious: keys in this estate live in `~/.hermes/.env`, in another repo's `.env.local`, in a DigitalOcean app spec, in Vercel env, or in 1Password — almost never in the cwd's `.env`.
+  - **You may not report a credential missing, unset, or unavailable until you have read that file and checked the location it names for that specific service.** "Not set in this shell or any `.env*`" is a statement about your search, not about the estate — emitting it as a finding is a false negative that stops real work and has now done so repeatedly (2026-08-26: declared `ELEVENLABS_API_KEY` absent after checking three filenames; it was documented at `connections.md:50` → `~/.hermes/.env` the whole time).
+  - Then **resolve it programmatically and never read the value** — a blocked `grep` of a secrets file is the guard working, not a dead end. Point the tool that needs the key at the file; per [[credential-custody]], nothing should have to touch the secret, you included.
 - **Check-in**: once a checked-out card has served its purpose, don't re-read or restate it — it falls out of context naturally. Don't re-load a skill already loaded this session.
 - **Deterministic recall**: for a known-fact lookup, before Grep run `node "$(ls "$HOME"/2nd*/"2nd Brain"/_system/brain.js 2>/dev/null | head -1)" find "<question>"` — scores all estate indexes (vault OKF + MEMORY.md + skills index) without opening files and returns one file's answering section. On a miss, Grep then add the missing index line. Standard: vault `Wiki/second-brain-standard.md`.
   - The glob resolves the vault checkout on either machine (`~/2nd-brain` or `~/2nd Brain`) — do not hardcode either; a machine-specific path here silently crashes recall on the other machine, which is exactly how it broke before.
@@ -158,3 +252,13 @@ Skills, connections (APIs / CLIs / MCPs), and playbooks live OUT of context and 
 - **The safety envelope is absolute and reconciles this with the constitution.** Continuous autonomous work is Class 0/1 by default. Never auto-execute activation/ratification, secrets or credential/permission changes, financial/business decisions, branch deletes, or production mutation outside an expressly ratified mandate. The only standing merge/deploy exception is UG-AUTONOMY-001 for Unite Group, CARSI and RestoreAssist after its exact-HEAD checks, independent review, unanimous Board, constitutional verifier, approved-infrastructure, rollback and post-action gates all pass. New/increased cost, constitutional amendment, missing founder-only credential/privilege, unresolved authority conflict, or irreversible/no-tested-rollback work remains human-gated. Surface those conditions and keep safe threads moving.
 - **Stop only when** the safe backlog is genuinely exhausted, a gate blocks all remaining threads, or the founder says stop. Then say so plainly.
 - **Structural enforcement (a forcing Stop hook) is guarded by the harness classifier** and will not install without an explicit Bash permission rule from the founder. Until then this is a behavioural doctrine, honoured by discipline. If the founder wants it enforced, they add the permission rule and it can be wired (fail-open, counter-capped, marker-gated). Per [[autonomous-execution-mode]].
+
+<!-- BEGIN done-gate (managed by /done installer) -->
+## Done gate — evidence-bound completion
+
+@rules/done-gate.md
+
+Before any mutation-capable project work, the Done preflight runs. Absent, draft, stale or
+integrity-invalid contract means read-only recon and `.claude/done/` writes only. A build,
+a green test count, a screenshot or a confident explanation are not Done.
+<!-- END done-gate -->

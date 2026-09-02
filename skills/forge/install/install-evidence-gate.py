@@ -61,9 +61,17 @@ def probe(gate_path):
 
     Three ways this probe could pass while the hook was broken, all found by
     independent review on 2026-08-29 and all closed here:
-      1. SKIP_EVIDENCE_GATE=1 in the installer's environment makes the gate return
-         before it ever touches hook_failure, so a broken import yields empty stderr
-         and the probe reads as a pass. The bypass is stripped for the probe only.
+      1. SKIP_EVIDENCE_GATE=1 in the installer's environment made the gate return
+         before it ever touched hook_failure, so a broken import yielded empty stderr
+         and the probe read as a pass. This was first closed HERE, by stripping the
+         variable for the probe's own invocation. It is now closed one level down
+         instead: the escape hatch was removed from the gate itself on 29/08/2026, so
+         there is nothing left to strip and the filter has been taken out. Do not put
+         it back as belt-and-braces -- a line that cannot be shown to defend anything
+         reads as coverage and is not. The control that replaced it is the sabotage
+         evidence-gate:env-bypass-restored in positive_control.py, which reinstates the
+         hatch and requires the suite to go red through
+         test_skip_env_var_no_longer_switches_the_gate_off.
       2. sys.executable is not necessarily the interpreter the hook runs under —
          CMD invokes `/usr/bin/env python3`. Installing from a virtualenv would
          probe a different Python with a different sys.path than production.
@@ -74,7 +82,7 @@ def probe(gate_path):
          systemMessage, which only a gate that imported cleanly and reached main()
          can emit. Exit status is checked too.
     """
-    env = {k: v for k, v in os.environ.items() if k != "SKIP_EVIDENCE_GATE"}
+    env = dict(os.environ)
     try:
         r = subprocess.run(["/usr/bin/env", "python3", gate_path], input="{}",
                            capture_output=True, text=True, timeout=30, env=env)

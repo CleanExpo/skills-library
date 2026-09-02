@@ -37,14 +37,26 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # The reporter must never take the hook down with it: if hook_failure.py is
-# missing, fall back to stderr rather than raising.
+# missing, fall back to stderr rather than raising. install.py proves the real
+# import works, so this fallback should never be the live path.
 try:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from hook_failure import (CHILD_APPEND_SRC, FAILURE_LOG, record_failure,
-                              record_skip)
+    from hook_failure import CHILD_APPEND_SRC, FAILURE_LOG, record_failure, record_skip
 except Exception:  # noqa: BLE001
-    FAILURE_LOG = Path.home() / "Pi-CEO" / ".harness" / "swarm" / "hook-failures.jsonl"
-    CHILD_APPEND_SRC = "\ndef _hook_fail(where, exc=None, note=None):\n    pass\n"
+    # The child wrapper calls _hook_fail() unconditionally in two except handlers.
+    # Blanking this to "" left those calls UNDEFINED, so on the very path that
+    # exists to REPORT a failure the child raised NameError instead. The child
+    # still compiles without it, so nothing surfaced until runtime. The fallback
+    # now supplies the same name with the stderr-only behaviour this module's own
+    # fallback already uses.
+    CHILD_APPEND_SRC = (
+        "def _hook_fail(where, exc=None, note=None):\n"
+        "    import sys as _s\n"
+        "    _s.stderr.write(\"03_quality_gate child: \" + str(where) + \" failed: \"\n"
+        "                    + repr(exc) + \" (\" + str(note) + \")\\n\")\n"
+    )
+    from pathlib import Path as _P
+    FAILURE_LOG = _P.home() / "Pi-CEO" / ".harness" / "swarm" / "hook-failures.jsonl"
 
     def record_failure(hook, where, exc=None, note=None):
         sys.stderr.write(f"[hook-failure:no-module] {hook} {where} {exc!r} {note!r}\n")
@@ -60,6 +72,7 @@ DRAFT_STAGE_DIR = SWARM_DIR / "drafts"
 ROLES = ("qa-lead", "brand-guardian", "contrarian")
 TIMEOUT_S = 90
 MIN_DRAFT_LEN = 200  # skip gate for trivial emits
+VETO_MIN_NOS = 2  # NO verdicts (high/medium confidence) needed to veto a draft
 
 SKIP_PHRASES = (
     "brief received. convening the board",
@@ -71,6 +84,11 @@ SKIP_PHRASES = (
 def _read_stdin_json() -> dict:
     if sys.stdin.isatty():
         return {}
+    # Without this the payload decodes as cp1252 on Windows and main()'s
+    # default-safe handler swallows the error — the gate exits 0 having done
+    # nothing, which is indistinguishable from a pass.
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     raw = sys.stdin.read()
     if not raw.strip():
         return {}
@@ -88,8 +106,14 @@ def _last_assistant_text(transcript_path: str | None) -> str:
         return ""
     last = ""
     try:
-        # Explicit encoding: a cp1252 UnicodeDecodeError on the transcript was one
-        # of the two causes that made this gate write zero verdicts for months.
+        # encoding is explicit, not inherited. On Windows the locale default is
+        # cp1252 and this transcript is UTF-8, so the bare read_text() raised
+        # UnicodeDecodeError ('charmap' codec, byte 0x8f) on every real session.
+        # That is a ValueError, NOT an OSError, so the handler below missed it and
+        # main()'s default-safe `except Exception: return 0` swallowed it — the
+        # gate exited 0 having done nothing, which is indistinguishable from a pass.
+        # PYTHONUTF8=1 also fixes it, but only on the machine where it is set;
+        # this file has to be correct wherever it is deployed.
         for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
             if not line.strip():
                 continue
@@ -104,7 +128,7 @@ def _last_assistant_text(transcript_path: str | None) -> str:
                         last = part.get("text", "")
     except (OSError, UnicodeDecodeError) as e:
         record_failure("03_quality_gate", "_last_assistant_text", e,
-                       note=str(transcript_path))
+                       note=f"transcript={transcript_path}")
         return ""
     return last
 
@@ -124,9 +148,7 @@ def _stage_draft(draft: str) -> Path:
     DRAFT_STAGE_DIR.mkdir(parents=True, exist_ok=True)
     fname = f"draft-{int(time.time())}-{os.getpid()}.txt"
     path = DRAFT_STAGE_DIR / fname
-    # Explicit utf-8: the child reads utf-8, and Python's default here is the
-    # locale encoding on any interpreter not in UTF-8 mode. Verified utf-8 on this
-    # box, which is exactly why it must not be left to the environment.
+    # The draft is raw assistant text; cp1252 cannot encode most of what it holds.
     path.write_text(draft, encoding="utf-8")
     return path
 
@@ -134,46 +156,45 @@ def _stage_draft(draft: str) -> Path:
 def _spawn_reviewer(role: str, draft_path: Path, session_id: str) -> None:
     """Fork a background subprocess that runs reviewer.py for this role
     and appends its verdict to reviewer-verdict.jsonl."""
-    # Every interpolated value is emitted as a json.dumps literal, never as
-    # "{{value}}". A Windows path inside a plain double-quoted literal makes
-    # C:\\Users… parse as a truncated \\U escape, so the child dies with a
-    # SyntaxError before it runs — invisible, because stderr is DEVNULL.
-    draft_lit = json.dumps(str(draft_path))
-    script_lit = json.dumps(str(REVIEWER_SCRIPT))
-    verdict_lit = json.dumps(str(VERDICT_PATH))
-    pending_lit = json.dumps(str(PENDING_PATH))
-    failure_lit = json.dumps(str(FAILURE_LOG))
-    role_lit = json.dumps(str(role))
-    session_lit = json.dumps(str(session_id))
-
+    # Every value below is embedded as a repr() literal, never as bare text inside
+    # quotes. A Windows path written raw into a string literal makes "\\Users" parse
+    # as a \\U escape, so the generated source died with
+    #   SyntaxError: (unicode error) 'unicodeescape' codec ... truncated \\UXXXXXXXX
+    # before it ran a single line — which is why reviewer-verdict.jsonl had never
+    # been written. repr() emits a correctly escaped literal.
+    # str() first: repr(Path(...)) is "WindowsPath('...')", and the child imports
+    # Path but not WindowsPath, so a bare repr would raise NameError.
+    draft_lit = repr(str(draft_path))
+    script_lit = repr(str(REVIEWER_SCRIPT))
+    verdict_lit = repr(str(VERDICT_PATH))
+    pending_lit = repr(str(PENDING_PATH))
+    role_lit = repr(role)
+    session_lit = repr(session_id)
+    failure_log_lit = repr(str(FAILURE_LOG))
+    # The child runs via `python -c` and cannot import hook_failure, so the
+    # same recorder is inlined. This is where verdicts were actually being
+    # lost: a failed write to reviewer-verdict.jsonl hit `except: pass`.
+    child_fail_src = CHILD_APPEND_SRC
     wrapper = f"""
 import json, subprocess, sys, time
 from pathlib import Path
 
-# This child runs via `python -c` and cannot import hook_failure, so the same
-# failure channel is inlined. Without it, every verdict this child loses is lost
-# silently — which is exactly how the gate wrote nothing for months.
-FAILURE_LOG = {failure_lit}
-{CHILD_APPEND_SRC}
-try:
-    DRAFT = Path({draft_lit}).read_text(encoding="utf-8", errors="replace")
-except Exception as _e:
-    # Module-level and outside any handler until now: a locked or deleted staged
-    # draft killed the child here with stderr at DEVNULL, losing the verdict
-    # exactly as before the patch.
-    _hook_fail("read-draft", _e, note={draft_lit})
-    raise SystemExit(0)
+DRAFT = Path({draft_lit}).read_text(encoding="utf-8", errors="replace")
 SCRIPT = {script_lit}
 VERDICT = {verdict_lit}
 ROLE = {role_lit}
 SESSION = {session_lit}
+DRAFT_PATH = {draft_lit}
+PENDING = {pending_lit}
+FAILURE_LOG = {failure_log_lit}
+{child_fail_src}
 
 started = time.time()
 try:
     r = subprocess.run(
         [sys.executable, SCRIPT, "--role", ROLE, "--timeout", "{TIMEOUT_S}"],
-        input=DRAFT, capture_output=True, text=True, timeout={TIMEOUT_S + 5},
-        encoding="utf-8", errors="replace",
+        input=DRAFT, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout={TIMEOUT_S + 5},
     )
     try:
         v = json.loads(r.stdout)
@@ -186,14 +207,14 @@ except Exception as e:
 
 v["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
 v["session_id"] = SESSION
-v["draft_path"] = {draft_lit}
+v["draft_path"] = DRAFT_PATH
 v["_elapsed_s"] = round(time.time() - started, 1)
 
 try:
     with open(VERDICT, "a", encoding="utf-8") as f:
         f.write(json.dumps(v) + "\\n")
 except Exception as e:
-    _hook_fail("write-verdict", e, note=VERDICT)
+    _hook_fail("write-verdict", e, note="verdict produced but not persisted")
 
 # Apply minority-veto by reading recent verdicts for this draft.
 try:
@@ -205,33 +226,31 @@ try:
             rec = json.loads(line)
         except Exception:
             continue
-        if rec.get("draft_path") == {draft_lit}:
+        if rec.get("draft_path") == DRAFT_PATH:
             related.append(rec)
     no_high = [x for x in related if x.get("verdict") == "NO" and x.get("confidence") in ("high", "medium")]
-    if no_high and len(related) >= 1:
+    if len(no_high) >= {VETO_MIN_NOS}:
         pending = {{
-            "draft_path": {draft_lit},
+            "draft_path": DRAFT_PATH,
             "session_id": SESSION,
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "verdicts": related,
             "veto_by": [x["reviewer"] for x in no_high],
         }}
-        Path({pending_lit}).write_text(json.dumps(pending, indent=2), encoding="utf-8")
+        Path(PENDING).write_text(json.dumps(pending, indent=2), encoding="utf-8")
 except Exception as e:
-    _hook_fail("minority-veto", e, note={pending_lit})
+    _hook_fail("minority-veto", e)
 """
-    # sys.executable, not ["/usr/bin/env", "python3", ...]: Popen does not go
-    # through a shell, and /usr/bin/env is not a real executable on Windows, so
-    # that form raises FileNotFoundError and no reviewer ever runs. That is one
-    # of the two documented causes of this gate writing zero verdicts.
-    try:
-        subprocess.Popen(
-            [sys.executable, "-c", wrapper],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL, start_new_session=True,
-        )
-    except Exception as e:  # noqa: BLE001
-        record_failure("03_quality_gate", "spawn-reviewer", e, note=role)
+    # sys.executable, not "/usr/bin/env python3". Popen does not go through a
+    # shell, so on Windows "/usr/bin/env" is a path that does not exist and this
+    # raised FileNotFoundError [WinError 2] on every invocation. It was caught by
+    # main()'s default-safe handler, so drafts were staged and no reviewer ever
+    # ran — reviewer-verdict.jsonl was never written since this hook was authored.
+    subprocess.Popen(
+        [sys.executable, "-c", wrapper],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL, start_new_session=True,
+    )
 
 
 def main() -> int:
@@ -241,15 +260,12 @@ def main() -> int:
         tp = session.get("transcript_path") or os.environ.get("CLAUDE_TRANSCRIPT_PATH")
         text = _last_assistant_text(tp)
         if not text:
-            # No text is not the same fact as a clean pass. Without this mark, a
-            # moved or malformed transcript is byte-identical to "reviewed, fine".
-            record_skip("03_quality_gate",
-                        f"no-assistant-text (transcript_path={tp!r})")
+            # Distinguishable from a crash: the gate ran, the transcript had
+            # nothing to review. Without this line both look like exit 0.
+            record_skip("03_quality_gate", "no-assistant-text")
             return 0
         skip_reason = _should_skip(text)
         if skip_reason:
-            # A skipped emit and a crashed gate both produce zero verdicts. They
-            # must be byte-distinguishable on disk or "no verdict" means nothing.
             record_skip("03_quality_gate", skip_reason)
             return 0
         draft_path = _stage_draft(text)

@@ -1,2 +1,7 @@
 fence/fence.json -text
 fence/pretooluse_fence.py -text
+# A batch file is executed by cmd.exe line by line off disk. LF-only endings make it
+# read `@echo off\n"C:\...` as one malformed line on some Windows shells, and the
+# Scheduled Task would then fail silently -- which is the exact failure class this
+# watchdog exists to remove. Keep CRLF on checkout, everywhere.
+watchdog/run-watch.cmd text eol=crlf

@@ -1,0 +1,1230 @@
+#!/usr/bin/env python3
+"""Fail-closed gate on Supabase MCP writes.
+
+WHY THIS EXISTS
+    On 2026-07-28 an agent created `ClientPasswordResetToken` in RestoreAssist
+    production through `apply_migration`: no branch, no PR, no independent review,
+    no release receipt, and no code artifact on any machine. The estate's entire
+    review sequence hangs off Bash and git, and `settings.json` proved it —
+    `Bash` fires `pr_release_gate.py`, while `mcp__claude_ai_Supabase__apply_migration`
+    fired nothing at all. The sequence was not violated; from the MCP's position
+    there was no sequence to violate.
+
+    Ten ACTIVE_HEALTHY projects are reachable this way, including RestoreAssist
+    production, Unite-Group, ATO and ITR-Dimitri.
+
+POSITIVE PROOF, NOT DETECTION
+    This estate has watched detect-the-bad-thing lose repeatedly, so the gate does
+    not hunt for dangerous tools. It permits an explicit set of read tools and
+    denies everything else. A write tool Supabase ships next month is denied on
+    arrival because it is absent from the allowlist, not because someone predicted
+    its name.
+
+    `execute_sql` is the one tool that is read AND write, so it gets a shape check:
+    the statement must parse as a read. Anything that does not clearly read — or
+    that cannot be parsed at all — is denied. Unparseable means denied, never
+    allowed.
+
+    THE LEADING KEYWORD IS NOT THE BEHAVIOUR (fixed 2026-08-29)
+    That shape check originally classified by leading keyword, so PostgreSQL writes
+    spelled as SELECT were permitted. An independent reviewer demonstrated four, and
+    all four were reproduced against this live hook:
+        SELECT 1 AS n INTO t     CREATES A TABLE
+        SELECT nextval('s')      mutates a sequence
+        SELECT setval('s', 1)    mutates a sequence
+        SELECT lo_unlink(1)      deletes a large object
+    Four checks now run before a statement is called a read: WRITE_ANYWHERE (which
+    now includes `into`), STATEMENT_LEAD (because only the FIRST statement is anchored
+    by the read check), VOLATILE_FUNCTION, and finally the read shape itself.
+
+    AN OVER-BLOCKING GATE IS NOT A STRICT GATE (fixed 2026-08-30)
+    Those four checks are word searches, so they also fired on words that were
+    DATA. An independent enumeration measured `execute_sql` refusing 9 of 16
+    benign reads: `WHERE body ILIKE '%moved into%'`, `WHERE action = 'do'`,
+    `WHERE body = 'x; set y'`, a column named `copy`, `EXPLAIN ANALYZE`, a
+    leading comment, a leading paren, and `SELECT ... FOR UPDATE`. A gate that
+    refuses ordinary reads gets worked around, and then it protects nothing, so
+    the classifier now runs over a LEXED statement (`_sql_scan_text`) with string
+    literals emptied and comments removed. No rule was deleted to do it: `analyze`
+    and `copy` moved to STATEMENT_LEAD, where they are still writes when they open
+    a statement. Unlexable text blocks, as before.
+
+    WHAT THIS STILL CANNOT SEE
+    This is lexical, not a parser, so a volatile USER-DEFINED function is invisible:
+    `SELECT my_helper()` reads as a read. Closing that needs the database to enforce
+    it — a genuinely read-only role, or a READ ONLY transaction — which is the real
+    fix and is deliberately not attempted here. Treat this as a narrower gate, not a
+    closed one, and keep the DB-level role on the backlog.
+
+EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
+"""
+from __future__ import annotations
+
+# os and sys are imported BEFORE the guard because they are what the guard's own
+# handler needs. The first version imported them inside its except block, so if
+# `import os` was what failed, the fallback `import os as _os` failed too - unhandled,
+# exit 1, fail-open, in the handler written to prevent exactly that. Found by
+# independent review at b0f45e37. If these two cannot be imported the interpreter
+# is not functioning and no in-process guard can help; everything else stays
+# inside the try below.
+import os
+import sys
+
+# IMPORTS INSIDE THE EXIT-CODE GUARANTEE. This gate claims it exits 0 or 2 and
+# nothing else, including when a dependency fails to import - and until now that
+# claim was false here: an ImportError at module scope exits 1, before any handler
+# exists, and Claude Code treats a non-2 exit as a non-blocking error, so the tool
+# runs. Found by independent review at 5666f45a, which was enforcing the claim my
+# own review brief made. A module cannot wrap its own scope without reindenting
+# every line, but the imports are what the claim named, and they can be.
+try:
+    import base64
+    import json
+    import re
+    import shlex
+    import stat
+    import time
+    from pathlib import Path
+except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
+    try:
+        sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
+                          "so the gate could not load. That is not consent.\n")
+    except BaseException:
+        pass
+    os._exit(2)
+
+# Read-only Supabase MCP tools. Anything not named here is denied.
+READ_TOOLS = frozenset({
+    "list_projects", "get_project", "get_project_url", "get_cost", "confirm_cost",
+    "list_organizations", "get_organization", "get_publishable_keys",
+    "list_tables", "list_extensions", "list_migrations", "list_edge_functions",
+    "get_edge_function", "get_advisors", "get_logs", "search_docs",
+    "list_branches", "generate_typescript_types",
+})
+
+# `execute_sql` may read. It must prove it.
+# `[\s(]*` not `\s*`: `(SELECT 1)` is an ordinary read and was refused for not
+# parsing as one. A leading COMMENT is handled upstream by _sql_scan_text, which
+# removes it before this runs.
+READ_STATEMENT = re.compile(
+    r"\A[\s(]*(?:with\b.*?\bselect\b|select\b|explain\b|show\b|table\b|values\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+# Even inside a SELECT these mean the statement mutates or escapes read-only.
+#
+# `into` is the one that mattered. `SELECT 1 AS n INTO t` CREATES A TABLE without
+# ever using the word CREATE, so a leading-keyword classifier reads it as a plain
+# read and permits it. `INSERT INTO` is already refused by `insert`, so any `into`
+# that survives to here is a SELECT INTO and is refused outright.
+WRITE_ANYWHERE = re.compile(
+    r"\b(?:insert|update|delete|drop|truncate|alter|create|grant|revoke|"
+    r"comment\s+on|reindex|vacuum|merge|refresh|"
+    r"call|do|set\s+role|set\s+session|security\s+definer|"
+    r"security\s+label|import\s+foreign\s+schema|into|"
+    r"pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|"
+    r"dblink|pg_terminate_backend|pg_cancel_backend)\b",
+    re.IGNORECASE,
+)
+
+# READ_STATEMENT only anchors the FIRST statement, so `SELECT 1; LOCK TABLE t`
+# gets past it. These are statement-leading keywords: harmless as a column name,
+# a write when they open a statement. Anchored to start-or-semicolon so that a
+# column called `load` or `end` does not become a false denial.
+# The gap between the semicolon and the keyword may contain COMMENTS, not just
+# whitespace. `SELECT 1; /* c */ CLUSTER users` slipped through a \s*-only anchor
+# and CLUSTER rewrites the table. Tolerated here rather than stripping comments
+# first, because stripping is unsafe: `SELECT '--'; DROP TABLE x` would lose the
+# real statement along with the fake comment.
+_GAP = r"(?:\s|/\*.*?\*/|--[^\n]*(?:\n|$))*"
+# `analyze` and `copy` moved here from WRITE_ANYWHERE 2026-08-30. Both are writes
+# only when they OPEN a statement: `ANALYZE users` and `COPY t FROM '/etc/passwd'`
+# still block, while `EXPLAIN ANALYZE SELECT ...` (which executes a read) and a
+# column literally named `copy` no longer do. Both were measured over-blocks.
+STATEMENT_LEAD = re.compile(
+    r"(?:\A|;)" + _GAP + r"(?:lock|notify|listen|unlisten|prepare|deallocate|discard|"
+    r"checkpoint|load|cluster|savepoint|declare|close|fetch|move|analyze|copy|"
+    r"begin|commit|rollback|end|start\s+transaction|set|reset)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# PostgreSQL disagrees with English about what a SELECT does. Every function here
+# mutates, escapes, or executes, and every one is reachable from a statement whose
+# leading keyword is SELECT. Verified against the live gate on 2026-08-29:
+# nextval, setval and lo_unlink were all PERMITTED before this list existed.
+VOLATILE_FUNCTION = re.compile(
+    r"\b(?:"
+    r"nextval|setval|"
+    r"lo_create|lo_unlink|lo_import|lo_export|lo_put|lo_open|lo_truncate|"
+    r"lo_from_bytea|lowrite|loread|"
+    r"pg_advisory_lock|pg_advisory_xact_lock|pg_advisory_unlock|"
+    r"pg_reload_conf|pg_rotate_logfile|pg_switch_wal|pg_create_restore_point|"
+    r"pg_logical_emit_message|pg_replication_origin_\w*|"
+    r"pg_create_physical_replication_slot|pg_create_logical_replication_slot|"
+    r"pg_drop_replication_slot|pg_promote|"
+    r"pg_wal_replay_pause|pg_wal_replay_resume|"
+    r"pg_stat_reset\w*|pg_stat_statements_reset|"
+    r"pg_export_snapshot|pg_file_write|pg_file_rename|pg_file_unlink|"
+    r"set_config|setseed|txid_current|pg_current_xact_id|"
+    r"dblink_exec|dblink_connect|query_to_xml|"
+    # Found while attacking the list rather than reading it: replication-slot
+    # advance, catalog import and notify all mutate from a leading SELECT.
+    r"pg_replication\w*|pg_import_system_collations|pg_notify|"
+    r"pg_backup_start|pg_backup_stop|pg_alter_\w*|"
+    # SHAPE, not a name list. Independent review closed lo_create and then found
+    # lo_creat -- its pre-8.1 alias -- still permitted. Enumerating names loses to
+    # aliases forever, so match the whole large-object family and the pg_ verbs
+    # that act rather than report.
+    r"lo_\w+|"
+    r"pg_\w*(?:reset|drop|creat|start|stop|advance|copy|import|terminate|cancel|"
+    r"reload|rotate|switch|promote|emit|advisory)\w*|"
+    r"pg_logical_slot_\w+|pg_wal_replay_\w+|pg_export_snapshot|pg_file_\w+"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# `SELECT ... FOR UPDATE` takes row locks; it does not write. Blanking the clause
+# stops the WRITE_ANYWHERE `update` alternative from refusing an ordinary locking
+# read. Nothing mutating is hidden by this: a write is `UPDATE <table> SET`, which
+# opens its statement and is never preceded by FOR.
+LOCKING_CLAUSE = re.compile(r"\bfor\s+(?:no\s+key\s+)?update\b", re.IGNORECASE)
+
+
+def _sql_scan_text(sql: str) -> str | None:
+    """`sql` with string literals emptied and comments removed, or None if it
+    cannot be lexed.
+
+    WHY (measured 2026-08-30). The four checks above are word searches over raw
+    text, so a row of DATA tripped them: `WHERE body ILIKE '%moved into%'` hit
+    `into`, and `WHERE body = 'x; set y'` hit the `;`-anchored statement check.
+    Nine of sixteen benign reads were refused that way. An over-blocking gate is
+    not a strict gate -- it is one that gets worked around, and a gate that is
+    worked around protects nothing.
+
+    ORDER MATTERS, and it is the opposite of the obvious one: literals are emptied
+    FIRST, then comments are removed. Stripping comments first is what the previous
+    author correctly refused to do, because `SELECT '--'; DROP TABLE x` would lose
+    the real statement behind a fake comment. Once the literal is already empty the
+    fake comment goes with it and the DROP is still there to be matched.
+
+    None means the text could not be lexed -- an unterminated literal or block
+    comment. That is returned instead of a best effort because an opening delimiter
+    with no close would otherwise hide everything after it. Callers block on None.
+
+    Dollar-quoted bodies ($$...$$) are deliberately NOT masked. Masking is the
+    permissive action; leaving them as code only ever makes the matchers see more.
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            out.append(" ")
+            i = n if j == -1 else j          # keep the newline as whitespace
+            continue
+        if sql.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if sql.startswith("/*", j):  # PostgreSQL block comments nest
+                    depth, j = depth + 1, j + 2
+                elif sql.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            if depth:
+                return None
+            out.append(" ")
+            i = j
+            continue
+        if sql[i] == "'":
+            j = i + 1
+            while j < n:
+                if sql[j] != "'":
+                    j += 1
+                elif j + 1 < n and sql[j + 1] == "'":
+                    j += 2                   # '' is an escaped quote, not the end
+                else:
+                    break
+            if j >= n:
+                return None
+            out.append("''")
+            i = j + 1
+            continue
+        if sql[i] == '"':
+            # A quoted IDENTIFIER, kept verbatim: an identifier is not executable, and
+            # consuming it here stops an apostrophe inside a table name from reading as
+            # the start of a string literal. Backslash escapes are deliberately not
+            # honoured anywhere in this lexer -- mis-reading one ENDS a literal early,
+            # which shows the matchers more text, never less.
+            j = i + 1
+            while j < n:
+                if sql[j] != '"':
+                    j += 1
+                elif j + 1 < n and sql[j + 1] == '"':
+                    j += 2
+                else:
+                    break
+            if j >= n:
+                return None
+            out.append(sql[i:j + 1])
+            i = j + 1
+            continue
+        out.append(sql[i])
+        i += 1
+    return LOCKING_CLAUSE.sub(" ", "".join(out))
+
+
+# Founder break-glass. A file, not an env var, because an env var is trivially set
+# by the agent it is meant to restrain. Format: one JSON object,
+#   {"project_id": "<ref>", "expires_at": "<unix seconds>", "reason": "..."}
+# An AGENT CREATING THIS FILE IS A VIOLATION, not a workaround. It is deliberately
+# a path the founder writes by hand, and every use is logged below.
+# Path.home() RAISES RuntimeError when it cannot resolve a home directory, and this runs
+# at module scope -- outside the exit-code guard at the bottom of this file, which can
+# only ever wrap main(). A raise here kills the process with exit 1 before any handler
+# exists, and Claude Code treats a non-2 exit as non-blocking, so the write it was meant
+# to gate would proceed. Found by independent review at 98be12ff, which noted the general
+# module-scope hole; this is the one concrete thing up here that can actually fail.
+#
+# Resolved defensively rather than moved: these two constants are read all over the file,
+# and a sentinel path that cannot exist makes the break-glass check fail CLOSED (no
+# approval file found) rather than crash.
+def _home() -> Path:
+    try:
+        return Path.home()
+    except Exception:
+        return Path("/nonexistent-home-supabase-write-gate")
+
+
+BREAK_GLASS = _home() / ".claude" / ".supabase-write-approved.json"
+AUDIT_LOG = _home() / ".claude" / "logs" / "supabase-write-gate.jsonl"
+
+
+def audit(record: dict) -> None:
+    try:
+        AUDIT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        record["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        with AUDIT_LOG.open("a") as handle:
+            handle.write(json.dumps(record) + "\n")
+    except OSError:
+        pass  # a read-only disk must not turn a block into a permit
+
+
+def break_glass_covers(target: str) -> bool:
+    """True only for an unexpired, founder-written approval naming this exact target.
+
+    `target` is a project_id for most tools, but the branch tools identify their
+    subject with `branch_id` instead — delete_branch takes no project_id at all.
+    Found on the gate's first real use: without this the grant compared against an
+    empty string and could never match, making break-glass unusable for precisely
+    the operations most likely to need it. The grant must still name ONE exact
+    identifier; a wildcard is not accepted.
+    """
+    # The file IS the authority, so its OWNER is the authority. An agent runs as the
+    # same UID as the founder and can write anything under $HOME, so "a path the founder
+    # writes by hand" was documentation, not enforcement.
+    #
+    # Every check below is bound to ONE open descriptor. Checking st_uid on the path and
+    # then reading the path again resolves the name TWICE, and that gap is exploitable:
+    # the independent reviewer alternated a symlink between root-owned /etc/hosts and a
+    # user-owned grant and got this function to return True within 10 attempts. O_NOFOLLOW
+    # refuses a symlink at the final component; fstat then describes the exact bytes about
+    # to be read, so there is no second resolution to race.
+    # Founder grants with:
+    #   sudo install -o root -m 644 grant.json ~/.claude/.supabase-write-approved.json
+    # Both guarantees this function rests on are POSIX-only: O_NOFOLLOW refusing a
+    # symlink at the final component, and st_uid == 0 proving a root-written grant.
+    # Windows has neither, and os.O_NOFOLLOW does not exist there at all -- so this
+    # raised AttributeError and every Supabase MCP write died in the top-level handler,
+    # reporting "the gate raised an unexpected error" instead of its real reason.
+    # Refusing is the answer rather than dropping the checks: a break-glass grant whose
+    # provenance cannot be verified is exactly the grant that must not be honoured.
+    # Measured 2026-08-30; the break-glass path was non-functional on this platform.
+    if not hasattr(os, "O_NOFOLLOW"):
+        audit({"decision": "REJECT_BREAK_GLASS",
+               "reason": "this platform cannot verify grant ownership or refuse a "
+                         "symlink (O_NOFOLLOW absent); break-glass is unavailable here",
+               "target": target})
+        return False
+    fd = -1
+    try:
+        fd = os.open(BREAK_GLASS, os.O_RDONLY | os.O_NOFOLLOW)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            audit({"decision": "REJECT_BREAK_GLASS", "reason": "grant is not a regular file",
+                   "target": target})
+            return False
+        if st.st_uid != 0:
+            audit({"decision": "REJECT_BREAK_GLASS", "reason": "grant not root-owned",
+                   "uid": st.st_uid, "target": target})
+            return False
+        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            audit({"decision": "REJECT_BREAK_GLASS", "reason": "grant is group- or world-writable",
+                   "mode": oct(st.st_mode), "target": target})
+            return False
+        with os.fdopen(fd, "r", encoding="utf-8") as handle:
+            fd = -1  # fdopen owns it now
+            grant = json.loads(handle.read())
+        approved = str(grant.get("project_id") or grant.get("branch_id") or "")
+        if not approved or not target or approved != target:
+            return False
+        return float(grant.get("expires_at", 0)) > time.time()
+    except (OSError, ValueError, json.JSONDecodeError):
+        return False  # malformed, missing, or symlinked approval is no approval
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+
+# ----------------------------------------------------------------- Bash path
+# Everything above protects ONE transport. The same write reaches the same ten
+# projects through Bash, and nothing was checking that. Measured 2026-08-29:
+#   execute_sql "DROP TABLE users"        exit 2   blocked
+#   psql <prod-url> -c "DROP TABLE users" exit 0   PERMITTED
+#   supabase db push --linked              exit 0   PERMITTED
+# The 2026-07-28 incident happened over MCP, so the gate was built MCP-shaped.
+# The outcome, not the transport, is what matters.
+#
+# Bash cannot be allowlisted the way the MCP tool names are, so this half is
+# DETECTION, and detection is weaker by construction. It narrows a known path;
+# it does not close the surface. The closure is credential-side: an agent that
+# cannot hold a writable production DSN cannot spend one.
+#
+# Locality is the discriminator. Local development must keep working, so a
+# provably-local target is permitted. A remote target -- or one whose host we
+# cannot determine, such as an opaque $DB_URL -- is treated as production.
+
+DB_URL = re.compile(r"postgres(?:ql)?://(?://)?([^/\s\"']*)", re.IGNORECASE)
+# 0.0.0.0 deliberately NOT local: as a destination it is ambiguous and an
+# independent reviewer flagged it. Fail closed on ambiguity.
+LOCAL_HOST = re.compile(r"\A(?:localhost|127\.0\.0\.1|\[::1\]|::1)\Z", re.I)
+
+# Enumerated from the PostgreSQL client set, not from the two that were demonstrated.
+# `dropdb -h <prod> postgres` drops a database and was permitted.
+SQL_CLIENTS = frozenset({"psql", "pgcli", "pg_restore", "dropdb", "createdb",
+                         "reindexdb", "vacuumdb", "clusterdb", "createuser",
+                         "dropuser", "pg_upgrade", "pgbench"})
+READ_CLIENTS = frozenset({"pg_dump", "pg_dumpall", "pg_isready"})
+
+# Supabase also answers writes over HTTPS. A third transport, found by review.
+# Listing rest/graphql/storage was an allowlist of surfaces pretending to be a rule
+# about a host. Auth (/auth/v1/admin/users creates a user), Edge Functions, realtime
+# and analytics answer on the SAME host and were all outside it, so a POST that
+# created a user was a clean pass. Matching the HOST and letting the method decide is
+# the same positive-proof shape the rest of this file uses: a surface nobody
+# anticipated fails closed instead of sailing through. Found by review 2026-08-29.
+# The control plane is a DIFFERENT hostname. SUPABASE_REST covers the data
+# plane (*.supabase.co/.in/.net); api.supabase.com is where a project is
+# paused, restored or DELETED. Deleting one row was blocked while deleting
+# the whole project exited 0. Confirmed 2026-08-29 by independent review.
+SUPABASE_MGMT = re.compile(r"https?://api\.supabase\.com\b", re.IGNORECASE)
+# `.com` added 2026-08-29: a project's data plane is *.supabase.co, so a write aimed at
+# <ref>.supabase.com would not resolve today -- but the matcher listing three TLDs and
+# not the most obvious fourth is the kind of gap that only looks harmless until Supabase
+# changes a domain. Costs nothing; api.supabase.com is already covered above.
+SUPABASE_REST = re.compile(r"https?://[\w.-]*supabase\.(?:co|in|net|com)\b",
+                           re.IGNORECASE)
+# wget spells it --method=POST. Matching only -X and --request meant every wget
+# call to a Supabase surface read as method-unknown. Review 2026-08-29 round 2.
+HTTP_EXPLICIT_METHOD = re.compile(r"(?:-X\s*|--request[\s=]|--method[\s=])([A-Za-z]+)", re.IGNORECASE)
+# curl picks the method for you when -X is absent: -d/--data/--json send POST,
+# -T/--upload-file sends PUT, -F/--form sends a multipart POST. Matching only an
+# explicit -X permitted every implicit write -- `curl URL -d @body.json` was a
+# clean pass. Longest spellings first so --data cannot shadow --data-binary.
+HTTP_BODY_FLAG = re.compile(
+    r"(?:^|\s)(?:--data-urlencode|--data-binary|--data-raw|--data-ascii|--data|"
+    r"--form-string|--form|--upload-file|--json|--body-data|--body-file|--post-data|--post-file|-d|-F|-T)(?:[=\s]|$)")
+# Positive proof, like READ_TOOLS: a verb nobody listed is treated as a write.
+# HTTPie writes the verb as a bare argument: `http POST <url>`. No flag carries it,
+# so HTTP_EXPLICIT_METHOD saw nothing and the body-flag fallback saw no curl flag
+# either -- a POST to a Supabase surface was a clean pass. Review 2026-08-29 r3.
+HTTPIE_METHOD = re.compile(r"(?:^|\s)https?\s+(?:--?\S+\s+)*([A-Za-z]+)\s+https?://",
+                           re.IGNORECASE)
+HTTP_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Skipped when locating the real command in a segment.
+WRAPPERS = frozenset({"sudo", "env", "time", "nohup", "npx", "pnpm", "yarn", "npm",
+                      "bunx", "dotenv", "doppler", "direnv", "command", "exec",
+                      # `bun x supabase db push` left the segment command as "bun",
+                      # so the supabase read-only allowlist was never consulted and
+                      # a production migration was a clean pass. The scan-on below
+                      # steps over the runner subcommand ("x", "dlx"). Review
+                      # 2026-08-29.
+                      "bun", "deno", "corepack",
+                      # All found permitting a remote write by independent review.
+                      "timeout", "nice", "ionice", "stdbuf", "xargs", "rlwrap",
+                      "setsid", "script", "unbuffer"})
+# Positive proof, same as READ_TOOLS: these CLI subcommands read. Anything else
+# the tool can do is treated as a write, including subcommands added next month.
+CLI_READ_SUBCOMMANDS = {
+    "supabase": frozenset({"--help", "-h", "--version", "-v", "status", "list",
+                           "inspect", "login", "logout", "docs"}),
+    "prisma": frozenset({"generate", "validate", "format", "version", "--help", "-h"}),
+    # The migration rule named prisma and supabase and stopped. Every tool below applies
+    # schema to whatever DATABASE_URL points at, just as effectively, and every one of
+    # them was permitted. Same positive-proof shape: only the READ subcommands listed
+    # here are free; anything else the tool can do counts as a write, including
+    # subcommands added next month.
+    "drizzle-kit": frozenset({"--help", "-h", "--version", "check", "up"}),
+    "knex": frozenset({"--help", "-h", "--version", "migrate:status",
+                       "migrate:currentVersion", "migrate:list"}),
+    "sequelize": frozenset({"--help", "-h", "--version", "db:migrate:status"}),
+    "alembic": frozenset({"--help", "-h", "current", "history", "heads", "show",
+                          "branches", "check"}),
+    "flyway": frozenset({"--help", "-h", "info", "validate", "version"}),
+    "liquibase": frozenset({"--help", "-h", "status", "history", "validate",
+                            "diff", "snapshot"}),
+    "dbmate": frozenset({"--help", "-h", "--version", "status"}),
+    "goose": frozenset({"--help", "-h", "--version", "status", "version"}),
+    "sqitch": frozenset({"--help", "-h", "status", "log", "plan", "show"}),
+    "atlas": frozenset({"--help", "-h", "version", "schema inspect", "inspect"}),
+    "typeorm": frozenset({"--help", "-h", "version", "migration:show"}),
+    "node-pg-migrate": frozenset({"--help", "-h", "--version"}),
+}
+# A shell we cannot read into. `eval` expands a variable at run time, so the text this
+# gate would need to classify does not exist until after the decision is made.
+OPAQUE_EXECUTORS = frozenset({"eval", "source", ".",
+                              # `... | at now` and `| batch` run the piped text later,
+                              # off this session entirely, so the gate never sees it.
+                              "at", "batch"})
+# Runners whose -e / eval flag executes an inline program. `bun` and `deno` sit in
+# WRAPPERS so that `bun x supabase db push` is stepped over, but that same membership
+# meant `bun -e "await sql\`DROP TABLE users\`"` never reached CODE_INTERPRETERS.
+INLINE_RUNNERS = {"bun": ("-e", "--eval"), "deno": ("eval", "-e")}
+# A body that decodes text and then executes it cannot be classified: the string that
+# would be matched does not exist until run time.
+DECODE_THEN_EXECUTE = re.compile(
+    r"(?:b64decode|b64_decode|base64\.decode|atob|frombase64string|"
+    r"unhexlify|fromhex|codecs\.decode)",
+    re.IGNORECASE)
+EXECUTES = re.compile(r"(?:os\.system|subprocess\.|popen|\bexec\s*\(|\beval\s*\(|"
+                      r"child_process|execSync|spawnSync)", re.IGNORECASE)
+# Command substitution inside a payload this gate is about to classify: the text is
+# produced by another command at run time, so what finally runs is not what is read.
+SUBSTITUTION = re.compile(r"\$\(|`[^`]+`")
+SEPARATORS = frozenset({";", "|", "||", "&&", "&", "\n"})
+# Shell grouping and control words that PRECEDE a command without being one.
+# `(`, `{`, `then`, `do` each made _segment_command name the segment after them,
+# which matched no known client, so the whole classification was skipped.
+GROUPING = frozenset({"(", ")", "{", "}", "then", "do", "else", "elif",
+                      "fi", "done", "!", "time"})
+
+
+def _shell_segments(command: str) -> list[list[str]]:
+    """Split a command into segments RESPECTING QUOTES.
+
+    Splitting the raw text on `;` was wrong: a semicolon inside a quoted argument
+    is data, not a separator. Prose passed as a single argument -- a commit
+    message, a --focus string -- was being chopped into fake commands, and one
+    that happened to read `sudo ... psql` was blocked as a database session.
+    Tokenising first means only a SEPARATOR TOKEN can end a segment.
+    """
+    # Split on newlines FIRST. "\n" is listed in SEPARATORS, but shlex with
+    # whitespace_split=True consumes a newline as ordinary whitespace and never emits
+    # it as a token, so that entry was dead code and a whole multi-line script arrived
+    # as ONE segment -- only its first statement was ever classified. A line break is
+    # every bit as much a command separator as `;`.
+    # Only recurse when the split ACTUALLY separated something. `-c "SELECT 1,<nl> 2"`
+    # has no newline at quote depth zero, so the splitter returns the whole command
+    # unchanged -- and recursing on an identical string is infinite. It was, and the
+    # gate blocked on RecursionError, which is the fail-closed path doing its job but
+    # is not an answer.
+    lines = _split_unquoted_newlines(command) if "\n" in command else [command]
+    if len(lines) > 1:
+        out: list[list[str]] = []
+        for line in lines:
+            if not line.strip():
+                continue
+            got = _shell_segments(line)
+            if not got and not _tokenisable(line):
+                return []          # one undecidable line makes the whole script undecidable
+            out.extend(got)
+        return out
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        # Undecidable. The comment here used to say "callers fail closed
+        # elsewhere" -- they did not. bash_reason iterated the empty list and
+        # returned None, which is PERMIT, so one unbalanced quote switched the
+        # Bash half of this gate off entirely. bash_reason now checks
+        # _tokenisable() before trusting an empty result.
+        return []
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in SEPARATORS:
+            if current:
+                segments.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+    return segments
+
+# A heredoc body is DATA, not commands -- unless an interpreter is consuming it.
+# Found by live fire: this gate blocked its own commit because the commit message
+# quoted `psql ... -c "DROP TABLE"` as evidence. A guard that cannot tell an
+# example from an instruction gets switched off, and then it protects nothing.
+# [^\n]* after the marker: a redirection or pipe may follow it on the same line
+# (`cat <<'EOF' > notes.md`), and requiring an immediate newline missed those.
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1[^\n]*\n(.*?)^\s*\2\s*$",
+                     re.DOTALL | re.MULTILINE)
+# Three classes, because a heredoc body is not one kind of thing.
+# powershell and cmd are the nesting shells on the machine this gate runs on, and
+# neither was inspected: `powershell -Command "supabase db push"` was a clean pass.
+SHELL_INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "ksh",
+                                "powershell", "pwsh", "cmd"})
+CODE_INTERPRETERS = frozenset({"python", "python3", "node", "ruby", "perl", "php"})
+# Commands that consume a heredoc as DATA and will not execute it.
+DATA_CONSUMERS = frozenset({"cat", "tee", "git", "mail", "sendmail", "base64", "gzip",
+                            "wc", "head", "tail", "sort", "uniq", "grep", "jq", "less",
+                            "more", "diff", "patch", "md5", "shasum", "hexdump"})
+
+# A driver reaches a database without ever spelling a URL:
+# psycopg2.connect(host='10.1.2.3'). Detected by shape for foreign code only.
+FOREIGN_DB_HINT = re.compile(
+    r"psycopg2|asyncpg|pg8000|sqlalchemy|create_engine|\.connect\s*\(|"
+    r"postgres(?:ql)?://", re.IGNORECASE)
+LOCAL_MARKER = re.compile(r"localhost|127\.0\.0\.1|::1", re.IGNORECASE)
+# A driver names its target as a keyword argument rather than a URL, so the local
+# shortcut below has to read the actual host instead of trusting that the word
+# "localhost" appearing somewhere means the call is local. Printing that word was
+# enough to hide a connect to production. Found by review 2026-08-29.
+HOST_KWARG = re.compile(r"\bhost\s*=\s*['\"]([\w.-]+)['\"]", re.IGNORECASE)
+
+# Used ONLY on foreign-language bodies. Deliberately much tighter than
+# WRITE_ANYWHERE: Python is full of words like `create` and `do`, so the loose
+# list would block half the estate's scripts. Found by live fire -- shell-parsing
+# a Python body treated `PROD = "postgres..."` as a command named PROD.
+# `UPDATE "User" SET`, `UPDATE public.users SET`, `UPDATE "public"."User" SET`
+# and the shell-escaped \" spelling were all invisible to `update \w+ set`.
+_SQL_IDENT = r'(?:\\?"[^"]+\\?"|[\w$]+)(?:\s*\.\s*(?:\\?"[^"]+\\?"|[\w$]+))*'
+SQL_WRITE_STATEMENT = re.compile(
+    r"\b(?:insert\s+into|update\s+(?:only\s+)?" + _SQL_IDENT + r"\s+set|"
+    r"delete\s+from|truncate\b|"
+    r"drop\s+(?:table|schema|database|index|view)|"
+    r"create\s+(?:table|schema|index|view|database)|alter\s+table|"
+    r"grant\s+\w|revoke\s+\w|select\s+[^;]{0,200}?\binto\b)",
+    re.IGNORECASE,
+)
+
+
+def split_heredocs(command: str) -> tuple[str, list[str]]:
+    """Separate a command into shell text and foreign-language bodies.
+
+    - A shell interpreter owns it  -> the body IS shell, leave it to be parsed.
+    - Another language owns it     -> return it separately for a content check;
+                                      shell parsing would produce nonsense.
+    - Anything else (cat, tee, a
+      commit message)              -> the body is DATA, blank it.
+    """
+    foreign: list[str] = []
+
+    def replace(match: re.Match) -> str:
+        line_start = command.rfind("\n", 0, match.start()) + 1
+        marker_end = command.find("\n", match.start())
+        line_tail = command[match.start():marker_end if marker_end != -1 else len(command)]
+
+        # `cat <<'EOF' | bash` -- the OWNER is cat, so the body was blanked as data,
+        # but the shell pipes it straight into bash and it executes. Whatever the
+        # line pipes into decides the body's nature, not just what precedes `<<`.
+        def _owner(text: str) -> str:
+            segs = _shell_segments(text)
+            return _segment_command(segs[-1])[0] if segs else ""
+
+        owners = [_owner(command[line_start:match.start()])]
+        for piped in line_tail.split("|")[1:]:
+            owners.append(_owner(piped))
+
+        body = match.group(3)
+        if any(o in SHELL_INTERPRETERS for o in owners):
+            return match.group(0)
+        if any(o in CODE_INTERPRETERS for o in owners):
+            foreign.append(body)
+            return match.group(0).replace(body, "")
+        # POSITIVE PROOF, matching this file's doctrine: blank the body only for a
+        # consumer KNOWN not to execute it. Blanking was the permissive action and
+        # it was the default, so `psql url -c "SELECT 1" <<EOF DROP TABLE ... EOF`
+        # had its DROP erased and the leftover -c SELECT read as clean. An owner we
+        # cannot name (an SQL client, or `$BASH`) keeps its body and is parsed.
+        if all(o in DATA_CONSUMERS for o in owners if o):
+            return match.group(0).replace(body, "")
+        return match.group(0)
+
+    try:
+        return HEREDOC.sub(replace, command), foreign
+    except Exception:  # noqa: BLE001
+        return command, []  # never let tidying decide the verdict
+
+
+# os.path.basename("psql.exe") is "psql.exe", which is in no client set, so every
+# Windows-spelled client walked past SQL_CLIENTS on the platform this gate runs on.
+# Case is folded too: the sets are lowercase and Windows command names are not.
+_WINDOWS_SUFFIXES = (".exe", ".cmd", ".bat", ".com", ".ps1")
+
+
+def _cmd_name(token: str) -> str:
+    name = os.path.basename(token).lower()
+    for suffix in _WINDOWS_SUFFIXES:
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
+    """Return (command basename, remaining tokens) for one shell segment.
+
+    A wrapper may carry its OWN options before the real command:
+    `sudo -u postgres psql ...` stripped `sudo`, stopped on `-u`, and reported the
+    command as "-u", so psql was never identified and the write was permitted.
+    When a wrapper was stripped, scan on for the first token naming a known client.
+    """
+    tokens = list(tokens)
+    saw_wrapper = False
+    while tokens:
+        head = tokens[0]
+        if "=" in head and not head.startswith("-") and "/" not in head.split("=")[0]:
+            tokens = tokens[1:]          # VAR=value prefix
+            saw_wrapper = True
+            continue
+        if _cmd_name(head) in WRAPPERS:
+            # ...unless this runner is about to execute an inline program. `bun` and
+            # `deno` are wrappers so that `bun x supabase db push` is stepped over, and
+            # that same membership stripped `bun` off `bun -e "<program>"` and left the
+            # segment named "-e", which is no known client. Keep the name here so the
+            # INLINE_RUNNERS branch below can read the program.
+            flags = INLINE_RUNNERS.get(_cmd_name(head))
+            if flags and len(tokens) > 1 and tokens[1] in flags:
+                break
+            tokens = tokens[1:]
+            saw_wrapper = True
+            continue
+        # Shell grouping and control words are not commands. `(supabase db push)`
+        # named the segment "(" , which is in no client set, so every check below
+        # was skipped and the write was permitted -- one character switched this
+        # half of the gate off. Same for `{ ...; }`, `if ...; then ...`, `for ...;
+        # do ...`. Stripping them sets saw_wrapper so the known-client scan runs.
+        if head in GROUPING:
+            tokens = tokens[1:]
+            saw_wrapper = True
+            continue
+        break
+    if not tokens:
+        return "", []
+    name = _cmd_name(tokens[0])
+    rest = tokens[1:]
+    known = SQL_CLIENTS | READ_CLIENTS | SHELL_INTERPRETERS | CODE_INTERPRETERS \
+        | frozenset(CLI_READ_SUBCOMMANDS)
+    # The rescan used to require `saw_wrapper or name.startswith("-")`, meaning it ran
+    # only when a name already on the enumerated WRAPPERS list had been stripped. So any
+    # runner NOT on that list hid the client behind it: 12 of 12 tried permitted the same
+    # `psql -h <remote> -c "DROP TABLE users"` -- docker, winpty, uvx, pipx, uv, conda,
+    # kubectl, su, strace, chroot, just, task. docker, winpty, uvx, kubectl, chroot and
+    # strace are all installed on this box, so `docker run --rm postgres psql -h <prod>
+    # -c "DROP TABLE users"` was a working remote DROP the gate waved through. Adding
+    # more names cannot fix an enumeration bug; the rescan is unconditional now.
+    #
+    # It is bounded to a COMMAND POSITION so prose does not start gating work: a client
+    # name counts only as the first token or immediately after a token that ends a
+    # command. `echo "psql is the client"` and `grep -rn psql docs/` stay free, and both
+    # are negative controls in the suite.
+    # Not rescanned when the leading command CONSUMES its arguments as text rather than
+    # executing them -- grep, cat, echo, jq and the rest of DATA_CONSUMERS. `grep -rn
+    # psql docs/` names a client without running one. Quoted prose is already safe for a
+    # different reason: shlex keeps `echo "psql is the client"` as ONE token, which
+    # matches no client name. Both are negative controls in the suite.
+    if name not in known and name not in DATA_CONSUMERS:
+        for index, token in enumerate(tokens):
+            base = _cmd_name(token)
+            if base in known:
+                return base, tokens[index + 1:]
+    return name, rest
+
+
+def _target_is_local(segment: str, tokens: list[str]) -> bool:
+    """True only when the target host is PROVABLY local. Unknown means remote."""
+    # EVERY host from EVERY source. Returning on the URL alone meant
+    # `psql <local-url> -h <prod> -c <write>` read as local, and libpq lets the
+    # CLI flag override the URL, so it connected remotely and was permitted.
+    hosts = []
+    for match in DB_URL.finditer(segment):
+        authority = match.group(1)
+        hosts.append(authority.rsplit("@", 1)[-1].split(":")[0])
+    # EVERY host, not the first. psql honours the LAST -h, so returning on the
+    # first made `psql -h localhost -h prod.host` read as local and permitted a
+    # write to production. Any non-local host now makes the whole command remote.
+    for index, token in enumerate(tokens):
+        if token in ("-h", "--host") and index + 1 < len(tokens):
+            hosts.append(tokens[index + 1])
+        elif token.startswith("--host="):
+            hosts.append(token.split("=", 1)[1])
+    if hosts:
+        return all(LOCAL_HOST.match(h) for h in hosts)
+    return False  # no host we can read -> assume production
+
+
+# A bundled short option carrying c: -lc, -ec, -euc, -Bc. Both sh and python take
+# the NEXT argument as the payload whatever else is bundled with the c, so matching a
+# standalone -c only meant `bash -lc \'psql -h prod -c "DROP ..."\'` was never
+# inspected -- the most ordinary spelling there is. Requires letters only after the
+# single dash, so --command and --config cannot match here.
+_BUNDLED_C = re.compile(r"\A-[A-Za-z]*c[A-Za-z]*\Z")
+
+
+# PowerShell takes -Command (and -c); cmd takes /c or /k. None were recognised, so a
+# command nested inside them was never inspected. Review 2026-08-29 round 2.
+_COMMAND_FLAGS = frozenset({"-c", "--command", "-command", "/c", "/k", "-file", "-f"})
+
+
+def _inline_sqls(tokens: list[str]) -> list[str]:
+    """EVERY inline payload, not just the first.
+
+    psql accepts repeated -c and mixes them with -f: `psql url -c "SELECT 1"
+    -c "DROP TABLE users"` runs both. This used to return on the first match, so a
+    harmless leading read acted as a shield for everything after it. Returning the
+    whole list lets the caller classify each one; a single write anywhere in the
+    invocation is still a write.
+    """
+    found: list[str] = []
+    for index, token in enumerate(tokens):
+        if (token.lower() in _COMMAND_FLAGS or _BUNDLED_C.match(token)) \
+                and index + 1 < len(tokens):
+            payload = tokens[index + 1]
+            if token.lower() in ("-encodedcommand", "-enc", "-e"):
+                # PowerShell's -EncodedCommand carries the command as UTF-16LE base64.
+                # This flag already matched _BUNDLED_C, so the payload WAS extracted and
+                # recursed on — it is just base64, so no matcher could ever fire and
+                # every write spelled this way was permitted. Decode it back into a
+                # command first. An undecodable payload is left as-is; it then reads as
+                # an unrecognised blob rather than as a clean command.
+                payload = _decode_ps_b64(payload) or payload
+            found.append(payload)
+        elif token.startswith("--command="):
+            found.append(token.split("=", 1)[1])
+    return found
+
+
+def _decode_ps_b64(payload: str) -> str | None:
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except Exception:  # noqa: BLE001 — any malformed payload is simply not base64
+        return None
+    for encoding in ("utf-16-le", "utf-8"):
+        try:
+            text = raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        if text.isprintable() or "\n" in text:
+            return text
+    return None
+
+
+def _inline_sql(tokens: list[str]) -> str | None:
+    payloads = _inline_sqls(tokens)
+    return payloads[0] if payloads else None
+
+
+def _foreign_body_writes(body: str) -> bool:
+    """True when foreign-language code both reaches a database and writes.
+
+    Shape-based, because a driver call names a host rather than a URL. A body that
+    names only a local target is left alone so local development keeps working.
+    """
+    if not FOREIGN_DB_HINT.search(body) or not SQL_WRITE_STATEMENT.search(body):
+        return False
+    if LOCAL_MARKER.search(body) and not DB_URL.search(body):
+        # Only take the shortcut when every host the body actually NAMES is local.
+        # `print('localhost'); connect(host='db.udooys.supabase.co')` used to take it.
+        named = HOST_KWARG.findall(body)
+        if not named or all(LOCAL_HOST.match(h) for h in named):
+            return False
+    return not (DB_URL.search(body) and _target_is_local(body, []))
+
+
+# _http_call_writes reads curl grammar: -X, -d, -T. A request issued from inline
+# Python, Node or Ruby carries its verb in the CODE, so the same write scored as a
+# read and sailed through -- `python -c 'requests.post(<supabase rest url>)'`
+# exited 0 while the identical bare curl exited 2.
+FOREIGN_HTTP_WRITE = re.compile(
+    r"\.(?:post|put|patch|delete|request)\s*\(|"
+    r"method\s*[:=]\s*[\"']\s*(?:POST|PUT|PATCH|DELETE)\s*[\"']|"
+    # The verb was only counted as a literal in a `method:` field, so binding it to a
+    # variable first hid it: `const m='DELETE'; fetch(url,{method:m})` was permitted
+    # while the inline spelling blocked, and `requests.request('DELETE', url)` slipped
+    # past `.delete(`. A write verb quoted ANYWHERE in a body that already names a
+    # database URL is a write; `_http_call_writes` supplies that URL precondition, so
+    # this cannot fire on prose that merely contains the word.
+    r"[\"'](?:POST|PUT|PATCH|DELETE)[\"']",
+    re.IGNORECASE,
+)
+
+
+def _http_call_writes(segment: str) -> bool:
+    """True when an HTTP call to Supabase changes state.
+
+    An explicit -X WINS, so `-X GET ... -d q=1` stays a read and daily work keeps
+    running. With no -X, a body flag means curl chose POST (or PUT for -T) and the
+    call writes. A verb that is not a known read is a write, so a spelling nobody
+    anticipated fails closed instead of sailing through.
+    """
+    explicit = HTTP_EXPLICIT_METHOD.search(segment) or HTTPIE_METHOD.search(segment)
+    if explicit:
+        return explicit.group(1).upper() not in HTTP_READ_METHODS
+    return bool(HTTP_BODY_FLAG.search(segment))
+
+
+def _split_unquoted_newlines(command: str) -> list[str]:
+    """Split on newlines that are SEPARATORS, leaving newlines that are DATA alone.
+
+    Splitting raw text on every newline fixed one bug and opened another: a quoted
+    multi-line payload -- `psql url -c "-- c<newline>DROP TABLE users"` -- was torn in
+    half, each half was untokenisable, `_shell_segments` returned [], and `bash_reason`
+    read an empty segment list as "nothing to object to" = PERMIT. So the whole Bash
+    half switched off on any multi-line -c. Found by an independent over-block audit,
+    reproduced before this fix.
+
+    A newline inside a quote is part of an argument. Only a newline at quote depth zero
+    ends a command. Backslash-escaped quotes are honoured so an escaped quote inside a
+    literal does not flip the state.
+    """
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in command:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == "\n":
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
+def _tokenisable(command: str) -> bool:
+    """False when shlex cannot split this command at all.
+
+    Distinguishes "nothing to object to" from "could not read it". Those
+    produced the identical empty segment list, and the gate treated both as
+    permission.
+    """
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        list(lexer)
+        return True
+    except ValueError:
+        return False
+
+
+def bash_reason(command: str, depth: int = 0) -> str | None:
+    """The reason this Bash command must be blocked, or None to permit."""
+    if not _tokenisable(command):
+        return ("the command cannot be tokenised (unbalanced quoting or a trailing "
+                "escape), so this gate cannot tell a read from a write -- refusing "
+                "rather than guessing")
+    command, foreign_bodies = split_heredocs(command)
+    for body in foreign_bodies:
+        if _foreign_body_writes(body):
+            return ("an inline program reaches a database and contains a write "
+                    "statement")
+    for seg_tokens in _shell_segments(command):
+        if not seg_tokens:
+            continue
+        segment = " ".join(seg_tokens)
+        # Supabase answers writes over HTTPS too. A GET is a read; anything else,
+        # or an RPC call carrying a body, changes state.
+        if SUPABASE_REST.search(segment) and (
+                _http_call_writes(segment)
+                or FOREIGN_HTTP_WRITE.search(segment)
+                or re.search(r"/rest/v1/rpc/", segment, re.IGNORECASE)):
+            return "an HTTP call writes to a Supabase project through the REST API"
+        if SUPABASE_MGMT.search(segment) and (
+                _http_call_writes(segment) or FOREIGN_HTTP_WRITE.search(segment)):
+            return ("an HTTP call changes a Supabase project through the "
+                    "Management API")
+        name, tokens = _segment_command(seg_tokens)
+        if not name:
+            continue
+        if name in READ_CLIENTS:
+            continue
+        # A DSN in the ARGV of a tool that cannot open a session is DATA, not a
+        # session. `git commit -m "stop logging postgresql://user@host/db"` was
+        # refused as "a non-local database session this gate cannot inspect (no -c
+        # statement)". The heredoc spelling of the same message was already fixed
+        # by DATA_CONSUMERS; the -m spelling reached the generic DSN rule below.
+        # Reusing that same set keeps one definition of "will not execute what it
+        # is given". A client these pipe INTO is its own segment and is still
+        # classified -- `cat dump.sql | psql <remote>` still blocks.
+        if name in DATA_CONSUMERS:
+            continue
+        if name in SQL_CLIENTS or (DB_URL.search(segment) and name not in WRAPPERS):
+            if name not in SQL_CLIENTS and not DB_URL.search(segment):
+                continue
+            if _target_is_local(segment, tokens):
+                continue
+            if name == "pg_restore":
+                return "pg_restore writes to a non-local database"
+            # An SQL client also reads statements from STDIN. `psql url -c "SELECT 1"
+            # <<EOF DROP TABLE users EOF` passed because -c held a read and the
+            # heredoc body was never classified -- psql runs both.
+            if "<<" in segment:
+                return (f"`{name}` is fed statements on stdin that this gate cannot "
+                        "classify")
+            statements = _inline_sqls(tokens)
+            if not statements:
+                return (f"`{name}` opens a non-local database session this gate cannot "
+                        "inspect (no -c statement)")
+            # EVERY payload, not just the first. A leading `-c "SELECT 1"` used to
+            # shield every later -c/--command/-f in the same invocation.
+            for sql in statements:
+                scan = _sql_scan_text(sql)
+                if (scan is None or WRITE_ANYWHERE.search(scan)
+                        or STATEMENT_LEAD.search(scan) or VOLATILE_FUNCTION.search(scan)
+                        or not READ_STATEMENT.match(scan)):
+                    return f"`{name} -c` runs a statement that does not parse as a read"
+            continue
+        # `bash -c "psql ... DROP ..."` hid the client inside a single quoted token.
+        # The payload IS a command, so classify it as one.
+        if name in OPAQUE_EXECUTORS:
+            # `CMD='psql ... DROP ...'; eval "$CMD"` — the string this gate would have to
+            # read is built at run time and does not exist yet at decision time.
+            return (f"`{name}` runs text this gate cannot read before it executes")
+        if name == "ssh":
+            # The command runs on another host, but the payload IS readable: it is the
+            # last argument. Classify it rather than shrug -- `ssh box 'psql ... DROP'`
+            # reaches the same database this gate is protecting.
+            remote = [t for t in tokens if not t.startswith("-")]
+            if len(remote) >= 2 and depth < 3:
+                nested = bash_reason(remote[-1], depth + 1)
+                if nested:
+                    return f"over ssh: {nested}"
+            continue
+        if name in INLINE_RUNNERS:
+            flags = INLINE_RUNNERS[name]
+            for index, token in enumerate(tokens):
+                if token in flags and index + 1 < len(tokens):
+                    body = tokens[index + 1]
+                    if _foreign_body_writes(body) or SQL_WRITE_STATEMENT.search(body):
+                        return (f"`{name} {token}` runs an inline program containing a "
+                                "write statement")
+            continue
+        if name in SHELL_INTERPRETERS:
+            payloads = _inline_sqls(tokens)
+            for payload in payloads:
+                if SUBSTITUTION.search(payload):
+                    return (f"`{name}` is given a command built by substitution; what "
+                            "runs is not what this gate can read")
+            if not payloads:
+                # A shell with nothing inspectable in argv is being fed from stdin, a
+                # pipe, or a file. `bash -c '...'` was read because the payload sat in
+                # argv; `echo '...' | bash` puts the identical payload where this gate
+                # cannot see it.
+                #
+                # A NAMED SCRIPT FILE is the exception, and getting this wrong broke the
+                # estate's own gate runner: blocking `bash scripts/handoff-loop.sh`
+                # outright made this gate refuse ordinary work within minutes of being
+                # written, which is how a guard stops being read. The file is on disk, so
+                # it is readable -- classify its CONTENTS instead of refusing. Only when
+                # there is no readable file to look at is the input genuinely undecidable.
+                script = next((t for t in tokens
+                               if not t.startswith("-") and Path(t).is_file()), None)
+                if script is not None and depth < 3:
+                    try:
+                        body = Path(script).read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        body = None
+                    if body is not None:
+                        nested = bash_reason(body, depth + 1)
+                        if nested:
+                            return f"in {script}: {nested}"
+                        continue
+                if depth == 0:
+                    return (f"`{name}` is fed a command this gate cannot read "
+                            "(stdin or pipe, with no readable script file named)")
+                # Inside a script we are already reading, an unreadable inner shell is
+                # not a reason to refuse the OUTER command. Applying this recursively
+                # blocked `bash scripts/handoff-loop.sh` -- the repo's own gate runner --
+                # because a script it calls invokes zsh. A real database write inside the
+                # script is still caught by every rule below; what is dropped here is the
+                # blanket refusal, which at depth is an assertion about a shell this
+                # command may never even reach.
+                continue
+            for payload in payloads:
+                if depth < 3:
+                    nested = bash_reason(payload, depth + 1)
+                    if nested:
+                        return nested
+            continue
+        # A driver never spells a URL: psycopg2.connect(host='10.1.2.3').
+        if name in CODE_INTERPRETERS:
+            for payload in _inline_sqls(tokens):
+                if DECODE_THEN_EXECUTE.search(payload) and EXECUTES.search(payload):
+                    return ("an inline program decodes text and then executes it; what "
+                            "runs is not what this gate can read")
+                if _foreign_body_writes(payload):
+                    return ("an inline program reaches a database and contains a write "
+                            "statement")
+            continue
+
+        read_set = CLI_READ_SUBCOMMANDS.get(name)
+        if read_set is not None:
+            words = [t for t in tokens if not t.startswith("-")] or tokens
+            if not words or not (set(tokens) & read_set):
+                return (f"`{name} {' '.join(tokens[:2])}`".rstrip() +
+                        " is not a known read-only subcommand")
+            continue
+    return None
+
+def block(reason: str, tool: str, project: str) -> int:
+    audit({"decision": "BLOCK", "tool": tool, "project_id": project, "reason": reason})
+    sys.stderr.write(
+        f"Supabase write gate BLOCKED: {reason}\n"
+        f"  tool: {tool}\n"
+        f"  project: {project or '(unspecified)'}\n\n"
+        "Schema and data changes to a Supabase project go through the repo: a Prisma\n"
+        "migration, on a branch, in a PR, with an independent review bound to the exact\n"
+        "SHA and a PR_RELEASE_GATE_PASS receipt. That path leaves an artifact; this one\n"
+        "does not. See ~/.claude/skills/supabase-write-gate/SKILL.md\n"
+    )
+    return 2
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        sys.stderr.write("Supabase write gate BLOCKED: malformed hook payload\n")
+        return 2
+
+    tool = str(payload.get("tool_name") or payload.get("tool") or "")
+
+    # Bash reaches the same databases as the MCP tools and was never checked.
+    # Registered on the Bash matcher in settings.json alongside the MCP one, so a
+    # single policy covers both transports and writes one audit trail.
+    if tool == "Bash":
+        command = str((payload.get("tool_input") or {}).get("command", ""))
+        try:
+            reason = bash_reason(command)
+        except Exception as exc:  # noqa: BLE001
+            # Deliberately NOT the blanket fail-closed used below. This branch sees
+            # every Bash command in the session, so a bug here that exits 2 blocks the
+            # terminal itself -- a self-inflicted outage worse than the risk it guards.
+            # Fail closed only when the command is database-adjacent, and never
+            # silently: a check that could not run must say so.
+            db_adjacent = bool(DB_URL.search(command)) or any(
+                client in command for client in SQL_CLIENTS | READ_CLIENTS
+                | set(CLI_READ_SUBCOMMANDS))
+            audit({"decision": "GATE_ERROR", "tool": tool, "error": repr(exc),
+                   "db_adjacent": db_adjacent})
+            sys.stderr.write(
+                "Supabase write gate DID NOT RUN on this Bash command "
+                f"({type(exc).__name__}). "
+                + ("Blocking because it touches a database.\n" if db_adjacent
+                   else "Permitting: it does not reference a database.\n")
+            )
+            return 2 if db_adjacent else 0
+        if reason:
+            return block(reason, tool, "(direct database access)")
+        return 0
+
+    if "supabase" not in tool.lower():
+        return 0  # not ours
+
+    tool_input = payload.get("tool_input")
+    tool_input = tool_input if isinstance(tool_input, dict) else {}
+    # Branch tools identify their subject with branch_id and carry no project_id.
+    project = str(tool_input.get("project_id") or tool_input.get("branch_id") or "")
+    bare = tool.rsplit("__", 1)[-1]
+
+    if bare in READ_TOOLS:
+        return 0
+
+    if bare == "execute_sql":
+        query = str(tool_input.get("query", ""))
+        if not query.strip():
+            return block("execute_sql with an empty statement", tool, project)
+        # Every check below reads the LEXED statement, never the raw text: a keyword
+        # sitting in a string literal is a row of data, not a construct.
+        scan = _sql_scan_text(query)
+        if scan is None:
+            return block("execute_sql statement cannot be lexed (an unterminated string "
+                         "literal or block comment), so a read cannot be told from a write",
+                         tool, project)
+        if WRITE_ANYWHERE.search(scan):
+            return block("execute_sql statement contains a mutating or privileged construct",
+                         tool, project)
+        if STATEMENT_LEAD.search(scan):
+            return block("execute_sql opens a non-read statement; only the FIRST statement is "
+                         "anchored by the read check, so a later one is checked here",
+                         tool, project)
+        if VOLATILE_FUNCTION.search(scan):
+            return block("execute_sql calls a volatile or data-modifying function; a leading "
+                         "SELECT does not make the statement a read", tool, project)
+        if not READ_STATEMENT.match(scan):
+            return block("execute_sql statement does not parse as a read", tool, project)
+        return 0
+
+    if break_glass_covers(project):
+        audit({"decision": "PERMIT_BREAK_GLASS", "tool": tool, "project_id": project})
+        sys.stderr.write(
+            f"Supabase write gate: PERMITTED under founder break-glass for {project}. "
+            "This is logged.\n"
+        )
+        return 0
+
+    return block(f"`{bare}` is not a read-only Supabase tool", tool, project)
+
+
+# ONE GUARD FOR THE CLASS. Claude Code blocks a PreToolUse call on exit 2 and treats
+# every other non-zero exit as a NON-BLOCKING error, so the tool runs. An uncaught
+# traceback in a gate is therefore not a crash, it is a silent approval.
+#
+# Ported from hooks/phone/pretooluse_gate.py, where this shape was closed over three
+# review rounds. Independent review at a664be4a found it still open here, and it was
+# reproduced before being fixed: this gate exited 1 on a JSON list payload.
+# Three properties, all load-bearing:
+#
+#   * main() is called INSIDE the guard, so anything it raises is caught;
+#   * the explaining print is itself wrapped, because printing to a broken stderr raised
+#     out of the handler whose whole job is catching exceptions, and exited 1;
+#   * the exit goes through os._exit, because sys.exit runs interpreter shutdown and a
+#     stream that fails to flush there changes the status to 120 - non-2 by another route.
+if __name__ == "__main__":
+    try:
+        _code = main()
+    except BaseException as _exc:  # noqa: BLE001 - deliberate, see above
+        _code = _exc.code if isinstance(_exc, SystemExit) else None
+        try:
+            sys.stderr.write(
+                "supabase-write-gate: BLOCKED - the gate failed to run ("
+                + type(_exc).__name__ + ": " + str(_exc) + "). A gate that could not run "
+                "has not granted consent.\n")
+        except BaseException:
+            pass  # a gate that cannot explain itself still has to block
+    _status = 0 if _code == 0 else 2
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.flush()
+        except BaseException:
+            pass
+    os._exit(_status)

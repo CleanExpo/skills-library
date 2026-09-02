@@ -160,6 +160,32 @@ def _c6(mark):
     return [{"synthetic": True}]
 
 
+@case("04_evidence_gate: SKIP_EVIDENCE_GATE=1 can no longer switch the gate off")
+def _c7(mark):
+    """The env bypass was removed; prove the ambient variable is now inert.
+
+    This case asserts on the gate's OWN stdout decision rather than on the
+    failure log, because a gate that is working correctly writes no failure
+    record at all -- reading the log here would be a control that cannot fail.
+    """
+    del mark
+    t = HERE / "_selfproof_skipenv.jsonl"
+    t.write_text(json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "All tests pass and the task is complete."}]}}) + "\n",
+        encoding="utf-8")
+    try:
+        r = _run_hook("Stop/04_evidence_gate.py",
+                      json.dumps({"transcript_path": str(t), "session_id": "selfproof"}),
+                      env_extra={"SKIP_EVIDENCE_GATE": "1"})
+        if '"block"' not in r.stdout:
+            raise AssertionError(
+                "SKIP_EVIDENCE_GATE=1 suppressed the block; stdout="
+                + repr(r.stdout[:200]))
+        return [{"hook": "04_evidence_gate", "kind": "BLOCKED_DESPITE_AMBIENT_ENV"}]
+    finally:
+        t.unlink(missing_ok=True)
+
+
 def main() -> int:
     print(f"failure log: {FAILURE_LOG}")
     failures = 0

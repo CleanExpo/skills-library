@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""05_claim_verifier.py — mechanically check the checkable claims in the reply.
+
+Why this exists, and why 03 and 04 cannot do its job.
+
+  03_quality_gate.py dispatches LLM reviewers over the reply text. They read prose
+  and judge whether it SOUNDS evidenced. A reviewer cannot run a command, so the
+  strongest thing it can ever say is "this lacks evidence". It can never say
+  "this is false". That is a hard ceiling.
+
+  04_evidence_gate.py blocks a completion claim only when the turn ran ZERO tools
+  (`if not final_text or tool_activity > 0: return`). Every wrong claim recorded on
+  2026-08-30 was made WITH tools running — the tools ran, and the reply then said
+  something their output did not support. 04 passes all of those.
+
+This gate closes that gap for the claims a machine can settle outright:
+
+  1. commit SHAs   — a stated hash must resolve in some known repo
+  2. file paths    — a stated path must exist on disk
+  3. negative-existence claims — "is missing", "does not exist", "no matches" —
+     must be backed by a same-turn tool result, and must NOT rest on a search this
+     turn recorded as killed or timed out
+
+(3) is the one that bit on 2026-08-30: a `find` was killed at 120 s, returned empty,
+and the empty result was reported as absence. Chapters 1 and 2 were in the folder the
+whole time, in a directory listing already printed earlier in the same session.
+
+Exit contract matches its siblings: JSON {"decision":"block","reason":...} to block,
+empty output to allow. Fails OPEN on its own errors, but never SILENTLY — a check
+that could not run must never look like a check that passed.
+"""
+import json, os, re, subprocess, sys
+
+try:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from hook_failure import record_failure, record_skip
+except Exception:  # noqa: BLE001
+    def _shim(*parts):
+        try:
+            sys.stderr.write(" ".join(str(p) for p in parts) + "\n")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def record_failure(hook, where, exc=None, note=None):
+        _shim("[hook-failure:no-module]", hook, where, exc, note)
+
+    def record_skip(hook, reason):
+        _shim("[hook-skip:no-module]", hook, reason)
+
+HOME = os.path.expanduser("~")
+# Repos a stated SHA could belong to. A hash that resolves in ANY of them passes;
+# the claim is "this commit exists", not "it is in this particular repo".
+REPO_ROOTS = [
+    os.path.join(HOME, ".claude"),
+    os.path.join(HOME, "2nd Brain"),
+    os.path.join(HOME, "Pi-Dev-Ops"),
+    os.getcwd(),
+]
+# Sub-roots people name paths relative to in conversation. Second false positive,
+# 2026-08-30: the gate blocked a reply citing `seo/.env`, which exists at
+# ~/.claude/skills/seo/.env (439 bytes). Only the four roots above were tried, so a
+# path relative to the skills tree read as missing. The wrong half of that block was
+# not the check — it was the resolver's reach. Widening the reach does not weaken it:
+# an invented path still fails every root.
+REPO_ROOTS += [
+    os.path.join(HOME, ".claude", "skills"),
+    os.path.join(HOME, ".claude", "skills-library"),
+    os.path.join(HOME, ".claude", "hooks"),
+    os.path.join(HOME, "2nd Brain", "2nd Brain"),
+]
+
+SHA = re.compile(r"`([0-9a-f]{7,40})`")
+# Only backticked paths with a separator AND an extension. A bare word in backticks
+# is usually a flag or a function name, and flagging those would make the gate noise.
+#
+# Spaces are ALLOWED inside the backticks. The first version used [^`\s]* and so
+# stopped at the first space — which made every path on this machine unmatchable,
+# because the home directory is "C:\Users\Disaster Recovery 4". The gate reported a
+# clean pass on a path that did not exist. Caught 2026-08-30 by its own control, not
+# by review: a check written on a machine without spaces in its paths would look
+# perfect and catch nothing here.
+PATH = re.compile(r"`([~./A-Za-z][^`]*[/\\][^`]*\.[A-Za-z0-9]{1,6})`")
+NEGATIVE = re.compile(
+    r"\b(is (?:not present|missing|absent)|are (?:not present|missing|absent)|"
+    r"does not exist|do not exist|no such (?:file|directory|path)|"
+    r"not (?:in|on) (?:that|this) (?:folder|directory|repo|machine)|"
+    r"nowhere (?:on|in)|zero matches|no matches|cannot be found|could not be found|"
+    r"never (?:existed|present))\b",
+    re.I,
+)
+# Words a killed or truncated search leaves in the transcript.
+KILLED = re.compile(r"did not complete within its .* timeout|moved to the background|"
+                    r"Command timed out|exit code 143|killed", re.I)
+HEDGE = re.compile(r"\b(unverified|not verified|have not checked|did not check|"
+                   r"I have not|cannot confirm|no evidence)\b", re.I)
+
+# ---------------------------------------------------------------------------
+# SCREENING LAYER - added 2026-08-30 after eight recorded misfire classes.
+#
+# Every one had the same shape: a backticked string that was never a claim about
+# THIS disk was tested as if it were, and the gate reported a defect that did not
+# exist. A gate whose findings are usually wrong trains the reader to skip it,
+# which is strictly worse than no gate. These screens narrow WHAT is treated as a
+# live claim; they do not soften the verdict on anything that survives them.
+# The control suite (test_05_misfire_classes.py) holds both legs: every class
+# below must stop firing, and a genuinely invented path/SHA must still block.
+
+URL_SCHEME = re.compile(r"^[a-z][a-z0-9+.\-]*://", re.I)            # class 2
+GLOB_META = re.compile(r"[*?\[\]]")                                 # class 3
+PLACEHOLDER = re.compile(r"[<>{}$]|\.\.\.")                         # class 4
+# class 8 - a command line, not a path. Either the first word is a known program,
+# or some token is a flag. `grep -c x .claude/settings.json` hit both.
+CMD_WORDS = {
+    "grep", "rg", "egrep", "fgrep", "sed", "awk", "cat", "head", "tail", "ls",
+    "find", "python", "python3", "node", "npm", "npx", "pnpm", "yarn", "git",
+    "gh", "bash", "sh", "powershell", "pwsh", "cp", "mv", "rm", "mkdir", "touch",
+    "chmod", "curl", "wget", "diff", "wc", "sort", "uniq", "tee", "xargs", "jq",
+    "pytest", "ruff", "tsc", "vercel", "supabase", "docker", "make", "go", "cargo",
+}
+FLAG_TOKEN = re.compile(r"(?:^|\s)-{1,2}[A-Za-z]")
+
+
+def looks_like_command(text):
+    if not re.search(r"\s", text):
+        return False
+    first = text.strip().split()[0].split("/")[-1].split("\\")[-1].lower()
+    return first in CMD_WORDS or bool(FLAG_TOKEN.search(text))
+
+
+def foreign_os_path(text):
+    """A POSIX absolute path that cannot exist on this host.
+
+    class 5 - `/Users/phill-mac/...` quoted from a macOS ticket. On Windows the
+    only POSIX-absolute form that resolves is git-bash's /c/... drive spelling,
+    which path_exists already normalises. Anything else under / is a claim about
+    a DIFFERENT machine, and this gate has no standing to call it missing.
+    """
+    if os.name != "nt":
+        return False
+    return text.startswith("/") and not re.match(r"^/[A-Za-z]/", text)
+
+
+def path_is_checkable(text):
+    """(checkable, why_not) - is this backticked string a claim about this disk?"""
+    if URL_SCHEME.search(text):
+        return False, "a URL, never expected on disk"
+    if GLOB_META.search(text):
+        return False, "a glob/ignore pattern, which is a rule and not a filename"
+    if PLACEHOLDER.search(text):
+        return False, "a placeholder template, which must not resolve literally"
+    if looks_like_command(text):
+        return False, "a shell command line, not a path"
+    if foreign_os_path(text):
+        return False, "an absolute path belonging to another operating system"
+    return True, None
+
+
+# class 6 - agent ids, run ids and other hex-looking tokens read as commit SHAs.
+# `a616700b` was a subagent identifier; the sentence around it said so. A short
+# hex token is only treated as a commit claim when something nearby says commit.
+COMMIT_CUE = re.compile(
+    r"\b(commit|sha|hash|revision|rev|HEAD|merge[ds]?|cherry[- ]pick|tag|branch|"
+    r"pushe?d?|revert(?:ed)?|checkout|rebase|squash|blame|bisect|git)\b", re.I)
+
+# class 7 - a PROVEN NEGATIVE reported as a failed claim. The gate had no polarity
+# check: it could not tell "X is absent" from "X is present" and treated every
+# mention as an assertion of presence. When the sentence already says the thing does
+# not exist, a non-resolving token AGREES with the reply. Blocking there asks the
+# author to fix a sentence that was already correct.
+NEGATED = re.compile(
+    r"\b(does not exist|doesn't exist|do not exist|don't exist|does not resolve|"
+    r"did not resolve|no longer|never existed|nonexistent|non-existent|is absent|"
+    r"are absent|is missing|was deleted|were deleted|was removed|were removed|"
+    r"is gone|not found|no such|cannot be found|could not be found|fabricated|"
+    r"invented|made[- ]up|negative control|deliberately (?:wrong|invalid|fake))\b",
+    re.I)
+
+
+def clause_around(text, token):
+    """The sentence-ish span the token sits in, for cue and polarity tests."""
+    i = text.find("`" + token + "`")
+    if i < 0:
+        i = text.find(token)
+    if i < 0:
+        return text
+    start = max((text.rfind(c, 0, i) for c in ".\n!?;"), default=-1) + 1
+    ends = [e for e in (text.find(c, i) for c in ".\n!?;") if e != -1]
+    return text[start:min(ends) if ends else len(text)]
+
+
+def is_repo(root):
+    """True for a repo OR a linked worktree.
+
+    class 1, mechanism found 2026-08-30. Every caller tested
+    `os.path.isdir(root + '/.git')`, but a linked worktree stores a `.git` FILE
+    pointing at the parent's object store. The D:/pi-wt-* and D:/ato-wt-* trees are
+    all worktrees, so the resolver skipped every one of them and reported real
+    commits made there as resolving nowhere. Verified on this host: pi-wt-ra7317's
+    .git is a file, Pi-Dev-Ops's .git is a directory.
+    """
+    try:
+        return os.path.exists(os.path.join(root, ".git"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+# Deliberately OUTSIDE the repo. ~/.claude/.gitignore line 60 is `!hooks/**`, which
+# re-includes everything under hooks/, so an index written beside this file would be
+# committed and auto-pushed on the 15-minute timer - a churning cache in a tracked
+# tree, and the untracked-file class the harness is known to delete.
+import tempfile
+_INDEX = os.path.join(tempfile.gettempdir(), "claude_05_repo_index.json")
+_INDEX_TTL = 6 * 3600
+
+
+def discovered_roots():
+    """Every repo and worktree on the local drives, cached.
+
+    class 1, second half. REPO_ROOTS was four fixed paths, so a commit in any of
+    the ~58 repos on D: read as resolving nowhere. A full scan costs about ten
+    seconds, which is far too slow for a Stop hook to pay every turn - so it is
+    cached for six hours AND only consulted after a SHA has already failed the
+    fast path. A passing claim never pays for it.
+    """
+    import time
+    try:
+        if os.path.exists(_INDEX) and time.time() - os.path.getmtime(_INDEX) < _INDEX_TTL:
+            return json.load(open(_INDEX, encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        pass
+    found = []
+    try:
+        import string
+        drives = [d + ":\\" for d in string.ascii_uppercase
+                  if os.path.isdir(d + ":\\")] if os.name == "nt" else ["/"]
+        for dr in drives:
+            try:
+                entries = os.listdir(dr)
+            except Exception:  # noqa: BLE001
+                continue
+            for e in entries:
+                p = os.path.join(dr, e)
+                if is_repo(p):
+                    found.append(p)
+        for r in list(found):
+            try:
+                out = subprocess.run(["git", "-C", r, "worktree", "list", "--porcelain"],
+                                     capture_output=True, text=True, timeout=20)
+                for line in out.stdout.splitlines():
+                    if line.startswith("worktree "):
+                        w = line[9:].strip()
+                        if w and w not in found and os.path.isdir(w):
+                            found.append(w)
+            except Exception:  # noqa: BLE001
+                continue
+        json.dump(found, open(_INDEX, "w", encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        record_failure("05_claim_verifier", "discover-roots")
+    return found
+
+
+def repos_named_in(text):
+    """Git repos whose path the message itself mentions.
+
+    Third false positive, 2026-08-30: a real commit in
+    D:\\_archive\\2026-08-09\\D__Unite-Hub was reported unresolvable because the archive
+    is not a standing root. Widening REPO_ROOTS a third time treats the symptom; the
+    principle is that a claim carries its own context — if a message cites a repo path
+    beside a SHA, that repo is where the SHA should be checked. Fixed roots stay as the
+    default for bare claims.
+    """
+    # Backtick-delimited first, so SPACES survive. The first version used
+    # [^\s`"',;]+ and therefore found nothing on this machine, where home is
+    # "C:\Users\Disaster Recovery 4" — the identical whitespace defect the PATH
+    # regex had, repeated fifteen lines below its own fix comment. Only D: paths
+    # resolved, which made the happy-path test pass and hid it. Caught by an
+    # edge-case control, not by review.
+    cands = re.findall(r'`([^`]+)`', text)
+    cands += re.findall(r'(?<![`\w])([A-Za-z]:[\\/][^\s`"\',;]+|~/[^\s`"\',;]+)', text)
+    out = []
+    for raw in cands:
+        raw = raw.strip().rstrip('.,;:')
+        # Git Bash form /c/Users/... -> C:/Users/...
+        m = re.match(r'^/([A-Za-z])/(.*)$', raw)
+        if m:
+            raw = m.group(1).upper() + ':/' + m.group(2)
+        if not re.match(r'^([A-Za-z]:[\\/]|~[\\/]|[\\/])', raw):
+            continue                      # not a path; skip flags, names, prose
+        p = os.path.expanduser(raw)
+        for _ in range(6):                       # walk up to a repo root
+            if is_repo(p):
+                if p not in out:
+                    out.append(p)
+                break
+            nxt = os.path.dirname(p)
+            if nxt == p:
+                break
+            p = nxt
+    return out
+
+
+def sha_resolves(sha, extra_roots=(), _widen=True):
+    for root in list(REPO_ROOTS) + list(extra_roots):
+        if not is_repo(root):
+            continue
+        try:
+            r = subprocess.run(["git", "-C", root, "cat-file", "-e", sha + "^{commit}"],
+                               capture_output=True, timeout=15)
+            if r.returncode == 0:
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    if _widen:
+        # Only now pay for the full index: the fast roots said no, and calling a
+        # real commit missing is the expensive mistake this gate keeps making.
+        return sha_resolves(sha, discovered_roots(), _widen=False)
+    return False
+
+
+def path_exists(p):
+    """Resolve against cwd AND the estate roots before calling a path missing.
+
+    First live firing, 2026-08-30, was a false positive on `hooks/Stop/05_claim_verifier.py`
+    — a legitimate shorthand for a file that exists at `~/.claude/hooks/Stop/...`. Checking
+    only cwd punishes ordinary repo-relative shorthand and trains the reader to ignore the
+    gate, which is worse than not having it. An invented path still fails every root, so
+    this widens resolution without weakening the check.
+    """
+    q = os.path.expanduser(p)
+    # Git Bash writes /c/Users/... for C:\Users\... . repos_named_in normalised this and
+    # path_exists did not, so an absolute path in the shell's own idiom read as missing.
+    # Found 2026-08-30 by a depth-and-symlink sweep, not by review — the happy-path cases
+    # all used Windows-form absolutes.
+    gb = re.match(r'^/([A-Za-z])/(.*)$', q)
+    if gb:
+        q = gb.group(1).upper() + ':/' + gb.group(2)
+    if os.path.isabs(q) or q.startswith("~"):
+        return os.path.exists(q)
+    for root in [os.getcwd()] + REPO_ROOTS:
+        if os.path.exists(os.path.join(root, q)):
+            return True
+    return os.path.exists(q)
+
+
+def read_turn(path):
+    """Entries after the last real user message. Mirrors 04's parser deliberately."""
+    turn = []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:  # noqa: BLE001
+                continue
+            if e.get("type") == "user" and not e.get("isMeta"):
+                content = e.get("message", {}).get("content")
+                is_tool_result = isinstance(content, list) and any(
+                    isinstance(c, dict) and c.get("type") == "tool_result" for c in content
+                )
+                if not is_tool_result:
+                    turn = []
+                    continue
+            turn.append(e)
+    return turn
+
+
+def main():
+    try:
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        payload = json.load(sys.stdin)
+    except Exception as e:  # noqa: BLE001
+        record_failure("05_claim_verifier", "read-stdin", e)
+        print(json.dumps({"systemMessage": (
+            "Claim verifier (05) DID NOT RUN: payload unreadable "
+            f"({type(e).__name__}). Paths, hashes and absence claims are UNCHECKED.")}))
+        return
+    if payload.get("stop_hook_active"):
+        return
+    tpath = payload.get("transcript_path")
+    if not tpath or not os.path.exists(tpath):
+        reason = "transcript_path absent" if not tpath else "transcript file does not exist"
+        record_skip("05_claim_verifier", reason)
+        print(json.dumps({"systemMessage": (
+            f"Claim verifier (05) DID NOT RUN: {reason}. Paths, hashes and absence "
+            "claims are UNCHECKED.")}))
+        return
+
+    try:
+        turn = read_turn(tpath)
+        final_text, tool_results, tool_uses = "", [], 0
+        for e in turn:
+            if e.get("type") == "assistant":
+                for c in e.get("message", {}).get("content", []) or []:
+                    if isinstance(c, dict) and c.get("type") == "tool_use":
+                        tool_uses += 1
+                    if isinstance(c, dict) and c.get("type") == "text":
+                        final_text = c.get("text", "")
+            elif e.get("type") == "user":
+                for c in e.get("message", {}).get("content", []) or []:
+                    if isinstance(c, dict) and c.get("type") == "tool_result":
+                        tool_results.append(json.dumps(c.get("content", ""))[:20000])
+        if not final_text:
+            return
+
+        failures = []
+
+        named_repos = repos_named_in(final_text)
+        for sha in set(SHA.findall(final_text)):
+            clause = clause_around(final_text, sha)
+            if not COMMIT_CUE.search(clause):
+                continue          # class 6 - hex token with nothing calling it a commit
+            if NEGATED.search(clause):
+                continue          # class 7 - the reply already says it does not exist
+            if not sha_resolves(sha, named_repos):
+                failures.append(
+                    f"commit `{sha}` does not resolve in any repo on this machine "
+                    f"({len(set(REPO_ROOTS) | set(named_repos) | set(discovered_roots()))} "
+                    "searched, including linked worktrees)")
+
+        # Paths are also resolvable against what THIS TURN's tools actually touched.
+        # Fourth false positive, 2026-08-30: a real file was reported missing because
+        # the reply cited it relative to D:\Unite-Group\Unite-Group, a repo that is not
+        # a standing root and that the prose never named in full — while the same turn's
+        # tool output contained its absolute path. The gate was reading the claim and
+        # ignoring the evidence sitting beside it.
+        tool_blob = "\n".join(tool_results)
+        for p in set(PATH.findall(final_text)):
+            checkable, _why = path_is_checkable(p)
+            if not checkable:
+                continue          # classes 2, 3, 4, 5, 8 - never a claim about this disk
+            if NEGATED.search(clause_around(final_text, p)):
+                continue          # class 7 - the reply already says it is not there
+            if path_exists(p):
+                continue
+            norm = p.replace("\\", "/").lstrip("./")
+            # An absolute path in the tool output ending with the cited relative path
+            # is the same file. Confirm on disk; never trust the transcript alone.
+            seen = False
+            for m in re.finditer(r'([A-Za-z]:[\\/][^\s"\'`,;)]+|/[a-z]/[^\s"\'`,;)]+)',
+                                 tool_blob):
+                cand = m.group(1).replace("\\", "/")
+                cm = re.match(r'^/([a-z])/(.*)$', cand)      # git-bash /d/... form
+                if cm:
+                    cand = cm.group(1).upper() + ":/" + cm.group(2)
+                if cand.lower().endswith(norm.lower()) and os.path.exists(cand):
+                    seen = True
+                    break
+            if not seen:
+                failures.append(f"path `{p}` does not exist on disk")
+
+        # An absence claim is only as good as the search behind it. If this turn's
+        # tool output shows a killed or timed-out command, an empty result proves
+        # nothing -- that is exactly the 2026-08-30 chapters-1-and-2 failure.
+        if NEGATIVE.search(final_text) and not HEDGE.search(final_text):
+            blob = "\n".join(tool_results)
+            if tool_uses == 0:
+                failures.append("the reply asserts something is missing/absent, but this "
+                                "turn ran no tool that could establish absence")
+            elif KILLED.search(blob):
+                failures.append("the reply asserts absence while this turn's tool output "
+                                "shows a killed or timed-out command; an empty result from "
+                                "a dead search is not evidence of absence")
+
+        if failures:
+            print(json.dumps({"decision": "block", "reason": (
+                "Claim verifier (05) — these statements are checkable and did not check out:\n  - "
+                + "\n  - ".join(failures)
+                + "\n\nFix the statement, or run the command that settles it and show the output. "
+                  "For an absence claim, run a positive control first: prove the search can "
+                  "return a hit before reporting that it returned none.")}))
+    except Exception as e:  # noqa: BLE001
+        record_failure("05_claim_verifier", "scan-transcript", e)
+        print(json.dumps({"systemMessage": (
+            "Claim verifier (05) DID NOT RUN: transcript could not be scanned "
+            f"({type(e).__name__}). Paths, hashes and absence claims are UNCHECKED.")}))
+        return
+
+
+if __name__ == "__main__":
+    main()

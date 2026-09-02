@@ -312,7 +312,43 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
 
         if tool_name == "Bash":
             raw = str(tool_input.get("command", ""))
-            norm = re.sub(r"\s+", " ", raw)  # collapse newlines/continuations — closes newline-evasion
+            # A line CONTINUATION is a backslash followed by the newline, and collapsing
+            # \s+ alone left the backslash behind: `rm \<newline>-rf /tmp/x` became
+            # `rm \ -rf /tmp/x`, which matches no rule and took the L1 default. That is
+            # the evasion this normaliser exists to stop, spelled one character
+            # differently. Found by independent review of the drain merge, 31/08/2026.
+            # Continuations are removed FIRST, then whitespace is collapsed.
+            norm = re.sub(r"\\[ \t]*\r?\n", " ", raw)
+            norm = re.sub(r"\s+", " ", norm)  # closes newline-evasion
+
+            # QUOTES SPLIT A TOKEN WITHOUT CHANGING WHAT RUNS. bash reassembles
+            # `"rm" -rf /` and `r"m" -rf /` into exactly `rm -rf /`, but \brm\b never
+            # matches either, so both scored L1 and ran unattended. Measured; both also
+            # parse. Found by independent review at a664be4a.
+            #
+            # Matching a DE-QUOTED copy as well as the literal one can only ever raise a
+            # tier, never lower it, so it cannot unblock anything that is gated today.
+            # The quoted form is kept too, because removing quotes changes word
+            # boundaries and a rule may depend on the original spacing.
+            # THREE SPELLINGS OF ONE EVASION, found one round apart. The shell lets a
+            # token be split by a newline continuation, by quotes, or by a backslash
+            # escape, and reassembles all three into the same command:
+            #
+            #     rm \<newline>-rf /   "rm" -rf /   r"m" -rf /   r\m -rf /
+            #
+            # all run `rm -rf /`, and \brm\b matches none of the last three. Measured
+            # ungated at L1; bash resolves the first word of each to exactly "rm".
+            # Rather than a fourth special case later, the classifier now matches every
+            # de-obfuscated form of the command as well as the literal one.
+            #
+            # This can only ever RAISE a tier, never lower one, so it cannot unblock
+            # anything gated today. The literal form is kept in the set because removing
+            # quotes or backslashes changes word boundaries, and a rule may depend on the
+            # original spacing.
+            dequoted = norm.replace('"', "").replace("'", "")
+            unescaped = re.sub(r"\\(.)", r"\1", norm)
+            both = re.sub(r"\\(.)", r"\1", dequoted)
+            candidates = tuple({norm, dequoted, unescaped, both})
 
             # Credential-file access, verb-independent (scrub example/sample envs first).
             scrubbed = _CRED_EXAMPLE.sub("", norm)
@@ -321,10 +357,16 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             # Same blind spot as the Write/Edit path rules below.
             if _CRED_TOKEN.search(scrubbed) or _CRED_TOKEN.search(_norm_path(scrubbed)):
                 return 3, "credential-file access"
+            for cand in candidates:
+                if cand == norm:
+                    continue
+                sc = _CRED_EXAMPLE.sub("", cand)
+                if _CRED_TOKEN.search(sc) or _CRED_TOKEN.search(_norm_path(sc)):
+                    return 3, "credential-file access (obfuscation removed)"
 
             best = (1, "bash (no danger pattern)")
             for rx, tier, rule in _BASH_COMPILED:
-                if tier > best[0] and rx.search(norm):
+                if tier > best[0] and any(rx.search(cand) for cand in candidates):
                     best = (tier, rule)
                     if tier == 3:
                         break

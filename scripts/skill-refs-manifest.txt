@@ -57,7 +57,10 @@ missing geo-optimization templates/page.llms.liquid  # GONE: absent upstream too
 missing nexus-copywriter references/hook-craft.md  # GONE: absent upstream too
 missing seo-report-pdf scripts/generate_pdf_report.py  # GONE: absent upstream too
 missing seo-schema references/schema-types.md  # GONE: absent upstream too
-missing supabase-write-gate hooks/PreToolUse/supabase_write_gate.py  # GONE: the gate's own hook. Absent upstream; the installed copy lives in a machine's ~/.claude/hooks, which does not sync
+# supabase-write-gate's hooks/PreToolUse/supabase_write_gate.py was listed here as GONE
+# until d4009a35 landed the hook layer in this repo. It resolves now, so the line is
+# removed: check-skill-refs.py fails on a declaration that has quietly been fixed,
+# because a stale entry inflates the count of broken skills and hides real ones.
 missing vercel-env-puller scripts/refresh_env_manifest.py  # GONE: absent upstream too
 
 # ---- SIBLING-DIR: ../../ links into monorepo directories this repo does not have ----

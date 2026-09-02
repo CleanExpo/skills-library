@@ -368,6 +368,54 @@ CASES = [
      {"sql": "DROP -- x\nTABLE users"}, GATED),
     ("R4 control: a commented SELECT stays free", "mcp__db__q",
      {"sql": "SELECT /* all */ * FROM users"}, FREE),
+
+    # ---- Independent review of the drain merge, 31/08/2026. ---------------------
+    # The normaliser collapsed \s+ to close newline-evasion, but a shell line
+    # CONTINUATION is a backslash FOLLOWED by the newline. Collapsing the whitespace
+    # left the backslash sitting between the command and its flag, so
+    # `rm \<newline>-rf /tmp/x` normalised to `rm \ -rf /tmp/x` and matched no rule at
+    # all -- L1, auto-allowed. Measured: L1 "bash (no danger pattern)". The evasion the
+    # normaliser was written to stop, spelled one character differently.
+    ("D1 continuation before the flag", "Bash",
+     {"command": "rm \\\n-rf /tmp/target"}, GATED),
+    ("D1 continuation before a named file", "Bash",
+     {"command": "rm \\\n notes.txt"}, GATED),
+    ("D1 continuation in a force push", "Bash",
+     {"command": "git" + " push \\\n  --force origin main"}, GATED),
+    ("D1 continuation before a credential path", "Bash",
+     {"command": "cat \\\n  /Users/p/.hermes/.env"}, GATED),
+    # NEGATIVE controls: an ordinary multi-line command must stay free, or every
+    # formatted shell script in the estate starts prompting.
+    ("D1 control: benign continuation is free", "Bash",
+     {"command": "echo one \\\n  two three"}, FREE),
+    ("D1 control: multiline build is free", "Bash",
+     {"command": "npm run build \\\n  --silent"}, FREE),
+    ("D1 control: a lone backslash arg is free", "Bash",
+     {"command": "printf %s \\\\"}, FREE),
+
+    # ---- Independent review of slice 1, 01/09/2026. -----------------------------
+    # QUOTES SPLIT A TOKEN WITHOUT CHANGING WHAT RUNS. bash reassembles `"rm" -rf /`
+    # and `r"m" -rf /` into exactly `rm -rf /`, but \brm\b matches neither, so both
+    # scored L1 and ran unattended. Measured L1, and both parse under bash -n.
+    ("Q1 quoted command name", "Bash", {"command": '"rm" -rf /tmp/qt'}, GATED),
+    ("Q1 quote splitting the command name", "Bash",
+     {"command": 'r"m" -rf /tmp/qt'}, GATED),
+    ("Q1 single-quoted command name", "Bash", {"command": "'rm' -rf /tmp/qt"}, GATED),
+    ("Q1 quoted credential path", "Bash",
+     {"command": 'cat "/Users/p/.hermes/.env"'}, GATED),
+    ("Q1 quote splitting a credential path", "Bash",
+     {"command": 'cat /Users/p/.herm"es"/.env'}, GATED),
+    # Already caught before the fix -- kept so a later "simplification" cannot quietly
+    # drop the literal match in favour of only the de-quoted one.
+    ("Q1 regression: quote inside the flag", "Bash",
+     {"command": 'rm -r""f /tmp/qt'}, GATED),
+    # NEGATIVE controls. De-quoting must not start gating ordinary quoted arguments.
+    ("Q1 control: quoted path to a normal command", "Bash",
+     {"command": 'cat "/Users/p/repo/README.md"'}, FREE),
+    ("Q1 control: quoted commit message", "Bash",
+     {"command": 'echo "shipping the build"'}, FREE),
+    ("Q1 control: quoted arg with spaces", "Bash",
+     {"command": 'ls -la "/Users/p/My Documents"'}, FREE),
 ]
 
 fail = 0

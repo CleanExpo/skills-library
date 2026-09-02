@@ -2,6 +2,11 @@
 !.gitignore
 !CLAUDE.md
 !AGENTS.md
+# The repo had no README until 31/08/2026. Allowlisted explicitly, like every other
+# tracked file here: this .gitignore denies by default, so a new top-level document is
+# invisible to git until it is named. That is why the first attempt to add it was
+# refused rather than silently committed.
+!README.md
 # Estate operating doctrine, @imported by CLAUDE.md. Must sync: it previously lived only in
 # ~/.hermes (unsynced, MacBook-only) while nexus/SKILL.md declared it "already in context" —
 # so it loaded on no machine at all.
@@ -16,14 +21,21 @@
 !.github/
 !.github/**
 # Session handoffs are NOT allowlisted. They were, from 2026-07-16 (so /session-handoff ->
-# /resume-from-handoff could work across machines), until 2026-08-16 — when it was established
-# that this repo's origin, CleanExpo/skills-library, is PUBLIC. A handoff is a transcript of
-# private estate work: repo names, prod database identities, credential locations, what is
-# broken and unguarded. Cross-machine resume is not worth publishing that to the internet, so
+# /resume-from-handoff could work across machines), until 2026-08-16 — when it was believed
+# that this repo's origin, CleanExpo/skills-library, is PUBLIC.
+# THAT PREMISE IS FALSE, measured 2026-08-29 20:05:
+#   gh api repos/CleanExpo/skills-library --jq '{private:.private,visibility:.visibility}'
+#   -> {"private":true,"visibility":"private"}
+# The rule below is left in force anyway, because whether to resume publishing transcripts of
+# private estate work to a remote is a founder decision and not an agent's, and the exclusion
+# costs only cross-machine resume. What is corrected here is the stated reason: the exclusion
+# rests on "a handoff is a transcript of private estate work", NOT on the origin being public.
+# A handoff is a transcript of private estate work: repo names, prod database identities,
+# credential locations, what is broken and unguarded. So
 # the three `!docs/...` lines were removed and docs/ falls back to the deny-all `*` at line 1.
 # This stops NEW handoffs being seen at all. It CANNOT stop the 23 already-tracked ones being
 # re-published on edit, because git never ignores a tracked path — that is enforced instead by
-# the never-sync list in skills/estate-sync/scripts/estate-sync.ps1. Deleting those 23 files or
+# the never-sync list in skills-library/estate-sync/scripts/estate-sync.ps1. Deleting those 23 files or
 # purging them from public history is a founder decision and was deliberately not taken here.
 # The gate runner both handoff skills have named as their Phase 0 since they were written — and
 # which, until 2026-07-16, did not exist. `scripts/` was never unignored, so the deny-all `*`
@@ -37,6 +49,9 @@
 # excluded these, scripts/ did not. Worth naming because this repo also carries
 # skills/enhancement-patrol/, which is a .pyc with NO source file — a compiled
 # artifact of code that is not in the repo, invocable by nothing.
+# Both forms kept on merge: `**` matches zero directories too, so it subsumes the
+# plain form, and the plain form is what the incident above was actually about.
+scripts/**/__pycache__/
 scripts/__pycache__/
 scripts/**/*.pyc
 # Named agent definitions. agents/boris.md is the Senior Engineer that the engineering-requirements
@@ -47,19 +62,29 @@ scripts/**/*.pyc
 # same bug as .github/ and scripts/ above. Both lines required, for the reason stated at line 22.
 !agents/
 !agents/**
-# The enforcement hooks themselves. Line 13 above named hooks/ as an example of this
-# exact bug in the same breath as .github/ — and then never fixed it. Measured
-# 2026-08-29: 6 of 7 hooks could not report their own failure, 03_quality_gate had
-# spawned zero reviewers on Windows since it was written (Popen("/usr/bin/env") plus a
-# C:\Users path parsed as a truncated \U escape), and none of that could propagate
-# because this file ignored the whole tree. Tenth instance of the same bug. A control
-# that exists on one machine is not a control. Both lines required, per line 22.
+# The enforcement hooks themselves. Named at line 13 as an instance of the recurring
+# "infrastructure that cannot sync is infrastructure that silently does not exist" bug,
+# diagnosed repeatedly and not fixed until 2026-08-29. Measured that day: 6 of 7 hooks
+# could not report their own failure, 03_quality_gate had spawned zero reviewers on
+# Windows, and the PreModelSwitch haiku guard existed on one machine only -- so a
+# background session anywhere else could still silently drop off Opus mid-run. None of
+# it could propagate because this file ignored the whole tree. A control that exists on
+# one machine is not a control. Both lines required, for the reason stated at line 22.
 !hooks/
 !hooks/**
+# ...but hooks/ stores live runtime state beside its code. phone/state.json holds a
+# `token` + `token_exp` pair, so a bare `!hooks/**` would publish a live credential to a
+# public-facing GitHub repo. State, caches and backups are per-machine by nature and must
+# never sync. These lines must stay AFTER the negations above: last match wins.
+hooks/**/*.json
+hooks/**/*.log
 hooks/**/__pycache__/
 hooks/**/*.pyc
-# Point-in-time backups from the 2026-08-17 session; 21 files, no reason to sync.
 hooks/**/*.bak-*
+# Absolute symlink into ~/Pi-Dev-Ops, a path that need not exist on another machine; it
+# would sync as a dangling link. Same class as skills/senior-harness below, and no
+# trailing slash for the same reason: git treats a symlink as a file, not a directory.
+hooks/autonomy_gate_hook.py
 !skills/
 !skills/**
 # The cross-node mailbox. Nodes cannot reach each other directly — the mini and the
@@ -78,6 +103,17 @@ skills/deprecated/
 skills/in-progress/
 # nested third-party git clone (garrytan/gstack) — must not sync as a gitlink
 skills/gstack/
+# senior-harness is a SYMLINK to its canonical checkout, deliberately, and must never be
+# vendored here. setup_driver.py resolves CANONICAL_REPO_ROOT from its own __file__ and
+# imports app.server.* from that root; only the canonical layout satisfies it. Tracking real
+# files at this path resolves the root to ~/.claude, which has no app/ package, and every tool
+# call then runs ungoverned. Done by accident on 2026-08-26 and it took a founder-run command
+# to recover. Founder ruling the same day: keep the symlink, do not vendor.
+#
+# NO trailing slash, deliberately: this path is a SYMLINK, which git treats as a file, and a
+# `dir/` pattern matches directories only. With the slash the `!skills/**` negation above still
+# won and the path stayed trackable — which is the whole failure this rule exists to prevent.
+skills/senior-harness
 
 # Skill-local secrets, venvs, caches, generated output (RA-6870)
 skills/**/.env
@@ -85,3 +121,89 @@ skills/**/.venv/
 skills/**/__pycache__/
 skills/**/output/
 skills/**/*.pyc
+
+# Editor/script backups of tracked scripts. Same class as hooks/**/*.bak-* above and the
+# same reason -- a backup is per-machine by nature. Not covered until now because that
+# rule was scoped to hooks/, so three superseded copies of independent_review.py sat
+# untracked under skills/pr-release-gate/scripts/ from 2026-08-19. That matters beyond
+# tidiness: the release gate's clean() counts `??`, so untracked debris BLOCKS the very
+# push it is sitting in the way of. Blobs preserved in history at 3aae293aae2c,
+# fcab9251fa99 and 6aa5154563fe if any is ever wanted back.
+skills/**/*.bak-*
+skills/**/*-backup
+
+# Credential files anywhere under hooks/. The `!hooks/**` negation above re-included
+# EVERY path under hooks/, and hooks/phone/_common.py reads hooks/phone/.env for
+# TAO_PASSWORD — so the allowlist made a password file stageable, and estate-sync
+# stages with `add --ignore-removal .` unattended every 15 minutes. Not caught by the
+# pre-commit secret scan because that file does not exist on this machine: scanning
+# files that EXIST cannot tell you what an allowlist newly PERMITS. Found by the
+# independent reviewer (codex) at df24814. Last match wins, so this must stay after
+# the negation.
+hooks/**/.env
+hooks/**/.env.*
+hooks/.env
+hooks/.env.*
+
+# The checked-in skill library. skills/ is scanned by Claude Code and every SKILL.md
+# there spends model context via the skill listing; skills-library/ holds the same
+# skills OUT of that listing, grabbed on demand with bin/skill. Without these lines
+# the deny-all `*` at line 1 leaves 119 real skill directories untracked -- and the
+# estate sync stages with `add --ignore-removal`, so `skills/` would record their
+# deletion while their only surviving copy sat in an unsynced directory. Tenth
+# instance of the same bug as .github/, scripts/, agents/ and hooks/ above. Both
+# lines required, for the reason stated at line 22.
+!skills-library/
+!skills-library/**
+skills-library/**/.env
+skills-library/**/.venv/
+skills-library/**/__pycache__/
+skills-library/**/output/
+skills-library/**/*.pyc
+# bin/skill is the check-out / check-in tool the library depends on. A library whose
+# only access tool exists on one machine is a library that silently does not exist.
+!bin/
+!bin/**
+# nested third-party git clone (garrytan/gstack) - must not sync as a gitlink.
+# Mirrors skills/gstack/ above; the `!skills-library/**` negation re-included it.
+skills-library/gstack/
+# MIRRORED FROM THE skills/ RULES ABOVE, 31/08/2026. Independent review found five
+# exclusions that existed for skills/ and not for skills-library/, and !skills-library/**
+# re-includes everything not named. Nothing is wrongly tracked TODAY -- senior-harness and
+# gstack are both absent from skills-library/ -- so this closes a latent gap rather than an
+# active one. It matters because skills-library/ is now where skills live, so the debris
+# and the do-not-vendor rulings apply there by the same reasoning that put them above.
+skills-library/deprecated/
+skills-library/in-progress/
+skills-library/senior-harness
+skills-library/**/*.bak-*
+skills-library/**/*-backup
+
+# watchdog/ -- the blocked-agent watchdog (2026-08-31). Three background agents sat in
+# state `blocked` for thirteen days because the only consumer of the agent event bus was
+# VS Code, and VS Code was closed. This is the consumer that outlives the editor, which
+# makes it exactly the class of control that must NOT exist on one machine only -- the
+# eleventh instance of the bug at line 22. Both lines required.
+!watchdog/
+!watchdog/**
+# ...but its runtime state names live agent ids and session ids and is per-machine by
+# nature. Code syncs; observations do not. These lines must stay AFTER the negations:
+# last match wins.
+watchdog/status.json
+watchdog/announced.json
+watchdog/alerts.jsonl
+watchdog/ALERT.md
+watchdog/*.tmp
+watchdog/__pycache__/
+watchdog/*.pyc
+# fence/notify.py is the estate's only outbound-only sender, and the watchdog hands its
+# alert artifact to it rather than growing a second one. fence.json and
+# pretooluse_fence.py were already tracked; the thing that TELLS anyone the fence fired
+# was not, so a fresh machine got the fence and no way to hear from it.
+# `!fence/notify.py` alone does nothing: the deny-all `*` excludes the directory, and an
+# excluded directory is never descended into, so the negation inside it is never reached.
+# The directory needs un-ignoring first and the single file second. Everything else under
+# fence/ (denials.jsonl, .tmp-enforce/, its own logs) stays ignored -- only this one path
+# is negated.
+!fence/
+!fence/notify.py

@@ -90,9 +90,25 @@ class GateBehaviour(unittest.TestCase):
         """Must never double-fire inside one stop cycle."""
         self.assertEqual(run_gate(json.dumps({"stop_hook_active": True}), self.tmp).stdout.strip(), "")
 
-    def test_skip_env_var_stays_silent(self):
-        out = run_gate("{}", self.tmp, {"SKIP_EVIDENCE_GATE": "1"}).stdout
-        self.assertEqual(out.strip(), "")
+    def test_skip_env_var_no_longer_switches_the_gate_off(self):
+        """The SKIP_EVIDENCE_GATE=1 escape hatch was removed; prove it is inert.
+
+        An environment variable proves nothing about WHO set it: any process, script
+        or agent inside the session could set it, and the gate then returned silently,
+        so a disabled gate was byte-identical to a clean pass. Filed P1 by independent
+        review 2026-08-29 and removed from hooks/Stop/04_evidence_gate.py the same day
+        -- but the removal did not reach this installer copy for three days, and this
+        suite went on pinning the bypass as correct behaviour. check_copies_in_step.py
+        is what found the fork; without it the two copies would still disagree.
+
+        Asserts on the block DECISION rather than on silence. A gate that crashed at
+        import is also silent, so silence can never tell a working gate from a dead
+        one -- the same defect class this whole file exists for.
+        """
+        t = transcript(os.path.join(self.tmp, "t.jsonl"), with_tool_use=False)
+        out = run_gate(json.dumps({"transcript_path": t}), self.tmp,
+                       {"SKIP_EVIDENCE_GATE": "1"}).stdout
+        self.assertIn('"decision": "block"', out)
 
     def test_failures_reach_a_durable_log_not_just_stderr(self):
         r = run_gate("not json", self.tmp)
@@ -313,28 +329,32 @@ class InstallerProbe(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(home, ".claude", "hooks", "Stop",
                                                      "04_evidence_gate.py")))
 
-    def test_probe_is_not_disarmed_by_the_gates_own_bypass(self):
-        """Regression for the P1 found by independent review 2026-08-29.
+    def test_ambient_bypass_cannot_make_the_probe_misjudge_the_gate(self):
+        """Descendant of test_probe_is_not_disarmed_by_the_gates_own_bypass.
 
-        SKIP_EVIDENCE_GATE=1 makes the gate return before it does anything, so an
-        installer that let the bypass through to its probe saw an empty run and read
-        it as a pass. The probe must strip the variable for its own invocation.
+        History, because the name changed and the thing it guards moved. The original
+        P1 (independent review, 2026-08-29) was that SKIP_EVIDENCE_GATE=1 in the
+        INSTALLER's environment was inherited by the probe's subprocess, so the gate
+        returned before touching hook_failure, the run came back empty, and a broken
+        import read as a pass. It was closed by stripping the variable in probe().
 
-        This test was itself rejected on 29/08/2026 for asserting the wrong thing. It
-        used with_dep=False, so the installer returned 1 at the fatal missing-dependency
-        check BEFORE the probe was reached: it asserted returncode == 1 and passed
-        vacuously, satisfied by a failure that had nothing to do with the bypass.
+        On 29/08/2026 the escape hatch was removed from the gate itself, which made
+        that strip inert: positive_control.py demonstrated the point by disarming the
+        strip and watching this suite stay GREEN. A test that cannot fail is worse
+        than no test, so the strip is gone and this assertion has been re-aimed.
 
-        Inverted to a claim only the fix can satisfy. Dependency present, gate sound,
-        bypass set in the installer's environment: stripping it means the probe's gate
-        runs properly, emits the sentinel, and the install SUCCEEDS. Leaving it inherited
-        means the probe's gate returns silently, the sentinel is absent, and the install
-        fails. Success under the bypass is now the evidence.
+        What it proves now is the same property from the installer's side, and it is
+        NOT vacuous: with no filter in probe(), a gate that honoured the variable again
+        would return silently under this environment, emit no sentinel, and the install
+        would fail. Install SUCCESS while the bypass is set is therefore evidence that
+        the gate ignores it end to end -- through /usr/bin/env python3, in a subprocess,
+        with the variable genuinely present. The direct control on the gate's own stdout
+        is test_skip_env_var_no_longer_switches_the_gate_off.
         """
         home, script = self.sandbox(with_dep=True)
         r = self.install(home, script, {"SKIP_EVIDENCE_GATE": "1"})
         self.assertEqual(r.returncode, 0,
-                         f"probe was disarmed by the inherited bypass: {r.stdout!r}")
+                         f"an ambient SKIP_EVIDENCE_GATE broke the install: {r.stdout!r}")
         self.assertTrue(any("04_evidence_gate.py" in c for c in self.registered(home)))
 
 

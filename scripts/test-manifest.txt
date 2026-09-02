@@ -31,6 +31,8 @@ run  hooks/phone/test_installer.py
 run  hooks/phone/test_payload_gate.py
 run  hooks/phone/test_state_file.py
 run  hooks/phone/test_tier_classifier.py
+run  hooks/test_stop_autonomous_continue.py
+run  hooks/test_stop_verify_git.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
 run  skills/enforcement-loop/install/test_reviewer.py
 run  skills/estate-mailbox/scripts/test_mailbox.py
@@ -83,3 +85,21 @@ skip skills/nexus-scientific/library/open-notebook/scripts/test_open_notebook_sk
 #   runner does not have, and the missing-validator path itself then fails 2 asserts.
 skip skills/crew/tests/test_crew.py                                  # RED: 2 real failures, open defect
 skip skills/engineering-requirements/tests/test_engineering_gate.py  # RED: needs the installed validator
+
+# Bound to ONE machine's disk, and it does not report through its exit status.
+# test_05_repo_resolver.py drives 05_claim_verifier.py's path resolver against literal
+# paths on the author's Windows host -- C:\Users\Disaster Recovery 4\.claude,
+# D:\_archive\2026-08-09\D__Unite-Hub -- and calls git cat-file for the specific SHA
+# 383bcf88. repos_named_in() answers by asking the filesystem (is_repo), so on a runner
+# where none of those paths exist every case returns [] and the expectations cannot be
+# met. Making it portable means rebuilding it around temp git repos, which changes what
+# it proves; that is a separate change.
+#
+# Two further facts a reader should have, so neither is discovered the hard way:
+#   1. It exits 0 whether or not its cases pass. It prints "FAILURES REMAIN" and stops --
+#      there is no sys.exit(1). Listed as `run` it would be a green light wired to
+#      nothing, on any machine, including the one it was written for.
+#   2. It imports 05_claim_verifier.py through an absolute Windows path rather than from
+#      the directory it sits in, so on this runner it dies at import with
+#      FileNotFoundError before a single case is evaluated. Observed 2026-09-02.
+skip hooks/Stop/test_05_repo_resolver.py  # machine-bound assertions; also exits 0 when red

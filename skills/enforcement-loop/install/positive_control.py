@@ -239,15 +239,23 @@ SABOTAGES = [
         "new": '        return\n        reason = "transcript_path absent from payload" if not path else "transcript file does not exist"',
     },
     {
-        "name": "installer:probe-disarmed-by-bypass",
-        "why": "the import probe inherits SKIP_EVIDENCE_GATE, so the gate returns before "
-               "it runs and a broken reporter registers as healthy",
+        # Replaced installer:probe-disarmed-by-bypass on 02/09/2026. That sabotage
+        # stripped the probe's SKIP_EVIDENCE_GATE filter and expected the suite to go
+        # red. Once the bypass was removed from the gate ITSELF the filter guarded
+        # nothing, so the sabotage stopped reddening anything and this harness reported
+        # it BROKEN -- correctly. The hole worth guarding is no longer "the probe
+        # inherits the bypass"; it is "the bypass comes back at all".
+        "name": "evidence-gate:env-bypass-restored",
+        "why": "reinstates the SKIP_EVIDENCE_GATE=1 escape hatch removed on 29/08/2026. "
+               "An environment variable proves nothing about who set it -- any process "
+               "in the session can set it -- and the gate returned SILENTLY, so a "
+               "switched-off gate was byte-identical to a clean pass",
         "dir": "skills/forge",
-        "target": "install/install-evidence-gate.py",
+        "target": "install/04_evidence_gate.py",
         "suite": "tests/test_evidence_gate.py",
-        "must_catch": "test_probe_is_not_disarmed_by_the_gates_own_bypass",
-        "old": 'env = {k: v for k, v in os.environ.items() if k != "SKIP_EVIDENCE_GATE"}',
-        "new": "env = dict(os.environ)",
+        "must_catch": "test_skip_env_var_no_longer_switches_the_gate_off",
+        "old": "def main():",
+        "new": 'def main():\n    if os.environ.get("SKIP_EVIDENCE_GATE") == "1":\n        return',
     },
     {
         "name": "installer:clobbers-on-failed-upgrade",

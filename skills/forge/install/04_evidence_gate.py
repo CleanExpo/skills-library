@@ -8,8 +8,9 @@ with no tool use at all cannot have one.
 
 Deliberately conservative — the sibling 03_quality_gate.py owns nuanced review;
 this gate catches only the indefensible case, so false positives stay near zero.
-Escape hatches: SKIP_EVIDENCE_GATE=1, unparseable transcript (fail open), explicit
+Escape hatches: unparseable transcript (fail open, and announced), explicit
 retraction language, or stop_hook_active (never double-fire in one stop cycle).
+There is deliberately NO environment-variable switch: see main().
 Exit contract (Claude Code Stop hook): JSON {"decision":"block","reason":...} on
 stdout to block; empty output to allow.
 """
@@ -52,8 +53,15 @@ CLAIM = re.compile(
 RETRACTION = re.compile(r"\b(retract|cannot verify|unverified|not (yet )?verified|have not (run|tested))\b", re.I)
 
 def main():
-    if os.environ.get("SKIP_EVIDENCE_GATE") == "1":
-        return
+    # A SKIP_EVIDENCE_GATE=1 escape hatch used to sit here and it was removed.
+    # An environment variable proves nothing about WHO set it: any process,
+    # script or agent inside this session could set it, and this one returned
+    # silently, so a disabled gate was byte-identical to a clean pass. That is a
+    # bypass wearing the word override. The honest way past this gate is to run
+    # the command that proves the claim, or to retract the claim -- both of which
+    # the block message already spells out. Same defect class as the
+    # ESTATE_SYNC_VISIBILITY_GUARD and STANDARDS_EGRESS_OVERRIDE bypasses.
+    # Filed P1 by independent review 2026-08-29.
     try:
         # stdin decodes with the locale codec (cp1252 on Windows) unless told
         # otherwise. A payload with one curly quote used to land in the fail-open

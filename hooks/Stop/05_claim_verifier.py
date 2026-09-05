@@ -213,6 +213,86 @@ _INDEX = os.path.join(tempfile.gettempdir(), "claude_05_repo_index.json")
 _INDEX_TTL = 6 * 3600
 
 
+# Directories that are never a project checkout and are expensive or noisy to walk.
+_SCAN_SKIP = {
+    "Library", "Applications", "Movies", "Music", "Pictures", "Public",
+    "node_modules", ".Trash", ".npm", ".cache", ".cargo", ".rustup", ".nvm",
+    ".vscode", ".docker", ".ollama", ".local", "Photos Library.photoslibrary",
+    "site-packages", "venv", ".venv", "__pycache__", "dist", "build",
+}
+# Cheap insurance against a pathological home directory. A scan that walks
+# 20,000 entries is a Stop hook that times out, which fails OPEN and is worse
+# than a narrow scan that is honest about its scope.
+_SCAN_BUDGET = 8000
+
+
+def _scan_parents():
+    """Directories whose children are plausibly repo checkouts.
+
+    On Windows repos sit directly under a drive root, so the drive roots are
+    the parents. On POSIX they do NOT sit under `/` -- they sit under $HOME and
+    under mounted volumes. The original code used `["/"]` on POSIX and listed
+    only its immediate children, so `is_repo("/Users")` was the closest it ever
+    got to a checkout and `discovered_roots()` returned an EMPTY LIST on every
+    Mac. Measured 06/09/2026: 0 roots, which is why a real pushed commit in
+    ~/ra-worktrees/hotfix-tenancy was reported as resolving nowhere.
+    """
+    if os.name == "nt":
+        import string
+        return [d + ":\\" for d in string.ascii_uppercase
+                if os.path.isdir(d + ":\\")]
+    parents = [os.path.expanduser("~")]
+    try:
+        for vol in os.listdir("/Volumes"):
+            p = os.path.join("/Volumes", vol)
+            if os.path.isdir(p):
+                parents.append(p)
+    except Exception:  # noqa: BLE001
+        pass
+    return parents
+
+
+def _repo_candidates(parent):
+    """Paths under `parent` that might be a checkout: depth 1 and depth 2.
+
+    Depth 2 is not optional. Worktrees are conventionally parked in a holder
+    directory -- `~/ra-worktrees/<branch>`, `~/worktrees/<branch>` -- so a
+    depth-1 scan sees the holder (not a repo) and stops one level above every
+    worktree in the estate. Descent stops at a directory that is itself a repo,
+    since its children are its own contents, not sibling checkouts.
+    """
+    seen = 0
+    try:
+        entries = sorted(os.listdir(parent))
+    except Exception:  # noqa: BLE001
+        return
+    for e in entries:
+        if e in _SCAN_SKIP:
+            continue
+        p = os.path.join(parent, e)
+        if not os.path.isdir(p) or os.path.islink(p):
+            continue
+        seen += 1
+        if seen > _SCAN_BUDGET:
+            return
+        yield p
+        if is_repo(p):
+            continue  # do not descend into a checkout
+        try:
+            children = sorted(os.listdir(p))
+        except Exception:  # noqa: BLE001
+            continue
+        for c in children:
+            if c in _SCAN_SKIP or c.startswith("."):
+                continue
+            cp = os.path.join(p, c)
+            seen += 1
+            if seen > _SCAN_BUDGET:
+                return
+            if os.path.isdir(cp) and not os.path.islink(cp):
+                yield cp
+
+
 def discovered_roots():
     """Every repo and worktree on the local drives, cached.
 
@@ -230,17 +310,9 @@ def discovered_roots():
         pass
     found = []
     try:
-        import string
-        drives = [d + ":\\" for d in string.ascii_uppercase
-                  if os.path.isdir(d + ":\\")] if os.name == "nt" else ["/"]
-        for dr in drives:
-            try:
-                entries = os.listdir(dr)
-            except Exception:  # noqa: BLE001
-                continue
-            for e in entries:
-                p = os.path.join(dr, e)
-                if is_repo(p):
+        for dr in _scan_parents():
+            for p in _repo_candidates(dr):
+                if is_repo(p) and p not in found:
                     found.append(p)
         for r in list(found):
             try:

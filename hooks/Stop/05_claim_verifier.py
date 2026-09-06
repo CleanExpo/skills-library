@@ -223,6 +223,12 @@ _SCAN_SKIP = {
 # Cheap insurance against a pathological home directory. A scan that walks
 # 20,000 entries is a Stop hook that times out, which fails OPEN and is worse
 # than a narrow scan that is honest about its scope.
+#
+# The budget counts EVERY directory entry the scan looks at, decremented before
+# any per-entry work and shared across all parents. An earlier version counted
+# only entries that had already survived an isdir() filter and reset the count
+# per parent, so a directory of 10,000 plain files cost 10,000 stat calls and
+# consumed none of the budget. Independent review, 06/09/2026.
 _SCAN_BUDGET = 8000
 
 
@@ -252,45 +258,64 @@ def _scan_parents():
     return parents
 
 
-def _repo_candidates(parent):
-    """Paths under `parent` that might be a checkout: depth 1 and depth 2.
+def _repo_candidates(parent, budget):
+    """Checkouts under `parent`, looking at depth 1 and depth 2.
 
-    Depth 2 is not optional. Worktrees are conventionally parked in a holder
-    directory -- `~/ra-worktrees/<branch>`, `~/worktrees/<branch>` -- so a
-    depth-1 scan sees the holder (not a repo) and stops one level above every
-    worktree in the estate. Descent stops at a directory that is itself a repo,
-    since its children are its own contents, not sibling checkouts.
+    Depth 2 is not optional. A repo is routinely parked one level down -- a
+    worktree holder (`~/ra-worktrees/<branch>`), or simply `~/code/<project>`.
+    A depth-1 scan sees the holder, which is not a repo, and stops one level
+    above every checkout inside it.
+
+    TWO RULES, BOTH FROM THE 06/09/2026 REVIEW:
+
+    * `is_repo()` is tested BEFORE the denylist. The denylist gates DESCENT, it
+      never gates DETECTION. Applying it first meant a genuine checkout that
+      happened to be called `Library` or `build` vanished from the scan -- and on
+      Windows, where repos sit directly at a drive root, `D:\\Library` was a real
+      root under the old code and disappeared under the new one.
+    * `budget` is a one-element list, decremented for EVERY entry seen and
+      shared across parents, so it bounds real filesystem work rather than
+      entries that already passed a filter.
+
+    `os.scandir` is used over `listdir` + `isdir` because its dirent carries the
+    type, so the common case costs no extra stat call.
     """
-    seen = 0
     try:
-        entries = sorted(os.listdir(parent))
+        top = os.scandir(parent)
     except Exception:  # noqa: BLE001
         return
-    for e in entries:
-        if e in _SCAN_SKIP:
-            continue
-        p = os.path.join(parent, e)
-        if not os.path.isdir(p) or os.path.islink(p):
-            continue
-        seen += 1
-        if seen > _SCAN_BUDGET:
-            return
-        yield p
-        if is_repo(p):
-            continue  # do not descend into a checkout
-        try:
-            children = sorted(os.listdir(p))
-        except Exception:  # noqa: BLE001
-            continue
-        for c in children:
-            if c in _SCAN_SKIP or c.startswith("."):
-                continue
-            cp = os.path.join(p, c)
-            seen += 1
-            if seen > _SCAN_BUDGET:
+    with top:
+        for entry in top:
+            budget[0] -= 1
+            if budget[0] <= 0:
                 return
-            if os.path.isdir(cp) and not os.path.islink(cp):
-                yield cp
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            p = entry.path
+            if is_repo(p):
+                yield p
+                continue          # a checkout's children are its contents
+            if entry.name in _SCAN_SKIP or entry.name.startswith("."):
+                continue          # descent only: detection already happened
+            try:
+                inner = os.scandir(p)
+            except Exception:  # noqa: BLE001
+                continue
+            with inner:
+                for e2 in inner:
+                    budget[0] -= 1
+                    if budget[0] <= 0:
+                        return
+                    try:
+                        if not e2.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    if is_repo(e2.path):
+                        yield e2.path
 
 
 def discovered_roots():
@@ -310,9 +335,10 @@ def discovered_roots():
         pass
     found = []
     try:
+        budget = [_SCAN_BUDGET]        # shared across parents, not per parent
         for dr in _scan_parents():
-            for p in _repo_candidates(dr):
-                if is_repo(p) and p not in found:
+            for p in _repo_candidates(dr, budget):
+                if p not in found:
                     found.append(p)
         for r in list(found):
             try:

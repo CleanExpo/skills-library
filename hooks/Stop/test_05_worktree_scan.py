@@ -188,6 +188,15 @@ def main():
                             len(list(cv._repo_candidates(home, tiny))) < len(seen),
                             True))
 
+            # THE OUTER loop's own check. Review round 4: deleting
+            # `if budget[0] <= 0: return` from the OUTER loop left the suite at
+            # 15/15, because the assertion above is satisfied by the inner loop
+            # returning instead. With a budget of 1 the outer loop must stop on
+            # its first entry, before anything can be yielded -- the inner loop
+            # is never reached, so only the outer check can produce this.
+            results.append(("a budget of 1 yields nothing at all",
+                            len(list(cv._repo_candidates(home, [1]))), 0))
+
             # ---- _scan_parents() itself. The traversal assertions above call
             # _repo_candidates() with an explicit parent, so they BYPASS the
             # function the shipped defect actually lived in: reintroducing
@@ -195,6 +204,16 @@ def main():
             if os.name == "nt" or os.environ.get("TEST_05_FORCE_NT") == "1":
                 skipped.append("_scan_parents() POSIX contract "
                                "(this branch returns drive roots)")
+                if os.name == "nt":
+                    # Runs ONLY on a real Windows box, and it is the one place
+                    # that branch is exercised at all. Review round 4 called the
+                    # Windows path completely unexercised even ON Windows, which
+                    # was true: everything was inside the POSIX-only block.
+                    drives = cv._scan_parents()
+                    results.append(("_scan_parents() returns drive roots on nt",
+                                    bool(drives) and all(
+                                        d.endswith(os.sep) and ":" in d
+                                        for d in drives), True))
             else:
                 parents = [os.path.realpath(p) for p in cv._scan_parents()]
                 results.append(("_scan_parents() honours $HOME",

@@ -247,24 +247,21 @@ def _scan_parents():
         import string
         return [d + ":\\" for d in string.ascii_uppercase
                 if os.path.isdir(d + ":\\")]
-    home = os.path.expanduser("~")
-    parents = [home]
-    try:
-        for vol in os.listdir("/Volumes"):
-            p = os.path.join("/Volumes", vol)
-            if not os.path.isdir(p):
-                continue
-            # On macOS the BOOT volume appears here and resolves to "/", so
-            # adding it would walk the filesystem root -- the exact traversal
-            # this function exists to stop doing, reintroduced through the back
-            # door. $HOME already covers that volume.
-            real = os.path.realpath(p)
-            if real == os.sep or real == os.path.realpath(os.sep):
-                continue
-            parents.append(p)
-    except Exception:  # noqa: BLE001
-        pass
-    return parents
+    # POSIX: $HOME only. /Volumes is DELIBERATELY not scanned.
+    #
+    # It was, for one commit. Review round 4 killed it on two counts and both are
+    # right. A stat on an unresponsive network mount blocks with no timeout, and
+    # this runs in a Stop hook -- a hang there is worse than any false positive
+    # it could prevent. And skipping the boot volume by realpath is a guessing
+    # game: it is "/" on this Mac but the data volume can present as
+    # /System/Volumes/Data elsewhere, so the scan would walk a whole volume root
+    # again -- the exact traversal this function exists to stop.
+    #
+    # HONEST COST: a checkout on an external drive is not auto-discovered. That
+    # is not a regression -- this function returned NOTHING on POSIX before this
+    # branch -- and such a repo still resolves through REPO_ROOTS or by being
+    # named in the message, which is how repos_named_in() already works.
+    return [os.path.expanduser("~")]
 
 
 def _repo_candidates(parent, budget):

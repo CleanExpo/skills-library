@@ -104,6 +104,14 @@ def build_fixture(home):
     for i in range(200):
         open(os.path.join(noise, "f%03d.txt" % i), "w").write("x")
 
+    # Plain files sitting DIRECTLY in the holder, i.e. entries the INNER (depth-2)
+    # loop walks. Without these the inner loop's budget accounting is untested:
+    # review round 3 showed the whole `budget[0] -= 1 / return` pair could be
+    # deleted from the inner loop and the suite still reported 12/12, because
+    # every other budget assertion charges only through the outer loop.
+    for i in range(300):
+        open(os.path.join(holder, "hf%03d.txt" % i), "w").write("x")
+
     assert deep_sha != solo_sha, "fixture repos must not share a commit SHA"
     return {"solo": solo, "deep": deep, "deep_sha": deep_sha,
             "wt": wt, "wt_sha": wt_sha, "library": library, "noise": noise}
@@ -165,22 +173,54 @@ def main():
             results.append(("200 plain files cost exactly 200 of the budget",
                             500 - plain[0], 200))
 
+            # The INNER (depth-2) loop must charge too. `holder/` holds 300 plain
+            # files, and only the inner loop ever walks them -- the outer loop
+            # sees `holder` itself as a single entry. Deleting the inner budget
+            # pair leaves this at ~4.
+            deep_budget = [10 ** 6]
+            list(cv._repo_candidates(home, deep_budget))
+            results.append(("depth-2 entries are charged to the budget",
+                            (10 ** 6 - deep_budget[0]) >= 300, True))
+
             # And an exhausted budget must actually stop the walk.
             tiny = [2]
             results.append(("an exhausted budget stops the scan",
                             len(list(cv._repo_candidates(home, tiny))) < len(seen),
                             True))
 
+            # ---- _scan_parents() itself. The traversal assertions above call
+            # _repo_candidates() with an explicit parent, so they BYPASS the
+            # function the shipped defect actually lived in: reintroducing
+            # `["/"]` would leave every one of them green. Review round 3.
+            if os.name == "nt" or os.environ.get("TEST_05_FORCE_NT") == "1":
+                skipped.append("_scan_parents() POSIX contract "
+                               "(this branch returns drive roots)")
+            else:
+                parents = [os.path.realpath(p) for p in cv._scan_parents()]
+                results.append(("_scan_parents() honours $HOME",
+                                os.path.realpath(home) in parents, True))
+                # THE defect, stated directly: the whole bug was that this
+                # returned the filesystem root and nothing else.
+                results.append(("_scan_parents() does not return '/'",
+                                "/" in parents, False))
+
             # ---- POSIX only: the end-to-end path through discovered_roots().
             # This is where the shipped defect lived, and $HOME is only honoured
             # here. On Windows these are reported SKIP, not PASS -- a skip that
             # prints as a pass is the failure mode the estate manifest exists to
             # stop.
-            # TEST_05_FORCE_NT=1 exercises the skip path on any OS. Monkeypatching
-            # os.name is not an option -- the stdlib imports `nt` from it and dies
-            # on import. Without this switch the Windows branch would ship never
-            # having been executed, which is the class of defect this file exists
-            # to catch.
+            # TEST_05_FORCE_NT=1 exercises THIS FILE's skip path on any OS, so the
+            # skip branch does not ship unexecuted and a Windows run can be seen
+            # to exit 0 with SKIPs rather than failures.
+            #
+            # BE PRECISE ABOUT WHAT IT DOES NOT DO. It does not mock `os.name` and
+            # therefore does NOT exercise the `os.name == "nt"` branch of the
+            # production `_scan_parents()`. That branch -- returning drive roots --
+            # is unexercised on POSIX by anything here; its evidence is a run on
+            # the Windows box, not this suite. An earlier version of this comment
+            # claimed otherwise, which independent review called out as a false
+            # assurance. Monkeypatching os.name is not an available workaround:
+            # the stdlib imports `nt` from it and dies at import.
             if os.name == "nt" or os.environ.get("TEST_05_FORCE_NT") == "1":
                 skipped.append("discovered_roots()/sha_resolves end-to-end "
                                "(POSIX only: _scan_parents ignores $HOME on nt)")

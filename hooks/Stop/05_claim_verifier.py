@@ -247,12 +247,21 @@ def _scan_parents():
         import string
         return [d + ":\\" for d in string.ascii_uppercase
                 if os.path.isdir(d + ":\\")]
-    parents = [os.path.expanduser("~")]
+    home = os.path.expanduser("~")
+    parents = [home]
     try:
         for vol in os.listdir("/Volumes"):
             p = os.path.join("/Volumes", vol)
-            if os.path.isdir(p):
-                parents.append(p)
+            if not os.path.isdir(p):
+                continue
+            # On macOS the BOOT volume appears here and resolves to "/", so
+            # adding it would walk the filesystem root -- the exact traversal
+            # this function exists to stop doing, reintroduced through the back
+            # door. $HOME already covers that volume.
+            real = os.path.realpath(p)
+            if real == os.sep or real == os.path.realpath(os.sep):
+                continue
+            parents.append(p)
     except Exception:  # noqa: BLE001
         pass
     return parents

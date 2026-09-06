@@ -112,9 +112,17 @@ def build_fixture(home):
     for i in range(300):
         open(os.path.join(holder, "hf%03d.txt" % i), "w").write("x")
 
+    # A parent whose entries are ALL repos, so a scan of it never reaches the
+    # inner loop and only the OUTER budget check can stop it.
+    onlyrepos = os.path.join(home, "onlyrepos")
+    os.makedirs(onlyrepos)
+    make_repo(os.path.join(onlyrepos, "r1"), "r1")
+    make_repo(os.path.join(onlyrepos, "r2"), "r2")
+
     assert deep_sha != solo_sha, "fixture repos must not share a commit SHA"
     return {"solo": solo, "deep": deep, "deep_sha": deep_sha,
-            "wt": wt, "wt_sha": wt_sha, "library": library, "noise": noise}
+            "wt": wt, "wt_sha": wt_sha, "library": library, "noise": noise,
+            "onlyrepos": onlyrepos}
 
 
 def main():
@@ -194,8 +202,14 @@ def main():
             # returning instead. With a budget of 1 the outer loop must stop on
             # its first entry, before anything can be yielded -- the inner loop
             # is never reached, so only the outer check can produce this.
+            # Scanned against `onlyrepos/`, whose entries are ALL repos, so the
+            # generator never enters the inner loop and only the outer check can
+            # stop it. Pointing this at $HOME was order-dependent: `os.scandir`
+            # returns entries in arbitrary order, and if a non-repo directory
+            # came first the INNER loop's check caught the exhausted budget and
+            # the assertion passed with the outer check deleted. Review round 5.
             results.append(("a budget of 1 yields nothing at all",
-                            len(list(cv._repo_candidates(home, [1]))), 0))
+                            len(list(cv._repo_candidates(fx["onlyrepos"], [1]))), 0))
 
             # ---- _scan_parents() itself. The traversal assertions above call
             # _repo_candidates() with an explicit parent, so they BYPASS the
@@ -215,13 +229,20 @@ def main():
                                         d.endswith(os.sep) and ":" in d
                                         for d in drives), True))
             else:
-                parents = [os.path.realpath(p) for p in cv._scan_parents()]
+                raw = cv._scan_parents()
+                parents = [os.path.realpath(p) for p in raw]
                 results.append(("_scan_parents() honours $HOME",
                                 os.path.realpath(home) in parents, True))
                 # THE defect, stated directly: the whole bug was that this
                 # returned the filesystem root and nothing else.
-                results.append(("_scan_parents() does not return '/'",
-                                "/" in parents, False))
+                #
+                # Assert on the RAW output, never the realpath'd list. Review
+                # round 5: a mutant returning ["/"] realpaths to whatever the
+                # boot volume presents as -- "/System/Volumes/Data" on some
+                # macOS builds -- so `"/" in parents` would be False and the
+                # mutant would walk straight past its own assertion.
+                results.append(("_scan_parents() does not return the fs root",
+                                any(p == os.sep for p in raw), False))
 
             # ---- POSIX only: the end-to-end path through discovered_roots().
             # This is where the shipped defect lived, and $HOME is only honoured

@@ -7,9 +7,17 @@ LIST on every Mac, the `git worktree list` expansion below it had nothing to
 expand, and a real commit -- present locally AND on origin -- was reported as
 resolving nowhere. That false positive blocked a Stop hook on CI-green work.
 
-WHY IT IS HERMETIC. It builds throwaway repos under a temporary HOME, so it
+WHY IT IS HERMETIC. It builds throwaway repos in a temporary directory, so it
 asserts the SCAN's reach rather than this machine's directory layout.
-`_scan_parents()` reads `~` through `expanduser`, which honours $HOME.
+
+WHY IT IS SPLIT IN TWO. The traversal assertions call `_repo_candidates()` with
+an EXPLICIT parent, so they run everywhere. Only the end-to-end assertions go
+through `discovered_roots()`, and those are POSIX-only: `_scan_parents()` honours
+$HOME on POSIX but returns drive roots on Windows, ignoring a mocked HOME, so a
+fixture under %TEMP% sits far below depth 2 and is unreachable by construction.
+A first draft ran everything through `discovered_roots()` and was registered
+`run` in the estate manifest -- it would have reddened CI on the Windows box for
+a reason unrelated to the code. On Windows those cases print SKIP, never PASS.
 
 WHY THERE IS A STANDALONE REPO AT DEPTH 2. The first version of this file tested
 depth 2 with a linked worktree in a holder directory -- and independent review
@@ -103,6 +111,7 @@ def build_fixture(home):
 
 def main():
     results = []
+    skipped = []
     with tempfile.TemporaryDirectory() as tmp:
         home = os.path.join(tmp, "home")
         os.makedirs(home)
@@ -112,13 +121,22 @@ def main():
         os.environ["HOME"] = home
         try:
             cv = load_verifier(os.path.join(tmp, "index.json"))
-            roots = [os.path.realpath(r) for r in cv.discovered_roots()]
+
+            # ---- platform-neutral: drive the traversal with an EXPLICIT parent.
+            # `_scan_parents()` honours $HOME only on POSIX; on Windows it returns
+            # drive roots and ignores the mocked HOME entirely, so a fixture under
+            # %TEMP% sits far below depth 2 and could never be reached. Calling
+            # `_repo_candidates` directly tests the same traversal on every
+            # platform. Independent review, 06/09/2026 -- this file was registered
+            # `run` in the manifest and would have reddened CI on the Windows box.
+            seen = [os.path.realpath(p)
+                    for p in cv._repo_candidates(home, [10 ** 6])]
 
             def found(p):
-                return os.path.realpath(p) in roots
+                return os.path.realpath(p) in seen
 
-            results.append(("scan is not empty (the bug returned 0 roots)",
-                            len(roots) > 0, True))
+            results.append(("traversal is not empty (the bug returned 0 roots)",
+                            len(seen) > 0, True))
             results.append(("repo at depth 1 is discovered",
                             found(fx["solo"]), True))
 
@@ -126,13 +144,8 @@ def main():
             # two-level descent can reach it.
             results.append(("standalone repo at depth 2 is discovered",
                             found(fx["deep"]), True))
-            results.append(("a commit only in that depth-2 repo resolves",
-                            cv.sha_resolves(fx["deep_sha"][:9], []), True))
-
             results.append(("linked worktree in a holder dir is discovered",
                             found(fx["wt"]), True))
-            results.append(("a commit only in that worktree resolves",
-                            cv.sha_resolves(fx["wt_sha"][:9], []), True))
 
             # A checkout whose NAME is on the descent denylist must still be
             # detected. The denylist gates descent, never detection. Getting
@@ -155,15 +168,38 @@ def main():
             # And an exhausted budget must actually stop the walk.
             tiny = [2]
             results.append(("an exhausted budget stops the scan",
-                            len(list(cv._repo_candidates(home, tiny))) < len(roots),
+                            len(list(cv._repo_candidates(home, tiny))) < len(seen),
                             True))
 
-            # NEGATIVE CONTROLS. Without these, a scan that returned every path
-            # on disk would satisfy every assertion above while proving nothing.
-            results.append(("a SHA that exists nowhere does NOT resolve",
-                            cv.sha_resolves("deadbee1f", []), False))
-            results.append(("a second absent SHA does NOT resolve",
-                            cv.sha_resolves("abc1234de", []), False))
+            # ---- POSIX only: the end-to-end path through discovered_roots().
+            # This is where the shipped defect lived, and $HOME is only honoured
+            # here. On Windows these are reported SKIP, not PASS -- a skip that
+            # prints as a pass is the failure mode the estate manifest exists to
+            # stop.
+            # TEST_05_FORCE_NT=1 exercises the skip path on any OS. Monkeypatching
+            # os.name is not an option -- the stdlib imports `nt` from it and dies
+            # on import. Without this switch the Windows branch would ship never
+            # having been executed, which is the class of defect this file exists
+            # to catch.
+            if os.name == "nt" or os.environ.get("TEST_05_FORCE_NT") == "1":
+                skipped.append("discovered_roots()/sha_resolves end-to-end "
+                               "(POSIX only: _scan_parents ignores $HOME on nt)")
+            else:
+                roots = [os.path.realpath(r) for r in cv.discovered_roots()]
+                results.append(("discovered_roots() reaches the depth-2 repo",
+                                os.path.realpath(fx["deep"]) in roots, True))
+                results.append(("a commit only in the depth-2 repo resolves",
+                                cv.sha_resolves(fx["deep_sha"][:9], []), True))
+                results.append(("a commit only in the worktree resolves",
+                                cv.sha_resolves(fx["wt_sha"][:9], []), True))
+
+                # NEGATIVE CONTROLS. Without these, a scan that returned every
+                # path on disk would satisfy every assertion while proving
+                # nothing.
+                results.append(("a SHA that exists nowhere does NOT resolve",
+                                cv.sha_resolves("deadbee1f", []), False))
+                results.append(("a second absent SHA does NOT resolve",
+                                cv.sha_resolves("abc1234de", []), False))
         finally:
             if real_home is None:
                 os.environ.pop("HOME", None)
@@ -173,6 +209,8 @@ def main():
             subprocess.run(["git", "-C", fx["solo"], "worktree", "prune"],
                            capture_output=True, text=True)
 
+    for note in skipped:
+        print("%-52s %s" % (note[:52], "SKIP"))
     ok = True
     for name, got, want in results:
         good = (got == want)

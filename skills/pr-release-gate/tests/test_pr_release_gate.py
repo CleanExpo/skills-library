@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib.util
 import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -1207,6 +1209,109 @@ class ProvisioningTests(unittest.TestCase):
         self.assertIn("provision(root)", body)
         self.assertLess(body.index("provision(root)"), body.index("run_tests(root"),
                         "tests are recorded before the artefacts they read are established")
+
+
+class ReviewReportPersistenceTests(unittest.TestCase):
+    """RA-7534: a receipt's evidence must survive cleanup of the disposable review
+    worktree the skill has the reviewer work in. Before this, `issue` bound the receipt
+    straight to the reviewer's own path, and `git worktree remove` on that worktree --
+    the obvious cleanup once a branch is pushed -- silently deleted the only evidence a
+    later `verify`/`gh pr ready` for that exact head needed.
+    """
+
+    def _repo(self):
+        tmp = tempfile.TemporaryDirectory()
+        repo = Path(tmp.name)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Test")
+        (repo / "base.txt").write_text("base\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "base")
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(repo, "switch", "-qc", "feature")
+        (repo / "change.txt").write_text("change\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "change")
+        head = git(repo, "rev-parse", "HEAD")
+        base = git(repo, "rev-parse", "origin/main")
+        return tmp, repo, base, head
+
+    def _review(self, worktree: Path, base: str, head: str) -> Path:
+        report = {
+            "schema": gate.REVIEW_SCHEMA,
+            "implementation_agent": "claude",
+            "reviewer_agent": "codex",
+            "reviewer_session_id": "independent",
+            "base_sha": base, "head_sha": head,
+            "verdict": "PASS", "blocking_findings": [],
+            "checklist": [
+                {"id": name, "verdict": "PASS", "evidence": f"discharged {name}"}
+                for name in sorted(gate.REVIEW_CHECKLIST)
+            ],
+            "coverage": {"reviewed": ["change.txt"], "not_reviewed": []},
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        }
+        path = worktree / "reviewer-report.json"
+        path.write_text(json.dumps(report))
+        return path
+
+    def test_persist_review_report_copies_outside_any_worktree(self):
+        with tempfile.TemporaryDirectory() as state_raw, tempfile.TemporaryDirectory() as wt_raw:
+            worktree = Path(wt_raw)
+            review = worktree / "reviewer-report.json"
+            review.write_text('{"ok": true}')
+            old_state = gate.STATE_DIR
+            gate.STATE_DIR = Path(state_raw)
+            try:
+                stable = gate.persist_review_report(review, "deadbeef" * 5)
+            finally:
+                gate.STATE_DIR = old_state
+            self.assertTrue(stable.is_absolute())
+            self.assertNotEqual(stable.parent, worktree)
+            self.assertEqual(stable.read_bytes(), review.read_bytes())
+            shutil.rmtree(worktree)
+            self.assertTrue(stable.exists(), "copy must survive the source worktree's removal")
+
+    def test_worktree_cleanup_after_issue_does_not_invalidate_the_receipt(self):
+        tmp, repo, base, head = self._repo()
+        try:
+            with tempfile.TemporaryDirectory() as wt_raw, \
+                    tempfile.TemporaryDirectory() as state_raw:
+                worktree = Path(wt_raw)
+                review = self._review(worktree, base, head)
+
+                old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
+                gate.STATE_DIR = Path(state_raw)
+                gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
+                # ensure_branch_not_reused shells out to `gh`, which has nothing to talk
+                # to against a throwaway local-only fixture repo; that check is not what
+                # this test is about, so it is isolated here rather than dragged in.
+                gate.ensure_branch_not_reused = lambda root: None
+                try:
+                    gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    gate.KEY_PATH.write_bytes(b"test-key")
+                    old_cwd = os.getcwd()
+                    os.chdir(repo)
+                    try:
+                        args = argparse.Namespace(
+                            primary_agent="claude", review_report=str(review), test=["true"],
+                        )
+                        self.assertEqual(gate.issue(args), 0)
+                    finally:
+                        os.chdir(old_cwd)
+
+                    # The disposable review worktree is gone -- the natural next step
+                    # after `issue` + push, per the skill's own step 4/7 sequencing.
+                    shutil.rmtree(worktree)
+
+                    # Before the fix this raised "independent review report is missing".
+                    self.assertEqual(gate.verify_receipt(repo, rerun_tests=False), 0)
+                finally:
+                    gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
+                    gate.ensure_branch_not_reused = old_reused
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":

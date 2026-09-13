@@ -890,6 +890,24 @@ def provision_root(path: str | None) -> Path:
         return start
 
 
+def persist_review_report(review_path: Path, head: str) -> Path:
+    """Copy the reviewer's report to a stable location outside any worktree.
+
+    The skill has the reviewer work in a disposable review worktree (step 4). Binding
+    the receipt to that path directly meant routine cleanup of the worktree after
+    `issue`/push silently deleted the only evidence a later `verify`/`gh pr ready` for
+    that same head needed — the receipt could not tell "cleaned up" from "never
+    reviewed" (RA-7534). Keyed by head SHA: a re-review of the same head is meant to
+    replace it, not accumulate.
+    """
+    stable_dir = STATE_DIR / "reviews"
+    stable_dir.mkdir(parents=True, exist_ok=True)
+    stable_path = stable_dir / f"{head}.json"
+    stable_path.write_bytes(review_path.read_bytes())
+    stable_path.chmod(0o600)
+    return stable_path
+
+
 def issue(args: argparse.Namespace) -> int:
     root, head, base = repo_state()
     if not clean(root) or not has_content_delta(root, base, head):
@@ -898,6 +916,7 @@ def issue(args: argparse.Namespace) -> int:
     check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head, root)
+    review_path = persist_review_report(review_path, head)
     tests = [{"command": command, "exit_code": 0} for command in args.test]
     if not tests:
         raise ValueError("at least one repository verification command is required")

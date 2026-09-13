@@ -97,6 +97,12 @@ because implementation stopped.
      --test '<repo test command>'
    ```
 
+   `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
+   keyed by head SHA before it signs the receipt (RA-7534). The disposable review
+   worktree from step 4 is safe to remove immediately after this step — the receipt no
+   longer points back into it, so cleanup can never invalidate a receipt that already
+   issued clean.
+
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
 
 7. **Release through the correct lane.** Push the final tip and open one draft PR with a

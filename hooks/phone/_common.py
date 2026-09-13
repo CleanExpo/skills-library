@@ -7,6 +7,7 @@ Kept dependency-free — stdlib only. Imported by every script under
 from __future__ import annotations
 
 import json
+from http.cookies import SimpleCookie
 import os
 import sys
 import time
@@ -118,6 +119,26 @@ def backend_password() -> str:
         for line in envf.read_text().splitlines():
             if line.startswith("TAO_PASSWORD="):
                 return line.split("=", 1)[1].strip().strip('"').strip("'")
+    # Secure fallback: retrieve the existing credential directly from 1Password.
+    # Never log, print, cache, or persist the returned value.
+    try:
+        import subprocess
+        result = subprocess.run(
+            [
+                "/Users/phillmcgurk/.local/bin/op",
+                "read",
+                "op://Unite-Group-Infrastructure/TAO_PASSWORD/credential",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env={k: v for k, v in os.environ.items() if k != "TAO_PASSWORD"},
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    except Exception as exc:
+        log_error(f"1Password credential lookup failed: {type(exc).__name__}")
     return ""
 
 
@@ -149,6 +170,24 @@ def _save_state(state: dict) -> None:
         log_error(f"save_state failed: {exc}")
 
 
+def _decode_session_cookie(value: str) -> str:
+    """Decode a Set-Cookie value before using it as a bearer token.
+
+    Older caches contain the quoted/escaped HTTP representation. A raw token
+    remains unchanged; malformed values still fail server authentication.
+    """
+    if not (value.startswith('"') and value.endswith('"')):
+        return value
+    cookie = SimpleCookie()
+    try:
+        cookie.load("tao_session=" + value)
+        if "tao_session" in cookie:
+            return cookie["tao_session"].value
+    except Exception:
+        pass
+    return value
+
+
 def get_token() -> str | None:
     """Return a valid backend bearer token — login if cache missing/expired."""
     state = _load_state()
@@ -160,7 +199,7 @@ def get_token() -> str | None:
     if not isinstance(exp, (int, float)) or isinstance(exp, bool) or exp != exp:
         exp = 0
     if isinstance(tok, str) and tok and exp > time.time() + 60:
-        return tok
+        return _decode_session_cookie(tok)
 
     pw = backend_password()
     if not pw:
@@ -179,7 +218,7 @@ def get_token() -> str | None:
             token = None
             for c in resp.headers.get_all("Set-Cookie") or []:
                 if c.startswith("tao_session="):
-                    token = c.split(";", 1)[0].split("=", 1)[1]
+                    token = _decode_session_cookie(c.split(";", 1)[0].split("=", 1)[1])
                     break
             if not token:
                 body = json.loads(resp.read() or b"{}")

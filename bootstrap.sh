@@ -117,6 +117,17 @@ if [ -f "$DEST/scripts/install-repo-visibility-guard.py" ]; then
     echo "note: repo-visibility guard install skipped (see message above)"
 fi
 
+# Parse guard — reports a file left unparseable by a scripted edit, immediately.
+# 2026-09-16: one script applied 66 mechanical lint fixes and left 14 files
+# syntactically invalid; nothing said so until a ruff run minutes later, and it
+# cost a full repair pass. hooks/parse-guard/ IS tracked in this repo (unlike the
+# gitignored settings.json), so only the REGISTRATION needs installing here —
+# without it the guard is present on a fresh machine and never runs.
+if [ -f "$DEST/hooks/parse-guard/install/install-parse-guard.py" ]; then
+  python3 "$DEST/hooks/parse-guard/install/install-parse-guard.py" || \
+    echo "note: parse-guard install skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

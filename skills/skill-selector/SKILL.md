@@ -102,8 +102,8 @@ node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs overrides --write  
 
 ## Never
 
-- Run an outside repo's install or link script against `~/.claude/skills`. mattpocock's
-  `scripts/link-skills.sh` does `rm -rf` on any non-symlink of the same name (line 56).
+- Run an outside repo's install or link script against `~/.claude/skills`. The link script
+  in mattpocock/skills does `rm -rf` on any non-symlink of the same name (its line 56).
 - `npx skills remove -g`. It finds skills by scanning the folder, not its lock file, so it
   would target every hand-written skill here.
 - Scan `README.md` in the main context to choose a skill. Use `find`, or dispatch a

@@ -66,7 +66,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "use both machines" / "use the fleet" / "use the mini" / "split the work" / "use all the compute" / adding a node / ANY task big enough that one box is the bottleneck — founder directive 2026-07-29 | `fleet-compute` |
 | "Mac Mini disk" / "Macintosh HD is full" / "save on the external drive" / "don't write models to internal SSD" / Ollama/HF/Codex/Docker paths on Phills-Mac-mini | `mac-mini-external-storage` |
 | "/crew" / "dispatch the crew" / "run the roles on this" / work wanting several independent lenses at once (map + plan + build + verify + review + security + CI + release) with a live view of what each is doing | `crew` |
-| "which skills do I need" / before a multi-domain task when the right skills aren't obvious / about to read the 243-skill README to decide / prevent context bloat by loading only the skills a task earns (then check them in) | `skill-selector` |
+| "which skills do I need" / "is there a skill for X" / "find a skill" / "install these skills" / before a multi-domain task when the right skills aren't obvious / about to read the 346-skill README to decide / a task needs a skill that is not installed — the check-out / check-in loop: `skill_shelf.mjs find` → `checkout` → use → `checkin`; outside repos go to the vault via `pull`, never straight into `~/.claude/skills` | `skill-selector` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |

@@ -1,65 +1,110 @@
 ---
 name: skill-selector
-description: Use before a multi-step task when it is not obvious which skills apply, or when you catch yourself about to read the 243-skill README to decide. Dispatches a throwaway sub-agent that reads ONLY the router (index.md) and returns the MINIMAL set of skills to load for this task — never the whole library. Anti-bloat: pull the few skills the task earns, use them, let them fall out of context (check-in). Maximise capability per token, not skill count.
+description: The skill library's check-out / check-in loop. Use BEFORE any multi-step task when the right skills are not obvious, and whenever a task needs a skill that is not installed. Search first (skill_shelf.mjs find), pull only what the task earns (checkout from the vault, or pull a reviewed outside repo into it), use it, then check it in when the task is done. Never read the 346-skill catalog in the main context.
 argument-hint: "<the task in plain language>"
-allowed-tools: Read, Grep, Agent, Task
+allowed-tools: Read, Grep, Agent, Bash(node *skill_shelf.mjs *)
 ---
 
-# skill-selector — just-in-time, minimal skill loading
+# skill-selector — search, pull, use, check in
 
-**The problem this solves.** The library is 243 skills. Reading the full `README.md` to decide
-which apply is itself a context-bloat event — it can cost more tokens than the task. And loading
-skills "just in case" poisons the working context with instructions the task never needed. The
-founder's directive (2026-07-25): *sub-agents determine which skills a task requires so we are
-not pulling all skills and bloating the system; once used and no longer required, they fall out
-of context until required again. Maximise, do not minimise — capability per token.*
+**The problem.** The library holds ~346 skills. Reading the catalog to pick one costs more
+than most tasks. Skills loaded "just in case" fill the working context with rules the task
+never needed. And a skill installed for one job stays installed for every job after it.
 
-**The rule.** Never scan the whole catalog in the main context to pick skills. Either match the
-router directly (cheap), or — when the fit is unclear or the task spans domains — dispatch a
-throwaway selector sub-agent that does the scanning in ITS context and returns only names.
+**The loop.** One tool, four verbs. Nothing else scans the catalog, and nothing stays pulled
+in after the task ends.
 
-## When to use
-- A multi-step / multi-domain task where the right skills aren't obvious from the router alone.
-- You notice yourself about to `Read` the 243-skill `README.md` in the main thread — stop, use this.
-- Before a `/nexus` fan-out, to hand each specialist ONLY its needed skills.
+```
+node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs find "<the task in plain words>"
+node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs checkout <name>
+node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs checkin <name> | --all
+node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs pull <registry-name>
+```
 
-Skip it for a task the always-loaded `index.md` router already routes in one hop (that IS the
-fast path — the router exists so most tasks need no selector).
+Search comes from `sorcerai/skill-router` (MIT, vendored unchanged in `scripts/vendor/`).
+The only new code is the pull / checkout / checkin / overrides wrapper around it.
 
-## How it works (three moves)
+## 1. Search first (`find`)
 
-1. **Cheap match first (no sub-agent).** Try the always-loaded router `~/.claude/skills/index.md`
-   (≤60 lines, already in context). If one entry-point clearly owns the task, load THAT via the
-   Skill tool and stop. Done — zero extra cost.
+- Run `find` before a multi-step task, before any `/nexus` fan-out, and the moment you think
+  "I need a skill for X". Skip it only when the always-loaded router (`index.md`) already
+  names the skill in one hop.
+- Type the task the way a person would say it, not two keywords. The index scores the
+  router's trigger phrases, so "write the failing test first then refactor" finds `tdd`
+  even when the word "tdd" never appears.
+- It prints the top 5 only (`--limit`, max 20). It never prints the catalog.
+- Before every search it returns any checkout older than 24 hours, so a crashed session
+  cannot leave skills pulled in.
 
-2. **Selector sub-agent (only if step 1 is ambiguous or multi-domain).** Dispatch a throwaway
-   agent (general-purpose) with this brief — it reads in ITS context, not yours:
-   > Read `~/.claude/skills/index.md` first; only if the task isn't covered there, grep
-   > `~/.claude/skills/README.md` for the specific domain lines. Return STRICTLY JSON:
-   > `{"skills":[{"name":"<canonical-skill>","why":"<one line>","load":"now|on-demand"}],
-   >  "note":"<anything the caller must know, e.g. a gate that fires first>"}`
-   > Rules: return the CANONICAL entry-point skill, never its sub-skills (the entry dispatches
-   > its own). Cap at 5. If >5 seem needed, the task should be DECOMPOSED — say so in `note`
-   > instead of listing more. Prefer `on-demand` over `now`: mark `now` only for skills needed
-   > before the first action. Never invent skill names; if nothing fits, return an empty list.
+## 2. Pull only what the task earns
 
-3. **Load minimal, use, check in.** Load only the `now` skills via the Skill tool; keep the
-   `on-demand` list as a note and load each the moment its step arrives. When a skill has served
-   its purpose, do not re-read or restate it — it falls out of context naturally (the check-in
-   rule, CLAUDE.md §6). Never hold a skill body in context "in case".
+| `source` in the result | What to do |
+|---|---|
+| `active` | It is already installed. Load it with the Skill tool. |
+| `vault` | `checkout <name>`, then load it with the Skill tool. Claude Code sees the new folder without a restart. For a one-off read, `Read` the printed path instead and skip the checkout. |
 
-## Anti-bloat invariants (do not violate)
-- **The main context never holds the full catalog.** Scanning happens in the router (cheap) or a
-  sub-agent (isolated) — never by reading `README.md` in the working thread.
-- **Load-on-earn, not load-on-maybe.** A skill enters context only when its step is next.
-- **≤5 skills per task; more = decompose.** A task wanting 6+ skills is two tasks.
-- **Canonical entry-points only.** Never load a sub-skill directly; the entry-point routes it.
-- **Check in when done.** Served skills are not re-read; they leave context until required again.
+- Load a skill when its step is next, not before. Mark the rest "on demand".
+- More than 5 skills for one task means the task is two tasks. Decompose it.
+- Load the canonical entry-point only. Entry-points dispatch their own sub-skills.
+- A name clash is refused: a hand-written local skill always wins over a vault copy of the
+  same name. The tool prints the vault path if you still need the upstream version.
 
-## Output contract
-Return: the minimal skill list (name + why + now/on-demand), any gate that must fire first
-(e.g. `proof-discipline`, `pr-release-gate`), and — if the task is too big for ≤5 skills — the
-decomposition instead of a bloated list.
+## 3. Use it, then check it in
 
-Relates to: `nexus` (calls this before a fan-out), `context-cockpit` (session-level context audit),
-[[feedback-tight-code]] (delete more than you add), CLAUDE.md §6 (check-out / check-in).
+- When the task is done: `checkin --all` (or `checkin <name>` per skill).
+- `checkin` only ever removes a symlink that this tool created, that sits directly in
+  `~/.claude/skills`, and that resolves into the vault. Anything else is refused and left
+  alone. It uses `unlink`, never `rm -rf`, so it cannot remove a directory even by mistake.
+- A loaded skill body stays in the conversation until compaction. Nothing can pull it back
+  out. So for a heavy skill, run it in a subagent (`context: fork`, or an Agent call) so its
+  body never lands in the main context at all. That is the real check-in.
+
+## 4. Outside skills (GitHub, skills.sh, Hugging Face): vault, never install
+
+An outside skill never goes straight into `~/.claude/skills`. It goes into the vault
+(`~/.claude/skill-vault/`, machine-local, not listed, not synced), and is checked out per task.
+
+1. Review it first, read-only, from a scratchpad clone. That is `skill-watch` step 1.
+2. Add an entry to `~/.claude/skills/skill-watch/external-skills.json`:
+   `name`, `repo`, `path` (folder inside the repo), `pinned_sha` (40 chars), `review` (what
+   was read, when), `"vault": true`, and `exclude` for anything the review rejected.
+3. `pull <name>`. It refuses without a review, without a full SHA, or if the fetched commit
+   is not the pinned one. It copies files only: no scripts run, symlinks are dropped.
+4. `find` now sees it. `checkout` per task. `checkin` when done. `skill-watch` keeps
+   watching the pin every morning.
+
+Worked example: `mattpocock` (reviewed 18/09/2026). 25 shipped skills sit in the vault at
+zero listing cost. `wizard`, `git-guardrails-claude-code` and everything in `in-progress/`
+are excluded by the registry entry.
+
+Remote search: `DISABLE_TELEMETRY=1 npx skills find "<query>"` (Vercel's CLI) searches the
+public registry. Treat a hit as a candidate for step 1, never as something to `add`.
+
+## 5. The listing: only the router keeps a full description
+
+Every installed skill's description is loaded on every turn, up to a budget. Over budget,
+Claude Code drops descriptions from the least-used skills, in an order nobody chose.
+
+`overrides` fixes the order. Router entry-points (every name in `index.md`) keep a full
+description. The long tail becomes `name-only` (the Skill tool still works for them; `find`
+supplies the description when it is needed). It never sets `off` or `user-invocable-only`.
+
+```
+node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs overrides            # dry run, prints the plan
+node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs overrides --write    # backs up settings.json first
+```
+
+`settings.json` is per machine and not synced, so run it on each machine (bootstrap).
+
+## Never
+
+- Run an outside repo's install or link script against `~/.claude/skills`. mattpocock's
+  `scripts/link-skills.sh` does `rm -rf` on any non-symlink of the same name (line 56).
+- `npx skills remove -g`. It finds skills by scanning the folder, not its lock file, so it
+  would target every hand-written skill here.
+- Scan `README.md` in the main context to choose a skill. Use `find`, or dispatch a
+  throwaway sub-agent that runs `find` and returns names only.
+
+Relates to: `skill-watch` (review, registry, daily pin check), `nexus` (calls `find` before a
+fan-out), `context-cockpit` (session-level context audit), CLAUDE.md §6 (the Library).
+Tests: `node --test scripts/test_skill_shelf.mjs` (7 checks, fixture HOME, touches nothing real).

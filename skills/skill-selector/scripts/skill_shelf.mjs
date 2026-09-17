@@ -35,6 +35,7 @@ const skipDir = (p) => /\/(node_modules|\.git|deprecated|in-progress)(\/|$)/.tes
 
 // `| "phrase" / "phrase" | `skill` |` rows of the router. These are the words a person
 // actually says, which is what retrieval studies found matters most in the indexed text.
+const NAME_RE = /`([a-z0-9][a-z0-9:_-]*)`/g;
 function routerPhrases() {
   const out = new Map();
   let text = "";
@@ -46,11 +47,21 @@ function routerPhrases() {
   for (const line of text.split("\n")) {
     const cells = line.split("|").map((c) => c.trim());
     if (cells.length < 4) continue;
-    for (const m of cells[2].matchAll(/`([a-z0-9][a-z0-9:_-]*)`/g)) {
+    for (const m of cells[2].matchAll(NAME_RE)) {
       out.set(m[1], ((out.get(m[1]) ?? "") + " " + cells[1]).trim());
     }
   }
   return out;
+}
+
+// Every backticked name anywhere in the router, table row or prose (`plaud-shared`,
+// `browser-routing`, `vercel-prod-debug` are routed in prose). Used only for the keep-list.
+function routerNames() {
+  try {
+    return new Set([...fs.readFileSync(ROUTER, "utf8").matchAll(NAME_RE)].map((m) => m[1]));
+  } catch {
+    return new Set();
+  }
 }
 
 async function loadRoot(dir, source) {
@@ -266,7 +277,9 @@ function cmdPull(args) {
 function cmdOverrides(args) {
   const write = args.includes("--write");
   const ki = args.indexOf("--keep");
-  const keep = new Set([...routerPhrases().keys(), ...(ki >= 0 ? args[ki + 1].split(",") : [])]);
+  // Gates the model must be able to reach on its own that the router does not name.
+  const GATES = ["merge-gate", "task-completion-gate", "dead-checks", "supabase-write-gate", "claim-verifier", "adversarial-review", "spec-development"];
+  const keep = new Set([...routerNames(), ...GATES, ...(ki >= 0 ? args[ki + 1].split(",") : [])]);
   const settings = JSON.parse(fs.readFileSync(SETTINGS, "utf8"));
   const existing = settings.skillOverrides ?? {};
   const plan = { active: 0, kept_full: [], name_only: [], already_hidden: [], chars_saved: 0 };

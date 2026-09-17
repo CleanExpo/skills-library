@@ -41,7 +41,7 @@ The only new code is the pull / checkout / checkin / overrides wrapper around it
 | `source` in the result | What to do |
 |---|---|
 | `active` | It is already installed. Load it with the Skill tool. |
-| `vault` | `checkout <name>`, then load it with the Skill tool. Claude Code sees the new folder without a restart. For a one-off read, `Read` the printed path instead and skip the checkout. |
+| `vault` | `checkout <name>`, then load it with the Skill tool. Claude Code sees the new folder without a restart, but not instantly: about 40 seconds on 18/09/2026 (the harness announces "The following skills are available"). For a one-off read, `Read` the printed path instead and skip the checkout and the wait. |
 
 - Load a skill when its step is next, not before. Mark the rest "on demand".
 - More than 5 skills for one task means the task is two tasks. Decompose it.
@@ -85,9 +85,13 @@ public registry. Treat a hit as a candidate for step 1, never as something to `a
 Every installed skill's description is loaded on every turn, up to a budget. Over budget,
 Claude Code drops descriptions from the least-used skills, in an order nobody chose.
 
-`overrides` fixes the order. Router entry-points (every name in `index.md`) keep a full
-description. The long tail becomes `name-only` (the Skill tool still works for them; `find`
-supplies the description when it is needed). It never sets `off` or `user-invocable-only`.
+`overrides` fixes the order. Router entry-points (every backticked name in `index.md`) and
+the gates the model must reach on its own (`merge-gate`, `task-completion-gate`, `dead-checks`,
+`supabase-write-gate`, `claim-verifier`, `adversarial-review`, `spec-development`) keep a full
+description; add more with `--keep a,b`. The long tail becomes `name-only` (the Skill tool
+still works for them; `find` supplies the description when it is needed). It never sets `off`
+or `user-invocable-only`. Applied on the MacBook 18/09/2026: 340 active, 67 full, 248
+name-only, 25 already hidden, about 18,700 listing tokens back.
 
 ```
 node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs overrides            # dry run, prints the plan

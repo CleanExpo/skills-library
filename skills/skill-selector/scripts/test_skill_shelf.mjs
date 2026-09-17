@@ -101,6 +101,12 @@ test("C2 round trip: checkout links into the vault, checkin removes the link and
   assert.equal(fs.existsSync(link), false, "link must be gone after checkin");
   assert.equal(fs.readFileSync(path.join(f.vault, "ext/tdd-vault/SKILL.md"), "utf8"), before);
   assert.equal(JSON.parse(fs.readFileSync(f.ledger, "utf8")).checkouts.length, 0);
+  // A checkout whose vault dir vanished leaves a dangling link; checkin must still return it.
+  assert.equal(run(f.home, "checkout", "other-vault").code, 0);
+  fs.rmSync(path.join(f.vault, "ext/other-vault"), { recursive: true });
+  const dangling = run(f.home, "checkin", "other-vault");
+  assert.equal(dangling.code, 0, dangling.err);
+  assert.equal(fs.lstatSync(path.join(f.active, "other-vault"), { throwIfNoEntry: false }), undefined);
 });
 
 test("C3 never deletes: a real skill dir survives a colliding checkout and a forged checkin", () => {
@@ -125,19 +131,59 @@ test("C3 never deletes: a real skill dir survives a colliding checkout and a for
   assert.equal(fs.readFileSync(path.join(real, "notes.txt"), "utf8"), "irreplaceable");
 });
 
-test("C4 pull gate: unreviewed or unpinned entries are refused before any network call", () => {
+// A real local git repo to pull from: one skill, plus a symlink that points outside the repo.
+function upstreamRepo(home) {
+  const repo = path.join(home, "upstream");
+  skill(path.join(repo, "skills/eng/alpha"), "alpha", "Upstream skill alpha.");
+  fs.writeFileSync(path.join(home, "outside-secret.txt"), "must never reach the vault");
+  fs.symlinkSync(path.join(home, "outside-secret.txt"), path.join(repo, "skills/eng/alpha/leak.txt"));
+  const git = (...a) => spawnSync("git", ["-C", repo, ...a], { encoding: "utf8" });
+  git("init", "-q");
+  git("-c", "user.email=t@t", "-c", "user.name=t", "add", "-A");
+  git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init");
+  return { url: `file://${repo}`, sha: git("rev-parse", "HEAD").stdout.trim() };
+}
+
+test("C4 pull gate: unreviewed, unpinned or traversing entries are refused before any network call", () => {
   const f = fixture();
+  const up = upstreamRepo(f.home);
+  const reg = path.join(f.active, "skill-watch/external-skills.json");
+  const entries = JSON.parse(fs.readFileSync(reg, "utf8"));
+  entries.skills.push(
+    { name: "real", repo: up.url, path: "skills", pinned_sha: up.sha, review: "read", vault: true },
+    { name: "traversal", repo: up.url, path: "../..", pinned_sha: up.sha, review: "read", vault: true },
+    { name: "absolute", repo: up.url, path: f.home, pinned_sha: up.sha, review: "read", vault: true },
+    { name: "wrongpin", repo: up.url, path: "skills", pinned_sha: "b".repeat(40), review: "read", vault: true },
+  );
+  fs.writeFileSync(reg, JSON.stringify(entries));
+
   const noreview = run(f.home, "pull", "noreview");
   assert.equal(noreview.code, 3);
   assert.match(noreview.err, /review/i);
   const nopin = run(f.home, "pull", "nopin");
   assert.equal(nopin.code, 3);
   assert.match(nopin.err, /pinned_sha/i);
-  // Control: a well-formed entry passes the gate and only then fails, on the fetch.
+  // The reviewer's finding (18/09/2026): a `path` of ../.. copied the system temp dir into the vault.
+  for (const bad of ["traversal", "absolute"]) {
+    const r = run(f.home, "pull", bad);
+    assert.equal(r.code, 3, `${bad}: ${r.err}`);
+    assert.match(r.err, /path/i);
+    assert.equal(fs.existsSync(path.join(f.vault, bad)), false, `${bad} must leave no vault dir`);
+  }
+  // Control 1: a well-formed entry passes the gate and only then fails, on the fetch.
   const good = run(f.home, "pull", "good");
   assert.notEqual(good.code, 3, "a well-formed entry must get past the gate");
   assert.match(good.err, /fetch/i);
   assert.equal(fs.existsSync(path.join(f.vault, "good")), false, "a failed pull must leave no vault dir");
+  // Control 2: a real pull lands, the pinned commit is enforced, and the outward symlink is dropped.
+  const wrong = run(f.home, "pull", "wrongpin");
+  assert.notEqual(wrong.code, 0);
+  assert.equal(fs.existsSync(path.join(f.vault, "wrongpin")), false);
+  const real = run(f.home, "pull", "real");
+  assert.equal(real.code, 0, real.err);
+  assert.ok(fs.existsSync(path.join(f.vault, "real/eng/alpha/SKILL.md")));
+  assert.equal(fs.existsSync(path.join(f.vault, "real/eng/alpha/leak.txt")), false, "symlink out of the repo must not be copied");
+  assert.equal(run(f.home, "find", "upstream skill alpha", "--json").code, 0, "pulled skill must be searchable");
 });
 
 test("C5 overrides: dry-run writes nothing; --write backs up and only adds name-only rows", () => {

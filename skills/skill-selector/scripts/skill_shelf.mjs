@@ -121,7 +121,16 @@ const insideVault = (p) => {
 function returnLink(row) {
   const st = lstat(row.link);
   if (!st) return "gone";
-  const ours = st.isSymbolicLink() && path.dirname(row.link) === ACTIVE && insideVault(row.link);
+  // A dangling link (vault dir removed since checkout) still counts as ours when it reads back
+  // exactly as the target we recorded, and that target is inside the vault.
+  const dangling = () => {
+    try {
+      return fs.readlinkSync(row.link) === row.target && String(row.target).startsWith(VAULT + path.sep) && !fs.existsSync(row.link);
+    } catch {
+      return false;
+    }
+  };
+  const ours = st.isSymbolicLink() && path.dirname(row.link) === ACTIVE && (insideVault(row.link) || dangling());
   if (!ours) return "refused";
   fs.unlinkSync(row.link);
   return "returned";
@@ -249,6 +258,11 @@ function cmdPull(args) {
   if (!entry.review || !String(entry.review).trim()) die(3, `refused: ${name} has no review text - review it before pulling`);
   if (!/^[0-9a-f]{40}$/.test(entry.pinned_sha ?? "")) die(3, `refused: ${name} needs a 40-char pinned_sha, not "${entry.pinned_sha}"`);
   if (!/^[a-z0-9][a-z0-9._-]*$/i.test(name)) die(3, `refused: "${name}" is not a safe directory name`);
+  // Reviewer finding 18/09/2026: a `path` of ../.. walked the system temp dir into the vault.
+  const sub = entry.path ?? ".";
+  const unsafe = (p) => path.isAbsolute(p) || p.split(/[\\/]/).includes("..");
+  if (unsafe(sub)) die(3, `refused: registry path "${sub}" must be relative and inside the repo (no .. segments)`);
+  for (const x of entry.exclude ?? []) if (unsafe(x)) die(3, `refused: exclude entry "${x}" must be relative and inside the repo`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "skill-shelf-pull-"));
   const git = (...a) => spawnSync("git", ["-C", tmp, ...a], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -265,9 +279,18 @@ function cmdPull(args) {
   git("checkout", "-q", "FETCH_HEAD");
   const head = git("rev-parse", "HEAD").stdout.trim();
   if (head !== entry.pinned_sha) bail(3, `refused: fetched ${head}, registry pins ${entry.pinned_sha}`);
+  // Second guard, after the fetch: the resolved source must sit inside the fetched tree.
+  let src;
+  try {
+    src = fs.realpathSync(path.join(tmp, sub));
+  } catch {
+    bail(1, `registry path "${sub}" does not exist in ${entry.repo}@${head.slice(0, 8)}`);
+  }
+  const root = fs.realpathSync(tmp);
+  if (src !== root && !src.startsWith(root + path.sep)) bail(3, `refused: registry path "${sub}" resolves outside the fetched repo`);
   fs.rmSync(staging, { recursive: true, force: true });
-  const copied = copyTree(path.join(tmp, entry.path ?? "."), staging, entry.exclude ?? []);
-  if (!copied) bail(1, `nothing to copy from ${entry.path ?? "."}`);
+  const copied = copyTree(src, staging, entry.exclude ?? []);
+  if (!copied) bail(1, `nothing to copy from ${sub}`);
   fs.rmSync(dest, { recursive: true, force: true });
   fs.renameSync(staging, dest);
   fs.rmSync(tmp, { recursive: true, force: true });

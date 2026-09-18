@@ -1,0 +1,14 @@
+# Heavy skills (16,000+ bytes) that stay inline instead of `context: fork`, with the reason.
+# Checked by scripts/check-skill-fork.py. An entry for a skill that is no longer heavy is
+# reported STALE; remove it. `name: reason`, one per line.
+#
+# The rule: fork a skill only when its body is explicit, self-contained instructions and
+# the subagent can do the job without the conversation. Doctrine must stay inline, because
+# the point of doctrine is that it shapes the rest of the session.
+
+proof-discipline: doctrine applied to every claim the session makes afterwards; a fork would return nothing useful (docs warn exactly this).
+analyst: research doctrine that directs collector skills across the session; not a single task.
+geo-optimization: a standard for GEO/AEO infrastructure applied while building; not a single task.
+unite-group-ci-recovery: portfolio-wide PR shipping runbook read while recovering CI; consulted, not executed once.
+graphify: the Windows/PowerShell variant of graphify (New-Item, Get-Command, Out-File) vendored onto a macOS estate; it also dispatches its own subagents. Set disable-model-invocation so the model never auto-loads 34KB it cannot run; replacing it with the POSIX variant or retiring it is a founder call (18/09/2026).
+impeccable: /impeccable audit|critique|polish|craft take their target from the conversation (no $ARGUMENTS in the body), so a fork would not know what to work on. Stays inline until a fork is proven in a real frontend repo.

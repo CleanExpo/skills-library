@@ -33,6 +33,9 @@ The only new code is the pull / checkout / checkin / overrides wrapper around it
   router's trigger phrases, so "write the failing test first then refactor" finds `tdd`
   even when the word "tdd" never appears.
 - It prints the top 5 only (`--limit`, max 20). It never prints the catalog.
+- A query that is exactly a router phrase ("SEO", "campaign", "decision") returns that
+  row's entry point first, even when a sub-skill carries the word in its name. Anything
+  else ranks on score alone.
 - Before every search it returns any checkout older than 24 hours, so a crashed session
   cannot leave skills pulled in.
 
@@ -99,6 +102,21 @@ node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs overrides --write  
 ```
 
 `settings.json` is per machine and not synced, so run it on each machine (bootstrap).
+
+## 6. Keeping the library findable (CI guards)
+
+Three checks run in `estate-checks.yml` and locally; a description edit that breaks routing
+fails there, not on someone's next task.
+
+| Check | What fails it |
+|---|---|
+| `node --test scripts/test_router_eval.mjs` | a router row whose own phrase no longer returns it in the top 5; an exact phrase not pinning its entry point; a paraphrase regressing |
+| `python3 scripts/check-skill-listing.py` | an empty description; a display name that differs from the folder; an entry point over 500 chars; a router row pointing at a skill not in the tree |
+| `python3 scripts/check-skill-fork.py` | a SKILL.md of 16 KB+ with neither `context: fork` nor a reason in `scripts/skill-fork-manifest.txt` |
+
+`node scripts/skill_families.mjs` is the read-only family report: name stems shared by 3+
+skills, the router entry point heading each, `NO-HEAD` where there is none. A family with
+no head is where one word returns five siblings; merging or retiring is a founder call.
 
 ## Never
 

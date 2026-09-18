@@ -11,8 +11,9 @@ What this decides, per SKILL.md under skills/ (deprecated/, in-progress/, person
 symlinks skipped):
 
   A. EMPTY-DESCRIPTION   no frontmatter, or `description` is blank.
-  B. NAME-MISMATCH       frontmatter `name` differs from the directory name. The Skill
-                         tool addresses by the frontmatter name; the router by the dir.
+  B. NAME-MISMATCH       frontmatter `name` differs from the directory name. For a personal
+                         skill `name` is only the label in the listing while the command
+                         is the directory, so the model reads a name it cannot invoke.
   C. ENTRY-POINT-OVER-CAP  a router entry point (canonical name of an index.md table row)
                          or a standing gate has description + when_to_use over CAP chars.
                          Entry points are always fully listed; their trigger phrases live
@@ -20,11 +21,10 @@ symlinks skipped):
                          description only needs the key use case, first.
   D. ROW-CANONICAL-MISSING  an index.md table row routes to a skill that is not in the tree.
 
-Exit 0 when clean, 1 with one line per offender. `--selftest` proves it can fire.
+Exit 0 when clean, 1 with one line per offender. `--self-test` proves it can fire.
 """
 from __future__ import annotations
 
-import os
 import re
 import sys
 import tempfile
@@ -136,7 +136,7 @@ def selftest() -> int:
 
 
 def main() -> int:
-    if "--selftest" in sys.argv:
+    if "--self-test" in sys.argv or "--selftest" in sys.argv:
         return selftest()
     root = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else Path(__file__).resolve().parent.parent / "skills"
     findings = check(root)

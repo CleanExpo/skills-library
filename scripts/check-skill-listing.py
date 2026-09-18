@@ -21,6 +21,12 @@ symlinks skipped):
                          description only needs the key use case, first.
   D. ROW-CANONICAL-MISSING  an index.md table row routes to a skill that is not in the tree.
 
+A skill vendored from Pi-Dev-Ops (`vendor` lines in scripts/vendored-skills.txt) is the
+upstream's to edit: changing the copy here is the drift check-skill-portability exists to
+catch. An over-cap vendored entry point is therefore printed as VENDORED-OVER-CAP with the
+upstream path and does not fail this guard; it fails nothing until it is fixed upstream and
+re-vendored, so the line stays in every run.
+
 Exit 0 when clean, 1 with one line per offender. `--self-test` proves it can fire.
 """
 from __future__ import annotations
@@ -84,8 +90,23 @@ def router_rows(index_md: Path) -> list[str]:
     return names
 
 
-def check(skills: Path) -> list[str]:
+def vendored(manifest: Path) -> dict[str, str]:
+    """skill name -> upstream path, from `vendor skills/<name> <upstream-path>` lines."""
+    out: dict[str, str] = {}
+    if not manifest.exists():
+        return out
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[0] == "vendor" and parts[1].startswith("skills/"):
+            out[parts[1].split("/", 1)[1]] = parts[2]
+    return out
+
+
+def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[str]]:
+    """-> (failures, upstream-only notes)."""
     findings: list[str] = []
+    notes: list[str] = []
+    upstream = vendored(manifest) if manifest else {}
     entry_points = set(router_rows(skills / "index.md")) | GATES
     for name in router_rows(skills / "index.md"):
         if not (skills / name / "SKILL.md").exists():
@@ -104,9 +125,11 @@ def check(skills: Path) -> list[str]:
             findings.append(f"NAME-MISMATCH {d.name}: frontmatter name is '{fm['name']}'")
         if d.name in entry_points:
             n = len(fm["description"]) + len(fm.get("when_to_use", ""))
-            if n > CAP:
+            if n > CAP and d.name in upstream:
+                notes.append(f"VENDORED-OVER-CAP {d.name}: {n} chars, cap {CAP}; fix in Pi-Dev-Ops {upstream[d.name]} and re-vendor")
+            elif n > CAP:
                 findings.append(f"ENTRY-POINT-OVER-CAP {d.name}: {n} chars, cap {CAP} (key use case first; phrases belong in index.md)")
-    return findings
+    return findings, notes
 
 
 def selftest() -> int:
@@ -121,8 +144,11 @@ def selftest() -> int:
         mk("blank", "---\nname: blank\ndescription:\n---")
         mk("renamed", "---\nname: other\ndescription: ok\n---")
         mk("long-entry", "---\nname: long-entry\ndescription: >\n  " + ("word " * 120).strip() + "\n---")
-        (skills / "index.md").write_text('| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "y" | `ghost` |\n')
-        got = check(skills)
+        mk("long-vendored", "---\nname: long-vendored\ndescription: " + ("word " * 120).strip() + "\n---")
+        (skills / "index.md").write_text('| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "v" | `long-vendored` |\n| "y" | `ghost` |\n')
+        manifest = skills / "vendored-skills.txt"
+        manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
+        got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
         want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING"]
         if classes != want:
@@ -131,19 +157,23 @@ def selftest() -> int:
         if any("good" in g for g in got):
             print("SELFTEST FAIL: the clean skill was flagged")
             return 1
-        print("SELFTEST OK: 4 planted offenders fired, the clean skill did not")
+        if [n.split(" ")[1].rstrip(":") for n in notes] != ["long-vendored"]:
+            print(f"SELFTEST FAIL: expected one VENDORED-OVER-CAP note for long-vendored, got {notes}")
+            return 1
+        print("SELFTEST OK: 4 planted offenders fired, the clean skill did not, the vendored one was noted not failed")
         return 0
 
 
 def main() -> int:
     if "--self-test" in sys.argv or "--selftest" in sys.argv:
         return selftest()
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else Path(__file__).resolve().parent.parent / "skills"
-    findings = check(root)
+    repo = Path(__file__).resolve().parent.parent
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else repo / "skills"
+    findings, notes = check(root, repo / "scripts" / "vendored-skills.txt")
     total = sum(1 for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / "SKILL.md").exists())
-    for f in findings:
-        print(f)
-    print(f"{total} skills checked, {len(findings)} listing defect(s)")
+    for line in findings + notes:
+        print(line)
+    print(f"{total} skills checked, {len(findings)} listing defect(s), {len(notes)} vendored over cap (upstream's to fix)")
     return 1 if findings else 0
 
 

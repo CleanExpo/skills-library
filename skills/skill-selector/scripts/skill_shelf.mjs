@@ -54,6 +54,30 @@ function routerPhrases() {
   return out;
 }
 
+// Exact router phrase -> the row's first (canonical) name. When the query IS one of these
+// phrases, the entry point is what the person meant, even when a sub-skill carries the word
+// in its name and would out-score it ("SEO" -> seo, not seo-plan).
+function routerExact() {
+  const out = new Map();
+  let text = "";
+  try {
+    text = fs.readFileSync(ROUTER, "utf8");
+  } catch {
+    return out;
+  }
+  for (const line of text.split("\n")) {
+    const cells = line.split("|").map((c) => c.trim());
+    if (cells.length < 4) continue;
+    const canonical = [...cells[2].matchAll(NAME_RE)][0]?.[1];
+    if (!canonical) continue;
+    for (const m of cells[1].matchAll(/"([^"]+)"/g)) {
+      const phrase = m[1].toLowerCase().trim();
+      if (!out.has(phrase)) out.set(phrase, canonical);
+    }
+  }
+  return out;
+}
+
 // Every backticked name anywhere in the router, table row or prose (`plaud-shared`,
 // `browser-routing`, `vercel-prod-debug` are routed in prose). Used only for the keep-list.
 function routerNames() {
@@ -174,10 +198,11 @@ async function cmdFind(args) {
   checkinRows((row) => Date.now() - Date.parse(row.at) > STALE_HOURS * 3600e3);
   const { byId } = await buildIndex();
   const q = queryTokens(query);
+  const pinned = routerExact().get(query);
   const rows = [...byId.values()]
     .map((item) => ({ item, score: scoreItem(item, q, query) }))
-    .filter((r) => r.score > 0)
-    .sort((a, b) => b.score - a.score)
+    .filter((r) => r.score > 0 || r.item.name === pinned)
+    .sort((a, b) => (b.item.name === pinned) - (a.item.name === pinned) || b.score - a.score)
     .slice(0, limit)
     .map(({ item, score }) => ({
       name: item.name,
@@ -185,6 +210,7 @@ async function cmdFind(args) {
       score: Number(score.toFixed(2)),
       description: item.description.slice(0, 200),
       path: item.path,
+      ...(item.name === pinned ? { pinned: true } : {}),
     }));
   if (rows.length === 0) die(1, `no match for "${query}" in ${byId.size} indexed skills - try other words for the task`);
   if (json) return console.log(JSON.stringify(rows, null, 2));

@@ -1,6 +1,6 @@
 ---
 name: specialist-council
-description: AI Communication Intelligence layer — the bidirectional cross-specialist consultation protocol that makes specialist agents TALK TO EACH OTHER before an artifact is finalized. Use when a task spans domains and the output needs input from multiple specialists (e.g. marketing copy that must satisfy SEO + GEO + E-E-A-T + brand voice, or a video that needs Remotion + HeyGen + design + brand). Any orchestrator or /spm invokes it to pull structured input from the RIGHT specialists and fold it back in. Triggers on "AI communication intelligence", "agents talking to each other", "cross-specialist", "specialists should consult each other", "get input from all relevant specialists", "council". NOT a builder and NOT a replacement for the single-domain orchestrators — it is the round-trip consultation they lack.
+description: "The cross-specialist consultation protocol: makes specialist agents talk to each other before an artifact is finalised. Use when a task spans domains and the output needs input from several specialists (copy that must satisfy SEO, GEO, E-E-A-T and brand voice; a video that needs Remotion, HeyGen, design and brand). Any orchestrator or /spm invokes it to pull structured input from the right specialists and fold it back in. NOT a builder and NOT a replacement for the single-domain orchestrators."
 ---
 
 # specialist-council — AI Communication Intelligence

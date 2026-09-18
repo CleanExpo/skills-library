@@ -1,17 +1,6 @@
 ---
 name: ceo-board
-description: >
-  Transform uncertainty into decisions through structured board deliberation. Nine specialist
-  personas — CEO, Revenue, Product Strategist, Technical Architect, Contrarian, Compounder,
-  Custom Oracle, Market Strategist, and Moonshot — debate a brief and the CEO synthesises
-  into a decision memo. Use this skill whenever the user presents a strategic decision,
-  business dilemma, investment choice, product bet, or any high-stakes question where
-  multiple perspectives need to clash before a commitment is made. Triggers on: "help me
-  decide", "what should we do about", "I'm torn between", "make a decision on", "board
-  review", "strategic options", "should we build/buy/partner", "go or no-go", "we're at a
-  crossroads", or any input phrased as a question the user can't answer alone. Even casual
-  asks like "I don't know whether to..." or "I need a second opinion on..." should trigger
-  this skill. Uncertainty in. Decision out.
+description: "Turn a strategic decision, business dilemma, investment choice or product bet into a decision memo through structured board deliberation: nine specialist personas (CEO, Revenue, Product Strategist, Technical Architect, Contrarian, Compounder, Custom Oracle, Market Strategist, Moonshot) debate the brief and the CEO synthesises. Use for any high-stakes question the person cannot answer alone, including casual asks like 'I don't know whether to'. Uncertainty in, decision out."
 ---
 
 # CEO Board — Deliberation Engine

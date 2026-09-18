@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Every skill's listing line is loaded into context on every turn. This checks the lines.
+
+Claude Code puts `name` + `description` (+ `when_to_use`) of every skill into the system
+prompt, cut at 1,536 characters each and dropped least-used-first when the listing runs
+over budget. Measured 18/09/2026 on the MacBook: 75 fully-listed skills cost ~7,300 tokens
+a turn, the twelve longest descriptions ~2,240 of that, and seven skills listed with no
+description at all (Claude Code then uses the first line of the body, whatever it is).
+
+What this decides, per SKILL.md under skills/ (deprecated/, in-progress/, personal/ and
+symlinks skipped):
+
+  A. EMPTY-DESCRIPTION   no frontmatter, or `description` is blank.
+  B. NAME-MISMATCH       frontmatter `name` differs from the directory name. The Skill
+                         tool addresses by the frontmatter name; the router by the dir.
+  C. ENTRY-POINT-OVER-CAP  a router entry point (canonical name of an index.md table row)
+                         or a standing gate has description + when_to_use over CAP chars.
+                         Entry points are always fully listed; their trigger phrases live
+                         in index.md, which `skill_shelf.mjs find` indexes, so the
+                         description only needs the key use case, first.
+  D. ROW-CANONICAL-MISSING  an index.md table row routes to a skill that is not in the tree.
+
+Exit 0 when clean, 1 with one line per offender. `--selftest` proves it can fire.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+CAP = 500
+SKIP_DIRS = {"deprecated", "in-progress", "personal", "node_modules", ".git"}
+GATES = {
+    "merge-gate", "task-completion-gate", "dead-checks", "supabase-write-gate",
+    "claim-verifier", "adversarial-review", "spec-development",
+}
+NAME_RE = re.compile(r"`([a-z0-9][a-z0-9:_-]*)`")
+
+
+def frontmatter(text: str) -> dict[str, str] | None:
+    if not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    if end < 0:
+        return None
+    out: dict[str, str] = {}
+    lines = text[3:end].split("\n")
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^([\w-]+):\s*(.*)$", lines[i])
+        if not m:
+            i += 1
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if val in (">", "|", ">-", "|-", ">+", "|+"):
+            block = []
+            i += 1
+            while i < len(lines) and (lines[i].startswith(" ") or lines[i] == ""):
+                block.append(lines[i].strip())
+                i += 1
+            out[key] = " ".join(b for b in block if b)
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        out[key] = val
+        i += 1
+    return out
+
+
+def router_rows(index_md: Path) -> list[str]:
+    """Canonical (first backticked) name of every table row."""
+    names = []
+    if not index_md.exists():
+        return names
+    for line in index_md.read_text(encoding="utf-8").split("\n"):
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) < 4 or cells[1].startswith("Intent") or cells[1].startswith("---"):
+            continue
+        m = NAME_RE.search(cells[2])
+        if m:
+            names.append(m.group(1))
+    return names
+
+
+def check(skills: Path) -> list[str]:
+    findings: list[str] = []
+    entry_points = set(router_rows(skills / "index.md")) | GATES
+    for name in router_rows(skills / "index.md"):
+        if not (skills / name / "SKILL.md").exists():
+            findings.append(f"ROW-CANONICAL-MISSING {name}: index.md routes to a skill that is not in skills/")
+    for d in sorted(skills.iterdir()):
+        if d.name in SKIP_DIRS or d.is_symlink() or not d.is_dir():
+            continue
+        f = d / "SKILL.md"
+        if not f.exists():
+            continue
+        fm = frontmatter(f.read_text(encoding="utf-8", errors="replace"))
+        if fm is None or not fm.get("description", "").strip():
+            findings.append(f"EMPTY-DESCRIPTION {d.name}: SKILL.md lists with no description")
+            continue
+        if fm.get("name") and fm["name"] != d.name:
+            findings.append(f"NAME-MISMATCH {d.name}: frontmatter name is '{fm['name']}'")
+        if d.name in entry_points:
+            n = len(fm["description"]) + len(fm.get("when_to_use", ""))
+            if n > CAP:
+                findings.append(f"ENTRY-POINT-OVER-CAP {d.name}: {n} chars, cap {CAP} (key use case first; phrases belong in index.md)")
+    return findings
+
+
+def selftest() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        skills = Path(tmp)
+
+        def mk(name: str, fm: str) -> None:
+            (skills / name).mkdir()
+            (skills / name / "SKILL.md").write_text(fm + "\n# body\n")
+
+        mk("good", "---\nname: good\ndescription: Short and fine.\n---")
+        mk("blank", "---\nname: blank\ndescription:\n---")
+        mk("renamed", "---\nname: other\ndescription: ok\n---")
+        mk("long-entry", "---\nname: long-entry\ndescription: >\n  " + ("word " * 120).strip() + "\n---")
+        (skills / "index.md").write_text('| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "y" | `ghost` |\n')
+        got = check(skills)
+        classes = sorted(g.split(" ")[0] for g in got)
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING"]
+        if classes != want:
+            print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
+            return 1
+        if any("good" in g for g in got):
+            print("SELFTEST FAIL: the clean skill was flagged")
+            return 1
+        print("SELFTEST OK: 4 planted offenders fired, the clean skill did not")
+        return 0
+
+
+def main() -> int:
+    if "--selftest" in sys.argv:
+        return selftest()
+    root = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else Path(__file__).resolve().parent.parent / "skills"
+    findings = check(root)
+    total = sum(1 for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / "SKILL.md").exists())
+    for f in findings:
+        print(f)
+    print(f"{total} skills checked, {len(findings)} listing defect(s)")
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

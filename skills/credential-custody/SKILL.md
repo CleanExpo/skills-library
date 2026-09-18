@@ -1,6 +1,6 @@
 ---
 name: credential-custody
-description: Use when a secret, token, password or key is about to be written into a test, handled during a verification, or read at startup. Answers ONE question, does anything have to TOUCH the secret that should not. Catches fixtures that write literal secret-shaped values, verification procedures that ask a human to retrieve and paste the protected value, and missing-config branches that invent a credential instead of refusing to start. Triggers on "add it to the fixture", "paste the token", "retrieve it from the dashboard", "so it still boots", "generate a default if unset", or any test, runbook or startup branch that names a credential.
+description: "Use when a secret, token, password or key is about to be written into a test, handled during a verification, or read at startup. Answers one question: does anything have to TOUCH the secret that should not? Catches fixtures that write literal secret-shaped values, verification steps that ask a human to retrieve and paste the protected value, and missing-config branches that invent a credential instead of refusing to start."
 ---
 
 # Credential Custody — does anything have to TOUCH the secret?

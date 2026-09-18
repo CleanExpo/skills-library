@@ -75,13 +75,20 @@ def frontmatter(text: str) -> dict[str, str] | None:
     return out
 
 
+def split_cells(line: str) -> list[str]:
+    """Markdown table cells; `\\|` inside a cell is a literal pipe, not a column break.
+    A naive split lost the impeccable row (audit\\|critique\\|polish\\|craft), so its
+    895-char description escaped the cap (round-2 reviewer finding, 18/09/2026)."""
+    return [c.replace("\0", "|").strip() for c in line.replace("\\|", "\0").split("|")]
+
+
 def router_rows(index_md: Path) -> list[str]:
     """Canonical (first backticked) name of every table row."""
     names = []
     if not index_md.exists():
         return names
     for line in index_md.read_text(encoding="utf-8").split("\n"):
-        cells = [c.strip() for c in line.split("|")]
+        cells = split_cells(line)
         if len(cells) < 4 or cells[1].startswith("Intent") or cells[1].startswith("---"):
             continue
         m = NAME_RE.search(cells[2])
@@ -145,14 +152,22 @@ def selftest() -> int:
         mk("renamed", "---\nname: other\ndescription: ok\n---")
         mk("long-entry", "---\nname: long-entry\ndescription: >\n  " + ("word " * 120).strip() + "\n---")
         mk("long-vendored", "---\nname: long-vendored\ndescription: " + ("word " * 120).strip() + "\n---")
-        (skills / "index.md").write_text('| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "v" | `long-vendored` |\n| "y" | `ghost` |\n')
+        # A row whose phrase cell holds an escaped pipe (like the real impeccable row): a naive
+        # split on "|" loses its canonical and the over-cap skill silently escapes the cap.
+        mk("piped-entry", "---\nname: piped-entry\ndescription: " + ("word " * 120).strip() + "\n---")
+        (skills / "index.md").write_text(
+            '| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "v" | `long-vendored` |\n'
+            '| "/p audit\\|critique\\|polish" / "make it bolder" | `piped-entry` |\n| "y" | `ghost` |\n')
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
-        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING"]
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING"]
         if classes != want:
             print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
+            return 1
+        if not any(g.startswith("ENTRY-POINT-OVER-CAP piped-entry") for g in got):
+            print("SELFTEST FAIL: the escaped-pipe row's over-cap skill escaped the cap\n" + "\n".join(got))
             return 1
         if any("good" in g for g in got):
             print("SELFTEST FAIL: the clean skill was flagged")

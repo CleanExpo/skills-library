@@ -129,6 +129,18 @@ test("C3 never deletes: a real skill dir survives a colliding checkout and a for
   const all = run(f.home, "checkin", "--all");
   assert.equal(all.code, 3);
   assert.equal(fs.readFileSync(path.join(real, "notes.txt"), "utf8"), "irreplaceable");
+  // Round-2 reviewer finding: a dangling link whose target string merely starts with the vault
+  // path ("<vault>/../../...") must be refused. Only a target that resolves into the vault is ours.
+  const escape = path.join(f.active, "escape");
+  const escapeTarget = `${f.vault}/../../.ssh/no-such`; // not path.join: it would normalise the .. away
+  fs.symlinkSync(escapeTarget, escape);
+  fs.writeFileSync(
+    f.ledger,
+    JSON.stringify({ checkouts: [{ name: "escape", link: escape, target: escapeTarget, at: new Date().toISOString() }] }),
+  );
+  const escaped = run(f.home, "checkin", "escape");
+  assert.equal(escaped.code, 3, escaped.err);
+  assert.ok(fs.lstatSync(escape).isSymbolicLink(), "the escaping link must be left alone");
 });
 
 // A real local git repo to pull from: one skill, plus a symlink that points outside the repo.

@@ -122,10 +122,18 @@ function returnLink(row) {
   const st = lstat(row.link);
   if (!st) return "gone";
   // A dangling link (vault dir removed since checkout) still counts as ours when it reads back
-  // exactly as the target we recorded, and that target is inside the vault.
+  // exactly as the target we recorded, and that target resolves into the vault. A string prefix
+  // is not enough ("<vault>/../../x" has one), so walk up to the deepest part of the target that
+  // still exists and realpath that.
   const dangling = () => {
     try {
-      return fs.readlinkSync(row.link) === row.target && String(row.target).startsWith(VAULT + path.sep) && !fs.existsSync(row.link);
+      const target = String(row.target);
+      if (fs.existsSync(row.link) || fs.readlinkSync(row.link) !== target || target.split(/[\\/]/).includes("..")) return false;
+      let anchor = path.resolve(target);
+      while (!fs.existsSync(anchor)) anchor = path.dirname(anchor);
+      const vaultReal = fs.realpathSync(VAULT);
+      const real = fs.realpathSync(anchor);
+      return real === vaultReal || real.startsWith(vaultReal + path.sep);
     } catch {
       return false;
     }

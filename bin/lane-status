@@ -69,11 +69,11 @@ def codex_state() -> tuple[str, str]:
         return "UNKNOWN", f"could not decode: {type(exc).__name__}"
 
 
-def openrouter_state() -> tuple[str, str]:
-    """Live credit balance. The only honest source; a written-down figure is always stale."""
+def _openrouter_credit() -> str:
+    """Metered balance, as a labelled aside. It does NOT gate the free pool."""
     key = _secret("OPENROUTER_API_KEY")
     if not key:
-        return "NO KEY", "OPENROUTER_API_KEY not in env or ~/.hermes/.env — run find-cred before calling it absent"
+        return "metered credit unknown (no key)"
     req = urllib.request.Request(
         "https://openrouter.ai/api/v1/credits",
         headers={"Authorization": f"Bearer {key}"},
@@ -81,14 +81,59 @@ def openrouter_state() -> tuple[str, str]:
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             d = json.load(r).get("data", {})
-        total, used = float(d.get("total_credits", 0)), float(d.get("total_usage", 0))
-        left = total - used
-        state = "EXHAUSTED" if left < 1 else "OK"
-        return state, f"${left:,.2f} left (granted ${total:,.2f}, used ${used:,.2f})"
+        left = float(d.get("total_credits", 0)) - float(d.get("total_usage", 0))
+        return f"metered credit ${left:,.2f} (metered models only; free models do not draw on it)"
     except urllib.error.HTTPError as e:
-        return "ERROR", f"HTTP {e.code}"
+        return f"metered credit unreadable (HTTP {e.code})"
     except Exception as exc:  # noqa: BLE001
-        return "ERROR", type(exc).__name__
+        return f"metered credit unreadable ({type(exc).__name__})"
+
+
+def openrouter_state() -> tuple[str, str]:
+    """
+    OpenRouter is used here as a FREE-model harness, so the lane's health is
+    whether free models ANSWER — never the credit balance.
+
+    This row used to report `EXHAUSTED` off a zero balance. On 2026-09-20 that
+    was read as "the free review lane is dead", a swarm review was abandoned and
+    a stale cumulative spend figure was reported to the founder as news. The free
+    tier costs $0.00, so a zero balance cannot exhaust it. Capability is proved
+    by calling the models, which is what `free-models --probe` exists for; this
+    reuses that probe rather than re-deriving one.
+    """
+    key = _secret("OPENROUTER_API_KEY")
+    credit = _openrouter_credit()
+    if not key:
+        return "NO KEY", "OPENROUTER_API_KEY not in env or ~/.hermes/.env — run find-cred before calling it absent"
+
+    fm = pathlib.Path.home() / ".claude" / "bin" / "free-models"
+    if not fm.exists():
+        return "UNKNOWN", f"free-models probe not installed at {fm}; {credit}"
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_loader(
+            "free_models", loader=None, origin=str(fm))
+        mod = importlib.util.module_from_spec(spec)
+        mod.__file__ = str(fm)
+        exec(compile(fm.read_text(), str(fm), "exec"), mod.__dict__)  # noqa: S102
+        ranked = mod.rank(mod.fetch(key), "code", True)[:3]
+        if not ranked:
+            return "NO FREE MODELS", f"catalogue returned no usable free model; {credit}"
+        results = [(m["id"], mod.probe(key, m["id"])) for m in ranked]
+    except Exception as exc:  # noqa: BLE001
+        return "UNKNOWN", f"free-pool probe failed ({type(exc).__name__}); {credit}"
+
+    ok = [mid for mid, r in results if r.startswith("OK")]
+    n, total = len(ok), len(results)
+    detail = f"free pool {n}/{total} answered"
+    if ok:
+        detail += f" (e.g. {ok[0]})"
+    else:
+        detail += " — " + "; ".join(f"{mid}: {r[:60]}" for mid, r in results)
+    detail += f"; {credit}"
+    if n == 0:
+        return "FREE POOL DOWN", detail + " — widen with `free-models -n 8 --probe`"
+    return f"FREE OK ({n}/{total})", detail
 
 
 def cursor_state() -> tuple[str, str]:

@@ -86,6 +86,13 @@ def main():
         return  # fail open, but not silently
     if payload.get("stop_hook_active"):
         return
+    # Stop supplies the current reply before it is guaranteed to reach the transcript.
+    # A transcript tail can be an older reply or intermediate commentary.
+    final_text = payload.get("last_assistant_message")
+    if not isinstance(final_text, str):
+        record_skip("04_evidence_gate", "last_assistant_message absent or not a string")
+        print(json.dumps({"systemMessage": "Evidence gate (04) DID NOT RUN: current Stop reply absent or not a string. Completion claims are UNVERIFIED."}))
+        return
     path = payload.get("transcript_path")
     if not path or not os.path.exists(path):
         # The THIRD fail-open path, and the last silent one. Same rule as the two
@@ -123,15 +130,12 @@ def main():
                         continue
                 turn.append(e)
         tool_activity = 0
-        final_text = ""
         for e in turn:
             if e.get("type") != "assistant":
                 continue
             for c in e.get("message", {}).get("content", []) or []:
                 if isinstance(c, dict) and c.get("type") == "tool_use":
                     tool_activity += 1
-                if isinstance(c, dict) and c.get("type") == "text":
-                    final_text = c.get("text", "")
         if not final_text or tool_activity > 0:
             return
         if CLAIM.search(final_text) and not RETRACTION.search(final_text):

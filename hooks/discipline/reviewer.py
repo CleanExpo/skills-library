@@ -119,10 +119,14 @@ def review(role: str, draft: str, timeout_s: int = 60) -> dict:
     prompt = REVIEWER_PROMPTS[role] + "\n\n--- CANDIDATE DRAFT ---\n\n" + draft[:30000] + "\n\n--- END DRAFT ---"
     try:
         result = subprocess.run(
-            ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001"],
+            ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001", "--settings", '{"disableAllHooks": true}'],
             input=prompt, capture_output=True, text=True,
             timeout=timeout_s,
-            env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1"},
+            # PI_REVIEWER_CHILD marks this session as a reviewer. Without it the child
+            # `claude --print` loads the same Stop hooks, its own verdict (>200 chars)
+            # triggers 03_quality_gate, which spawns 3 more reviewers: a self-sustaining
+            # loop measured at 1,847 sessions / 5,547 verdicts in 2h on 15/09/2026.
+            env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1", "PI_REVIEWER_CHILD": "1"},
         )
     except subprocess.TimeoutExpired as e:
         return _degraded(role, f"reviewer timeout after {timeout_s}s", "timeout",

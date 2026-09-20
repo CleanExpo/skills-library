@@ -232,7 +232,10 @@ def discovered_roots():
     try:
         import string
         drives = [d + ":\\" for d in string.ascii_uppercase
-                  if os.path.isdir(d + ":\\")] if os.name == "nt" else ["/"]
+                  if os.path.isdir(d + ":\\")] if os.name == "nt" else ["/", HOME]
+        # 2026-09-17: on macOS the scan only listed "/" (Users, Applications...), so repos
+        # under $HOME such as ~/CARSI were never found, and real CARSI worktree commits
+        # were reported as resolving nowhere three times in one session.
         for dr in drives:
             try:
                 entries = os.listdir(dr)
@@ -376,6 +379,13 @@ def main():
         return
     if payload.get("stop_hook_active"):
         return
+    # Stop supplies the current reply before it is guaranteed to reach the transcript.
+    # A transcript tail can be an older reply or intermediate commentary.
+    final_text = payload.get("last_assistant_message")
+    if not isinstance(final_text, str):
+        record_skip("05_claim_verifier", "last_assistant_message absent or not a string")
+        print(json.dumps({"systemMessage": "Claim verifier (05) DID NOT RUN: current Stop reply absent or not a string. Paths, hashes and absence claims are UNCHECKED."}))
+        return
     tpath = payload.get("transcript_path")
     if not tpath or not os.path.exists(tpath):
         reason = "transcript_path absent" if not tpath else "transcript file does not exist"
@@ -387,14 +397,12 @@ def main():
 
     try:
         turn = read_turn(tpath)
-        final_text, tool_results, tool_uses = "", [], 0
+        tool_results, tool_uses = [], 0
         for e in turn:
             if e.get("type") == "assistant":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_use":
                         tool_uses += 1
-                    if isinstance(c, dict) and c.get("type") == "text":
-                        final_text = c.get("text", "")
             elif e.get("type") == "user":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_result":

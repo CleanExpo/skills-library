@@ -130,7 +130,12 @@ def _scan(text: str) -> list[dict]:
 def main() -> int:
     session = _read_session_input()
     tp = _transcript_path(session)
-    text = _last_assistant_text(tp) if tp else session.get("last_assistant_text", "")
+    # Only the Stop payload identifies the current reply; transcript tails can lag.
+    text = session.get("last_assistant_message")
+    if not isinstance(text, str):
+        record_skip("violation_log", "last_assistant_message absent or not a string")
+        print(json.dumps({"systemMessage": "Discipline check DID NOT RUN: current Stop reply absent or not a string."}))
+        return 0
     if not text:
         return 0
     violations = _scan(text)

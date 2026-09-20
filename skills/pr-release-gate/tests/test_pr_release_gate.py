@@ -1219,13 +1219,30 @@ class ReviewReportPersistenceTests(unittest.TestCase):
     later `verify`/`gh pr ready` for that exact head needed.
     """
 
-    def _repo(self):
+    # `issue` runs ci_mirror.py over the repo's pull_request workflows (19/09/2026), and
+    # a repo with none at all fails closed -- "nothing was mirrored" is not evidence that
+    # nothing would run. So the fixture carries one, or these tests would be asserting
+    # against a shape no real release target has.
+    WORKFLOW = (
+        "name: Fixture\n"
+        "on:\n  pull_request:\n"
+        "jobs:\n"
+        "  check:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Check\n"
+        "        run: {run}\n"
+    )
+
+    def _repo(self, run: str = "true"):
         tmp = tempfile.TemporaryDirectory()
         repo = Path(tmp.name)
         git(repo, "init", "-q", "-b", "main")
         git(repo, "config", "user.email", "test@example.com")
         git(repo, "config", "user.name", "Test")
         (repo / "base.txt").write_text("base\n")
+        (repo / ".github" / "workflows").mkdir(parents=True)
+        (repo / ".github" / "workflows" / "fixture.yml").write_text(self.WORKFLOW.format(run=run))
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "base")
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -1307,6 +1324,49 @@ class ReviewReportPersistenceTests(unittest.TestCase):
 
                     # Before the fix this raised "independent review report is missing".
                     self.assertEqual(gate.verify_receipt(repo, rerun_tests=False), 0)
+                finally:
+                    gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
+                    gate.ensure_branch_not_reused = old_reused
+        finally:
+            tmp.cleanup()
+
+    def test_issue_refuses_when_a_pull_request_workflow_step_fails(self):
+        """The control for the test above: it must be the mirror passing that let `issue`
+        through, not the mirror being ignored. Same fixture, one workflow step that exits
+        non-zero -- which is exactly the case that reached the founder red on PR #782.
+        """
+        tmp, repo, base, head = self._repo(run="exit 1")
+        try:
+            with tempfile.TemporaryDirectory() as wt_raw, \
+                    tempfile.TemporaryDirectory() as state_raw:
+                worktree = Path(wt_raw)
+                review = self._review(worktree, base, head)
+                old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
+                gate.STATE_DIR = Path(state_raw)
+                gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
+                gate.ensure_branch_not_reused = lambda root: None
+                try:
+                    gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    gate.KEY_PATH.write_bytes(b"test-key")
+                    old_cwd = os.getcwd()
+                    os.chdir(repo)
+                    try:
+                        args = argparse.Namespace(
+                            primary_agent="claude", review_report=str(review), test=["true"],
+                        )
+                        # `issue` refuses by raising; main() turns that into a non-zero
+                        # exit. Asserting the raise keeps the test on the refusal itself
+                        # rather than on the CLI wrapper around it.
+                        with self.assertRaises(ValueError) as caught:
+                            gate.issue(args)
+                        self.assertIn("ci-mirror", str(caught.exception))
+                    finally:
+                        os.chdir(old_cwd)
+                    # And it leaves no receipt behind: `verify` must still find nothing,
+                    # not a half-written one it could accept.
+                    with self.assertRaises(ValueError) as after:
+                        gate.verify_receipt(repo, rerun_tests=False)
+                    self.assertIn("missing exact-SHA PR release receipt", str(after.exception))
                 finally:
                     gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
                     gate.ensure_branch_not_reused = old_reused

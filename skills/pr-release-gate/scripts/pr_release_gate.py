@@ -20,6 +20,9 @@ from pathlib import Path
 SCHEMA = 1
 MAX_AGE = timedelta(hours=24)
 STATE_DIR = Path.home() / ".local" / "state" / "pr-release-gate"
+CI_MIRROR = Path(__file__).resolve().parent / "ci_mirror.py"
+# gh pr ready is refused unless GitHub's own checks for the PR head are all in this set.
+REMOTE_OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 KEY_PATH = STATE_DIR / "attestation.key"
 ENGINEERING_GATE = (
     Path.home() / ".claude" / "skills" / "engineering-requirements"
@@ -908,6 +911,61 @@ def persist_review_report(review_path: Path, head: str) -> Path:
     return stable_path
 
 
+def run_ci_mirror(root: Path, head: str) -> dict:
+    """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
+
+    Founder, 19/09/2026: PR #782 passed this gate's recorded tests and reached him red,
+    because the recorded tests were a subset of what GitHub runs. The subset was chosen by
+    the session; the mirror is derived from the workflows, so it cannot be chosen smaller.
+    """
+    report = STATE_DIR / "ci-mirror" / f"{head}.json"
+    proc = subprocess.run([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report)],
+                          capture_output=True, text=True)
+    sys.stdout.write(proc.stdout[-4000:])
+    if proc.returncode != 0 or not report.exists():
+        raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
+    data = json.loads(report.read_text())
+    if data.get("head_sha") != head or data.get("verdict") != "PASS":
+        raise ValueError(f"ci-mirror report does not show PASS for {head}")
+    return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+            "verdict": "PASS", "steps": len(data.get("results", []))}
+
+
+def check_ci_mirror(receipt: dict, head: str) -> None:
+    mirror = receipt.get("ci_mirror") or {}
+    path = Path(str(mirror.get("report_path", "")))
+    if not mirror or not path.is_file():
+        raise ValueError("receipt has no ci-mirror PASS (every GitHub PR check run locally); re-issue it")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != mirror.get("report_sha256"):
+        raise ValueError("ci-mirror report changed after the receipt was issued")
+    data = json.loads(path.read_text())
+    if data.get("head_sha") != head or data.get("verdict") != "PASS":
+        raise ValueError("ci-mirror report is not a PASS for this head")
+
+
+def remote_checks_problems(command: str, cwd: str) -> list[str]:
+    """For a ready action: GitHub's own checks on the PR head must all be finished and green."""
+    tokens = next((t for t in shell_segments(command) if gh_pr_action(t) == "ready"), [])
+    after = tokens[tokens.index("ready") + 1:] if "ready" in tokens else []
+    target = next((t for t in after if not t.startswith("-")), "")
+    args = ["gh", "pr", "view", *([target] if target else []), "--json", "headRefOid,statusCheckRollup"]
+    proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        return [f"could not read the PR's GitHub checks: {proc.stderr.strip()[:200]}"]
+    data = json.loads(proc.stdout)
+    local_head = run_git("rev-parse", "HEAD", cwd=Path(cwd))
+    problems = [] if data.get("headRefOid") == local_head else [
+        f"PR head {str(data.get('headRefOid', ''))[:12]} is not local HEAD {local_head[:12]}"]
+    rollup = data.get("statusCheckRollup") or []
+    if not rollup:
+        problems.append("GitHub reports no checks yet for this head; wait for them")
+    for check in rollup:
+        state = (check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
+        if state not in REMOTE_OK:
+            problems.append(f"{check.get('name') or check.get('context')}: {state or 'PENDING'}")
+    return problems
+
+
 def issue(args: argparse.Namespace) -> int:
     root, head, base = repo_state()
     if not clean(root) or not has_content_delta(root, base, head):
@@ -924,6 +982,7 @@ def issue(args: argparse.Namespace) -> int:
     # ones this commit generates, not whatever the shell inherited.
     provision(root)
     run_tests(root, tests)
+    mirror = run_ci_mirror(root, head)
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
         raise ValueError("repo changed while verification was running; review is stale")
@@ -935,7 +994,7 @@ def issue(args: argparse.Namespace) -> int:
         "reviewer_session_id": review["reviewer_session_id"],
         "review_report_path": str(review_path),
         "review_report_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
-        "tests": tests, "issued_at": datetime.now(timezone.utc).isoformat(),
+        "tests": tests, "ci_mirror": mirror, "issued_at": datetime.now(timezone.utc).isoformat(),
     }
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
@@ -1072,6 +1131,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
     load_review(review_path, receipt["primary_agent"], base, head, root)
+    check_ci_mirror(receipt, head)
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
@@ -1163,7 +1223,13 @@ def hook() -> int:
             )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
-        return verify_receipt()
+        status = verify_receipt()
+        if status == 0 and "ready" in gh_actions:
+            problems = remote_checks_problems(command, str(target))
+            if problems:
+                raise ValueError("ready refused until every GitHub check on this head is green: "
+                                 + "; ".join(problems[:8]))
+        return status
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2

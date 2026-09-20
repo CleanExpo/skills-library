@@ -44,6 +44,15 @@ because implementation stopped.
    **Complete when:** provisioning exits zero and every required local command exits zero on
    the candidate HEAD.
 
+   **Then mirror GitHub, not a subset of it** (founder, 19/09/2026, after #782 reached him red
+   behind "26/26 green"): `python3 scripts/ci_mirror.py --repo <worktree>` runs every step of
+   every `pull_request` workflow whose paths match the change, with `services:` containers
+   started in Docker. A step that cannot run locally FAILs unless it is exempted with a reason
+   in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
+   `issue` runs it and binds the PASS into the receipt, `verify` refuses a receipt without it,
+   and `gh pr ready` is refused until GitHub's own checks on the head are all green. Phill gets
+   a PR link only after that, never while checks are pending.
+
 4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
    agent or its subagents. **Codex is one option, not the requirement.** Pick in this order:
 

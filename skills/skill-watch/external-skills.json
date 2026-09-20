@@ -1,0 +1,101 @@
+{
+  "_about": "Everything in this estate that came from outside Claude Code itself. skill_watch.py checks each entry daily. Update a pin ONLY after a human-reviewed upgrade, with `skill_watch.py pin <name>`.",
+  "cli": {
+    "name": "claude-code",
+    "npm": "@anthropic-ai/claude-code",
+    "reviewed_version": "2.1.274"
+  },
+  "skills": [
+    {
+      "name": "mattpocock",
+      "repo": "https://github.com/mattpocock/skills",
+      "path": "skills",
+      "pinned_sha": "74ca5fe077456a0b3b2f5310cf9430999fd0b5fd",
+      "installed": "2026-09-18",
+      "vault": true,
+      "exclude": [
+        "in-progress",
+        "misc/git-guardrails-claude-code",
+        "engineering/wizard"
+      ],
+      "review": "Subagent read all 38 SKILL.md, references, agents/openai.yaml, 4 scripts, plugin manifests (18/09/2026): no prompt injection, no hooks, no permission bypass. Excluded: in-progress/ (drafts), git-guardrails (edits settings.json + installs a hook), wizard (pastes secrets into plaintext .env, breaks credential-custody). NEVER run scripts/link-skills.sh (rm -rf over same-name local skills, line 56). 9 names collide with local adapted copies (grill-me, grilling, wayfinder, domain-modeling, grill-with-docs, implement, prototype, research, setup-matt-pocock-skills): local wins, checkout is refused for those."
+    },
+    {
+      "name": "skill-router-lib",
+      "repo": "https://github.com/sorcerai/skill-router",
+      "path": "lib.mjs",
+      "pinned_sha": "4d999f8983c9b763cf8e921780d77492cc95dc85",
+      "installed": "2026-09-18",
+      "review": "Vendored unchanged as skills/skill-selector/scripts/vendor/skill-router/lib.mjs (MIT, sha256 72fc3a01...). Read in full 18/09/2026: filesystem reads only, no network, no exec. Its server.mjs / install.mjs are NOT vendored.",
+      "installed_path": "skills/skill-selector/scripts/vendor/skill-router/lib.mjs"
+    },
+    {
+      "name": "swiftui-liquid-glass",
+      "repo": "https://github.com/FloWritesCode/fwc-swiftui-skills",
+      "path": "skills/swiftui-liquid-glass",
+      "pinned_sha": "c2454e6948175e25e61c107c6dc7ebf03e291dfe",
+      "installed": "2026-09-17",
+      "review": "Markdown only, no scripts or hooks (subagent review 17/09/2026)"
+    },
+    {
+      "name": "swiftui-iphone-duo",
+      "repo": "https://github.com/FloWritesCode/fwc-swiftui-skills",
+      "path": "skills/swiftui-iphone-duo",
+      "pinned_sha": "c2454e6948175e25e61c107c6dc7ebf03e291dfe",
+      "installed": "2026-09-17",
+      "review": "Markdown only, no scripts or hooks (subagent review 17/09/2026)"
+    },
+    {
+      "name": "impeccable",
+      "repo": "https://github.com/pbakaus/impeccable",
+      "path": null,
+      "pinned_sha": "f2049c2b76383b444bf30cd6184f7d49a6c580d1",
+      "installed": "2026-07-14",
+      "review": "v3.9.1, provenance in its SKILL.md; local copy is adapted, so upstream changes need a manual merge"
+    },
+    {
+      "name": "agent-browser",
+      "npm": "agent-browser",
+      "pinned_version": "0.38.1",
+      "installed": "unknown",
+      "review": "stub skill; real content is served by the CLI and matches the installed version"
+    },
+    {
+      "name": "reticle-verify",
+      "npm": "@reticlehq/server",
+      "pinned_version": "2.14.0",
+      "installed": "2026-09-17",
+      "review": "our skill; depends on this Reticle version (flow format, unadvertised tools). Re-run the gate self-test after any upgrade"
+    }
+  ],
+  "watchlist": [
+    {
+      "repo": "https://github.com/edonadei/caliper",
+      "why": "skill context-cost and redundancy measurement (review 17/09/2026 in progress)"
+    },
+    {
+      "repo": "https://github.com/dmmulroy/anti-slop",
+      "why": "declined for ~/.claude 17/09/2026: TS/JS Oxlint rules, not writing. Candidate per-repo linter via PR"
+    },
+    {
+      "repo": "https://github.com/JayPokale/Chisle",
+      "why": "declined 17/09/2026: do not install its hooks"
+    },
+    {
+      "repo": "https://github.com/chrisbanes/skills",
+      "why": "Android skills candidate"
+    },
+    {
+      "repo": "https://github.com/skydoves/compose-performance-skills",
+      "why": "Jetpack Compose performance candidate"
+    },
+    {
+      "repo": "https://github.com/reticlehq/reticle",
+      "why": "upstream of reticle-verify"
+    },
+    {
+      "repo": "https://github.com/anthropics/skills",
+      "why": "official skills; a new official skill can make one of ours redundant"
+    }
+  ]
+}

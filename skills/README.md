@@ -81,6 +81,8 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [impeccable](impeccable/SKILL.md) — Frontend design skill (pbakaus/impeccable v3.9.1): 23 `/impeccable` sub-commands (init, craft, shape, audit, critique, polish, bolder, quieter, animate, live…), 46 deterministic anti-pattern detector rules, live browser variant iteration. Third-party; provenance in SKILL.md. Supersedes design-audit's 24-rule detector.
 - [creative-director](creative-director/SKILL.md) — Use when someone asks to build, design, make, create, or generate any deliverable from a short prompt — a deck, web page, report, poster, campaign, brand look, prototype — especially when underspecified. Grills the gaps, routes to specialists, runs a polish gate.
 - [image-reference-research](image-reference-research/SKILL.md) — Build a rights-aware industry image REFERENCE library (research only — never republish) to design ORIGINAL images from. Query-expanded discovery via Exa/Firecrawl/Apify.
+- [swiftui-liquid-glass](swiftui-liquid-glass/SKILL.md) — iOS 26+ Liquid Glass in SwiftUI: build, convert and review glass surfaces. Third-party (FloWritesCode/fwc-swiftui-skills @ c2454e69, MIT), reviewed 17/09/2026: Markdown only, no scripts.
+- [swiftui-iphone-duo](swiftui-iphone-duo/SKILL.md) — Adaptive SwiftUI layouts for any window size and the foldable iPhone Duo (hinge, outer display). Same source and review as above.
 - [mobbin-ui-patterns](mobbin-ui-patterns/SKILL.md) — Production UI patterns before invented ones: pulls 2–3 Mobbin comparables for the screen's job, emits a cited ui-reference brief, grows the vault library. Founder directive 2026-07-13: fires before ANY UI build.
 - [design-system](design-system/SKILL.md) — Design stack orchestrator for Pi-CEO. Routes UI work to the correct specialist skill (design-intelligence…
 - [design-intelligence](design-intelligence/SKILL.md) — Master design context skill. Reads/writes DESIGN.md, references 66 brand archetypes from getdesign.md…
@@ -234,6 +236,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [resume-from-handoff](resume-from-handoff/SKILL.md) — Resume work from a session handoff. Reads the latest handoff, verifies current repo state against it, reconciles any…
 
 ## Launch & Ship
+- [reticle-verify](reticle-verify/SKILL.md) — Drives the running dev app with Reticle (HTTP, no global MCP) and gives donectl a gate command: exit 0 PROVEN, 1 FAILED/UNBOUND/GATE_BLIND, 2 UNPROVEN. Self-test plants an impossible check. Built 17/09/2026 on CARSI.
 - [launch-charter](launch-charter/SKILL.md) — The immutable governance charter every autonomous launch agent loads FIRST.
 - [launch-project-audit](launch-project-audit/SKILL.md) — Scan the codebase and produce a plain-English map of every feature — what's built, stubbed, orphaned…
 - [launch-review](launch-review/SKILL.md) — Aggregate the repo's existing audit skills into ONE prioritized launch-readiness report through four lenses — PM…
@@ -303,6 +306,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [weekly-enhancement-loop](weekly-enhancement-loop/SKILL.md) — Weekly cross-repo self-improvement loop. Every Monday 02:00 AEST it applies the 8-Claude-Loops method (INGEST / BUILD / COMPOUND + North Star) across every repo in .harness/projects.
 
 ## Meta / Authoring
+- [skill-watch](skill-watch/SKILL.md) — Daily 06:17 check of outside skills/tools (pinned SHA or npm version), context budget via `claude plugin details`, and unreviewed Claude Code releases; optional bounded model review. Registry: `external-skills.json`. Built 17/09/2026.
 - [skill-authoring-standard](skill-authoring-standard/SKILL.md) — Design or review any skill to the Library standard — frontmatter, structure, steering, and pruning.
 - [nexus](nexus/SKILL.md) — Master-orchestrator command. Type /nexus <goal> to have the estate's best minds work a goal end-to-end — frame it…
 - [meta-curator](meta-curator/SKILL.md) — Skill self-authoring agent. Reads .harness/lessons.jsonl (weekly) and merged-PR diffs (daily), proposes new SKILL.md…

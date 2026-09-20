@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""lane-status — fetch CURRENT review-lane and quota truth. Never read from memory.
+
+Every number this prints is fetched at run time. Nothing here is cached, and no
+memory file should ever restate a value it produces: a quota date, a credit
+balance and a lane's health all change without anyone editing a note.
+
+Usage:
+  lane-status            # table of every review lane's live state
+  lane-status --json     # same, machine readable
+
+Secrets are resolved programmatically and NEVER printed.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+HERMES = pathlib.Path.home() / ".hermes" / ".env"
+GATE = pathlib.Path.home() / ".claude" / "skills" / "pr-release-gate" / "scripts"
+
+
+def _secret(name: str) -> str | None:
+    """Resolve a key from the env then ~/.hermes/.env. Returns it for USE, never to print."""
+    if os.environ.get(name):
+        return os.environ[name]
+    if not HERMES.exists():
+        return None
+    try:
+        for line in HERMES.read_text().splitlines():
+            line = line.strip()
+            if line.startswith(f"{name}="):
+                return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        return None
+    return None
+
+
+def codex_state() -> tuple[str, str]:
+    """Token expiry from ~/.codex/auth.json. 'Logged in' output is not a liveness check."""
+    auth = pathlib.Path.home() / ".codex" / "auth.json"
+    if not auth.exists():
+        return "UNKNOWN", "no ~/.codex/auth.json"
+    try:
+        # access_token is what the CLI presents. id_token lives about an hour and was
+        # read here until 19/09/2026, which reported a working lane as TOKEN EXPIRED.
+        tok = json.loads(auth.read_text()).get("tokens", {}).get("access_token", "")
+        if not tok:
+            return "UNKNOWN", "auth.json has no access_token"
+        body = tok.split(".")[1]
+        body += "=" * (-len(body) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(body)).get("exp")
+        if not exp:
+            return "UNKNOWN", "token has no exp claim"
+        import datetime as dt
+        when = dt.datetime.fromtimestamp(exp, dt.timezone.utc)
+        now = dt.datetime.now(dt.timezone.utc)
+        if when < now:
+            return "TOKEN EXPIRED", f"expired {when:%Y-%m-%d %H:%M}Z — run `codex login` (founder only)"
+        return "TOKEN OK", f"valid to {when:%Y-%m-%d %H:%M}Z (quota is separate; run the lane to learn it)"
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        return "UNKNOWN", f"could not decode: {type(exc).__name__}"
+
+
+def openrouter_state() -> tuple[str, str]:
+    """Live credit balance. The only honest source; a written-down figure is always stale."""
+    key = _secret("OPENROUTER_API_KEY")
+    if not key:
+        return "NO KEY", "OPENROUTER_API_KEY not in env or ~/.hermes/.env — run find-cred before calling it absent"
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/credits",
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            d = json.load(r).get("data", {})
+        total, used = float(d.get("total_credits", 0)), float(d.get("total_usage", 0))
+        left = total - used
+        state = "EXHAUSTED" if left < 1 else "OK"
+        return state, f"${left:,.2f} left (granted ${total:,.2f}, used ${used:,.2f})"
+    except urllib.error.HTTPError as e:
+        return "ERROR", f"HTTP {e.code}"
+    except Exception as exc:  # noqa: BLE001
+        return "ERROR", type(exc).__name__
+
+
+def cursor_state() -> tuple[str, str]:
+    """Control run in a neutral dir. Cursor can work globally and still refuse inside a repo."""
+    exe = pathlib.Path.home() / ".local" / "bin" / "cursor-agent"
+    if not exe.exists():
+        return "ABSENT", "cursor-agent not installed"
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        (pathlib.Path(td) / "probe.txt").write_text("ok\n")
+        try:
+            out = subprocess.run(
+                [str(exe), "--print", "--force", "--output-format", "text",
+                 "Read probe.txt and print its contents. Say BLOCKED if any tool is refused."],
+                cwd=td, capture_output=True, text=True, timeout=180,
+            ).stdout
+        except subprocess.TimeoutExpired:
+            return "TIMEOUT", "no answer in 180s"
+    if "BLOCKED" in out.upper():
+        return "BLOCKED", "refused tools even in a neutral dir"
+    if "ok" in out:
+        return "OK (neutral dir)", "works outside a repo; re-probe inside the target repo before trusting it"
+    return "UNCLEAR", out.strip()[:80]
+
+
+def lanes_registered() -> list[str]:
+    script = GATE / "independent_review.py"
+    if not script.exists():
+        return []
+    try:
+        out = subprocess.run([sys.executable, str(script), "--list-lanes"],
+                             capture_output=True, text=True, timeout=60).stdout
+    except subprocess.TimeoutExpired:
+        return []
+    return [ln.strip() for ln in out.splitlines() if ln.strip() and "credential" not in ln]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    rows = {
+        "cursor": cursor_state(),
+        "codex": codex_state(),
+        "openrouter": openrouter_state(),
+    }
+    if args.json:
+        print(json.dumps({k: {"state": v[0], "detail": v[1]} for k, v in rows.items()}, indent=2))
+        return 0
+
+    print("Review-lane status — fetched now, valid only now\n")
+    width = max(len(k) for k in rows)
+    for name, (state, detail) in rows.items():
+        print(f"  {name:<{width}}  {state:<16}  {detail}")
+    reg = lanes_registered()
+    if reg:
+        print("\nRegistered lanes and credential resolution:")
+        for line in reg:
+            print("  " + line)
+    print("\ngemini is registered but cannot discharge `mutation-control` — it has no shell.")
+    print("Confirm that by reading its rejection, not by trusting this line.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

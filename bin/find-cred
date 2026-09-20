@@ -1,0 +1,622 @@
+#!/usr/bin/env python3
+"""find-cred - one command that sweeps EVERY credential store in the estate.
+
+    find-cred grok            where could an xAI key be?
+    find-cred anthropic --live   ...and does it actually work?
+    find-cred --list          which services this tool knows
+
+Why it exists: an agent that checks three .env files and reports "no key exists"
+produces a false negative that quietly kills the task. This checks every store in
+one pass and - the part that matters - reports a store that FAILED as failed, never
+as a store that was searched and came back empty.
+
+Exit codes:  0 every source searched cleanly   2 a source could not be searched
+A non-zero exit means the sweep is INCOMPLETE. Never read it as "not found".
+
+It never prints a value character. Names, lengths and liveness only.
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+HOME = Path.home()
+OP = "/Users/phillmcgurk/.local/bin/op"
+GH = "/Users/phillmcgurk/.local/bin/gh"
+PLACEHOLDER = re.compile(
+    r"^(your|my|xxx+|changeme|replace|todo|placeholder|<.*>|\.\.\.|sk-xxx|example)", re.I
+)
+
+# service -> (aliases, name tokens, key-shape regex, liveness probe)
+SERVICES: dict[str, dict] = {
+    "anthropic": {"alias": ["claude", "claude-code"], "tokens": ["anthropic", "claude"],
+                  "shape": r"^sk-ant-", "probe": ("https://api.anthropic.com/v1/models",
+                  lambda k: {"x-api-key": k, "anthropic-version": "2023-06-01"})},
+    "openai": {"alias": ["gpt", "chatgpt", "codex"], "tokens": ["openai", "codex", "chatgpt"],
+               "shape": r"^sk-(proj-|svcacct-)", "probe": ("https://api.openai.com/v1/models",
+               lambda k: {"Authorization": f"Bearer {k}"})},
+    "xai": {"alias": ["grok"], "tokens": ["xai", "grok"], "shape": r"^xai-",
+            "probe": ("https://api.x.ai/v1/models", lambda k: {"Authorization": f"Bearer {k}"})},
+    "deepseek": {"alias": [], "tokens": ["deepseek"], "shape": r"^sk-[a-f0-9]{32}$",
+                 "probe": ("https://api.deepseek.com/models",
+                 lambda k: {"Authorization": f"Bearer {k}"})},
+    "openrouter": {"alias": [], "tokens": ["openrouter", "open_router"], "shape": r"^sk-or-v1-",
+                   "probe": ("https://openrouter.ai/api/v1/key",
+                   lambda k: {"Authorization": f"Bearer {k}"})},
+    "gemini": {"alias": ["google", "googleai"], "tokens": ["gemini", "google_ai", "googleai"],
+               "shape": r"^AIza[A-Za-z0-9_\-]{30,}", "probe": (
+               "https://generativelanguage.googleapis.com/v1beta/models?key={key}", None)},
+    "minimax": {"alias": [], "tokens": ["minimax"], "shape": r"^eyJ[A-Za-z0-9_\-]{10,}\.",
+                "probe": None},
+    "groq": {"alias": [], "tokens": ["groq"], "shape": r"^gsk_",
+             "probe": ("https://api.groq.com/openai/v1/models",
+             lambda k: {"Authorization": f"Bearer {k}"})},
+    "perplexity": {"alias": ["pplx"], "tokens": ["perplexity", "pplx"], "shape": r"^pplx-",
+                   "probe": ("https://api.perplexity.ai/chat/completions",
+                   lambda k: {"Authorization": f"Bearer {k}"})},
+    "elevenlabs": {"alias": ["11labs"], "tokens": ["elevenlabs", "eleven_labs"],
+                   "shape": r"^sk_[a-f0-9]{40,}", "probe": ("https://api.elevenlabs.io/v1/user",
+                   lambda k: {"xi-api-key": k})},
+    "heygen": {"alias": [], "tokens": ["heygen"], "shape": None,
+               "probe": ("https://api.heygen.com/v2/user/remaining_quota",
+               lambda k: {"X-Api-Key": k})},
+    "cursor": {"alias": [], "tokens": ["cursor"], "shape": None, "probe": None},
+    "mistral": {"alias": [], "tokens": ["mistral"], "shape": None, "probe": None},
+    "cohere": {"alias": [], "tokens": ["cohere"], "shape": None, "probe": None},
+    "together": {"alias": [], "tokens": ["together"], "shape": None, "probe": None},
+    "huggingface": {"alias": ["hf"], "tokens": ["huggingface", "hf_token"], "shape": r"^hf_",
+                    "probe": None},
+    "replicate": {"alias": [], "tokens": ["replicate"], "shape": r"^r8_", "probe": None},
+    "hermes": {"alias": ["nous"], "tokens": ["hermes", "nous"], "shape": None, "probe": None},
+}
+
+SKIP_DIRS = {"Library", "node_modules", ".git", ".venv", "venv", ".Trash", "Applications",
+             ".npm", ".cache", "site-packages", ".next", "dist", "build", ".pnpm-store"}
+
+
+def resolve(service: str) -> str | None:
+    s = service.lower().replace("-", "").replace("_", "")
+    for name, spec in SERVICES.items():
+        if s == name or s in [a.replace("-", "") for a in spec["alias"]]:
+            return name
+    return None
+
+
+def state_of(value: str) -> str:
+    v = (value or "").strip().strip("'\"")
+    if not v:
+        return "EMPTY"
+    if PLACEHOLDER.match(v):
+        return "PLACEHOLDER"
+    return f"POPULATED(len={len(v)})"
+
+
+# Not every vendor says 401 for a bad key. xAI answers 400 "Incorrect API key
+# provided" and Gemini 400 "API key not valid" - reading those as merely "the endpoint
+# answered" would leave a dead key looking untested.
+INVALID_KEY = re.compile(
+    r"api key not valid|incorrect api key|invalid api key|api_key_invalid"
+    r"|unauthenticated|invalid authentication", re.I)
+
+
+def classify_http_error(code: int, body: str) -> str:
+    if code in (401, 403):
+        return f"DEAD({code})"
+    if INVALID_KEY.search(body or ""):
+        return f"DEAD({code} rejected the key)"
+    return f"REACHED({code})"
+
+
+def matches(name: str, tokens: list[str]) -> bool:
+    n = name.lower()
+    return any(t in n for t in tokens)
+
+
+def cred_match(name: str, tokens: list[str]) -> bool:
+    """Named for this vendor AND named like a credential - so ANTHROPIC_MODEL and
+    ANTHROPIC_TEMPERATURE stop being reported as keys."""
+    return matches(name, tokens) and bool(CRED_NAME.search(name))
+
+
+# ---------------------------------------------------------------- sources
+# Each returns (hits, status). status "" means clean; anything else is a FAILURE
+# and the caller must never present the empty hit list as an absence.
+
+def src_environment(spec) -> tuple[list, str]:
+    hits = []
+    for key, val in os.environ.items():
+        if cred_match(key, spec["tokens"]):
+            hits.append(("env", "this shell", key, state_of(val)))
+    return hits, ""
+
+
+def env_files(base: Path = HOME) -> list[Path]:
+    found = []
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".vscode")]
+        if root.count(os.sep) - str(base).count(os.sep) > 6:
+            dirs[:] = []
+        for f in files:
+            if f.startswith(".env") or f.endswith(".env"):
+                found.append(Path(root) / f)
+    return found
+
+
+# A credential is named like one. Without this the sweep reports prose and model
+# settings (ANTHROPIC_MODEL, "Grok 4.3 truth-check") as if they were keys, and the
+# real answer drowns in noise.
+CRED_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|DSN|API)", re.I)
+EXAMPLE_FILE = re.compile(r"\.(example|sample|template|dist)$|\.env\.(example|sample|template)")
+SAFE_STORAGE = re.compile(r"Safe Storage$|Encryption$", re.I)
+
+
+def src_env_files(spec, base: Path = HOME) -> tuple[list, str]:
+    hits, errors = [], 0
+    for path in env_files(base):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            errors += 1
+            continue
+        example = bool(EXAMPLE_FILE.search(path.name))
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.replace("export ", "").strip()
+            if not key or " " in key or not CRED_NAME.search(key):
+                continue
+            if matches(key, spec["tokens"]):
+                state = "EXAMPLE-ONLY" if example else state_of(val)
+                hits.append(("file", str(path), key, state))
+    return hits, (f"{errors} files unreadable" if errors else "")
+
+
+def src_onepassword(spec) -> tuple[list, str]:
+    def op(args):
+        p = subprocess.run([OP, *args], capture_output=True, text=True, timeout=90)
+        return p.returncode, p.stdout, p.stderr
+
+    rc, out, err = op(["vault", "list", "--format", "json"])
+    if rc:
+        return [], f"op vault list failed: {err.strip()[:80]}"
+    vaults = [v["name"] for v in json.loads(out)]
+    jobs, listfail = [], []
+    for v in vaults:
+        rc, out, err = op(["item", "list", "--vault", v, "--format", "json"])
+        if rc:
+            listfail.append(v)
+            continue
+        jobs += [(v, i["id"], i.get("title", "")) for i in json.loads(out)]
+
+    shape = re.compile(spec["shape"]) if spec["shape"] else None
+    hits, getfail = [], 0
+
+    def fetch(job):
+        v, i, t = job
+        rc, out, _ = op(["item", "get", i, "--vault", v, "--format", "json"])
+        return v, t, (out if rc == 0 else None)
+
+    with cf.ThreadPoolExecutor(max_workers=6) as ex:
+        for v, title, out in ex.map(fetch, jobs):
+            if out is None:
+                getfail += 1
+                continue
+            item = json.loads(out)
+            for field in item.get("fields", []):
+                label = field.get("label") or field.get("id") or ""
+                val = field.get("value") or ""
+                by_name = matches(f"{title} {label}", spec["tokens"])
+                by_shape = bool(shape and val and shape.match(val.strip()))
+                if by_name or by_shape:
+                    how = "name+shape" if by_name and by_shape else ("shape" if by_shape else "name")
+                    hits.append(("1password", f"{v} :: {title}",
+                                 f"{label} [{how}]", state_of(val)))
+    problems = []
+    if listfail:
+        problems.append(f"could not list vaults {listfail}")
+    if getfail:
+        problems.append(f"{getfail}/{len(jobs)} items unreadable")
+    return hits, "; ".join(problems)
+
+
+def src_keychain(spec) -> tuple[list, str]:
+    p = subprocess.run(["security", "dump-keychain"], capture_output=True, text=True, timeout=60)
+    if p.returncode:
+        return [], f"security dump-keychain failed: {p.stderr.strip()[:80]}"
+    hits, current = [], None
+    for line in p.stdout.splitlines():
+        line = line.strip()
+        if line.startswith('"svce"') or line.startswith('"srvr"'):
+            current = line.split("=", 1)[-1].strip().strip('"')
+        elif line.startswith('"acct"') and current and matches(current, spec["tokens"]):
+            acct = line.split("=", 1)[-1].strip().strip('"')
+            # "<App> Safe Storage" is the Chromium/Electron local-encryption key every
+            # desktop app writes. It is NOT an API credential, and counting it as one
+            # told the founder he had a Grok key when he has none.
+            state = ("APP-LOCAL(desktop app encryption, not an API key)"
+                     if SAFE_STORAGE.search(current) else "POPULATED(len=?)")
+            hits.append(("keychain", current, acct, state))
+            current = None
+    return hits, ""
+
+
+def src_github(spec) -> tuple[list, str]:
+    p = subprocess.run([GH, "repo", "list", "--limit", "60", "--json", "nameWithOwner"],
+                       capture_output=True, text=True, timeout=90)
+    if p.returncode:
+        return [], f"gh repo list failed: {p.stderr.strip()[:80]}"
+    repos = [r["nameWithOwner"] for r in json.loads(p.stdout)]
+    hits, failed = [], 0
+
+    def secrets(repo):
+        q = subprocess.run([GH, "secret", "list", "--repo", repo], capture_output=True,
+                           text=True, timeout=60)
+        return repo, (q.stdout if q.returncode == 0 else None)
+
+    with cf.ThreadPoolExecutor(max_workers=8) as ex:
+        for repo, out in ex.map(secrets, repos):
+            if out is None:
+                failed += 1
+                continue
+            for line in out.splitlines():
+                name = line.split("\t")[0].strip()
+                if name and cred_match(name, spec["tokens"]):
+                    hits.append(("github", repo, name, "POPULATED(value not readable)"))
+    return hits, (f"{failed}/{len(repos)} repos unreadable" if failed else "")
+
+
+def vercel_token() -> tuple[str | None, str]:
+    """The CLI stores auth in a different place per platform; also honour the env."""
+    if os.environ.get("VERCEL_TOKEN"):
+        return os.environ["VERCEL_TOKEN"], ""
+    for env_file in (HOME / ".hermes/.env", HOME / ".env.local"):
+        if not env_file.is_file():
+            continue
+        for line in env_file.read_text(errors="replace").splitlines():
+            key, _, val = line.strip().partition("=")
+            if key.replace("export ", "").strip() == "VERCEL_TOKEN" and val.strip():
+                return val.strip().strip("'\""), ""
+    for auth in (HOME / "Library/Application Support/com.vercel.cli/auth.json",
+                 HOME / ".local/share/com.vercel.cli/auth.json",
+                 HOME / ".config/com.vercel.cli/auth.json"):
+        if not auth.is_file():
+            continue
+        try:
+            token = json.loads(auth.read_text()).get("token")
+        except (OSError, json.JSONDecodeError) as exc:
+            return None, f"{auth} unreadable: {exc}"
+        if token:
+            return token, ""
+    return None, "no vercel token in env, ~/.hermes/.env, ~/.env.local or the CLI auth files"
+
+
+def src_vercel(spec) -> tuple[list, str]:
+    token, why = vercel_token()
+    if not token:
+        return [], why
+
+    def api(path):
+        req = urllib.request.Request(f"https://api.vercel.com{path}",
+                                     headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+
+    try:
+        teams = [t["id"] for t in api("/v2/teams").get("teams", [])]
+    except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        return [], f"vercel API unreachable: {exc}"
+    hits, failed = [], 0
+    for team in teams or [None]:
+        suffix = f"?teamId={team}&limit=100" if team else "?limit=100"
+        try:
+            projects = api(f"/v9/projects{suffix}").get("projects", [])
+        except (urllib.error.URLError, OSError, json.JSONDecodeError):
+            failed += 1
+            continue
+        for proj in projects:
+            tq = f"?teamId={team}" if team else ""
+            try:
+                envs = api(f"/v9/projects/{proj['id']}/env{tq}").get("envs", [])
+            except (urllib.error.URLError, OSError, json.JSONDecodeError):
+                failed += 1
+                continue
+            for env in envs:
+                if cred_match(env.get("key", ""), spec["tokens"]):
+                    hits.append(("vercel", proj["name"], env["key"],
+                                 "POPULATED(value not readable)"))
+    return hits, (f"{failed} project queries failed" if failed else "")
+
+
+def src_connections(spec) -> tuple[list, str]:
+    path = HOME / ".claude/skills/library/connections.md"
+    if not path.is_file():
+        return [], f"missing {path}"
+    hits = []
+    for num, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        if matches(line, spec["tokens"]) and re.search(r"KEY|TOKEN|SECRET|\.env|op://", line):
+            hits.append(("connections.md", f"line {num}", line.strip()[:90], "DOCUMENTED"))
+    return hits, ""
+
+
+# A Max / monthly subscription is NOT an API key. It is a login the vendor's own CLI
+# or app stores for itself - `~/.codex/auth.json`, `~/.claude/.credentials.json`, a
+# Keychain token - and it never appears in a .env file. Looking only for keys means
+# reporting "no credential" for an account that is signed in and working.
+ACCOUNTS: dict[str, list[tuple[str, str]]] = {
+    "anthropic": [("cli", "claude"), ("file", "~/.claude/.credentials.json"),
+                  ("keychain", "Claude Code-credentials")],
+    "openai": [("cli", "codex"), ("file", "~/.codex/auth.json"),
+               ("keychain", "Codex Safe Storage")],
+    "cursor": [("cli", "cursor-agent"), ("keychain", "cursor-access-token")],
+    "gemini": [("cli", "gemini")],
+    # No Keychain entry for xai: "Grok Bot Safe Storage" is the desktop app's own
+    # encryption, not a login. Listing it would imply a Grok account exists.
+    "xai": [("cli", "grok")],
+    "deepseek": [("cli", "deepseek")],
+}
+
+
+def _jwt_exp(token: str) -> int | None:
+    """Expiry second from a JWT payload. Never returns or logs the token itself."""
+    parts = token.split(".")
+    if len(parts) < 2:
+        return None
+    import base64
+    body = parts[1]
+    try:
+        raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+        return json.loads(raw).get("exp")
+    except (ValueError, json.JSONDecodeError):
+        return None
+
+
+def login_expiry(path: Path) -> str:
+    """When does this stored login die? CLAUDE.md: a CLI can report 'logged in' on a
+    dead token, so read the expiry rather than trusting the status line."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return ""
+    stack, exp = [data], None
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, val in node.items():
+                if key in ("expires_at", "expiresAt", "exp") and isinstance(val, (int, float)):
+                    exp = max(exp or 0, int(val / 1000 if val > 1e11 else val))
+                elif isinstance(val, str) and val.startswith("eyJ"):
+                    found = _jwt_exp(val)
+                    if found:
+                        exp = max(exp or 0, int(found))
+                elif isinstance(val, (dict, list)):
+                    stack.append(val)
+        elif isinstance(node, list):
+            stack.extend(node)
+    if not exp:
+        return ""
+    when = datetime.fromtimestamp(exp, tz=timezone.utc)
+    alive = "valid until" if when > datetime.now(timezone.utc) else "EXPIRED"
+    return f", {alive} {when.strftime('%d/%m/%Y %H:%M')}Z"
+
+
+def src_accounts(spec) -> tuple[list, str]:
+    hits = []
+    for kind, name in ACCOUNTS.get(spec.get("_service", ""), []):
+        if kind == "cli":
+            found = shutil.which(name)
+            hits.append(("account", f"{name} CLI", "sign-in client",
+                         f"INSTALLED({found})" if found else "NOT INSTALLED"))
+        elif kind == "file":
+            path = Path(name).expanduser()
+            state = (f"SIGNED IN({path.stat().st_size} bytes{login_expiry(path)})"
+                     if path.is_file() else "NO LOGIN STORED")
+            hits.append(("account", str(path), "login store", state))
+        elif kind == "keychain":
+            found = subprocess.run(["security", "find-generic-password", "-s", name],
+                                   capture_output=True, text=True, timeout=30).returncode == 0
+            hits.append(("account", f"Keychain: {name}", "login store",
+                         "PRESENT" if found else "NOT PRESENT"))
+    return hits, ""
+
+
+SOURCES = [("subscription logins", src_accounts),
+           ("environment", src_environment), ("env files", src_env_files),
+           ("1password", src_onepassword), ("keychain", src_keychain),
+           ("github secrets", src_github), ("vercel env", src_vercel),
+           ("connections.md", src_connections)]
+
+
+# ---------------------------------------------------------------- liveness
+def probe(service: str, getter) -> str:
+    """Test a key without any human or model seeing it. getter() returns the value."""
+    spec = SERVICES[service]
+    if not spec["probe"]:
+        return "UNTESTED(no probe)"
+    url, headers = spec["probe"]
+    try:
+        key = getter()
+    except Exception as exc:  # noqa: BLE001 - any read failure is reported, never hidden
+        return f"UNTESTED(read failed: {type(exc).__name__})"
+    if not key:
+        return "UNTESTED(empty)"
+    url = url.replace("{key}", key)
+    req = urllib.request.Request(url, headers=headers(key) if headers else {})
+    if service == "perplexity":
+        req.data = json.dumps({"model": "sonar", "messages":
+                               [{"role": "user", "content": "hi"}]}).encode()
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            return f"LIVE({r.status})"
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(2048).decode("utf-8", errors="replace")
+        except OSError:
+            body = ""
+        return classify_http_error(exc.code, body)
+    except (urllib.error.URLError, OSError) as exc:
+        return f"UNTESTED(network: {exc})"
+
+
+def op_getter(reference: str):
+    def get():
+        p = subprocess.run([OP, "read", reference], capture_output=True, text=True, timeout=60)
+        if p.returncode:
+            raise RuntimeError(p.stderr.strip()[:60])
+        return p.stdout.strip()
+    return get
+
+
+def file_getter(path: str, key: str):
+    def get():
+        for line in Path(path).read_text(errors="replace").splitlines():
+            head, _, val = line.strip().partition("=")
+            if head.replace("export ", "").strip() == key:
+                return val.strip().strip("'\"")
+        raise RuntimeError("key vanished from file")
+    return get
+
+
+def run_liveness(service: str, hits: list) -> dict:
+    """Probe every readable location. Returns {location: verdict}."""
+    results = {}
+    for store, location, name, state in hits:
+        if not state.startswith("POPULATED") or "not readable" in state:
+            continue
+        clean = name.split(" [")[0]
+        if store == "file":
+            results[f"{location} :: {clean}"] = probe(service, file_getter(location, clean))
+        elif store == "1password":
+            vault, _, title = location.partition(" :: ")
+            ref = f"op://{vault}/{title}/{clean}"
+            results[f"{location} :: {clean}"] = probe(service, op_getter(ref))
+    return results
+
+
+FAKE_KEY = "sk-not-a-real-key-000000000000000000000000000000"
+
+
+def selftest() -> int:
+    """Prove every liveness probe is wired BEFORE a real key exists.
+
+    A vendor we have no key for (xAI, DeepSeek) has never had its probe exercised.
+    Sending a deliberately invalid key must produce a clean 401/403 - that proves the
+    URL, the auth header and the request shape are right, so the day a real key lands
+    the verdict can be trusted. An endpoint that 404s or times out is a broken probe
+    wearing the same 'UNTESTED' label as a missing key.
+    """
+    print("\n  Probe self-test - a fake key must be REJECTED (401/403).\n")
+    ok, broken = 0, []
+    for service in sorted(SERVICES):
+        if not SERVICES[service]["probe"]:
+            print(f"  {service:<12} no probe defined            - liveness unavailable")
+            continue
+        verdict = probe(service, lambda: FAKE_KEY)
+        if verdict.startswith("DEAD"):
+            ok += 1
+            note = "probe wired - a real key will give a trustworthy verdict"
+        elif verdict.startswith(("REACHED", "LIVE")):
+            ok += 1
+            note = "endpoint answered; auth shape may need a real key to confirm"
+        else:
+            broken.append(service)
+            note = "BROKEN - endpoint unreachable or wrong"
+        print(f"  {service:<12} {verdict:<26} - {note}")
+    print(f"\n  {ok} probe(s) confirmed reachable, {len(broken)} broken"
+          + (f": {broken}" if broken else ""))
+    return 1 if broken else 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="Sweep every credential store for one service.")
+    ap.add_argument("service", nargs="?", help="grok, anthropic, openai, deepseek ...")
+    ap.add_argument("--selftest", action="store_true",
+                    help="prove every liveness probe works, without needing a real key")
+    ap.add_argument("--live", action="store_true", help="test each key it can read")
+    ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--all", action="store_true", help="include empty and example-only rows")
+    ap.add_argument("--list", action="store_true", help="list known services")
+    args = ap.parse_args(argv)
+
+    if args.selftest:
+        return selftest()
+
+    if args.list or not args.service:
+        for name, spec in sorted(SERVICES.items()):
+            alias = f"  (also: {', '.join(spec['alias'])})" if spec["alias"] else ""
+            print(f"{name}{alias}")
+        return 0
+
+    service = resolve(args.service)
+    if not service:
+        print(f"unknown service '{args.service}' - run --list", file=sys.stderr)
+        return 2
+    spec = {**SERVICES[service], "_service": service}
+
+    all_hits, failures = [], []
+    for label, fn in SOURCES:
+        try:
+            hits, status = fn(spec)
+        except Exception as exc:  # noqa: BLE001 - a crashed source is a FAILED source
+            hits, status = [], f"{type(exc).__name__}: {exc}"
+        for hit in hits:
+            if hit not in all_hits:  # the same key copied across 40 worktrees is one fact
+                all_hits.append(hit)
+        if status:
+            failures.append((label, status))
+
+    live = run_liveness(service, all_hits) if args.live else {}
+
+    if args.json:
+        print(json.dumps({"service": service, "complete": not failures,
+                          "hits": [dict(zip(("store", "location", "name", "state"), h))
+                                   for h in all_hits],
+                          "liveness": live,
+                          "failed_sources": dict(failures)}, indent=2))
+        return 2 if failures else 0
+
+    real = [h for h in all_hits if h[3].startswith("POPULATED")]
+    example = [h for h in all_hits if h[3] == "EXAMPLE-ONLY"]
+    blank = [h for h in all_hits if h[3] in ("EMPTY", "PLACEHOLDER")]
+    other = [h for h in all_hits if h not in real and h not in example and h not in blank]
+    shown = real + other + (example + blank if args.all else [])
+
+    print(f"\n  {service.upper()} - searched {len(SOURCES)} stores")
+    print(f"  {len(real)} real · {len(example)} example-only · {len(blank)} empty/placeholder"
+          + ("" if args.all else "   (--all to see them)") + "\n")
+    if shown:
+        width = min(max(len(h[1]) for h in shown), 70)
+        for store, location, name, state in sorted(shown):
+            line = f"  {store:<12} {location[-width:]:<{width}}  {name}  {state}"
+            verdict = live.get(f"{location} :: {name.split(' [')[0]}")
+            print(line + (f"  -> {verdict}" if verdict else ""))
+    elif not all_hits:
+        print("  no matching credential in any store that was searched")
+    else:
+        print("  nothing real - only examples and blanks (--all to list them)")
+
+    if failures:
+        print(f"\n  INCOMPLETE - {len(failures)} store(s) could NOT be searched:")
+        for label, status in failures:
+            print(f"    {label}: {status}")
+        print("  Do not read this as 'the key does not exist'.")
+        return 2
+    print(f"\n  COMPLETE - all {len(SOURCES)} stores searched. "
+          f"{len(real)} location(s) hold a real {service} credential.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

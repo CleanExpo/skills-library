@@ -207,3 +207,16 @@ watchdog/*.pyc
 # is negated.
 !fence/
 !fence/notify.py
+
+# Skill-installer scratch. Timestamp-named copies of whatever a skill install replaced;
+# 4.5 MB of them had accumulated by 20/09/2026. Deleted, and kept out of the repo: a
+# backup that syncs to every machine is not a backup, it is noise with a version number.
+skills/.trash/
+
+# Skills synced from claude.ai (10 MB, 332 files, carries its own manifest.json). It is a
+# copy of an upstream source, re-fetchable by the sync that wrote it, so tracking it here
+# would make this repo the second home of content that has a first one.
+skills/synced/
+
+# Hand-made "keep the old one just in case" copies. The old one is in git history.
+skills/**/*.pre-*

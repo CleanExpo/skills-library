@@ -526,12 +526,22 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
     key = resolve_secret("OPENROUTER_API_KEY")
     if not key:
         return False, "OPENROUTER_API_KEY not found in env or any known file"
-    # openai/gpt-5.6-sol is the MEASURED choice: 288 models were screened against
-    # confirmed-real defects on 2026-08-17 and it was the only usable one —
-    # 9/12 with zero false positives, ~$1/review. Free models scored 0-1/3 and 62
-    # of 288 flagged clean code as defective. Do not swap this for a cheaper model
-    # without re-running that false-positive control.
-    model = os.environ.get("PR_GATE_OPENROUTER_MODEL", "openai/gpt-5.6-sol")
+    # FREE MODELS ONLY (founder directive, 18/09/2026, restated 21/09/2026):
+    # OpenRouter is the free-model harness. This lane previously defaulted to the
+    # paid openai/gpt-5.6-sol (~$1/review) and on 21/09/2026 a release review hit
+    # HTTP 402 asking for credits. The default now comes from the measured `free`
+    # tier in swarm_tiers.json, and any model without the ":free" suffix is refused
+    # before a request is made, env override included. Paid OpenRouter is a founder
+    # spend decision, never a fallback.
+    try:
+        free_tier = json.loads(Path(__file__).with_name("swarm_tiers.json").read_text())
+        default_free = free_tier["tiers"]["free"]["models"][0]["id"]
+    except Exception as exc:  # noqa: BLE001 - no measured free model = no lane
+        return False, f"free tier unreadable in swarm_tiers.json: {exc}"
+    model = os.environ.get("PR_GATE_OPENROUTER_MODEL", default_free)
+    if not model.endswith(":free"):
+        return False, (f"refused paid OpenRouter model {model!r}: OpenRouter is the free-model "
+                       "harness only (founder directive); pick a ':free' model")
     diff_block, diff_note, coverage = _diff_block(workdir, base, head)
     if not diff_block:
         return False, diff_note

@@ -16,11 +16,12 @@
       "cost_usd": 0.0,
       "models": [
         {"id": "nex-agi/nex-n2.5-mini:free", "score": "3/4", "secs": 13.2, "cost": 0.0},
-        {"id": "inclusionai/ling-3.0-flash-sante:free", "score": "3/4", "secs": 18.3, "cost": 0.0},
         {"id": "dots-studio/dots-3-note-preview:free", "score": "3/4", "secs": 60.9, "cost": 0.0},
-        {"id": "deepseek/deepseek-v4-flash-0731:free", "score": "3/4", "secs": 90.1, "cost": 0.0},
-        {"id": "nvidia/nemotron-3.5-lightning:free", "score": "3/4", "secs": 223.4, "cost": 0.0}
+        {"id": "nvidia/nemotron-3.5-lightning:free", "score": "3/4", "secs": 223.4, "cost": 0.0},
+        {"id": "nvidia/nemotron-3-ultra-550b-a55b:free", "score": "unbenched", "secs": null, "cost": 0.0},
+        {"id": "poolside/laguna-s-2.1:free", "score": "unbenched", "secs": null, "cost": 0.0}
       ],
+      "note_2026_09_21": "deepseek-v4-flash-0731:free was delisted from OpenRouter free (404; absent from /api/v1/models on 21/09/2026). inclusionai/ling-3.0-flash-sante:free returned HTTP 400 on a real CCW-CRM review that day. Both were replaced by nemotron-3-ultra-550b-a55b:free and laguna-s-2.1:free, which each returned parseable reports on real CCW-CRM reviews on 21/09/2026. The replacements are NOT benched on swarm_bench_corpus.json; re-run swarm_bench.py to score them. Both nemotrons are one family, so this panel is four families, not five.",
       "note": "Five 3/4 scorers, five distinct families (nex-agi, inclusionai, dots-studio, deepseek, nvidia). Was two models in the August config; the free field has widened a long way since. openrouter/free ALSO scored 3/4 and is deliberately EXCLUDED - the August run recorded it returning a schema template instead of a report, which is a false green, and nothing since has disproved that."
     },
     "free_fast": {

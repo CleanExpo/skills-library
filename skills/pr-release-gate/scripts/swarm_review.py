@@ -46,6 +46,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 VERIFIER = pathlib.Path(__file__).with_name("verify_reviewer_citations.py")
@@ -423,7 +424,7 @@ def main() -> int:
             "not_reviewed": [],
         },
         "panel": panel,
-        "reviewed_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "reviewed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     # Any changed file no reviewer listed is declared unreviewed rather than assumed clean.
     seen = set(consensus["coverage"]["reviewed"])

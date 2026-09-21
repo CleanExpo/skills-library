@@ -60,6 +60,12 @@
       "job": "ci-summary",
       "step": "*",
       "reason": "Both steps read needs.<job>.result from GitHub's job graph, which the local runner cannot resolve. The jobs it summarises (frontend-tests, build) run locally in their own right."
+    },
+    {
+      "workflow": "lighthouse-agentic.yml",
+      "job": "agentic-audit",
+      "step": "Determine target URL",
+      "reason": "Looks up the PR's Vercel preview URL through the GitHub deployments API with github.token; before push there is no PR and no preview. The Lighthouse and llms.txt steps after it are gated on that URL and skip when it is empty, so nothing else in the job can run locally either. GitHub runs it on the PR."
     }
   ]
 }

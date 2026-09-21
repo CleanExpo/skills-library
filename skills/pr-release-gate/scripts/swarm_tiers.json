@@ -28,8 +28,9 @@
       "cost_usd": 0.0,
       "models": [
         {"id": "nex-agi/nex-n2.5-mini:free", "score": "3/4", "secs": 13.2, "cost": 0.0},
-        {"id": "inclusionai/ling-3.0-flash-sante:free", "score": "3/4", "secs": 18.3, "cost": 0.0}
+        {"id": "poolside/laguna-s-2.1:free", "score": "unbenched", "secs": null, "cost": 0.0}
       ],
+      "note_2026_09_21": "inclusionai/ling-3.0-flash-sante:free replaced by poolside/laguna-s-2.1:free after an HTTP 400 on a real CCW-CRM review. laguna was the fastest parseable reviewer that day (40s on an 88 KB diff) but is unbenched and occasionally returns 'Provider returned error'. The 'Both 3/4' note below describes the old pair.",
       "note": "Both 3/4 and both under 20s, for iterating on a diff. Two families is thin corroboration - use `free` for anything that gates a release."
     },
     "cheap": {

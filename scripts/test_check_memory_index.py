@@ -25,11 +25,16 @@ cmi = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(cmi)
 
 
-def kinds_for(body: str, extra_files: tuple[str, ...] = ()) -> set[str]:
+def kinds_for(body: str, extra_files: tuple[str, ...] = (),
+              archived: tuple[str, ...] = ()) -> set[str]:
     """Run the checker over one fixture line and return the problem kinds it raised."""
     with tempfile.TemporaryDirectory() as d:
         for name in extra_files:
             open(os.path.join(d, name), "w").close()
+        if archived:
+            os.makedirs(os.path.join(d, "archive"), exist_ok=True)
+            for name in archived:
+                open(os.path.join(d, "archive", name), "w").close()
         path = os.path.join(d, "MEMORY.md")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(body + "\n")
@@ -97,12 +102,28 @@ def main() -> int:
     print(f"{'ok  ' if quiet else 'FAIL'}  an index under the cap is not reported")
     failures += 0 if quiet else 1
 
+    # Retiring a note is a decision. A pointer that still reaches it, or a file
+    # archived while the index still claims it, hides that decision.
+    arc_cases = [
+        ("an index pointing into archive/ is reported",
+         "- [x](archive/gone.md)", (), ("gone.md",), True),
+        ("a note archived while still indexed is reported",
+         "- [x](gone.md)", (), ("gone.md",), True),
+        ("an archive that nothing points at is quiet",
+         "- [x](a.md)", REAL, ("gone.md",), False),
+    ]
+    for name, body, files, arc, expect in arc_cases:
+        fired = "ARCHIVE" in kinds_for(body, files, arc)
+        ok = fired is expect
+        print(f"{'ok  ' if ok else 'FAIL'}  {name}")
+        failures += 0 if ok else 1
+
     # The checker ships its own self-test. If that cannot fail, neither can this suite.
     st = cmi.self_test()
     print(f"{'ok  ' if st == 0 else 'FAIL'}  the checker's own --self-test passes")
     failures += 0 if st == 0 else 1
 
-    total = len(CASES) + 3
+    total = len(CASES) + 6
     print(f"\n{total - failures}/{total} controls passed")
     return 0 if not failures else 1
 

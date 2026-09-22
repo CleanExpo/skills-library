@@ -134,10 +134,35 @@ def check_dangling(text: str, base: str) -> list[str]:
     return out
 
 
+def check_archive(text: str, base: str) -> list[str]:
+    """An archived note must be out of the index, and the index must not point into
+    archive/. Retiring a memory is a decision; a pointer that still reaches it, or a
+    file that is archived while the index still claims it, hides that decision."""
+    arc = os.path.join(base, "archive")
+    if not os.path.isdir(arc):
+        return []
+    out = []
+    archived = {f for f in os.listdir(arc) if f.endswith(".md")}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for _, target in LINK.findall(line):
+            name = os.path.basename(target)
+            if target.startswith("archive/"):
+                out.append(
+                    f"ARCHIVE line {lineno}: index points into archive/ ({target}). "
+                    f"An archived note is retired; it does not keep an index line."
+                )
+            elif name in archived and not os.path.exists(os.path.join(base, target)):
+                out.append(
+                    f"ARCHIVE line {lineno}: {target} is archived but still indexed."
+                )
+    return out
+
+
 def run(path: str) -> list[str]:
     text = open(path, encoding="utf-8").read()
     base = os.path.dirname(os.path.abspath(path))
-    return check_truncation(text) + check_fusion(text) + check_dangling(text, base)
+    return (check_truncation(text) + check_fusion(text)
+            + check_dangling(text, base) + check_archive(text, base))
 
 
 def self_test() -> int:

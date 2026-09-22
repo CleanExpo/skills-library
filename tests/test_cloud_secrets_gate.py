@@ -141,7 +141,11 @@ CASES = [
     (0, "a CI stub with placeholder values", "Bash", {"command": f"cat {STUB}"}),
     (0, "copying a credential file without printing it", "Bash",
      {"command": f"cp {REAL} {TMP}/backup"}),
-    (0, "handing it to a program via --env-file", "Bash",
+    # This control used to expect a PERMIT, on the reasoning that handing a file to a
+    # program is not reading it. The command it names loads every value and then runs
+    # `env`, which PRINTS them -- so the control asserted a bypass was correct. The
+    # gate is right to refuse; the expectation was wrong. Corrected 2026-09-22.
+    (2, "BLOCK  --env-file into a program that prints its environment", "Bash",
      {"command": f"docker run --env-file {REAL} alpine env"}),
     (0, "listing it", "Bash", {"command": f"ls -la {REAL}"}),
     (0, "hashing it", "Bash", {"command": f"shasum -a 256 {REAL}"}),

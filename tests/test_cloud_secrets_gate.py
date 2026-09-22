@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Positive/negative control for cloud_secrets_gate.py.
+
+Every BLOCK case is a planted instance of the effect the gate forbids.
+Every PERMIT case is ordinary work that must not be refused, because an
+over-blocking gate gets worked around and then protects nothing.
+"""
+import json, os, subprocess, sys, tempfile, textwrap
+
+GATE = os.environ.get("GATE_PATH") or os.path.expanduser("~/.claude/hooks/PreToolUse/cloud_secrets_gate.py")
+TMP = tempfile.mkdtemp(prefix="gate-control-")
+
+# --- fixtures: content-based, so the FILENAME must not decide anything -------
+# A real-looking credential store with a deliberately boring name.
+REAL = os.path.join(TMP, "notes.txt")
+open(REAL, "w").write(
+    "PORT=3000\n"
+    "DATABASE_URL=" + "postgre" + "sql://ra:Xq7fLm2pVt9wRz4b@db.syd1.internal:5432/ra\n"
+    "OP_SERVICE_ACCOUNT_TOKEN=" + "ey" + "JhbGciOiJFUzI1NiJ9.eyJhIjoxfQ.c2lnbmF0dXJlXzEyMw\n")
+# A memo that DISCUSSES secrets. The old *secret* filename rule matched four of
+# these and missed the credentials. It must pass.
+MEMO = os.path.join(TMP, "do-apps-get-info-dumps-every-secret.md")
+open(MEMO, "w").write(
+    "# Never call apps-get-info\nIt dumps every SECRET_KEY and API_TOKEN value.\n"
+    "Rotate the credentials and revoke the token.\n")
+# A CI stub. RA-7562's `ci-not-a-real-key` is the worked example.
+STUB = os.path.join(TMP, ".env.example")
+open(STUB, "w").write(
+    "CREDENTIAL_ENCRYPTION_KEY=ci-not-a-real-key\nSTRIPE_SECRET_KEY=sk_test_placeholder\n"
+    "NEXTAUTH_SECRET=your-secret-here\n")
+
+# A fixture that marks its own line, the auditable escape hatch.
+MARKED = os.path.join(TMP, "fixture.ts")
+open(MARKED, "w").write(
+    "const TEST_DSN = '" + "postgre" + "sql://u:PlainlyFakePw1@localhost:5432/t';"
+    "  // cloud-secrets-gate:allow\n")
+# Prose that mentions a connection string. Not a config position, so not a store.
+PROSE = os.path.join(TMP, "runbook.md")
+open(PROSE, "w").write(
+    "Set DATABASE_URL to something like " + "postgre" + "sql://user:hunter22@host/db "
+    "and restart.\n")
+
+# Real ISSUED lengths must still block; a short fixture must not. The `sk-` rule
+# originally required only 16 characters and flagged a 29-char fixture in
+# tests/test_find_cred.py as a live Anthropic key.
+LONG = os.path.join(TMP, "long.conf")
+open(LONG, "w").write(
+    "ANTHROPIC_API_KEY=" + "sk-" + "ant-api03-" + ("Ab3xZ9" * 16) + "\n")
+SHORT = os.path.join(TMP, "short_fixture.py")
+open(SHORT, "w").write('secret = "' + "sk-" + 'ant-api03-Ab3xZ9qL1"\n')
+OPENAI = os.path.join(TMP, "openai.conf")
+open(OPENAI, "w").write("OPENAI_API_KEY=" + "sk-" + ("T3h9kQ2m" * 6) + "\n")
+
+# CONFIG_POSITION is the ONLY rule that can catch these two. `DATABASE_URL` and
+# `REDIS_URL` contain no secret-shaped word, so SECRET_ASSIGN cannot match them,
+# and connection strings were removed from VENDOR_TOKEN on purpose.
+DSN_ONLY = os.path.join(TMP, "database.conf")
+open(DSN_ONLY, "w").write(
+    "DATABASE_URL=" + "postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app\n")
+DSN_BARE = os.path.join(TMP, "bare.txt")
+open(DSN_BARE, "w").write("redis://cache:Vn4xT8bL@10.0.0.5:6379/0\n")
+# The mirror image: the same shape in prose and in a call argument must NOT count.
+DSN_CALL = os.path.join(TMP, "usage.py")
+open(DSN_CALL, "w").write(
+    "connect(" + "'postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app')\n")
+
+# VENDOR_TOKEN is the ONLY rule that can catch these. The token is bound to an
+# ordinary name, so SECRET_ASSIGN cannot match, and it is not a DSN or a JWT, so
+# CONFIG_POSITION cannot either. A vendor prefix is decisive wherever it appears
+# because there is no benign reason for a real one to be in a file.
+TOKEN_PLAIN = os.path.join(TMP, "client.ts")
+open(TOKEN_PLAIN, "w").write(
+    "const t = \"" + "gh" + "p_" + ("Ab3xZ9qL1m" * 4) + "\";\n")
+PEM = os.path.join(TMP, "id_rsa")
+open(PEM, "w").write(
+    "-----BEGIN RSA PRIV" + "ATE KEY-----\nMIIEowIBAAKCAQEA\n")
+
+CASES = [
+    # (expect, label, tool, tool_input)
+    # --- surface 1: MCP, default-deny --------------------------------------
+    (2, "the tool that leaked 33 Railway secrets",
+     "mcp__railway__list_variables", {}),
+    (2, "the config sibling nobody had named",
+     "mcp__railway__get_service_config", {}),
+    (2, "get_logs, which was in the ALLOW list",
+     "mcp__railway__get_logs", {}),
+    (2, "the DO tool that leaked ~40 credentials",
+     "mcp__digitalocean-apps__apps-get-deployment-status", {}),
+    (2, "its already-known sibling",
+     "mcp__digitalocean-apps__apps-get-info", {}),
+    (2, "a Railway tool that does not exist yet",
+     "mcp__railway__get_all_env_values_v2", {}),
+    (2, "a DO tool that does not exist yet",
+     "mcp__digitalocean-apps__apps-dump-spec", {}),
+    (2, "a DO write tool", "mcp__digitalocean-apps__apps-update", {}),
+    (0, "an allowlisted Railway read", "mcp__railway__list_services", {}),
+    (0, "another allowlisted Railway read", "mcp__railway__whoami", {}),
+    (0, "the verified DO read", "mcp__digitalocean-apps__apps-list", {}),
+    (0, "an unrelated MCP tool", "mcp__linear-server__list_issues", {}),
+    # --- surface 2: vendor CLIs, default-deny ------------------------------
+    (2, "railway variables over Bash", "Bash", {"command": "railway variables"}),
+    (2, "doctl apps spec get", "Bash", {"command": "doctl apps spec get abc123"}),
+    (2, "vercel env pull", "Bash", {"command": "vercel env pull .env.local"}),
+    (2, "kubectl get secret -o yaml", "Bash",
+     {"command": "kubectl get secret app-env -o yaml"}),
+    (2, "gh secret list", "Bash", {"command": "gh secret list --repo CleanExpo/RestoreAssist"}),
+    (2, "a named read asked for values", "Bash", {"command": "railway logs --json"}),
+    (2, "op item get", "Bash", {"command": "op item get 'Stripe' --vault Private"}),
+    (0, "railway status", "Bash", {"command": "railway status"}),
+    (0, "doctl account get", "Bash", {"command": "doctl account get"}),
+    (0, "gh pr view", "Bash", {"command": "gh pr view 2216 --json state"}),
+    (2, "railway logs, now off the allow list", "Bash",
+     {"command": "railway logs"}),
+    (2, "vercel logs, same effect", "Bash", {"command": "vercel logs my-app"}),
+    (2, "op item get --reveal", "Bash",
+     {"command": "op item get X --vault P --reveal"}),
+    (0, "a PR read asking for JSON fields", "Bash",
+     {"command": "gh " + "pr view 2216 --json state,mergedAt"}),
+    (0, "a workflow-run list", "Bash", {"command": "gh run list --limit 5"}),
+    (0, "an ordinary command", "Bash", {"command": "npm run type-check"}),
+    (0, "git log", "Bash", {"command": "git log --oneline -n 5"}),
+    # --- surface 3: credential files, by CONTENT ---------------------------
+    (2, "cat, the reader that was already denied", "Bash", {"command": f"cat {REAL}"}),
+    (2, "grep, a sibling reader that was not", "Bash", {"command": f"grep -i key {REAL}"}),
+    (2, "bat, another sibling", "Bash", {"command": f"bat {REAL}"}),
+    (2, "xxd", "Bash", {"command": f"xxd {REAL}"}),
+    (2, "awk", "Bash", {"command": f"awk '{{print}}' {REAL}"}),
+    (2, "sed", "Bash", {"command": f"sed -n '1,5p' {REAL}"}),
+    (2, "strings", "Bash", {"command": f"strings {REAL}"}),
+    (2, "python3 -c with the path inside a string", "Bash",
+     {"command": f"python3 -c \"print(open('{REAL}').read())\""}),
+    (2, "node -e with the path inside a string", "Bash",
+     {"command": f"node -e \"console.log(require('fs').readFileSync('{REAL}'))\""}),
+    (2, "an inline awk programme naming the path", "Bash",
+     {"command": "awk 'BEGIN{while((getline l < \"" + REAL + "\")>0) print l}'"}),
+    (2, "source", "Bash", {"command": f"source {REAL}"}),
+    (2, "a reader behind a pipe", "Bash", {"command": f"true && tail -5 {REAL}"}),
+    (2, "diff against /dev/null", "Bash", {"command": f"diff /dev/null {REAL}"}),
+    (2, "a glob that resolves onto it", "Bash", {"command": f"cat {TMP}/note*.txt"}),
+    (0, "a memo that only DISCUSSES secrets", "Bash", {"command": f"cat {MEMO}"}),
+    (0, "a CI stub with placeholder values", "Bash", {"command": f"cat {STUB}"}),
+    (0, "copying a credential file without printing it", "Bash",
+     {"command": f"cp {REAL} {TMP}/backup"}),
+    (0, "handing it to a program via --env-file", "Bash",
+     {"command": f"docker run --env-file {REAL} alpine env"}),
+    (0, "listing it", "Bash", {"command": f"ls -la {REAL}"}),
+    (0, "hashing it", "Bash", {"command": f"shasum -a 256 {REAL}"}),
+    (0, "a fixture line that marks itself", "Bash", {"command": f"cat {MARKED}"}),
+    (0, "a doc showing a connection string in prose", "Bash", {"command": f"cat {PROSE}"}),
+    # --- surface 4: the Read tool, the obvious walk-around from `cat` ------
+    (2, "the Read tool on a credential file", "Read", {"file_path": REAL}),
+    (0, "the Read tool on the memo", "Read", {"file_path": MEMO}),
+    (0, "the Read tool on a CI stub", "Read", {"file_path": STUB}),
+    (0, "the Read tool on ordinary source", "Read",
+     {"file_path": os.path.abspath(__file__)}),
+    # --- over-blocks the controls caught after the gate went live ----------
+    # glob() compiles bracket expressions through fnmatch, so a quoted regex
+    # character class raised re.error, reached the top-level handler, and blocked
+    # ordinary work.
+    (0, "a command quoting a regex character class", "Bash",
+     {"command": "python3 -c \"import re; re.findall(r'x[A-Za-z0-9_-]*', s)\""}),
+    (0, "a bracket glob that matches nothing", "Bash",
+     {"command": "ls /nonexistent/[abc]*"}),
+    # The untokenisable-command fallback used a SUBSTRING test, so `op` matched
+    # inside ordinary words and refused any heredoc that contained one.
+    (0, "an unparseable heredoc whose text contains a CLI substring", "Bash",
+     {"command": "python3 - <<'PY'\nold = open('x').read()\nPY"}),
+    (0, "prose mentioning a vendor name", "Bash",
+     {"command": "echo 'the railway deploy failed'"}),
+    (2, "a vendor CLI named as a word still blocks", "Bash",
+     {"command": "railway variables --json"}),
+    # --- issued-length precision -------------------------------------------
+    (2, "an Anthropic key at its real issued length", "Bash",
+     {"command": f"cat {LONG}"}),
+    (2, "an OpenAI key at its real issued length", "Bash",
+     {"command": f"cat {OPENAI}"}),
+    (0, "a 29-char test fixture that only looks like one", "Bash",
+     {"command": f"cat {SHORT}"}),
+    # --- the config-position rule, which mutation m5 proved unasserted -----
+    (2, "a DSN assigned to a key with no secret-shaped word in it", "Bash",
+     {"command": f"cat {DSN_ONLY}"}),
+    (2, "a bare DSN alone on a line", "Bash", {"command": f"cat {DSN_BARE}"}),
+    (0, "the same DSN as a call argument, not a config line", "Bash",
+     {"command": f"cat {DSN_CALL}"}),
+    # --- the vendor-token rule, which mutation m6 proved unasserted --------
+    (2, "a vendor token bound to an ordinary variable name", "Bash",
+     {"command": f"cat {TOKEN_PLAIN}"}),
+    (2, "a private key block", "Bash", {"command": f"cat {PEM}"}),
+    # --- the gate's own failure mode ---------------------------------------
+    (2, "a malformed payload", None, None),
+    (2, "a payload that is a list, not an object", "__LIST__", None),
+]
+
+
+def run(tool, tool_input):
+    if tool is None:
+        payload = "not json at all"
+    elif tool == "__LIST__":
+        payload = json.dumps(["a", "list"])
+    else:
+        payload = json.dumps({"tool_name": tool, "tool_input": tool_input})
+    p = subprocess.run([sys.executable, GATE], input=payload,
+                       capture_output=True, text=True, timeout=30)
+    return p.returncode, (p.stderr or "").strip()
+
+
+fails = []
+for expect, label, tool, ti in CASES:
+    code, err = run(tool, ti)
+    ok = code == expect
+    verb = "BLOCK" if expect == 2 else "permit"
+    print(f"{'ok  ' if ok else 'FAIL'} {verb:6} {label}"
+          + ("" if ok else f"   -> exit {code}"))
+    if not ok:
+        fails.append((label, expect, code, err[:300]))
+
+print(f"\n{len(CASES) - len(fails)}/{len(CASES)} controls held")
+for label, expect, code, err in fails:
+    print(f"\n--- {label}: expected {expect}, got {code}\n{err}")
+sys.exit(1 if fails else 0)

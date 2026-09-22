@@ -1,0 +1,212 @@
+"""Offline tests for ~/.claude/bin/find-cred.
+
+No network, no 1Password, no gh. The test that matters most is
+test_a_failed_source_is_never_reported_as_absence: the whole tool exists because
+"I checked three files and found nothing" was being presented as "the key does not
+exist". If a store cannot be searched, the run must say INCOMPLETE and exit 2.
+"""
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+_LOADER = importlib.machinery.SourceFileLoader("find_cred", str(Path.home() / ".claude/bin/find-cred"))
+_SPEC = importlib.util.spec_from_loader("find_cred", _LOADER)
+fc = importlib.util.module_from_spec(_SPEC)
+_LOADER.exec_module(fc)
+
+
+def test_aliases_resolve_to_the_real_vendor():
+    assert fc.resolve("grok") == "xai"
+    assert fc.resolve("GROK") == "xai"
+    assert fc.resolve("claude-code") == "anthropic"
+    assert fc.resolve("11labs") == "elevenlabs"
+    assert fc.resolve("not-a-vendor") is None
+
+
+def test_state_separates_empty_placeholder_and_real():
+    assert fc.state_of("") == "EMPTY"
+    assert fc.state_of("your-key-here") == "PLACEHOLDER"
+    assert fc.state_of("<REPLACE_ME>") == "PLACEHOLDER"
+    assert fc.state_of("sk-ant-api03-abcdef") == "POPULATED(len=19)"
+
+
+def test_state_never_leaks_a_value_character():
+    secret = "sk-ant-api03-SUPERSECRETVALUE"
+    assert secret not in fc.state_of(secret)
+    assert "SUPERSECRET" not in fc.state_of(secret)
+
+
+def test_only_credential_shaped_names_count():
+    # the noise that buried the real answer: model settings and prose
+    assert not fc.CRED_NAME.search("ANTHROPIC_MODEL")
+    assert not fc.CRED_NAME.search("ANTHROPIC_TEMPERATURE")
+    assert fc.CRED_NAME.search("ANTHROPIC_API_KEY")
+    assert fc.CRED_NAME.search("XAI_TOKEN")
+
+
+def _write(tmp_path, name, body):
+    path = tmp_path / name
+    path.write_text(body)
+    return path
+
+
+def test_example_files_are_labelled_not_counted_as_a_real_key(tmp_path):
+    _write(tmp_path, ".env.example", "XAI_API_KEY=xai-PLACEHOLDERVALUE\n")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path)
+    assert status == ""
+    assert len(hits) == 1
+    assert hits[0][3] == "EXAMPLE-ONLY"
+
+
+def test_a_real_env_file_reports_populated_with_a_length(tmp_path):
+    _write(tmp_path, ".env", "XAI_API_KEY=xai-abcdefghij0123456789\n# comment\nOTHER=1\n")
+    hits, status = fc.src_env_files(fc.SERVICES["xai"], tmp_path)
+    assert status == ""
+    assert hits[0][2] == "XAI_API_KEY"
+    assert hits[0][3].startswith("POPULATED(len=")
+
+
+def test_prose_lines_are_not_mistaken_for_credentials(tmp_path):
+    # a real .hermes config line that the first version reported as a Grok key
+    _write(tmp_path, "notes.env", "topic = Grok 4.3 truth-check via TRUTH-CHECK\n")
+    hits, _ = fc.src_env_files(fc.SERVICES["xai"], tmp_path)
+    assert hits == []
+
+
+def test_key_shapes_have_a_working_positive_control():
+    """A shape matcher that matches nothing returns the same empty list as a clean
+    estate. Prove each one fires before trusting any 'not found'."""
+    import re
+    probes = {"xai": "xai-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+              "anthropic": "sk-ant-api03-xxxx",
+              "openrouter": "sk-or-v1-abcdef",
+              "groq": "gsk_abcdefghijklmnopqrstuvwx",
+              "gemini": "AIzaSyA-abcdefghijklmnopqrstuvwxyz0123"}
+    for service, probe in probes.items():
+        shape = fc.SERVICES[service]["shape"]
+        assert shape, f"{service} has no shape to control"
+        assert re.match(shape, probe), f"{service} shape does NOT fire on a real-shaped key"
+
+
+def test_desktop_app_encryption_keys_are_not_counted_as_api_credentials():
+    """'Grok Bot Safe Storage' is Chromium's local encryption entry. Counting it as a
+    credential reported an xAI key the founder does not have."""
+    assert fc.SAFE_STORAGE.search("Grok Bot Safe Storage")
+    assert fc.SAFE_STORAGE.search("Claude Safe Storage")
+    assert not fc.SAFE_STORAGE.search("Claude Code-credentials")
+    assert not fc.SAFE_STORAGE.search("ANTHROPIC_API_KEY")
+
+
+def test_a_dead_key_is_called_dead_even_when_the_vendor_answers_400():
+    """Real bodies captured 16/09/2026. xAI and Gemini reject a bad key with 400, not
+    401; calling that 'the endpoint answered' would hide a dead key."""
+    xai = '{"code":"invalid-argument","error":"Incorrect API key provided. You can obtain an API key from https://console.x.ai."}'
+    gemini = '{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}'
+    assert fc.classify_http_error(400, xai).startswith("DEAD")
+    assert fc.classify_http_error(400, gemini).startswith("DEAD")
+    assert fc.classify_http_error(401, "") == "DEAD(401)"
+    assert fc.classify_http_error(403, "") == "DEAD(403)"
+    # a genuine other failure must NOT be dressed up as a key verdict
+    assert fc.classify_http_error(429, "rate limit exceeded") == "REACHED(429)"
+    assert fc.classify_http_error(500, "internal error") == "REACHED(500)"
+
+
+def test_every_probe_is_https_and_declared():
+    """A vendor we own no key for still needs a wired probe, so the day a key arrives
+    the verdict is trustworthy. --selftest proves it live; this guards the shape."""
+    for service, spec in fc.SERVICES.items():
+        assert "shape" in spec and "probe" in spec, service
+        if spec["probe"] is None:
+            continue
+        url, headers = spec["probe"]
+        assert url.startswith("https://"), f"{service} probe is not https"
+        assert headers is None or callable(headers), f"{service} headers must be callable"
+
+
+def test_keys_we_do_not_own_yet_are_still_known_to_the_tool():
+    for service in ("xai", "deepseek"):
+        assert fc.SERVICES[service]["shape"], f"{service} has no key shape to match on"
+        assert fc.SERVICES[service]["probe"], f"{service} has no liveness probe"
+
+
+def test_a_subscription_account_is_looked_for_not_just_an_api_key():
+    """Max/monthly plans are the estate's default. Their credential is a login the
+    vendor's client stores, never a *_API_KEY in a .env, so the sweep must check both."""
+    assert ("subscription logins", fc.src_accounts) == fc.SOURCES[0]
+    for service in ("anthropic", "openai", "xai", "deepseek"):
+        assert fc.ACCOUNTS.get(service), f"{service} declares no subscription login store"
+    kinds = {kind for entries in fc.ACCOUNTS.values() for kind, _ in entries}
+    assert kinds <= {"cli", "file", "keychain"}
+
+
+def test_a_missing_client_reads_as_not_installed_not_as_a_missing_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(fc, "ACCOUNTS", {"xai": [("cli", "definitely-not-a-real-cli"),
+                                                 ("file", str(tmp_path / "nope.json"))]})
+    hits, status = fc.src_accounts({"_service": "xai"})
+    assert status == ""
+    assert hits[0][3] == "NOT INSTALLED"
+    assert hits[1][3] == "NO LOGIN STORED"
+
+
+def test_login_expiry_reads_a_jwt_without_returning_the_token(tmp_path):
+    import base64
+    import time
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"exp": int(time.time()) + 3600}).encode()).decode().rstrip("=")
+    token = f"eyJhbGciOiJIUzI1NiJ9.{payload}.sig"
+    path = tmp_path / "auth.json"
+    path.write_text(json.dumps({"tokens": {"access_token": token}}))
+    out = fc.login_expiry(path)
+    assert "valid until" in out
+    assert token not in out and payload not in out
+
+    stale = base64.urlsafe_b64encode(json.dumps({"exp": 1000000000}).encode()).decode().rstrip("=")
+    path.write_text(json.dumps({"tokens": {"access_token": f"eyJhbGciOiJIUzI1NiJ9.{stale}.sig"}}))
+    assert "EXPIRED" in fc.login_expiry(path)
+
+
+def test_a_failed_source_is_never_reported_as_absence(monkeypatch, capsys):
+    """The core contract. A store that could not be searched must not read as empty."""
+    def exploding(spec):
+        raise RuntimeError("1Password is locked")
+
+    monkeypatch.setattr(fc, "SOURCES", [("1password", exploding)])
+    code = fc.main(["xai"])
+    out = capsys.readouterr().out
+    assert code == 2, "an unsearched store must fail the run"
+    assert "INCOMPLETE" in out
+    assert "1Password is locked" in out
+    assert "Do not read this as" in out
+    assert "COMPLETE - all" not in out
+
+
+def test_a_clean_empty_sweep_is_allowed_to_say_so(monkeypatch, capsys):
+    """The opposite control: when every store really was searched, exit 0."""
+    monkeypatch.setattr(fc, "SOURCES", [("environment", lambda spec: ([], ""))])
+    code = fc.main(["xai"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "COMPLETE - all" in out
+    assert "no matching credential in any store that was searched" in out
+
+
+def test_unknown_service_fails_loudly_rather_than_returning_empty(capsys):
+    assert fc.main(["nonsense-vendor"]) == 2
+    assert "unknown service" in capsys.readouterr().err
+
+
+def test_json_output_carries_the_completeness_flag(monkeypatch, capsys):
+    import json
+    monkeypatch.setattr(fc, "SOURCES", [("keychain", lambda spec: ([], "keychain locked"))])
+    code = fc.main(["xai", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 2
+    assert payload["complete"] is False
+    assert payload["failed_sources"] == {"keychain": "keychain locked"}
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

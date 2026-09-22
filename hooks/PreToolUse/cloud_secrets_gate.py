@@ -1,0 +1,588 @@
+#!/usr/bin/env python3
+"""Fail-closed gate on plaintext credential values reaching an agent.
+
+WHY THIS EXISTS
+    On 2026-09-20 this session leaked roughly 40 live RestoreAssist production
+    credentials by calling `mcp__digitalocean-apps__apps-get-deployment-status`.
+    A memory already banned `apps-get-info`. The agent reasoned that a tool named
+    "deployment-status" was narrower, and it is not: it embeds `deployment.spec`,
+    the identical full app spec, and emits every env value twice per call.
+
+    Earlier, `mcp__railway__list_variables` printed all 33 Pi-Dev-Ops production
+    secrets including two service-role keys and OP_SERVICE_ACCOUNT_TOKEN. The
+    remediation both times was to add a tool NAME to a markdown file. Measured on
+    2026-09-22: no deny rule, no ask rule and no hook matcher mentioned Railway or
+    DigitalOcean at all, and `mcp__railway__get_logs` -- which routinely carries
+    secrets -- was in the ALLOW list of both settings.json and settings.local.json.
+    Only prose stood between an agent and the next dump.
+
+THE DEFECT CLASS THIS CLOSES
+    A guard written against an IDENTIFIER instead of against the EFFECT it forbids.
+    `apps-get-info` was named; its sibling was not. `cat|head|tail` were denied on
+    ~/.hermes/.env*; `less`, `bat`, `grep`, `awk`, `sed`, `xxd`, `strings` and
+    `python3 -c` were not. A `*secret*` gitignore rule matched four security MEMOS
+    and missed the credentials, so the memos silently never synced for a month.
+
+    So this gate names no dangerous tool anywhere. Three surfaces, all default-deny:
+
+    1. MCP. An explicit allowlist of tools that cannot structurally carry a config
+       value. Everything else on the Railway and DigitalOcean surfaces is denied,
+       including tools that do not exist yet. A tool DigitalOcean ships next month
+       is refused on arrival because it is absent, not because someone predicted it.
+
+    2. Vendor CLIs over Bash. Same shape: `railway`, `doctl`, `flyctl`, `vercel`,
+       `heroku`, `supabase`, `gh secret`, `op`, `aws`, `wrangler`, `kubectl` and
+       `docker` reach the same values without touching an MCP tool. A read
+       subcommand must be named to run.
+
+    3. Credential FILES over Bash. Here the check is on the file's CONTENT, not on
+       its name and not on the reader's name. The gate opens each path the command
+       names, decides whether it actually holds live credential material, and only
+       then asks whether the consuming command emits it. This is why a sibling
+       reader cannot walk through, and why a markdown memo that merely discusses
+       secrets is permitted -- it has no credential-shaped lines in it.
+
+    For that third surface the direction of the default matters. Readers are
+    default-DENIED and a small set of proven NON-EMITTING consumers is named
+    (`cp`, `--env-file`, `ls`, `stat`, `shasum`, `find-cred`), because those are
+    finite and checkable while the set of programs that can print a file is not.
+
+WHAT THIS CANNOT SEE
+    PreToolUse runs before the call, so for an MCP tool the allowlist decision is
+    the whole decision -- the gate never sees a response and cannot redact one.
+    That is why the allowlist is narrow and why "plausibly safe" is not a reason to
+    be on it. An entry earns its place by someone having read one real response and
+    confirmed it carries no config. UNVERIFIED lists the ones that have not.
+
+    The file branch is lexical. A command that computes a path at runtime, or reads
+    a credential store through a network mount, is invisible here.
+
+EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
+"""
+
+from __future__ import annotations
+
+import glob as _glob
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+
+# --------------------------------------------------------------------------- #
+# Surface 1: MCP tools.
+#
+# ALLOW is the whole permission. Absence is denial. Each entry is here because its
+# response is structurally incapable of carrying a config value (identity, a name
+# list, a numeric metric, documentation) or because a real response was read and
+# confirmed clean. Nothing is here because it "sounds like a read".
+# --------------------------------------------------------------------------- #
+
+RAILWAY_ALLOW = frozenset({
+    # identity and naming only
+    "whoami", "list_workspaces", "list_projects", "list_services",
+    # numeric observability; no config in the payload
+    "service_metrics", "http_requests", "http_error_rate", "http_response_time",
+    # public network facts
+    "list_domains", "domain_status",
+    # documentation
+    "docs_search", "docs_fetch", "search_templates",
+})
+
+DIGITALOCEAN_ALLOW = frozenset({
+    # The only two verified by reading a real response (2026-09-20).
+    "apps-list", "region-list",
+})
+
+# Named so the reason for their absence is recorded rather than rediscovered.
+# Moving one into an ALLOW set requires reading one real response first.
+UNVERIFIED = {
+    "mcp__railway__get_service_config":
+        "returns source, build config, start command and a variable COUNT. The count "
+        "alone is not a leak, so this entry is the weakest one here -- it stays denied "
+        "because a config payload is where a variable would appear if the shape ever "
+        "changed, and the response has not been read to confirm it does not",
+    "mcp__railway__list_variables":
+        "printed 33 Pi-Dev-Ops production secrets including two service-role keys",
+    "mcp__railway__get_logs":
+        "application logs routinely contain tokens; was wrongly in the allow list",
+    "mcp__railway__list_deployments":
+        "unverified whether a deployment record embeds its spec, which is the exact "
+        "trap apps-get-deployment-status turned out to be",
+    "mcp__railway__environment_status":
+        "unverified whether the payload embeds variables",
+    "mcp__railway__get_tcp_proxy":
+        "unverified; a proxy record may carry connection credentials",
+    "mcp__railway__list_tcp_proxies": "same as get_tcp_proxy",
+    "mcp__digitalocean-apps__apps-get-info":
+        "dumps the full app spec with every env value in plaintext",
+    "mcp__digitalocean-apps__apps-get-deployment-status":
+        "embeds deployment.spec, the same full spec, and emits every env value twice",
+    "mcp__digitalocean-apps__apps-get-logs":
+        "application logs routinely contain tokens",
+}
+
+MCP_SURFACES = (
+    ("mcp__railway__", RAILWAY_ALLOW, "Railway"),
+    ("mcp__digitalocean-apps__", DIGITALOCEAN_ALLOW, "DigitalOcean"),
+)
+
+# --------------------------------------------------------------------------- #
+# Surface 2: vendor CLIs.
+#
+# Same default-deny. The subcommand must be named. `railway variables`,
+# `doctl apps spec get`, `gh secret list --json`, `op item get` and
+# `vercel env pull` all print credential values and none of them are named below.
+# --------------------------------------------------------------------------- #
+
+CLI_ALLOW: dict[str, frozenset[str]] = {
+    # `logs` is deliberately absent from every entry below. The plan item that
+    # authorised this gate says to take `get_logs` out of the allow list, and the
+    # effect is identical whichever transport prints the line: application logs
+    # routinely carry tokens. To widen it, read one real response, confirm what it
+    # carries, and add a scoped form with that evidence.
+    "railway":   frozenset({"whoami", "list", "status", "docs", "--version", "help"}),
+    "doctl":     frozenset({"version", "account", "auth", "projects", "regions", "balance"}),
+    "flyctl":    frozenset({"version", "status", "apps", "auth", "platform"}),
+    "fly":       frozenset({"version", "status", "apps", "auth", "platform"}),
+    "vercel":    frozenset({"--version", "whoami", "list", "ls", "inspect", "teams",
+                            "projects", "domains", "deploy", "build", "dev"}),
+    "heroku":    frozenset({"--version", "auth", "apps", "ps", "releases"}),
+    "supabase":  frozenset({"--version", "projects", "status", "link", "migration",
+                            "db", "functions", "gen", "start", "stop"}),
+    "wrangler":  frozenset({"--version", "whoami", "deployments", "dev"}),
+    "op":        frozenset({"--version", "whoami", "account", "vault", "user"}),
+    "aws":       frozenset({"--version", "sts", "s3", "ec2", "configure"}),
+    "kubectl":   frozenset({"version", "get", "describe", "config",
+                            "cluster-info", "top", "apply", "delete", "rollout"}),
+    # `gh` is here so it reaches cli_reason at all. Without an entry, allow is None
+    # and the function returns before the `gh secret` branch below can ever run --
+    # a dead guard, which is the defect class this whole file exists to close.
+    "gh":        frozenset({"--version", "auth", "repo", "pr", "issue", "run", "api",
+                            "release", "workflow", "browse", "status", "search",
+                            "label", "cache", "ruleset", "project", "gist"}),
+}
+
+# `gh secret`/`gh variable` list names only, but `--json`/`-j` can be asked for
+# values on some subcommands, and the estate has a live `ghp_` token sitting inside
+# GITHUB_WEBHOOK_SECRET. Treated as its own case rather than trusted to `gh`.
+GH_SECRET_SUB = re.compile(r"\b(secret|variable)\b", re.IGNORECASE)
+
+# A second guard on the CLI branch, because a named-read subcommand can still be
+# asked for values: `vercel env ls --plain`, `op item get --reveal`.
+#
+# `--json` and `-o` were in this list and came straight back out: a control showed
+# them refusing `gh pr view 2216 --json state`, which is ordinary work. A gate that
+# refuses ordinary reads gets worked around, and then it protects nothing
+# (supabase_write_gate.py learned the same thing on 2026-08-30 and is quoted here
+# so it is not relearned). `kubectl get secret -o yaml` is still refused, by
+# K8S_SECRET_NOUN naming the object rather than by the output flag.
+CLI_VALUE_FLAGS = re.compile(
+    r"(?:^|\s)--(?:show|reveal|plain|plaintext|decrypt|unmask|raw|values|"
+    r"with-secrets|show-secrets)\b",
+    re.IGNORECASE,
+)
+K8S_SECRET_NOUN = re.compile(r"\bsecrets?\b|\bsecret/", re.IGNORECASE)
+
+# --------------------------------------------------------------------------- #
+# Surface 3: credential files.
+#
+# The discriminator is the file's content. These patterns describe live credential
+# MATERIAL, not filenames and not the word "secret".
+# --------------------------------------------------------------------------- #
+
+# A vendor-issued token carries its own namespace prefix, so it is decisive wherever
+# it appears -- there is no benign reason for a real one to be in a file.
+# Each length below is the real issued length, not a guess at one. `sk-` with 16+
+# characters was the first version and it flagged a 29-character fixture in
+# tests/test_find_cred.py as a live Anthropic key; a real one is about 108. Matching
+# the true length is a precision fix, not a weakening -- nothing shorter than an
+# issued key can be an issued key.
+VENDOR_TOKEN = re.compile(
+    r"(?:sk-ant-(?:api|admin)[0-9]{2}-[A-Za-z0-9_-]{80,}"
+    r"|sk-(?:proj-)?[A-Za-z0-9]{40,}"
+    r"|ghp_[A-Za-z0-9]{36,}|gho_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}"
+    r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+    r"|sbp_[a-f0-9]{40,}|sb_secret_[A-Za-z0-9_-]{16,}"
+    r"|dop_v1_[a-f0-9]{32,}|dos_v1_[a-f0-9]{32,}"
+    r"|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}"
+    r"|-----BEGIN (?:RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----)"
+)
+
+# A connection string and a JWT are NOT decisive on their own. A control caught this
+# gate refusing to read its own test harness, whose fixtures embed both on purpose --
+# and documentation, `.env.example` files and test fixtures across the estate embed
+# them constantly. A gate that refuses ordinary reads gets switched off, and then it
+# protects nothing. So these two only count in a BARE CONFIG POSITION: alone on a
+# line, or as the whole right-hand side of a top-level assignment. Inside a function
+# call, a quoted argument or prose, they are treated as an example.
+CONFIG_POSITION = re.compile(
+    r"^[ \t]*(?:export[ \t]+)?(?:[A-Za-z0-9_]+[ \t]*[:=][ \t]*)?[\"']?"
+    r"(?:(?:postgres|postgresql|mysql|mongodb|redis|amqp)(?:\+srv)?://[^:\s/@]+:[^\s@]{6,}@"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})"
+    r"[^\s\"']*[\"']?[ \t]*$",
+    re.MULTILINE,
+)
+
+# An explicit, auditable escape hatch, the same shape gitleaks and trufflehog use.
+# A fixture or a doc marks its own line and the gate skips that line. It is a marker
+# someone had to write and that shows up in a diff -- unlike the silent omission that
+# is this gate's whole subject.
+ALLOW_MARKER = "cloud-secrets-gate:allow"
+
+# A secret-shaped assignment: a key whose name claims to hold credential material,
+# carrying a value long enough to be one. The key name alone proves nothing -- the
+# value has to be plausibly live, which is what excludes documentation and CI stubs.
+SECRET_ASSIGN = re.compile(
+    r"^[ \t]*(?:export[ \t]+)?[A-Za-z0-9_]*"
+    r"(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
+    r"|_AUTH|AUTH_|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
+    r"[A-Za-z0-9_]*[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
+    re.MULTILINE,
+)
+
+# A value that is obviously not live. Keeps the gate off documentation, .env.example
+# files and CI stubs -- an over-blocking gate gets worked around, and then it
+# protects nothing. `ci-not-a-real-key` (RA-7562) is the worked example.
+PLACEHOLDER = re.compile(
+    r"^(?:x{3,}|y{3,}|0{6,}|1{6,}|\.{3,}|\$\{.*\}|<.*>|%.*%)$|"
+    r"(?:your|my|the)[-_.]|"
+    r"(?:example|sample|dummy|placeholder|changeme|change[-_]me|replace|redacted"
+    r"|not[-_]a[-_]real|fake|test[-_]?only|insert|todo|tbd|xxx|abc123|foo|bar"
+    r"|s3cret|password123|hunter2)",
+    re.IGNORECASE,
+)
+
+# Consumers that take a credential file WITHOUT printing it. Default-deny means this
+# list is the exception, and it is short on purpose. Anything not here is refused,
+# including a reader nobody has thought of yet.
+NON_EMITTING = frozenset({
+    "cp", "mv", "install", "chmod", "chown", "ln", "mkdir", "touch", "rm",
+    "ls", "stat", "file", "wc", "test", "[", "shasum", "sha256sum", "md5", "md5sum",
+    "cmp", "diff",          # report difference, not content -- see note below
+    "dotenv", "direnv", "find-cred", "op",
+    "git", "gitleaks", "trufflehog",
+})
+# `diff`/`cmp` are on that list deliberately and narrowly: `cmp` prints only a byte
+# offset, and `diff` between two files the agent may not read is a comparison, not a
+# dump. `diff /dev/null <secret>` WOULD print it, so /dev/null is refused as a peer
+# below rather than trusted to the command name.
+
+# Flags that hand a file to a program without printing it.
+ENV_FILE_FLAG = re.compile(r"--env-file(?:=|\s)|--envfile(?:=|\s)|--dotenv(?:=|\s)")
+
+MAX_SCAN_BYTES = 262_144
+HOME = Path(os.environ.get("HOME") or Path.home())
+AUDIT = HOME / ".claude" / "logs" / "cloud-secrets-gate.jsonl"
+
+
+def audit(record: dict) -> None:
+    try:
+        AUDIT.parent.mkdir(parents=True, exist_ok=True)
+        with AUDIT.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+    except Exception:  # noqa: BLE001 - an unwritable log never decides a call
+        pass
+
+
+def holds_live_credentials(path: Path) -> str | None:
+    """Return why this file is a credential store, or None.
+
+    Content only. The filename is never consulted, which is what stops a sibling
+    reader walking through and what keeps the gate off a memo about secrets.
+    """
+    try:
+        if not path.is_file():
+            return None
+        # A credential store is small. Skipping the big ones keeps this gate off the
+        # critical path of ordinary commands -- it runs on EVERY Bash call, so its own
+        # latency is a cost the founder pays all day.
+        if path.stat().st_size > 4_000_000:
+            return None
+        with path.open("rb") as fh:
+            blob = fh.read(MAX_SCAN_BYTES)
+    except (OSError, ValueError):
+        # Cannot read it, so cannot clear it. Callers treat None as "not a
+        # credential store"; an unreadable path is handled by the caller instead.
+        return None
+
+    text = blob.decode("utf-8", errors="replace")
+    # Drop every line that marks itself, before any rule runs.
+    if ALLOW_MARKER in text:
+        text = "\n".join(l for l in text.splitlines() if ALLOW_MARKER not in l)
+
+    hit = VENDOR_TOKEN.search(text)
+    if hit:
+        return f"contains a live {hit.group(0)[:12]!r}-shaped credential"
+
+    hit = CONFIG_POSITION.search(text)
+    if hit:
+        return "assigns a connection string or signed token in a config position"
+
+    for m in SECRET_ASSIGN.finditer(text):
+        val = m.group("val")
+        if PLACEHOLDER.search(val):
+            continue
+        if len(set(val)) < 5:  # aaaaaaaa..., 00000000...
+            continue
+        return "contains a secret-shaped assignment with a plausibly live value"
+    return None
+
+
+# A path can sit INSIDE a token rather than be one. A control showed
+# `python3 -c "print(open('/path/.env').read())"` walking straight through, because
+# the whole -c argument is a single token that is not itself a path. Any token is
+# therefore also mined for path-shaped substrings, which covers -c, -e, --eval,
+# inline awk and sed programmes, and a heredoc body, without naming any of them.
+EMBEDDED_PATH = re.compile(r"(?:~|\.{0,2})/[^\s'\"();|&>]{2,}")
+
+
+def _expand(token: str) -> list[Path]:
+    """Resolve a token to candidate paths, including globs, ~ and embedded paths."""
+    if not token:
+        return []
+    candidates: list[str] = []
+    if not token.startswith("-"):
+        candidates.append(token)
+    candidates.extend(EMBEDDED_PATH.findall(token))
+
+    out: list[Path] = []
+    for cand in candidates:
+        try:
+            raw = os.path.expanduser(os.path.expandvars(cand))
+        except Exception:  # noqa: BLE001
+            continue
+        if any(ch in raw for ch in "*?["):
+            try:
+                out.extend(Path(p) for p in _glob.glob(raw)[:32])
+            except Exception:  # noqa: BLE001
+                # glob compiles bracket expressions through fnmatch, so a token
+                # carrying a regex character class -- `[A-Za-z0-9_-]`, which any
+                # command quoting a pattern has -- raises re.error here. That
+                # propagated to the top-level handler, which fails closed on a
+                # credential-adjacent command, so this bug BLOCKED ordinary work.
+                # Caught by the gate's own fail-closed message on 2026-09-22.
+                continue
+        elif "/" in raw or raw.startswith("."):
+            out.append(Path(raw))
+    return out[:32]
+
+
+def _segments(command: str) -> list[list[str]]:
+    """Split a command into argv segments across the usual shell separators."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    segments: list[list[str]] = [[]]
+    for tok in tokens:
+        if tok in {"|", "||", "&&", ";", "&", "|&", "\n"}:
+            segments.append([])
+        else:
+            segments[-1].append(tok)
+    return [s for s in segments if s]
+
+
+def _cmd_name(tokens: list[str]) -> str:
+    for tok in tokens:
+        if "=" in tok and not tok.startswith("/") and tok.split("=")[0].isidentifier():
+            continue  # leading VAR=value assignment
+        return Path(tok).name
+    return ""
+
+
+def cli_reason(tokens: list[str]) -> str | None:
+    """Default-deny on the vendor CLIs. The subcommand must be named to run."""
+    name = _cmd_name(tokens)
+    allow = CLI_ALLOW.get(name)
+    if allow is None:
+        return None
+
+    args = [t for t in tokens[1:] if not t.startswith("-")]
+    flags = " ".join(t for t in tokens[1:] if t.startswith("-"))
+    sub = args[0] if args else ""
+
+    if GH_SECRET_SUB.search(sub):
+        return f"`{name} {sub}` reaches secret material"
+    if not sub:
+        if any(t in allow for t in tokens[1:]):
+            return None
+        return f"`{name}` with no named read subcommand"
+    if sub not in allow:
+        return (f"`{name} {sub}` is not a named read-only subcommand "
+                f"(named: {', '.join(sorted(allow))})")
+    if name == "kubectl" and K8S_SECRET_NOUN.search(" ".join(args)):
+        return f"`kubectl {sub}` targets a Secret object"
+    if CLI_VALUE_FLAGS.search(" " + flags):
+        return (f"`{name} {sub}` is a named read, but {flags.strip()} can ask it for "
+                "values rather than names")
+    return None
+
+
+def file_reason(segment_tokens: list[str], whole_command: str) -> str | None:
+    """Block when a credential FILE would be emitted, whatever reads it."""
+    name = _cmd_name(segment_tokens)
+    for tok in segment_tokens[1:]:
+        for path in _expand(tok):
+            why = holds_live_credentials(path)
+            if not why:
+                continue
+            if ENV_FILE_FLAG.search(whole_command):
+                continue  # handed to a program, not printed
+            if name in NON_EMITTING:
+                if name in {"diff", "cmp"} and any(
+                    "/dev/null" in t for t in segment_tokens
+                ):
+                    return (f"`{name}` against /dev/null prints {path} in full")
+                continue
+            return (f"`{name}` would emit {path}, which {why}. Point the tool that "
+                    "needs the value at the file instead; nothing has to read it, "
+                    "you included")
+    return None
+
+
+# A vendor CLI named as a WORD. The first version of this test was a substring
+# check, and `"op" in command` matched inside ordinary words, so any unparseable
+# command containing one was refused. Two of this gate's own edits were blocked
+# that way within a minute of it going live.
+CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
+    sorted(CLI_ALLOW, key=len, reverse=True)) + r")(?=[\s;|&)]|$)")
+
+
+def bash_reason(command: str) -> str | None:
+    if not command.strip():
+        return None
+    segments = _segments(command)
+    if not segments:
+        # shlex failed, which is a statement about QUOTING, not about intent -- a
+        # heredoc carrying a script is unparseable and completely ordinary. The
+        # supabase gate's "unparseable means denied" rule is right for a SQL
+        # statement, where the text IS the thing being judged; here the text is a
+        # shell programme and refusing all of them makes the terminal unusable, so
+        # fall back to a whitespace split and apply the same rules to it. A naive
+        # split still finds `cat /path/.env` and `railway variables`.
+        segments = [command.split()]
+        if CLI_WORD.search(command) and not any(segments[0]):
+            return ("command could not be tokenised and names a credential CLI, "
+                    "so a credential read cannot be told from an ordinary one")
+    for tokens in segments:
+        reason = cli_reason(tokens)
+        if reason:
+            return reason
+        reason = file_reason(tokens, command)
+        if reason:
+            return reason
+    return None
+
+
+def block(reason: str, tool: str) -> int:
+    audit({"decision": "BLOCK", "tool": tool, "reason": reason})
+    sys.stderr.write(
+        f"Cloud secrets gate BLOCKED: {reason}\n"
+        f"  tool: {tool}\n\n"
+        "This gate is default-deny: it permits a named set and refuses everything\n"
+        "else, including tools and readers nobody has thought of yet. It is not\n"
+        "hunting for dangerous names -- that is the design that leaked ~40 live\n"
+        "credentials on 2026-09-20 when a sibling tool went unnamed.\n\n"
+        "If you need this value: resolve it programmatically and never read it.\n"
+        "Point the tool that needs the credential at the store. To find WHERE one\n"
+        "lives without printing it, run `~/.claude/bin/find-cred <service>`.\n"
+        "If a read really is safe, read ONE real response, confirm it carries no\n"
+        "config, and add it to the allowlist in this file with that evidence.\n"
+    )
+    return 2
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except (json.JSONDecodeError, ValueError):
+        sys.stderr.write("Cloud secrets gate BLOCKED: malformed hook payload\n")
+        return 2
+    if not isinstance(payload, dict):
+        sys.stderr.write("Cloud secrets gate BLOCKED: hook payload is not an object\n")
+        return 2
+
+    tool = str(payload.get("tool_name") or payload.get("tool") or "")
+
+    if tool == "Bash":
+        command = str((payload.get("tool_input") or {}).get("command", ""))
+        try:
+            reason = bash_reason(command)
+        except Exception as exc:  # noqa: BLE001
+            # Deliberately NOT a blanket fail-closed. This branch sees every Bash
+            # command, so a bug here that exits 2 blocks the terminal itself -- a
+            # self-inflicted outage worse than the risk. Fail closed only when the
+            # command is credential-adjacent, and never silently.
+            adjacent = any(v in command for v in CLI_ALLOW) or ".env" in command
+            audit({"decision": "GATE_ERROR", "tool": tool,
+                   "error": repr(exc), "adjacent": adjacent})
+            sys.stderr.write(
+                f"Cloud secrets gate DID NOT RUN on this command ({type(exc).__name__}). "
+                + ("Blocking: it touches a credential surface.\n" if adjacent
+                   else "Permitting: it names no credential surface.\n"))
+            return 2 if adjacent else 0
+        if reason:
+            return block(reason, tool)
+        return 0
+
+    # The Read tool reaches a credential file without a shell, so gating `cat` and
+    # leaving this open would be the same one-transport mistake the docstring is
+    # about: an agent refused at `cat` reaches for Read next. Same content check,
+    # and no NON_EMITTING exception, because Read exists only to emit.
+    if tool in {"Read", "NotebookRead"}:
+        target = str((payload.get("tool_input") or {}).get("file_path", ""))
+        if target:
+            for path in _expand(target):
+                why = holds_live_credentials(path)
+                if why:
+                    return block(f"reading {path}, which {why}", tool)
+        return 0
+
+    for prefix, allow, vendor in MCP_SURFACES:
+        if not tool.startswith(prefix):
+            continue
+        bare = tool[len(prefix):]
+        if bare in allow:
+            return 0
+        known = UNVERIFIED.get(tool)
+        detail = f": {known}" if known else ""
+        return block(
+            f"`{bare}` is not on the verified read allowlist for {vendor}{detail}",
+            tool,
+        )
+
+    return 0  # not ours
+
+
+# ONE GUARD FOR THE CLASS. Claude Code blocks a PreToolUse call on exit 2 and treats
+# every other non-zero exit as a NON-BLOCKING error, so the tool runs. An uncaught
+# traceback in a gate is therefore not a crash, it is a silent approval. Three
+# properties are load-bearing, all three ported from supabase_write_gate.py where
+# this shape was closed over three review rounds: main() is called INSIDE the guard;
+# the explaining write is itself wrapped, because printing to a broken stderr raised
+# out of the handler whose whole job is catching exceptions; and the exit goes
+# through os._exit, because sys.exit runs interpreter shutdown and a stream that
+# fails to flush there changes the status to 120 -- non-2 by another route.
+if __name__ == "__main__":
+    try:
+        _code = main()
+    except BaseException as _exc:  # noqa: BLE001 - deliberate, see above
+        _code = _exc.code if isinstance(_exc, SystemExit) else None
+        try:
+            sys.stderr.write(
+                "cloud-secrets-gate: BLOCKED - the gate failed to run ("
+                + type(_exc).__name__ + ": " + str(_exc) + "). A gate that could "
+                "not run has not granted consent.\n")
+        except BaseException:
+            pass  # a gate that cannot explain itself still has to block
+    _status = 0 if _code == 0 else 2
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.flush()
+        except BaseException:
+            pass
+    os._exit(_status)

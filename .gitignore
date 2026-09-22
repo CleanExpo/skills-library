@@ -220,3 +220,12 @@ skills/synced/
 
 # Hand-made "keep the old one just in case" copies. The old one is in git history.
 skills/**/*.pre-*
+
+# The control harnesses for the enforcement hooks. Same instance, again, of the bug
+# recorded at lines 18, 65 and 154: `hooks/**` is negated so the gates propagate, and
+# nothing negated the tests that PROVE they fire, so tests/test_find_cred.py had sat
+# untracked since it was written. A gate that arrives on a fresh machine without its
+# positive control arrives unproven, which is the condition this whole directory exists
+# to prevent. Measured 2026-09-22: 1 file in tests/, 0 tracked.
+!tests/
+!tests/**

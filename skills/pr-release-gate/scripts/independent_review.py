@@ -275,14 +275,36 @@ def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
     print(f"[lane] moved reviewer leftovers {new} -> {dest}", file=sys.stderr)
 
 
+# Bulk review runs on Sol, not on the account default.
+#
+# `~/.codex/config.toml` sets model = "gpt-6-astra", which is the expensive top model and the
+# right default for interactive founder work. Every automated review inheriting it spends that
+# same quota, and the ChatGPT envelope is shared across every Codex surface on the account.
+#
+# OpenAI's 23/09/2026 announcement measures Sol at xhigh above Claude Opus 5 at max on
+# AutomationBench for ~9% of the cost per task, and within 1.1pp of Fable 5 on DeepSWE for ~80%
+# less. For reading a diff and naming a mechanism, that is the correct tier — and it leaves Astra
+# for the work only Astra can do.
+#
+# Override with CODEX_REVIEW_MODEL. Set it empty to fall back to the account default, which is
+# what you want if the model id is ever retired: an unknown id is refused at the API with
+# "model is not supported when using Codex with a ChatGPT account", which fails the lane rather
+# than silently downgrading it.
+CODEX_REVIEW_MODEL = os.environ.get("CODEX_REVIEW_MODEL", "gpt-6-sol")
+
+
 def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
     exe = which("codex")
     if not exe:
         return False, "codex not on PATH"
+    cmd = [exe, "exec", "--sandbox", "workspace-write"]
+    if CODEX_REVIEW_MODEL:
+        cmd += ["-m", CODEX_REVIEW_MODEL]
+    cmd.append("-")
     before = _untracked(workdir)
     try:
         proc = subprocess.run(
-            [exe, "exec", "--sandbox", "workspace-write", "-"],
+            cmd,
             input=brief, cwd=str(workdir), text=True,
             capture_output=True, timeout=3600,
         )

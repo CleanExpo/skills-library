@@ -112,6 +112,7 @@ No project may claim this exception without satisfying the exact machine-verifia
 Two corollaries, learned the hard way:
 - **A null result is not evidence until you have proven your check can return non-null.** Run a positive control first. `0 findings` from a broken query looks exactly like `0 findings` from a clean system. **This covers lookups and searches, not just test queries** — "the key isn't there", "no such file", "nothing references it" are null results too, and a search that looked in the wrong place returns exactly what a genuine absence returns.
 - **Shipped is not observed.** A merged fix is a hypothesis until it has run and you have read its output.
+- **Recognising a name is not knowing its current state.** Quotas, balances, lanes, model ids, pricing, API surfaces and tool flags move within weeks, and partial background is exactly what makes a stale answer sound authoritative. When a task turns on such a name, check it live and include the name as the user wrote it; familiarity is not a reason to skip the check. Generalised 23/09/2026 from [[never-quote-a-lane-or-quota-from-memory]], which had only the narrow lane/quota case — see `rules/anthropic-prompting-adoption.md`.
 - **Wired is not synced.** Enforcement that runs on one machine may be absent on another. `~/.claude/hooks/` and `settings.json` are gitignored — they do NOT propagate through this repo. A hook only exists on a fresh machine if `bootstrap.sh` installs it (see the enforcement-wiring contract in `AGENTS.md`). Before trusting that a gate is protecting you, confirm it is registered in *this machine's* `settings.json` and prove it fires with a positive control — "the reviewer runs on the Mini" is not evidence it runs here. When the only thing checking the controller is the controller, false-positives are the expected output; wire the external reviewer back in.
 
 **FABLE_PLAYBOOK.md is no longer imported here (2026-07-29).** It still exists at
@@ -202,6 +203,24 @@ When your changes create orphans:
 - Don't remove pre-existing dead code unless asked.
 
 The test: Every changed line should trace directly to the user's request.
+
+**Extras are a follow-up, not a change.** If you find a pre-existing bug, a performance concern,
+or behaviour the task doesn't mention, don't fix, optimise or extend it in this change unless the
+requested behaviour cannot work without it — report it as a follow-up in your summary. Where the
+task is ambiguous, implement the reading its wording and the surrounding code most directly
+support, state that assumption, and don't build for the other readings as well. This is about
+extras only: implement every behaviour the task DOES ask for, completely.
+
+**Tests are sized by the task, not by enthusiasm.** Verify your work however you like; scratch
+scripts and quick checks need not be kept. Commit tests only where the task asks for them or this
+repository already keeps tests for that kind of change, sized like the neighbouring test files,
+roughly one focused test per stated behaviour. Don't graduate scratch checks into permanent test
+files. This estate over-produces controls, so the binding half is [[pd-blind-controls]]: a test
+that cannot go red is not coverage, it is a claim.
+
+**Prefer a targeted edit to a whole-file rewrite.** Where it will not change the end result,
+surgically edit a file rather than rewrite it. A rewrite of a long file costs output tokens and
+wall-clock for an identical result, and it buries the real change in a diff nobody can review.
 
 ## 4. Goal-Driven Execution
 

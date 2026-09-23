@@ -12,6 +12,14 @@
 # so it loaded on no machine at all.
 !FABLE_PLAYBOOK.md
 !bootstrap.sh
+# Estate rules. rules/done-gate.md is @imported by CLAUDE.md and is tracked ONLY because it
+# predates this deny-all — `git check-ignore` reports it ignored to this day. So rules/ had no
+# allowlist, and a NEW rules file was silently untrackable: added 23/09/2026 after
+# rules/anthropic-prompting-adoption.md was written, passed its own check locally, and turned
+# out to be invisible to git. Same failure as FABLE_PLAYBOOK.md above. Both lines are required —
+# git will not descend into an ignored directory to find an unignored file.
+!rules/
+!rules/**
 # CI. This file is deny-all (`*`) + allowlist, so .github/ was never allowed and
 # the repo structurally COULD NOT hold a workflow — that is why skills-library had
 # no CI, and why the enforcement installer's only proof was a human running it by

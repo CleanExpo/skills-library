@@ -213,6 +213,117 @@ _INDEX = os.path.join(tempfile.gettempdir(), "claude_05_repo_index.json")
 _INDEX_TTL = 6 * 3600
 
 
+# Directories that are never a project checkout and are expensive or noisy to walk.
+_SCAN_SKIP = {
+    "Library", "Applications", "Movies", "Music", "Pictures", "Public",
+    "node_modules", ".Trash", ".npm", ".cache", ".cargo", ".rustup", ".nvm",
+    ".vscode", ".docker", ".ollama", ".local", "Photos Library.photoslibrary",
+    "site-packages", "venv", ".venv", "__pycache__", "dist", "build",
+}
+# Cheap insurance against a pathological home directory. A scan that walks
+# 20,000 entries is a Stop hook that times out, which fails OPEN and is worse
+# than a narrow scan that is honest about its scope.
+#
+# The budget counts EVERY directory entry the scan looks at, decremented before
+# any per-entry work and shared across all parents. An earlier version counted
+# only entries that had already survived an isdir() filter and reset the count
+# per parent, so a directory of 10,000 plain files cost 10,000 stat calls and
+# consumed none of the budget. Independent review, 06/09/2026.
+_SCAN_BUDGET = 8000
+
+
+def _scan_parents():
+    """Directories whose children are plausibly repo checkouts.
+
+    On Windows repos sit directly under a drive root, so the drive roots are
+    the parents. On POSIX they do NOT sit under `/` -- they sit under $HOME and
+    under mounted volumes. The original code used `["/"]` on POSIX and listed
+    only its immediate children, so `is_repo("/Users")` was the closest it ever
+    got to a checkout and `discovered_roots()` returned an EMPTY LIST on every
+    Mac. Measured 06/09/2026: 0 roots, which is why a real pushed commit in
+    ~/ra-worktrees/hotfix-tenancy was reported as resolving nowhere.
+    """
+    if os.name == "nt":
+        import string
+        return [d + ":\\" for d in string.ascii_uppercase
+                if os.path.isdir(d + ":\\")]
+    # POSIX: $HOME only. /Volumes is DELIBERATELY not scanned.
+    #
+    # It was, for one commit. Review round 4 killed it on two counts and both are
+    # right. A stat on an unresponsive network mount blocks with no timeout, and
+    # this runs in a Stop hook -- a hang there is worse than any false positive
+    # it could prevent. And skipping the boot volume by realpath is a guessing
+    # game: it is "/" on this Mac but the data volume can present as
+    # /System/Volumes/Data elsewhere, so the scan would walk a whole volume root
+    # again -- the exact traversal this function exists to stop.
+    #
+    # HONEST COST: a checkout on an external drive is not auto-discovered. That
+    # is not a regression -- this function returned NOTHING on POSIX before this
+    # branch -- and such a repo still resolves through REPO_ROOTS or by being
+    # named in the message, which is how repos_named_in() already works.
+    return [os.path.expanduser("~")]
+
+
+def _repo_candidates(parent, budget):
+    """Checkouts under `parent`, looking at depth 1 and depth 2.
+
+    Depth 2 is not optional. A repo is routinely parked one level down -- a
+    worktree holder (`~/ra-worktrees/<branch>`), or simply `~/code/<project>`.
+    A depth-1 scan sees the holder, which is not a repo, and stops one level
+    above every checkout inside it.
+
+    TWO RULES, BOTH FROM THE 06/09/2026 REVIEW:
+
+    * `is_repo()` is tested BEFORE the denylist. The denylist gates DESCENT, it
+      never gates DETECTION. Applying it first meant a genuine checkout that
+      happened to be called `Library` or `build` vanished from the scan -- and on
+      Windows, where repos sit directly at a drive root, `D:\\Library` was a real
+      root under the old code and disappeared under the new one.
+    * `budget` is a one-element list, decremented for EVERY entry seen and
+      shared across parents, so it bounds real filesystem work rather than
+      entries that already passed a filter.
+
+    `os.scandir` is used over `listdir` + `isdir` because its dirent carries the
+    type, so the common case costs no extra stat call.
+    """
+    try:
+        top = os.scandir(parent)
+    except Exception:  # noqa: BLE001
+        return
+    with top:
+        for entry in top:
+            budget[0] -= 1
+            if budget[0] <= 0:
+                return
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            p = entry.path
+            if is_repo(p):
+                yield p
+                continue          # a checkout's children are its contents
+            if entry.name in _SCAN_SKIP or entry.name.startswith("."):
+                continue          # descent only: detection already happened
+            try:
+                inner = os.scandir(p)
+            except Exception:  # noqa: BLE001
+                continue
+            with inner:
+                for e2 in inner:
+                    budget[0] -= 1
+                    if budget[0] <= 0:
+                        return
+                    try:
+                        if not e2.is_dir(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    if is_repo(e2.path):
+                        yield e2.path
+
+
 def discovered_roots():
     """Every repo and worktree on the local drives, cached.
 
@@ -230,20 +341,10 @@ def discovered_roots():
         pass
     found = []
     try:
-        import string
-        drives = [d + ":\\" for d in string.ascii_uppercase
-                  if os.path.isdir(d + ":\\")] if os.name == "nt" else ["/", HOME]
-        # 2026-09-17: on macOS the scan only listed "/" (Users, Applications...), so repos
-        # under $HOME such as ~/CARSI were never found, and real CARSI worktree commits
-        # were reported as resolving nowhere three times in one session.
-        for dr in drives:
-            try:
-                entries = os.listdir(dr)
-            except Exception:  # noqa: BLE001
-                continue
-            for e in entries:
-                p = os.path.join(dr, e)
-                if is_repo(p):
+        budget = [_SCAN_BUDGET]        # shared across parents, not per parent
+        for dr in _scan_parents():
+            for p in _repo_candidates(dr, budget):
+                if p not in found:
                     found.append(p)
         for r in list(found):
             try:

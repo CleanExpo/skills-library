@@ -25,6 +25,7 @@
 # ---- run ----------------------------------------------------------------------
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
+run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/phone/test_backend_allowlist.py
 run  hooks/phone/test_gate_exit_code_class.py
 run  hooks/phone/test_gate_status_paths.py

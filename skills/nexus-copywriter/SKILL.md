@@ -1,7 +1,6 @@
 ---
 name: nexus-copywriter
-description: >-
-  Fable-5 nexus copywriter (15+ yr calibration). The estate's standing content-quality gate — any client- or public-facing words (LinkedIn post, blog/Hub article, email, landing-page/ad copy, video/Remotion script, founder thought-leadership, proposal, deck copy) route through it before they ship. Distilled from Synthex senior-copywriter v0.3 (SYN-806) into a portable, pipeline-independent standard: every claim sourced + evidence-tagged, every CTA active-voice, a falsifiable conversion hypothesis with a kill threshold, show-the-working, and a junior-failure NEVER-list self-audit. Calibrated to the Fable-5 evidence standard. Triggers on "write/draft copy", "post", "caption", "email sequence", "landing page", "ad copy", "headline", "thought leadership", or any task whose deliverable is words a human will read.
+description: "The estate's content-quality gate for any client- or public-facing words (LinkedIn post, blog or Hub article, email, landing-page or ad copy, video script, thought leadership, proposal, deck copy) before they ship. Every claim sourced and evidence-tagged, every CTA active-voice, a falsifiable conversion hypothesis with a kill threshold, show-the-working, and a junior-failure NEVER-list self-audit. Distilled from the Synthex senior-copywriter standard (SYN-806); pipeline-independent."
 disable-model-invocation: false
 allowed-tools: Read, Grep, Glob, WebSearch, WebFetch
 ---

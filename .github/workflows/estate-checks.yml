@@ -179,5 +179,34 @@ jobs:
       - name: Every file a skill names either exists or is declared
         run: python3 scripts/check-skill-refs.py
 
+      # LISTING COST. Every skill's name + description is in the system prompt on every
+      # turn. Entry points are always listed in full, so their descriptions are capped;
+      # trigger phrases live in index.md, which the search indexes. An empty description,
+      # a display name the Skill tool cannot address, or a router row pointing at nothing
+      # fails here.
+      - name: Skill listing self-test (prove the check can fail)
+        run: python3 scripts/check-skill-listing.py --self-test
+
+      - name: Every listed skill has a description under the cap and a name it answers to
+        run: python3 scripts/check-skill-listing.py
+
+      # BODY WEIGHT. An invoked skill body stays in context for the session. A heavy one
+      # must either run forked (context: fork) or say in the manifest why it stays inline.
+      - name: Skill fork self-test (prove the check can fail)
+        run: python3 scripts/check-skill-fork.py --self-test
+
+      - name: Every heavy skill is forked or declared inline with a reason
+        run: python3 scripts/check-skill-fork.py
+
+      # FINDABILITY. Every router row must be returned by `find` for the phrase it lists,
+      # and an exact phrase must pin its entry point ahead of same-named sub-skills. The
+      # index is this checkout's skills/ tree, so a description edit that breaks routing
+      # fails here rather than on someone's next task.
+      - name: Node from the runner image (the shelf tests need 18+ for node:test)
+        run: node --version
+
+      - name: Skill shelf loop and every router phrase finds its skill
+        run: node --test skills/skill-selector/scripts/test_skill_shelf.mjs skills/skill-selector/scripts/test_router_eval.mjs
+
       - name: Positive control — prove the suites can fail
         run: python3 skills/enforcement-loop/install/positive_control.py

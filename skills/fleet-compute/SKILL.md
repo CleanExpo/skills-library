@@ -1,14 +1,6 @@
 ---
 name: fleet-compute
-description: >
-  Use BEFORE any heavy multi-agent, corpus-mining, research or batch task to split work
-  across the whole Nexus fleet instead of one machine. Probes every node for real free
-  capacity and which agent runtimes actually authenticate there, then dispatches jobs to
-  the node that fits. Standing default per founder directive 2026-07-29 — using one
-  machine when two are idle is the failure, not the safe choice. Triggers on "use both
-  machines", "use the fleet", "use the mini", "split the work", "parallel across
-  machines", "use all the compute", adding a new node, or any task big enough that a
-  single box would be the bottleneck.
+description: "Use BEFORE any heavy multi-agent, corpus-mining, research or batch task to split the work across the whole Nexus fleet instead of one machine. Probes every node for real free capacity and which agent runtimes actually authenticate there, then dispatches each job to the node that fits. Standing default per founder directive 2026-07-29: using one machine while another is idle is the failure, not the safe choice."
 version: 1
 updated: 2026-07-29
 ---

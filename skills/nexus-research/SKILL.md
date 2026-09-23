@@ -1,6 +1,6 @@
 ---
 name: nexus-research
-description: Run multi-source research on a topic and return a sourced, decision-grade answer with its uncertainties named — the estate's replacement for a metered deep-research API. Fans out several differently-angled searches, reads the best sources properly, cross-checks claims against each other, and reports what could not be established. Use when the user says "research", "deep dive", "look into", "what do we know about X in the market", "build me a picture of", "competitive landscape", or asks a question one search cannot honestly answer.
+description: "Run multi-source research on a topic and return a sourced, decision-grade answer with its uncertainties named. The estate's replacement for a metered deep-research API: fans out differently-angled searches, reads the best sources properly, cross-checks claims against each other, and reports what could not be established. Use for any question one search cannot honestly answer."
 ---
 
 # Nexus Research

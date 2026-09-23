@@ -30,6 +30,7 @@ Stdlib only.
 from __future__ import annotations
 
 import os
+import posixpath
 import subprocess
 import sys
 from pathlib import Path
@@ -159,14 +160,20 @@ def _git(src: str, *args: str) -> subprocess.CompletedProcess:
 
 
 def parse_tree(out: str) -> dict[str, tuple[str, str]]:
-    """`git ls-tree -r` output -> {path: (mode, oid)}.
+    """`git ls-tree -r -z` output -> {path: (mode, oid)}.
 
     The MODE is carried, not just the name, because 120000 (symlink) versus 100644 (file)
     is the distinction this whole script exists to police.
+
+    REQUIRES -z. Without it git applies core.quotePath and wraps any path containing a
+    non-ASCII or special byte in double quotes with octal escapes, so `"skills/caf\\303\\251"`
+    would arrive with the quotes as part of the name. It would then match nothing on disk
+    and be reported both as absent here AND, from the other direction, as present here and
+    absent at the pin — one file, two false findings. -z turns quoting off entirely.
     """
     entries = {}
-    for line in out.splitlines():
-        meta, _, path = line.partition("\t")
+    for record in out.split("\0"):
+        meta, _, path = record.partition("\t")
         f = meta.split()
         if path and len(f) >= 3:
             entries[path] = (f[0], f[2])
@@ -255,7 +262,7 @@ def check_drift(root: Path, upstream: dict, vendored: list[tuple[str, str]]) -> 
 
     drifted = []
     for repo_path, up_path in vendored:
-        at_pin = parse_tree(_git(src, "ls-tree", "-r", sha, "--", up_path).stdout)
+        at_pin = parse_tree(_git(src, "ls-tree", "-r", "-z", sha, "--", up_path).stdout)
         if not at_pin:
             drifted.append(f"{repo_path}: gone from upstream at the pin ({up_path})")
             continue
@@ -263,7 +270,12 @@ def check_drift(root: Path, upstream: dict, vendored: list[tuple[str, str]]) -> 
         diffs = []
         seen = set()
         for path_at_pin, (mode, oid) in sorted(at_pin.items()):
-            rel = os.path.relpath(path_at_pin, up_path)
+            # posixpath, not os.path: git always speaks `/`, and on Windows os.path.relpath
+            # would hand back `\` — which `git hash-object --path` then fails to match
+            # against .gitattributes, so a nested CRLF file would hash unconverted and read
+            # as drift. That is the platform the CRLF handling exists for, so getting the
+            # separator wrong would undo the fix exactly where it is needed.
+            rel = posixpath.relpath(path_at_pin, up_path)
             seen.add(rel)
             here = root / repo_path / rel
             if not here.is_symlink() and not here.is_file():
@@ -275,7 +287,11 @@ def check_drift(root: Path, upstream: dict, vendored: list[tuple[str, str]]) -> 
             if mode == "120000":
                 if not here.is_symlink():
                     diffs.append(rel + " (a symlink at the pin, a real file here)")
-                elif os.readlink(here) != (_blob(src, oid) or b"").decode(errors="replace"):
+                # os.fsencode so the link target is compared as BYTES. Decoding the blob
+                # with errors="replace" would rewrite any non-UTF-8 byte to U+FFFD and
+                # report a byte-identical symlink as changed — the reader editing the
+                # evidence, which is the fault _blob() exists to avoid.
+                elif os.readlink(os.fsencode(here)) != (_blob(src, oid) or b""):
                     diffs.append(rel + " (symlink points somewhere else)")
                 continue
             if here.is_symlink():
@@ -294,7 +310,10 @@ def check_drift(root: Path, upstream: dict, vendored: list[tuple[str, str]]) -> 
             for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
                 for name in list(dirnames) + filenames:
                     p = Path(dirpath) / name
-                    rel = os.path.relpath(p, base)
+                    # posixpath form, so these keys compare equal to the git-side `rel`
+                    # above on Windows too. Two separator conventions in one `seen` set
+                    # would make every nested file look like drift from both directions.
+                    rel = p.relative_to(base).as_posix()
                     if p.is_symlink() and rel not in seen:
                         diffs.append(rel + " (a SYMLINK here, nothing at the pin)")
                     elif p.is_file() and rel not in seen:
@@ -494,6 +513,65 @@ def self_test() -> int:
         (root / ".gitattributes").write_text("* text eol=crlf\n")
         expect("drift 10: a CRLF working copy of an LF blob is clean under eol=crlf",
                drift_of(root, up, pin), False)
+
+    with tempfile.TemporaryDirectory() as d:
+        # Review round 2, P0: without -z, git wraps a non-ASCII path in quotes with octal
+        # escapes (core.quotePath), so the name never matches anything on disk and one
+        # identical file is reported twice — absent here, AND present here but not at the
+        # pin. A named file, not a hypothetical: skills carry accented filenames.
+        up, pin = upstream_fixture(Path(d))
+        run = lambda *a: subprocess.run(["git", "-C", str(up), *a], check=True,
+                                        capture_output=True, text=True)
+        run("checkout", "-q", "-b", "with-accent", pin)
+        (up / "skills" / "demo" / "café.md").write_bytes(b"accented\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "accented filename")
+        pin2 = run("rev-parse", "HEAD").stdout.strip()
+        run("checkout", "-q", "side-branch")
+        root = vendored_copy(Path(d), b"pinned\n", {"café.md": "accented\n"})
+        expect("drift 12: a non-ASCII filename identical either side is clean, not quoted",
+               drift_of(root, up, pin2), False)
+
+    with tempfile.TemporaryDirectory() as d:
+        # Review round 2, P0: decoding the blob with errors="replace" rewrites any
+        # non-UTF-8 byte to U+FFFD, so a byte-identical symlink reads as "points somewhere
+        # else" — the reader editing the evidence, the fault _blob() exists to avoid.
+        up, _ = upstream_fixture(Path(d))
+        run = lambda *a: subprocess.run(["git", "-C", str(up), *a], check=True,
+                                        capture_output=True, text=True)
+        target = b"weird-\xff\xfe-target"
+        os.symlink(os.fsdecode(target), up / "skills" / "demo" / "link")
+        run("add", "-A")
+        run("commit", "-q", "-m", "symlink with non-utf8 target")
+        pin2 = run("rev-parse", "HEAD").stdout.strip()
+        root = vendored_copy(Path(d), b"side branch\n")
+        os.symlink(os.fsdecode(target), root / "skills" / "demo" / "link")
+        got = drift_of(root, up, pin2)
+        ok = not any("points somewhere else" in g for g in got)
+        print(f"{'ok  ' if ok else 'FAIL'}  drift 13: a symlink with a non-UTF-8 target is "
+              f"compared as bytes, not reported as moved")
+        failed += 0 if ok else 1
+
+    # Review round 2, P0: on Windows os.path.relpath returns backslashes, and
+    # `git hash-object --path` then matches no .gitattributes rule, so a nested CRLF file
+    # hashes unconverted and reads as drift — undoing the CRLF fix on the one platform it
+    # exists for. Controlled by asserting the arithmetic directly, because this runner
+    # cannot produce a backslash separator. Stated as a limit rather than left implied.
+    # PINS THE SOURCE TEXT, deliberately. On macOS and Linux os.path IS posixpath, so a
+    # behavioural control cannot tell the two apart — swapping posixpath.relpath back to
+    # os.path.relpath survives every other control on this runner while breaking Windows,
+    # the one platform the CRLF handling exists for. An untestable-here claim needs the
+    # source pinned, not an assertion that passes either way.
+    # The needles are ASSEMBLED, never written out whole. A literal needle appears in the
+    # source as itself, so the control matches its own text and passes no matter what the
+    # code above does — which is exactly what the first draft of this control did, and it
+    # survived both separator mutants while looking green.
+    _src = Path(__file__).read_text()
+    _posix_ok = (("rel = " + "posixpath" + ".relpath(path_at_pin, up_path)") in _src
+                 and ("rel = " + "p.relative_to(base)" + ".as_posix()") in _src)
+    print(f"{'ok  ' if _posix_ok else 'FAIL'}  drift 14: both sides derive the relative "
+          f"path in POSIX form (source-pinned; not reproducible on this OS)")
+    failed += 0 if _posix_ok else 1
 
     with tempfile.TemporaryDirectory() as d:
         # An unknown pin must be NOT CHECKED — never a pass, never a fail. A checkout that

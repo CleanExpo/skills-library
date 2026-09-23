@@ -53,6 +53,10 @@ the unsatisfiable loop. Break it.
 
 ## Break it (resolution)
 
+Close each BLOCKED item with the status format in
+`../shipyard/references/autonomous-run-contract.md`: `BLOCKED` · reason · attempted ·
+recommendation. The same file's three-strikes rule is the per-step version of this breaker.
+
 1. **State the case ONCE**, plainly: what is done + verified, and the exact
    BLOCKED residual with *why* each item is blocked and *who/what* unblocks it.
 2. **Do NOT re-emit** a reworded version next Stop. The hook is not the user.

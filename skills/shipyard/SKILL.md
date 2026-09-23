@@ -23,6 +23,10 @@ Status moves `queued → building → reviewing → merge-ready` or `→ parked`
 
 ## The loop
 
+**Read `references/autonomous-run-contract.md` first.** It sets the decision classes (decide
+Mechanical and Taste items without asking; save Taste items for one final gate), the four finish
+statuses, the three-strikes rule, stage handoff files, and the mandatory learnings step.
+
 Run in one session, in `/loop` dynamic mode. Up to 3 items are in flight at once.
 **Waiting is not stopping.** While a review or CI runs, start the next queued item. Background-task notifications wake the loop. `ScheduleWakeup` 1200s is only the fallback.
 
@@ -39,7 +43,8 @@ Per item, each stage has an exit check. An item never advances on a claim, only 
 9. **Receipt**: `pr_release_gate.py issue --primary-agent claude --review-report <abs> --test ...`, then `verify`.
 10. **Push + draft PR**: plain `git push -u origin <branch>` from the worktree cwd. `gh pr create --draft --body-file <file>` from the repo cwd.
 11. **Ready**: `gh pr ready` only when every CI check is green. Otherwise go back to 5 with the CI log. Park after two identical CI failures.
-12. **Report**: add a row to the morning report.
+12. **Report**: add a row to the morning report, with the item's contract status (`DONE`,
+    `DONE_WITH_CONCERNS`, `BLOCKED` or `NEEDS_CONTEXT`) and its evidence.
 
 ## Parking (the stop rule that keeps the loop moving)
 
@@ -65,6 +70,9 @@ One Artifact page, with rows from `queue.json` and real links and SHAs only:
 1. **Merge-ready**: PR, head SHA, gates passed, review verdict and lane.
 2. **Parked**: the reason and the exact next step.
 3. **Needs you**: keys, vendors, merges, cleanup (deletions are listed, never done).
+4. **Decisions made for you**: every Taste and User-challenge item from the run, with the choice
+   and what was rejected. This is the single final gate.
+5. **Learnings**: what was saved to memory, or "No durable learnings this run".
 
 ## Known lane facts (check, don't trust)
 

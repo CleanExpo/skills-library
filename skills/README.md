@@ -282,6 +282,11 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [chrome-browser](chrome-browser/SKILL.md) — Use when the user asks to browse, click, navigate, fill a form, screenshot, or read content from a live website via the claude-in-chrome MCP tools.
 - [playwright-cli](playwright-cli/SKILL.md) — Microsoft's Playwright CLI skill (vendored @ `74354ec`, v0.1.21): headless automation, test generation, tracing, video evidence. In-memory sessions only; routed by `browser-routing`.
 - [archify](archify/SKILL.md) — tt-a1i/archify (vendored @ `9e35d2b`, MIT): validated architecture, workflow, sequence, data-flow and lifecycle diagrams as standalone interactive HTML; reads repo evidence or Mermaid. Update check removed; tracked by `skill-watch`.
+- [gs-office-hours](gs-office-hours/SKILL.md) — gstack (adapted @ `b9706f3`, MIT): YC-style forcing questions that turn an idea into a design doc before any code. Hands off to the gs-plan reviews.
+- [gs-plan-ceo-review](gs-plan-ceo-review/SKILL.md) — gstack (adapted): founder-mode plan review in 4 scope modes (expand, selective, hold, reduce).
+- [gs-plan-eng-review](gs-plan-eng-review/SKILL.md) — gstack (adapted): eng-manager plan review of architecture, data flow, edge cases and tests. Sits beside `engineering-requirements`.
+- [gs-autoplan](gs-autoplan/SKILL.md) — gstack (adapted): runs CEO then eng review, decides Mechanical items silently, surfaces Taste and User-challenge items at one final gate.
+- [gs-freeze](gs-freeze/SKILL.md) — gstack freeze (rebuilt): per-session lock on Edit/Write to one directory; fail-closed frontmatter hook, no settings.json change.
 - [carsi-course-production](carsi-course-production/SKILL.md) — CARSI course build pipeline (symlink from Pi-Dev-Ops; was invisible to the Skill tool until linked 2026-07-14).
 - [artlist-mcp](artlist-mcp/SKILL.md) — Use when a task needs AI image or video generation — campaign visuals, hero shots, product or social video, thumbnails, ad creative — through the official Artlist MCP (live-discovered model catalog; carries the credit-spend gate).
 - [browser-harness](browser-harness/SKILL.md) — (upstream frontmatter name: `browser-use`; symlink to ~/Developer/browser-harness) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.

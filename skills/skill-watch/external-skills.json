@@ -98,6 +98,15 @@
       "installed": "2026-09-24",
       "installed_path": "skills/archify",
       "review": "Subagent read-only review 24/09/2026: MIT, no hooks/postinstall/settings/MCP edits, no telemetry or API keys, zero runtime npm deps, Node>=18. Vendored by hand (not `npx skills add`, which pulls unpinned main). Removed the per-run update check (scripts/check-update.mjs, update-contract.mjs, SKILL.md 'Update awareness' body): it fetched tt-a1i.github.io on every use and wrote ~/Library/Caches/archify-skill. Excluded test/, package-lock.json, generate-*.mjs and the maintainer-only archify-review skill. `brands capture` fetches a user-given URL (private IPs blocked); only on explicit request."
+    },
+    {
+      "name": "gstack",
+      "repo": "https://github.com/garrytan/gstack",
+      "path": ".",
+      "pinned_sha": "b9706f3635b6a545f46fae607ae9d6bcbfb69b91",
+      "installed": "2026-09-24",
+      "installed_path": "~/.local/share/gstack-vendor/b9706f36 (quarantine, never loaded)",
+      "review": "Read-only review 24/09/2026. NOT installed: ./setup writes settings.json hooks, team mode auto-pulls unpinned main hourly, telemetry payload exceeds README claim, design daemon uses metered OpenAI, every skill runs gstack-skill-start (update check + consent). Adapted instead: gs-* skills rebuilt without runtime calls; decision classes, four statuses, 3 strikes, handoff files and learnings step moved into shipyard/references/autonomous-run-contract.md; freeze rebuilt as gs-freeze with per-session state. On upstream move: diff the adopted sources (autoplan, office-hours, plan-*-review, freeze, preamble/generate-completion-status.ts) only."
     }
   ],
   "watchlist": [

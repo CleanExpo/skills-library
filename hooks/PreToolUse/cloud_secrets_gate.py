@@ -380,6 +380,22 @@ def audit(record: dict) -> None:
         pass
 
 
+def _exists_as(p: Path, kind: str) -> bool:
+    """is_dir()/is_file() that answers False instead of raising.
+
+    A heredoc line split on whitespace yields tokens like a 2,000-character Python
+    line containing a `/`. Path.is_dir() on that raises OSError(63, 'File name too
+    long') rather than returning False, and the crash failed closed on ordinary
+    work: 23 GATE_ERRORs in the audit log by 24/09/2026, blocking three agents in one
+    day. A name the OS cannot even look up cannot be a file holding credentials, so
+    False is the true answer here, not a loosening.
+    """
+    try:
+        return p.is_dir() if kind == "dir" else p.is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def holds_live_credentials(path: Path) -> str | None:
     """Return why this file is a credential store, or None.
 
@@ -470,14 +486,14 @@ def cd_targets(command: str) -> list[Path]:
         if t == "cd" and i + 1 < len(toks):
             raw = os.path.expanduser(os.path.expandvars(toks[i + 1].strip("\"'")))
             p = Path(raw)
-            if p.is_dir():
+            if _exists_as(p, "dir"):
                 out.append(p)
     for t in toks:
         cleaned = t.strip("\"'")
         if "/" in cleaned:
             raw = os.path.expanduser(os.path.expandvars(cleaned))
             p = Path(raw)
-            if p.is_dir():
+            if _exists_as(p, "dir"):
                 out.append(p)
     return out[:8]
 
@@ -524,7 +540,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
         for b in (bases or ()):
             for name in [os.path.basename(raw)] + QUOTED_BARE_NAME.findall(raw):
                 extra = b / name
-                if extra.is_file() and extra not in out:
+                if _exists_as(extra, "file") and extra not in out:
                     out.append(extra)
     return out[:32]
 
@@ -679,7 +695,9 @@ def main() -> int:
             # command, so a bug here that exits 2 blocks the terminal itself -- a
             # self-inflicted outage worse than the risk. Fail closed only when the
             # command is credential-adjacent, and never silently.
-            adjacent = any(v in command for v in CLI_ALLOW) or ".env" in command
+            # Word match, not substring: `any(v in command ...)` found "op" inside
+            # ordinary words, so nearly every crash counted as adjacent and blocked.
+            adjacent = bool(CLI_WORD.search(command)) or ".env" in command
             audit({"decision": "GATE_ERROR", "tool": tool,
                    "error": repr(exc), "adjacent": adjacent})
             sys.stderr.write(

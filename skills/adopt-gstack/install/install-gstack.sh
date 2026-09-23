@@ -48,16 +48,18 @@ if [ "${1:-}" = "--check" ]; then check; exit $?; fi
 
 command -v bun >/dev/null || { echo "gstack: bun not found (https://bun.sh) - skipped"; exit 0; }
 
-# 1. Source at the pin. Refuse to move a checkout that has local commits or edits.
+# 1. Source at the pin. $SRC is installer-owned: ./setup --prefix rewrites tracked SKILL.md
+#    files there on every run, so working-tree edits are discarded. Local COMMITS are not -
+#    they are someone's work, and the install refuses rather than orphan them.
 if [ ! -d "$SRC/.git" ]; then
   git clone -q https://github.com/garrytan/gstack.git "$SRC"
 fi
-if [ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]; then
-  echo "gstack: $SRC has local edits - refusing to move it to the pin. Inspect it first." >&2
+git -C "$SRC" fetch -q origin
+if [ -n "$(git -C "$SRC" rev-list -n 1 HEAD --not --remotes)" ]; then
+  echo "gstack: $SRC has local commits not on origin - refusing to move it to the pin. Inspect it first." >&2
   exit 1
 fi
-git -C "$SRC" fetch -q origin
-git -C "$SRC" checkout -q "$PIN"
+git -C "$SRC" checkout -q -f "$PIN"
 
 # 2. Mac mini: the Playwright cache is a symlink onto Storage Unit; its target must exist.
 PW="$HOME/Library/Caches/ms-playwright-gstack"

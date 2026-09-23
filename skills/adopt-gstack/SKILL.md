@@ -9,6 +9,9 @@ gstack is Garry Tan's role-based skill suite (office hours, CEO/design plan revi
 real browser, review, ship, retro) plus a persistent headless browser (`browse`, ~100-200 ms
 per command after a ~3 s first start). It is installed at ONE pinned commit, curated, for
 Claude Code and Codex. Source: `~/Developer/gstack-pinned`. Installer: `install/install-gstack.sh`.
+The source checkout is **installer-owned**: never edit files there. Every install discards its
+working-tree edits (upstream `./setup --prefix` rewrites tracked files each run) and refuses only
+if it holds local commits that are not on origin.
 
 ## When to use which (estate skill wins where it already covers the role)
 

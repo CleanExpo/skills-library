@@ -46,7 +46,9 @@ Stdlib only.
 """
 from __future__ import annotations
 
+import ntpath
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -138,14 +140,22 @@ def escapes_repo(skill_rel: str, target: str) -> bool:
 
     Whether a sibling repository happens to sit above THIS checkout is a fact about one
     laptop. It is not a fact about the commit, so it may not decide the verdict.
+
+    Separators are normalised to `/` and the arithmetic uses posixpath, never os.path.
+    os.path IS ntpath on Windows and posixpath elsewhere, so a target written with
+    backslashes gets opposite verdicts on the two platforms. Deciding by the host OS is
+    the same fault as deciding by the directory.
     """
-    if target.startswith(("/", "~")):
+    if target.startswith("~"):
         return True
-    resolved = os.path.normpath(os.path.join(skill_rel, target))
+    t = target.replace("\\", "/")
+    if t.startswith("/") or ntpath.isabs(target) or posixpath.isabs(t):
+        return True
+    resolved = posixpath.normpath(posixpath.join(skill_rel, t))
     # `startswith("..")` alone also matches a repo-root file literally named `..foo`
     # (`skills/demo` + `../../..foo` normalises to `..foo`), which does NOT escape. Only
     # the path component `..` does.
-    return resolved == ".." or resolved.startswith(("../", "..\\")) or os.path.isabs(resolved)
+    return resolved == ".." or resolved.startswith("../")
 
 
 def extract_links(body: str) -> list[str]:
@@ -166,7 +176,11 @@ def check_refs(skills: list[Path], root: Path) -> list[Finding]:
                 findings.append(Finding("missing", sd.name, ref))
         rel = sd.relative_to(root).as_posix()
         for tgt in sorted(set(extract_links(body))):
-            if not tgt.startswith("../"):
+            # NORMALISE FIRST. `./../../../Outside/x.ts` does not start with `../`, so a
+            # raw prefix test skipped it here — and REF_RX never matches it either, since
+            # that only fires on a path beginning with a conventional directory. The link
+            # was checked by nothing at all. Leading `./` is the whole disguise.
+            if not posixpath.normpath(tgt.replace("\\", "/")).startswith(".."):
                 continue  # in-skill links are covered by `missing` above
             if escapes_repo(rel, tgt):
                 # Outside the checkout. Reported unconditionally, because whether it
@@ -348,6 +362,15 @@ def self_test() -> int:
             ("skills/demo", "../../scripts/run.py", False),      # repo root
             ("skills/demo", "../../..hidden", False),            # a root file named ..hidden
             ("skills/demo", "../../../..hidden", True),          # genuinely outside
+            # Review round 3, P0: os.path IS ntpath on Windows and posixpath here, so
+            # these answered differently per platform. A verdict decided by the host OS
+            # is the same fault as one decided by the directory.
+            ("skills/demo", "..\\..\\..\\Outside\\x.ts", True),
+            ("skills/demo", "..\\other-skill\\SKILL.md", False),
+            ("skills/demo", "C:\\Users\\somebody\\x.ts", True),
+            # Review round 3, P0: a leading ./ made an escaping link match neither loop.
+            ("skills/demo", "./../../../../Outside/x.ts", True),
+            ("skills/demo", "./../other-skill/SKILL.md", False),
         ]:
             expect(f"escapes_repo({tgt!r}) == {want}", escapes_repo(rel, tgt) == want)
 
@@ -368,6 +391,22 @@ def self_test() -> int:
                 (r.parent.parent / "Outside").mkdir(parents=True, exist_ok=True)
                 (r.parent.parent / "Outside" / "brand.ts").write_text("//\n")
             return r
+
+        # Review round 3, P0: a link written `./../../../../x` does not start with `../`,
+        # so the offsite loop skipped it — and REF_RX never matches it either, because
+        # that only fires on a path beginning with a conventional directory. It was
+        # checked by NOTHING. An end-to-end control, not just the arithmetic above.
+        dotslash = Path(tempfile.mkdtemp(prefix="skill-refs-dotslash-"))
+        (dotslash / "skills" / "demo").mkdir(parents=True)
+        (dotslash / "skills" / "demo" / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: d\n---\n"
+            "See [brand](./../../../../Outside/brand.ts).\n")
+        try:
+            expect("an escaping link disguised by a leading ./ is still reported",
+                   any("Outside/brand.ts" in f.key()
+                       for f in check_refs(discover_skills(dotslash), dotslash)))
+        finally:
+            shutil.rmtree(dotslash, ignore_errors=True)
 
         deep_hit = escaping_fixture(4, make_target=True)
         try:

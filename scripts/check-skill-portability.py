@@ -29,6 +29,7 @@ Stdlib only.
 """
 from __future__ import annotations
 
+import ntpath
 import os
 import posixpath
 import subprocess
@@ -60,13 +61,21 @@ def escapes_repo(link_path: str, target: str) -> bool:
     Decided by path arithmetic, never by touching the filesystem — the whole point is
     that this must give the same answer on a runner with no sibling repos as on the
     machine where the target happens to exist.
+
+    Separators are normalised to `/` and the arithmetic is done with posixpath, never
+    os.path. os.path IS ntpath on Windows and posixpath elsewhere, so a target written
+    with backslashes gets opposite verdicts on the two platforms: ntpath collapses
+    `..\\..\\x` to an escape, posixpath treats the backslashes as ordinary characters and
+    calls it safe. Deciding by the host OS is the same fault as deciding by the directory.
     """
-    if target.startswith("/"):
+    t = target.replace("\\", "/")
+    if t.startswith("/") or ntpath.isabs(target) or posixpath.isabs(t):
         return True
-    resolved = os.path.normpath(os.path.join(os.path.dirname(link_path), target))
+    resolved = posixpath.normpath(posixpath.join(
+        posixpath.dirname(link_path.replace("\\", "/")), t))
     # `startswith("..")` alone also matches a repo-root file literally named `..foo`,
     # which does NOT escape. Only the path component `..` does.
-    return resolved == ".." or resolved.startswith(("../", "..\\")) or os.path.isabs(resolved)
+    return resolved == ".." or resolved.startswith("../")
 
 
 def parse_manifest(path: Path) -> tuple[dict, list[str], list[str]]:
@@ -358,6 +367,14 @@ def self_test() -> int:
         # this control fail against correct code, which is what the negative cases are for.
         ("skills/a", "../..hidden", False),       # -> `..hidden` at the repo root
         ("skills/a", "../../..hidden", True),     # -> `../..hidden`, genuinely outside
+        # Review round 2 (r3), P0: with os.path this pair answered differently on Windows
+        # and on POSIX, because os.path IS ntpath there and posixpath here. A verdict that
+        # turns on the host OS is the same fault as one that turns on the directory.
+        ("skills/a", "..\\..\\outside", True),
+        ("skills/a", "..\\inside", False),
+        ("skills/a", "C:\\Users\\somebody\\x", True),
+        ("skills/a", "./../../outside", True),    # leading ./ must not disguise an escape
+        ("skills/a", "./b", False),
     ]
     for path, target, want in cases:
         got = escapes_repo(path, target)

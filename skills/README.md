@@ -242,6 +242,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [ship-chain](ship-chain/SKILL.md) — Ship Chain orchestrator. Routes /spec /plan /build /test /review /ship commands to the correct pipeline phase, enforces…
 - [ship-release](ship-release/SKILL.md) — Release gatekeeper. Validates all pipeline phases are complete, enforces the review score ≥ 8/10 hard gate, documents…
 - [northstar-shipit](northstar-shipit/SKILL.md) — NorthStar add-on for /northstar and /ship-it.
+- [adopt-gstack](adopt-gstack/SKILL.md) — gstack (garrytan/gstack) pinned + curated install for Claude Code and Codex; which `gstack-*` skill (qa, benchmark, careful/freeze, retro, document-release, office-hours) to use vs estate skills.
 
 ## CI / Deployment Curators
 - [curator-deployment](curator-deployment/SKILL.md) — Use when deploying services, merging PRs, configuring CI pipelines, or setting up tunnel/process launchers.

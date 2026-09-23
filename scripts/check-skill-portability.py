@@ -63,7 +63,9 @@ def escapes_repo(link_path: str, target: str) -> bool:
     if target.startswith("/"):
         return True
     resolved = os.path.normpath(os.path.join(os.path.dirname(link_path), target))
-    return resolved.startswith("..") or os.path.isabs(resolved)
+    # `startswith("..")` alone also matches a repo-root file literally named `..foo`,
+    # which does NOT escape. Only the path component `..` does.
+    return resolved == ".." or resolved.startswith(("../", "..\\")) or os.path.isabs(resolved)
 
 
 def parse_manifest(path: Path) -> tuple[dict, list[str], list[str]]:
@@ -156,6 +158,39 @@ def _git(src: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True, timeout=120)
 
 
+def parse_tree(out: str) -> dict[str, tuple[str, str]]:
+    """`git ls-tree -r` output -> {path: (mode, oid)}.
+
+    The MODE is carried, not just the name, because 120000 (symlink) versus 100644 (file)
+    is the distinction this whole script exists to police.
+    """
+    entries = {}
+    for line in out.splitlines():
+        meta, _, path = line.partition("\t")
+        f = meta.split()
+        if path and len(f) >= 3:
+            entries[path] = (f[0], f[2])
+    return entries
+
+
+def local_oid(root: Path, rel: str, path: Path) -> str | None:
+    """The object id THIS repo would store for this file, or None.
+
+    `git hash-object` rather than a raw byte comparison, because git's stored bytes are
+    what "the same file" means across two repositories. `--path` makes it apply this
+    repo's own .gitattributes and core.autocrlf for that path, so a working tree checked
+    out with CRLF on Windows — where core.autocrlf defaults to TRUE, and which is the
+    platform this whole script exists for — still hashes to the LF blob it came from
+    rather than reading as drift.
+
+    Assumes neither side declares conflicting eol attributes for the same path. Both are
+    `text: unspecified` for SKILL.md today; if that changes, the two repos genuinely store
+    different bytes and saying so is the honest answer.
+    """
+    r = _git(str(root), "hash-object", "--path", rel, "--", str(path))
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
 def _blob(src: str, spec: str) -> bytes | None:
     """The raw bytes of one blob, or None if it is not there.
 
@@ -220,31 +255,49 @@ def check_drift(root: Path, upstream: dict, vendored: list[tuple[str, str]]) -> 
 
     drifted = []
     for repo_path, up_path in vendored:
-        at_pin = _git(src, "ls-tree", "-r", "--name-only", sha, "--", up_path).stdout.split("\n")
-        at_pin = [p for p in (p.strip() for p in at_pin) if p]
+        at_pin = parse_tree(_git(src, "ls-tree", "-r", sha, "--", up_path).stdout)
         if not at_pin:
             drifted.append(f"{repo_path}: gone from upstream at the pin ({up_path})")
             continue
 
         diffs = []
         seen = set()
-        for path_at_pin in at_pin:
+        for path_at_pin, (mode, oid) in sorted(at_pin.items()):
             rel = os.path.relpath(path_at_pin, up_path)
             seen.add(rel)
             here = root / repo_path / rel
-            if not here.is_file():
+            if not here.is_symlink() and not here.is_file():
                 diffs.append(rel + " (at the pin, absent here)")
                 continue
-            blob = _blob(src, f"{sha}:{path_at_pin}")
-            if blob is None or blob != here.read_bytes():
+            # A regular file replaced by a SYMLINK is the defect this whole file exists to
+            # catch, and comparing content would hide it: read_bytes() follows the link, so
+            # a link to identical content reads as clean. Compare git's own view instead.
+            if mode == "120000":
+                if not here.is_symlink():
+                    diffs.append(rel + " (a symlink at the pin, a real file here)")
+                elif os.readlink(here) != (_blob(src, oid) or b"").decode(errors="replace"):
+                    diffs.append(rel + " (symlink points somewhere else)")
+                continue
+            if here.is_symlink():
+                diffs.append(rel + " (a real file at the pin, a SYMLINK here — "
+                                   "it will not survive a clone on Windows)")
+                continue
+            if local_oid(root, f"{repo_path}/{rel}", here) != oid:
                 diffs.append(rel + " (content differs)")
 
         base = root / repo_path
         if base.is_dir():
-            for dirpath, _, filenames in os.walk(base):
-                for name in filenames:
-                    rel = os.path.relpath(os.path.join(dirpath, name), base)
-                    if rel not in seen:
+            # followlinks=False so a symlinked subdirectory is NOT descended into; it is
+            # reported as itself below. Empty directories are deliberately not reported:
+            # git cannot track one, so it can never be "at the pin" and a fresh clone would
+            # never produce it — flagging it would be noise no clone can reproduce.
+            for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+                for name in list(dirnames) + filenames:
+                    p = Path(dirpath) / name
+                    rel = os.path.relpath(p, base)
+                    if p.is_symlink() and rel not in seen:
+                        diffs.append(rel + " (a SYMLINK here, nothing at the pin)")
+                    elif p.is_file() and rel not in seen:
                         diffs.append(rel + " (here, absent at the pin)")
 
         if diffs:
@@ -279,6 +332,13 @@ def self_test() -> int:
                                                    # this backwards in the test is what
                                                    # the negative cases are for.
         ("skills/a", "../../../outside", True),
+        # Review round 1, P0: `startswith("..")` also matched a repo-root file literally
+        # named `..foo`, which stays inside. Only the `..` path COMPONENT escapes.
+        # `link_path` here is the LINK itself, so dirname is `skills/` — one level, not
+        # two. Writing these with the refs script's arithmetic made the first draft of
+        # this control fail against correct code, which is what the negative cases are for.
+        ("skills/a", "../..hidden", False),       # -> `..hidden` at the repo root
+        ("skills/a", "../../..hidden", True),     # -> `../..hidden`, genuinely outside
     ]
     for path, target, want in cases:
         got = escapes_repo(path, target)
@@ -403,6 +463,39 @@ def self_test() -> int:
                drift_of(vendored_copy(Path(d), crlf), up, pin), False)
 
     with tempfile.TemporaryDirectory() as d:
+        # Review round 1, P0: read_bytes() FOLLOWS a symlink, so a vendored file replaced
+        # by a link to identical content read as clean. That is the exact defect this
+        # script exists to catch, hidden by the comparison meant to catch it.
+        up, pin = upstream_fixture(Path(d))
+        root = vendored_copy(Path(d), None)
+        (Path(d) / "elsewhere.md").write_bytes(b"pinned\n")
+        os.symlink(Path(d) / "elsewhere.md", root / "skills" / "demo" / "SKILL.md")
+        expect("drift 8: a file replaced by a SYMLINK to identical content is caught",
+               drift_of(root, up, pin), True, "SYMLINK here")
+
+    with tempfile.TemporaryDirectory() as d:
+        # Review round 1, P0: os.walk puts a symlinked DIRECTORY in dirnames, never in
+        # filenames, so iterating filenames alone stepped straight past it.
+        up, pin = upstream_fixture(Path(d))
+        root = vendored_copy(Path(d), b"pinned\n")
+        (Path(d) / "outside-dir").mkdir()
+        os.symlink(Path(d) / "outside-dir", root / "skills" / "demo" / "refs")
+        expect("drift 9: a symlinked DIRECTORY here and not at the pin is caught",
+               drift_of(root, up, pin), True, "SYMLINK here")
+
+    with tempfile.TemporaryDirectory() as d:
+        # Review round 1, P0: the mirror image of drift 6. When the LOCAL repo declares
+        # eol=crlf (or Windows core.autocrlf, which defaults to TRUE), the working file is
+        # CRLF while the stored blob is LF. Comparing working-tree bytes calls that drift.
+        # Comparing what git would STORE calls it clean, which is the truth.
+        up, pin = upstream_fixture(Path(d), b"pinned\nsecond line\n")        # LF at the pin
+        root = vendored_copy(Path(d), b"pinned\r\nsecond line\r\n")          # CRLF on disk
+        subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+        (root / ".gitattributes").write_text("* text eol=crlf\n")
+        expect("drift 10: a CRLF working copy of an LF blob is clean under eol=crlf",
+               drift_of(root, up, pin), False)
+
+    with tempfile.TemporaryDirectory() as d:
         # An unknown pin must be NOT CHECKED — never a pass, never a fail. A checkout that
         # cannot answer the question has not answered it.
         up, _ = upstream_fixture(Path(d))
@@ -415,7 +508,7 @@ def self_test() -> int:
         finally:
             os.environ.pop("PI_DEV_OPS", None)
         ok = not got and "DRIFT NOT CHECKED" in status
-        print(f"{'ok  ' if ok else 'FAIL'}  drift 7: a pin the checkout does not have is "
+        print(f"{'ok  ' if ok else 'FAIL'}  drift 11: a pin the checkout does not have is "
               f"NOT CHECKED, not clean")
         failed += 0 if ok else 1
 

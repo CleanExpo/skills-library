@@ -142,7 +142,10 @@ def escapes_repo(skill_rel: str, target: str) -> bool:
     if target.startswith(("/", "~")):
         return True
     resolved = os.path.normpath(os.path.join(skill_rel, target))
-    return resolved.startswith("..") or os.path.isabs(resolved)
+    # `startswith("..")` alone also matches a repo-root file literally named `..foo`
+    # (`skills/demo` + `../../..foo` normalises to `..foo`), which does NOT escape. Only
+    # the path component `..` does.
+    return resolved == ".." or resolved.startswith(("../", "..\\")) or os.path.isabs(resolved)
 
 
 def extract_links(body: str) -> list[str]:
@@ -332,6 +335,21 @@ def self_test() -> int:
                any(f.kind == "offsite" and "elsewhere" in f.target for f in found))
         expect("a reference that RESOLVES produces nothing",
                not any(f.skill == "good" for f in found))
+
+        # escapes_repo is pure arithmetic, so it is controlled directly. The `..hidden`
+        # rows are review round 1, P0: `startswith("..")` also matched a repo-root file
+        # literally named `..foo`, which stays inside. `skill_rel` here is a DIRECTORY,
+        # so it is one level deeper than the portability script's link path.
+        for rel, tgt, want in [
+            ("skills/demo", "../../../../Outside/x.ts", True),
+            ("skills/demo", "/etc/passwd", True),
+            ("skills/demo", "~/elsewhere/x", True),
+            ("skills/demo", "../other-skill/SKILL.md", False),   # sibling skill
+            ("skills/demo", "../../scripts/run.py", False),      # repo root
+            ("skills/demo", "../../..hidden", False),            # a root file named ..hidden
+            ("skills/demo", "../../../..hidden", True),          # genuinely outside
+        ]:
+            expect(f"escapes_repo({tgt!r}) == {want}", escapes_repo(rel, tgt) == want)
 
         # ---- the verdict must be a property of the COMMIT, not of this directory ------
         # No control proved this before 2026-09-23, and it is the property that failed:

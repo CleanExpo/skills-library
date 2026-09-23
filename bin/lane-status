@@ -8,6 +8,13 @@ balance and a lane's health all change without anyone editing a note.
 Usage:
   lane-status            # table of every review lane's live state
   lane-status --json     # same, machine readable
+  lane-status --no-probe # roster only: no network calls, no CLI probes
+
+The roster comes from lane_registry, never from a list typed here. Until 23/09/2026
+this file kept its own three-entry dict, and the cost of that was exactly what a
+hand-written list always costs: gemini — registered, and routed by
+independent_review.py — did not appear at all, and the footnote about having no shell
+named only gemini, because openrouter's identical limitation was never typed in.
 
 Secrets are resolved programmatically and NEVER printed.
 """
@@ -25,6 +32,9 @@ import urllib.request
 
 HERMES = pathlib.Path.home() / ".hermes" / ".env"
 GATE = pathlib.Path.home() / ".claude" / "skills" / "pr-release-gate" / "scripts"
+
+sys.path.insert(0, str(GATE))
+import lane_registry  # noqa: E402 - GATE must be on the path before this import
 
 
 def _secret(name: str) -> str | None:
@@ -171,16 +181,41 @@ def lanes_registered() -> list[str]:
     return [ln.strip() for ln in out.splitlines() if ln.strip() and "credential" not in ln]
 
 
+# A probe lives here, next to the transport it has to drive. WHAT a lane is lives in the
+# registry. A registered lane with no entry in this map is NOT dropped from the table: it
+# is reported NO PROBE, because once the row is missing an unchecked lane and a healthy
+# one render identically, and the reader has no way to tell which they are looking at.
+PROBES = {
+    "cursor": cursor_state,
+    "codex": codex_state,
+    "openrouter": openrouter_state,
+}
+
+
+def build_rows(probe: bool = True) -> dict[str, tuple[str, str]]:
+    rows: dict[str, tuple[str, str]] = {}
+    for row in lane_registry.ordered(enabled_only=False):
+        lane_id = row["id"]
+        if not row["enabled"]:
+            rows[lane_id] = ("NOT ROUTED", f"registered, no driver yet — {row['note']}")
+        elif lane_id not in PROBES:
+            rows[lane_id] = ("NO PROBE", "routed, but nothing here checks it is alive — "
+                                         "no red row is not evidence it works")
+        elif not probe:
+            rows[lane_id] = ("SKIPPED", "--no-probe: roster only, nothing was checked")
+        else:
+            rows[lane_id] = PROBES[lane_id]()
+    return rows
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--no-probe", action="store_true",
+                    help="print the roster without running any probe")
     args = ap.parse_args()
 
-    rows = {
-        "cursor": cursor_state(),
-        "codex": codex_state(),
-        "openrouter": openrouter_state(),
-    }
+    rows = build_rows(probe=not args.no_probe)
     if args.json:
         print(json.dumps({k: {"state": v[0], "detail": v[1]} for k, v in rows.items()}, indent=2))
         return 0
@@ -194,8 +229,12 @@ def main() -> int:
         print("\nRegistered lanes and credential resolution:")
         for line in reg:
             print("  " + line)
-    print("\ngemini is registered but cannot discharge `mutation-control` — it has no shell.")
-    print("Confirm that by reading its rejection, not by trusting this line.")
+    shell_less = [r["id"] for r in lane_registry.ordered()
+                  if lane_registry.SHELL not in r["capabilities"]]
+    print(f"\nNo shell, so cannot discharge `mutation-control`: {', '.join(shell_less)}.")
+    print("Confirm that by reading the refusal, not by trusting this line:")
+    print("  python3 skills/pr-release-gate/scripts/lane_registry.py "
+          "--self-test --require-refusal-control")
     return 0
 
 

@@ -89,6 +89,15 @@
       "pinned_version": "0.0.82",
       "installed": "2026-09-24",
       "review": "User-scope MCP server: npx -y @playwright/mcp@0.0.82 --isolated --headless --output-dir ~/.local/state/playwright-mcp. Pinned rather than the README's @latest. --isolated keeps the browser profile in memory (the default persists logins under ~/Library/Caches/ms-playwright/mcp-*). Never add --save-session, --user-data-dir, --storage-state or --caps=storage. README: 'Playwright MCP is not a security boundary.' Microsoft recommends the CLI+skill for coding agents and MCP for long exploratory loops."
+    },
+    {
+      "name": "archify",
+      "repo": "https://github.com/tt-a1i/archify",
+      "path": "archify",
+      "pinned_sha": "9e35d2b0b39b155553ba9fcfe0b4f2a5198dd993",
+      "installed": "2026-09-24",
+      "installed_path": "skills/archify",
+      "review": "Subagent read-only review 24/09/2026: MIT, no hooks/postinstall/settings/MCP edits, no telemetry or API keys, zero runtime npm deps, Node>=18. Vendored by hand (not `npx skills add`, which pulls unpinned main). Removed the per-run update check (scripts/check-update.mjs, update-contract.mjs, SKILL.md 'Update awareness' body): it fetched tt-a1i.github.io on every use and wrote ~/Library/Caches/archify-skill. Excluded test/, package-lock.json, generate-*.mjs and the maintainer-only archify-review skill. `brands capture` fetches a user-given URL (private IPs blocked); only on explicit request."
     }
   ],
   "watchlist": [

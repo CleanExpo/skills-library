@@ -280,6 +280,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [nlm-skill](nlm-skill/SKILL.md) — Expert guide for the NotebookLM CLI (`nlm`) and MCP server - interfaces for Google NotebookLM.
 - [browser-routing](browser-routing/SKILL.md) — Use when a task needs a browser — automating a web flow, reviewing or improving UI, debugging a page, recording…
 - [chrome-browser](chrome-browser/SKILL.md) — Use when the user asks to browse, click, navigate, fill a form, screenshot, or read content from a live website via the claude-in-chrome MCP tools.
+- [playwright-cli](playwright-cli/SKILL.md) — Microsoft's Playwright CLI skill (vendored @ `74354ec`, v0.1.21): headless automation, test generation, tracing, video evidence. In-memory sessions only; routed by `browser-routing`.
 - [carsi-course-production](carsi-course-production/SKILL.md) — CARSI course build pipeline (symlink from Pi-Dev-Ops; was invisible to the Skill tool until linked 2026-07-14).
 - [artlist-mcp](artlist-mcp/SKILL.md) — Use when a task needs AI image or video generation — campaign visuals, hero shots, product or social video, thumbnails, ad creative — through the official Artlist MCP (live-discovered model catalog; carries the credit-spend gate).
 - [browser-harness](browser-harness/SKILL.md) — (upstream frontmatter name: `browser-use`; symlink to ~/Developer/browser-harness) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.

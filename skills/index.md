@@ -89,7 +89,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "build/make/design me a {deck / poster / web page / report / brand look / prototype}" from a short, underspecified prompt | `creative-director` |
 
 Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
-Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP and `browser-harness`, and carries the Fable 5 browser rules. (`vibetest` was named here but exists nowhere in the estate; `browser-harness` is a symlink to `~/Developer/browser-harness`, so it resolves on the Mini and is dangling on Windows.)
+Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP, `browser-harness`, the `playwright-cli` skill and the Playwright MCP, and carries the Fable 5 browser rules. (`vibetest` was replaced by `playwright-cli` on 24/09/2026; `browser-harness` is a symlink to `~/Developer/browser-harness`, so it resolves on the Mini and is dangling on Windows.)
 Vercel prod incidents: `vercel-prod-debug` — "production is down" / all `/api` 500 but pages 200 / deploy URL 401 / CLI deploy succeeded but live domain stale / smoke test red against prod alias.
 
 ## Deprecated aliases (redirect to canonical above)

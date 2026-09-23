@@ -16,7 +16,6 @@ turns (e.g. driving login flows through raw CDP, or running Lighthouse through t
 | Lighthouse audits, performance traces, console/network debugging, heap snapshots | **chrome-devtools MCP** |
 | Mechanical scripted automation where no visual judgment is needed | **`browser-harness`** (CDP into running Chrome) |
 | PASS/FAIL QA coverage of a deploy or feature | **`vibetest`** |
-| Headless QA that finds, fixes and re-verifies bugs; persistent headless session (~100-200 ms/command) | **`gstack-qa`** / **`gstack-qa-only`** / **`gstack-browse`** (see `adopt-gstack`) |
 
 Wrong-machine binding or a fresh session that must control this Mac's Chrome → run
 `bind-chrome` first.

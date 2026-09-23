@@ -29,7 +29,6 @@ Stdlib only.
 """
 from __future__ import annotations
 
-import filecmp
 import os
 import subprocess
 import sys
@@ -142,46 +141,119 @@ def check_vendored(root: Path, vendored: list[tuple[str, str]]) -> list[str]:
     return problems
 
 
-def check_drift(root: Path, upstream: dict, vendored: list[tuple[str, str]]) -> tuple[list[str], str]:
-    """Compare against the upstream checkout — only where one is actually present.
-
-    Returns (drifted, status). A missing checkout is reported as NOT CHECKED, never as
-    clean: "ran and found nothing" and "did not run" are different claims and this is
-    exactly the distinction vendoring makes it tempting to blur.
-    """
+def find_upstream() -> str | None:
+    """The upstream checkout to read the pinned commit OUT OF, or None."""
     src = os.environ.get("PI_DEV_OPS")
     if not src:
         for guess in (Path.home() / "Pi-Dev-Ops", Path("/home/user/cleanexpo/pi-dev-ops")):
             if guess.is_dir():
                 src = str(guess)
                 break
-    if not src or not Path(src).is_dir():
+    return src if src and Path(src).is_dir() else None
+
+
+def _git(src: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True, timeout=120)
+
+
+def _blob(src: str, spec: str) -> bytes | None:
+    """The raw bytes of one blob, or None if it is not there.
+
+    BYTES, never text. `subprocess(text=True)` applies universal-newline translation, so a
+    CRLF file comes back with every \\r silently removed and then compares unequal to the
+    identical file on disk. Writing this function in text mode first reported 7 skills as
+    drifted here; all 7 were byte-identical and 145 carriage returns had been eaten by the
+    comparison itself. A check whose own reader edits the evidence is the defect this file
+    exists to stop, so it is pinned by a control below.
+    """
+    r = subprocess.run(["git", "-C", src, "show", spec], capture_output=True, timeout=120)
+    return r.stdout if r.returncode == 0 else None
+
+
+def pin_distance(src: str, sha: str) -> str:
+    """How far the pin sits behind origin/main, as of the last fetch. Informational.
+
+    Never affects the exit code. Without it the check silently blesses a pin of any age,
+    which is the opposite failure to the one below and just as quiet.
+    """
+    r = _git(src, "rev-list", "--count", f"{sha}..origin/main")
+    if r.returncode != 0 or not r.stdout.strip().isdigit():
+        return ""
+    n = int(r.stdout.strip())
+    if n == 0:
+        return "; pin is level with origin/main as of the last fetch"
+    return (f"; pin is {n} commit(s) behind origin/main as of the last fetch — refreshing it "
+            f"means re-vendoring, which is a decision, not a side effect")
+
+
+def check_drift(root: Path, upstream: dict, vendored: list[tuple[str, str]]) -> tuple[list[str], str]:
+    """Compare each vendored copy against THE COMMIT THE MANIFEST PINS.
+
+    Returns (drifted, status). Three outcomes, never two: drifted, clean, or NOT CHECKED.
+    "ran and found nothing" and "did not run" are different claims and this is exactly the
+    distinction vendoring makes it tempting to blur.
+
+    READ THE PIN OUT OF GIT, NEVER THE WORKING TREE. Until 2026-09-23 this compared the
+    vendored copy against whatever files happened to be sitting in the upstream checkout,
+    then printed the pinned SHA on the same line as though that were the basis. On this
+    laptop ~/Pi-Dev-Ops was parked on an abandoned side branch — 54 unmerged commits, 633
+    behind main — so the check reported 11 skills as drifted. All 132 were byte-identical
+    to the pin and to origin/main. It measured a branch and named a commit.
+
+    A verdict that changes when somebody runs `git checkout` in an unrelated directory is
+    not a property of this repository. Same doctrine as escapes_repo() above: decide on
+    the thing that travels, not on the state of one machine.
+    """
+    src = find_upstream()
+    if not src:
         return [], ("DRIFT NOT CHECKED: no upstream checkout found. Set PI_DEV_OPS to one "
                     "to compare. This is not a clean result — it is an unrun check.")
 
+    sha = next(iter(upstream.values()), {}).get("sha", "")
+    if not sha:
+        return [], ("DRIFT NOT CHECKED: the manifest pins no upstream SHA, so there is "
+                    "nothing to compare against. This is not a clean result.")
+    if _git(src, "cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
+        return [], (f"DRIFT NOT CHECKED: {src} does not contain the pinned commit "
+                    f"{sha[:12]}. Fetch it there, then re-run. This is not a clean result "
+                    f"— it is an unrun check.")
+
     drifted = []
     for repo_path, up_path in vendored:
-        a, b = root / repo_path, Path(src) / up_path
-        if not b.exists():
-            drifted.append(f"{repo_path}: gone from upstream ({up_path})")
+        at_pin = _git(src, "ls-tree", "-r", "--name-only", sha, "--", up_path).stdout.split("\n")
+        at_pin = [p for p in (p.strip() for p in at_pin) if p]
+        if not at_pin:
+            drifted.append(f"{repo_path}: gone from upstream at the pin ({up_path})")
             continue
-        cmp = filecmp.dircmp(str(a), str(b))
+
         diffs = []
-        def walk(c, prefix=""):
-            for f in c.diff_files:
-                diffs.append(prefix + f + " (content differs)")
-            for f in c.left_only:
-                diffs.append(prefix + f + " (only here)")
-            for f in c.right_only:
-                diffs.append(prefix + f + " (only upstream)")
-            for name, sub in c.subdirs.items():
-                walk(sub, prefix + name + "/")
-        walk(cmp)
+        seen = set()
+        for path_at_pin in at_pin:
+            rel = os.path.relpath(path_at_pin, up_path)
+            seen.add(rel)
+            here = root / repo_path / rel
+            if not here.is_file():
+                diffs.append(rel + " (at the pin, absent here)")
+                continue
+            blob = _blob(src, f"{sha}:{path_at_pin}")
+            if blob is None or blob != here.read_bytes():
+                diffs.append(rel + " (content differs)")
+
+        base = root / repo_path
+        if base.is_dir():
+            for dirpath, _, filenames in os.walk(base):
+                for name in filenames:
+                    rel = os.path.relpath(os.path.join(dirpath, name), base)
+                    if rel not in seen:
+                        diffs.append(rel + " (here, absent at the pin)")
+
         if diffs:
+            diffs.sort()
             drifted.append(f"{repo_path}: " + ", ".join(diffs[:6])
                            + (f" (+{len(diffs) - 6} more)" if len(diffs) > 6 else ""))
-    sha = next(iter(upstream.values()), {}).get("sha", "?")
-    return drifted, f"drift checked against {src} (manifest pins {sha[:12]})"
+
+    return drifted, (f"drift checked against commit {sha[:12]}, read out of {src}"
+                     + pin_distance(src, sha))
 
 
 def self_test() -> int:
@@ -236,6 +308,116 @@ def self_test() -> int:
                check_vendored(root, [("skills/nomd", "u")]), True, "NO SKILL.md")
         expect("a real vendored skill passes",
                check_vendored(root, [("skills/good", "u")]), False)
+
+    # ---- check_drift ---------------------------------------------------------------
+    # This function had NO control until 2026-09-23, and it was the one that was wrong:
+    # it compared against the upstream WORKING TREE while printing the pinned SHA, so a
+    # checkout parked on an unrelated branch reported 11 skills as drifted when all 132
+    # matched the pin exactly. Control 3 below is that bug in miniature. It is the only
+    # one of these six that fails against the old implementation — the other five hold
+    # either way, which is precisely how the defect survived.
+    import tempfile
+
+    def upstream_fixture(d: Path, body: bytes = b"pinned\n") -> tuple[Path, str]:
+        """An upstream repo pinned at A, then moved on to B on a side branch.
+
+        -> (checkout, pin_sha). SKILL.md holds `body` at A and 'side branch' at HEAD.
+        `core.autocrlf=false` so a CRLF fixture stays CRLF in the object store; without it
+        the control for \\r handling would be testing git's config, not this code.
+        """
+        up = d / "upstream"
+        (up / "skills" / "demo").mkdir(parents=True)
+        run = lambda *a: subprocess.run(["git", "-C", str(up), *a], check=True,
+                                        capture_output=True, text=True)
+        subprocess.run(["git", "init", "-q", str(up)], check=True, capture_output=True)
+        run("config", "user.email", "selftest@example.invalid")
+        run("config", "user.name", "selftest")
+        run("config", "core.autocrlf", "false")
+        (up / "skills" / "demo" / "SKILL.md").write_bytes(body)
+        run("add", "-A")
+        run("commit", "-q", "-m", "A")
+        pin = run("rev-parse", "HEAD").stdout.strip()
+        run("checkout", "-q", "-b", "side-branch")
+        (up / "skills" / "demo" / "SKILL.md").write_text("side branch\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "B")
+        return up, pin
+
+    def drift_of(root: Path, up: Path, sha: str) -> list[str]:
+        os.environ["PI_DEV_OPS"] = str(up)
+        try:
+            return check_drift(root, {"pi-dev-ops": {"sha": sha}},
+                               [("skills/demo", "skills/demo")])[0]
+        finally:
+            os.environ.pop("PI_DEV_OPS", None)
+
+    def vendored_copy(d: Path, body: bytes | None, extra: dict[str, str] | None = None) -> Path:
+        root = d / "repo"
+        (root / "skills" / "demo").mkdir(parents=True, exist_ok=True)
+        if body is not None:
+            (root / "skills" / "demo" / "SKILL.md").write_bytes(body)
+        for name, text in (extra or {}).items():
+            (root / "skills" / "demo" / name).write_text(text)
+        return root
+
+    with tempfile.TemporaryDirectory() as d:
+        up, pin = upstream_fixture(Path(d))
+        expect("drift 1: a vendored file differing from the pinned blob is caught",
+               drift_of(vendored_copy(Path(d), b"edited locally\n"), up, pin),
+               True, "content differs")
+
+    with tempfile.TemporaryDirectory() as d:
+        up, pin = upstream_fixture(Path(d))
+        expect("drift 2: a vendored file matching the pinned blob is clean",
+               drift_of(vendored_copy(Path(d), b"pinned\n"), up, pin), False)
+
+    with tempfile.TemporaryDirectory() as d:
+        # THE ONE THAT MATTERS. The upstream working tree says 'side branch'; the pin says
+        # 'pinned'; the vendored copy says 'pinned' and is therefore CORRECT. A verdict
+        # that changes when somebody runs `git checkout` in another directory is not a
+        # property of this repository.
+        up, pin = upstream_fixture(Path(d))
+        expect("drift 3: the verdict follows the PIN, not the checked-out branch",
+               drift_of(vendored_copy(Path(d), b"pinned\n"), up, pin), False)
+
+    with tempfile.TemporaryDirectory() as d:
+        up, pin = upstream_fixture(Path(d))
+        expect("drift 4: a file here but absent at the pin is caught",
+               drift_of(vendored_copy(Path(d), b"pinned\n", {"EXTRA.md": "x"}), up, pin),
+               True, "absent at the pin")
+
+    with tempfile.TemporaryDirectory() as d:
+        up, pin = upstream_fixture(Path(d))
+        expect("drift 5: a file at the pin but absent here is caught",
+               drift_of(vendored_copy(Path(d), None), up, pin), True, "absent here")
+
+    with tempfile.TemporaryDirectory() as d:
+        # The comparison must not EDIT the evidence on its way in. A CRLF file that is
+        # byte-identical either side is clean. Reading blobs in text mode strips every \r
+        # and manufactures a difference — which is how the first draft of this fix reported
+        # 7 skills as drifted when all 7 matched. 132 of the vendored SKILL.md files in
+        # this repo are CRLF, so this is the live case, not a hypothetical one.
+        crlf = b"pinned\r\nsecond line\r\n"
+        up, pin = upstream_fixture(Path(d), crlf)
+        expect("drift 6: a CRLF file identical either side is clean, not 'content differs'",
+               drift_of(vendored_copy(Path(d), crlf), up, pin), False)
+
+    with tempfile.TemporaryDirectory() as d:
+        # An unknown pin must be NOT CHECKED — never a pass, never a fail. A checkout that
+        # cannot answer the question has not answered it.
+        up, _ = upstream_fixture(Path(d))
+        root = vendored_copy(Path(d), b"pinned\n")
+        os.environ["PI_DEV_OPS"] = str(up)
+        try:
+            absent = "0" * 40
+            got, status = check_drift(root, {"pi-dev-ops": {"sha": absent}},
+                                      [("skills/demo", "skills/demo")])
+        finally:
+            os.environ.pop("PI_DEV_OPS", None)
+        ok = not got and "DRIFT NOT CHECKED" in status
+        print(f"{'ok  ' if ok else 'FAIL'}  drift 7: a pin the checkout does not have is "
+              f"NOT CHECKED, not clean")
+        failed += 0 if ok else 1
 
     print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
     return 1 if failed else 0

@@ -70,6 +70,41 @@ GitHub diffs trees so an already-squashed prefix shows no dup) is in
 [`references/playbook.md`](references/playbook.md). To stop the automation for sustained work,
 see the pause options there.
 
+## Reading PR checks and conflicts (from pr-merge-ci-gate)
+
+- Read which checks are **Required** from branch protection before deciding anything.
+  A failing Vercel preview is ignorable only when it is not required, the same project
+  builds green on `main`, and the failure names no file you changed. `pr-release-gate`'s
+  all-green rule still governs `gh pr ready`. Never `--admin` past a required check.
+- Conflict on a file both sides changed: default to `main`'s version (`--theirs`) for
+  infrastructure files (`package.json`, lockfiles, `prisma/schema.prisma`, config); keep
+  the branch's version (`--ours`) only for feature files `main` never touched.
+
+## Branch discipline for gated PRs (from release-path)
+
+Paid for by Synthex PR #820/#821. Full incident record: `skills/deprecated/release-path/SKILL.md`.
+
+- **Merge Map before the first commit:** branch protection (required checks, reviews,
+  `required_conversation_resolution`), bot reviewers, push-hook receipt binding, automation,
+  environment, and every identity that can push to the branch. An unidentified writer or a
+  founder-only credential is a day-one stop.
+- **One defect per commit**, independent review between commits in a fix loop.
+- **Review the branch, not the commit:** merge-base..HEAD review every 3–5 commits or daily.
+- **Bot threads are merge locks:** verify each claim against source, fix real ones, reply
+  with evidence and resolve false positives. Never resolve unverified or mass-resolve.
+- **Close the class:** enumerate the twins (public/private, input/output, other media path,
+  legacy route, cron copy, submit/webhook) and list every call site. One decider per judgement.
+- **The fix is guilty until proven safer than the bug:** legitimate-input, blast-radius,
+  mechanism-survives-context and failure-direction checks. A control may fail closed; it
+  must never get looser when someone reaches for the brake.
+- **Money paths:** price the request you actually send, reserve before dispatch, and only a
+  proven non-dispatch charges zero.
+- **Distrust the harness first:** recreate a persistent sandbox before debugging a red.
+- **Stop:** the same defect class after two patch rounds means propose the structural fix;
+  a findings curve that is not decaying goes back to the founder.
+- **Head drift voids evidence:** a PASS and receipt bind to one SHA; never re-issue against
+  a stale head.
+
 ## Connection
 
 - **nexus** — this skill is the ship-safety clause of nexus **G7 (Deliver)**: any run step that

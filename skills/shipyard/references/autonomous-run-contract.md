@@ -10,6 +10,19 @@ Two gstack principles were deliberately NOT adopted. "Boil lakes" (fix everythin
 radius) conflicts with `CLAUDE.md` §3, surgical changes. "Merge over review cycles" conflicts with
 the human-merge law. Our own rules replace them below.
 
+## 0. The bar is a floor
+
+Founder directive, 24/09/2026: AAA is the minimum, never the maximum.
+- Every run names its bar before starting: a fetchable outside benchmark, per the claim
+  grammar in `CLAUDE.md` §0 (`AAA-C(...)` or `AAA-S(...)`). "Good enough" with no named bar is
+  not a bar.
+- Reaching the bar does not end the run. If safe, in-scope improvement remains, the item is
+  `DONE_WITH_CONCERNS` and the gap becomes a named follow-up. Silence is not acceptable.
+- **Look 20 moves ahead.** Every plan and Board packet carries a move map: the next moves in
+  order, the second-order effect of each, and what each unlocks toward the metric of record
+  (paying customers, then MRR; `Unite-Group/NORTH-STAR.md`). A move that leads nowhere on that
+  metric is marked as such.
+
 ## 1. Classify every decision before acting on it
 
 | Class | Test | What the run does |

@@ -1,6 +1,11 @@
+---
+type: skill-catalog
+updated: 2026-09-24
+---
+
 # Skills Catalog — Full Inventory
 
-Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (244 skills, regenerated 2026-07-06, audited + re-filed 2026-07-14, count refreshed 2026-08-25). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
+Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line per active skill (regenerated 2026-07-06, re-filed 2026-07-14, reconciled against the skill dirs 2026-09-24). Read on demand — never @include into global CLAUDE.md. Router with trigger phrases: [index.md](index.md). External connections: [library/connections.md](library/connections.md).
 
 ## Marketing (entry: `marketing-orchestrator`)
 - [nexus-copywriter](nexus-copywriter/SKILL.md) — Fable-5 estate-wide content-quality GATE for any client-/public-facing words (post, article, email, landing/ad copy, video script, thought-leadership). Distilled from Synthex senior-copywriter v0.3: sourced+evidence-tagged claims, active-voice CTAs, falsifiable conversion hypothesis + kill threshold, show-the-working, NEVER-list self-audit. Drafts to standard; brand-guardian is the final mechanical gate.
@@ -44,6 +49,16 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [pi-seo-scanner](pi-seo-scanner/SKILL.md) — Scan interpretation specialist for Pi-SEO findings.
 - [pi-seo-remediation](pi-seo-remediation/SKILL.md) — Remediation advisor for Pi-SEO findings that cannot be auto-fixed.
 - [pi-seo-health-monitor](pi-seo-health-monitor/SKILL.md) — Portfolio health trend analyst for Pi-SEO.
+- [seo-competitor-pages](seo-competitor-pages/SKILL.md) — Generate SEO-optimized competitor comparison and alternatives pages.
+- [seo-geo](seo-geo/SKILL.md) — Optimize content for AI Overviews (formerly SGE), ChatGPT web search, Perplexity, and other AI-powered search experiences.
+- [seo-hreflang](seo-hreflang/SKILL.md) — Hreflang and international SEO audit, validation, and generation.
+- [seo-images](seo-images/SKILL.md) — Image optimization analysis for SEO and performance.
+- [seo-page](seo-page/SKILL.md) — Deep single-page SEO analysis covering on-page elements, content quality, technical meta tags, schema, images, and performance.
+- [seo-plan](seo-plan/SKILL.md) — Strategic SEO planning for new or existing websites.
+- [seo-programmatic](seo-programmatic/SKILL.md) — Programmatic SEO planning and analysis for pages generated at scale from data sources.
+- [seo-schema](seo-schema/SKILL.md) — Detect, validate, and generate Schema.org structured data.
+- [seo-sitemap](seo-sitemap/SKILL.md) — Analyze existing XML sitemaps or generate new ones with industry templates.
+- [nextjs-image-seo](nextjs-image-seo/SKILL.md) — Use when optimising images in a Next.js / React codebase for SEO or accessibility — adding priority to above-fold next/image components, applying aria-hidden to decora…
 
 ## Video (entry: `video-director`)
 - [video-director](video-director/SKILL.md) — The 15+ year Creative Director persona that owns brief intake, composition selection, and narrative POV for every…
@@ -59,7 +74,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [brand-video](brand-video/SKILL.md) — Produce one or many consistent, on-brand faceless marketing videos end-to-end from a topic — script → ElevenLabs…
 - [notebooklm-overlay](notebooklm-overlay/SKILL.md) — Apply the locked-in Unite-Group editorial overlay system to any NotebookLM-generated video (Video Overview output…
 - [heygen-director](heygen-director/SKILL.md) — HeyGen specialist agent — owns avatar / talking-head / spokesperson video via the HyperFrames-by-HeyGen MCP, with a…
-- [nexus-viral](nexus-viral/SKILL.md) — Turns one idea into a hook-first, 9:16 short-form video and repurposes it into 8 platform-native cuts — YouTube (Shorts) and Instagram (Reels) first, then TikTok and the rest.
+- [decision-room-production](decision-room-production/SKILL.md) — Production bible for RestoreAssist "Decision Room" episodes — cinematic Remotion compositions at senior production house quality.
 
 ## Remotion
 - [remotion-brand-research](remotion-brand-research/SKILL.md) — Researches a portfolio company's visual identity from public sources (homepage, about page, marketing copy, GitHub…
@@ -96,6 +111,10 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [ui-ux-pro-max](ui-ux-pro-max/SKILL.md) — Full-stack design workflow skill. Orchestrates all four design layers (intelligence, build, audit, visual-qa)…
 - [visual-qa](visual-qa/SKILL.md) — Playwright-powered visual testing skill.
 - [frontend-slides](frontend-slides/SKILL.md) — Create stunning, animation-rich HTML presentations from scratch or by converting PowerPoint files.
+- [scientific-luxury](scientific-luxury/SKILL.md) — Design system enforcement for Scientific Luxury tier UI.
+- [web-design-guidelines](web-design-guidelines/SKILL.md) — Review UI code for Web Interface Guidelines compliance.
+- [react-best-practices](react-best-practices/SKILL.md) — React and Next.js performance optimization guidelines from Vercel Engineering.
+- [prototype](prototype/SKILL.md) — Build a throwaway prototype to answer a design question.
 
 ## Plaud (recordings — read `plaud-shared` first)
 - [plaud-shared](plaud-shared/SKILL.md) — First read before any Plaud operation. Auth flow, error handling, output conventions, token refresh.
@@ -138,6 +157,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [product-manager](product-manager/SKILL.md) — Senior Product Manager Engineer (15+ years SaaS delivery).
 - [maintenance-manager](maintenance-manager/SKILL.md) — Senior Maintenance Manager (15+ years production systems).
 - [security-audit](security-audit/SKILL.md) — Senior Security Officer (15+ years white/black hat experience).
+- [pi-governance-gate](pi-governance-gate/SKILL.md) — Run a strategic output through the 9-persona CEO Board before it distributes.
 
 ## Pi-CEO Platform (Chief-of-Staff plumbing)
 - [intent-parser](intent-parser/SKILL.md) — Classify an inbound Telegram message into one of six intent types so the Chief of Staff can route to the right role.
@@ -175,6 +195,11 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [terminal-orchestrator](terminal-orchestrator/SKILL.md) — Safely manage long-running tmux-based dev workflows (build, test, watch, log tailing) on the local machine via a…
 - [specialist-council](specialist-council/SKILL.md) — AI Communication Intelligence layer — the bidirectional cross-specialist consultation protocol that makes specialist…
 - [pi-dev-ops-model-farm](pi-dev-ops-model-farm/SKILL.md) — Multi-CLI agent farm orchestrator. Manages Claude Code (3x Max Plan accounts) and OpenAI Codex CLI (1x Max/Plus account) as tmux-based background workers.
+- [fleet-compute](fleet-compute/SKILL.md) — Use BEFORE any heavy multi-agent, corpus-mining, research or batch task to split work across the whole Nexus fleet instead of one machine.
+- [cloud-node](cloud-node/SKILL.md) — How an ephemeral managed Claude Code container (claude.ai/code, the mobile and web app, a GitHub Action) joins the estate as a first-class node instead of working blind.
+- [estate-mailbox](estate-mailbox/SKILL.md) — The async channel between fleet nodes.
+- [estate-sync](estate-sync/SKILL.md) — Use when fleet machines have stale/diverged skills or config ("update didn't reach the other computer"), when setting up a new machine, or when the estate-sync log sho…
+- [genesis-orchestrator](genesis-orchestrator/SKILL.md) — Autonomous project orchestration protocol for Next.js full-stack builds.
 
 ## Agent Design & Autonomy
 - [agent-workflow](agent-workflow/SKILL.md) — Use when defining, scoping, promoting, or debugging an agent or ADW — the 5-part agent contract, scoping formula…
@@ -226,7 +251,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [technical-plan](technical-plan/SKILL.md) — Technical planner. Reads a spec.md and produces a concrete implementation plan: files to change, approach, effort…
 - [forward-planner](forward-planner/SKILL.md) — Research a project and plan 15+ moves ahead before building anything.
 - [design-pressure-test](design-pressure-test/SKILL.md) — Before writing code for a non-trivial feature or change, spawn an Opus subagent to pressure-test the proposed approach…
-- [wayfinder](wayfinder/SKILL.md) — Chart a foggy, bigger-than-one-session effort as a shared map of decision tickets on Linear, then work the map one decision per session until the way is clear. Upstream of spm/technical-plan.
 - [opus-adversary](opus-adversary/SKILL.md) — Run a Claude-native adversarial review using an Opus subagent to challenge the design, find race conditions, and…
 - [review-command](review-command/SKILL.md) — /review specialised command skill. Use when the operator asks for /review, review, code review, launch review, or…
 - [verify-test](verify-test/SKILL.md) — Test verifier. Interprets smoke test and CI results, classifies pass/fail, detects flaky tests and coverage…
@@ -234,6 +258,21 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [readiness-architect](readiness-architect/SKILL.md) — Production-Readiness Architect command (/readiness-architect).
 - [session-handoff](session-handoff/SKILL.md) — Gate the tree green, then generate a precise session handoff before stopping, switching terminals, opening a PR…
 - [resume-from-handoff](resume-from-handoff/SKILL.md) — Resume work from a session handoff. Reads the latest handoff, verifies current repo state against it, reconciles any…
+- [engineering-requirements](engineering-requirements/SKILL.md) — Use before any spec or non-trivial change becomes code — dispatches the principal-engineer bench (17 specialist seats) to return the engineering requirements the autho…
+- [spec-development](spec-development/SKILL.md) — Use when starting ANY non-trivial development work — a feature, integration, refactor, or bugfix bigger than one file — BEFORE writing code.
+- [plan](plan/SKILL.md) — Architecture planning with deep reasoning.
+- [implement](implement/SKILL.md) — Full build pipeline.
+- [domain-modeling](domain-modeling/SKILL.md) — Build and sharpen a project's domain model.
+- [grilling](grilling/SKILL.md) — Grill the user relentlessly about a plan, decision, or idea.
+- [brain-scope](brain-scope/SKILL.md) — Scope a task by pulling the latest note from the user's Obsidian "2nd brain" vault, gather related context from the vault, run a client-friendly multiple-choice dialog…
+- [unlazy](unlazy/SKILL.md) — Turn substantial delivery work into a dependency tree with owned files, rolling dispatch, executable gates, and exact completion evidence.
+- [model-router](model-router/SKILL.md) — Use before substantive work when choosing whether to work inline, delegate, fan out, or escalate based on ambiguity, stakes, scope, repetition, privacy, and prior fail…
+- [senior-harness-control](senior-harness-control/SKILL.md) — Use before substantive project work that requires governed discovery, delegation, verification, or recovery from repeated failure.
+- [goal-circuit-breaker](goal-circuit-breaker/SKILL.md) — Use when a /goal Stop-hook keeps re-firing the same "Condition unsatisfied" verdict across turns without state changing — detect the unsatisfiable-loop, classify the r…
+- [no-dead-ends](no-dead-ends/SKILL.md) — Use the moment you are about to write "cannot", "unable", "blocked", "not possible", "unavailable", "no way to", "would need permission", or to report a task as stopped.
+- [dead-checks](dead-checks/SKILL.md) — Use BEFORE trusting any check, guard, test, gate, verifier or metric that reports success — and before writing a new one.
+- [credential-custody](credential-custody/SKILL.md) — Use when a secret, token, password or key is about to be written into a test, handled during a verification, or read at startup.
+- [claim-verifier](claim-verifier/SKILL.md) — The runnable cite-or-cut gate for FINISHED Nexus copy — walks every checkable factual claim in a completed asset, resolves each to a substantiation record or cuts it…
 
 ## Launch & Ship
 - [reticle-verify](reticle-verify/SKILL.md) — Drives the running dev app with Reticle (HTTP, no global MCP) and gives donectl a gate command: exit 0 PROVEN, 1 FAILED/UNBOUND/GATE_BLIND, 2 UNPROVEN. Self-test plants an impossible check. Built 17/09/2026 on CARSI.
@@ -245,6 +284,10 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [ship-chain](ship-chain/SKILL.md) — Ship Chain orchestrator. Routes /spec /plan /build /test /review /ship commands to the correct pipeline phase, enforces…
 - [ship-release](ship-release/SKILL.md) — Release gatekeeper. Validates all pipeline phases are complete, enforces the review score ≥ 8/10 hard gate, documents…
 - [northstar-shipit](northstar-shipit/SKILL.md) — NorthStar add-on for /northstar and /ship-it.
+- [shipyard](shipyard/SKILL.md) — Overnight start-to-finish runner.
+- [gauntlet-ship](gauntlet-ship/SKILL.md) — The gauntlet variant for getting a real product to market - grinds a ship backlog to live instead of grinding one surface against a competitor.
+- [ci-quality-parity](ci-quality-parity/SKILL.md) — Run every gate CI's "Quality Checks" job runs, LOCALLY, before you push or open a PR — so a locally-green branch never opens UNSTABLE.
+- [new-feature](new-feature/SKILL.md) — Start a new task in an isolated Git worktree branched from origin/main so multiple agents can work on the same repo in parallel without conflicts.
 
 ## CI / Deployment Curators
 - [curator-deployment](curator-deployment/SKILL.md) — Use when deploying services, merging PRs, configuring CI pipelines, or setting up tunnel/process launchers.
@@ -259,6 +302,11 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [merge-gate](merge-gate/SKILL.md) — Use before opening any PR, pushing to a shared branch, or merging in this estate — where automation force-readies draft PRs and squash-merges them on green within minutes, so opening a PR is authorising its merge.
 - [pr-release-gate](pr-release-gate/SKILL.md) — Require exact-SHA local tests and an independent second-agent PASS before any branch push or pull request action.
 - [github-actions-quota-guard](github-actions-quota-guard/SKILL.md) — Use before pushing to a GitHub Free PRIVATE repo, or when Actions jobs fail to start with the "payments failed / spending limit" message. Makes a pushed PR arrive already green (replay CI locally, rebase clean), diagnoses free-tier Actions-minute exhaustion (not a real payment failure), stops futile reruns, and trims workflow minute-bloat.
+- [supabase-write-gate](supabase-write-gate/SKILL.md) — Fail-closed PreToolUse gate on Supabase MCP writes.
+- [use-railway](use-railway/SKILL.md) — Operate Railway infrastructure: create projects, provision services and databases, manage object storage buckets, deploy code, configure environments and variables, ma…
+- [restoreassist-app-store-phase](restoreassist-app-store-phase/SKILL.md) — Use when working on any App Store or Google Play submission task for RestoreAssist — enrollment, certificates, store listings, testing tracks, or release submission
+- [restoreassist-scheduled-tasks](restoreassist-scheduled-tasks/SKILL.md) — Use when creating, editing, or fixing scheduled tasks on claude.ai/code/scheduled for RestoreAssist cron endpoints
+- [nexus-connector-doctor](nexus-connector-doctor/SKILL.md) — Use when a Unite-Group Nexus app (Unite-Hub / Command Centre, RestoreAssist, Synthex, etc.) shows connector/env/auth symptoms — "No API key found in request", a login/…
 
 ## Engineering Conventions & Runtime
 - [architecture](architecture/SKILL.md) — Architectural conventions and anti-patterns specific to Pi-Dev-Ops — companion model, sandbox isolation, ZTE leverage…
@@ -267,6 +315,16 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [deployment](deployment/SKILL.md) — Deployment constraints and runtime behaviour for Railway (backend) and Vercel (frontend) — proxy config, redirects…
 - [claude](claude/SKILL.md) — Correct patterns for Claude SDK usage, subprocess vs API mode selection, MCP SDK imports, and streaming API call…
 - [claude-runtime](claude-runtime/SKILL.md) — Rules for invoking Claude correctly — subprocess vs SDK mode, stream-json parsing, MCP SDK imports, Railway vs local…
+- [code-structure](code-structure/SKILL.md) — Use when multiple workflows duplicate the same operational logic, when deciding what belongs in actions vs shared services, or when refactoring repeated operational bl…
+- [fix](fix/SKILL.md) — Minimal quick fix.
+- [review](review/SKILL.md) — Isolated code review.
+- [resume](resume/SKILL.md) — Snapshot recovery.
+- [next](next/SKILL.md) — Task transition.
+- [ctx](ctx/SKILL.md) — Context health check.
+- [quick](quick/SKILL.md) — Use when the user says "/quick", "/quick 3", "give me the short version", "just the takeaways", or "bullet it".
+- [bro](bro/SKILL.md) — Use when the user says "/bro", "in plain English", "what does that mean", "explain that simply", or reacts to an answer as too long, too technical, or confusing.
+- [unslop](unslop/SKILL.md) — Cut AI tells from text you write or edit for a human reader (commit messages, PR titles and bodies, docs, code comments, replies).
+- [setup-matt-pocock-skills](setup-matt-pocock-skills/SKILL.md) — Configure this repo for the engineering skills — set up its issue tracker, triage label vocabulary, and domain doc layout.
 
 ## Connectors / Substrates
 - [skill-selector](skill-selector/SKILL.md) — Just-in-time, minimal skill loading. Before a multi-domain task (or when about to read this 243-skill catalog to decide), dispatches a throwaway sub-agent that reads only the `index.md` router and returns the MINIMAL skill set to load — canonical entry-points only, ≤5, load-on-earn, check-in when done. Anti-bloat: maximise capability per token, never load the whole library.
@@ -292,6 +350,19 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [browser-harness](browser-harness/SKILL.md) — (upstream frontmatter name: `browser-use`; symlink to ~/Developer/browser-harness) — Always use browser-use for any web interaction: automation, scraping, testing, or site/app work.
 - [cua-driver](cua-driver/SKILL.md) — Use when a task needs to control a native macOS desktop app that has no dedicated MCP or web UI — DaVinci Resolve, Pro…
 - [apify-research-connector](apify-research-connector/SKILL.md) — Use Apify as a credential-gated data adapter for web/social/SERP/marketplace/competitor research with compliance and provenance controls — the paid Apify route card (explicit-cost gate) reached by `image-reference-research` and other research skills.
+- [firecrawl](firecrawl/SKILL.md) — Web scraping, search, crawling, and page interaction via the Firecrawl CLI.
+- [firecrawl-agent](firecrawl-agent/SKILL.md) — AI-powered autonomous data extraction that navigates complex sites and returns structured JSON.
+- [firecrawl-browser](firecrawl-browser/SKILL.md) — DEPRECATED — use scrape + interact instead.
+- [firecrawl-crawl](firecrawl-crawl/SKILL.md) — Bulk extract content from an entire website or site section.
+- [firecrawl-download](firecrawl-download/SKILL.md) — Download an entire website as local files — markdown, screenshots, or multiple formats per page.
+- [firecrawl-map](firecrawl-map/SKILL.md) — Discover and list all URLs on a website, with optional search filtering.
+- [firecrawl-scrape](firecrawl-scrape/SKILL.md) — Extract clean markdown from any URL, including JavaScript-rendered SPAs.
+- [firecrawl-search](firecrawl-search/SKILL.md) — Web search with full page content extraction.
+- [agent-browser](agent-browser/SKILL.md) — Browser automation CLI for AI agents.
+- [graphify](graphify/SKILL.md) — Use for any question about a codebase, its architecture, file relationships, or project content — especially when graphify-out/ exists, where the question should be tr…
+- [linear-sync](linear-sync/SKILL.md) — Turn audit and review findings into Linear issues in the right project, and define how builder agents pull work from Linear and keep building until the backlog is empty.
+- [linear-computer-use](linear-computer-use/SKILL.md) — Use Chrome browser to interact with Linear visually — read the board, pick up tasks assigned by board members, implement them autonomously.
+- [find-skills](find-skills/SKILL.md) — Helps users discover and install agent skills when they ask questions like "how do I do X", "find a skill for X", "is there a skill that can...", or express interest i…
 
 ## Knowledge & Research
 - [second-brain-adopt](second-brain-adopt/SKILL.md) — Put a repo or knowledge bot's markdown knowledge tree under the Second-Brain Standard: OKF index, brain.js check/bench gates, PR lane. Kit SSOT in brain-1 _system/ADOPTION.md.
@@ -301,10 +372,11 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [daily-intel-brief](daily-intel-brief/SKILL.md) — Morning breadth sweep: GitHub trending (3 windows via gh api), X + web headlines (Exa-first fallback ladder), YouTube momentum ranked by views-vs-subs, into one dated vault brief with ≤3 deeper-look handoffs (`deep-loop`/`nlm-skill`). Raw linked signal over analysis; failed lanes reported, never padded.
 - [wiki-query](wiki-query/SKILL.md) — Query the Brain-1 wiki before hitting external research.
 - [source-ingest](source-ingest/SKILL.md) — Capture real, credible data from authoritative sites into the 2nd-Brain vault Sources/ library so it can be cited by…
-- [apify-research-connector](apify-research-connector/SKILL.md) — Use when a project needs Apify-powered web, social, SERP, marketplace, or competitor research with credential, compliance, and dataset controls.
 - [nexus-scientific](nexus-scientific/SKILL.md) — Entry point for 149 vendored scientific research skills (K-Dense, MIT). Bioinformatics/genomics, cheminformatics/drug discovery, proteomics, clinical + medical imaging, materials, physics/astronomy, stats + scientific ML, geospatial, plus the research workflow itself (literature review, hypothesis generation, experimental design, peer review, grants, scientific writing/figures/posters/slides). Router only — greps `library/INDEX.md`, checks out exactly ONE sub-skill. Refresh from upstream via `refresh.sh`.
 - [storm](storm/SKILL.md) — Use when the user wants a comprehensive, neutral, citation-grounded article, report, briefing, or explainer researched…
 - [deep-loop](deep-loop/SKILL.md) — Operator command `/deep-loop <topic>`: the one-topic research-DEPTH engine. Exa-first freshness (never-silent WebSearch/WebFetch fallback ladder) + honest Mixture-of-Agents rounds (perspective proposers → see-all aggregators → Opus synthesist) inside a loop-until-dry swarm that re-targets each round at the prior round's gap ledger. Inherits nexus G1/G3/G6/G7 by pointer; Executive Read over a fully cited report; watch: composes with built-in /loop, edge-triggered pings.
+- [research](research/SKILL.md) — Investigate a question against high-trust primary sources and capture the findings as a Markdown file in the repo.
+- [dream](dream/SKILL.md) — Use to curate machine-local memory from recent session transcripts — invoked as /dream, /dream status, or /dream apply 1,3.
 
 ## B.U.I.L.D. Pipeline
 - [data-ingestion](data-ingestion/SKILL.md) — B.U.I.L.D. Inflow orchestration — run the data-capture pipeline as one routine (mine session lake → refresh OKF indexes…
@@ -321,6 +393,17 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [big-three](big-three/SKILL.md) — The foundational framework - Model, Prompt, Context.
 - [closed-loop-prompt](closed-loop-prompt/SKILL.md) — Self-correcting prompts with embedded verification.
 
+## Self-healing chain (order: prove-the-failure → contain → diagnose → classify → propose-fix → adversarial-review → verify → immunise → incident-memory)
+- [prove-the-failure](prove-the-failure/SKILL.md) — Build a tight, red-capable feedback loop that drives the actual failure path and asserts the exact symptom, before any hypothesis is formed.
+- [contain](contain/SKILL.md) — Reach a safe state before diagnosing.
+- [diagnose](diagnose/SKILL.md) — Find root cause by running the red loop from `prove-the-failure` and changing one variable at a time — never by reading the code and reasoning about it.
+- [classify](classify/SKILL.md) — The gate in the self-healing chain.
+- [propose-fix](propose-fix/SKILL.md) — Produce the repair as a diff plus a regression test, never applied directly.
+- [adversarial-review](adversarial-review/SKILL.md) — Review a proposed fix with a different model in a fresh session that has no access to the builder's reasoning.
+- [verify](verify/SKILL.md) — Run the loop from `prove-the-failure` and confirm red goes green, then hold a cooldown before any further action is permitted.
+- [immunise](immunise/SKILL.md) — Add the check, test, or workflow guard that stops this failure recurring.
+- [incident-memory](incident-memory/SKILL.md) — Write symptom, cause, fix, reviewer verdict and outcome to a searchable store — successes and failures alike.
+
 ## Quarantined (NOT in catalog per lifecycle rules)
-- `deprecated/`: aura, codex-adversarial, empire-ignite, semrush, video-orchestrator
+- `deprecated/`: aura, codex-adversarial, council-of-logic, empire-ignite, nexus-session-handoff-legacy, pr-merge-ci-gate, release-path, semrush, video-orchestrator
 - `in-progress/`: agent-shopping-safe-checkout, pantheon-forge-build, water-category-classifier

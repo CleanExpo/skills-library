@@ -39,6 +39,7 @@ import re
 import shlex
 import subprocess
 import sys
+import traceback
 import tempfile
 import time
 from pathlib import Path
@@ -293,6 +294,26 @@ def _shim(target: Path, names: tuple[str, ...]) -> Path:
     return shim
 
 
+def _version_of(binary: str, env: dict) -> subprocess.CompletedProcess:
+    """`<binary> --version`, or an empty result when the binary is not on PATH.
+
+    Not installed and not even present under that NAME are the same fact to this
+    function, and neither is fatal -- the caller's whole job is to return a WARN note and
+    let the step run on whatever this machine has.
+
+    Before 2026-09-23 this was a bare subprocess.run, so a missing binary raised
+    FileNotFoundError out of check_runtime, out of run_steps, out of run_job and out of
+    main(). On this MacBook `python3` exists and `python` does not, so the ENTIRE mirror
+    died on `python --version` -- and because no report was written, the release gate
+    reported "a GitHub PR check would fail on this head", a verdict it had never reached.
+    One absent binary was rendered as a failing pull request.
+    """
+    try:
+        return subprocess.run([binary, "--version"], capture_output=True, text=True, env=env)
+    except (FileNotFoundError, OSError):
+        return subprocess.CompletedProcess([binary, "--version"], 127, "", "")
+
+
 def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
     """Put the pinned runtime first on PATH when installed. Returns a WARN note when it is not:
     the step then runs on the runtime this machine has, and the report says so."""
@@ -300,7 +321,7 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
     want = (step.get("with") or {})
     if uses == "actions/setup-node" and want.get("node-version"):
         need = major(ctx.sub(want["node-version"]))
-        have = subprocess.run(["node", "--version"], capture_output=True, text=True, env=env).stdout
+        have = _version_of("node", env).stdout
         if need and major(have) != need:
             hits = sorted(p for d in NODE_DIRS if d.is_dir() for p in d.glob(f"v{need}.*"))
             if not hits:
@@ -308,7 +329,7 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
             env["PATH"] = f"{hits[-1] / 'bin'}:{env['PATH']}"
     if uses == "actions/setup-python" and want.get("python-version"):
         need = str(ctx.sub(want["python-version"])).strip().rstrip(".x")
-        have = subprocess.run(["python", "--version"], capture_output=True, text=True, env=env)
+        have = _version_of("python", env)
         have_v = (have.stdout or have.stderr).split()[-1] if (have.stdout or have.stderr) else ""
         if need and not have_v.startswith(need):
             exe = subprocess.run(["which", f"python{need}"], capture_output=True, text=True,
@@ -588,11 +609,45 @@ def main() -> int:
     ap.add_argument("--json", help="write the machine-readable result here")
     ap.add_argument("--only", action="append", default=[], help="limit to these workflow files")
     args = ap.parse_args()
-    root = Path(git(Path(args.repo), "rev-parse", "--show-toplevel"))
-    head = git(root, "rev-parse", "HEAD")
-    if git(root, "rev-parse", "--is-shallow-repository") == "true":
-        print("CI_MIRROR_FAIL shallow clone: base..HEAD ranges are wrong here. Run: git fetch --unshallow origin")
+    # Resolve the destination BEFORE anything can fail. The caller prints "see <this
+    # path>" on a non-zero exit, so the path has to be known even when the run dies on
+    # its first git call. See the try/except that wraps the body below.
+    out = Path(args.json) if args.json else None
+    head = ""
+    try:
+        root = Path(git(Path(args.repo), "rev-parse", "--show-toplevel"))
+        head = git(root, "rev-parse", "HEAD")
+        if out is None:
+            out = STATE / f"{head}.json"
+        if git(root, "rev-parse", "--is-shallow-repository") == "true":
+            raise RuntimeError(
+                "shallow clone: base..HEAD ranges are wrong here. Run: git fetch --unshallow origin")
+        return _mirror(args, root, head, out)
+    except Exception:
+        # EVERY exit writes the report. Until 2026-09-23 the report was built eight lines
+        # from the end of this function, after every step had run, and nothing wrote it on
+        # any abnormal exit: one early return plus a dozen unguarded check=True git calls.
+        # pr_release_gate.py then printed "ci-mirror FAILED: a GitHub PR check would fail
+        # on this head; see <path>.json" -- naming a file that was never created, and
+        # asserting a verdict this program had not reached. On 23/09 the lock file was
+        # stamped and no report existed at all.
+        #
+        # A crash and a failing step are different facts. Recording the traceback is what
+        # lets the caller tell them apart instead of fusing them into one sentence.
+        if out is None:
+            out = STATE / "crash.json"
+        report = {"schema": 1, "root": str(Path(args.repo).resolve()), "head_sha": head,
+                  "base_sha": "", "changed_files": 0, "verdict": "CRASH",
+                  "results": [{"workflow": "-", "job": "-", "step": "-", "status": "CRASH",
+                               "detail": traceback.format_exc(), "seconds": 0}]}
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2) + "\n")
+        print(f"\nCI_MIRROR_CRASH head={head or '?'} report={out}", file=sys.stderr)
+        print(traceback.format_exc(), file=sys.stderr)
         return 1
+
+
+def _mirror(args, root: Path, head: str, out: Path) -> int:
     base = git(root, "merge-base", args.base, "HEAD")
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
     base_branch = args.base.split("/", 1)[-1]
@@ -636,7 +691,6 @@ def main() -> int:
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
               "changed_files": len(changed), "verdict": verdict, "results": results}
     STATE.mkdir(parents=True, exist_ok=True)
-    out = Path(args.json) if args.json else STATE / f"{head}.json"
     # The caller names the path; it does not have to have created the directory. Before
     # this, a --json under a fresh directory raised FileNotFoundError after every step had
     # already run, and the release gate read that as "a GitHub PR check would fail on this

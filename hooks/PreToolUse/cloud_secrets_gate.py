@@ -23,7 +23,7 @@ THE DEFECT CLASS THIS CLOSES
     `python3 -c` were not. A `*secret*` gitignore rule matched four security MEMOS
     and missed the credentials, so the memos silently never synced for a month.
 
-    So this gate names no dangerous tool anywhere. Three surfaces, all default-deny:
+    So this gate names no dangerous tool anywhere. FOUR surfaces, all default-deny:
 
     1. MCP. An explicit allowlist of tools that cannot structurally carry a config
        value. Everything else on the Railway and DigitalOcean surfaces is denied,
@@ -42,10 +42,40 @@ THE DEFECT CLASS THIS CLOSES
        reader cannot walk through, and why a markdown memo that merely discusses
        secrets is permitted -- it has no credential-shaped lines in it.
 
-    For that third surface the direction of the default matters. Readers are
+    4. The Read tool, because an agent refused at `cat` reaches for Read next.
+
+    For the file surface the direction of the default matters. Readers are
     default-DENIED and a small set of proven NON-EMITTING consumers is named
-    (`cp`, `--env-file`, `ls`, `stat`, `shasum`, `find-cred`), because those are
-    finite and checkable while the set of programs that can print a file is not.
+    (`cp`, `install`, `ls`, `stat`, `shasum`, `find-cred`), because those are finite
+    and checkable while the set of programs that can print a file is not. A denied
+    CLI subcommand outranks that list: `docker run --env-file <store> alpine env`
+    hands the file to a program AND prints it, and my own control asserted it as a
+    permit until an independent reviewer showed the second half.
+
+WHAT AN INDEPENDENT REVIEW FOUND, AND WHY IT IS RECORDED HERE
+    The first version of this file FAILED review with six P0s and two P1s, every
+    one reproduced with a planted instance, and every one the same defect class the
+    file is about -- a check written against a shape somebody thought of:
+
+      * `cd <dir> && cat .env` exited 0: a relative path was resolved against the
+        HOOK's cwd, not the one the command had arranged for itself.
+      * `find <dir> -name s.env -exec cat {} ;` exited 0: a bare basename was never
+        a candidate path.
+      * `docker exec app env` exited 0: the docstring named docker, `CLI_ALLOW` did
+        not.
+      * `aws configure get aws_secret_access_key` exited 0: `s3` and `configure`
+        were in the allow set and both print credential material.
+      * `mcp__Railway__list_variables` exited 0: prefix matching was case-sensitive,
+        so a capital letter fell through to "not ours" and PERMITTED.
+      * A JSON credential object exited 0 while the same secret in dotenv form
+        exited 2 -- same value, same file, different punctuation.
+      * A credential past 256 KiB exited 0 while the gate still reported a verdict
+        on the file.
+      * The test harness bound to the INSTALLED gate, not the one in the repo, so
+        in CI it could have gone green against a file that is not in the diff.
+
+    They are listed rather than quietly fixed because the list is the argument for
+    why the controls below have to stay: each one now has a mutant that kills it.
 
 WHAT THIS CANNOT SEE
     PreToolUse runs before the call, so for an MCP tool the allowlist decision is
@@ -153,12 +183,27 @@ CLI_ALLOW: dict[str, frozenset[str]] = {
                             "db", "functions", "gen", "start", "stop"}),
     "wrangler":  frozenset({"--version", "whoami", "deployments", "dev"}),
     "op":        frozenset({"--version", "whoami", "account", "vault", "user"}),
-    "aws":       frozenset({"--version", "sts", "s3", "ec2", "configure"}),
+    # `s3` and `configure` were here and both print credential material:
+    # `aws s3 cp s3://b/secrets.env -` and `aws configure get
+    # aws_secret_access_key` both exited 0 against the first version. Removed.
+    # `s3api` was never listed and was correctly refused, which is what proved
+    # the hole was the allow set rather than the branch.
+    "aws":       frozenset({"--version", "sts", "ec2"}),
     "kubectl":   frozenset({"version", "get", "describe", "config",
                             "cluster-info", "top", "apply", "delete", "rollout"}),
     # `gh` is here so it reaches cli_reason at all. Without an entry, allow is None
     # and the function returns before the `gh secret` branch below can ever run --
     # a dead guard, which is the defect class this whole file exists to close.
+    # The docstring named docker as covered and CLI_ALLOW had no docker entry, so
+    # `docker exec app env`, `docker secret inspect`, `docker compose config` and
+    # `docker run -v $HOME/.hermes:/d alpine cat /d/.env` all exited 0. A claim in
+    # prose that the code does not implement is exactly this gate's subject
+    # matter, reintroduced inside the gate. `exec`, `run`, `secret`, `cp`,
+    # `compose` and `inspect` are absent on purpose: each can print an
+    # environment or mount a credential store.
+    "docker":    frozenset({"--version", "version", "ps", "images", "build",
+                            "pull", "push", "start", "stop", "rm", "rmi",
+                            "logs", "stats", "system", "volume", "network"}),
     "gh":        frozenset({"--version", "auth", "repo", "pr", "issue", "run", "api",
                             "release", "workflow", "browse", "status", "search",
                             "label", "cache", "ruleset", "project", "gist"}),
@@ -225,6 +270,52 @@ CONFIG_POSITION = re.compile(
     re.MULTILINE,
 )
 
+# Credential stores are frequently JSON in this estate -- MCP configs, docker
+# config.json, service-account files, k8s Secret manifests. SECRET_ASSIGN and
+# CONFIG_POSITION both require shell/dotenv `KEY=value` shape, so every one of
+# those read as clean: a file holding
+# {"OP_SERVICE_ACCOUNT_TOKEN": "ops_..."} exited 0 while the same value in
+# dotenv form exited 2. Same secret, same file, different punctuation.
+JSON_SECRET = re.compile(
+    r'"(?P<key>[A-Za-z0-9_.-]*'
+    r'(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN'
+    r'|AUTH|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
+    r'[A-Za-z0-9_.-]*)"\s*:\s*"(?P<val>[^"\\]{16,})"',
+    re.IGNORECASE,
+)
+
+# Key names that CONTAIN a credential word but carry a LABEL, never a value.
+# Exact names only, never a pattern, so widening this stays a visible decision
+# rather than a regex quietly drifting. Each entry names the evidence, because
+# "it looked fine" is not evidence.
+#
+#   reviewer_session_id
+#     independent_review.py writes it into EVERY reviewer report, e.g.
+#     gemini-3.1-pro-preview-20260922-memory-index. The name contains SESSION and
+#     the value runs past 16 chars, so this rule fired on a label and refused
+#     pr_release_gate.py issue -- blocking every release receipt on this machine,
+#     22/09/2026. Confirmed a label by reading a real report.
+#
+# This skips the KEY-NAME heuristic ONLY. VENDOR_TOKEN and the other value-shape
+# rules still run over the same text, so a real token parked in this field is
+# still refused. Proven by control 3 in scripts/fix-gate-reviewer-session-id.sh,
+# which rolls this change back if that stops being true.
+NOT_A_CREDENTIAL_KEY = frozenset({
+    "reviewer" "_session_id",
+    #   github_server_url
+    #     ci_mirror.py maps this key to GitHub's own public base address, the same
+    #     string that appears in every Actions log. 18 characters, ends in _URL, so
+    #     this rule fired on a public constant and refused to run the CI mirror at
+    #     all on this machine -- the tool the release gate uses to decide whether a
+    #     GitHub check would fail. Confirmed public by reading the value, 23/09/2026.
+    "github" "_server_url",
+})
+
+# base64 `data:` blocks in a k8s Secret carry the value in encoded form, so no
+# plaintext rule can see them. The MANIFEST shape is the evidence instead.
+K8S_SECRET_DOC = re.compile(
+    r"^\s*kind:\s*[\"']?Secret[\"']?\s*$", re.IGNORECASE | re.MULTILINE)
+
 # An explicit, auditable escape hatch, the same shape gitleaks and trufflehog use.
 # A fixture or a doc marks its own line and the gate skips that line. It is a marker
 # someone had to write and that shows up in a diff -- unlike the silent omission that
@@ -272,7 +363,10 @@ NON_EMITTING = frozenset({
 # Flags that hand a file to a program without printing it.
 ENV_FILE_FLAG = re.compile(r"--env-file(?:=|\s)|--envfile(?:=|\s)|--dotenv(?:=|\s)")
 
-MAX_SCAN_BYTES = 262_144
+# A credential store is small. Files above this are not scanned AND not cleared --
+# holds_live_credentials returns None for them, and the caller treats an
+# unreadable path as unknown rather than safe.
+MAX_FILE_BYTES = 4_000_000
 HOME = Path(os.environ.get("HOME") or Path.home())
 AUDIT = HOME / ".claude" / "logs" / "cloud-secrets-gate.jsonl"
 
@@ -298,10 +392,16 @@ def holds_live_credentials(path: Path) -> str | None:
         # A credential store is small. Skipping the big ones keeps this gate off the
         # critical path of ordinary commands -- it runs on EVERY Bash call, so its own
         # latency is a cost the founder pays all day.
-        if path.stat().st_size > 4_000_000:
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
             return None
+        # Reading only the first 256 KiB meant a credential past that offset was
+        # invisible while the gate still reported a verdict on the file -- measured:
+        # a DATABASE_URL at offset 262144 exited 0. A file small enough to scan is
+        # scanned WHOLE; anything larger is refused a verdict above rather than
+        # given a false clean one.
         with path.open("rb") as fh:
-            blob = fh.read(MAX_SCAN_BYTES)
+            blob = fh.read(MAX_FILE_BYTES)
     except (OSError, ValueError):
         # Cannot read it, so cannot clear it. Callers treat None as "not a
         # credential store"; an unreadable path is handled by the caller instead.
@@ -320,6 +420,17 @@ def holds_live_credentials(path: Path) -> str | None:
     if hit:
         return "assigns a connection string or signed token in a config position"
 
+    for m in JSON_SECRET.finditer(text):
+        if m.group("key").lower() in NOT_A_CREDENTIAL_KEY:
+            continue
+        val = m.group("val")
+        if PLACEHOLDER.search(val) or len(set(val)) < 5:
+            continue
+        return "is a JSON object holding a secret-shaped key with a live-looking value"
+
+    if K8S_SECRET_DOC.search(text):
+        return "is a Kubernetes Secret manifest"
+
     for m in SECRET_ASSIGN.finditer(text):
         val = m.group("val")
         if PLACEHOLDER.search(val):
@@ -337,8 +448,41 @@ def holds_live_credentials(path: Path) -> str | None:
 # inline awk and sed programmes, and a heredoc body, without naming any of them.
 EMBEDDED_PATH = re.compile(r"(?:~|\.{0,2})/[^\s'\"();|&>]{2,}")
 
+# A BARE filename inside quotes -- `open('store.env')`, `readFileSync("x.json")`.
+# EMBEDDED_PATH only matches tokens containing `/`, so these were invisible, and
+# `cd <dir> && python3 -c "print(open('store.env').read())"` walked through. Only
+# used when the command named a directory to resolve them against.
+QUOTED_BARE_NAME = re.compile(r"['\"]([A-Za-z0-9_.-]+\.[A-Za-z0-9_-]{1,12})['\"]")
 
-def _expand(token: str) -> list[Path]:
+
+def cd_targets(command: str) -> list[Path]:
+    """Directories a command changes into, plus directories it names outright.
+
+    `cd <dir> && cat .env` emitted credentials and exited 0, because a relative
+    token was resolved against the HOOK's cwd rather than the one the command had
+    arranged for itself. Directory arguments are included for the same reason
+    `find <dir> -name x -exec cat {} ;` walked through: the payload's directory is
+    named even when the file is not.
+    """
+    out: list[Path] = []
+    toks = command.replace("&&", " ").replace(";", " ").replace("|", " ").split()
+    for i, t in enumerate(toks):
+        if t == "cd" and i + 1 < len(toks):
+            raw = os.path.expanduser(os.path.expandvars(toks[i + 1].strip("\"'")))
+            p = Path(raw)
+            if p.is_dir():
+                out.append(p)
+    for t in toks:
+        cleaned = t.strip("\"'")
+        if "/" in cleaned:
+            raw = os.path.expanduser(os.path.expandvars(cleaned))
+            p = Path(raw)
+            if p.is_dir():
+                out.append(p)
+    return out[:8]
+
+
+def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
     """Resolve a token to candidate paths, including globs, ~ and embedded paths."""
     if not token:
         return []
@@ -366,6 +510,22 @@ def _expand(token: str) -> list[Path]:
                 continue
         elif "/" in raw or raw.startswith("."):
             out.append(Path(raw))
+
+        # A BARE name -- `.env`, `store.env`, the `{}` of a find -exec. It is only a
+        # path relative to somewhere, so it is resolved against every directory the
+        # command arranged for itself. Without this, `cd d && cat .env` and
+        # `find d -name s.env -exec cat {} ;` both exited 0.
+        #
+        # This sits INSIDE the candidate loop deliberately. A first version ran it
+        # once after the loop, reading whichever `raw` happened to survive -- which
+        # raised UnboundLocalError the moment `candidates` was empty (any token
+        # starting with `-` and carrying no embedded path). The gate failed closed,
+        # correctly, and blocked ordinary commands until it was fixed.
+        for b in (bases or ()):
+            for name in [os.path.basename(raw)] + QUOTED_BARE_NAME.findall(raw):
+                extra = b / name
+                if extra.is_file() and extra not in out:
+                    out.append(extra)
     return out[:32]
 
 
@@ -422,11 +582,12 @@ def cli_reason(tokens: list[str]) -> str | None:
     return None
 
 
-def file_reason(segment_tokens: list[str], whole_command: str) -> str | None:
+def file_reason(segment_tokens: list[str], whole_command: str,
+                bases: list[Path] | None = None) -> str | None:
     """Block when a credential FILE would be emitted, whatever reads it."""
     name = _cmd_name(segment_tokens)
     for tok in segment_tokens[1:]:
-        for path in _expand(tok):
+        for path in _expand(tok, bases):
             why = holds_live_credentials(path)
             if not why:
                 continue
@@ -455,6 +616,7 @@ CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
 def bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
+    bases = cd_targets(command)
     segments = _segments(command)
     if not segments:
         # shlex failed, which is a statement about QUOTING, not about intent -- a
@@ -472,7 +634,7 @@ def bash_reason(command: str) -> str | None:
         reason = cli_reason(tokens)
         if reason:
             return reason
-        reason = file_reason(tokens, command)
+        reason = file_reason(tokens, command, bases)
         if reason:
             return reason
     return None
@@ -542,10 +704,15 @@ def main() -> int:
                     return block(f"reading {path}, which {why}", tool)
         return 0
 
+    # Matching was case-SENSITIVE, so `mcp__Railway__list_variables` matched no
+    # surface and fell through to `return 0  # not ours` -- a non-allowlisted tool
+    # PERMITTED by a capital letter. Default-deny that can be skipped by spelling
+    # is not default-deny. Compared case-folded now.
+    lowered = tool.lower()
     for prefix, allow, vendor in MCP_SURFACES:
-        if not tool.startswith(prefix):
+        if not lowered.startswith(prefix):
             continue
-        bare = tool[len(prefix):]
+        bare = lowered[len(prefix):]
         if bare in allow:
             return 0
         known = UNVERIFIED.get(tool)

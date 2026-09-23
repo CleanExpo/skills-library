@@ -922,9 +922,28 @@ def run_ci_mirror(root: Path, head: str) -> dict:
     proc = subprocess.run([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report)],
                           capture_output=True, text=True)
     sys.stdout.write(proc.stdout[-4000:])
-    if proc.returncode != 0 or not report.exists():
-        raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
+    # "A step failed" and "the mirror crashed" are different facts. Until 2026-09-23 one
+    # sentence fused them and asserted the first, naming a report file that a crash never
+    # wrote -- evidence pointed at, not produced. Meanwhile stderr was captured here and
+    # thrown away, so the traceback that explained it was discarded. Check for the artefact
+    # FIRST, so "see <path>" is only ever printed once the path is known to exist.
+    if not report.exists():
+        raise ValueError(
+            f"ci-mirror produced NO report for {head} (exit {proc.returncode}). It did not "
+            f"reach a verdict, so nothing is known about whether a GitHub check would "
+            f"fail. It crashed before writing {report}:\n{proc.stderr.strip()[-1500:]}")
     data = json.loads(report.read_text())
+    if data.get("verdict") == "CRASH":
+        # The mirror wrote a report saying it DIED, not that a check failed. Those are
+        # different facts and only one of them is about this head. Saying "a GitHub PR
+        # check would fail" here is the gate asserting a verdict the mirror never reached.
+        detail = "".join(r.get("detail", "") for r in data.get("results", []))
+        raise ValueError(
+            f"ci-mirror CRASHED before reaching a verdict on {head}. Nothing is known "
+            f"about whether a GitHub check would fail. Fix the mirror, then re-run:\n"
+            f"{detail.strip()[-1500:]}")
+    if proc.returncode != 0:
+        raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
     if data.get("head_sha") != head or data.get("verdict") != "PASS":
         raise ValueError(f"ci-mirror report does not show PASS for {head}")
     return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),

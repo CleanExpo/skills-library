@@ -123,6 +123,28 @@ def resolve_ref(skill_dir: Path, root: Path, ref: str) -> bool:
     return (skill_dir / ref).exists() or (root / ref).exists()
 
 
+def escapes_repo(skill_rel: str, target: str) -> bool:
+    """Does following `target` from this skill's directory leave the repository?
+
+    Path arithmetic, never a stat — the same doctrine as
+    check-skill-portability.escapes_repo, and for the same reason.
+
+    Until 2026-09-23 the caller stat'd the resolved path with no bound at the repo root,
+    so one link — `../../../../Synthex/...` in remotion-brand-codify — made the verdict a
+    property of how deep the checkout sat on disk. From ~/ra-worktrees/<name> that
+    arithmetic lands on $HOME, finds ~/Synthex, reports nothing, and the build then fails
+    with FIXED BUT STILL DECLARED. From ~/.claude it lands on /Users, finds nothing, and
+    the build passes. Same commit, same command, opposite verdicts.
+
+    Whether a sibling repository happens to sit above THIS checkout is a fact about one
+    laptop. It is not a fact about the commit, so it may not decide the verdict.
+    """
+    if target.startswith(("/", "~")):
+        return True
+    resolved = os.path.normpath(os.path.join(skill_rel, target))
+    return resolved.startswith("..") or os.path.isabs(resolved)
+
+
 def extract_links(body: str) -> list[str]:
     out = []
     for tgt in LINK_RX.findall(body):
@@ -139,10 +161,16 @@ def check_refs(skills: list[Path], root: Path) -> list[Finding]:
         for ref in sorted(extract_refs(body)):
             if not resolve_ref(sd, root, ref):
                 findings.append(Finding("missing", sd.name, ref))
+        rel = sd.relative_to(root).as_posix()
         for tgt in sorted(set(extract_links(body))):
             if not tgt.startswith("../"):
                 continue  # in-skill links are covered by `missing` above
-            if (sd / tgt).resolve().exists():
+            if escapes_repo(rel, tgt):
+                # Outside the checkout. Reported unconditionally, because whether it
+                # happens to resolve above THIS directory is not a property of the commit.
+                findings.append(Finding("offsite", sd.name, tgt))
+                continue
+            if (root / os.path.normpath(os.path.join(rel, tgt))).exists():
                 continue  # a legal cross-skill or repo-root link
             findings.append(Finding("offsite", sd.name, tgt))
     return findings
@@ -296,10 +324,53 @@ def self_test() -> int:
         found = check_refs(skills, d)
         expect("a broken in-tree reference is caught",
                any(f.kind == "missing" and f.target == "scripts/gone.py" for f in found))
-        expect("an unresolved escaping link is caught",
+        # This control was named "an unresolved ESCAPING link is caught" until 2026-09-23,
+        # but `../../elsewhere/x` from skills/bad normalises to `elsewhere/x` INSIDE the
+        # fixture root. It never escaped, so the name claimed coverage the fixture did not
+        # provide. Renamed to what it tests; the escaping case is controls A and B below.
+        expect("an in-root link to a missing file is caught",
                any(f.kind == "offsite" and "elsewhere" in f.target for f in found))
         expect("a reference that RESOLVES produces nothing",
                not any(f.skill == "good" for f in found))
+
+        # ---- the verdict must be a property of the COMMIT, not of this directory ------
+        # No control proved this before 2026-09-23, and it is the property that failed:
+        # check-skill-refs.py passed from ~/.claude and failed from ~/ra-worktrees/<name>
+        # on the same commit, because ~/Synthex sits above one and not the other.
+        def escaping_fixture(depth: int, make_target: bool) -> Path:
+            """A repo `depth` levels down, with a link that leaves the repository."""
+            base = Path(tempfile.mkdtemp(prefix="skill-refs-depth-"))
+            r = base.joinpath(*[f"d{i}" for i in range(depth)], "repo")
+            (r / "skills" / "demo").mkdir(parents=True)
+            (r / "skills" / "demo" / "SKILL.md").write_text(
+                "---\nname: demo\ndescription: d\n---\n"
+                "See [brand](../../../../Outside/brand.ts).\n")
+            if make_target:
+                # skills/demo + ../../../../ lands two levels ABOVE the repo root
+                (r.parent.parent / "Outside").mkdir(parents=True, exist_ok=True)
+                (r.parent.parent / "Outside" / "brand.ts").write_text("//\n")
+            return r
+
+        deep_hit = escaping_fixture(4, make_target=True)
+        try:
+            expect("an escaping link that HAPPENS to resolve is still reported",
+                   any("Outside/brand.ts" in f.key()
+                       for f in check_refs(discover_skills(deep_hit), deep_hit)))
+        finally:
+            shutil.rmtree(deep_hit.parents[4], ignore_errors=True)
+
+        # The target is created for ONE depth and not the other on purpose. Creating it
+        # for both makes this agree on "no findings" and prove nothing — which is what the
+        # first draft of this control did.
+        shallow = escaping_fixture(1, make_target=True)
+        deeper = escaping_fixture(5, make_target=False)
+        try:
+            expect("the same commit at two checkout depths yields the same findings",
+                   sorted(f.key() for f in check_refs(discover_skills(shallow), shallow))
+                   == sorted(f.key() for f in check_refs(discover_skills(deeper), deeper)))
+        finally:
+            shutil.rmtree(shallow.parents[1], ignore_errors=True)
+            shutil.rmtree(deeper.parents[5], ignore_errors=True)
 
         # The negative control that separates "fires correctly" from "fires always".
         clean = check_refs([p for p in skills if p.name == "good"], d)

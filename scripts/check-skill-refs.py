@@ -176,18 +176,27 @@ def check_refs(skills: list[Path], root: Path) -> list[Finding]:
                 findings.append(Finding("missing", sd.name, ref))
         rel = sd.relative_to(root).as_posix()
         for tgt in sorted(set(extract_links(body))):
-            # NORMALISE FIRST. `./../../../Outside/x.ts` does not start with `../`, so a
-            # raw prefix test skipped it here — and REF_RX never matches it either, since
-            # that only fires on a path beginning with a conventional directory. The link
-            # was checked by nothing at all. Leading `./` is the whole disguise.
-            if not posixpath.normpath(tgt.replace("\\", "/")).startswith(".."):
-                continue  # in-skill links are covered by `missing` above
+            # ASK escapes_repo FIRST. Never a prefix test upstream of it.
+            #
+            # Two prefix tests have been wrong here in a row. `tgt.startswith("../")` let
+            # `./../../../Outside/x.ts` through, because a leading `./` is a complete
+            # disguise and REF_RX matches no such link either — so it was checked by
+            # nothing at all. Replacing it with a normalised `startswith("..")` then let
+            # `/etc/passwd` and `C:\Windows` through, because an absolute path does not
+            # begin with `..`. That second one also made the absolute-path branches INSIDE
+            # escapes_repo unreachable from this caller: the guard looked present and was
+            # dead code.
+            #
+            # The function that knows the answer decides. Nothing filters ahead of it.
             if escapes_repo(rel, tgt):
                 # Outside the checkout. Reported unconditionally, because whether it
                 # happens to resolve above THIS directory is not a property of the commit.
                 findings.append(Finding("offsite", sd.name, tgt))
                 continue
-            if (root / os.path.normpath(os.path.join(rel, tgt))).exists():
+            resolved = posixpath.normpath(posixpath.join(rel, tgt.replace("\\", "/")))
+            if resolved == rel or resolved.startswith(rel + "/"):
+                continue  # stays inside this skill; `missing` above covers it
+            if (root / resolved).exists():
                 continue  # a legal cross-skill or repo-root link
             findings.append(Finding("offsite", sd.name, tgt))
     return findings
@@ -396,17 +405,25 @@ def self_test() -> int:
         # so the offsite loop skipped it — and REF_RX never matches it either, because
         # that only fires on a path beginning with a conventional directory. It was
         # checked by NOTHING. An end-to-end control, not just the arithmetic above.
-        dotslash = Path(tempfile.mkdtemp(prefix="skill-refs-dotslash-"))
-        (dotslash / "skills" / "demo").mkdir(parents=True)
-        (dotslash / "skills" / "demo" / "SKILL.md").write_text(
-            "---\nname: demo\ndescription: d\n---\n"
-            "See [brand](./../../../../Outside/brand.ts).\n")
-        try:
-            expect("an escaping link disguised by a leading ./ is still reported",
-                   any("Outside/brand.ts" in f.key()
-                       for f in check_refs(discover_skills(dotslash), dotslash)))
-        finally:
-            shutil.rmtree(dotslash, ignore_errors=True)
+        # Each of these is a link shape that a prefix test upstream of escapes_repo has
+        # silently dropped at some point. They are checked END TO END through check_refs,
+        # not just against the arithmetic, because every one of those bugs lived in the
+        # caller while escapes_repo itself was correct.
+        for label, link, needle in [
+            ("disguised by a leading ./", "./../../../../Outside/brand.ts", "Outside/brand.ts"),
+            ("an absolute POSIX path", "/etc/passwd", "/etc/passwd"),
+            ("an absolute Windows path", "C:\\Windows\\system32\\x.dll", "system32"),
+            ("a home-relative path", "~/Outside/brand.ts", "Outside/brand.ts"),
+        ]:
+            fx = Path(tempfile.mkdtemp(prefix="skill-refs-shape-"))
+            (fx / "skills" / "demo").mkdir(parents=True)
+            (fx / "skills" / "demo" / "SKILL.md").write_text(
+                f"---\nname: demo\ndescription: d\n---\nSee [brand]({link}).\n")
+            try:
+                expect(f"an escaping link is reported: {label}",
+                       any(needle in f.key() for f in check_refs(discover_skills(fx), fx)))
+            finally:
+                shutil.rmtree(fx, ignore_errors=True)
 
         deep_hit = escaping_fixture(4, make_target=True)
         try:

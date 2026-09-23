@@ -165,7 +165,11 @@ def find_upstream() -> str | None:
 
 
 def _git(src: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True, timeout=120)
+    # errors="surrogateescape": git emits a path's RAW BYTES, and a filename that is not
+    # valid UTF-8 would otherwise raise UnicodeDecodeError and take the whole check down.
+    # A check that crashes on a filename is a check that reports nothing at all.
+    return subprocess.run(["git", "-C", src, *args], capture_output=True, text=True,
+                          errors="surrogateescape", timeout=120)
 
 
 def parse_tree(out: str) -> dict[str, tuple[str, str]]:
@@ -589,6 +593,28 @@ def self_test() -> int:
     print(f"{'ok  ' if _posix_ok else 'FAIL'}  drift 14: both sides derive the relative "
           f"path in POSIX form (source-pinned; not reproducible on this OS)")
     failed += 0 if _posix_ok else 1
+
+    with tempfile.TemporaryDirectory() as d:
+        # Review round 3 (r4), P1: git emits RAW BYTES, and subprocess(text=True) decodes
+        # them strictly, so output carrying a byte sequence that is not valid UTF-8 raised
+        # UnicodeDecodeError and took the whole check down. A check that crashes on one
+        # filename reports nothing about the other 131 skills either.
+        #
+        # THIS ONE CANNOT BE BEHAVIOURAL ON THIS MACHINE, and saying so is the point.
+        # Two fixtures were tried and BOTH were controls that could not fail:
+        #   - a non-UTF-8 FILENAME: APFS refuses to create one (OSError 92, "Illegal byte
+        #     sequence"). The case is reachable only on the Linux runner, which is exactly
+        #     where it would bite.
+        #   - a non-UTF-8 COMMIT MESSAGE: git re-encodes it, emitting valid UTF-8. Proven
+        #     by reading the bytes: 0xFF came back as 0xC3 0xBF.
+        # So the source is pinned instead. A control that cannot go red is not a control,
+        # and presenting one as coverage is the fault this file exists to stop.
+        # The needle is assembled, never written whole, or it matches its own text.
+        _src = Path(__file__).read_text()
+        _dec_ok = ('errors=' + '"surrogateescape", ' + 'timeout=120') in _src
+        print(f"{'ok  ' if _dec_ok else 'FAIL'}  drift 15: git output is decoded leniently, "
+              f"so one odd filename cannot crash the whole check (source-pinned)")
+        failed += 0 if _dec_ok else 1
 
     with tempfile.TemporaryDirectory() as d:
         # An unknown pin must be NOT CHECKED — never a pass, never a fail. A checkout that

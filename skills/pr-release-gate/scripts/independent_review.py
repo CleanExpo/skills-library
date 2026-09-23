@@ -47,6 +47,12 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+# The registry sits beside this file. Insert its directory explicitly rather than relying
+# on sys.path[0]: that holds only when this script is the entry point, and pr_release_gate
+# imports it as a module.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lane_registry  # noqa: E402 - path must be set before this import
+
 HOME = Path.home()
 
 # ── credential resolution ───────────────────────────────────────────────────
@@ -682,12 +688,46 @@ def lane_ollama(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
 #   CURSOR FIRST 17/09/2026 — the only lane that produced accepted reviews that
 #     month (gemini reports were rejected for lacking mutation evidence; codex was
 #     out of quota). It is a paid subscription, not metered, so the cost law holds.
-LANES = [
-    ("cursor", lane_cursor),
-    ("codex", lane_codex),
-    ("gemini", lane_gemini),
-    ("openrouter", lane_openrouter),
-]
+# The transport lives here; WHICH lanes exist, in what order, and what each one is
+# allowed to be used for, lives in lane_registry.py. Keeping both in this file is what
+# let a hardcoded display outlive the ollama removal (see the comment above), and the
+# credential map further down repeated the same mistake one level lower.
+_LANE_FUNCS = {
+    "cursor": lane_cursor,
+    "codex": lane_codex,
+    "gemini": lane_gemini,
+    "openrouter": lane_openrouter,
+}
+
+LANES = []
+for _row in lane_registry.ordered():
+    _fn = _LANE_FUNCS.get(_row["id"])
+    if _fn is None:
+        # Fail loudly at import. A registry lane marked live with no driver behind it
+        # would otherwise be dropped silently, and the chain would report "every lane
+        # failed" while never having tried it.
+        raise RuntimeError(
+            f"lane {_row['id']!r} is enabled in lane_registry but has no driver in "
+            f"_LANE_FUNCS; either implement it or set enabled=False in the registry")
+    LANES.append((_row["id"], _fn))
+
+
+def _probe_credential(row: dict | None) -> str:
+    """Interpret a registry credential declaration: the registry says WHAT to look for,
+    this says whether it is actually there. Never reads or prints the value."""
+    if row is None:
+        return "not in the registry"
+    cred = row["credential"]
+    if cred["kind"] == "binary":
+        if which(cred["bin"]):
+            return "PATH ok"
+        also = cred.get("also")
+        if also and Path(also).expanduser().exists():
+            return "PATH ok"
+        return f"{cred['bin']} not on PATH"
+    if cred["kind"] == "secret":
+        return "resolved" if resolve_secret(cred["env"]) else "NOT FOUND"
+    return f"unknown probe kind {cred['kind']!r}"
 
 
 def main() -> int:
@@ -714,17 +754,19 @@ def main() -> int:
         # cost-law reorder, so it advertised a banned lane and told the reader
         # metered OpenRouter ran second. A lane display that disagrees with the
         # lane reality is how the wrong lane gets chosen.
-        cred = {"cursor": lambda: ("PATH ok" if which("cursor-agent") or
-                                   (Path.home() / ".local/bin/cursor-agent").exists()
-                                   else "cursor-agent not on PATH"),
-                "codex": lambda: "PATH ok" if which("codex") else "codex not on PATH",
-                "gemini": lambda: "resolved" if resolve_secret("GEMINI_API_KEY") else "NOT FOUND",
-                "openrouter": lambda: ("resolved" if resolve_secret("OPENROUTER_API_KEY")
-                                       else "NOT FOUND")}
+        # The probe is DESCRIBED in the registry and INTERPRETED here. The registry may
+        # not import resolve_secret (that is the import cycle this split exists to
+        # break), and this file may not keep its own list of lanes (that is the drift
+        # the registry exists to stop). Neither side holds both halves.
         print("order  lane        credential")
         for i, (name, _fn) in enumerate(LANES, 1):
-            status = cred.get(name, lambda: "no credential probe defined")()
-            print(f"{i:>5}  {name:<11} {status}")
+            print(f"{i:>5}  {name:<11} {_probe_credential(lane_registry.lane(name))}")
+        # Registered but not routed — shown so a known lane that is merely not live is
+        # never mistaken for a lane nobody has heard of.
+        for row in lane_registry.ordered(enabled_only=False):
+            if not row["enabled"]:
+                print(f"    -  {row['id']:<11} {_probe_credential(row)}  "
+                      f"[registered, not routed: {row['note'].splitlines()[0]}]")
         return 0
 
     for required in ("brief", "base", "head"):
@@ -735,6 +777,22 @@ def main() -> int:
     SCOPE_PATHS.extend(args.paths)
     workdir = Path(args.repo).resolve()
     out = Path(args.out).resolve()
+
+    if args.lane:
+        # A typo used to filter `selected` to empty, run nothing, and print the
+        # "NO LANE PRODUCED A VALID REPORT" banner with no lanes listed, exiting 2 —
+        # byte-identical to genuine total exhaustion. That is how a review that never
+        # ran gets recorded as a review that found nothing. Name it instead.
+        known = {n for n, _ in LANES}
+        unknown = [n for n in args.lane if n not in known]
+        if unknown:
+            registered = {r["id"] for r in lane_registry.ordered(enabled_only=False)}
+            hint = ""
+            if set(unknown) & registered:
+                hint = (f" (registered but not routed: "
+                        f"{', '.join(sorted(set(unknown) & registered))})")
+            ap.error(f"unknown lane(s): {', '.join(unknown)}{hint}. "
+                     f"Live lanes: {', '.join(sorted(known))}")
 
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
     if args.lane:

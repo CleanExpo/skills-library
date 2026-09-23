@@ -52,12 +52,20 @@ command -v bun >/dev/null || { echo "gstack: bun not found (https://bun.sh) - sk
 if [ ! -d "$SRC/.git" ]; then
   git clone -q https://github.com/garrytan/gstack.git "$SRC"
 fi
+if [ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]; then
+  echo "gstack: $SRC has local edits - refusing to move it to the pin. Inspect it first." >&2
+  exit 1
+fi
 git -C "$SRC" fetch -q origin
 git -C "$SRC" checkout -q "$PIN"
 
 # 2. Mac mini: the Playwright cache is a symlink onto Storage Unit; its target must exist.
 PW="$HOME/Library/Caches/ms-playwright-gstack"
-if [ -L "$PW" ] && [ ! -e "$PW" ]; then mkdir -p "$(readlink "$PW")"; fi
+if [ -L "$PW" ] && [ ! -e "$PW" ]; then
+  t="$(readlink "$PW")"
+  case "$t" in /*) ;; *) t="$(dirname "$PW")/$t" ;; esac
+  mkdir -p "$t"
+fi
 [ -e "$PW" ] && export PLAYWRIGHT_BROWSERS_PATH="$PW"
 
 # 3. Run upstream setup with every settings.json mutation switched off.

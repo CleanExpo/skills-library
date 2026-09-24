@@ -499,8 +499,8 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
                               timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return "FAIL", f"timed out after {timeout_s}s"
-    except FileNotFoundError:
-        os.unlink(fh.name)
+    except FileNotFoundError:  # `finally` below is the only cleanup (round 20: a second
+        # unlink here raised from `finally` and replaced this FAIL with a crash)
         return "FAIL", f"`{cmd[0]}` is not installed here, so this `shell: {shell}` step cannot run"
     finally:
         os.unlink(fh.name)
@@ -666,12 +666,14 @@ def main() -> int:
     # A mirror started by one of this mirror's own steps must not wait for the lock its
     # parent holds: on 24/09/2026 the release gate's tests did exactly that and the suite
     # step deadlocked until its 900s timeout.
-    if os.environ.get("CI_MIRROR_NESTED") == "1":
-        print("ci_mirror: nested inside a running mirror; not taking the lock", flush=True)
-    else:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    # The marker only matters when the lock is busy: a stray CI_MIRROR_NESTED=1 in an
+    # operator's shell still takes a free lock, so it cannot bypass serialisation.
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if os.environ.get("CI_MIRROR_NESTED") == "1":
+            print("ci_mirror: nested inside a running mirror; not waiting for its lock", flush=True)
+        else:
             print("ci_mirror: another mirror run holds the lock; waiting for it to finish", flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])

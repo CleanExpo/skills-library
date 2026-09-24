@@ -68,6 +68,22 @@ class PwshStepTests(unittest.TestCase):
         self.assertEqual(self._run("& pwsh -NoProfile -Command 'exit 3'"), "FAIL")
 
 
+class MissingInterpreterTests(unittest.TestCase):
+    """An absent `shell:` interpreter is a step FAIL with a reason, never a mirror crash."""
+
+    def test_a_missing_pwsh_is_a_fail_not_a_crash(self):
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        for f in files.values():
+            f.write_text("")
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        status, detail = mirror.run_step({"run": "Write-Host hi", "shell": "pwsh"}, {}, {}, root,
+                                         ctx, {"PATH": "/nonexistent"}, files, 30)
+        self.assertEqual(status, "FAIL")
+        self.assertIn("is not installed", detail)
+
+
 class NestedLockTests(unittest.TestCase):
     """A mirror run by a step of a running mirror must not wait for its parent's lock."""
 

@@ -94,6 +94,46 @@ class RunnerEnvironmentTests(unittest.TestCase):
         self.assertTrue(ctx.condition("runner.environment == 'self-hosted'"))
 
 
+class SelfHostedPythonStepTests(unittest.TestCase):
+    """The workflows' own Python steps, read from the YAML and run (round 27, P1)."""
+
+    WORKFLOWS = [SCRIPTS.parents[2] / ".github" / "workflows" / n
+                 for n in ("estate-checks.yml", "enforcement-loop.yml")]
+
+    def _steps(self, path):
+        import yaml
+        jobs = yaml.safe_load(path.read_text())["jobs"]
+        job = jobs.get("checks") or jobs["installer"]
+        return job["steps"]
+
+    def test_setup_python_is_hosted_only(self):
+        for wf in self.WORKFLOWS:
+            setup = [s for s in self._steps(wf) if "setup-python" in str(s.get("uses", ""))]
+            self.assertEqual([s.get("if") for s in setup], ["runner.environment == 'github-hosted'"], wf.name)
+
+    def test_a_leftover_venv_of_another_python_is_replaced_or_refused(self):
+        import os, shutil, subprocess, tempfile
+        py311 = shutil.which("python3.11")
+        other = next((p for p in ("/usr/bin/python3", shutil.which("python3.9"), shutil.which("python3.12"))
+                      if p and os.path.exists(p)
+                      and subprocess.run([p, "-c", "import sys; exit(sys.version_info[:2] == (3, 11))"]).returncode == 0),
+                     None)
+        if not (py311 and other):
+            self.skipTest("needs python3.11 and one other python")
+        for wf in self.WORKFLOWS:
+            step = next(s for s in self._steps(wf) if s.get("name") == "Python 3.11 without sudo (self-hosted)")
+            temp = Path(tempfile.mkdtemp())
+            subprocess.run([other, "-m", "venv", str(temp / "py311")], check=True)  # the leftover
+            gh_path = temp / "GITHUB_PATH"
+            gh_path.write_text("")
+            r = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True,
+                               env=dict(os.environ, RUNNER_TEMP=str(temp), GITHUB_PATH=str(gh_path)))
+            if r.returncode == 0:
+                v = subprocess.run([str(temp / "py311" / "bin" / "python"), "-c",
+                                    "import sys; print(sys.version_info[:2])"], capture_output=True, text=True)
+                self.assertEqual(v.stdout.strip(), "(3, 11)", f"{wf.name} kept the leftover interpreter")
+
+
 class NestedLockTests(unittest.TestCase):
     """A mirror run by a step of a running mirror must not wait for its parent's lock."""
 

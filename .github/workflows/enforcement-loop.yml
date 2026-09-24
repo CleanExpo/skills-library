@@ -75,7 +75,8 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           PY=$(command -v python3.11) || { echo "::error::no python3.11 on this runner (brew install python@3.11)"; exit 1; }
-          "$PY" -m venv "$RUNNER_TEMP/py311"
+          "$PY" -m venv --clear "$RUNNER_TEMP/py311"
+          "$RUNNER_TEMP/py311/bin/python" -c 'import sys; assert sys.version_info[:2] == (3, 11), sys.version'
           echo "$RUNNER_TEMP/py311/bin" >> "$GITHUB_PATH"
 
       - name: Installer properties (fresh-install / idempotent / copy-if-absent)

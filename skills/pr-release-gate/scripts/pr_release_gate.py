@@ -985,6 +985,46 @@ def remote_checks_problems(command: str, cwd: str) -> list[str]:
     return problems
 
 
+def _gh_api(path: str, cwd: str) -> object:
+    """`gh api` from the repository, so `{owner}/{repo}` resolve to it."""
+    proc = subprocess.run(["gh", "api", path], cwd=cwd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ValueError(f"could not read GitHub ({path}): {proc.stderr.strip()[:200]}")
+    return json.loads(proc.stdout)
+
+
+def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
+    """Before a PR is opened: GitHub itself must already have run this exact commit green.
+
+    Founder, 25/09/2026, after big red X's on skills-library PRs: from 13/09 GitHub refused
+    to START every job (billing), so every PR showed red while this gate had passed it
+    locally, and seven were merged untested. A local PASS says nothing about whether GitHub
+    can run the checks at all, so a PR may only open once GitHub has proven the head. The
+    workflows run on `push` to any branch for exactly this reason.
+    """
+    runs = (api(f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100", cwd)
+            or {}).get("check_runs") or []
+    if not runs:
+        return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
+    problems = []
+    for run in runs:
+        name = run.get("name") or "?"
+        if run.get("status") != "completed":
+            problems.append(f"{name}: still {run.get('status') or 'queued'}")
+            continue
+        conclusion = (run.get("conclusion") or "").upper()
+        if conclusion in REMOTE_OK:
+            continue
+        job = api(f"repos/{{owner}}/{{repo}}/actions/jobs/{run.get('id')}", cwd) or {}
+        if not job.get("steps") and not job.get("runner_name"):
+            problems.append(f"{name}: GitHub never started it (no runner, 0 steps). GitHub is "
+                            "not running jobs for this repo (runner offline or billing); a PR "
+                            "opened now would show red")
+        else:
+            problems.append(f"{name}: {conclusion or 'UNKNOWN'}")
+    return problems
+
+
 def issue(args: argparse.Namespace) -> int:
     root, head, base = repo_state()
     if not clean(root) or not has_content_delta(root, base, head):
@@ -1208,6 +1248,12 @@ def hook() -> int:
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2
+    # `gh pr ready --undo` puts a PR BACK to draft. It releases nothing, so it needs no
+    # receipt and no green checks (25/09/2026: the gate refused it on a red PR, the one
+    # moment it was needed).
+    if gh_actions == ["ready"] and re.search(r"(^|\s)--undo(\s|$)", command):
+        sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
+        return 0
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     is_push = is_push_invocation(command)
     if not is_push and not has_gh_release:
@@ -1243,6 +1289,11 @@ def hook() -> int:
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
         status = verify_receipt()
+        if status == 0 and "create" in gh_actions:
+            problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=target), str(target))
+            if problems:
+                raise ValueError("PR create refused until GitHub itself has run this exact head "
+                                 "green: " + "; ".join(problems[:8]))
         if status == 0 and "ready" in gh_actions:
             problems = remote_checks_problems(command, str(target))
             if problems:
@@ -1275,6 +1326,10 @@ def pr_create(args) -> int:
         return rc
     try:
         ensure_branch_not_reused(root)
+        problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=root), str(root))
+        if problems:
+            raise ValueError("PR create refused until GitHub itself has run this exact head "
+                             "green: " + "; ".join(problems[:8]))
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2

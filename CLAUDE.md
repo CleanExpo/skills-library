@@ -90,6 +90,12 @@ no report; a session that trusts the status records a review that never happened
 lane on the report file. Credentials: search `~/.hermes/.env` FIRST (~26 secrets, the estate's
 densest store) before concluding any key is absent.
 
+**A PR opens only after GitHub itself has run the exact head green (founder, 25/09/2026).**
+A local PASS proves nothing about whether GitHub can run the checks: from 13/09 GitHub started
+no job on skills-library (billing), every PR showed a red X, and seven were merged untested.
+Push first, let the `push` run finish green on GitHub, then `gh pr create`; the gate refuses
+it otherwise. skills-library's checks run on the Mac Mini runner (label `mini`).
+
 **Default:** human merge only. Project instructions may strengthen this law but cannot waive or
 weaken it; a conflict stops the release action.
 

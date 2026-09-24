@@ -24,9 +24,15 @@ name: estate-checks
 # EVERY declared suite runs on EVERY change. Duplicated seconds of runner time are a
 # better trade than a suite that runs only when a path filter happens to match.
 
+# RUNNER (founder decision 25/09/2026). From 13/09 GitHub refused to start any job here
+# ("recent account payments have failed or your spending limit needs to be increased"),
+# so every check showed a red X that said nothing about the code, and seven PRs merged
+# untested. The jobs now run on the Mac Mini as a self-hosted runner (label `mini`, a
+# locked-down `ghrunner` account). `push` covers every branch so a branch is proven green
+# on GitHub BEFORE a pull request is opened; the release gate refuses `gh pr create` until
+# it is.
 on:
   push:
-    branches: [main]
   pull_request:
 
 # No `paths:` filter, on purpose. Every filter is a bet about where a fault can
@@ -41,7 +47,7 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, mini]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -87,6 +93,8 @@ jobs:
       # decide whether this repo's tests run.
       - name: Install zsh (estate-sync's suite shells out to it)
         run: |
+          # macOS (the Mini) ships /bin/zsh; install only where it is missing
+          if command -v zsh >/dev/null; then zsh --version; exit 0; fi
           sudo apt-get update -qq || echo "::warning::apt-get update was not clean"
           sudo apt-get install -y --no-install-recommends zsh
           zsh --version

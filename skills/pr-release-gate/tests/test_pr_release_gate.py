@@ -324,6 +324,48 @@ class GateTests(unittest.TestCase):
 REPO = "/tmp/some-repo"
 
 
+class HeadGithubProblemsTests(unittest.TestCase):
+    """A PR opens only after GitHub itself ran the exact head green (25/09/2026)."""
+
+    def fake(self, runs, jobs=None):
+        jobs = jobs or {}
+
+        def api(path, cwd):
+            if "/check-runs" in path:
+                return {"check_runs": runs}
+            return jobs[int(path.rsplit("/", 1)[1])]
+        return api
+
+    def test_no_runs_for_the_head_refuses(self):
+        self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
+
+    def test_a_job_github_never_started_refuses_and_says_why(self):
+        runs = [{"id": 7, "name": "checks", "status": "completed", "conclusion": "failure"}]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(runs, {7: {"steps": [], "runner_name": ""}}))
+        self.assertIn("never started", problems[0])
+
+    def test_a_job_that_ran_and_failed_refuses(self):
+        runs = [{"id": 8, "name": "checks", "status": "completed", "conclusion": "failure"}]
+        problems = gate.head_github_problems(
+            "a" * 40, ".", self.fake(runs, {8: {"steps": [{"name": "t"}], "runner_name": "mini"}}))
+        self.assertEqual(problems, ["checks: FAILURE"])
+
+    def test_a_pending_run_refuses(self):
+        runs = [{"id": 9, "name": "installer", "status": "in_progress", "conclusion": None}]
+        self.assertIn("still in_progress", gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
+
+    def test_all_green_or_skipped_is_allowed(self):
+        runs = [{"id": 1, "name": "checks", "status": "completed", "conclusion": "success"},
+                {"id": 2, "name": "estate-sync-windows", "status": "completed", "conclusion": "skipped"}]
+        self.assertEqual(gate.head_github_problems("a" * 40, ".", self.fake(runs)), [])
+
+    def test_ready_undo_is_allowed_without_a_receipt(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr ready 54 --undo"}})
+        result = subprocess.run(["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                                input=payload, text=True, capture_output=True, cwd="/")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ReceiptVerificationEnvTests(unittest.TestCase):
     """The receipt's tests are re-run from inside the push hook, where git has already
     exported GIT_DIR. Inheriting it pointed every `git` call in those suites at the

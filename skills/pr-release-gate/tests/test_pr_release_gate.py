@@ -386,6 +386,14 @@ class HeadGithubProblemsTests(unittest.TestCase):
             return {"steps": [{"name": "t"}], "runner_name": "mini"}
         self.assertEqual(gate.head_github_problems("a" * 40, ".", api), ["late: FAILURE"])
 
+    def test_a_page_that_never_ends_refuses_instead_of_looping(self):
+        run = {"id": 1, "name": "checks", "status": "completed", "conclusion": "success",
+               "app": {"slug": "github-actions"}}
+
+        def api(path, cwd):
+            return {"total_count": 10 ** 6, "check_runs": [run]}
+        self.assertIn("could not read every check", gate.head_github_problems("a" * 40, ".", api)[0])
+
     def hook(self, command):
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
         return subprocess.run(["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],

@@ -1021,15 +1021,18 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     workflows run on `push` to any branch for exactly this reason.
     """
     runs: list = []
-    page = 1
-    while True:  # every page: a failure on page 2 must not vanish (review round 24)
+    complete = False
+    for page in range(1, 21):  # every page: a failure on page 2 must not vanish (round 24)
         body = api(f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100&page={page}",
                    cwd) or {}
         batch = body.get("check_runs") or []
         runs += batch
         if not batch or len(runs) >= (body.get("total_count") or 0):
+            complete = True
             break
-        page += 1
+    if not complete:
+        return [f"could not read every check on {head[:12]} (over 20 pages); refusing rather "
+                "than judging a partial list"]
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
     problems = []

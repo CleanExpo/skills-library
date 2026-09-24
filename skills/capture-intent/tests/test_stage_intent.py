@@ -191,15 +191,24 @@ class StageIntent(unittest.TestCase):
         text = "\n".join(l for l in GOOD.splitlines() if not l.startswith("author:")) + "\n"
         self.assertRefused(self.stage(text), "missing `author:`")
 
-    def test_home_with_a_space_is_refused_honestly_and_leaves_nothing(self):
+    def test_home_with_a_space_is_honest_either_way(self):
+        # Whether the pinned lookup sees a HOME with a space depends on the shell: macOS
+        # /bin/bash 3.2 word-splits `~/.gstack/projects/$SLUG/...` at the space; bash 5 (CI
+        # Linux) does not. Both outcomes are honest; what must never happen is a staged file
+        # the lookup cannot see, or a refusal that leaves files behind.
         spaced = Path(self.tmp.name) / "user home"
         spaced.mkdir()
         r = self.stage(GOOD, home=spaced)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("cannot see files under", r.stderr)
-        self.assertNotIn("shadows", r.stderr)
-        self.assertEqual(list((spaced / ".gstack").rglob("*.md")) if (spaced / ".gstack").exists() else [], [])
-        self.assertFalse((spaced / ".gstack/projects/demo-repo").exists(), "empty project dir left behind")
+        docs = list((spaced / ".gstack").rglob("*-design-*.md")) if (spaced / ".gstack").exists() else []
+        if r.returncode == 0:
+            [doc] = docs
+            self.assertIn(f"Design doc found: {doc}", r.stdout)
+        else:
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("cannot see files under", r.stderr)
+            self.assertNotIn("shadows", r.stderr)
+            self.assertEqual(docs, [])
+            self.assertFalse((spaced / ".gstack/projects/demo-repo").exists(), "empty project dir left behind")
 
     def test_lookup_snippet_drift_is_refused(self):
         drifted = Path(self.tmp.name) / "drifted.md"

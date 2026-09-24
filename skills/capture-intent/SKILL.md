@@ -104,7 +104,7 @@ inside the frontmatter, ANY code fence (16 variants: indent 0-3/tab, backtick/ti
 closed or not) and any line opening with HTML, indented up to 3 spaces (fail-closed: review
 rounds kept finding new ways to hide a heading, so nothing is stripped; mid-sentence
 "<customer>" / "<AUD 500" prose is allowed), empty, invisible-only or marker-only sections
-(".", "---", link-reference comments), missing title, a shadowing repo design doc, a HOME with a space (the pinned
-lookup cannot see it — reported as that, not as shadowing), and a drifted upstream
+(".", "---", link-reference comments), missing title, a shadowing repo design doc, a HOME with a space (macOS bash 3.2's
+lookup cannot see it — reported as that, not as shadowing; bash 5 can, and then it stages), and a drifted upstream
 lookup are each refused with nothing left in `~/.gstack`; and the fixture lookup
 matches the pinned upstream text when gstack is installed.

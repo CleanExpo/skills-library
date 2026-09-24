@@ -102,6 +102,25 @@ class StageIntent(unittest.TestCase):
         text = head + "```\n## Open questions\nonly inside fence\n```\n"
         self.assertRefused(self.stage(text), "missing section `## Open questions`")
 
+    def test_open_questions_heading_only_in_pre_or_comment_is_refused(self):
+        # Reviewer-planted bypass (cursor, 2e603fc2): same class as the fence case.
+        head, _ = GOOD.split("## Open questions")
+        for wrapper in ("<pre>\n## Open questions\nhidden\n</pre>\n", "<!--\n## Open questions\nhidden\n-->\n"):
+            with self.subTest(wrapper=wrapper.splitlines()[0]):
+                self.assertRefused(self.stage(head + wrapper), "missing section `## Open questions`")
+
+    def test_empty_author_or_created_value_is_refused(self):
+        # Reviewer-planted bypass (cursor, 2e603fc2): a bare key borrowed the next line.
+        for field in ("author", "created"):
+            for bare in (f"{field}:", f"{field}: "):
+                with self.subTest(line=bare):
+                    text = "\n".join(bare if l.startswith(f"{field}:") else l for l in GOOD.splitlines()) + "\n"
+                    self.assertRefused(self.stage(text), f"missing `{field}:`")
+
+    def test_missing_created_is_refused(self):
+        text = "\n".join(l for l in GOOD.splitlines() if not l.startswith("created:")) + "\n"
+        self.assertRefused(self.stage(text), "missing `created:`")
+
     def test_missing_author_is_refused(self):
         text = "\n".join(l for l in GOOD.splitlines() if not l.startswith("author:")) + "\n"
         self.assertRefused(self.stage(text), "missing `author:`")

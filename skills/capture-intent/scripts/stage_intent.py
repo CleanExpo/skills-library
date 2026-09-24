@@ -59,12 +59,16 @@ def validate(text: str) -> str:
         fail("intent is not `status: accepted` - the originator must correct and accept it first")
     # Playbook step 5: author and timestamp join the record.
     for field in ("author", "created"):
-        if not re.search(rf"^{field}:\s*\S", fm.group(1), re.M):
+        # Value on the SAME line: a bare `author:` must not borrow the next key as its value.
+        if not re.search(rf"^{field}:[ \t]*\S", fm.group(1), re.M):
             fail(f"frontmatter is missing `{field}:` - the accepted record needs author and timestamp")
 
-    # Headings inside fenced code blocks are content, not sections: blank them out first.
-    unfenced = re.sub(r"^(```|~~~).*?^\1[^\n]*$", lambda m: "\n" * m.group(0).count("\n"),
-                      text, flags=re.M | re.S)
+    # Headings inside fenced code, <pre> blocks or HTML comments are content, not sections:
+    # blank them out first (keeping line count, so nothing else shifts).
+    blank = lambda m: "\n" * m.group(0).count("\n")
+    unfenced = re.sub(r"^(```|~~~).*?^\1[^\n]*$", blank, text, flags=re.M | re.S)
+    unfenced = re.sub(r"<!--.*?-->", blank, unfenced, flags=re.S)
+    unfenced = re.sub(r"<pre\b.*?</pre\s*>", blank, unfenced, flags=re.S | re.I)
 
     title = re.search(r"^# Intent:\s*(.+?)\s*$", unfenced, re.M)
     if not title:

@@ -94,9 +94,10 @@ is reviewing (the title and the staged path). The review's design-doc check will
 
 ## Tests
 
-`python3 skills/capture-intent/tests/test_stage_intent.py` — 12 cases, stdlib only:
-the accepted intent is the doc the lookup finds; draft, missing frontmatter, missing
-author, missing section, a section heading present only inside a code fence, empty
+`python3 skills/capture-intent/tests/test_stage_intent.py` — 15 cases, stdlib only:
+the accepted intent is the doc the lookup finds; draft, missing frontmatter, missing or
+empty author/created, missing section, a section heading present only inside a code
+fence, a <pre> block or an HTML comment, empty
 section, missing title, a shadowing repo design doc, a HOME with a space (the pinned
 lookup cannot see it — reported as that, not as shadowing), and a drifted upstream
 lookup are each refused with nothing left in `~/.gstack`; and the fixture lookup

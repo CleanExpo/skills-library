@@ -119,12 +119,37 @@ class StageIntent(unittest.TestCase):
                 self.assertRefused(self.stage(text), "raw HTML is not allowed")
 
     def test_angle_brackets_and_autolinks_in_plain_prose_are_allowed(self):
-        # Fail-closed must not refuse ordinary text or CommonMark autolinks.
-        text = GOOD.replace("Each call costs about ten minutes.",
-                            "Each call costs < 10 minutes, x<5 per day, a -> b. "
-                            "See <https://example.com/claims> or <ops@example.com>.")
-        r = self.stage(text)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        # Fail-closed must not refuse ordinary text or CommonMark autolinks. Each phrase is
+        # staged on its own so one wrongly refused phrase cannot hide behind another
+        # (round-5 P1: "a < b" was refused as HTML).
+        for phrase in ("a < b", "x < y", "< ten minutes", "< 10 minutes", "x<5 per day",
+                       "a -> b", "<https://example.com/claims>", "<ftp://files.example.com/x>",
+                       "<ops@example.com>"):
+            with self.subTest(phrase=phrase):
+                text = GOOD.replace("Each call costs about ten minutes.", f"Note: {phrase}.")
+                r = self.stage(text)
+                self.assertEqual(r.returncode, 0, f"{phrase!r} wrongly refused: {r.stderr}")
+                for doc in self.staged():
+                    doc.unlink()
+
+    def test_sections_only_inside_frontmatter_are_refused(self):
+        # Reviewer-planted bypass (cursor, e7e4647b): all five headings inside the YAML
+        # block, body holding only the title.
+        fm_end = GOOD.index("\n---\n", 4)
+        fm = GOOD[:fm_end]
+        sections = GOOD[GOOD.index("## Problem"):]
+        text = fm + "\n" + sections + "---\n# Intent: title only outside\n"
+        self.assertRefused(self.stage(text), "missing section `## Problem`")
+
+    def test_second_status_line_is_refused(self):
+        text = GOOD.replace("status: accepted\n", "status: accepted\nstatus: draft\n")
+        self.assertRefused(self.stage(text), "exactly one status line")
+
+    def test_vacuous_section_markers_are_refused(self):
+        body = "Do insurers expose a status we can read, or do we only know what we sent?"
+        for filler in (".", "---", "***", "[//]: # (nothing)"):
+            with self.subTest(filler=filler):
+                self.assertRefused(self.stage(GOOD.replace(body, filler)), "section `## Open questions` is empty")
 
     def test_invisible_only_section_is_refused(self):
         # Reviewer P2 (cursor, 63d7113f): a zero-width space or &nbsp; is not content.

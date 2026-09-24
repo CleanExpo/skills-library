@@ -54,9 +54,10 @@ def fail(msg: str) -> "NoReturn":  # type: ignore[name-defined]
 def validate(text: str) -> str:
     """Return the intent title; exit on any gap."""
     fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-    status = re.search(r"^status:\s*(\S+)", fm.group(1), re.M) if fm else None
-    if not status or status.group(1).lower() != "accepted":
-        fail("intent is not `status: accepted` - the originator must correct and accept it first")
+    statuses = re.findall(r"^status:\s*(\S+)", fm.group(1), re.M) if fm else []
+    if [s.lower() for s in statuses] != ["accepted"]:
+        fail("intent is not `status: accepted` (exactly one status line) - "
+             "the originator must correct and accept it first")
     # Playbook step 5: author and timestamp join the record.
     for field in ("author", "created"):
         # Value on the SAME line: a bare `author:` must not borrow the next key as its value.
@@ -67,31 +68,38 @@ def validate(text: str) -> str:
     # way to hide one (column-0 fence, <pre>/comment, <code>/<div>, indented fence), because
     # stripping hiding places is an allow-list with gaps. An intent is plain prose, so code
     # fences at any indentation and raw HTML are refused outright; nothing is stripped.
-    fence = re.search(r"^[ \t]*(```|~~~)", text, re.M)
+    # Everything below is checked on the BODY only: headings inside the frontmatter block
+    # are YAML text, not sections (round-5 bypass).
+    body_text = text[fm.end():]
+    fence = re.search(r"^[ \t]*(```|~~~)", body_text, re.M)
     if fence:
         fail("code blocks are not allowed in an intent - write it as plain prose")
-    # CommonMark autolinks (<https://...>, <mailto:...>, <user@host>) are links, not HTML.
-    prose = re.sub(r"<(?:https?://|mailto:)[^\s<>]+>|<[^\s<>@]+@[^\s<>@]+>", "", text)
-    html = re.search(r"<\s*[A-Za-z!/?][^\n]{0,40}", prose)
+    # CommonMark autolinks (<scheme:...>, <user@host>) are links, not HTML.
+    prose = re.sub(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>@]+>", "", body_text)
+    # An HTML tag or comment starts with "<" IMMEDIATELY followed by a letter, "!", "/" or
+    # "?". Prose comparisons ("a < b", "< ten") have a space after "<" and are not HTML.
+    html = re.search(r"<[A-Za-z!/?][^\n]{0,40}", prose)
     if html:
         fail(f"raw HTML is not allowed in an intent (found {html.group(0)!r}) - use plain markdown")
 
-    title = re.search(r"^# Intent:\s*(.+?)\s*$", text, re.M)
+    title = re.search(r"^# Intent:\s*(.+?)\s*$", body_text, re.M)
     if not title:
         fail("missing title line `# Intent: <title>`")
 
-    headings = list(re.finditer(r"^## (.+?)\s*$", text, re.M))
+    headings = list(re.finditer(r"^## (.+?)\s*$", body_text, re.M))
     bodies = {}
     for i, h in enumerate(headings):
-        end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
-        bodies[h.group(1).strip().lower()] = text[h.end():end]
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(body_text)
+        bodies[h.group(1).strip().lower()] = body_text[h.end():end]
     for name in SECTIONS:
         body = bodies.get(name.lower())
         if body is None:
             fail(f"missing section `## {name}`")
-        # Invisible characters and &nbsp; are not content.
-        visible = re.sub(r"&nbsp;|[\s ​‌‍⁠﻿]", "", body)
-        if not visible:
+        # Content means at least one letter or digit: whitespace, invisible characters,
+        # &nbsp; and bare markers such as ".", "---" or "***" are not content.
+        # A link-reference definition such as `[//]: # (note)` never renders, so it is not content.
+        shown = re.sub(r"^[ \t]*\[[^\]\n]*\]:[^\n]*$", "", body, flags=re.M).replace("&nbsp;", "")
+        if not re.search(r"[^\W_]", shown):
             fail(f"section `## {name}` is empty")
     return title.group(1)
 

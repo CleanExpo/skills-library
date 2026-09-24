@@ -96,12 +96,13 @@ is reviewing (the title and the staged path). The review's design-doc check will
 
 ## Tests
 
-`python3 skills/capture-intent/tests/test_stage_intent.py` — 17 cases, stdlib only:
-the accepted intent is the doc the lookup finds; draft, missing frontmatter, missing or
-empty author/created, missing section, ANY code fence (16 variants: indent 0-3/tab,
-backtick/tilde, closed or not) and ANY raw HTML (fail-closed: four review rounds each found
-a new way to hide a heading, so nothing is stripped), empty or invisible-only
-section, missing title, a shadowing repo design doc, a HOME with a space (the pinned
+`python3 skills/capture-intent/tests/test_stage_intent.py` — 20 cases, stdlib only:
+the accepted intent is the doc the lookup finds; draft, a second status line, missing
+frontmatter, missing or empty author/created, missing section, sections placed only
+inside the frontmatter, ANY code fence (16 variants: indent 0-3/tab, backtick/tilde,
+closed or not) and ANY raw HTML (fail-closed: review rounds kept finding new ways to hide
+a heading, so nothing is stripped), empty, invisible-only or marker-only sections
+(".", "---", link-reference comments), missing title, a shadowing repo design doc, a HOME with a space (the pinned
 lookup cannot see it — reported as that, not as shadowing), and a drifted upstream
 lookup are each refused with nothing left in `~/.gstack`; and the fixture lookup
 matches the pinned upstream text when gstack is installed.

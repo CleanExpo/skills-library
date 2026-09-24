@@ -738,59 +738,98 @@ CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
     sorted(CLI_ALLOW, key=len, reverse=True)) + r")(?=[\s;|&)]|$)")
 
 
-# SECOND LAYER: a credential-printing form found ANYWHERE in the command text.
+# SECOND LAYER: the first layer's own rules, applied wherever a CLI is invoked.
 #
 # The first layer (cli_reason) is default-deny, but it only sees the command a
 # segment starts with. Round 5 of the review showed that one level of indirection
-# walks past it: `bash -c 'gh auth token'`, `xargs gh auth token`, `ssh host gh auth
-# token`, `watch`, `eval`, and `python3 -c "subprocess.call(['gh','auth','token'])"`.
-# Enumerating launchers cannot finish, so this layer ignores what wraps the command
-# and scans the whole text for a known printer. It is a DENY list on purpose: a
-# default-deny over every vendor word in the text would refuse commit messages and
-# echo lines that merely mention "railway deploy".
+# walks past it: `bash -c 'gh auth token'`, `xargs`, `ssh host ...`, `watch`, `eval`,
+# and `python3 -c "subprocess.call(['gh','auth','token'])"`. Round 6 showed that a
+# hand-kept DENY list for those positions drifts from the first layer: six forms the
+# first layer refused were missing from it.
+#
+# So there is one policy. Wherever the text names a vendor CLI followed by one of
+# that CLI's REAL subcommands, the words from there are judged by cli_reason itself.
+# Requiring a real subcommand is what keeps prose out: `op = x` in a heredoc is not an
+# invocation of 1Password. Segments whose command only prints or searches text (echo,
+# printf, git, grep, rg) are skipped unless they contain a command substitution.
 #
 # THREAT MODEL, stated so no one reads more into this file than it gives: the gate
 # stops an agent emitting a credential BY ACCIDENT. It does not stop an agent that
 # sets out to evade it (string concatenation, base64, a script written to disk and
 # then run). That is a conduct breach, visible in the transcript, and out of scope
-# for any name-based check. Every form below exits 0 on the first layer alone.
-EMBEDDED_PRINTERS: dict[str, frozenset[str]] = {
-    "gh":       frozenset({"auth token", "secret", "variable"}),
-    "railway":  frozenset({"variables", "logs", "run", "shell", "connect"}),
-    "vercel":   frozenset({"env", "logs"}),
-    "doctl":    frozenset({"apps spec", "apps get", "apps logs", "databases connection",
-                           "kubernetes cluster"}),
-    "flyctl":   frozenset({"auth token", "secrets", "ssh", "logs"}),
-    "fly":      frozenset({"auth token", "secrets", "ssh", "logs"}),
-    "heroku":   frozenset({"config", "auth:token", "auth token", "logs", "run"}),
-    "supabase": frozenset({"status", "start", "secrets", "projects api-keys",
-                           "functions secrets", "gen bearer-jwt", "db dump"}),
-    "wrangler": frozenset({"secret", "tail"}),
-    "op":       frozenset({"item", "read", "inject", "run", "document"}),
-    "aws":      frozenset({"configure", "s3", "s3api", "secretsmanager", "ssm", "logs",
-                           "sts get-session-token", "sts assume-role",
-                           "ec2 get-password-data", "ec2 get-console-output", "kms decrypt"}),
-    "kubectl":  frozenset({"describe", "logs", "exec", "cluster-info dump", "config view",
-                           "get secret", "get secrets"}),
-    "docker":   frozenset({"logs", "exec", "inspect", "compose", "secret", "run", "cp"}),
+# for any name-based check.
+REAL_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    "gh": frozenset("auth secret variable api pr issue run repo release workflow browse "
+                    "status search label cache ruleset project gist codespace extension "
+                    "alias config ssh-key gpg-key org attestation".split()),
+    "railway": frozenset("variables logs run shell connect up deploy link init login logout "
+                         "whoami list status docs service environment domain volume "
+                         "redeploy down open add ssh".split()),
+    "vercel": frozenset("env logs pull deploy dev build inspect list ls whoami teams projects "
+                        "domains dns certs secrets alias promote rollback redeploy remove rm "
+                        "link login logout git integration blob switch".split()),
+    "doctl": frozenset("apps databases kubernetes registry compute account auth projects "
+                       "regions balance billing-history invoice serverless vpcs monitoring "
+                       "spaces".split()),
+    "flyctl": frozenset("auth secrets ssh logs config status apps platform deploy launch "
+                        "machine machines postgres proxy console sftp volumes ips certs scale "
+                        "releases orgs tokens wireguard redis mysql doctor version".split()),
+    "heroku": frozenset("config auth logs run apps ps releases pg addons access domains git "
+                        "login keys redis container buildpacks certs features labs maintenance "
+                        "pipelines spaces webhooks authorizations clients sessions local".split()),
+    "supabase": frozenset("status start stop secrets projects functions gen db link migration "
+                          "init login logout orgs branches inspect storage sso domains "
+                          "postgres-config snippets services test seed bootstrap backups "
+                          "encryption ssl-enforcement".split()),
+    "wrangler": frozenset("secret tail whoami deployments dev deploy publish kv r2 d1 pages "
+                          "login logout init generate secrets-store versions rollback queues "
+                          "vectorize hyperdrive types".split()),
+    "op": frozenset("item read inject run document account vault user whoami signin signout "
+                    "connect events-api group plugin service-account".split()),
+    "aws": frozenset("sts ec2 s3 s3api iam ecr rds secretsmanager ssm logs kms lambda "
+                     "cloudformation configure sso sqs sns dynamodb eks ecs cloudwatch route53 "
+                     "elasticbeanstalk apigateway cognito-idp codecommit codebuild ses sesv2 "
+                     "athena glue".split()),
+    "kubectl": frozenset("describe logs exec cluster-info config get apply delete rollout top "
+                         "version port-forward proxy cp create edit run attach debug auth "
+                         "api-resources explain label annotate scale patch set events".split()),
+    "docker": frozenset("logs exec inspect compose secret run cp ps images build pull push "
+                        "start stop rm rmi stats system volume network login logout save "
+                        "export commit container image context config swarm service stack "
+                        "buildx info top attach history tag".split()),
 }
+REAL_SUBCOMMANDS["fly"] = REAL_SUBCOMMANDS["flyctl"]
 _EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>]+")
+_TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 
 
-def embedded_reason(command: str) -> str | None:
-    words = [w for w in _EMBED_SPLIT.split(command) if w]
+def _embedded_in(text: str) -> str | None:
+    words = [w for w in _EMBED_SPLIT.split(text) if w]
     for i, w in enumerate(words):
         name = Path(w).name.rsplit("@", 1)[0] if "@" in w[1:] else Path(w).name
-        forms = EMBEDDED_PRINTERS.get(name)
-        if not forms:
+        vocab = REAL_SUBCOMMANDS.get(name)
+        if not vocab:
             continue
-        rest = [x for x in words[i + 1:i + 6] if not x.startswith("-")]
-        sub_ = rest[0] if rest else ""
-        pair = f"{sub_} {rest[1]}" if len(rest) > 1 else ""
-        if sub_ in forms or pair in forms:
-            shown = pair if pair in forms else sub_
-            return (f"`{name} {shown}` prints credential material, and it appears inside "
-                    "this command where the first-word rules cannot see it")
+        rest = [x for x in words[i + 1:] if not x.startswith("-")]
+        if not rest or rest[0].split(":", 1)[0] not in vocab:
+            continue  # prose, not an invocation
+        reason = cli_reason([name] + words[i + 1:i + 12])
+        if reason:
+            return reason + " (found inside the command, not at its start)"
+    return None
+
+
+def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
+    for tokens in segments:
+        real = _strip_wrappers(tokens)
+        name = Path(real[0]).name if real else ""
+        text = " ".join(tokens)
+        # the splitter spaces `$(` apart, so match it with optional whitespace
+        if name in _TEXT_ONLY and not re.search(r"\$\s*\(|`", text):
+            continue
+        reason = _embedded_in(text)
+        if reason:
+            return reason
     return None
 
 
@@ -818,7 +857,7 @@ def bash_reason(command: str) -> str | None:
         reason = file_reason(tokens, command, bases)
         if reason:
             return reason
-    return embedded_reason(command)
+    return embedded_reason(command, segments)
 
 
 def block(reason: str, tool: str) -> int:

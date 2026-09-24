@@ -865,7 +865,7 @@ CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
 # only punctuation, capitals and assignments (`op = 1`) read as prose.
 _INVOCATION_WORD = re.compile(r"[a-z][a-z0-9-]*(?::[a-z0-9-]+)?")
 # `=` too: `--rsh=gh auth token`, `ProxyCommand=gh auth token` (review round 16)
-_EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>=]+")
+_EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>=!]+")  # `!`: git's `!command` helpers
 _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 
 
@@ -924,6 +924,52 @@ def _embedded_words(words: list[str]) -> str | None:
     return None
 
 
+_GIT_PROSE = {"-m", "--message", "--grep", "-S", "-G", "--format", "--pretty"}
+# grep-family flags whose next word is a value, not the pattern
+_GREP_VALUE = {"-e", "--regexp", "-f", "--file", "-A", "-B", "-C", "-m", "-g", "--glob",
+               "-t", "--type", "-T", "--type-not", "-r", "--replace", "-j", "--threads"}
+# flags that run a program; their presence means nothing is dropped
+_GREP_EXEC = ("--pre", "--pager")
+
+
+def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
+    """`tokens` minus the words that are only text: a message or a search pattern."""
+    head = tokens[:len(tokens) - len(real)]  # assignments and launchers stay judged
+    out, i = head + real[:1], 1
+    if name == "git":
+        while i < len(real):
+            t = real[i]
+            if t in _GIT_PROSE or re.fullmatch(r"-[a-zA-Z]*m", t):  # -m, -am
+                i += 2
+                continue
+            if t.split("=", 1)[0] in _GIT_PROSE and "=" in t:
+                i += 1
+                continue
+            out.append(t)
+            i += 1
+        return out
+    if any(t.startswith(_GREP_EXEC) for t in real):
+        return tokens
+    dropped = False
+    while i < len(real):
+        t = real[i]
+        if t in {"-e", "--regexp"}:
+            i += 2  # an explicit pattern
+            dropped = True
+            continue
+        if t in _GREP_VALUE:
+            out += real[i:i + 2]
+            i += 2
+            continue
+        if not t.startswith("-") and not dropped:
+            dropped = True  # the first bare word is the pattern
+            i += 1
+            continue
+        out.append(t)
+        i += 1
+    return out
+
+
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
     for tokens in segments:
         real = _strip_wrappers(tokens)
@@ -931,7 +977,13 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
         text = " ".join(tokens)
         # the splitter spaces `$(` apart, so match it with optional whitespace
         if name in _TEXT_ONLY and not re.search(r"\$\s*\(|`", text):
-            continue
+            if name in {"echo", "printf"}:
+                continue
+            # git and the grep family can run programs (core.sshCommand,
+            # GIT_SSH_COMMAND, submodule foreach, credential.helper=!, rg --pre),
+            # so only their free text is dropped: a commit message, a search
+            # pattern. Everything else is judged (review round 17).
+            text = " ".join(_without_prose(tokens, real, name))
         reason = _embedded_in(text)
         if reason:
             return reason

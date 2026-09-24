@@ -54,6 +54,7 @@ external ~/pi-seo-workspace  # pi-seo scratch workspace, created per machine
 # against an empty tree. They do not error; they silently do nothing, which is the exact
 # failure mode this repo keeps paying for. Reported as SILENT-ON-EMPTY, not as a pass.
 runtime .harness        # per-project audit/pipeline/lesson state, created by the skills themselves
+runtime ~/.gstack       # gstack config.yaml + per-project state, created by adopt-gstack/install/install-gstack.sh
 
 # ---- external: found by the checker, declared on 31/08/2026 --------------------
 # These surfaced when the root extractor was fixed to handle shell-escaped and

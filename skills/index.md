@@ -68,6 +68,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/crew" / "dispatch the crew" / "run the roles on this" / work wanting several independent lenses at once (map + plan + build + verify + review + security + CI + release) with a live view of what each is doing | `crew` |
 | "which skills do I need" / "is there a skill for X" / "find a skill" / "install these skills" / before a multi-domain task when the right skills aren't obvious / about to read the 346-skill README to decide / a task needs a skill that is not installed — the check-out / check-in loop: `skill_shelf.mjs find` → `checkout` → use → `checkin`; outside repos go to the vault via `pull`, never straight into `~/.claude/skills` | `skill-selector` |
 | "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
+| "gstack" / "QA the site and fix it" / "benchmark the page" / "careful" / "freeze edits" / "retro" / "document the release" / "office hours" / "CEO review this plan" | `adopt-gstack` (routes to the `gstack-*` skill) |
 | "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
 | "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
 | "/build-tournament" / "compete mode" / "tournament this build" / high-stakes page/component/app where contestants should compete (creative-variant briefs stay with `output-tournament`) | `build-tournament` |

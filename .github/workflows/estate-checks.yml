@@ -116,10 +116,13 @@ jobs:
       #
       # Reproduced locally with `python3 -S` to drop site-packages: exit 1, one FAILED
       # finding, SH-SUPPLY-005. With PyYAML present: exit 0, 14 UNPROVEN, 0 FAILED.
-      - name: Install PyYAML (senior-harness parses workflow YAML semantically)
+      # pytest: tests/test_find_cred.py, hooks/parse-guard/test_parse_guard.py and
+      # skills/pr-release-gate/tests/test_pr_release_gate.py import it. The local CI
+      # mirror caught this on 24/09/2026 (ModuleNotFoundError under the pinned 3.11).
+      - name: Install PyYAML (senior-harness parses workflow YAML semantically) and pytest
         run: |
-          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
-          python3 -c "import yaml; print('PyYAML', yaml.__version__)"
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2'
+          python3 -c "import yaml, pytest; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__)"
 
       # SKILL PORTABILITY. 145 of 360 entries in skills/ were tracked symlinks pointing
       # outside the repo. They resolved on the MacBook and nowhere else — and on Windows

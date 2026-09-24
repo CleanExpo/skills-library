@@ -44,9 +44,11 @@ run  skills/estate-sync/scripts/test_repair_prettier_hooks.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/forge/tests/test_evidence_gate.py
+run  skills/gs-freeze/bin/test_check_freeze.py
 run  skills/forge/tests/test_scan.py
 run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
+run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
 run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py

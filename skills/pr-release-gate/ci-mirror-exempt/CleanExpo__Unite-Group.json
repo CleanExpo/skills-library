@@ -5,13 +5,15 @@
       "workflow": "ci.yml",
       "job": "mcp-windows",
       "step": "*",
-      "reason": "runs-on: windows-2025. The Windows fail-fast runtime contract needs a Windows runner and PowerShell; it cannot run on macOS. KNOWN GAP: only GitHub checks it."
+      "reason": "runs-on: windows-2025. The Windows fail-fast runtime contract needs a Windows runner and PowerShell; it cannot run on macOS. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
       "job": "mcp-musl",
       "step": "*",
-      "reason": "Runs inside a node:24.18-alpine linux/amd64 container to prove the musl build. Not reproducible on macOS arm64 without emulation. KNOWN GAP: only GitHub checks it."
+      "reason": "Runs inside a node:24.18-alpine linux/amd64 container to prove the musl build. Not reproducible on macOS arm64 without emulation. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
@@ -23,7 +25,8 @@
       "workflow": "ci.yml",
       "job": "e2e",
       "step": "*",
-      "reason": "Gated on vars.E2E_ENABLED and needs the E2E_SUPABASE_* repository secrets, which are not available locally. KNOWN GAP when the variable is on."
+      "reason": "Gated on vars.E2E_ENABLED and needs the E2E_SUPABASE_* repository secrets, which are not available locally. KNOWN GAP when the variable is on.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
@@ -47,19 +50,22 @@
       "workflow": "ci.yml",
       "job": "spine",
       "step": "Apply spine migrations and seed",
-      "reason": "Starts the repo's Supabase project on fixed port 54322 (config.toml project unite-spine). On this Mac that project is already running as a long-lived local stack, so 'supabase start' reuses it instead of starting an ephemeral one, and the migrations, seed and destructive idempotency suite would run against a database that is not disposable. KNOWN GAP: spine DB migrations and integration tests are checked on GitHub only; type-check still runs here."
+      "reason": "Starts the repo's Supabase project on fixed port 54322 (config.toml project unite-spine). On this Mac that project is already running as a long-lived local stack, so 'supabase start' reuses it instead of starting an ephemeral one, and the migrations, seed and destructive idempotency suite would run against a database that is not disposable. KNOWN GAP: spine DB migrations and integration tests are checked on GitHub only; type-check still runs here.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
       "job": "spine",
       "step": "Test",
-      "reason": "Starts the repo's Supabase project on fixed port 54322 (config.toml project unite-spine). On this Mac that project is already running as a long-lived local stack, so 'supabase start' reuses it instead of starting an ephemeral one, and the migrations, seed and destructive idempotency suite would run against a database that is not disposable. KNOWN GAP: spine DB migrations and integration tests are checked on GitHub only; type-check still runs here."
+      "reason": "Starts the repo's Supabase project on fixed port 54322 (config.toml project unite-spine). On this Mac that project is already running as a long-lived local stack, so 'supabase start' reuses it instead of starting an ephemeral one, and the migrations, seed and destructive idempotency suite would run against a database that is not disposable. KNOWN GAP: spine DB migrations and integration tests are checked on GitHub only; type-check still runs here.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
       "job": "spine",
       "step": "Evidence completeness — required spine suites actually executed",
-      "reason": "Starts the repo's Supabase project on fixed port 54322 (config.toml project unite-spine). On this Mac that project is already running as a long-lived local stack, so 'supabase start' reuses it instead of starting an ephemeral one, and the migrations, seed and destructive idempotency suite would run against a database that is not disposable. KNOWN GAP: spine DB migrations and integration tests are checked on GitHub only; type-check still runs here."
+      "reason": "Starts the repo's Supabase project on fixed port 54322 (config.toml project unite-spine). On this Mac that project is already running as a long-lived local stack, so 'supabase start' reuses it instead of starting an ephemeral one, and the migrations, seed and destructive idempotency suite would run against a database that is not disposable. KNOWN GAP: spine DB migrations and integration tests are checked on GitHub only; type-check still runs here.",
+      "test_gap": true
     },
     {
       "workflow": "swarm-review.yml",

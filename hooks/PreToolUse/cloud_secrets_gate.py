@@ -228,6 +228,10 @@ CLI_VALUE_FLAGS = re.compile(
     r"with-secrets|show-secrets)\b",
     re.IGNORECASE,
 )
+SUBCOMMAND_ALLOW = {
+    "aws": {"sts": frozenset({"get-caller-identity"})},
+    "kubectl": {"config": frozenset({"current-context", "get-contexts", "get-clusters"})},
+}
 K8S_SECRET_NOUN = re.compile(r"\bsecrets?\b|\bsecret/", re.IGNORECASE)
 
 # --------------------------------------------------------------------------- #
@@ -345,6 +349,21 @@ PLACEHOLDER = re.compile(
     re.IGNORECASE,
 )
 
+# A random-looking run: 16+ word characters with at least 10 distinct ones.
+RANDOM_RUN = re.compile(r"[A-Za-z0-9]{16,}")
+
+
+def is_placeholder(val: str) -> bool:
+    """A placeholder word clears a value only when nothing random rides along with it.
+
+    PLACEHOLDER is a substring search, so `prod_live_abc123_ZkQmWvNxYpLrTsHdJuFg`
+    was cleared by its `abc123` (review of 1d17806).
+    """
+    if not PLACEHOLDER.search(val):
+        return False
+    return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
+
+
 # Consumers that take a credential file WITHOUT printing it. Default-deny means this
 # list is the exception, and it is short on purpose. Anything not here is refused,
 # including a reader nobody has thought of yet.
@@ -362,11 +381,14 @@ NON_EMITTING = frozenset({
 
 # Flags that hand a file to a program without printing it.
 ENV_FILE_FLAG = re.compile(r"--env-file(?:=|\s)|--envfile(?:=|\s)|--dotenv(?:=|\s)")
+# ...unless the same segment supplies the programme inline. `node --env-file=<store>
+# -e 'console.log(process.env)'` loads every value and prints it (review of 1d17806).
+INLINE_CODE_FLAG = re.compile(r"\s(?:-e|-c|-p|-r|--eval|--print|--command)(?:=|\s|$)")
 
 # A credential store is small. Files above this are not scanned AND not cleared --
 # holds_live_credentials returns None for them, and the caller treats an
 # unreadable path as unknown rather than safe.
-MAX_FILE_BYTES = 4_000_000
+MAX_FILE_BYTES = 64 * 1024 * 1024
 HOME = Path(os.environ.get("HOME") or Path.home())
 AUDIT = HOME / ".claude" / "logs" / "cloud-secrets-gate.jsonl"
 
@@ -410,7 +432,9 @@ def holds_live_credentials(path: Path) -> str | None:
         # latency is a cost the founder pays all day.
         size = path.stat().st_size
         if size > MAX_FILE_BYTES:
-            return None
+            # Returning None here CLEARED the file: a token after a 5 MB pad exited 0
+            # (review of 1d17806). Too large to scan is unknown, and unknown blocks.
+            return f"is {size} bytes, too large to scan, so it cannot be cleared"
         # Reading only the first 256 KiB meant a credential past that offset was
         # invisible while the gate still reported a verdict on the file -- measured:
         # a DATABASE_URL at offset 262144 exited 0. A file small enough to scan is
@@ -440,7 +464,7 @@ def holds_live_credentials(path: Path) -> str | None:
         if m.group("key").lower() in NOT_A_CREDENTIAL_KEY:
             continue
         val = m.group("val")
-        if PLACEHOLDER.search(val) or len(set(val)) < 5:
+        if is_placeholder(val) or len(set(val)) < 5:
             continue
         return "is a JSON object holding a secret-shaped key with a live-looking value"
 
@@ -449,7 +473,7 @@ def holds_live_credentials(path: Path) -> str | None:
 
     for m in SECRET_ASSIGN.finditer(text):
         val = m.group("val")
-        if PLACEHOLDER.search(val):
+        if is_placeholder(val):
             continue
         if len(set(val)) < 5:  # aaaaaaaa..., 00000000...
             continue
@@ -468,7 +492,9 @@ EMBEDDED_PATH = re.compile(r"(?:~|\.{0,2})/[^\s'\"();|&>]{2,}")
 # EMBEDDED_PATH only matches tokens containing `/`, so these were invisible, and
 # `cd <dir> && python3 -c "print(open('store.env').read())"` walked through. Only
 # used when the command named a directory to resolve them against.
-QUOTED_BARE_NAME = re.compile(r"['\"]([A-Za-z0-9_.-]+\.[A-Za-z0-9_-]{1,12})['\"]")
+# The first form required a character before the dot, so `open('.env')` -- the most
+# common credential filename there is -- never matched (review of 1d17806).
+QUOTED_BARE_NAME = re.compile(r"['\"]([A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)['\"]")
 
 
 def cd_targets(command: str) -> list[Path]:
@@ -590,6 +616,14 @@ def cli_reason(tokens: list[str]) -> str | None:
     if sub not in allow:
         return (f"`{name} {sub}` is not a named read-only subcommand "
                 f"(named: {', '.join(sorted(allow))})")
+    # `sts` and `config` are families, not reads: `aws sts get-session-token` and
+    # `kubectl config view` both print credential material (review of 1d17806). Only
+    # the named member of each family is permitted.
+    verb = args[1] if len(args) > 1 else ""
+    if name in SUBCOMMAND_ALLOW and sub in SUBCOMMAND_ALLOW[name] \
+            and verb not in SUBCOMMAND_ALLOW[name][sub]:
+        return (f"`{name} {sub} {verb}` is not a named read "
+                f"(named: {', '.join(sorted(SUBCOMMAND_ALLOW[name][sub]))})")
     if name == "kubectl" and K8S_SECRET_NOUN.search(" ".join(args)):
         return f"`kubectl {sub}` targets a Secret object"
     if CLI_VALUE_FLAGS.search(" " + flags):
@@ -607,7 +641,8 @@ def file_reason(segment_tokens: list[str], whole_command: str,
             why = holds_live_credentials(path)
             if not why:
                 continue
-            if ENV_FILE_FLAG.search(whole_command):
+            if ENV_FILE_FLAG.search(whole_command) and not INLINE_CODE_FLAG.search(
+                    " " + " ".join(segment_tokens)):
                 continue  # handed to a program, not printed
             if name in NON_EMITTING:
                 if name in {"diff", "cmp"} and any(

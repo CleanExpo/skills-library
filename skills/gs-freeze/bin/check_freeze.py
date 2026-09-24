@@ -63,7 +63,10 @@ def hook(raw: str) -> None:
         return
     boundary = state.read_text().strip()
     if not boundary:
-        _decide("allow")
+        # The state file exists, so a freeze was set; an empty one is corrupt, not
+        # lifted. `clear` deletes the file (review of 1d17806 found this allowed all).
+        _decide("deny", "[gs-freeze] Freeze state is empty or corrupt. Blocked (fail closed). "
+                        "Run the gs-freeze skill with 'clear' to lift it.")
         return
     file_path = (payload.get("tool_input") or {}).get("file_path") or (
         payload.get("tool_input") or {}).get("notebook_path")

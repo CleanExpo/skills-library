@@ -7,7 +7,12 @@ over-blocking gate gets worked around and then protects nothing.
 """
 import json, os, subprocess, sys, tempfile, textwrap
 
-GATE = os.environ.get("GATE_PATH") or os.path.expanduser("~/.claude/hooks/PreToolUse/cloud_secrets_gate.py")
+# The copy in THIS tree, so a review or CI run tests the code under review. It used to
+# default to ~/.claude's live hook, so a branch was judged by whatever the machine had
+# installed, and on a CI runner the path did not exist at all.
+GATE = os.environ.get("GATE_PATH") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "hooks", "PreToolUse", "cloud_secrets_gate.py")
 TMP = tempfile.mkdtemp(prefix="gate-control-")
 
 # --- fixtures: content-based, so the FILENAME must not decide anything -------
@@ -75,8 +80,49 @@ PEM = os.path.join(TMP, "id_rsa")
 open(PEM, "w").write(
     "-----BEGIN RSA PRIV" + "ATE KEY-----\nMIIEowIBAAKCAQEA\n")
 
+# Review round on 1d17806 (cursor lane, 24/09/2026) proved each of these walked
+# through while the suite stayed green. Every fixture below is one of its repros.
+LIVE = "API_TOKEN=ZkQmWvNxYpLrTsHdJuFg\n"
+PROJ = os.path.join(TMP, "proj")
+os.makedirs(PROJ)
+open(os.path.join(PROJ, ".env"), "w").write(LIVE)
+open(os.path.join(PROJ, "store.env"), "w").write(LIVE)
+ABC = os.path.join(TMP, "abc.conf")
+open(ABC, "w").write("API_TOKEN=prod_live_abc123_ZkQmWvNxYpLrTsHdJuFg\n")
+BIG = os.path.join(TMP, "big.log")
+with open(BIG, "w") as fh:
+    fh.write("x" * 5_000_000 + "\n" + LIVE)
+# Past the scan ceiling the file cannot be cleared, so it must block. Sparse, so it
+# costs no disk: the token sits after a 65 MiB hole.
+HUGE = os.path.join(TMP, "huge.log")
+with open(HUGE, "w") as fh:
+    fh.seek(65 * 1024 * 1024)
+    fh.write(LIVE)
+
 CASES = [
     # (expect, label, tool, tool_input)
+    # --- review round 1d17806 -------------------------------------------------
+    (2, "an MCP tool name in a different case", "mcp__Railway__list_variables", {}),
+    (2, "cd, then open('.env') by its bare dotted name", "Bash",
+     {"command": f"cd {PROJ} && python3 -c \"print(open('.env').read())\""}),
+    (2, "cd, then open('store.env') by bare name", "Bash",
+     {"command": f"cd {PROJ} && python3 -c \"print(open('store.env').read())\""}),
+    (2, "aws sts get-session-token prints credentials", "Bash",
+     {"command": "aws sts get-session-token"}),
+    (0, "aws sts get-caller-identity prints an identity only", "Bash",
+     {"command": "aws sts get-caller-identity"}),
+    (2, "kubectl config view dumps kubeconfig tokens", "Bash",
+     {"command": "kubectl config view"}),
+    (0, "kubectl config current-context", "Bash",
+     {"command": "kubectl config current-context"}),
+    (2, "a live token that merely contains abc123", "Bash", {"command": f"cat {ABC}"}),
+    (2, "--env-file into an inline -e programme", "Bash",
+     {"command": f"node --env-file={REAL} -e 'console.log(process.env)'"}),
+    (0, "--env-file into a named script", "Bash",
+     {"command": f"node --env-file={REAL} server.js"}),
+    (2, "a credential past the old 4 MB scan limit", "Bash", {"command": f"cat {BIG}"}),
+    (2, "a file too large to scan is refused, not cleared", "Bash",
+     {"command": f"cat {HUGE}"}),
     # --- surface 1: MCP, default-deny --------------------------------------
     (2, "the tool that leaked 33 Railway secrets",
      "mcp__railway__list_variables", {}),

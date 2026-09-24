@@ -19,6 +19,7 @@ Each step ends as exactly one of:
     SKIP-filter              GitHub would not run it for this change (paths/branches/if:)
     SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally)
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
+    SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
     WARN-runtime             the pinned Node/Python is not installed here; later steps ran on
                              the local version, and the report names both
 
@@ -271,12 +272,40 @@ def load_exemptions(root: Path) -> list[dict]:
     return entries
 
 
-def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | None:
+def exemption_entry(exempts: list[dict], wf: str, job: str, step: str) -> dict | None:
     for e in exempts:
         if e.get("workflow") == wf and e.get("job", "*") in ("*", job) and \
                 e.get("step", "*") in ("*", step):
-            return e["reason"]
+            return e
     return None
+
+
+def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | None:
+    e = exemption_entry(exempts, wf, job, step)
+    return e["reason"] if e else None
+
+
+# A step that exercises code. Exempting one means the mirror never ran the tests it
+# claims to mirror (review of 1d17806: Unite-Group's spine `Test` step was exempted and
+# the mirror still said PASS). That is allowed only as a DECLARED gap -- the entry says
+# `"test_gap": true` -- and every such gap is counted in the verdict line.
+TEST_STEP = re.compile(r"\b(?:test|tests|jest|vitest|pytest|playwright|mocha|tsc|type-?check"
+                       r"|lint|eslint|ruff|e2e)\b", re.IGNORECASE)
+
+
+def runs_tests(step: dict, name: str) -> bool:
+    return bool(TEST_STEP.search(name) or TEST_STEP.search(str(step.get("run") or "")))
+
+
+def exemption_problem(entry: dict, steps: list[tuple[dict, str]]) -> str | None:
+    """Why this exemption may not skip these steps, or None."""
+    if entry.get("test_gap") is True:
+        return None
+    hit = next((n for st, n in steps if runs_tests(st, n)), None)
+    if hit is None:
+        return None
+    return (f"exemption skips {hit!r}, which runs tests; declare it with "
+            f'"test_gap": true or run it ({entry.get("source", "exemption file")})')
 
 
 def major(version: str) -> str:
@@ -529,9 +558,14 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
         results.append({"workflow": wf_name, "job": job_id, "step": step, "status": status,
                         "detail": detail, "seconds": round(secs, 1)})
     ctx.job_failed = False
-    whole = exemption_for(exempts, wf_name, job_id, "*")
+    whole = exemption_entry(exempts, wf_name, job_id, "*")
     if whole:
-        return record("*", "SKIP-exempt", whole)
+        steps = [(st, str(st.get("name") or st.get("uses") or "")) for st in job.get("steps") or []]
+        problem = exemption_problem(whole, steps)
+        if problem:
+            return record("*", "FAIL", problem)
+        status = "SKIP-test-gap" if any(runs_tests(st, n) for st, n in steps) else "SKIP-exempt"
+        return record("*", status, whole["reason"])
     if not ctx.condition(job.get("if")):
         return record("*", "SKIP-filter", f"job if: {job.get('if')}")
     if job.get("container"):
@@ -568,9 +602,14 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
         record(name, status, detail, secs)
     for i, step in enumerate(job.get("steps") or []):
         name = str(step.get("name") or step.get("uses") or f"step {i + 1}")
-        reason = exemption_for(exempts, wf_name, job_id, name)
-        if reason:
-            record_step(name, "SKIP-exempt", reason)
+        entry = exemption_entry(exempts, wf_name, job_id, name)
+        if entry:
+            problem = exemption_problem(entry, [(step, name)])
+            if problem:
+                record_step(name, "FAIL", problem)
+            else:
+                record_step(name, "SKIP-test-gap" if runs_tests(step, name) else "SKIP-exempt",
+                            entry["reason"])
             continue
         start = time.time()
         try:
@@ -689,7 +728,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         fails.append({"workflow": "-", "job": "-", "step": "-", "status": "FAIL",
                       "detail": "no pull_request workflows found: nothing was mirrored"})
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
-              "changed_files": len(changed), "verdict": verdict, "results": results}
+              "changed_files": len(changed), "verdict": verdict, "results": results,
+              "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results)}
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
     # this, a --json under a fresh directory raised FileNotFoundError after every step had
@@ -702,7 +742,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         print(line + (f"  ({r['detail'].splitlines()[0]})" if r["detail"] and r["status"] not in ("FAIL", "PASS") else ""))
     for r in fails:
         print(f"\n--- FAIL {r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
-    print(f"\nCI_MIRROR_{verdict} head={head} steps={len(results)} fails={len(fails)} report={out}")
+    print(f"\nCI_MIRROR_{verdict} head={head} steps={len(results)} fails={len(fails)} "
+          f"test_gaps={report['test_gaps']} report={out}")
     return 0 if verdict == "PASS" else 1
 
 

@@ -5,7 +5,8 @@
       "workflow": "estate-checks.yml",
       "job": "checks",
       "step": "Assert PowerShell is present (the Windows payload tests skip without it)",
-      "reason": "Asserts a property of the RUNNER's toolchain, not of the code under review. ubuntu-latest ships pwsh preinstalled, so this step passes on GitHub; this MacBook has no pwsh, so it failed here and every following step was then skipped as 'an earlier step failed'. That left the mirror running ZERO of the eight checks that actually test a change, while reporting FAIL. Exempting it makes the mirror more informative, not less: the portability check, the refs check, the manifest coverage check, all 28 suites and the positive control now run locally. KNOWN GAP: whether pwsh is present on the runner is verified only by GitHub for this repo until pwsh is installed locally. The GitHub step is untouched and still fails the PR if the runner ever loses it."
+      "reason": "Asserts a property of the RUNNER's toolchain, not of the code under review. ubuntu-latest ships pwsh preinstalled, so this step passes on GitHub; this MacBook has no pwsh, so it failed here and every following step was then skipped as 'an earlier step failed'. That left the mirror running ZERO of the eight checks that actually test a change, while reporting FAIL. Exempting it makes the mirror more informative, not less: the portability check, the refs check, the manifest coverage check, all 28 suites and the positive control now run locally. KNOWN GAP: whether pwsh is present on the runner is verified only by GitHub for this repo until pwsh is installed locally. The GitHub step is untouched and still fails the PR if the runner ever loses it.",
+      "test_gap": true
     },
     {
       "workflow": "estate-checks.yml",

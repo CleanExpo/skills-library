@@ -1330,6 +1330,43 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_verify_refuses_a_receipt_whose_mirror_report_was_altered(self):
+        """`verify` must re-check the mirror, not only `issue`. Review of 1d17806 replaced
+        the check_ci_mirror call in verify_receipt with `pass` and 67 tests stayed green."""
+        tmp, repo, base, head = self._repo()
+        try:
+            with tempfile.TemporaryDirectory() as wt_raw, \
+                    tempfile.TemporaryDirectory() as state_raw:
+                review = self._review(Path(wt_raw), base, head)
+                old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
+                gate.STATE_DIR = Path(state_raw)
+                gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
+                gate.ensure_branch_not_reused = lambda root: None
+                try:
+                    gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    gate.KEY_PATH.write_bytes(b"test-key")
+                    old_cwd = os.getcwd()
+                    os.chdir(repo)
+                    try:
+                        args = argparse.Namespace(
+                            primary_agent="claude", review_report=str(review), test=["true"],
+                        )
+                        self.assertEqual(gate.issue(args), 0)
+                    finally:
+                        os.chdir(old_cwd)
+                    report = gate.STATE_DIR / "ci-mirror" / f"{head}.json"
+                    data = json.loads(report.read_text())
+                    data["verdict"] = "FAIL"
+                    report.write_text(json.dumps(data))
+                    with self.assertRaises(ValueError) as caught:
+                        gate.verify_receipt(repo, rerun_tests=False)
+                    self.assertIn("ci-mirror", str(caught.exception))
+                finally:
+                    gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
+                    gate.ensure_branch_not_reused = old_reused
+        finally:
+            tmp.cleanup()
+
     def test_issue_refuses_when_a_pull_request_workflow_step_fails(self):
         """The control for the test above: it must be the mirror passing that let `issue`
         through, not the mirror being ignored. Same fixture, one workflow step that exits

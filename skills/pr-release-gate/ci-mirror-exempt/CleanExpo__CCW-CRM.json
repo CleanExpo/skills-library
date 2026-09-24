@@ -59,7 +59,8 @@
       "workflow": "ci.yml",
       "job": "ci-summary",
       "step": "*",
-      "reason": "Both steps read needs.<job>.result from GitHub's job graph, which the local runner cannot resolve. The jobs it summarises (frontend-tests, build) run locally in their own right."
+      "reason": "Both steps read needs.<job>.result from GitHub's job graph, which the local runner cannot resolve. The jobs it summarises (frontend-tests, build) run locally in their own right.",
+      "test_gap": true
     },
     {
       "workflow": "lighthouse-agentic.yml",

@@ -257,6 +257,22 @@ CASES = [
      {"command": "aws --profile prod sts get-session-token"}),
     (2, "gh auth token behind -R still blocks", "Bash",
      {"command": "gh -R o/r auth token"}),
+    (2, "python -m awscli printer", "Bash",
+     {"command": "python3 -m awscli sts get-session-token"}),
+    (2, "npx aws-cli printer", "Bash",
+     {"command": "npx aws-cli sts get-session-token"}),
+    (2, "uvx awscli printer", "Bash",
+     {"command": "uvx awscli sts get-session-token"}),
+    (2, "docker-compose config prints env", "Bash",
+     {"command": "docker-compose config"}),
+    (0, "python -m pytest is not a CLI", "Bash",
+     {"command": "python3 -m pytest -q"}),
+    (0, "kubectl --server with a separate value", "Bash",
+     {"command": "kubectl --server https://k8s.example.com config current-context"}),
+    (0, "kubectl --token with a separate value", "Bash",
+     {"command": "kubectl --token deadbeef config current-context"}),
+    (2, "kubectl --server before a printer", "Bash",
+     {"command": "kubectl --server https://k8s.example.com config view"}),
     (0, "a heredoc-style script using a variable named op", "Bash",
      {"command": "python3 -c \"op = 1; print(op)\""}),
     (0, "wrapped allowed read", "Bash",
@@ -387,7 +403,8 @@ CASES = [
 # Property, not a list: anything refused bare must be refused one wrapper deep. Rounds
 # 5-7 of the review each found a form that held bare and walked through `bash -c`.
 _VENDOR = ("railway", "doctl", "flyctl", "fly", "vercel", "heroku", "supabase",
-           "wrangler", "op", "aws", "kubectl", "docker", "gh")
+           "wrangler", "op", "aws", "kubectl", "docker", "gh", "docker-compose",
+           "python3", "npx", "uvx")
 CASES += [
     (2, f"wrapped: {label}", "Bash", {"command": f"bash -c '{ti['command']}'"})
     for expect, label, tool, ti in list(CASES)

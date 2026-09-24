@@ -628,6 +628,22 @@ _WRAPPER_VALUE_FLAGS = {"-u", "-g", "-p", "-n", "--user", "--group", "--package"
                         "-C", "--chdir"}
 
 
+_PYTHON = re.compile(r"python(?:\d+(?:\.\d+)?)?")
+# The same CLI installed under another name. `npx aws-cli`, `uvx awscli` and the
+# compose v1 binary `docker-compose` each reached a refused printer (review of
+# e86474d). The first layer and the wrapped-command layer both resolve these.
+CLI_ALIASES = {
+    "awscli": "aws", "aws-cli": "aws", "aws2": "aws",
+    "docker-compose": "docker compose",
+    "@railway/cli": "railway", "railway-cli": "railway",
+    "@heroku/cli": "heroku", "heroku-cli": "heroku",
+    "supabase-cli": "supabase", "@supabase/cli": "supabase",
+    "@cloudflare/wrangler": "wrangler",
+    "@1password/cli": "op",
+    "gh-cli": "gh",
+}
+
+
 def _is_assignment(tok: str) -> bool:
     return "=" in tok and not tok.startswith("/") and tok.split("=")[0].isidentifier()
 
@@ -654,10 +670,14 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
             continue
         break
     out = tokens[i:]
+    # `python3 -m awscli ...`: the module is the command (review of e86474d).
+    if len(out) > 2 and _PYTHON.fullmatch(Path(out[0]).name) and out[1] == "-m":
+        out = out[2:]
     if out:
         # `supabase@latest`, `@scope/cli@1.2` -> the bare command name
         name = out[0].rsplit("@", 1)[0] if "@" in out[0][1:] else out[0]
-        out = [name] + out[1:]
+        alias = CLI_ALIASES.get(name) or CLI_ALIASES.get(Path(name).name)
+        out = (alias.split() if alias else [name]) + out[1:]
     return out
 
 
@@ -678,6 +698,16 @@ _GLOBAL_VALUE_FLAGS = frozenset({
     "--app", "-a", "--config", "--org", "-o",
     "--host", "-H", "--team", "--scope", "--cwd", "--project-ref", "--workdir",
     "--account", "--vault", "--env", "-e",
+    # kubectl (review of e86474d: --server/--token values read as subcommands)
+    "--server", "-s", "--token", "--certificate-authority", "--client-certificate",
+    "--client-key", "--as", "--as-group", "--as-uid", "--tls-server-name",
+    "--request-timeout", "--cache-dir", "--password", "--username",
+    # aws
+    "--ca-bundle", "--cli-read-timeout", "--cli-connect-timeout",
+    # vercel / doctl / fly / op / wrangler / heroku / docker
+    "-t", "--access-token", "--api-url", "--local-config", "--global-config", "-A", "-Q",
+    "--session", "-c", "--remote", "-r", "--log-level", "-l", "--tlscacert",
+    "--tlscert", "--tlskey",
 })
 
 
@@ -797,8 +827,15 @@ _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 def _embedded_in(text: str) -> str | None:
     words = [w for w in _EMBED_SPLIT.split(text) if w]
     for i, w in enumerate(words):
-        name = Path(w).name.rsplit("@", 1)[0] if "@" in w[1:] else Path(w).name
+        bare = w.rsplit("@", 1)[0] if "@" in w[1:] else w
+        alias = CLI_ALIASES.get(bare) or CLI_ALIASES.get(Path(bare).name)
+        name = alias.split()[0] if alias else Path(bare).name
         if name not in CLI_ALLOW:
+            continue
+        if alias and len(alias.split()) > 1:
+            reason = cli_reason(alias.split() + words[i + 1:i + 12])
+            if reason:
+                return reason + " (found inside the command, not at its start)"
             continue
         rest = _positional(words[i + 1:])
         if not rest or not _INVOCATION_WORD.fullmatch(rest[0]):

@@ -1027,12 +1027,14 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
                    cwd) or {}
         batch = body.get("check_runs") or []
         runs += batch
-        if not batch or len(runs) >= (body.get("total_count") or 0):
+        if len(runs) >= (body.get("total_count") or 0):
             complete = True
             break
+        if not batch:  # GitHub stopped short of its own total: a partial list (round 25)
+            break
     if not complete:
-        return [f"could not read every check on {head[:12]} (over 20 pages); refusing rather "
-                "than judging a partial list"]
+        return [f"could not read every check on {head[:12]} (GitHub stopped short of its total, "
+                "or over 20 pages); refusing rather than judging a partial list"]
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
     problems = []

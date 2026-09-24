@@ -386,6 +386,15 @@ class HeadGithubProblemsTests(unittest.TestCase):
             return {"steps": [{"name": "t"}], "runner_name": "mini"}
         self.assertEqual(gate.head_github_problems("a" * 40, ".", api), ["late: FAILURE"])
 
+    def test_an_empty_page_short_of_the_total_refuses(self):
+        run = {"id": 1, "name": "checks", "status": "completed", "conclusion": "success",
+               "app": {"slug": "github-actions"}}
+
+        def api(path, cwd):
+            first = "&page=1" in path
+            return {"total_count": 5, "check_runs": [run] if first else []}
+        self.assertIn("could not read every check", gate.head_github_problems("a" * 40, ".", api)[0])
+
     def test_a_page_that_never_ends_refuses_instead_of_looping(self):
         run = {"id": 1, "name": "checks", "status": "completed", "conclusion": "success",
                "app": {"slug": "github-actions"}}

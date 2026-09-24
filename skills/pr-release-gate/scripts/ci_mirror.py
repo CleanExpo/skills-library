@@ -297,6 +297,16 @@ def runs_tests(step: dict, name: str) -> bool:
     return bool(TEST_STEP.search(name) or TEST_STEP.search(str(step.get("run") or "")))
 
 
+def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
+    """A skip is a counted gap if the entry declares one or the step visibly runs tests.
+
+    The declaration counts on its own: the detector is a pattern, and on 24/09/2026 it
+    missed `& python ...test_estate_sync.py` inside a pwsh step, so a declared gap was
+    reported as test_gaps=0.
+    """
+    return entry.get("test_gap") is True or any(runs_tests(st, n) for st, n in steps)
+
+
 def exemption_problem(entry: dict, steps: list[tuple[dict, str]]) -> str | None:
     """Why this exemption may not skip these steps, or None."""
     if entry.get("test_gap") is True:
@@ -579,7 +589,7 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
         problem = exemption_problem(whole, steps)
         if problem:
             return record("*", "FAIL", problem)
-        status = "SKIP-test-gap" if any(runs_tests(st, n) for st, n in steps) else "SKIP-exempt"
+        status = "SKIP-test-gap" if skipped_is_gap(whole, steps) else "SKIP-exempt"
         return record("*", status, whole["reason"])
     if not ctx.condition(job.get("if")):
         return record("*", "SKIP-filter", f"job if: {job.get('if')}")
@@ -623,7 +633,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             if problem:
                 record_step(name, "FAIL", problem)
             else:
-                record_step(name, "SKIP-test-gap" if runs_tests(step, name) else "SKIP-exempt",
+                record_step(name, "SKIP-test-gap" if skipped_is_gap(entry, [(step, name)])
+                            else "SKIP-exempt",
                             entry["reason"])
             continue
         start = time.time()

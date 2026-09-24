@@ -28,6 +28,15 @@ class ExemptionProblemTests(unittest.TestCase):
         entry = {"reason": "r"}
         self.assertIsNone(mirror.exemption_problem(entry, [({"run": "sudo apt-get install jq"}, "Install jq")]))
 
+    def test_a_declared_gap_is_counted_even_when_the_detector_misses_it(self):
+        entry = {"reason": "r", "test_gap": True}
+        step = {"run": "& python skills/estate-sync/scripts/test_estate_sync.py", "shell": "pwsh"}
+        self.assertTrue(mirror.skipped_is_gap(entry, [(step, "RED — archived path")]))
+
+    def test_a_provisioning_skip_is_not_a_gap(self):
+        self.assertFalse(mirror.skipped_is_gap({"reason": "r"},
+                                               [({"run": "sudo apt-get install zsh"}, "Install zsh")]))
+
     def test_every_shipped_exemption_file_parses_and_has_reasons(self):
         for path in sorted(EXEMPT_DIR.glob("*.json")):
             for e in json.loads(path.read_text())["exempt"]:

@@ -469,14 +469,27 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     cwd = root / ctx.sub(wd) if wd else root
     script = ctx.sub(step["run"])
     shell = step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell")
-    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as fh:
+    pwsh = shell in ("pwsh", "powershell")
+    if pwsh:
+        # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
+        script = ("$ErrorActionPreference = 'stop'\n" + script +
+                  "\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) { exit $LASTEXITCODE }\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".ps1" if pwsh else ".sh", delete=False) as fh:
         fh.write(script)
-    cmd = ["python3", fh.name] if shell == "python" else DEFAULT_SHELL + [fh.name]
+    if pwsh:
+        cmd = ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f". '{fh.name}'"]
+    elif shell == "python":
+        cmd = ["python3", fh.name]
+    else:
+        cmd = DEFAULT_SHELL + [fh.name]
     try:
         proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
                               timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return "FAIL", f"timed out after {timeout_s}s"
+    except FileNotFoundError:
+        os.unlink(fh.name)
+        return "FAIL", f"`{cmd[0]}` is not installed here, so this `shell: {shell}` step cannot run"
     finally:
         os.unlink(fh.name)
     job_env.update(read_kv_file(files["GITHUB_ENV"]))

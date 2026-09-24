@@ -338,7 +338,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [nlm-skill](nlm-skill/SKILL.md) — Expert guide for the NotebookLM CLI (`nlm`) and MCP server - interfaces for Google NotebookLM.
 - [browser-routing](browser-routing/SKILL.md) — Use when a task needs a browser — automating a web flow, reviewing or improving UI, debugging a page, recording…
 - [chrome-browser](chrome-browser/SKILL.md) — Use when the user asks to browse, click, navigate, fill a form, screenshot, or read content from a live website via the claude-in-chrome MCP tools.
-- [playwright-cli](playwright-cli/SKILL.md) — Microsoft's Playwright CLI skill (vendored @ `74354ec`, v0.1.21): headless automation, test generation, tracing, video evidence. In-memory sessions only; routed by `browser-routing`.
+- [playwright-cli](playwright-cli/SKILL.md) — Microsoft's Playwright CLI skill (vendored @ `74354ec`, v0.1.21): headless automation, test generation, tracing, video evidence. In-memory sessions only; routed from `index.md` (the vendored `browser-routing` copy is pinned to Pi-Dev-Ops and cannot name it).
 - [archify](archify/SKILL.md) — tt-a1i/archify (vendored @ `9e35d2b`, MIT): validated architecture, workflow, sequence, data-flow and lifecycle diagrams as standalone interactive HTML; reads repo evidence or Mermaid. Update check removed; tracked by `skill-watch`.
 - [gs-office-hours](gs-office-hours/SKILL.md) — gstack (adapted @ `b9706f3`, MIT): YC-style forcing questions that turn an idea into a design doc before any code. Hands off to the gs-plan reviews.
 - [gs-plan-ceo-review](gs-plan-ceo-review/SKILL.md) — gstack (adapted): founder-mode plan review in 4 scope modes (expand, selective, hold, reduce).

@@ -34,5 +34,30 @@ class ExemptionProblemTests(unittest.TestCase):
                 self.assertTrue(str(e.get("reason", "")).strip(), f"{path.name}: {e}")
 
 
+class PwshStepTests(unittest.TestCase):
+    """`shell: pwsh` steps run under pwsh, not bash (24/09/2026: bash died on `$x = ...`)."""
+
+    def _run(self, script):
+        import os, shutil, tempfile
+        if not shutil.which("pwsh"):
+            self.skipTest("pwsh is not installed here")
+        root = Path(tempfile.mkdtemp())
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        for f in files.values():
+            f.write_text("")
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        return mirror.run_step({"run": script, "shell": "pwsh"}, {}, {}, root, ctx,
+                               dict(os.environ), files, 60)[0]
+
+    def test_a_powershell_assignment_runs(self):
+        self.assertEqual(self._run("$x = 'ok'\nWrite-Host $x"), "PASS")
+
+    def test_a_throw_fails_the_step(self):
+        self.assertEqual(self._run("throw 'red'"), "FAIL")
+
+    def test_a_failing_native_exit_code_fails_the_step(self):
+        self.assertEqual(self._run("& pwsh -NoProfile -Command 'exit 3'"), "FAIL")
+
+
 if __name__ == "__main__":
     unittest.main()

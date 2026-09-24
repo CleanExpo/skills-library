@@ -59,7 +59,8 @@ python3 ~/.claude/skills/pr-release-gate/scripts/independent_review.py \
 is `cursor` → `codex` → `gemini` → `openrouter`. **Founder ruling, 24/09/2026: "use cursor until
 codex comes back on-line as the multi-LLM auditor."** Cursor and Codex are the two shell lanes,
 the only ones that can execute a mutant. Codex counts as back online only when the token in
-`~/.codex/auth.json` has an unexpired `exp`. `gemini` (`GEMINI_API_KEY` in
+`~/.codex/auth.json` has an unexpired `exp` AND a one-line `codex exec` probe answers: on
+24/09/2026 the token was valid to 01/10 while the usage limit refused every run until 26/09. `gemini` (`GEMINI_API_KEY` in
 **`~/CARSI/.env.local`**; the `Unite-Group/.env.local` copy is DEAD; free tier) and
 `openrouter` (`OPENROUTER_API_KEY` in `~/.hermes/.env`, **METERED and uncapped**) can only
 reason, never execute. Only when the runner exits 2, having named a reason per lane, is review

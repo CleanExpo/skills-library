@@ -50,7 +50,7 @@ Always loaded; keep ≤60 lines. Intent → canonical entry point; the entry poi
 | "council" / specialists consult each other · "nexus prompt" · "actions vs services" | `specialist-council` · `nexus` · `code-structure` |
 
 gstack: "I have an idea" / "is this worth building" → `gs-office-hours`; plan scope → `gs-plan-ceo-review`; architecture → `gs-plan-eng-review`; "make the decisions for me" → `gs-autoplan`; lock edits to one folder → `gs-freeze`. Long unattended runs follow `shipyard/references/autonomous-run-contract.md`.
-Diagrams ("draw the architecture" / workflow / sequence / data flow / Mermaid) → `archify`. Browser work (automate / UI review / QA a page) → `browser-routing`. Plaud → `plaud-shared` first.
+Diagrams ("draw the architecture" / workflow / sequence / data flow / Mermaid) → `archify`. Browser work (automate / UI review / QA a page) → `browser-routing`; headless scripted automation, test generation or PASS/FAIL QA in coding work → `playwright-cli`. Plaud → `plaud-shared` first.
 Retired names: `remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `adversarial-review` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer` · `release-path`, `pr-merge-ci-gate` → `merge-gate` · `council-of-logic` → `judge`.
 
 ## The Library

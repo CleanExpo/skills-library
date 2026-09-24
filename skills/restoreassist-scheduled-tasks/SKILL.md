@@ -11,7 +11,7 @@ Manages the 4 RestoreAssist scheduled tasks on `claude.ai/code/scheduled` that t
 
 ## Credentials
 
-- **CRON_SECRET**: `edb387e0489bcceb834cb7b469f5ecae801dce87dc2e5e012aeeb906653f6afb`
+- **CRON_SECRET**: never written here. It lives in the RestoreAssist DigitalOcean app (component `web`, type SECRET) and in the GitHub repo secret `CRON_SECRET`. The founder pastes it into each trigger's prompt; an agent never reads or copies it
 - **Base URL**: `https://restoreassist.app`
 - **Repo**: `CleanExpo/RestoreAssist`
 
@@ -33,7 +33,7 @@ The current plan allows **1 hourly** cloud scheduled session. Only one trigger c
 ```
 Run the RestoreAssist {name} cron job by executing this command in Bash:
 
-curl -s -w '\nHTTP_STATUS:%{http_code}' -X GET https://restoreassist.app/api/cron/{endpoint} -H 'Authorization: Bearer edb387e0489bcceb834cb7b469f5ecae801dce87dc2e5e012aeeb906653f6afb'
+curl -s -w '\nHTTP_STATUS:%{http_code}' -X GET https://restoreassist.app/api/cron/{endpoint} -H 'Authorization: Bearer <CRON_SECRET>'
 
 Report the HTTP status code and response body. A 200 response means success. Any non-200 is failure — report the full error.
 ```

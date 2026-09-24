@@ -738,6 +738,62 @@ CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
     sorted(CLI_ALLOW, key=len, reverse=True)) + r")(?=[\s;|&)]|$)")
 
 
+# SECOND LAYER: a credential-printing form found ANYWHERE in the command text.
+#
+# The first layer (cli_reason) is default-deny, but it only sees the command a
+# segment starts with. Round 5 of the review showed that one level of indirection
+# walks past it: `bash -c 'gh auth token'`, `xargs gh auth token`, `ssh host gh auth
+# token`, `watch`, `eval`, and `python3 -c "subprocess.call(['gh','auth','token'])"`.
+# Enumerating launchers cannot finish, so this layer ignores what wraps the command
+# and scans the whole text for a known printer. It is a DENY list on purpose: a
+# default-deny over every vendor word in the text would refuse commit messages and
+# echo lines that merely mention "railway deploy".
+#
+# THREAT MODEL, stated so no one reads more into this file than it gives: the gate
+# stops an agent emitting a credential BY ACCIDENT. It does not stop an agent that
+# sets out to evade it (string concatenation, base64, a script written to disk and
+# then run). That is a conduct breach, visible in the transcript, and out of scope
+# for any name-based check. Every form below exits 0 on the first layer alone.
+EMBEDDED_PRINTERS: dict[str, frozenset[str]] = {
+    "gh":       frozenset({"auth token", "secret", "variable"}),
+    "railway":  frozenset({"variables", "logs", "run", "shell", "connect"}),
+    "vercel":   frozenset({"env", "logs"}),
+    "doctl":    frozenset({"apps spec", "apps get", "apps logs", "databases connection",
+                           "kubernetes cluster"}),
+    "flyctl":   frozenset({"auth token", "secrets", "ssh", "logs"}),
+    "fly":      frozenset({"auth token", "secrets", "ssh", "logs"}),
+    "heroku":   frozenset({"config", "auth:token", "auth token", "logs", "run"}),
+    "supabase": frozenset({"status", "start", "secrets", "projects api-keys",
+                           "functions secrets", "gen bearer-jwt", "db dump"}),
+    "wrangler": frozenset({"secret", "tail"}),
+    "op":       frozenset({"item", "read", "inject", "run", "document"}),
+    "aws":      frozenset({"configure", "s3", "s3api", "secretsmanager", "ssm", "logs",
+                           "sts get-session-token", "sts assume-role",
+                           "ec2 get-password-data", "ec2 get-console-output", "kms decrypt"}),
+    "kubectl":  frozenset({"describe", "logs", "exec", "cluster-info dump", "config view",
+                           "get secret", "get secrets"}),
+    "docker":   frozenset({"logs", "exec", "inspect", "compose", "secret", "run", "cp"}),
+}
+_EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>]+")
+
+
+def embedded_reason(command: str) -> str | None:
+    words = [w for w in _EMBED_SPLIT.split(command) if w]
+    for i, w in enumerate(words):
+        name = Path(w).name.rsplit("@", 1)[0] if "@" in w[1:] else Path(w).name
+        forms = EMBEDDED_PRINTERS.get(name)
+        if not forms:
+            continue
+        rest = [x for x in words[i + 1:i + 6] if not x.startswith("-")]
+        sub_ = rest[0] if rest else ""
+        pair = f"{sub_} {rest[1]}" if len(rest) > 1 else ""
+        if sub_ in forms or pair in forms:
+            shown = pair if pair in forms else sub_
+            return (f"`{name} {shown}` prints credential material, and it appears inside "
+                    "this command where the first-word rules cannot see it")
+    return None
+
+
 def bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
@@ -762,7 +818,7 @@ def bash_reason(command: str) -> str | None:
         reason = file_reason(tokens, command, bases)
         if reason:
             return reason
-    return None
+    return embedded_reason(command)
 
 
 def block(reason: str, tool: str) -> int:

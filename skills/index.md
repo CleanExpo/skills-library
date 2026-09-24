@@ -15,6 +15,7 @@ Always-loaded routing map — keep this file ≤60 lines. Maps intent to the can
 | "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
 | "/wayfinder" / plan an effort too big for one agent session / "too much fog to spec directly" / chart a map of decision tickets on the issue tracker (upstream of `/spm`) | `wayfinder` |
 | "/waterline" / dictate a goal then ramble at it / "get this out of my head" / want a build-ready brief that a fresh Codex process has independently challenged before you build (upstream of `/spm`; the only Codex adversary aimed at intent, not a diff) | `waterline` |
+| "/capture-intent" / "intent.md" / "capture intent" / "I have an idea" / brain dump / an intent pasted from Mission Control / "/plan-ceo-review" or "CEO review this plan" with no accepted intent yet — Stage 1 of the AI-Native SDLC, runs BEFORE `gstack-plan-ceo-review` | `capture-intent` |
 | "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
 | "/bench" / "/boris" / "engineering requirements" / "engineer this" / "what am I missing" / "review this properly" / before ANY spec or non-trivial change becomes code — dispatches the 17-seat principal-engineer bench in parallel, merges to a machine-checked `engineering.md`, blocks until all ten categories are answered (fires automatically at `/spm` step 7a) | `engineering-requirements` |
 | "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |

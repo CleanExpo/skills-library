@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Stage an ACCEPTED intent.md where gstack /plan-ceo-review will read it.
+
+    python3 stage_intent.py <intent.md | -> [--repo DIR] [--lookup-from CEO_SKILL.md]
+
+Why this exists. /plan-ceo-review is pinned upstream code and must not be edited, but
+its "Design doc check" already reads the newest ~/.gstack/projects/$SLUG/*-design-*.md
+as "the problem, constraints and approach source of truth". So a Capture Intent result
+reaches the CEO review by being written THERE, under the exact SLUG and BRANCH the
+review computes.
+
+Refuses (exit 1, nothing written) when:
+  - the intent is not `status: accepted` (the originator has not corrected and signed it),
+  - any of the five playbook sections is missing or empty,
+  - the lookup snippet cannot be found in the CEO review skill (drift: fail, never guess).
+
+After writing, it RUNS the CEO review's own lookup snippet and requires it to print
+"Design doc found: <the file just written>". A newer repo DESIGN.md or docs/designs/*.md
+would shadow it; that is reported as a failure rather than a silent wrong input.
+
+Stdlib only.
+"""
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+DEFAULT_LOOKUP = Path.home() / ".claude/skills/gstack-plan-ceo-review/SKILL.md"
+
+# The playbook template: problem, proposed outcome, affected users and systems,
+# constraints, open questions (academy.claude.com ai-native-sdlc-playbook/capture-intent).
+SECTIONS = (
+    "Problem",
+    "Proposed outcome",
+    "Affected users and systems",
+    "Constraints",
+    "Open questions",
+)
+
+
+def fail(msg: str) -> "NoReturn":  # type: ignore[name-defined]
+    print(f"REFUSED: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def validate(text: str) -> str:
+    """Return the intent title; exit on any gap."""
+    fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    status = re.search(r"^status:\s*(\S+)", fm.group(1), re.M) if fm else None
+    if not status or status.group(1).lower() != "accepted":
+        fail("intent is not `status: accepted` - the originator must correct and accept it first")
+
+    title = re.search(r"^# Intent:\s*(.+?)\s*$", text, re.M)
+    if not title:
+        fail("missing title line `# Intent: <title>`")
+
+    headings = list(re.finditer(r"^## (.+?)\s*$", text, re.M))
+    bodies = {}
+    for i, h in enumerate(headings):
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+        bodies[h.group(1).strip().lower()] = text[h.end():end].strip()
+    for name in SECTIONS:
+        body = bodies.get(name.lower())
+        if body is None:
+            fail(f"missing section `## {name}`")
+        if not body:
+            fail(f"section `## {name}` is empty")
+    return title.group(1)
+
+
+def lookup_snippet(skill_md: Path) -> str:
+    try:
+        src = skill_md.read_text()
+    except OSError as e:
+        fail(f"cannot read CEO review skill at {skill_md}: {e}")
+    m = re.search(r"\*\*Design doc check:\*\*\s*```bash\n(.*?)```", src, re.S)
+    if not m or "Design doc found" not in m.group(1):
+        fail(f"design-doc lookup snippet not found in {skill_md} - upstream drifted; update this script")
+    return m.group(1)
+
+
+def run_bash(script: str, repo: Path) -> str:
+    out = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("intent", help="path to intent.md, or - for stdin")
+    ap.add_argument("--repo", default=".", help="repo the CEO review will run in (default: cwd)")
+    ap.add_argument("--lookup-from", default=str(DEFAULT_LOOKUP), help="CEO review SKILL.md")
+    args = ap.parse_args(argv)
+
+    text = sys.stdin.read() if args.intent == "-" else Path(args.intent).read_text()
+    title = validate(text)
+    repo = Path(args.repo).resolve()
+    snippet = lookup_snippet(Path(args.lookup_from))
+
+    # SLUG and BRANCH exactly as the CEO review computes them - taken from its own lines.
+    assigns = [l for l in snippet.splitlines() if re.match(r"^(SLUG|BRANCH)=", l)]
+    if len(assigns) != 2:
+        fail("could not find the SLUG= and BRANCH= lines in the lookup snippet")
+    vals = run_bash("\n".join(assigns) + '\necho "$SLUG"\necho "$BRANCH"', repo).splitlines()
+    if len(vals) != 2 or not all(vals):
+        fail(f"SLUG/BRANCH resolved empty in {repo}: {vals}")
+    slug, branch = vals
+
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    dest_dir = Path.home() / ".gstack" / "projects" / slug
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{getpass.getuser()}-{branch}-design-{ts}.md"
+    header = (
+        f"<!-- Source: Capture Intent (AI-Native SDLC Stage 1). Accepted intent.md for "
+        f"\"{title}\". Treat as the problem, constraints and open questions for this review. -->\n"
+    )
+    dest.write_text(header + text)
+
+    # Positive control: the CEO review's own lookup must now resolve to this file.
+    found = run_bash(snippet, repo)
+    if found != f"Design doc found: {dest}":
+        dest.unlink()
+        fail(f"CEO review lookup did not pick up the staged intent (it printed: {found!r}). "
+             "A newer DESIGN.md or docs/designs/*.md in the repo shadows it.")
+    print(f"STAGED: {dest}")
+    print(found)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

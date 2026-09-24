@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""stage_intent.py: an accepted intent reaches /plan-ceo-review, and nothing else does.
+
+Every refusal case asserts that NO file was left behind: a refused intent that still
+landed in ~/.gstack would be read by the CEO review as if it had been accepted.
+
+    python3 skills/capture-intent/tests/test_stage_intent.py
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "scripts" / "stage_intent.py"
+FIXTURES = HERE / "fixtures"
+GOOD = (FIXTURES / "accepted-intent.md").read_text()
+LOOKUP = FIXTURES / "ceo-lookup.md"
+PINNED = Path("/Users/phill-mac/Developer/gstack-pinned/plan-ceo-review/SKILL.md")
+
+
+class StageIntent(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.home = root / "home"
+        self.home.mkdir()
+        self.repo = root / "demo-repo"
+        self.repo.mkdir()
+        git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(git + ["init", "-q", "-b", "feat/x"], cwd=self.repo, check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "init"], cwd=self.repo, check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def stage(self, text: str, lookup: Path = LOOKUP):
+        src = Path(self.tmp.name) / "intent.md"
+        src.write_text(text)
+        env = {**os.environ, "HOME": str(self.home)}
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), str(src), "--repo", str(self.repo), "--lookup-from", str(lookup)],
+            capture_output=True, text=True, env=env,
+        )
+
+    def staged(self):
+        return list((self.home / ".gstack").rglob("*-design-*.md")) if (self.home / ".gstack").exists() else []
+
+    def assertRefused(self, r, why: str):
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(why, r.stderr)
+        self.assertEqual(self.staged(), [], "a refused intent must leave no design doc behind")
+
+    # --- positive -----------------------------------------------------------
+    def test_accepted_intent_is_what_the_ceo_lookup_finds(self):
+        r = self.stage(GOOD)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [doc] = self.staged()
+        self.assertEqual(doc.parent, self.home / ".gstack/projects/demo-repo")
+        self.assertRegex(doc.name, r"-feat-x-design-\d{8}-\d{6}\.md$")
+        self.assertIn(f"Design doc found: {doc}", r.stdout)
+        self.assertIn("## Constraints", doc.read_text())
+
+    # --- negative controls: each must refuse --------------------------------
+    def test_draft_status_is_refused(self):
+        self.assertRefused(self.stage(GOOD.replace("status: accepted", "status: draft")), "not `status: accepted`")
+
+    def test_no_frontmatter_is_refused(self):
+        body = GOOD.split("---\n", 2)[2]
+        self.assertRefused(self.stage(body), "not `status: accepted`")
+
+    def test_missing_section_is_refused(self):
+        self.assertRefused(self.stage(GOOD.replace("## Constraints", "## Limits")), "missing section `## Constraints`")
+
+    def test_empty_section_is_refused(self):
+        text = GOOD.replace("Do insurers expose a status we can read, or do we only know what we sent?\n", "")
+        self.assertRefused(self.stage(text), "section `## Open questions` is empty")
+
+    def test_missing_title_is_refused(self):
+        self.assertRefused(self.stage(GOOD.replace("# Intent:", "# Idea:")), "missing title")
+
+    def test_newer_repo_design_doc_shadowing_is_refused(self):
+        designs = self.repo / "docs" / "designs"
+        designs.mkdir(parents=True)
+        shadow = designs / "old.md"
+        shadow.write_text("# someone else's design\n")
+        future = time.time() + 3600
+        os.utime(shadow, (future, future))
+        self.assertRefused(self.stage(GOOD), "did not pick up the staged intent")
+
+    def test_lookup_snippet_drift_is_refused(self):
+        drifted = Path(self.tmp.name) / "drifted.md"
+        drifted.write_text("# plan-ceo-review\nno lookup here\n")
+        self.assertRefused(self.stage(GOOD, lookup=drifted), "lookup snippet not found")
+
+
+@unittest.skipUnless(PINNED.exists(), "pinned gstack not installed on this machine")
+class FixtureMatchesPinnedUpstream(unittest.TestCase):
+    def test_fixture_snippet_is_the_pinned_one(self):
+        # If gstack's lookup changes, the fixture (and this script) must be re-checked.
+        self.assertIn(LOOKUP.read_text().strip(), PINNED.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

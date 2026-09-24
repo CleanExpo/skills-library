@@ -34,6 +34,7 @@ run  hooks/phone/test_state_file.py
 run  hooks/phone/test_tier_classifier.py
 run  hooks/test_stop_autonomous_continue.py
 run  hooks/test_stop_verify_git.py
+run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
 run  skills/enforcement-loop/install/test_reviewer.py
 run  skills/estate-mailbox/scripts/test_mailbox.py

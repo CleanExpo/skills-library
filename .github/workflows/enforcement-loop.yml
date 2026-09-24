@@ -65,8 +65,18 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: '3.11'
+
+      # The Mini has no sudo for ghrunner; setup-python's macOS installer needs it. See
+      # estate-checks.yml.
+      - name: Python 3.11 without sudo (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          PY=$(command -v python3.11) || { echo "::error::no python3.11 on this runner (brew install python@3.11)"; exit 1; }
+          "$PY" -m venv "$RUNNER_TEMP/py311"
+          echo "$RUNNER_TEMP/py311/bin" >> "$GITHUB_PATH"
 
       - name: Installer properties (fresh-install / idempotent / copy-if-absent)
         run: python3 skills/enforcement-loop/install/test_install_enforcement_loop.py

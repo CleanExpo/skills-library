@@ -84,6 +84,16 @@ class MissingInterpreterTests(unittest.TestCase):
         self.assertIn("is not installed", detail)
 
 
+class RunnerEnvironmentTests(unittest.TestCase):
+    """This Mac mirrors a self-hosted runner: github-hosted-only steps skip (25/09/2026)."""
+
+    def test_hosted_only_steps_skip_and_self_hosted_steps_run(self):
+        import tempfile
+        ctx = mirror.Ctx(Path(tempfile.mkdtemp()), "b", "h", "br", "main")
+        self.assertFalse(ctx.condition("runner.environment == 'github-hosted'"))
+        self.assertTrue(ctx.condition("runner.environment == 'self-hosted'"))
+
+
 class NestedLockTests(unittest.TestCase):
     """A mirror run by a step of a running mirror must not wait for its parent's lock."""
 

@@ -139,6 +139,7 @@ class Ctx:
             "github.event.pull_request.head.sha": head,
             "github.event.pull_request.head.ref": branch,
             "github.event.pull_request.base.ref": base_branch, "runner.os": "macOS",
+            "runner.environment": "self-hosted",  # this Mac is one; github-hosted steps skip
             "runner.temp": tempfile.gettempdir(), "github.repository_owner": "CleanExpo",
         }
         slug = repo_slug(root).replace("__", "/")

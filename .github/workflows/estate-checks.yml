@@ -56,8 +56,19 @@ jobs:
           fetch-depth: 0
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: runner.environment == 'github-hosted'
         with:
           python-version: '3.11'
+
+      # The Mini: setup-python's macOS installer runs `sudo installer -pkg`, and ghrunner
+      # has no sudo by design (25/09/2026, first Mini run failed there). Use the host's
+      # Homebrew 3.11 in a per-job venv, so pip installs land somewhere ghrunner can write.
+      - name: Python 3.11 without sudo (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          PY=$(command -v python3.11) || { echo "::error::no python3.11 on this runner (brew install python@3.11)"; exit 1; }
+          "$PY" -m venv "$RUNNER_TEMP/py311"
+          echo "$RUNNER_TEMP/py311/bin" >> "$GITHUB_PATH"
 
       # PowerShell. pwsh is PREINSTALLED on ubuntu-latest, so this step asserts its
       # presence rather than installing it — `powershell` is not an Ubuntu apt package,

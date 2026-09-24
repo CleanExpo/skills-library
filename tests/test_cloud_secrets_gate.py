@@ -307,8 +307,16 @@ CASES = [
      {"command": "python3 -m AWSCLI sts get-session-token"}),
     (2, "npx AWS-CLI", "Bash",
      {"command": "npx AWS-CLI sts get-session-token"}),
+    # chr(92), a SINGLE backslash: the round-11 control doubled it and so never
+    # planted what it named (review of e95d8d4).
     (2, "a Windows backslash path", "Bash",
-     {"command": "C:\\\\tools\\\\aws.exe sts get-session-token"}),
+     {"command": "C:" + chr(92) + "tools" + chr(92) + "aws.exe sts get-session-token"}),
+    (2, "a relative backslash path", "Bash",
+     {"command": "." + chr(92) + "aws.exe sts get-session-token"}),
+    (0, "command -pv aws is a lookup", "Bash", {"command": "command -pv aws"}),
+    (0, "command -p -v aws is a lookup", "Bash", {"command": "command -p -v aws"}),
+    (2, "command -p aws still runs aws", "Bash",
+     {"command": "command -p aws sts get-session-token"}),
     (0, "command -v aws is a lookup", "Bash",
      {"command": "command -v aws"}),
     (0, "command -V kubectl is a lookup", "Bash",

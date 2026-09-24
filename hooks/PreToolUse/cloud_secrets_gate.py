@@ -678,8 +678,12 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
         if _is_assignment(tok) or tok == "--":
             i += 1
             continue
-        if base == "command" and i + 1 < n and tokens[i + 1] in ("-v", "-V"):
-            return []  # `command -v aws` looks the name up; it runs nothing
+        if base == "command":
+            j = i + 1
+            while j < n and tokens[j].startswith("-") and tokens[j] != "--":
+                if tokens[j][1:2] != "-" and ("v" in tokens[j] or "V" in tokens[j]):
+                    return []  # `command -v/-V/-pv aws` looks the name up; runs nothing
+                j += 1
         if base in _WRAPPERS or base == "uvx":
             i += 1
             while i < n and (tokens[i].startswith("-") or _is_assignment(tokens[i])
@@ -883,6 +887,16 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
 
 
 def bash_reason(command: str) -> str | None:
+    reason = _bash_reason(command)
+    if reason is None and "\\" in command:
+        # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
+        # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
+        # backslashes read as Windows path separators; this can only add refusals.
+        reason = _bash_reason(command.replace("\\", "/"))
+    return reason
+
+
+def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
     bases = cd_targets(command)

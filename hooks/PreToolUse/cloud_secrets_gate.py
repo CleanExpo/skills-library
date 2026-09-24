@@ -666,6 +666,34 @@ def _cmd_name(tokens: list[str]) -> str:
     return Path(real[0]).name if real else ""
 
 
+# Global options that take their value as the NEXT token. Without this,
+# `aws --profile prod sts get-caller-identity` read `prod` as the subcommand and was
+# refused (review of eb5742a); `--profile=prod` worked only because it is one token.
+# A misparse here can only move the subcommand onto a word the allow set does not
+# name, which refuses: it cannot turn a printer into a permitted read.
+_GLOBAL_VALUE_FLAGS = frozenset({
+    "--profile", "--region", "--output", "--endpoint-url", "--query", "--color",
+    "--context", "--kubeconfig", "--namespace", "-n", "--cluster", "--user",
+    "--repo", "-R", "--hostname",
+    "--app", "-a", "--config", "--org", "-o",
+    "--host", "-H", "--team", "--scope", "--cwd", "--project-ref", "--workdir",
+    "--account", "--vault", "--env", "-e",
+})
+
+
+def _positional(rest: list[str]) -> list[str]:
+    out, skip = [], False
+    for t in rest:
+        if skip:
+            skip = False
+            continue
+        if t.startswith("-"):
+            skip = t in _GLOBAL_VALUE_FLAGS
+            continue
+        out.append(t)
+    return out
+
+
 def cli_reason(tokens: list[str]) -> str | None:
     """Default-deny on the vendor CLIs. The subcommand must be named to run."""
     tokens = _strip_wrappers(tokens)
@@ -674,7 +702,7 @@ def cli_reason(tokens: list[str]) -> str | None:
     if allow is None:
         return None
 
-    args = [t for t in tokens[1:] if not t.startswith("-")]
+    args = _positional(tokens[1:])
     flags = " ".join(t for t in tokens[1:] if t.startswith("-"))
     sub = args[0] if args else ""
 
@@ -772,7 +800,7 @@ def _embedded_in(text: str) -> str | None:
         name = Path(w).name.rsplit("@", 1)[0] if "@" in w[1:] else Path(w).name
         if name not in CLI_ALLOW:
             continue
-        rest = [x for x in words[i + 1:] if not x.startswith("-")]
+        rest = _positional(words[i + 1:])
         if not rest or not _INVOCATION_WORD.fullmatch(rest[0]):
             continue  # prose, not an invocation
         reason = cli_reason([name] + words[i + 1:i + 12])

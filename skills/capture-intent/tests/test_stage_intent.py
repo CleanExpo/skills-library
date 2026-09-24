@@ -9,6 +9,7 @@ landed in ~/.gstack would be read by the CEO review as if it had been accepted.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -191,15 +192,35 @@ class StageIntent(unittest.TestCase):
         text = "\n".join(l for l in GOOD.splitlines() if not l.startswith("author:")) + "\n"
         self.assertRefused(self.stage(text), "missing `author:`")
 
-    def test_home_with_a_space_is_refused_honestly_and_leaves_nothing(self):
+    @staticmethod
+    def bash_splits_a_spaced_tilde(home: Path) -> bool:
+        # bash 3.2 (macOS /bin/bash) word-splits `~/x/$V/*.md` at a space in HOME; bash 4+
+        # (Linux) does not. The pinned lookup has exactly that shape, so which outcome is
+        # honest depends on the host's bash (main went red on ubuntu, 25/09/2026).
+        probe = home / "p" / "v"
+        probe.mkdir(parents=True)
+        (probe / "a.md").write_text("")
+        out = subprocess.run(["bash", "-c", 'V=v; ls ~/p/$V/*.md 2>/dev/null'],
+                             capture_output=True, text=True, env={**os.environ, "HOME": str(home)})
+        shutil.rmtree(home / "p")
+        return not out.stdout.strip()
+
+    def test_home_with_a_space_is_handled_honestly_and_leaves_nothing_on_refusal(self):
         spaced = Path(self.tmp.name) / "user home"
         spaced.mkdir()
+        splits = self.bash_splits_a_spaced_tilde(spaced)
         r = self.stage(GOOD, home=spaced)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("cannot see files under", r.stderr)
-        self.assertNotIn("shadows", r.stderr)
-        self.assertEqual(list((spaced / ".gstack").rglob("*.md")) if (spaced / ".gstack").exists() else [], [])
-        self.assertFalse((spaced / ".gstack/projects/demo-repo").exists(), "empty project dir left behind")
+        docs = list((spaced / ".gstack").rglob("*.md")) if (spaced / ".gstack").exists() else []
+        if splits:  # the CEO review could not read it either, so staging must refuse
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("cannot see files under", r.stderr)
+            self.assertNotIn("shadows", r.stderr)
+            self.assertEqual(docs, [])
+            self.assertFalse((spaced / ".gstack/projects/demo-repo").exists(), "empty project dir left behind")
+        else:  # the CEO review can read it, so staging must succeed and its control must match
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(len(docs), 1)
+            self.assertIn(f"Design doc found: {docs[0]}", r.stdout)
 
     def test_lookup_snippet_drift_is_refused(self):
         drifted = Path(self.tmp.name) / "drifted.md"

@@ -656,6 +656,10 @@ def _canon(word: str) -> list[str]:
     `aws.exe` / `aws.cmd` -> `aws`, then the alias table.
     """
     bare = word.rsplit("@", 1)[0] if "@" in word[1:] else word
+    # Case-folded: macOS and Windows file systems are case-insensitive, so `AWS`,
+    # `Aws.CMD` and `aws` run the same binary (review of ac79885). Backslash paths
+    # are Windows paths.
+    bare = bare.replace("\\", "/").lower()
     name = _EXE_SUFFIX.sub("", Path(bare).name)
     alias = CLI_ALIASES.get(bare) or CLI_ALIASES.get(name)
     return alias.split() if alias else [name]
@@ -674,6 +678,8 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
         if _is_assignment(tok) or tok == "--":
             i += 1
             continue
+        if base == "command" and i + 1 < n and tokens[i + 1] in ("-v", "-V"):
+            return []  # `command -v aws` looks the name up; it runs nothing
         if base in _WRAPPERS or base == "uvx":
             i += 1
             while i < n and (tokens[i].startswith("-") or _is_assignment(tokens[i])
@@ -689,7 +695,7 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
     out = tokens[i:]
     # `python3 -m awscli ...` / `-m awscli.__main__`: the top-level package is the
     # command (reviews of e86474d and 168d8c6).
-    if len(out) > 2 and _PYTHON.fullmatch(_EXE_SUFFIX.sub("", Path(out[0]).name)) \
+    if len(out) > 2 and _PYTHON.fullmatch(_EXE_SUFFIX.sub("", Path(out[0]).name.lower())) \
             and out[1] == "-m":
         out = [out[2].split(".", 1)[0]] + out[3:]
     if out:

@@ -293,6 +293,28 @@ CASES = [
      {"command": "podman ps"}),
     (0, "Windows gh.exe allowed read", "Bash",
      {"command": "gh.exe pr view 1 --json state"}),
+    (2, "upper-case AWS", "Bash",
+     {"command": "AWS sts get-session-token"}),
+    (2, "mixed-case Aws.CMD", "Bash",
+     {"command": "Aws.CMD sts get-session-token"}),
+    (2, "upper-case GH", "Bash",
+     {"command": "GH auth token"}),
+    (2, "upper-case KUBECTL", "Bash",
+     {"command": "KUBECTL config view"}),
+    (2, "upper-case PODMAN", "Bash",
+     {"command": "PODMAN exec x env"}),
+    (2, "python -m AWSCLI", "Bash",
+     {"command": "python3 -m AWSCLI sts get-session-token"}),
+    (2, "npx AWS-CLI", "Bash",
+     {"command": "npx AWS-CLI sts get-session-token"}),
+    (2, "a Windows backslash path", "Bash",
+     {"command": "C:\\\\tools\\\\aws.exe sts get-session-token"}),
+    (0, "command -v aws is a lookup", "Bash",
+     {"command": "command -v aws"}),
+    (0, "command -V kubectl is a lookup", "Bash",
+     {"command": "command -V kubectl"}),
+    (2, "command aws still runs aws", "Bash",
+     {"command": "command aws sts get-session-token"}),
     (0, "a heredoc-style script using a variable named op", "Bash",
      {"command": "python3 -c \"op = 1; print(op)\""}),
     (0, "wrapped allowed read", "Bash",
@@ -425,7 +447,8 @@ CASES = [
 _VENDOR = ("railway", "doctl", "flyctl", "fly", "vercel", "heroku", "supabase",
            "wrangler", "op", "aws", "kubectl", "docker", "gh", "docker-compose",
            "python3", "npx", "uvx", "compose", "podman", "nerdctl", "aws.exe", "aws.cmd",
-           "docker-compose.exe", "kubectl.exe")
+           "docker-compose.exe", "kubectl.exe", "AWS", "Aws.CMD", "GH", "KUBECTL",
+           "PODMAN")
 CASES += [
     (2, f"wrapped: {label}", "Bash", {"command": f"bash -c '{ti['command']}'"})
     for expect, label, tool, ti in list(CASES)

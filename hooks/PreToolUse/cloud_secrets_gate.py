@@ -189,8 +189,8 @@ CLI_ALLOW: dict[str, frozenset[str]] = {
     # `s3api` was never listed and was correctly refused, which is what proved
     # the hole was the allow set rather than the branch.
     "aws":       frozenset({"--version", "sts", "ec2"}),
-    "kubectl":   frozenset({"version", "get", "describe", "config",
-                            "cluster-info", "top", "apply", "delete", "rollout"}),
+    # `describe` and `get -o yaml` print a pod's environment, literal values included.
+    "kubectl":   frozenset({"version", "config", "cluster-info", "top"}),
     # `gh` is here so it reaches cli_reason at all. Without an entry, allow is None
     # and the function returns before the `gh secret` branch below can ever run --
     # a dead guard, which is the defect class this whole file exists to close.
@@ -228,9 +228,28 @@ CLI_VALUE_FLAGS = re.compile(
     r"with-secrets|show-secrets)\b",
     re.IGNORECASE,
 )
+# Families whose members differ: one prints an identity, a sibling prints the token.
+# Each family below names its safe members; every other member is refused. Round 3 of
+# the review found `aws ec2 get-password-data` walking through an unscoped `ec2`, and a
+# sweep of the rest found the same shape in `gh auth token`, `flyctl auth token`,
+# `supabase projects api-keys` and `supabase db dump`.
 SUBCOMMAND_ALLOW = {
-    "aws": {"sts": frozenset({"get-caller-identity"})},
+    "aws": {
+        "sts": frozenset({"get-caller-identity"}),
+        "ec2": frozenset({"describe-instances", "describe-regions",
+                          "describe-availability-zones", "describe-vpcs",
+                          "describe-subnets", "describe-security-groups"}),
+    },
     "kubectl": {"config": frozenset({"current-context", "get-contexts", "get-clusters"})},
+    "gh": {"auth": frozenset({"status"})},
+    "flyctl": {"auth": frozenset({"whoami"})},
+    "fly": {"auth": frozenset({"whoami"})},
+    "heroku": {"auth": frozenset({"whoami"})},
+    "doctl": {"auth": frozenset({"list", "switch"})},
+    "supabase": {
+        "projects": frozenset({"list"}),
+        "db": frozenset({"diff", "lint", "pull", "push", "reset", "start"}),
+    },
 }
 K8S_SECRET_NOUN = re.compile(r"\bsecrets?\b|\bsecret/", re.IGNORECASE)
 

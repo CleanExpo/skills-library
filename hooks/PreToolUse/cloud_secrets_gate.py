@@ -976,7 +976,9 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
         name = Path(real[0]).name if real else ""
         text = " ".join(tokens)
         # the splitter spaces `$(` apart, so match it with optional whitespace
-        if name in _TEXT_ONLY and not re.search(r"\$\s*\(|`", text):
+        # ...and process substitution `<(`, `>(`, zsh `=(`: each runs a command, so
+        # a segment carrying one is judged whole (review round 18)
+        if name in _TEXT_ONLY and not re.search(r"\$\s*\(|`|[<>=]\s*\(", text):
             if name in {"echo", "printf"}:
                 continue
             # git and the grep family can run programs (core.sshCommand,

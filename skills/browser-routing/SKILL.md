@@ -5,7 +5,7 @@ description: Use when a task needs a browser — automating a web flow, reviewin
 
 # browser-routing — one router for every browser surface
 
-Five browser surfaces are installed. Pick by job, not by habit; using the wrong one wastes
+Four browser surfaces are installed. Pick by job, not by habit; using the wrong one wastes
 turns (e.g. driving login flows through raw CDP, or running Lighthouse through the extension).
 
 ## Route by job
@@ -15,8 +15,7 @@ turns (e.g. driving login flows through raw CDP, or running Lighthouse through t
 | Logged-in flows in the user's real session, visual UI review, forms, GIF evidence recordings | **claude-in-chrome extension** (invoke the `chrome-browser` skill first, then the MCP tools) |
 | Lighthouse audits, performance traces, console/network debugging, heap snapshots | **chrome-devtools MCP** |
 | Mechanical scripted automation where no visual judgment is needed | **`browser-harness`** (CDP into running Chrome) |
-| Headless scripted automation, test generation, tracing, video evidence, PASS/FAIL QA of a deploy or feature — the token-cheap default for coding work | **`playwright-cli`** skill (in-memory sessions only; see its estate rules) |
-| Long exploratory loops that need persistent page state and accessibility-tree reasoning across many steps | **Playwright MCP** (`mcp__playwright__*`, runs `--isolated --headless`) |
+| PASS/FAIL QA coverage of a deploy or feature | **`vibetest`** |
 
 Wrong-machine binding or a fresh session that must control this Mac's Chrome → run
 `bind-chrome` first.

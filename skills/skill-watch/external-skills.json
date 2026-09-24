@@ -137,6 +137,30 @@
     {
       "repo": "https://github.com/anthropics/skills",
       "why": "official skills; a new official skill can make one of ours redundant"
+    },
+    {
+      "repo": "https://github.com/block/buzz",
+      "why": "reviewed 24/09/2026 @ d01e5f8: a Nostr team-chat server for people and agents, not a fleet monitor. Method only: 'unknown, never offline' presence rule, per-turn token metric schema, TTL=3x heartbeat, activity-feed render classes -> Mission Control design input. Do not install."
+    },
+    {
+      "repo": "https://github.com/thedotmack/claude-mem",
+      "why": "DECLINED 24/09/2026 @ c4bfa45: 7 hooks incl. every PostToolUse, a background worker on a local port, PostHog telemetry ON by default, model calls per tool use. Duplicates memory/ + nexus-recall."
+    },
+    {
+      "repo": "https://github.com/JuliusBrussee/caveman",
+      "why": "DECLINED 24/09/2026 @ 2fd153c: SessionStart+UserPromptSubmit hooks, writes settings.json and statusLine, unpinned npx MCP, parts under BSL-1.1, own docs publish no savings figure. Conflicts with the plain-words communication rule."
+    },
+    {
+      "repo": "https://github.com/ctxr-dev/llm-wiki-memory",
+      "why": "WATCHLIST 24/09/2026 @ 4e7f98f: method reference only. Installing it adds ~8 global hooks, an MCP server and an hourly launchd job, and its PreToolUse hook DENIES writes to ~/.claude/projects/*/memory/. Read docs/write-gate.md for ideas."
+    },
+    {
+      "repo": "https://github.com/blader/humanizer",
+      "why": "METHOD ADOPTED 24/09/2026 @ 9862685 (MIT): patterns 33-40 and 'When not to act' folded into skills/unslop/SKILL.md. Not vendored."
+    },
+    {
+      "repo": "https://github.com/ayghri/i-have-adhd",
+      "why": "METHOD ONLY 24/09/2026 @ 839872f (MIT): 'step N of M' state line and the first-and-last-line check proposed for communication-contract.md (unratified; Board Q17). Its SessionStart hook is not installed; its example 'Want me to handle that next?' is a banned phrase here."
     }
   ]
 }

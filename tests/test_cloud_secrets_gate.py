@@ -123,6 +123,8 @@ CASES = [
     (2, "a credential past the old 4 MB scan limit", "Bash", {"command": f"cat {BIG}"}),
     (2, "a file too large to scan is refused, not cleared", "Bash",
      {"command": f"cat {HUGE}"}),
+    (2, "docker logs, the one CLI that still had `logs` (review of 18884f5)", "Bash",
+     {"command": "docker logs somecontainer"}),
     # --- surface 1: MCP, default-deny --------------------------------------
     (2, "the tool that leaked 33 Railway secrets",
      "mcp__railway__list_variables", {}),

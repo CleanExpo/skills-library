@@ -79,3 +79,20 @@ Removing patterns is half the job. Sterile, voiceless writing is just as obvious
 30. **Cut adverbs, or use a stronger verb.** "runs quickly" becomes "is fast" or the number. "significantly improves" becomes the measured delta. An adverb propping up a weak verb means the verb is wrong.
 31. **Prefer the plain word.** "utilize" becomes "use", "leverage" becomes "use", "facilitate" becomes "help", "numerous" becomes "many", "in the event that" becomes "if". The fancier synonym is rarely clearer.
 32. **Mannered prose.** Flourish substituted for direct statement. Instead of "a parameter worth varying", the mannered writer produces "a dial worth turning". Instead of "this point still matters", they write "this point earns its keep". The phrases exist to display the writer, not to convey the idea, and readers can tell. That is why mannered prose irritates: it makes the reader work harder so the writer can perform. It is also imprecise, because a metaphor drags in connotations the writer did not choose and cannot control. Say what you mean; when a literal phrase is available, use it. This is broader than 26 (metaphor nouns) and 27 (feeling-words): those name specific words, this names the move. Pattern from Anthropic's Fable 5.1 prompting guidance, adopted 23/09/2026 — see `rules/anthropic-prompting-adoption.md`.
+
+### Staging instead of stating
+
+Patterns 33 to 40 adapted from blader/humanizer @ 9862685 (MIT), 24/09/2026.
+
+33. **One-line closers and dramatic fragments.** "That is the real win." "Let that sink in." A row of fragments ("No prior. No nostalgia."). Every. Single. Day. Cut a closer that repeats the paragraph; merge fragments into one sentence with a specific claim. A short sentence is fine when it carries a new fact.
+34. **Sayings that sound deep.** "The real question is", "at its core", "what really matters", "X is the language of Y", "X becomes a trap". Replace the saying with the specific claim.
+35. **Staged run-up.** "Let's dive in", "Here's what you need to know", "Here's the thing", a standalone "Honestly?" before a routine claim. Delete the run-up and make the point.
+36. **Arguing with no one.** "This isn't about X", "To be clear", "A tempting approach would be", rejecting an option nobody raised. Usually a leftover from an earlier draft. Delete it; keep an objection the text actually answers.
+37. **Repeated sentence openings.** Three sentences in a row starting "It", "This" or the same noun. Merge them or lead with the action.
+38. **Stacked qualifiers.** "to be fair", "could potentially", "might arguably" piled up to repair an overstatement. Keep one qualifier only where the evidence needs it. Weak alone.
+39. **A heading repeated in the first sentence.** "## Performance" then "Speed matters." Delete the restating line.
+40. **Writing about the previous version in docs.** A README, PR body or user doc that describes what the text replaced ("this was added to replace the old approach") instead of what it does now. Describe current behaviour; history goes in the commit message. Exception: a code comment that explains why a guard exists, citing the incident, is how this estate stops a fix being undone. Keep those.
+
+## When not to act
+
+Several tells together are the signal. A tell marked *weak alone* (38, and dashes in someone else's quoted text) justifies an edit only when others share the passage. Leave a phrase alone inside a quotation, a title, a proper name, or a sentence that discusses the phrase. Keep the details that carry a real voice: a specific odd fact, mixed feelings stated plainly, a first-person choice the writer can defend.

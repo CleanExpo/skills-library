@@ -203,7 +203,7 @@ CLI_ALLOW: dict[str, frozenset[str]] = {
     # environment or mount a credential store.
     "docker":    frozenset({"--version", "version", "ps", "images", "build",
                             "pull", "push", "start", "stop", "rm", "rmi",
-                            "logs", "stats", "system", "volume", "network"}),
+                            "stats", "system", "volume", "network"}),
     "gh":        frozenset({"--version", "auth", "repo", "pr", "issue", "run", "api",
                             "release", "workflow", "browse", "status", "search",
                             "label", "cache", "ruleset", "project", "gist"}),

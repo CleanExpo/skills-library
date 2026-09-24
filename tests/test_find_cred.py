@@ -12,7 +12,10 @@ from pathlib import Path
 
 import pytest
 
-_LOADER = importlib.machinery.SourceFileLoader("find_cred", str(Path.home() / ".claude/bin/find-cred"))
+# This checkout's copy, not ~/.claude's: a CI runner has no ~/.claude (25/09/2026), and on a
+# machine where ~/.claude is another checkout the test would judge the wrong file.
+_LOADER = importlib.machinery.SourceFileLoader(
+    "find_cred", str(Path(__file__).resolve().parents[1] / "bin/find-cred"))
 _SPEC = importlib.util.spec_from_loader("find_cred", _LOADER)
 fc = importlib.util.module_from_spec(_SPEC)
 _LOADER.exec_module(fc)

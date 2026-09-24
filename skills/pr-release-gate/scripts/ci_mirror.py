@@ -438,7 +438,11 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     venv = root / ".venv" / "bin"
     if venv.is_dir():
         path = f"{venv}:{path}"
-    env = {"HOME": str(Path.home()), "PATH": path, "TERM": "dumb", "CI": "true",
+    # An empty HOME per job, as a runner has. With the real one, a test that read
+    # ~/.claude passed here because this Mac's ~/.claude IS the repo, then failed on the
+    # Mini runner (25/09/2026: test_find_cred, test_check_memory_index).
+    home = tempfile.mkdtemp(prefix="ci-mirror-home-")
+    env = {"HOME": home, "PATH": path, "TERM": "dumb", "CI": "true",
            "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": str(root),
            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": ctx.values["github.sha"],
            "GITHUB_BASE_REF": ctx.values["github.base_ref"],

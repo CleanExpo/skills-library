@@ -93,6 +93,15 @@ class RunnerEnvironmentTests(unittest.TestCase):
         self.assertFalse(ctx.condition("runner.environment == 'github-hosted'"))
         self.assertTrue(ctx.condition("runner.environment == 'self-hosted'"))
 
+    def test_each_job_gets_an_empty_home_like_a_runner(self):
+        # 25/09/2026: with the real HOME, tests reading ~/.claude passed here and failed on the Mini
+        import os, tempfile
+        root = Path(tempfile.mkdtemp())
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        env = mirror.base_env(root, ctx, {})
+        self.assertNotEqual(Path(env["HOME"]).resolve(), Path.home().resolve())
+        self.assertEqual(os.listdir(env["HOME"]), [])
+
     def test_the_context_keeps_every_value_workflows_can_read(self):
         # round 28: a comment placed mid-line silently dropped github.repository_owner
         import tempfile

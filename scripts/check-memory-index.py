@@ -213,7 +213,12 @@ def self_test() -> int:
             None,
         ),
     ]
-    memdir = os.path.dirname(INDEX)
+    # A fixture folder, never the real memory folder: the self-test must mean the same thing
+    # on a machine with no memory (a CI runner has none; 25/09/2026 it crashed there).
+    memdir = tempfile.mkdtemp(prefix="memory-index-selftest-")
+    for real in ("railway-list-variables-dumps-secret-values.md",
+                 "do-apps-get-info-dumps-every-secret.md"):
+        open(os.path.join(memdir, real), "w").close()
     failures = 0
     for name, body, expect in cases:
         with tempfile.NamedTemporaryFile(

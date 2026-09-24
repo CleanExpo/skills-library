@@ -864,7 +864,8 @@ CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
 # word after a vendor CLI name is treated as an invocation and judged by cli_reason;
 # only punctuation, capitals and assignments (`op = 1`) read as prose.
 _INVOCATION_WORD = re.compile(r"[a-z][a-z0-9-]*(?::[a-z0-9-]+)?")
-_EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>]+")
+# `=` too: `--rsh=gh auth token`, `ProxyCommand=gh auth token` (review round 16)
+_EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>=]+")
 _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 
 
@@ -874,11 +875,14 @@ _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 # after one of these verbs is skipped, unless a launcher comes between them
 # (`rsync -e 'ssh host gh auth token'`). Unknown verbs are still judged, so a
 # verb missing from this list over-blocks; it never lets a printer through.
-_ARG_ONLY = {"cp", "mv", "mkdir", "rmdir", "ls", "rm", "touch", "ln", "rsync", "scp",
+# rsync and scp are NOT here: they run programs (`--rsh`, `-S`, `--rsync-path`,
+# `-o ProxyCommand=`), so what follows them is judged (review round 16).
+_ARG_ONLY = {"cp", "mv", "mkdir", "rmdir", "ls", "rm", "touch", "ln",
              "stat", "file", "du", "chmod", "chown", "which", "type", "whereis",
              "install", "uninstall", "add", "remove", "upgrade", "info", "search"}
 _RELAUNCH = _WRAPPERS | {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "xargs",
-                         "ssh", "watch", "-c", "-e", "-exec", "-execdir"}
+                         "ssh", "watch", "-c", "-e", "-exec", "-execdir",
+                         "-o"}  # apt-get install -o Dpkg::Post-Invoke::=<command>
 _CHUNK_SPLIT = re.compile(r"[;|&()`\n]+|\$\(")
 
 

@@ -367,6 +367,25 @@ class HeadGithubProblemsTests(unittest.TestCase):
         self.assertIn("no GitHub Actions run",
                       gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
 
+    def test_all_skipped_is_not_proof_github_ran_the_head(self):
+        runs = [{"id": 4, "name": "checks", "status": "completed", "conclusion": "skipped"},
+                {"id": 5, "name": "installer", "status": "completed", "conclusion": "skipped"}]
+        self.assertIn("no GitHub Actions check succeeded",
+                      gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
+
+    def test_a_failure_on_a_later_page_is_seen(self):
+        green = {"status": "completed", "conclusion": "success", "app": {"slug": "github-actions"}}
+        pages = {1: [dict(green, id=i, name=f"c{i}") for i in range(100)],
+                 2: [{"id": 500, "name": "late", "status": "completed", "conclusion": "failure",
+                      "app": {"slug": "github-actions"}}]}
+
+        def api(path, cwd):
+            if "/check-runs" in path:
+                page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+                return {"total_count": 101, "check_runs": pages.get(page, [])}
+            return {"steps": [{"name": "t"}], "runner_name": "mini"}
+        self.assertEqual(gate.head_github_problems("a" * 40, ".", api), ["late: FAILURE"])
+
     def hook(self, command):
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
         return subprocess.run(["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],

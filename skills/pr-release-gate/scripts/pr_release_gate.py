@@ -1020,14 +1020,24 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     can run the checks at all, so a PR may only open once GitHub has proven the head. The
     workflows run on `push` to any branch for exactly this reason.
     """
-    runs = (api(f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100", cwd)
-            or {}).get("check_runs") or []
+    runs: list = []
+    page = 1
+    while True:  # every page: a failure on page 2 must not vanish (review round 24)
+        body = api(f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100&page={page}",
+                   cwd) or {}
+        batch = body.get("check_runs") or []
+        runs += batch
+        if not batch or len(runs) >= (body.get("total_count") or 0):
+            break
+        page += 1
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
     problems = []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
-    # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db).
-    if not any((r.get("app") or {}).get("slug") == "github-actions" for r in runs):
+    # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and
+    # neither is a head where every Actions job was skipped (round 24): one must have succeeded.
+    actions = [r for r in runs if (r.get("app") or {}).get("slug") == "github-actions"]
+    if not actions:
         problems.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
                         "proof that this repo's workflows ran")
     for run in runs:
@@ -1045,6 +1055,10 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
                             "opened now would show red")
         else:
             problems.append(f"{name}: {conclusion or 'UNKNOWN'}")
+    if actions and not problems and not any(
+            (r.get("conclusion") or "").upper() == "SUCCESS" for r in actions):
+        problems.append(f"no GitHub Actions check succeeded on {head[:12]}; skipped or neutral "
+                        "alone is not proof the checks ran")
     return problems
 
 

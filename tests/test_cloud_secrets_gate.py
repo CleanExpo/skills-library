@@ -273,6 +273,26 @@ CASES = [
      {"command": "kubectl --token deadbeef config current-context"}),
     (2, "kubectl --server before a printer", "Bash",
      {"command": "kubectl --server https://k8s.example.com config view"}),
+    (2, "python -m awscli.__main__", "Bash",
+     {"command": "python3 -m awscli.__main__ sts get-session-token"}),
+    (2, "compose v2 standalone binary", "Bash",
+     {"command": "compose config"}),
+    (2, "Windows aws.exe", "Bash",
+     {"command": "aws.exe sts get-session-token"}),
+    (2, "Windows aws.cmd", "Bash",
+     {"command": "aws.cmd sts get-session-token"}),
+    (2, "Windows docker-compose.exe", "Bash",
+     {"command": "docker-compose.exe config"}),
+    (2, "Windows kubectl.exe", "Bash",
+     {"command": "kubectl.exe config view"}),
+    (2, "podman exec env", "Bash",
+     {"command": "podman exec web env"}),
+    (2, "nerdctl logs", "Bash",
+     {"command": "nerdctl logs web"}),
+    (0, "podman ps", "Bash",
+     {"command": "podman ps"}),
+    (0, "Windows gh.exe allowed read", "Bash",
+     {"command": "gh.exe pr view 1 --json state"}),
     (0, "a heredoc-style script using a variable named op", "Bash",
      {"command": "python3 -c \"op = 1; print(op)\""}),
     (0, "wrapped allowed read", "Bash",
@@ -404,7 +424,8 @@ CASES = [
 # 5-7 of the review each found a form that held bare and walked through `bash -c`.
 _VENDOR = ("railway", "doctl", "flyctl", "fly", "vercel", "heroku", "supabase",
            "wrangler", "op", "aws", "kubectl", "docker", "gh", "docker-compose",
-           "python3", "npx", "uvx")
+           "python3", "npx", "uvx", "compose", "podman", "nerdctl", "aws.exe", "aws.cmd",
+           "docker-compose.exe", "kubectl.exe")
 CASES += [
     (2, f"wrapped: {label}", "Bash", {"command": f"bash -c '{ti['command']}'"})
     for expect, label, tool, ti in list(CASES)

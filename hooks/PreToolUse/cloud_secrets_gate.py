@@ -641,7 +641,24 @@ CLI_ALIASES = {
     "@cloudflare/wrangler": "wrangler",
     "@1password/cli": "op",
     "gh-cli": "gh",
+    "compose": "docker compose",
+    # docker-compatible engines: same verbs, same printers (exec, logs, inspect)
+    "podman": "docker", "nerdctl": "docker",
 }
+_EXE_SUFFIX = re.compile(r"\.(?:exe|cmd|bat|ps1)$", re.IGNORECASE)
+
+
+def _canon(word: str) -> list[str]:
+    """The CLI a command word runs, as the tokens cli_reason expects.
+
+    ONE normaliser for both layers (review of 168d8c6 found three spellings the
+    alias table alone missed): path -> basename, `pkg@1.2` -> `pkg`, Windows
+    `aws.exe` / `aws.cmd` -> `aws`, then the alias table.
+    """
+    bare = word.rsplit("@", 1)[0] if "@" in word[1:] else word
+    name = _EXE_SUFFIX.sub("", Path(bare).name)
+    alias = CLI_ALIASES.get(bare) or CLI_ALIASES.get(name)
+    return alias.split() if alias else [name]
 
 
 def _is_assignment(tok: str) -> bool:
@@ -670,14 +687,13 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
             continue
         break
     out = tokens[i:]
-    # `python3 -m awscli ...`: the module is the command (review of e86474d).
-    if len(out) > 2 and _PYTHON.fullmatch(Path(out[0]).name) and out[1] == "-m":
-        out = out[2:]
+    # `python3 -m awscli ...` / `-m awscli.__main__`: the top-level package is the
+    # command (reviews of e86474d and 168d8c6).
+    if len(out) > 2 and _PYTHON.fullmatch(_EXE_SUFFIX.sub("", Path(out[0]).name)) \
+            and out[1] == "-m":
+        out = [out[2].split(".", 1)[0]] + out[3:]
     if out:
-        # `supabase@latest`, `@scope/cli@1.2` -> the bare command name
-        name = out[0].rsplit("@", 1)[0] if "@" in out[0][1:] else out[0]
-        alias = CLI_ALIASES.get(name) or CLI_ALIASES.get(Path(name).name)
-        out = (alias.split() if alias else [name]) + out[1:]
+        out = _canon(out[0]) + out[1:]
     return out
 
 
@@ -827,13 +843,13 @@ _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 def _embedded_in(text: str) -> str | None:
     words = [w for w in _EMBED_SPLIT.split(text) if w]
     for i, w in enumerate(words):
-        bare = w.rsplit("@", 1)[0] if "@" in w[1:] else w
-        alias = CLI_ALIASES.get(bare) or CLI_ALIASES.get(Path(bare).name)
-        name = alias.split()[0] if alias else Path(bare).name
+        # after `-m` the word is a Python module path; its top-level package runs
+        canon = _canon(w.split(".", 1)[0] if i and words[i - 1] == "-m" else w)
+        name = canon[0]
         if name not in CLI_ALLOW:
             continue
-        if alias and len(alias.split()) > 1:
-            reason = cli_reason(alias.split() + words[i + 1:i + 12])
+        if len(canon) > 1:
+            reason = cli_reason(canon + words[i + 1:i + 12])
             if reason:
                 return reason + " (found inside the command, not at its start)"
             continue

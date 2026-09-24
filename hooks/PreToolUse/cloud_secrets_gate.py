@@ -179,8 +179,10 @@ CLI_ALLOW: dict[str, frozenset[str]] = {
     "vercel":    frozenset({"--version", "whoami", "list", "ls", "inspect", "teams",
                             "projects", "domains", "deploy", "build", "dev"}),
     "heroku":    frozenset({"--version", "auth", "apps", "ps", "releases"}),
-    "supabase":  frozenset({"--version", "projects", "status", "link", "migration",
-                            "db", "functions", "gen", "start", "stop"}),
+    # `status` and `start` print the local stack's anon, service_role and JWT secret
+    # (review of 05bcda0). Start the local stack through the repo's own script.
+    "supabase":  frozenset({"--version", "projects", "link", "migration",
+                            "db", "functions", "gen", "stop"}),
     "wrangler":  frozenset({"--version", "whoami", "deployments", "dev"}),
     "op":        frozenset({"--version", "whoami", "account", "vault", "user"}),
     # `s3` and `configure` were here and both print credential material:
@@ -240,7 +242,11 @@ SUBCOMMAND_ALLOW = {
                           "describe-availability-zones", "describe-vpcs",
                           "describe-subnets", "describe-security-groups"}),
     },
-    "kubectl": {"config": frozenset({"current-context", "get-contexts", "get-clusters"})},
+    "kubectl": {
+        "config": frozenset({"current-context", "get-contexts", "get-clusters"}),
+        # bare `cluster-info` only: `cluster-info dump` writes pod logs verbatim.
+        "cluster-info": frozenset({""}),
+    },
     "gh": {"auth": frozenset({"status"})},
     "flyctl": {"auth": frozenset({"whoami"})},
     "fly": {"auth": frozenset({"whoami"})},
@@ -249,6 +255,9 @@ SUBCOMMAND_ALLOW = {
     "supabase": {
         "projects": frozenset({"list"}),
         "db": frozenset({"diff", "lint", "pull", "push", "reset", "start"}),
+        # `functions secrets` lists and sets secrets; `gen bearer-jwt` mints a token.
+        "functions": frozenset({"deploy", "serve", "new", "list", "download", "delete"}),
+        "gen": frozenset({"types"}),
     },
 }
 K8S_SECRET_NOUN = re.compile(r"\bsecrets?\b|\bsecret/", re.IGNORECASE)
@@ -607,16 +616,59 @@ def _segments(command: str) -> list[list[str]]:
     return [s for s in segments if s]
 
 
+# Launchers that run the NEXT word as the command. Every CLI rule below read only the
+# first word, so `npx supabase status`, `sudo docker logs x` and `env A=1 gh auth
+# token` walked past all of them (review of 05bcda0 sweep). Each launcher's own flags
+# are skipped; those listed in _WRAPPER_VALUE_FLAGS also consume the next token.
+_WRAPPERS = {"sudo", "env", "command", "exec", "time", "nice", "nohup", "npx", "bunx",
+             "pnpx", "doas", "caffeinate", "stdbuf", "timeout", "gtimeout"}
+_RUNNER_VERBS = {"npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"dlx", "exec"},
+                 "bun": {"x"}, "uv": {"run"}, "uvx": set(), "pipx": {"run"}}
+_WRAPPER_VALUE_FLAGS = {"-u", "-g", "-p", "-n", "--user", "--group", "--package",
+                        "-C", "--chdir"}
+
+
+def _is_assignment(tok: str) -> bool:
+    return "=" in tok and not tok.startswith("/") and tok.split("=")[0].isidentifier()
+
+
+def _strip_wrappers(tokens: list[str]) -> list[str]:
+    """The tokens from the real command onward, launchers and assignments removed."""
+    i, n = 0, len(tokens)
+    while i < n:
+        tok = tokens[i]
+        base = Path(tok).name
+        if _is_assignment(tok) or tok == "--":
+            i += 1
+            continue
+        if base in _WRAPPERS or base == "uvx":
+            i += 1
+            while i < n and (tokens[i].startswith("-") or _is_assignment(tokens[i])
+                             or (base in {"timeout", "gtimeout"} and tokens[i][:1].isdigit())):
+                i += 2 if tokens[i] in _WRAPPER_VALUE_FLAGS else 1
+            continue
+        if base in _RUNNER_VERBS and i + 1 < n and tokens[i + 1] in _RUNNER_VERBS[base]:
+            i += 2
+            while i < n and tokens[i].startswith("-"):
+                i += 2 if tokens[i] in _WRAPPER_VALUE_FLAGS else 1
+            continue
+        break
+    out = tokens[i:]
+    if out:
+        # `supabase@latest`, `@scope/cli@1.2` -> the bare command name
+        name = out[0].rsplit("@", 1)[0] if "@" in out[0][1:] else out[0]
+        out = [name] + out[1:]
+    return out
+
+
 def _cmd_name(tokens: list[str]) -> str:
-    for tok in tokens:
-        if "=" in tok and not tok.startswith("/") and tok.split("=")[0].isidentifier():
-            continue  # leading VAR=value assignment
-        return Path(tok).name
-    return ""
+    real = _strip_wrappers(tokens)
+    return Path(real[0]).name if real else ""
 
 
 def cli_reason(tokens: list[str]) -> str | None:
     """Default-deny on the vendor CLIs. The subcommand must be named to run."""
+    tokens = _strip_wrappers(tokens)
     name = _cmd_name(tokens)
     allow = CLI_ALLOW.get(name)
     if allow is None:
@@ -643,6 +695,9 @@ def cli_reason(tokens: list[str]) -> str | None:
             and verb not in SUBCOMMAND_ALLOW[name][sub]:
         return (f"`{name} {sub} {verb}` is not a named read "
                 f"(named: {', '.join(sorted(SUBCOMMAND_ALLOW[name][sub]))})")
+    if name == "vercel" and sub == "inspect" and any(
+            t in ("-l", "--logs") or t.startswith("--logs=") for t in tokens[1:]):
+        return "`vercel inspect --logs` prints build logs"
     if name == "kubectl" and K8S_SECRET_NOUN.search(" ".join(args)):
         return f"`kubectl {sub}` targets a Secret object"
     if CLI_VALUE_FLAGS.search(" " + flags):

@@ -12,9 +12,8 @@ review computes.
 Refuses (exit 1, nothing written) when:
   - the intent is not `status: accepted` (the originator has not corrected and signed it),
   - `author:` or `created:` is missing from the frontmatter (playbook step 5),
-  - any of the five playbook sections is missing or empty (headings inside fenced code
-    blocks do not count as sections),
-  - a code fence is left unclosed, or the intent contains any raw HTML (fail closed),
+  - any of the five playbook sections is missing, empty or invisible-only,
+  - the intent contains any code fence or raw HTML (fail closed - both can hide a heading),
   - the lookup snippet cannot be found in the CEO review skill (drift: fail, never guess).
 
 After writing, it RUNS the CEO review's own lookup snippet and requires it to print
@@ -64,32 +63,35 @@ def validate(text: str) -> str:
         if not re.search(rf"^{field}:[ \t]*\S", fm.group(1), re.M):
             fail(f"frontmatter is missing `{field}:` - the accepted record needs author and timestamp")
 
-    # Headings inside fenced code are content, not sections: blank closed fences out first
-    # (keeping line count). An unclosed fence would hide everything after it - refuse it.
-    blank = lambda m: "\n" * m.group(0).count("\n")
-    unfenced = re.sub(r"^(```|~~~).*?^\1[^\n]*$", blank, text, flags=re.M | re.S)
-    if re.search(r"^(```|~~~)", unfenced, re.M):
-        fail("unclosed code fence - close it so every section is visible")
-    # Fail closed on raw HTML. An intent is plain markdown; any tag or comment could hide a
-    # heading (<pre>, <code>, <div>, <!-- ...), and an allow-list of tags always has a gap.
-    html = re.search(r"<\s*[A-Za-z!/?][^\n]{0,40}", unfenced)
+    # Fail closed on anything that can hide a heading. Four review rounds each found another
+    # way to hide one (column-0 fence, <pre>/comment, <code>/<div>, indented fence), because
+    # stripping hiding places is an allow-list with gaps. An intent is plain prose, so code
+    # fences at any indentation and raw HTML are refused outright; nothing is stripped.
+    fence = re.search(r"^[ \t]*(```|~~~)", text, re.M)
+    if fence:
+        fail("code blocks are not allowed in an intent - write it as plain prose")
+    # CommonMark autolinks (<https://...>, <mailto:...>, <user@host>) are links, not HTML.
+    prose = re.sub(r"<(?:https?://|mailto:)[^\s<>]+>|<[^\s<>@]+@[^\s<>@]+>", "", text)
+    html = re.search(r"<\s*[A-Za-z!/?][^\n]{0,40}", prose)
     if html:
         fail(f"raw HTML is not allowed in an intent (found {html.group(0)!r}) - use plain markdown")
 
-    title = re.search(r"^# Intent:\s*(.+?)\s*$", unfenced, re.M)
+    title = re.search(r"^# Intent:\s*(.+?)\s*$", text, re.M)
     if not title:
         fail("missing title line `# Intent: <title>`")
 
-    headings = list(re.finditer(r"^## (.+?)\s*$", unfenced, re.M))
+    headings = list(re.finditer(r"^## (.+?)\s*$", text, re.M))
     bodies = {}
     for i, h in enumerate(headings):
-        end = headings[i + 1].start() if i + 1 < len(headings) else len(unfenced)
-        bodies[h.group(1).strip().lower()] = unfenced[h.end():end].strip()
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
+        bodies[h.group(1).strip().lower()] = text[h.end():end]
     for name in SECTIONS:
         body = bodies.get(name.lower())
         if body is None:
             fail(f"missing section `## {name}`")
-        if not body:
+        # Invisible characters and &nbsp; are not content.
+        visible = re.sub(r"&nbsp;|[\s ​‌‍⁠﻿]", "", body)
+        if not visible:
             fail(f"section `## {name}` is empty")
     return title.group(1)
 

@@ -95,12 +95,18 @@ class StageIntent(unittest.TestCase):
         os.utime(shadow, (future, future))
         self.assertRefused(self.stage(GOOD), "shadows the staged intent")
 
-    def test_section_heading_only_inside_a_code_fence_is_refused(self):
-        # Reviewer-planted bypass (cursor, 2cedfaf4): the real Open questions section is
-        # missing; its heading appears only inside a fenced block under Constraints.
+    def test_any_code_fence_is_refused_at_any_indent(self):
+        # Reviewer-planted bypasses (cursor, 2cedfaf4 and 63d7113f): the real Open questions
+        # section is missing and its heading sits inside a fence - column 0, indented 1-3
+        # spaces, tab-indented, backtick or tilde, closed or not. Any fence is refused.
         head, _ = GOOD.split("## Open questions")
-        text = head + "```\n## Open questions\nonly inside fence\n```\n"
-        self.assertRefused(self.stage(text), "missing section `## Open questions`")
+        for indent in ("", " ", "   ", "\t"):
+            for mark in ("```", "~~~"):
+                for close in (True, False):
+                    with self.subTest(indent=repr(indent), mark=mark, closed=close):
+                        tail = f"{indent}{mark}\n" if close else ""
+                        text = head + f"{indent}{mark}\n## Open questions\nhidden\n{tail}"
+                        self.assertRefused(self.stage(text), "code blocks are not allowed")
 
     def test_any_raw_html_is_refused(self):
         # Reviewer-planted bypasses (cursor, 2e603fc2 and 7c9bf063): a heading hidden in
@@ -112,16 +118,20 @@ class StageIntent(unittest.TestCase):
                 text = head + f"{wrapper}\n## Open questions\nhidden\n"
                 self.assertRefused(self.stage(text), "raw HTML is not allowed")
 
-    def test_unclosed_code_fence_is_refused(self):
-        head, _ = GOOD.split("## Open questions")
-        self.assertRefused(self.stage(head + "```\n## Open questions\nhidden\n"), "unclosed code fence")
-
-    def test_angle_brackets_in_plain_prose_are_allowed(self):
-        # Fail-closed must not refuse ordinary text: "< 5 minutes", "a -> b", "x<5".
+    def test_angle_brackets_and_autolinks_in_plain_prose_are_allowed(self):
+        # Fail-closed must not refuse ordinary text or CommonMark autolinks.
         text = GOOD.replace("Each call costs about ten minutes.",
-                            "Each call costs < 10 minutes, x<5 per day, a -> b.")
+                            "Each call costs < 10 minutes, x<5 per day, a -> b. "
+                            "See <https://example.com/claims> or <ops@example.com>.")
         r = self.stage(text)
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_invisible_only_section_is_refused(self):
+        # Reviewer P2 (cursor, 63d7113f): a zero-width space or &nbsp; is not content.
+        body = "Do insurers expose a status we can read, or do we only know what we sent?"
+        for filler in ("​", "&nbsp;", " "):
+            with self.subTest(filler=repr(filler)):
+                self.assertRefused(self.stage(GOOD.replace(body, filler)), "section `## Open questions` is empty")
 
     def test_empty_author_or_created_value_is_refused(self):
         # Reviewer-planted bypass (cursor, 2e603fc2): a bare key borrowed the next line.

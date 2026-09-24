@@ -42,7 +42,8 @@ task: <Mission Control task id, or "cli">
 ```
 
 Every section must have content. "None known" is content; a blank section is not.
-Plain markdown only: raw HTML (tags or comments) is refused.
+Plain prose only: code blocks (at any indent) and raw HTML (tags or comments) are refused;
+<https://...> links are fine.
 `Open questions` is where honest uncertainty goes — never invent answers to fill it.
 
 ## Step A — get the intent (first match wins)
@@ -97,9 +98,9 @@ is reviewing (the title and the staged path). The review's design-doc check will
 
 `python3 skills/capture-intent/tests/test_stage_intent.py` — 17 cases, stdlib only:
 the accepted intent is the doc the lookup finds; draft, missing frontmatter, missing or
-empty author/created, missing section, a section heading present only inside a code
-fence, an unclosed fence, ANY raw HTML (fail-closed: tags and comments can hide
-headings, and an allow-list of tags always had a gap), empty
+empty author/created, missing section, ANY code fence (16 variants: indent 0-3/tab,
+backtick/tilde, closed or not) and ANY raw HTML (fail-closed: four review rounds each found
+a new way to hide a heading, so nothing is stripped), empty or invisible-only
 section, missing title, a shadowing repo design doc, a HOME with a space (the pinned
 lookup cannot see it — reported as that, not as shadowing), and a drifted upstream
 lookup are each refused with nothing left in `~/.gstack`; and the fixture lookup

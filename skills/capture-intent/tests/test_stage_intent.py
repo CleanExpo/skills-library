@@ -102,12 +102,26 @@ class StageIntent(unittest.TestCase):
         text = head + "```\n## Open questions\nonly inside fence\n```\n"
         self.assertRefused(self.stage(text), "missing section `## Open questions`")
 
-    def test_open_questions_heading_only_in_pre_or_comment_is_refused(self):
-        # Reviewer-planted bypass (cursor, 2e603fc2): same class as the fence case.
+    def test_any_raw_html_is_refused(self):
+        # Reviewer-planted bypasses (cursor, 2e603fc2 and 7c9bf063): a heading hidden in
+        # <pre>, <!-- -->, <code>, <textarea>, <script>, <div> or an unclosed comment. Each
+        # allow-listed fix left a sibling gap, so any raw HTML now fails closed.
         head, _ = GOOD.split("## Open questions")
-        for wrapper in ("<pre>\n## Open questions\nhidden\n</pre>\n", "<!--\n## Open questions\nhidden\n-->\n"):
-            with self.subTest(wrapper=wrapper.splitlines()[0]):
-                self.assertRefused(self.stage(head + wrapper), "missing section `## Open questions`")
+        for wrapper in ("<pre>", "<!--", "<code>", "<textarea>", "<script>", "<div>", "</div>"):
+            with self.subTest(wrapper=wrapper):
+                text = head + f"{wrapper}\n## Open questions\nhidden\n"
+                self.assertRefused(self.stage(text), "raw HTML is not allowed")
+
+    def test_unclosed_code_fence_is_refused(self):
+        head, _ = GOOD.split("## Open questions")
+        self.assertRefused(self.stage(head + "```\n## Open questions\nhidden\n"), "unclosed code fence")
+
+    def test_angle_brackets_in_plain_prose_are_allowed(self):
+        # Fail-closed must not refuse ordinary text: "< 5 minutes", "a -> b", "x<5".
+        text = GOOD.replace("Each call costs about ten minutes.",
+                            "Each call costs < 10 minutes, x<5 per day, a -> b.")
+        r = self.stage(text)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_empty_author_or_created_value_is_refused(self):
         # Reviewer-planted bypass (cursor, 2e603fc2): a bare key borrowed the next line.

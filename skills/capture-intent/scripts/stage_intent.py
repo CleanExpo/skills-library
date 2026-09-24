@@ -14,6 +14,7 @@ Refuses (exit 1, nothing written) when:
   - `author:` or `created:` is missing from the frontmatter (playbook step 5),
   - any of the five playbook sections is missing or empty (headings inside fenced code
     blocks do not count as sections),
+  - a code fence is left unclosed, or the intent contains any raw HTML (fail closed),
   - the lookup snippet cannot be found in the CEO review skill (drift: fail, never guess).
 
 After writing, it RUNS the CEO review's own lookup snippet and requires it to print
@@ -63,12 +64,17 @@ def validate(text: str) -> str:
         if not re.search(rf"^{field}:[ \t]*\S", fm.group(1), re.M):
             fail(f"frontmatter is missing `{field}:` - the accepted record needs author and timestamp")
 
-    # Headings inside fenced code, <pre> blocks or HTML comments are content, not sections:
-    # blank them out first (keeping line count, so nothing else shifts).
+    # Headings inside fenced code are content, not sections: blank closed fences out first
+    # (keeping line count). An unclosed fence would hide everything after it - refuse it.
     blank = lambda m: "\n" * m.group(0).count("\n")
     unfenced = re.sub(r"^(```|~~~).*?^\1[^\n]*$", blank, text, flags=re.M | re.S)
-    unfenced = re.sub(r"<!--.*?-->", blank, unfenced, flags=re.S)
-    unfenced = re.sub(r"<pre\b.*?</pre\s*>", blank, unfenced, flags=re.S | re.I)
+    if re.search(r"^(```|~~~)", unfenced, re.M):
+        fail("unclosed code fence - close it so every section is visible")
+    # Fail closed on raw HTML. An intent is plain markdown; any tag or comment could hide a
+    # heading (<pre>, <code>, <div>, <!-- ...), and an allow-list of tags always has a gap.
+    html = re.search(r"<\s*[A-Za-z!/?][^\n]{0,40}", unfenced)
+    if html:
+        fail(f"raw HTML is not allowed in an intent (found {html.group(0)!r}) - use plain markdown")
 
     title = re.search(r"^# Intent:\s*(.+?)\s*$", unfenced, re.M)
     if not title:

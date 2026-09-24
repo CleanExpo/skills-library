@@ -38,7 +38,8 @@ check() {
     grep -Eq "^$kv" "$CONFIG" 2>/dev/null || { echo "FAIL: $CONFIG lacks '$kv'"; bad=1; }
   done
   for d in $CODEX_DENY; do
-    [ ! -e "$CODEX_SKILLS/$d" ] || { echo "FAIL: denied Codex skill present: $d"; bad=1; }
+    # -L too: [ -e ] is false for a dangling symlink, which would read as absent.
+    if [ -e "$CODEX_SKILLS/$d" ] || [ -L "$CODEX_SKILLS/$d" ]; then echo "FAIL: denied Codex skill present: $d"; bad=1; fi
   done
   [ "$bad" -eq 0 ] && echo "gstack OK: pin ${PIN:0:8}, $(echo "$have" | grep -c .) Claude skills, settings.json clean"
   return "$bad"

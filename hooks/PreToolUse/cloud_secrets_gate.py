@@ -205,7 +205,7 @@ CLI_ALLOW: dict[str, frozenset[str]] = {
     # environment or mount a credential store.
     "docker":    frozenset({"--version", "version", "ps", "images", "build",
                             "pull", "push", "start", "stop", "rm", "rmi",
-                            "stats", "system", "volume", "network"}),
+                            "stats", "system", "volume", "network", "buildx"}),
     "gh":        frozenset({"--version", "auth", "repo", "pr", "issue", "run", "api",
                             "release", "workflow", "browse", "status", "search",
                             "label", "cache", "ruleset", "project", "gist"}),
@@ -603,6 +603,9 @@ def _segments(command: str) -> list[list[str]]:
     """Split a command into argv segments across the usual shell separators."""
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        # shlex ends a word at `#`; bash does not (`nixpkgs#awscli` is one word). Off, so
+        # nothing after a mid-word `#` is dropped unjudged (review of d8e18db).
+        lexer.commenters = ""
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
@@ -646,6 +649,8 @@ CLI_ALIASES = {
     "podman": "docker", "nerdctl": "docker",
 }
 _EXE_SUFFIX = re.compile(r"\.(?:exe|cmd|bat|ps1)$", re.IGNORECASE)
+_REGISTRY_PREFIX = re.compile(r"^(?:npm|jsr|pypi|pkg|github|gh|nixpkgs|flake):")
+_PLUGIN_BINARY = re.compile(r"(kubectl|docker|podman|nerdctl|gh)[-_]([a-z][a-z0-9_-]*)")
 
 
 def _canon(word: str) -> list[str]:
@@ -655,14 +660,27 @@ def _canon(word: str) -> list[str]:
     alias table alone missed): path -> basename, `pkg@1.2` -> `pkg`, Windows
     `aws.exe` / `aws.cmd` -> `aws`, then the alias table.
     """
-    bare = word.rsplit("@", 1)[0] if "@" in word[1:] else word
     # Case-folded: macOS and Windows file systems are case-insensitive, so `AWS`,
     # `Aws.CMD` and `aws` run the same binary (review of ac79885). Backslash paths
     # are Windows paths.
-    bare = bare.replace("\\", "/").lower()
+    w = word.replace("\\", "/").lower()
+    # A package reference names the CLI after its registry or flake prefix:
+    # `nixpkgs#awscli`, `npm:aws-cli`, `jsr:x`, `pypi:awscli` (review of d8e18db).
+    w = w.rsplit("#", 1)[-1]
+    w = _REGISTRY_PREFIX.sub("", w)
+    bare = w.rsplit("@", 1)[0] if "@" in w[1:] else w
     name = _EXE_SUFFIX.sub("", Path(bare).name)
     alias = CLI_ALIASES.get(bare) or CLI_ALIASES.get(name)
-    return alias.split() if alias else [name]
+    if alias:
+        return alias.split()
+    # Plugin binaries: kubectl (krew), docker and gh install subcommands as their own
+    # executables, `kubectl-view-secret`, `docker-compose`, `podman-compose`, `gh-foo`.
+    # They are the CLI running that subcommand, so judge them as `<cli> <plugin>`.
+    m = _PLUGIN_BINARY.fullmatch(name)
+    if m:
+        head = CLI_ALIASES.get(m.group(1), m.group(1)).split()
+        return head + [m.group(2).replace("_", "-")]
+    return [name]
 
 
 def _is_assignment(tok: str) -> bool:

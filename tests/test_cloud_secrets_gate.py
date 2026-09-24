@@ -323,6 +323,24 @@ CASES = [
      {"command": "command -V kubectl"}),
     (2, "command aws still runs aws", "Bash",
      {"command": "command aws sts get-session-token"}),
+    (2, "podman-compose config", "Bash",
+     {"command": "podman-compose config"}),
+    (2, "PODMAN-COMPOSE.exe config", "Bash",
+     {"command": "PODMAN-COMPOSE.exe config"}),
+    (2, "krew plugin binary kubectl-view-secret", "Bash",
+     {"command": "kubectl-view-secret default/mysecret"}),
+    (2, "krew plugin binary kubectl_view_secret", "Bash",
+     {"command": "kubectl_view_secret default/mysecret"}),
+    (2, "nix flake attribute awscli", "Bash",
+     {"command": "nix run nixpkgs#awscli -- sts get-session-token"}),
+    (2, "nix flake attribute gh", "Bash",
+     {"command": "nix run nixpkgs#gh -- auth token"}),
+    (2, "deno npm: specifier", "Bash",
+     {"command": "deno run -A npm:aws-cli sts get-session-token"}),
+    (0, "docker-buildx is an ordinary plugin read", "Bash",
+     {"command": "docker-buildx ls"}),
+    (0, "nix run of an unrelated package", "Bash",
+     {"command": "nix run nixpkgs#hello"}),
     (0, "a heredoc-style script using a variable named op", "Bash",
      {"command": "python3 -c \"op = 1; print(op)\""}),
     (0, "wrapped allowed read", "Bash",
@@ -456,7 +474,7 @@ _VENDOR = ("railway", "doctl", "flyctl", "fly", "vercel", "heroku", "supabase",
            "wrangler", "op", "aws", "kubectl", "docker", "gh", "docker-compose",
            "python3", "npx", "uvx", "compose", "podman", "nerdctl", "aws.exe", "aws.cmd",
            "docker-compose.exe", "kubectl.exe", "AWS", "Aws.CMD", "GH", "KUBECTL",
-           "PODMAN")
+           "PODMAN", "podman-compose", "kubectl-view-secret", "nix", "deno")
 CASES += [
     (2, f"wrapped: {label}", "Bash", {"command": f"bash -c '{ti['command']}'"})
     for expect, label, tool, ti in list(CASES)

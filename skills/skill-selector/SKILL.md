@@ -1,13 +1,13 @@
 ---
 name: skill-selector
-description: The skill library's check-out / check-in loop. Use BEFORE any multi-step task when the right skills are not obvious, and whenever a task needs a skill that is not installed. Search first (skill_shelf.mjs find), pull only what the task earns (checkout from the vault, or pull a reviewed outside repo into it), use it, then check it in when the task is done. Never read the 346-skill catalog in the main context.
+description: The skill library's check-out / check-in loop. Use BEFORE any multi-step task when the right skills are not obvious, and whenever a task needs a skill that is not installed. Search first (skill_shelf.mjs find), pull only what the task earns (checkout from the vault, or pull a reviewed outside repo into it), use it, then check it in when the task is done. Never read the full skill catalog in the main context.
 argument-hint: "<the task in plain language>"
 allowed-tools: Read, Grep, Agent, Bash(node *skill_shelf.mjs *)
 ---
 
 # skill-selector — search, pull, use, check in
 
-**The problem.** The library holds ~346 skills. Reading the catalog to pick one costs more
+**The problem.** The library holds several hundred skills (`ls skills | wc -l` for today's count). Reading the catalog to pick one costs more
 than most tasks. Skills loaded "just in case" fill the working context with rules the task
 never needed. And a skill installed for one job stays installed for every job after it.
 

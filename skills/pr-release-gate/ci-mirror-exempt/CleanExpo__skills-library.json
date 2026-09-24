@@ -12,6 +12,13 @@
       "job": "installer",
       "step": "Install zsh (estate-sync.sh is zsh, not bash)",
       "reason": "The same Ubuntu provisioning step as the estate-checks entry above, in a second workflow: `sudo apt-get install -y -qq zsh`, which fails on macOS with 'sudo: apt-get: command not found' (mirror run on 88d7360, 24/09/2026). It provisions zsh and tests nothing; /bin/zsh (zsh 5.9) is present here, so the installer job's following steps run against a real zsh. NOT a known gap."
+    },
+    {
+      "workflow": "enforcement-loop.yml",
+      "job": "estate-sync-windows",
+      "step": "RED — archived PowerShell path fails the behavioural gate",
+      "reason": "Windows-only by construction, not by missing tooling. pwsh 7.6.6 IS installed here and ran this step (24/09/2026, head 25e4c39): its assertions expect t10/t12 to fail through the archived estate-sync.ps1, but test_estate_sync.py only drives the PowerShell script when os.name == 'nt' (lines 109 and 536: powershell.exe -File, with git.cmd wrappers at line 299). On macOS the same tests drive the zsh script, so they pass and the RED assertion cannot hold. GitHub's windows-latest runner executes this step on every PR and still fails it if the red is lost. The GREEN step in the same job runs here unexempted.",
+      "test_gap": true
     }
   ],
   "_withdrawn": [
@@ -21,7 +28,7 @@
     },
     {
       "step": "Assert PowerShell is present / RED — archived PowerShell path",
-      "why_withdrawn": "Withdrawn 24/09/2026: PowerShell 7.6.6 is now installed on this MacBook at ~/.local/bin/pwsh (Microsoft's osx-arm64 release, sha256-verified), and ci_mirror.py runs `shell: pwsh` steps with pwsh the way GitHub's runner does. Both steps now run locally; the known gap is closed rather than recorded."
+      "why_withdrawn": "Withdrawn 24/09/2026: PowerShell 7.6.6 is now installed on this MacBook at ~/.local/bin/pwsh (Microsoft's osx-arm64 release, sha256-verified), and ci_mirror.py runs `shell: pwsh` steps with pwsh the way GitHub's runner does. Both steps now run locally; the known gap is closed rather than recorded. The RED step was later re-exempted on narrower grounds (it needs os.name == 'nt', not just pwsh); see its entry."
     }
   ]
 }

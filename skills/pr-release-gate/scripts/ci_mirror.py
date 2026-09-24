@@ -435,7 +435,9 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
            "GITHUB_REPOSITORY_OWNER": ctx.values["github.repository"].split("/")[0],
            "GITHUB_ACTOR": ctx.values["github.actor"], "GITHUB_REF": ctx.values["github.ref"],
            "GITHUB_SERVER_URL": "https://github.com", "GITHUB_RUN_ID": "0",
-           "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1"}
+           "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1",
+           # a step that runs a mirror (the release gate's own tests do) is part of THIS run
+           "CI_MIRROR_NESTED": "1"}
     env.update({k: str(v) for k, v in files.items()})
     return env
 
@@ -650,11 +652,17 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
 def main() -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     lock = open(STATE / ".mirror.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print("ci_mirror: another mirror run holds the lock; waiting for it to finish", flush=True)
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    # A mirror started by one of this mirror's own steps must not wait for the lock its
+    # parent holds: on 24/09/2026 the release gate's tests did exactly that and the suite
+    # step deadlocked until its 900s timeout.
+    if os.environ.get("CI_MIRROR_NESTED") == "1":
+        print("ci_mirror: nested inside a running mirror; not taking the lock", flush=True)
+    else:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("ci_mirror: another mirror run holds the lock; waiting for it to finish", flush=True)
+            fcntl.flock(lock, fcntl.LOCK_EX)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo", default=".")
     ap.add_argument("--base", default="origin/main")

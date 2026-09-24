@@ -59,5 +59,39 @@ class PwshStepTests(unittest.TestCase):
         self.assertEqual(self._run("& pwsh -NoProfile -Command 'exit 3'"), "FAIL")
 
 
+class NestedLockTests(unittest.TestCase):
+    """A mirror run by a step of a running mirror must not wait for its parent's lock."""
+
+    def _help_returns(self, nested):
+        import fcntl, os, subprocess, tempfile
+        home = Path(tempfile.mkdtemp())
+        state = home / ".local" / "state" / "pr-release-gate" / "ci-mirror"
+        state.mkdir(parents=True)
+        held = open(state / ".mirror.lock", "w")
+        fcntl.flock(held, fcntl.LOCK_EX)  # the parent run
+        import yaml  # a fake HOME hides user site-packages, so hand the child yaml's path
+        env = dict(os.environ, HOME=str(home),
+                   PYTHONPATH=str(Path(yaml.__file__).resolve().parent.parent))
+        env.pop("CI_MIRROR_NESTED", None)
+        if nested:
+            env["CI_MIRROR_NESTED"] = "1"
+        try:
+            r = subprocess.run([sys.executable, str(SCRIPTS / "ci_mirror.py"), "--help"],
+                               env=env, capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            return False
+        finally:
+            held.close()
+        # a crash before the lock would also "return"; only a real --help counts
+        self.assertIn("usage:", r.stdout, r.stderr[-500:])
+        return True
+
+    def test_a_nested_run_does_not_wait_for_the_parent_lock(self):
+        self.assertTrue(self._help_returns(nested=True))
+
+    def test_an_unrelated_run_still_waits_for_the_lock(self):
+        self.assertFalse(self._help_returns(nested=False))
+
+
 if __name__ == "__main__":
     unittest.main()

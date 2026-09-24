@@ -58,6 +58,14 @@ if [ -f "$DEST/skills/enforcement-loop/install/install-enforcement-loop.py" ]; t
     echo "note: enforcement-loop install skipped (see message above)"
 fi
 
+# gstack (garrytan/gstack) at one pinned, reviewed commit, curated to an allowlist, for
+# Claude Code and Codex. Its setup links are machine-absolute and gitignored, so this is
+# what puts them on a fresh machine. Never touches settings.json (proven 2026-09-24).
+if [ -f "$DEST/skills/adopt-gstack/install/install-gstack.sh" ]; then
+  bash "$DEST/skills/adopt-gstack/install/install-gstack.sh" || \
+    echo "note: gstack install skipped (see message above)"
+fi
+
 # Exact-SHA PR release gate — tests plus independent second-agent review must
 # exist before any agent can push a branch or open/ready/merge a PR.
 if [ -f "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py" ]; then

@@ -111,6 +111,12 @@ skills/deprecated/
 skills/in-progress/
 # nested third-party git clone (garrytan/gstack) — must not sync as a gitlink
 skills/gstack/
+# gstack's own setup links, created per machine by skills/adopt-gstack/install/install-gstack.sh
+# into ~/Developer/gstack-pinned. Machine-absolute symlinks, so they must never sync; the
+# installer (which does sync) recreates them. No trailing slash: skills/gstack is a SYMLINK.
+skills/gstack
+skills/gstack-*
+skills/_gstack-command
 # senior-harness is a SYMLINK to its canonical checkout, deliberately, and must never be
 # vendored here. setup_driver.py resolves CANONICAL_REPO_ROOT from its own __file__ and
 # imports app.server.* from that root; only the canonical layout satisfies it. Tracking real

@@ -165,7 +165,8 @@ def main(argv: list[str]) -> int:
             fail(f"CEO review lookup picked a different doc ({found[18:]}): a newer DESIGN.md or "
                  "docs/designs/*.md in the repo shadows the staged intent.")
         fail(f"CEO review lookup cannot see files under {dest_dir} (it printed: {found!r}). "
-             "The pinned lookup does not quote its paths, so a HOME containing a space breaks it; "
+             "The pinned lookup does not quote its paths, so under macOS bash 3.2 a HOME containing a "
+             "space breaks it; "
              "the CEO review would not read this intent either.")
     print(f"STAGED: {dest}")
     print(found)

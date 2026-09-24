@@ -868,9 +868,38 @@ _EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>]+")
 _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 
 
+# Round 15: a vendor name that is the ARGUMENT of a verb runs nothing
+# (`cp compose /tmp/x`, `pip install awscli boto3`, `brew install jq
+# docker-compose`). Inside one command (text between separators), a name
+# after one of these verbs is skipped, unless a launcher comes between them
+# (`rsync -e 'ssh host gh auth token'`). Unknown verbs are still judged, so a
+# verb missing from this list over-blocks; it never lets a printer through.
+_ARG_ONLY = {"cp", "mv", "mkdir", "rmdir", "ls", "rm", "touch", "ln", "rsync", "scp",
+             "stat", "file", "du", "chmod", "chown", "which", "type", "whereis",
+             "install", "uninstall", "add", "remove", "upgrade", "info", "search"}
+_RELAUNCH = _WRAPPERS | {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "xargs",
+                         "ssh", "watch", "-c", "-e", "-exec", "-execdir"}
+_CHUNK_SPLIT = re.compile(r"[;|&()`\n]+|\$\(")
+
+
 def _embedded_in(text: str) -> str | None:
-    words = [w for w in _EMBED_SPLIT.split(text) if w]
+    for chunk in _CHUNK_SPLIT.split(text):
+        reason = _embedded_words([w for w in _EMBED_SPLIT.split(chunk) if w])
+        if reason:
+            return reason
+    return None
+
+
+def _embedded_words(words: list[str]) -> str | None:
+    as_argument = False
     for i, w in enumerate(words):
+        base = Path(w).name
+        if base in _RELAUNCH:
+            as_argument = False
+        elif base in _ARG_ONLY:
+            as_argument = True
+        if as_argument:
+            continue
         # after `-m` the word is a Python module path; its top-level package runs
         canon = _canon(w.split(".", 1)[0] if i and words[i - 1] == "-m" else w)
         name = canon[0]

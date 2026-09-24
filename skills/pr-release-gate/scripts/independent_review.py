@@ -225,6 +225,22 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
 CURSOR_TIMEOUT_S = 2400
 
 
+def _shell_run_facts(base: str, head: str, reviewer: str) -> str:
+    """The run's facts, appended LAST so they override the brief (25/09/2026: a brief whose
+    top still carried round 1's base cost two reports, and one naming an --out path it never
+    gave cost a Codex round). The API lanes get the same from _report_instruction."""
+    return f"""
+
+════════ RUN FACTS — THESE OVERRIDE ANY SHA, AGENT OR REPORT PATH ABOVE ════════
+base_sha: {base}
+head_sha: {head}
+reviewer_agent: {reviewer}
+Write the report as `reviewer-report.json` at the root of your current working directory.
+The runner collects it from there. There is no other location; do not ask for one.
+Any other base, head, reviewer name or report path in the brief above is stale.
+"""
+
+
 def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
     exe = which("cursor-agent") or (
         str(Path.home() / ".local/bin/cursor-agent")
@@ -233,7 +249,8 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
         return False, "cursor-agent not on PATH"
     try:
         proc = subprocess.run(
-            [exe, "--print", "--force", "--output-format", "text", brief],
+            [exe, "--print", "--force", "--output-format", "text",
+             brief + _shell_run_facts(base, head, "cursor")],
             cwd=str(workdir), text=True, stdin=subprocess.DEVNULL,
             capture_output=True, timeout=CURSOR_TIMEOUT_S,
         )
@@ -305,7 +322,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     try:
         proc = subprocess.run(
             cmd,
-            input=brief, cwd=str(workdir), text=True,
+            input=brief + _shell_run_facts(base, head, "codex"), cwd=str(workdir), text=True,
             capture_output=True, timeout=3600,
         )
     except subprocess.TimeoutExpired:

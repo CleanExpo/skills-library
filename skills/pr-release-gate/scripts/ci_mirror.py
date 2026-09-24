@@ -140,7 +140,9 @@ class Ctx:
             "github.event.pull_request.head.ref": branch,
             "github.event.pull_request.base.ref": base_branch, "runner.os": "macOS",
             "runner.environment": "self-hosted",  # this Mac is one; github-hosted steps skip
-            "runner.temp": tempfile.mkdtemp(prefix="ci-mirror-runner-temp-"),  # per run, like a job "github.repository_owner": "CleanExpo",
+            # runner.temp is fresh per run, as each GitHub job's is
+            "runner.temp": tempfile.mkdtemp(prefix="ci-mirror-runner-temp-"),
+            "github.repository_owner": "CleanExpo",
         }
         slug = repo_slug(root).replace("__", "/")
         self.values.update({"github.repository": slug, "github.actor": "local-mirror",

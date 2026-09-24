@@ -93,6 +93,18 @@ class RunnerEnvironmentTests(unittest.TestCase):
         self.assertFalse(ctx.condition("runner.environment == 'github-hosted'"))
         self.assertTrue(ctx.condition("runner.environment == 'self-hosted'"))
 
+    def test_the_context_keeps_every_value_workflows_can_read(self):
+        # round 28: a comment placed mid-line silently dropped github.repository_owner
+        import tempfile
+        ctx = mirror.Ctx(Path(tempfile.mkdtemp()), "b", "h", "br", "main")
+        for key in ("github.event_name", "github.sha", "github.head_ref", "github.base_ref",
+                    "github.ref", "github.workspace", "github.event.pull_request.base.sha",
+                    "github.event.pull_request.head.sha", "github.event.pull_request.head.ref",
+                    "github.event.pull_request.base.ref", "runner.os", "runner.environment",
+                    "runner.temp", "github.repository_owner"):
+            self.assertIn(key, ctx.values)
+        self.assertEqual(ctx.values["github.repository_owner"], "CleanExpo")
+
 
 class SelfHostedPythonStepTests(unittest.TestCase):
     """The workflows' own Python steps, read from the YAML and run (round 27, P1)."""
@@ -111,13 +123,44 @@ class SelfHostedPythonStepTests(unittest.TestCase):
             setup = [s for s in self._steps(wf) if "setup-python" in str(s.get("uses", ""))]
             self.assertEqual([s.get("if") for s in setup], ["runner.environment == 'github-hosted'"], wf.name)
 
+    @staticmethod
+    def _other_python():
+        import os, shutil, subprocess
+        return next((p for p in ("/usr/bin/python3", shutil.which("python3.9"), shutil.which("python3.12"))
+                     if p and os.path.exists(p)
+                     and subprocess.run([p, "-c", "import sys; exit(sys.version_info[:2] == (3, 11))"]).returncode == 0),
+                    None)
+
+    def test_a_python311_that_is_really_another_version_stops_the_job(self):
+        # round 28: with --clear alone, deleting the version assertion left every test green
+        import os, subprocess, tempfile
+        other = self._other_python()
+        if not other:
+            self.skipTest("needs a python that is not 3.11")
+        for wf in self.WORKFLOWS:
+            step = next(s for s in self._steps(wf) if s.get("name") == "Python 3.11 without sudo (self-hosted)")
+            temp = Path(tempfile.mkdtemp())
+            shim = temp / "shim"
+            shim.mkdir()
+            # A python3.11 on PATH that is not 3.11. A wrapper, not a symlink: macOS's
+            # /usr/bin/python3 picks its tool by the name it is called with, so a link named
+            # python3.11 finds a real 3.11 and the control could not go red.
+            real = subprocess.run([other, "-c", "import sys; print(sys.executable)"],
+                                  capture_output=True, text=True).stdout.strip()
+            (shim / "python3.11").write_text(f'#!/bin/sh\nexec "{real}" "$@"\n')
+            (shim / "python3.11").chmod(0o755)
+            gh_path = temp / "GITHUB_PATH"
+            gh_path.write_text("")
+            r = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=f"{shim}:{os.environ['PATH']}",
+                                        RUNNER_TEMP=str(temp), GITHUB_PATH=str(gh_path)))
+            self.assertNotEqual(r.returncode, 0, f"{wf.name} accepted a non-3.11 python")
+            self.assertEqual(gh_path.read_text(), "", f"{wf.name} put a non-3.11 python on PATH")
+
     def test_a_leftover_venv_of_another_python_is_replaced_or_refused(self):
         import os, shutil, subprocess, tempfile
         py311 = shutil.which("python3.11")
-        other = next((p for p in ("/usr/bin/python3", shutil.which("python3.9"), shutil.which("python3.12"))
-                      if p and os.path.exists(p)
-                      and subprocess.run([p, "-c", "import sys; exit(sys.version_info[:2] == (3, 11))"]).returncode == 0),
-                     None)
+        other = self._other_python()
         if not (py311 and other):
             self.skipTest("needs python3.11 and one other python")
         for wf in self.WORKFLOWS:

@@ -21,12 +21,14 @@ SCRIPT = HERE.parent / "scripts" / "stage_intent.py"
 FIXTURES = HERE / "fixtures"
 GOOD = (FIXTURES / "accepted-intent.md").read_text()
 LOOKUP = FIXTURES / "ceo-lookup.md"
-PINNED = Path("/Users/phill-mac/Developer/gstack-pinned/plan-ceo-review/SKILL.md")
+PINNED = Path(os.path.expanduser("~/.claude/skills/gstack-plan-ceo-review/SKILL.md")).resolve()
 
 
 class StageIntent(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        # Space-free base: an ambient TMPDIR with a space would break the upstream lookup
+        # for reasons unrelated to the case under test (that case has its own test).
+        self.tmp = tempfile.TemporaryDirectory(dir="/tmp" if os.path.isdir("/tmp") else None)
         root = Path(self.tmp.name)
         self.home = root / "home"
         self.home.mkdir()
@@ -39,10 +41,10 @@ class StageIntent(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def stage(self, text: str, lookup: Path = LOOKUP):
+    def stage(self, text: str, lookup: Path = LOOKUP, home: Path | None = None):
         src = Path(self.tmp.name) / "intent.md"
         src.write_text(text)
-        env = {**os.environ, "HOME": str(self.home)}
+        env = {**os.environ, "HOME": str(home or self.home)}
         return subprocess.run(
             [sys.executable, str(SCRIPT), str(src), "--repo", str(self.repo), "--lookup-from", str(lookup)],
             capture_output=True, text=True, env=env,
@@ -91,7 +93,28 @@ class StageIntent(unittest.TestCase):
         shadow.write_text("# someone else's design\n")
         future = time.time() + 3600
         os.utime(shadow, (future, future))
-        self.assertRefused(self.stage(GOOD), "did not pick up the staged intent")
+        self.assertRefused(self.stage(GOOD), "shadows the staged intent")
+
+    def test_section_heading_only_inside_a_code_fence_is_refused(self):
+        # Reviewer-planted bypass (cursor, 2cedfaf4): the real Open questions section is
+        # missing; its heading appears only inside a fenced block under Constraints.
+        head, _ = GOOD.split("## Open questions")
+        text = head + "```\n## Open questions\nonly inside fence\n```\n"
+        self.assertRefused(self.stage(text), "missing section `## Open questions`")
+
+    def test_missing_author_is_refused(self):
+        text = "\n".join(l for l in GOOD.splitlines() if not l.startswith("author:")) + "\n"
+        self.assertRefused(self.stage(text), "missing `author:`")
+
+    def test_home_with_a_space_is_refused_honestly_and_leaves_nothing(self):
+        spaced = Path(self.tmp.name) / "user home"
+        spaced.mkdir()
+        r = self.stage(GOOD, home=spaced)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("cannot see files under", r.stderr)
+        self.assertNotIn("shadows", r.stderr)
+        self.assertEqual(list((spaced / ".gstack").rglob("*.md")) if (spaced / ".gstack").exists() else [], [])
+        self.assertFalse((spaced / ".gstack/projects/demo-repo").exists(), "empty project dir left behind")
 
     def test_lookup_snippet_drift_is_refused(self):
         drifted = Path(self.tmp.name) / "drifted.md"

@@ -11,7 +11,9 @@ review computes.
 
 Refuses (exit 1, nothing written) when:
   - the intent is not `status: accepted` (the originator has not corrected and signed it),
-  - any of the five playbook sections is missing or empty,
+  - `author:` or `created:` is missing from the frontmatter (playbook step 5),
+  - any of the five playbook sections is missing or empty (headings inside fenced code
+    blocks do not count as sections),
   - the lookup snippet cannot be found in the CEO review skill (drift: fail, never guess).
 
 After writing, it RUNS the CEO review's own lookup snippet and requires it to print
@@ -55,16 +57,24 @@ def validate(text: str) -> str:
     status = re.search(r"^status:\s*(\S+)", fm.group(1), re.M) if fm else None
     if not status or status.group(1).lower() != "accepted":
         fail("intent is not `status: accepted` - the originator must correct and accept it first")
+    # Playbook step 5: author and timestamp join the record.
+    for field in ("author", "created"):
+        if not re.search(rf"^{field}:\s*\S", fm.group(1), re.M):
+            fail(f"frontmatter is missing `{field}:` - the accepted record needs author and timestamp")
 
-    title = re.search(r"^# Intent:\s*(.+?)\s*$", text, re.M)
+    # Headings inside fenced code blocks are content, not sections: blank them out first.
+    unfenced = re.sub(r"^(```|~~~).*?^\1[^\n]*$", lambda m: "\n" * m.group(0).count("\n"),
+                      text, flags=re.M | re.S)
+
+    title = re.search(r"^# Intent:\s*(.+?)\s*$", unfenced, re.M)
     if not title:
         fail("missing title line `# Intent: <title>`")
 
-    headings = list(re.finditer(r"^## (.+?)\s*$", text, re.M))
+    headings = list(re.finditer(r"^## (.+?)\s*$", unfenced, re.M))
     bodies = {}
     for i, h in enumerate(headings):
-        end = headings[i + 1].start() if i + 1 < len(headings) else len(text)
-        bodies[h.group(1).strip().lower()] = text[h.end():end].strip()
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(unfenced)
+        bodies[h.group(1).strip().lower()] = unfenced[h.end():end].strip()
     for name in SECTIONS:
         body = bodies.get(name.lower())
         if body is None:
@@ -125,8 +135,16 @@ def main(argv: list[str]) -> int:
     found = run_bash(snippet, repo)
     if found != f"Design doc found: {dest}":
         dest.unlink()
-        fail(f"CEO review lookup did not pick up the staged intent (it printed: {found!r}). "
-             "A newer DESIGN.md or docs/designs/*.md in the repo shadows it.")
+        try:
+            dest_dir.rmdir()  # only succeeds if this run left it empty
+        except OSError:
+            pass
+        if found.startswith("Design doc found: "):
+            fail(f"CEO review lookup picked a different doc ({found[18:]}): a newer DESIGN.md or "
+                 "docs/designs/*.md in the repo shadows the staged intent.")
+        fail(f"CEO review lookup cannot see files under {dest_dir} (it printed: {found!r}). "
+             "The pinned lookup does not quote its paths, so a HOME containing a space breaks it; "
+             "the CEO review would not read this intent either.")
     print(f"STAGED: {dest}")
     print(found)
     return 0

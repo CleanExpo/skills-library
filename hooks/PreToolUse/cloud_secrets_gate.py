@@ -876,15 +876,16 @@ def _embedded_in(text: str) -> str | None:
         name = canon[0]
         if name not in CLI_ALLOW:
             continue
-        if len(canon) > 1:
-            reason = cli_reason(canon + words[i + 1:i + 12])
-            if reason:
-                return reason + " (found inside the command, not at its start)"
-            continue
+        # A spelling that expands (compose -> docker compose, kubectl-view-secret
+        # -> kubectl view-secret) already carries its subcommand, but it still
+        # needs an argument after it: `mkdir compose` and `brew install
+        # docker-compose` name the tool, they do not run it (review round 14).
         rest = _positional(words[i + 1:])
-        if not rest or not _INVOCATION_WORD.fullmatch(rest[0]):
+        if not rest:
+            continue
+        if len(canon) == 1 and not _INVOCATION_WORD.fullmatch(rest[0]):
             continue  # prose, not an invocation
-        reason = cli_reason([name] + words[i + 1:i + 12])
+        reason = cli_reason(canon + words[i + 1:i + 12])
         if reason:
             return reason + " (found inside the command, not at its start)"
     return None

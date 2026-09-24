@@ -231,6 +231,14 @@ CASES = [
      {"command": "bash -c 'doctl registry docker-config'"}),
     (2, "wrapped vercel pull", "Bash",
      {"command": "bash -c 'vercel pull'"}),
+    (2, "wrapped aws service not in any list", "Bash",
+     {"command": "bash -c 'aws lightsail get-instance-access-details --instance-name x'"}),
+    (2, "wrapped aws codeartifact token", "Bash",
+     {"command": "bash -c 'aws codeartifact get-authorization-token'"}),
+    (2, "wrapped kubectl plugin view-secret", "Bash",
+     {"command": "bash -c 'kubectl view-secret x'"}),
+    (2, "wrapped kubectl plugin oidc-login", "Bash",
+     {"command": "bash -c 'kubectl oidc-login get-token'"}),
     (0, "a heredoc-style script using a variable named op", "Bash",
      {"command": "python3 -c \"op = 1; print(op)\""}),
     (0, "wrapped allowed read", "Bash",
@@ -355,6 +363,18 @@ CASES = [
     # --- the gate's own failure mode ---------------------------------------
     (2, "a malformed payload", None, None),
     (2, "a payload that is a list, not an object", "__LIST__", None),
+]
+
+
+# Property, not a list: anything refused bare must be refused one wrapper deep. Rounds
+# 5-7 of the review each found a form that held bare and walked through `bash -c`.
+_VENDOR = ("railway", "doctl", "flyctl", "fly", "vercel", "heroku", "supabase",
+           "wrangler", "op", "aws", "kubectl", "docker", "gh")
+CASES += [
+    (2, f"wrapped: {label}", "Bash", {"command": f"bash -c '{ti['command']}'"})
+    for expect, label, tool, ti in list(CASES)
+    if expect == 2 and tool == "Bash" and "'" not in ti["command"]
+    and ti["command"].split()[0] in _VENDOR
 ]
 
 

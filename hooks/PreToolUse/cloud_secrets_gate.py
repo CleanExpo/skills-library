@@ -747,10 +747,8 @@ CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
 # hand-kept DENY list for those positions drifts from the first layer: six forms the
 # first layer refused were missing from it.
 #
-# So there is one policy. Wherever the text names a vendor CLI followed by one of
-# that CLI's REAL subcommands, the words from there are judged by cli_reason itself.
-# Requiring a real subcommand is what keeps prose out: `op = x` in a heredoc is not an
-# invocation of 1Password. Segments whose command only prints or searches text (echo,
+# So there is one policy. Wherever the text names a vendor CLI followed by a
+# command-shaped word, the words from there are judged by cli_reason itself. Segments whose command only prints or searches text (echo,
 # printf, git, grep, rg) are skipped unless they contain a command substitution.
 #
 # THREAT MODEL, stated so no one reads more into this file than it gives: the gate
@@ -758,47 +756,12 @@ CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
 # sets out to evade it (string concatenation, base64, a script written to disk and
 # then run). That is a conduct breach, visible in the transcript, and out of scope
 # for any name-based check.
-REAL_SUBCOMMANDS: dict[str, frozenset[str]] = {
-    "gh": frozenset("auth secret variable api pr issue run repo release workflow browse "
-                    "status search label cache ruleset project gist codespace extension "
-                    "alias config ssh-key gpg-key org attestation".split()),
-    "railway": frozenset("variables logs run shell connect up deploy link init login logout "
-                         "whoami list status docs service environment domain volume "
-                         "redeploy down open add ssh".split()),
-    "vercel": frozenset("env logs pull deploy dev build inspect list ls whoami teams projects "
-                        "domains dns certs secrets alias promote rollback redeploy remove rm "
-                        "link login logout git integration blob switch".split()),
-    "doctl": frozenset("apps databases kubernetes registry compute account auth projects "
-                       "regions balance billing-history invoice serverless vpcs monitoring "
-                       "spaces".split()),
-    "flyctl": frozenset("auth secrets ssh logs config status apps platform deploy launch "
-                        "machine machines postgres proxy console sftp volumes ips certs scale "
-                        "releases orgs tokens wireguard redis mysql doctor version".split()),
-    "heroku": frozenset("config auth logs run apps ps releases pg addons access domains git "
-                        "login keys redis container buildpacks certs features labs maintenance "
-                        "pipelines spaces webhooks authorizations clients sessions local".split()),
-    "supabase": frozenset("status start stop secrets projects functions gen db link migration "
-                          "init login logout orgs branches inspect storage sso domains "
-                          "postgres-config snippets services test seed bootstrap backups "
-                          "encryption ssl-enforcement".split()),
-    "wrangler": frozenset("secret tail whoami deployments dev deploy publish kv r2 d1 pages "
-                          "login logout init generate secrets-store versions rollback queues "
-                          "vectorize hyperdrive types".split()),
-    "op": frozenset("item read inject run document account vault user whoami signin signout "
-                    "connect events-api group plugin service-account".split()),
-    "aws": frozenset("sts ec2 s3 s3api iam ecr rds secretsmanager ssm logs kms lambda "
-                     "cloudformation configure sso sqs sns dynamodb eks ecs cloudwatch route53 "
-                     "elasticbeanstalk apigateway cognito-idp codecommit codebuild ses sesv2 "
-                     "athena glue".split()),
-    "kubectl": frozenset("describe logs exec cluster-info config get apply delete rollout top "
-                         "version port-forward proxy cp create edit run attach debug auth "
-                         "api-resources explain label annotate scale patch set events".split()),
-    "docker": frozenset("logs exec inspect compose secret run cp ps images build pull push "
-                        "start stop rm rmi stats system volume network login logout save "
-                        "export commit container image context config swarm service stack "
-                        "buildx info top attach history tag".split()),
-}
-REAL_SUBCOMMANDS["fly"] = REAL_SUBCOMMANDS["flyctl"]
+# Round 7 showed a vocabulary of "real" subcommands is a third list that drifts: aws
+# has hundreds of services (lightsail, codeartifact, redshift...) and kubectl takes
+# plugins (view-secret, oidc-login). So nothing is enumerated. Any command-shaped
+# word after a vendor CLI name is treated as an invocation and judged by cli_reason;
+# only punctuation, capitals and assignments (`op = 1`) read as prose.
+_INVOCATION_WORD = re.compile(r"[a-z][a-z0-9-]*(?::[a-z0-9-]+)?")
 _EMBED_SPLIT = re.compile(r"[\s\"'`,;|&(){}\[\]$<>]+")
 _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 
@@ -807,11 +770,10 @@ def _embedded_in(text: str) -> str | None:
     words = [w for w in _EMBED_SPLIT.split(text) if w]
     for i, w in enumerate(words):
         name = Path(w).name.rsplit("@", 1)[0] if "@" in w[1:] else Path(w).name
-        vocab = REAL_SUBCOMMANDS.get(name)
-        if not vocab:
+        if name not in CLI_ALLOW:
             continue
         rest = [x for x in words[i + 1:] if not x.startswith("-")]
-        if not rest or rest[0].split(":", 1)[0] not in vocab:
+        if not rest or not _INVOCATION_WORD.fullmatch(rest[0]):
             continue  # prose, not an invocation
         reason = cli_reason([name] + words[i + 1:i + 12])
         if reason:

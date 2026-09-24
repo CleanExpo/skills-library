@@ -124,7 +124,8 @@ class StageIntent(unittest.TestCase):
         # (round-5 P1: "a < b" was refused as HTML).
         for phrase in ("a < b", "x < y", "< ten minutes", "< 10 minutes", "x<5 per day",
                        "a -> b", "<https://example.com/claims>", "<ftp://files.example.com/x>",
-                       "<ops@example.com>"):
+                       "<ops@example.com>", "Notify <customer> by SMS", "Must cost <AUD 500",
+                       "use <b>bold</b> sparingly"):
             with self.subTest(phrase=phrase):
                 text = GOOD.replace("Each call costs about ten minutes.", f"Note: {phrase}.")
                 r = self.stage(text)
@@ -140,6 +141,22 @@ class StageIntent(unittest.TestCase):
         sections = GOOD[GOOD.index("## Problem"):]
         text = fm + "\n" + sections + "---\n# Intent: title only outside\n"
         self.assertRefused(self.stage(text), "missing section `## Problem`")
+
+    def test_html_at_line_start_after_indent_is_refused(self):
+        # Up to 3 spaces of indent still opens an HTML block that can swallow a heading.
+        head, _ = GOOD.split("## Open questions")
+        for indent in (" ", "   "):
+            with self.subTest(indent=repr(indent)):
+                text = head + f"{indent}<div>\n## Open questions\nhidden\n"
+                self.assertRefused(self.stage(text), "raw HTML is not allowed")
+
+    def test_quoted_accepted_status_is_allowed(self):
+        for quoted in ('"accepted"', "'accepted'"):
+            with self.subTest(status=quoted):
+                r = self.stage(GOOD.replace("status: accepted", f"status: {quoted}"))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                for doc in self.staged():
+                    doc.unlink()
 
     def test_second_status_line_is_refused(self):
         text = GOOD.replace("status: accepted\n", "status: accepted\nstatus: draft\n")

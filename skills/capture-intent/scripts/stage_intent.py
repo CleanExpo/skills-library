@@ -55,7 +55,7 @@ def validate(text: str) -> str:
     """Return the intent title; exit on any gap."""
     fm = re.match(r"^---\n(.*?)\n---\n", text, re.S)
     statuses = re.findall(r"^status:\s*(\S+)", fm.group(1), re.M) if fm else []
-    if [s.lower() for s in statuses] != ["accepted"]:
+    if [s.strip("\"'").lower() for s in statuses] != ["accepted"]:
         fail("intent is not `status: accepted` (exactly one status line) - "
              "the originator must correct and accept it first")
     # Playbook step 5: author and timestamp join the record.
@@ -76,9 +76,11 @@ def validate(text: str) -> str:
         fail("code blocks are not allowed in an intent - write it as plain prose")
     # CommonMark autolinks (<scheme:...>, <user@host>) are links, not HTML.
     prose = re.sub(r"<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>|<[^\s<>@]+@[^\s<>@]+>", "", body_text)
-    # An HTML tag or comment starts with "<" IMMEDIATELY followed by a letter, "!", "/" or
-    # "?". Prose comparisons ("a < b", "< ten") have a space after "<" and are not HTML.
-    html = re.search(r"<[A-Za-z!/?][^\n]{0,40}", prose)
+    # Only an HTML block can swallow the heading lines below it, and an HTML block must START
+    # a line (up to 3 spaces of indent). Mid-sentence text such as "notify <customer>",
+    # "cost <AUD 500" or "a < b" cannot hide a heading - a `##` line always starts a new
+    # block - so it is allowed; any line that opens with "<" + letter, "!", "/" or "?" is refused.
+    html = re.search(r"^ {0,3}<[A-Za-z!/?][^\n]{0,40}", prose, re.M)
     if html:
         fail(f"raw HTML is not allowed in an intent (found {html.group(0)!r}) - use plain markdown")
 

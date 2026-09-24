@@ -42,7 +42,8 @@ task: <Mission Control task id, or "cli">
 ```
 
 Every section must have content. "None known" is content; a blank section is not.
-Plain prose only: code blocks (at any indent) and raw HTML (tags or comments) are refused;
+Plain prose only: code blocks (at any indent) and any line that STARTS with an HTML tag or
+comment are refused. Mid-sentence text such as "notify <customer>" or "cost <AUD 500" and
 <https://...> links are fine.
 `Open questions` is where honest uncertainty goes — never invent answers to fill it.
 
@@ -96,12 +97,13 @@ is reviewing (the title and the staged path). The review's design-doc check will
 
 ## Tests
 
-`python3 skills/capture-intent/tests/test_stage_intent.py` — 20 cases, stdlib only:
+`python3 skills/capture-intent/tests/test_stage_intent.py` — 22 cases, stdlib only:
 the accepted intent is the doc the lookup finds; draft, a second status line, missing
 frontmatter, missing or empty author/created, missing section, sections placed only
 inside the frontmatter, ANY code fence (16 variants: indent 0-3/tab, backtick/tilde,
-closed or not) and ANY raw HTML (fail-closed: review rounds kept finding new ways to hide
-a heading, so nothing is stripped), empty, invisible-only or marker-only sections
+closed or not) and any line opening with HTML, indented up to 3 spaces (fail-closed: review
+rounds kept finding new ways to hide a heading, so nothing is stripped; mid-sentence
+"<customer>" / "<AUD 500" prose is allowed), empty, invisible-only or marker-only sections
 (".", "---", link-reference comments), missing title, a shadowing repo design doc, a HOME with a space (the pinned
 lookup cannot see it — reported as that, not as shadowing), and a drifted upstream
 lookup are each refused with nothing left in `~/.gstack`; and the fixture lookup

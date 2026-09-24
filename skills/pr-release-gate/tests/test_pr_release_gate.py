@@ -329,6 +329,8 @@ class HeadGithubProblemsTests(unittest.TestCase):
 
     def fake(self, runs, jobs=None):
         jobs = jobs or {}
+        for run in runs:  # a run is a GitHub Actions run unless the test says otherwise
+            run.setdefault("app", {"slug": "github-actions"})
 
         def api(path, cwd):
             if "/check-runs" in path:
@@ -359,11 +361,27 @@ class HeadGithubProblemsTests(unittest.TestCase):
                 {"id": 2, "name": "estate-sync-windows", "status": "completed", "conclusion": "skipped"}]
         self.assertEqual(gate.head_github_problems("a" * 40, ".", self.fake(runs)), [])
 
+    def test_another_apps_green_is_not_proof_github_ran_the_head(self):
+        runs = [{"id": 3, "name": "Cursor Bugbot", "status": "completed", "conclusion": "success",
+                 "app": {"slug": "cursor"}}]
+        self.assertIn("no GitHub Actions run",
+                      gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
+
+    def hook(self, command):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        return subprocess.run(["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                              input=payload, text=True, capture_output=True, cwd="/")
+
     def test_ready_undo_is_allowed_without_a_receipt(self):
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr ready 54 --undo"}})
-        result = subprocess.run(["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
-                                input=payload, text=True, capture_output=True, cwd="/")
+        result = self.hook("gh pr ready 54 --undo")
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_undo_waives_nothing_else(self):
+        """Round 23: a chained push rode along; a commented `--undo` marked the PR ready."""
+        for command in ("gh pr ready 54 --undo && git push", "git push && gh pr ready 54 --undo",
+                        "gh pr ready 54 --undo || git push", "gh pr ready 54 # --undo",
+                        "gh pr ready 54"):
+            self.assertEqual(self.hook(command).returncode, 2, command)
 
 
 class ReceiptVerificationEnvTests(unittest.TestCase):

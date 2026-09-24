@@ -292,6 +292,24 @@ def shell_segments(command: str) -> list[list[str]]:
     return [segment for segment in segments if segment]
 
 
+def is_draft_undo(command: str) -> bool:
+    """True only for ONE plain `gh pr ready … --undo` and nothing else.
+
+    Review round 23 on a7c30db: a raw-string search waived `gh pr ready 54 --undo && git
+    push` (a chained push rode along) and `gh pr ready 54 # --undo` (bash strips the
+    comment, so the PR is marked READY). So: one segment, no substitution or newline, the
+    comment cut off the way bash would, and `--undo` a real token of that segment.
+    """
+    if any(c in command for c in "\n\r`") or "$(" in command or is_push_invocation(command):
+        return False
+    segments = shell_segments(command)
+    if len(segments) != 1:
+        return False
+    tokens = segments[0]
+    tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
+    return gh_pr_action(tokens) == "ready" and "--undo" in tokens
+
+
 def gh_pr_action(tokens: list[str]) -> str | None:
     value_flags = {"--repo", "-R", "--hostname"}
     try:
@@ -1007,6 +1025,11 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
     problems = []
+    # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
+    # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db).
+    if not any((r.get("app") or {}).get("slug") == "github-actions" for r in runs):
+        problems.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
+                        "proof that this repo's workflows ran")
     for run in runs:
         name = run.get("name") or "?"
         if run.get("status") != "completed":
@@ -1251,7 +1274,7 @@ def hook() -> int:
     # `gh pr ready --undo` puts a PR BACK to draft. It releases nothing, so it needs no
     # receipt and no green checks (25/09/2026: the gate refused it on a red PR, the one
     # moment it was needed).
-    if gh_actions == ["ready"] and re.search(r"(^|\s)--undo(\s|$)", command):
+    if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)

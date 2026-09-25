@@ -20,6 +20,9 @@ from pathlib import Path
 SCHEMA = 1
 MAX_AGE = timedelta(hours=24)
 STATE_DIR = Path.home() / ".local" / "state" / "pr-release-gate"
+CI_MIRROR = Path(__file__).resolve().parent / "ci_mirror.py"
+# gh pr ready is refused unless GitHub's own checks for the PR head are all in this set.
+REMOTE_OK = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 KEY_PATH = STATE_DIR / "attestation.key"
 ENGINEERING_GATE = (
     Path.home() / ".claude" / "skills" / "engineering-requirements"
@@ -287,6 +290,24 @@ def shell_segments(command: str) -> list[list[str]]:
         else:
             segments[-1].append(token)
     return [segment for segment in segments if segment]
+
+
+def is_draft_undo(command: str) -> bool:
+    """True only for ONE plain `gh pr ready … --undo` and nothing else.
+
+    Review round 23 on a7c30db: a raw-string search waived `gh pr ready 54 --undo && git
+    push` (a chained push rode along) and `gh pr ready 54 # --undo` (bash strips the
+    comment, so the PR is marked READY). So: one segment, no substitution or newline, the
+    comment cut off the way bash would, and `--undo` a real token of that segment.
+    """
+    if any(c in command for c in "\n\r`") or "$(" in command or is_push_invocation(command):
+        return False
+    segments = shell_segments(command)
+    if len(segments) != 1:
+        return False
+    tokens = segments[0]
+    tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
+    return gh_pr_action(tokens) == "ready" and "--undo" in tokens
 
 
 def gh_pr_action(tokens: list[str]) -> str | None:
@@ -908,6 +929,144 @@ def persist_review_report(review_path: Path, head: str) -> Path:
     return stable_path
 
 
+def run_ci_mirror(root: Path, head: str) -> dict:
+    """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
+
+    Founder, 19/09/2026: PR #782 passed this gate's recorded tests and reached him red,
+    because the recorded tests were a subset of what GitHub runs. The subset was chosen by
+    the session; the mirror is derived from the workflows, so it cannot be chosen smaller.
+    """
+    report = STATE_DIR / "ci-mirror" / f"{head}.json"
+    proc = subprocess.run([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report)],
+                          capture_output=True, text=True)
+    sys.stdout.write(proc.stdout[-4000:])
+    # "A step failed" and "the mirror crashed" are different facts. Until 2026-09-23 one
+    # sentence fused them and asserted the first, naming a report file that a crash never
+    # wrote -- evidence pointed at, not produced. Meanwhile stderr was captured here and
+    # thrown away, so the traceback that explained it was discarded. Check for the artefact
+    # FIRST, so "see <path>" is only ever printed once the path is known to exist.
+    if not report.exists():
+        raise ValueError(
+            f"ci-mirror produced NO report for {head} (exit {proc.returncode}). It did not "
+            f"reach a verdict, so nothing is known about whether a GitHub check would "
+            f"fail. It crashed before writing {report}:\n{proc.stderr.strip()[-1500:]}")
+    data = json.loads(report.read_text())
+    if data.get("verdict") == "CRASH":
+        # The mirror wrote a report saying it DIED, not that a check failed. Those are
+        # different facts and only one of them is about this head. Saying "a GitHub PR
+        # check would fail" here is the gate asserting a verdict the mirror never reached.
+        detail = "".join(r.get("detail", "") for r in data.get("results", []))
+        raise ValueError(
+            f"ci-mirror CRASHED before reaching a verdict on {head}. Nothing is known "
+            f"about whether a GitHub check would fail. Fix the mirror, then re-run:\n"
+            f"{detail.strip()[-1500:]}")
+    if proc.returncode != 0:
+        raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
+    if data.get("head_sha") != head or data.get("verdict") != "PASS":
+        raise ValueError(f"ci-mirror report does not show PASS for {head}")
+    return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+            "verdict": "PASS", "steps": len(data.get("results", []))}
+
+
+def check_ci_mirror(receipt: dict, head: str) -> None:
+    mirror = receipt.get("ci_mirror") or {}
+    path = Path(str(mirror.get("report_path", "")))
+    if not mirror or not path.is_file():
+        raise ValueError("receipt has no ci-mirror PASS (every GitHub PR check run locally); re-issue it")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != mirror.get("report_sha256"):
+        raise ValueError("ci-mirror report changed after the receipt was issued")
+    data = json.loads(path.read_text())
+    if data.get("head_sha") != head or data.get("verdict") != "PASS":
+        raise ValueError("ci-mirror report is not a PASS for this head")
+
+
+def remote_checks_problems(command: str, cwd: str) -> list[str]:
+    """For a ready action: GitHub's own checks on the PR head must all be finished and green."""
+    tokens = next((t for t in shell_segments(command) if gh_pr_action(t) == "ready"), [])
+    after = tokens[tokens.index("ready") + 1:] if "ready" in tokens else []
+    target = next((t for t in after if not t.startswith("-")), "")
+    args = ["gh", "pr", "view", *([target] if target else []), "--json", "headRefOid,statusCheckRollup"]
+    proc = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        return [f"could not read the PR's GitHub checks: {proc.stderr.strip()[:200]}"]
+    data = json.loads(proc.stdout)
+    local_head = run_git("rev-parse", "HEAD", cwd=Path(cwd))
+    problems = [] if data.get("headRefOid") == local_head else [
+        f"PR head {str(data.get('headRefOid', ''))[:12]} is not local HEAD {local_head[:12]}"]
+    rollup = data.get("statusCheckRollup") or []
+    if not rollup:
+        problems.append("GitHub reports no checks yet for this head; wait for them")
+    for check in rollup:
+        state = (check.get("conclusion") or check.get("state") or check.get("status") or "").upper()
+        if state not in REMOTE_OK:
+            problems.append(f"{check.get('name') or check.get('context')}: {state or 'PENDING'}")
+    return problems
+
+
+def _gh_api(path: str, cwd: str) -> object:
+    """`gh api` from the repository, so `{owner}/{repo}` resolve to it."""
+    proc = subprocess.run(["gh", "api", path], cwd=cwd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ValueError(f"could not read GitHub ({path}): {proc.stderr.strip()[:200]}")
+    return json.loads(proc.stdout)
+
+
+def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
+    """Before a PR is opened: GitHub itself must already have run this exact commit green.
+
+    Founder, 25/09/2026, after big red X's on skills-library PRs: from 13/09 GitHub refused
+    to START every job (billing), so every PR showed red while this gate had passed it
+    locally, and seven were merged untested. A local PASS says nothing about whether GitHub
+    can run the checks at all, so a PR may only open once GitHub has proven the head. The
+    workflows run on `push` to any branch for exactly this reason.
+    """
+    runs: list = []
+    complete = False
+    for page in range(1, 21):  # every page: a failure on page 2 must not vanish (round 24)
+        body = api(f"repos/{{owner}}/{{repo}}/commits/{head}/check-runs?per_page=100&page={page}",
+                   cwd) or {}
+        batch = body.get("check_runs") or []
+        runs += batch
+        if len(runs) >= (body.get("total_count") or 0):
+            complete = True
+            break
+        if not batch:  # GitHub stopped short of its own total: a partial list (round 25)
+            break
+    if not complete:
+        return [f"could not read every check on {head[:12]} (GitHub stopped short of its total, "
+                "or over 20 pages); refusing rather than judging a partial list"]
+    if not runs:
+        return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
+    problems = []
+    # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
+    # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and
+    # neither is a head where every Actions job was skipped (round 24): one must have succeeded.
+    actions = [r for r in runs if (r.get("app") or {}).get("slug") == "github-actions"]
+    if not actions:
+        problems.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
+                        "proof that this repo's workflows ran")
+    for run in runs:
+        name = run.get("name") or "?"
+        if run.get("status") != "completed":
+            problems.append(f"{name}: still {run.get('status') or 'queued'}")
+            continue
+        conclusion = (run.get("conclusion") or "").upper()
+        if conclusion in REMOTE_OK:
+            continue
+        job = api(f"repos/{{owner}}/{{repo}}/actions/jobs/{run.get('id')}", cwd) or {}
+        if not job.get("steps") and not job.get("runner_name"):
+            problems.append(f"{name}: GitHub never started it (no runner, 0 steps). GitHub is "
+                            "not running jobs for this repo (runner offline or billing); a PR "
+                            "opened now would show red")
+        else:
+            problems.append(f"{name}: {conclusion or 'UNKNOWN'}")
+    if actions and not problems and not any(
+            (r.get("conclusion") or "").upper() == "SUCCESS" for r in actions):
+        problems.append(f"no GitHub Actions check succeeded on {head[:12]}; skipped or neutral "
+                        "alone is not proof the checks ran")
+    return problems
+
+
 def issue(args: argparse.Namespace) -> int:
     root, head, base = repo_state()
     if not clean(root) or not has_content_delta(root, base, head):
@@ -924,6 +1083,7 @@ def issue(args: argparse.Namespace) -> int:
     # ones this commit generates, not whatever the shell inherited.
     provision(root)
     run_tests(root, tests)
+    mirror = run_ci_mirror(root, head)
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
         raise ValueError("repo changed while verification was running; review is stale")
@@ -935,7 +1095,7 @@ def issue(args: argparse.Namespace) -> int:
         "reviewer_session_id": review["reviewer_session_id"],
         "review_report_path": str(review_path),
         "review_report_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
-        "tests": tests, "issued_at": datetime.now(timezone.utc).isoformat(),
+        "tests": tests, "ci_mirror": mirror, "issued_at": datetime.now(timezone.utc).isoformat(),
     }
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
@@ -1072,6 +1232,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
     load_review(review_path, receipt["primary_agent"], base, head, root)
+    check_ci_mirror(receipt, head)
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
@@ -1129,6 +1290,12 @@ def hook() -> int:
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2
+    # `gh pr ready --undo` puts a PR BACK to draft. It releases nothing, so it needs no
+    # receipt and no green checks (25/09/2026: the gate refused it on a red PR, the one
+    # moment it was needed).
+    if is_draft_undo(command):
+        sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
+        return 0
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     is_push = is_push_invocation(command)
     if not is_push and not has_gh_release:
@@ -1163,7 +1330,18 @@ def hook() -> int:
             )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
-        return verify_receipt()
+        status = verify_receipt()
+        if status == 0 and "create" in gh_actions:
+            problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=target), str(target))
+            if problems:
+                raise ValueError("PR create refused until GitHub itself has run this exact head "
+                                 "green: " + "; ".join(problems[:8]))
+        if status == 0 and "ready" in gh_actions:
+            problems = remote_checks_problems(command, str(target))
+            if problems:
+                raise ValueError("ready refused until every GitHub check on this head is green: "
+                                 + "; ".join(problems[:8]))
+        return status
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -1190,6 +1368,10 @@ def pr_create(args) -> int:
         return rc
     try:
         ensure_branch_not_reused(root)
+        problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=root), str(root))
+        if problems:
+            raise ValueError("PR create refused until GitHub itself has run this exact head "
+                             "green: " + "; ".join(problems[:8]))
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2

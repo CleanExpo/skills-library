@@ -86,6 +86,11 @@ _common.STATE_FILE.write_text(json.dumps({"token": "t", "token_exp": "never"}))
 os.environ["PICEO_BACKEND_URL"] = "http://127.0.0.1:1"
 os.environ["PICEO_ALLOW_LOCAL_BACKEND"] = "1"
 os.environ.pop("TAO_PASSWORD", None)
+# Never reach the real 1Password CLI from a test: `op read` prompts on the TTY
+# (capture_output does not stop it), which stalled the handoff gate on
+# "add an account manually now? [Y/n]". Login still fails against 127.0.0.1:1,
+# so the path under test (uncomparable expiry -> re-login -> None) is unchanged.
+_common.backend_password = lambda: "test-only-not-a-secret"
 try:
     tok = _common.get_token()
     check(tok is None,

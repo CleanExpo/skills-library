@@ -102,6 +102,26 @@ Phase 0 log path in §5/§6:
 
 End with: `Handoff complete. Next safe action: <one sentence>.`
 
+## What the handoff must preserve
+
+A handoff IS this estate's compaction: the next session gets it instead of the transcript, so
+anything missing here is forgotten. Be complete on these six even at the cost of length, and keep
+everything else short. Adopted 23/09/2026 from Anthropic's compaction-summary guidance — see
+`rules/anthropic-prompting-adoption.md`.
+
+1. **Difficulties that came up**, and how each was handled or resolved.
+2. **Options raised, tried, or set aside** — including the ones rejected, and why.
+3. **Anything asked for, decided, agreed, ruled out, or set as a preference, constraint or
+   boundary — stated exactly.** Do not paraphrase a constraint into something weaker.
+4. **Exactly where things stand** — what is covered, settled, or complete.
+5. **Anything still open, promised, or expected next.**
+6. **Details that would be hard to reconstruct** — names, numbers, dates, exact wording, SHAs,
+   links, file paths — kept exactly.
+
+Weight the two voices differently: keep what the founder said, asked for, or established close to
+his own words; your own reasoning can be condensed hard, down to what it concluded or produced, as
+long as nothing in the six above is dropped.
+
 ## Quality rules
 
 - Do not claim tests passed unless they were actually run.

@@ -46,6 +46,11 @@ Parse the handoff and extract:
 
 If the input is not a recognisable handoff, say so and stop.
 
+Also list `~/.local/state/gs/projects/<repo>/` (`<repo>` = the repo's top-level directory name).
+Autonomous runs write their stage outputs there: design docs, plans, review reports and test
+plans (`shipyard/references/autonomous-run-contract.md` §3). The newest file per stage is where
+an interrupted run left off. Treat it as a lead to verify in Phase 2, not as fact.
+
 ## Phase 2 — Verify repo state against the handoff (read-only)
 
 Confirm the repo actually matches what the handoff claims. Use read-only inspection:

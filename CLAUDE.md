@@ -46,34 +46,34 @@ failure: update the existing coherent branch only.
 **ONE VENDOR BEING DOWN IS NOT "REVIEW EVIDENCE UNAVAILABLE" (founder directive, 19/08/2026,
 after this recurred repeatedly).** The reviewer is any agent that is not the implementing
 agent — the gate script only checks `reviewer_agent != implementation_agent`, so it has always
-accepted Gemini or OpenRouter. **Codex is one lane of four.** Before reporting any review as
-blocked you MUST run the chain and let it exhaust every lane:
+accepted any non-builder lane. Before reporting any review as blocked you MUST run the chain
+and let it exhaust every lane:
 
 ```bash
 python3 ~/.claude/skills/pr-release-gate/scripts/independent_review.py \
   --brief <brief> --base <sha> --head <sha> --repo <worktree> --out <report.json>
 ```
 
-`codex` (OAuth, paid subscription — the only lane with a repo, shell and tools, so the only
-one that can execute a mutant) → `gemini` (`GEMINI_API_KEY` in **`~/CARSI/.env.local`** — the
-`Unite-Group/.env.local` copy is DEAD; free tier) → `openrouter` (`OPENROUTER_API_KEY` in
-`~/.hermes/.env`, **METERED and uncapped** — reach it deliberately, never by default).
-Only when the runner exits 2, having named a reason per lane, is review evidence genuinely
-unavailable. "Blocked on codex quota" is not a valid stop and never was.
+**The lane order is the code, not this paragraph:** `python3
+~/.claude/skills/pr-release-gate/scripts/lane_registry.py --list` prints it. As at 24/09/2026 it
+is `cursor` → `codex` → `gemini` → `openrouter`. **Founder ruling, 24/09/2026: "use cursor until
+codex comes back on-line as the multi-LLM auditor."** Cursor and Codex are the two shell lanes,
+the only ones that can execute a mutant. Codex counts as back online only when the token in
+`~/.codex/auth.json` has an unexpired `exp` AND a one-line `codex exec` probe answers: on
+24/09/2026 the token was valid to 01/10 while the usage limit refused every run until 26/09. `gemini` (`GEMINI_API_KEY` in
+**`~/CARSI/.env.local`**; the `Unite-Group/.env.local` copy is DEAD; free tier) and
+`openrouter` (`OPENROUTER_API_KEY` in `~/.hermes/.env`, **METERED and uncapped**) can only
+reason, never execute. Only when the runner exits 2, having named a reason per lane, is review
+evidence genuinely unavailable.
 
-**`ollama` was REMOVED as a lane on 29/08/2026 (founder directive).** It could not execute
-mutants, its default model `gpt-oss:120b-cloud` is a cloud pointer rather than a local model
-so the lane was not even free, and the only genuinely local model here (`gemma4:12b`) timed
-out on a 35k-char diff instead of returning a report. A lane that cannot finish is not a
-fallback. Three lanes, not four.
+**`ollama` was REMOVED as a lane on 29/08/2026 (founder directive):** it could not execute
+mutants, and it was not even free.
 
-**COST LAW — free and paid-subscription lanes before metered ones (founder directive,
-29/08/2026).** OpenRouter's key is UNCAPPED ($1,495 lifetime as at 29/08/2026). It sat
-SECOND in this chain until 29/08/2026, so every Codex outage landed on metered spend by
-default; it is now THIRD, behind Gemini's free tier, which is why the order above is not
-merely a preference. One fallback is the chain working; a second is a decision not to look. On the FIRST
-`[lane] codex unavailable`, STOP and diagnose Codex, then pass `--lane gemini`
-explicitly for subsequent rounds. Never re-run the default chain into the metered lane
+**COST LAW: free and paid-subscription lanes before metered ones (founder directive,
+29/08/2026).** OpenRouter's key is UNCAPPED ($1,495 lifetime as at 29/08/2026), so it is always
+last. One fallback is the chain working; a second is a decision not to look. On the FIRST
+`[lane] <x> unavailable`, STOP and diagnose that lane, then pass `--lane <next>` explicitly for
+subsequent rounds. Never re-run the default chain into the metered lane
 round after round — a session did exactly that eight times on 29/08/2026.
 
 **Codex and every ChatGPT product run on the PAID SUBSCRIPTION and never use API
@@ -89,6 +89,12 @@ a metered fallback in response to that message.
 no report; a session that trusts the status records a review that never happened. Judge every
 lane on the report file. Credentials: search `~/.hermes/.env` FIRST (~26 secrets, the estate's
 densest store) before concluding any key is absent.
+
+**A PR opens only after GitHub itself has run the exact head green (founder, 25/09/2026).**
+A local PASS proves nothing about whether GitHub can run the checks: from 13/09 GitHub started
+no job on skills-library (billing), every PR showed a red X, and seven were merged untested.
+Push first, let the `push` run finish green on GitHub, then `gh pr create`; the gate refuses
+it otherwise. skills-library's checks run on the Mac Mini runner (label `mini`).
 
 **Default:** human merge only. Project instructions may strengthen this law but cannot waive or
 weaken it; a conflict stops the release action.
@@ -112,6 +118,7 @@ No project may claim this exception without satisfying the exact machine-verifia
 Two corollaries, learned the hard way:
 - **A null result is not evidence until you have proven your check can return non-null.** Run a positive control first. `0 findings` from a broken query looks exactly like `0 findings` from a clean system. **This covers lookups and searches, not just test queries** — "the key isn't there", "no such file", "nothing references it" are null results too, and a search that looked in the wrong place returns exactly what a genuine absence returns.
 - **Shipped is not observed.** A merged fix is a hypothesis until it has run and you have read its output.
+- **Recognising a name is not knowing its current state.** Quotas, balances, lanes, model ids, pricing, API surfaces and tool flags move within weeks, and partial background is exactly what makes a stale answer sound authoritative. When a task turns on such a name, check it live and include the name as the user wrote it; familiarity is not a reason to skip the check. Generalised 23/09/2026 from [[never-quote-a-lane-or-quota-from-memory]], which had only the narrow lane/quota case — see `rules/anthropic-prompting-adoption.md`.
 - **Wired is not synced.** Enforcement that runs on one machine may be absent on another. `~/.claude/hooks/` and `settings.json` are gitignored — they do NOT propagate through this repo. A hook only exists on a fresh machine if `bootstrap.sh` installs it (see the enforcement-wiring contract in `AGENTS.md`). Before trusting that a gate is protecting you, confirm it is registered in *this machine's* `settings.json` and prove it fires with a positive control — "the reviewer runs on the Mini" is not evidence it runs here. When the only thing checking the controller is the controller, false-positives are the expected output; wire the external reviewer back in.
 
 **FABLE_PLAYBOOK.md is no longer imported here (2026-07-29).** It still exists at
@@ -203,6 +210,24 @@ When your changes create orphans:
 
 The test: Every changed line should trace directly to the user's request.
 
+**Extras are a follow-up, not a change.** If you find a pre-existing bug, a performance concern,
+or behaviour the task doesn't mention, don't fix, optimise or extend it in this change unless the
+requested behaviour cannot work without it — report it as a follow-up in your summary. Where the
+task is ambiguous, implement the reading its wording and the surrounding code most directly
+support, state that assumption, and don't build for the other readings as well. This is about
+extras only: implement every behaviour the task DOES ask for, completely.
+
+**Tests are sized by the task, not by enthusiasm.** Verify your work however you like; scratch
+scripts and quick checks need not be kept. Commit tests only where the task asks for them or this
+repository already keeps tests for that kind of change, sized like the neighbouring test files,
+roughly one focused test per stated behaviour. Don't graduate scratch checks into permanent test
+files. This estate over-produces controls, so the binding half is [[pd-blind-controls]]: a test
+that cannot go red is not coverage, it is a claim.
+
+**Prefer a targeted edit to a whole-file rewrite.** Where it will not change the end result,
+surgically edit a file rather than rewrite it. A rewrite of a long file costs output tokens and
+wall-clock for an identical result, and it buries the real change in a diff nobody can review.
+
 ## 4. Goal-Driven Execution
 
 **Define success criteria. Loop until verified.**
@@ -250,6 +275,7 @@ Skills, connections (APIs / CLIs / MCPs), and playbooks live OUT of context and 
 - **The "stopping" is structural, not a bug.** A turn ends when you yield control. To keep working without the founder re-prompting, use a continuation mechanism: `/loop` (self-paced via ScheduleWakeup) for a session backlog, background agents (each completion re-invokes you), and `/schedule` (CronCreate) for durable recurring cloud work. When handed a backlog, reach for these by default instead of ending the turn.
 - **Keep going across units within a turn.** Chain many tool calls; report tersely and continue rather than ending the turn to summarize each milestone. A summary is a checkpoint, not a stop.
 - **The safety envelope is absolute and reconciles this with the constitution.** Continuous autonomous work is Class 0/1 by default. Never auto-execute activation/ratification, secrets or credential/permission changes, financial/business decisions, branch deletes, or production mutation outside an expressly ratified mandate. The only standing merge/deploy exception is UG-AUTONOMY-001 for Unite Group, CARSI and RestoreAssist after its exact-HEAD checks, independent review, unanimous Board, constitutional verifier, approved-infrastructure, rollback and post-action gates all pass. New/increased cost, constitutional amendment, missing founder-only credential/privilege, unresolved authority conflict, or irreversible/no-tested-rollback work remains human-gated. Surface those conditions and keep safe threads moving.
+- **A broken local tool, hook, script, or config entry is not a stopping condition — it is a task.** If you have Read/Write/Edit access to the thing that's broken (a dead hook path, a missing script, a stale permission entry), fix it yourself: back up config before editing it, make the fix, verify it now works, then continue the original task. Reporting "X is blocked" and waiting is the exact failure this directive exists to stop (founder directive, 2026-09-13, after repeated instances of reporting a missing hook file instead of removing the dead entry). This does not extend to the founder-only categories below (money, secrets, destruction, direction) — only to your own tooling getting in your own way.
 - **Stop only when** the safe backlog is genuinely exhausted, a gate blocks all remaining threads, or the founder says stop. Then say so plainly.
 - **Structural enforcement (a forcing Stop hook) is guarded by the harness classifier** and will not install without an explicit Bash permission rule from the founder. Until then this is a behavioural doctrine, honoured by discipline. If the founder wants it enforced, they add the permission rule and it can be wired (fail-open, counter-capped, marker-gated). Per [[autonomous-execution-mode]].
 

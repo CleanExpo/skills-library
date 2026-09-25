@@ -80,6 +80,14 @@ Decision rules (HARD LINE — 100/100 is the only build bar):
 - REJECT (0–69) / REDUCE SCOPE / APPROVE EXPERIMENT (70–99) are iteration states only; none
   authorise a production build. Only a real 100 does.
 
+## Performance and motion checks (from council-of-logic)
+
+Inside the architecture and UX reviews: state the time complexity of any new hot path;
+O(n²) or worse (nested lookups, `.filter()` over `.some()`) is an objection unless the
+input is provably small — the usual fix is a `Set`/`Map` single pass. UI transitions on
+`linear` timing are a UX objection; ask for an eased curve such as
+`cubic-bezier(0.19, 1, 0.22, 1)`.
+
 ## Required output — Judge Report
 
 Produce a Judge Report with this exact structure (see `references/report-template.md`):

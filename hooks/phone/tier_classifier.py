@@ -50,7 +50,15 @@ _BASH_RULES = [
     # review at f7550f1b. The negative lookaheads keep fd plumbing free: 2>&1, >&2,
     # >/dev/null and &>/dev/null are not file overwrites, and gating them would gate
     # a large share of ordinary commands.
-    (r">>?\s*(?!/dev/null\b)(?!&)[^\s&|;<>]", 3, "overwrite/append via > redirect"),
+    # 17/09/2026: `(?!=)` frees awk/test `>=` comparisons, and a target inside /tmp or a
+    # Claude scratchpad is throwaway, unless the path climbs out again with "..".
+    # In auto mode every false match here was a permission prompt (133 in a 1,389-call
+    # replay).
+    # `(?<![-=<>])` frees -> and => arrows (and <>, and the 2nd char of >>); `(?!["']\s)` frees a `>` that
+    # closes a quoted string, e.g. a `<noreply@...>"` commit trailer.
+    (r"(?<![-=<>])>>?(?!=)\s*(?!/dev/null\b)(?!&)(?![\"']\s)"
+     r"(?![\"']?(?:/private)?/tmp/(?![^\s\"'&|;<>]*\.\.))[^\s&|;<>]",
+     3, "overwrite/append via > redirect"),
     (r"\bcat\s+/dev/null\s*>", 3, "wipe file via /dev/null"),
     (r"\btee\b\s+(?!-a\b)[^-\s]", 3, "tee overwrite"),
     (r"\bdd\b|>\s*/dev/(sd|disk|nvme|rdisk)", 3, "raw disk write"),
@@ -132,7 +140,10 @@ _BASH_RULES = [
     (r"\b(?:ba)?sh\b[^|;&]*-c\b[^|;&]*(?:\$\(|`)", 3, "shell runs a computed string"),
     (r"\b(?:zsh|ksh|dash)\b[^|;&]*-c\b[^|;&]*(?:\$\(|`)", 3, "shell runs a computed string"),
     (r"\b(?:python3?|node|ruby|perl|php)\b[^|;&]*-(?:c|e)\b[^|;&]*(?:\$\(|`)", 3, "interpreter runs a computed string"),
-    (r"\beval\b", 3, "eval (runs a string as code)"),
+    # Only `eval` in command position. `agent-browser eval "..."` is a subcommand that
+    # reads the DOM, and a bare \beval\b gated it (18 prompts in the 17/09 replay).
+    (r"(?:^|[;&|(`'\"]|\$\(|\b(?:then|do|else|exec|command|builtin|xargs)\s)\s*eval\b",
+     3, "eval (runs a string as code)"),
     # ---- L3: production / deploy / infra ----
     (r"\b(vercel|netlify|fly|flyctl|wrangler|firebase|serverless|sls|eas|amplify)\b[^|;&]*(deploy|publish|submit|--prod|promote)", 3, "prod deploy"),
     (r"\bterraform\s+(apply|destroy)", 3, "terraform apply/destroy"),
@@ -210,7 +221,8 @@ _PATH_RULES = [
 
 # Credential-file token anywhere in a command → L3 regardless of verb (read,
 # encode, copy, exfil). Example/sample/template envs are scrubbed out first.
-_CRED_TOKEN = re.compile(r"(\.env(\.[\w-]+)?|\.pem|\.key|id_rsa|\.p12|/credentials\b|/secrets\b|\.netrc|\.npmrc|\.pypirc)", re.I)
+# `(?<![\w$])` keeps `process.env.X` (a property access, not a file) out.
+_CRED_TOKEN = re.compile(r"((?<![\w$])\.env(\.[\w-]+)?|\.pem|\.key(?![\w(])(?!\s*[=!?])|id_rsa|\.p12|/credentials\b|/secrets\b|\.netrc|\.npmrc|\.pypirc)", re.I)
 _CRED_EXAMPLE = re.compile(r"\.env[.-](example|sample|template|dist)", re.I)
 _ENV_WRITE = re.compile(r"(^|/)\.env(\.[\w-]+)?$", re.I)
 _ENV_WRITE_EXAMPLE = re.compile(r"\.env[.-](example|sample|template|dist)$", re.I)
@@ -303,6 +315,8 @@ def _credential_reference(values) -> bool:
 
 GATE_TIER = 3  # tiers >= this require human approval
 
+_HARNESS_INTERNAL = frozenset(("SendMessage", "TaskOutput", "TaskStop", "ListAgents"))
+
 
 def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
     """Return (tier, rule). Never raises for normal input."""
@@ -390,6 +404,11 @@ def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:
             if _credential_reference(tool_input.values()):
                 return 3, "credential-file access"
             return 0, "read-only"
+
+        # Claude Code's own agent plumbing. SendMessage reaches this machine's
+        # sub-agents and the founder's own sessions, never a third party.
+        if tool_name in _HARNESS_INTERNAL:
+            return 1, f"harness-internal tool: {tool_name}"
 
         low = tool_name.lower()
         if any(k in low for k in ("deploy", "delete", "remove", "merge", "publish",

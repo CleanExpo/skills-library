@@ -74,6 +74,12 @@ class GateBehaviour(unittest.TestCase):
         t = transcript(os.path.join(self.tmp, "t.jsonl"), with_tool_use=True)
         self.assertEqual(run_gate(json.dumps({"transcript_path": t}), self.tmp).stdout.strip(), "")
 
+    def test_the_payload_reply_wins_over_a_stale_transcript_tail(self):
+        """Stop's last_assistant_message is the reply being judged; the transcript tail can lag."""
+        t = transcript(os.path.join(self.tmp, "t.jsonl"), with_tool_use=False)
+        payload = {"transcript_path": t, "last_assistant_message": "Here is the plan for tomorrow."}
+        self.assertEqual(run_gate(json.dumps(payload), self.tmp).stdout.strip(), "")
+
     def test_unreadable_stdin_announces(self):
         out = run_gate("not json", self.tmp).stdout
         self.assertIn("DID NOT RUN", out)

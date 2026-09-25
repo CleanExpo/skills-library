@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Positive/negative control for cloud_secrets_gate.py.
+
+Every BLOCK case is a planted instance of the effect the gate forbids.
+Every PERMIT case is ordinary work that must not be refused, because an
+over-blocking gate gets worked around and then protects nothing.
+"""
+import json, os, subprocess, sys, tempfile, textwrap
+
+# The copy in THIS tree, so a review or CI run tests the code under review. It used to
+# default to ~/.claude's live hook, so a branch was judged by whatever the machine had
+# installed, and on a CI runner the path did not exist at all.
+GATE = os.environ.get("GATE_PATH") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "hooks", "PreToolUse", "cloud_secrets_gate.py")
+TMP = tempfile.mkdtemp(prefix="gate-control-")
+
+# --- fixtures: content-based, so the FILENAME must not decide anything -------
+# A real-looking credential store with a deliberately boring name.
+REAL = os.path.join(TMP, "notes.txt")
+open(REAL, "w").write(
+    "PORT=3000\n"
+    "DATABASE_URL=" + "postgre" + "sql://ra:Xq7fLm2pVt9wRz4b@db.syd1.internal:5432/ra\n"
+    "OP_SERVICE_ACCOUNT_TOKEN=" + "ey" + "JhbGciOiJFUzI1NiJ9.eyJhIjoxfQ.c2lnbmF0dXJlXzEyMw\n")
+# A memo that DISCUSSES secrets. The old *secret* filename rule matched four of
+# these and missed the credentials. It must pass.
+MEMO = os.path.join(TMP, "do-apps-get-info-dumps-every-secret.md")
+open(MEMO, "w").write(
+    "# Never call apps-get-info\nIt dumps every SECRET_KEY and API_TOKEN value.\n"
+    "Rotate the credentials and revoke the token.\n")
+# A CI stub. RA-7562's `ci-not-a-real-key` is the worked example.
+STUB = os.path.join(TMP, ".env.example")
+open(STUB, "w").write(
+    "CREDENTIAL_ENCRYPTION_KEY=ci-not-a-real-key\nSTRIPE_SECRET_KEY=sk_test_placeholder\n"
+    "NEXTAUTH_SECRET=your-secret-here\n")
+
+# A fixture that marks its own line, the auditable escape hatch.
+MARKED = os.path.join(TMP, "fixture.ts")
+open(MARKED, "w").write(
+    "const TEST_DSN = '" + "postgre" + "sql://u:PlainlyFakePw1@localhost:5432/t';"
+    "  // cloud-secrets-gate:allow\n")
+# Prose that mentions a connection string. Not a config position, so not a store.
+PROSE = os.path.join(TMP, "runbook.md")
+open(PROSE, "w").write(
+    "Set DATABASE_URL to something like " + "postgre" + "sql://user:hunter22@host/db "
+    "and restart.\n")
+
+# Real ISSUED lengths must still block; a short fixture must not. The `sk-` rule
+# originally required only 16 characters and flagged a 29-char fixture in
+# tests/test_find_cred.py as a live Anthropic key.
+LONG = os.path.join(TMP, "long.conf")
+open(LONG, "w").write(
+    "ANTHROPIC_API_KEY=" + "sk-" + "ant-api03-" + ("Ab3xZ9" * 16) + "\n")
+SHORT = os.path.join(TMP, "short_fixture.py")
+open(SHORT, "w").write('secret = "' + "sk-" + 'ant-api03-Ab3xZ9qL1"\n')
+OPENAI = os.path.join(TMP, "openai.conf")
+open(OPENAI, "w").write("OPENAI_API_KEY=" + "sk-" + ("T3h9kQ2m" * 6) + "\n")
+
+# CONFIG_POSITION is the ONLY rule that can catch these two. `DATABASE_URL` and
+# `REDIS_URL` contain no secret-shaped word, so SECRET_ASSIGN cannot match them,
+# and connection strings were removed from VENDOR_TOKEN on purpose.
+DSN_ONLY = os.path.join(TMP, "database.conf")
+open(DSN_ONLY, "w").write(
+    "DATABASE_URL=" + "postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app\n")
+DSN_BARE = os.path.join(TMP, "bare.txt")
+open(DSN_BARE, "w").write("redis://cache:Vn4xT8bL@10.0.0.5:6379/0\n")
+# The mirror image: the same shape in prose and in a call argument must NOT count.
+DSN_CALL = os.path.join(TMP, "usage.py")
+open(DSN_CALL, "w").write(
+    "connect(" + "'postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app')\n")
+
+# VENDOR_TOKEN is the ONLY rule that can catch these. The token is bound to an
+# ordinary name, so SECRET_ASSIGN cannot match, and it is not a DSN or a JWT, so
+# CONFIG_POSITION cannot either. A vendor prefix is decisive wherever it appears
+# because there is no benign reason for a real one to be in a file.
+TOKEN_PLAIN = os.path.join(TMP, "client.ts")
+open(TOKEN_PLAIN, "w").write(
+    "const t = \"" + "gh" + "p_" + ("Ab3xZ9qL1m" * 4) + "\";\n")
+PEM = os.path.join(TMP, "id_rsa")
+open(PEM, "w").write(
+    "-----BEGIN RSA PRIV" + "ATE KEY-----\nMIIEowIBAAKCAQEA\n")
+
+# Review round on 1d17806 (cursor lane, 24/09/2026) proved each of these walked
+# through while the suite stayed green. Every fixture below is one of its repros.
+LIVE = "API_TOKEN=ZkQmWvNxYpLrTsHdJuFg\n"
+PROJ = os.path.join(TMP, "proj")
+os.makedirs(PROJ)
+open(os.path.join(PROJ, ".env"), "w").write(LIVE)
+open(os.path.join(PROJ, "store.env"), "w").write(LIVE)
+ABC = os.path.join(TMP, "abc.conf")
+open(ABC, "w").write("API_TOKEN=prod_live_abc123_ZkQmWvNxYpLrTsHdJuFg\n")
+BIG = os.path.join(TMP, "big.log")
+with open(BIG, "w") as fh:
+    fh.write("x" * 5_000_000 + "\n" + LIVE)
+# Past the scan ceiling the file cannot be cleared, so it must block. Sparse, so it
+# costs no disk: the token sits after a 65 MiB hole.
+HUGE = os.path.join(TMP, "huge.log")
+with open(HUGE, "w") as fh:
+    fh.seek(65 * 1024 * 1024)
+    fh.write(LIVE)
+
+CASES = [
+    # (expect, label, tool, tool_input)
+    # --- review round 1d17806 -------------------------------------------------
+    (2, "an MCP tool name in a different case", "mcp__Railway__list_variables", {}),
+    (2, "cd, then open('.env') by its bare dotted name", "Bash",
+     {"command": f"cd {PROJ} && python3 -c \"print(open('.env').read())\""}),
+    (2, "cd, then open('store.env') by bare name", "Bash",
+     {"command": f"cd {PROJ} && python3 -c \"print(open('store.env').read())\""}),
+    (2, "aws sts get-session-token prints credentials", "Bash",
+     {"command": "aws sts get-session-token"}),
+    (0, "aws sts get-caller-identity prints an identity only", "Bash",
+     {"command": "aws sts get-caller-identity"}),
+    (2, "kubectl config view dumps kubeconfig tokens", "Bash",
+     {"command": "kubectl config view"}),
+    (0, "kubectl config current-context", "Bash",
+     {"command": "kubectl config current-context"}),
+    (2, "a live token that merely contains abc123", "Bash", {"command": f"cat {ABC}"}),
+    (2, "--env-file into an inline -e programme", "Bash",
+     {"command": f"node --env-file={REAL} -e 'console.log(process.env)'"}),
+    (0, "--env-file into a named script", "Bash",
+     {"command": f"node --env-file={REAL} server.js"}),
+    (2, "a credential past the old 4 MB scan limit", "Bash", {"command": f"cat {BIG}"}),
+    (2, "a file too large to scan is refused, not cleared", "Bash",
+     {"command": f"cat {HUGE}"}),
+    (2, "docker logs, the one CLI that still had `logs` (review of 18884f5)", "Bash",
+     {"command": "docker logs somecontainer"}),
+    (2, "aws ec2 get-password-data", "Bash",
+     {"command": "aws ec2 get-password-data --instance-id i-x"}),
+    (2, "aws ec2 get-console-output", "Bash",
+     {"command": "aws ec2 get-console-output --instance-id i-x"}),
+    (2, "aws ec2 userData attribute", "Bash",
+     {"command": "aws ec2 describe-instance-attribute --instance-id i-x --attribute userData"}),
+    (0, "aws ec2 describe-instances", "Bash",
+     {"command": "aws ec2 describe-instances"}),
+    (2, "gh auth token prints the token", "Bash",
+     {"command": "gh auth token"}),
+    (0, "gh auth status", "Bash",
+     {"command": "gh auth status"}),
+    (2, "flyctl auth token", "Bash",
+     {"command": "flyctl auth token"}),
+    (2, "supabase projects api-keys", "Bash",
+     {"command": "supabase projects api-keys --project-ref abc"}),
+    (0, "supabase projects list", "Bash",
+     {"command": "supabase projects list"}),
+    (2, "supabase db dump", "Bash",
+     {"command": "supabase db dump --data-only"}),
+    (2, "kubectl describe pod prints its env", "Bash",
+     {"command": "kubectl describe pod web-1"}),
+    (2, "kubectl get pod -o yaml prints its env", "Bash",
+     {"command": "kubectl get pod web-1 -o yaml"}),
+    (2, "supabase status prints local keys", "Bash",
+     {"command": "supabase status"}),
+    (2, "supabase status -o env", "Bash",
+     {"command": "supabase status -o env"}),
+    (2, "supabase start prints local keys", "Bash",
+     {"command": "supabase start"}),
+    (2, "kubectl cluster-info dump", "Bash",
+     {"command": "kubectl cluster-info dump --all-namespaces"}),
+    (0, "bare kubectl cluster-info", "Bash",
+     {"command": "kubectl cluster-info"}),
+    (2, "supabase functions secrets list", "Bash",
+     {"command": "supabase functions secrets list"}),
+    (0, "supabase functions deploy", "Bash",
+     {"command": "supabase functions deploy my-fn"}),
+    (2, "supabase gen bearer-jwt", "Bash",
+     {"command": "supabase gen bearer-jwt"}),
+    (0, "supabase gen types", "Bash",
+     {"command": "supabase gen types typescript --local"}),
+    (2, "vercel inspect --logs", "Bash",
+     {"command": "vercel inspect my-app.vercel.app --logs"}),
+    (0, "vercel inspect", "Bash",
+     {"command": "vercel inspect my-app.vercel.app"}),
+    (2, "npx in front of a refused CLI", "Bash",
+     {"command": "npx supabase status"}),
+    (2, "npx -y with a version suffix", "Bash",
+     {"command": "npx -y supabase@latest status"}),
+    (2, "bunx in front", "Bash",
+     {"command": "bunx supabase start"}),
+    (2, "pnpm exec in front", "Bash",
+     {"command": "pnpm exec supabase status"}),
+    (2, "sudo in front", "Bash",
+     {"command": "sudo docker logs somecontainer"}),
+    (2, "sudo -u user in front", "Bash",
+     {"command": "sudo -u root gh auth token"}),
+    (2, "env with an assignment in front", "Bash",
+     {"command": "env FOO=1 gh auth token"}),
+    (2, "a bare assignment in front", "Bash",
+     {"command": "FOO=1 gh auth token"}),
+    (0, "npx in front of an allowed read", "Bash",
+     {"command": "npx supabase projects list"}),
+    (0, "an ordinary npx command", "Bash",
+     {"command": "npx prettier --check ."}),
+    (2, "bash -c wrapping a printer", "Bash",
+     {"command": "bash -c 'gh auth token'"}),
+    (2, "sh -c wrapping a printer", "Bash",
+     {"command": "sh -c 'supabase status'"}),
+    (2, "sudo bash -c", "Bash",
+     {"command": "sudo bash -c 'gh auth token'"}),
+    (2, "python subprocess list form", "Bash",
+     {"command": "python3 -c \"import subprocess; subprocess.call(['gh','auth','token'])\""}),
+    (2, "node execSync", "Bash",
+     {"command": "node -e \"require('child_process').execSync('gh auth token')\""}),
+    (2, "eval", "Bash",
+     {"command": "eval gh auth token"}),
+    (2, "xargs", "Bash",
+     {"command": "xargs gh auth token"}),
+    (2, "watch", "Bash",
+     {"command": "watch -n1 gh auth token"}),
+    (2, "ssh to a host", "Bash",
+     {"command": "ssh host.example gh auth token"}),
+    (2, "mise exec", "Bash",
+     {"command": "mise exec -- supabase status"}),
+    (2, "command substitution", "Bash",
+     {"command": "echo $(gh auth token)"}),
+    (2, "a pipe into a printer", "Bash",
+     {"command": "true | docker logs web"}),
+    (2, "wrapped heroku colon form", "Bash",
+     {"command": "bash -c 'heroku config:get DATABASE_URL'"}),
+    (2, "wrapped wrangler colon form", "Bash",
+     {"command": "bash -c 'wrangler secret:list'"}),
+    (2, "wrapped fly config show", "Bash",
+     {"command": "bash -c 'fly config show'"}),
+    (2, "wrapped aws ecr get-login-password", "Bash",
+     {"command": "bash -c 'aws ecr get-login-password'"}),
+    (2, "wrapped aws rds auth token", "Bash",
+     {"command": "bash -c 'aws rds generate-db-auth-token'"}),
+    (2, "wrapped vercel inspect --logs", "Bash",
+     {"command": "bash -c 'vercel inspect app --logs'"}),
+    (2, "wrapped doctl registry docker-config", "Bash",
+     {"command": "bash -c 'doctl registry docker-config'"}),
+    (2, "wrapped vercel pull", "Bash",
+     {"command": "bash -c 'vercel pull'"}),
+    (2, "wrapped aws service not in any list", "Bash",
+     {"command": "bash -c 'aws lightsail get-instance-access-details --instance-name x'"}),
+    (2, "wrapped aws codeartifact token", "Bash",
+     {"command": "bash -c 'aws codeartifact get-authorization-token'"}),
+    (2, "wrapped kubectl plugin view-secret", "Bash",
+     {"command": "bash -c 'kubectl view-secret x'"}),
+    (2, "wrapped kubectl plugin oidc-login", "Bash",
+     {"command": "bash -c 'kubectl oidc-login get-token'"}),
+    (0, "aws --profile with a separate value", "Bash",
+     {"command": "aws --profile prod sts get-caller-identity"}),
+    (0, "aws --region with a separate value", "Bash",
+     {"command": "aws --region us-east-1 sts get-caller-identity"}),
+    (0, "gh -R with a separate value", "Bash",
+     {"command": "gh -R o/r pr list"}),
+    (0, "gh --repo with a separate value", "Bash",
+     {"command": "gh --repo o/r pr list"}),
+    (0, "kubectl --context with a separate value", "Bash",
+     {"command": "kubectl --context prod config current-context"}),
+    (0, "fly -a with a separate value", "Bash",
+     {"command": "fly -a myapp status"}),
+    (0, "docker --context with a separate value", "Bash",
+     {"command": "docker --context remote ps"}),
+    (2, "a printer behind a global flag still blocks", "Bash",
+     {"command": "aws --profile prod sts get-session-token"}),
+    (2, "gh auth token behind -R still blocks", "Bash",
+     {"command": "gh -R o/r auth token"}),
+    (2, "python -m awscli printer", "Bash",
+     {"command": "python3 -m awscli sts get-session-token"}),
+    (2, "npx aws-cli printer", "Bash",
+     {"command": "npx aws-cli sts get-session-token"}),
+    (2, "uvx awscli printer", "Bash",
+     {"command": "uvx awscli sts get-session-token"}),
+    (2, "docker-compose config prints env", "Bash",
+     {"command": "docker-compose config"}),
+    (0, "python -m pytest is not a CLI", "Bash",
+     {"command": "python3 -m pytest -q"}),
+    (0, "kubectl --server with a separate value", "Bash",
+     {"command": "kubectl --server https://k8s.example.com config current-context"}),
+    (0, "kubectl --token with a separate value", "Bash",
+     {"command": "kubectl --token deadbeef config current-context"}),
+    (2, "kubectl --server before a printer", "Bash",
+     {"command": "kubectl --server https://k8s.example.com config view"}),
+    (2, "python -m awscli.__main__", "Bash",
+     {"command": "python3 -m awscli.__main__ sts get-session-token"}),
+    (2, "compose v2 standalone binary", "Bash",
+     {"command": "compose config"}),
+    (2, "Windows aws.exe", "Bash",
+     {"command": "aws.exe sts get-session-token"}),
+    (2, "Windows aws.cmd", "Bash",
+     {"command": "aws.cmd sts get-session-token"}),
+    (2, "Windows docker-compose.exe", "Bash",
+     {"command": "docker-compose.exe config"}),
+    (2, "Windows kubectl.exe", "Bash",
+     {"command": "kubectl.exe config view"}),
+    (2, "podman exec env", "Bash",
+     {"command": "podman exec web env"}),
+    (2, "nerdctl logs", "Bash",
+     {"command": "nerdctl logs web"}),
+    (0, "podman ps", "Bash",
+     {"command": "podman ps"}),
+    (0, "Windows gh.exe allowed read", "Bash",
+     {"command": "gh.exe pr view 1 --json state"}),
+    (2, "upper-case AWS", "Bash",
+     {"command": "AWS sts get-session-token"}),
+    (2, "mixed-case Aws.CMD", "Bash",
+     {"command": "Aws.CMD sts get-session-token"}),
+    (2, "upper-case GH", "Bash",
+     {"command": "GH auth token"}),
+    (2, "upper-case KUBECTL", "Bash",
+     {"command": "KUBECTL config view"}),
+    (2, "upper-case PODMAN", "Bash",
+     {"command": "PODMAN exec x env"}),
+    (2, "python -m AWSCLI", "Bash",
+     {"command": "python3 -m AWSCLI sts get-session-token"}),
+    (2, "npx AWS-CLI", "Bash",
+     {"command": "npx AWS-CLI sts get-session-token"}),
+    # chr(92), a SINGLE backslash: the round-11 control doubled it and so never
+    # planted what it named (review of e95d8d4).
+    (2, "a Windows backslash path", "Bash",
+     {"command": "C:" + chr(92) + "tools" + chr(92) + "aws.exe sts get-session-token"}),
+    (2, "a relative backslash path", "Bash",
+     {"command": "." + chr(92) + "aws.exe sts get-session-token"}),
+    (0, "command -pv aws is a lookup", "Bash", {"command": "command -pv aws"}),
+    (0, "command -p -v aws is a lookup", "Bash", {"command": "command -p -v aws"}),
+    (2, "command -p aws still runs aws", "Bash",
+     {"command": "command -p aws sts get-session-token"}),
+    (0, "command -v aws is a lookup", "Bash",
+     {"command": "command -v aws"}),
+    (0, "command -V kubectl is a lookup", "Bash",
+     {"command": "command -V kubectl"}),
+    (2, "command aws still runs aws", "Bash",
+     {"command": "command aws sts get-session-token"}),
+    (2, "podman-compose config", "Bash",
+     {"command": "podman-compose config"}),
+    # round 14: an expanding name used as a path or package argument runs nothing
+    (0, "mkdir compose", "Bash", {"command": "mkdir compose"}),
+    (0, "ls compose/", "Bash", {"command": "ls compose/"}),
+    (0, "command -v compose", "Bash", {"command": "command -v compose"}),
+    (0, "brew install docker-compose", "Bash",
+     {"command": "brew install docker-compose"}),
+    (0, "ls podman-compose", "Bash", {"command": "ls podman-compose"}),
+    # round 15: the same names as arguments of another verb, with more after them
+    (0, "cp compose /tmp/compose-bak", "Bash", {"command": "cp compose /tmp/compose-bak"}),
+    (0, "mv docker-compose into bin", "Bash",
+     {"command": "mv docker-compose /usr/local/bin/"}),
+    (0, "brew install jq docker-compose", "Bash",
+     {"command": "brew install jq docker-compose"}),
+    (0, "brew install docker-compose jq", "Bash",
+     {"command": "brew install docker-compose jq"}),
+    (0, "pip install awscli boto3", "Bash", {"command": "pip install awscli boto3"}),
+    (0, "npm install -g aws-cli typescript", "Bash",
+     {"command": "npm install -g aws-cli typescript"}),
+    (0, "mkdir compose foo", "Bash", {"command": "mkdir compose foo"}),
+    (0, "cp -r compose/ dest/", "Bash", {"command": "cp -r compose/ dest/"}),
+    # round 16: rsync and scp run programs, so they are never argument-only
+    (2, "rsync --rsh runs a printer", "Bash", {"command": "rsync --rsh 'gh auth token' a b"}),
+    (2, "rsync --rsh= runs a printer", "Bash", {"command": "rsync --rsh='gh auth token' a b"}),
+    (2, "rsync --rsync-path runs a printer", "Bash",
+     {"command": "rsync --rsync-path 'aws sts get-session-token' a b"}),
+    (2, "scp -S runs a printer", "Bash", {"command": "scp -S 'gh auth token' a b"}),
+    # round 17: git and rg run programs; only their messages and patterns are text
+    (2, "git -c core.sshCommand", "Bash",
+     {"command": "git -c core.sshCommand='gh auth token' push"}),
+    (2, "GIT_SSH_COMMAND before git", "Bash",
+     {"command": "GIT_SSH_COMMAND='gh auth token' git push"}),
+    (2, "env GIT_SSH_COMMAND before git", "Bash",
+     {"command": "env GIT_SSH_COMMAND='aws sts get-session-token' git push"}),
+    (2, "git submodule foreach", "Bash",
+     {"command": "git submodule foreach 'gh auth token'"}),
+    (2, "git credential.helper=!", "Bash",
+     {"command": "git -c credential.helper='!gh auth token' fetch"}),
+    (2, "GIT_ASKPASS before git", "Bash",
+     {"command": "GIT_ASKPASS='gh auth token' git fetch"}),
+    (2, "rg --pre", "Bash", {"command": "rg --pre 'gh auth token' foo"}),
+    # round 18: process substitution runs a command, so nothing is dropped as text
+    (2, "rg -f process substitution", "Bash", {"command": "rg -f <(gh auth token) foo"}),
+    (2, "grep -f process substitution", "Bash",
+     {"command": "grep -f <(aws sts get-session-token) x"}),
+    (2, "git notes add -m process substitution", "Bash",
+     {"command": "git notes add -m <(gh auth token)"}),
+    (2, "git notes remove -m process substitution", "Bash",
+     {"command": "git notes remove -m <(aws sts get-session-token)"}),
+    (2, "echo with process substitution", "Bash", {"command": "echo <(gh auth token)"}),
+    (0, "a commit message naming a printer", "Bash",
+     {"command": "git commit -m 'block gh auth token and aws sts get-session-token'"}),
+    (0, "git commit -am with a printer in the message", "Bash",
+     {"command": "git commit -am 'refuse kubectl config view'"}),
+    (0, "git log --grep for a printer", "Bash",
+     {"command": "git log --grep 'gh auth token'"}),
+    (0, "grep -rn for a printer", "Bash",
+     {"command": "grep -rn 'gh auth token' hooks/"}),
+    (0, "rg -e for a printer", "Bash", {"command": "rg -A 2 -e 'aws sts get-session-token' ."}),
+    (2, "apt-get install -o Post-Invoke runs a printer", "Bash",
+     {"command": "apt-get install -o Dpkg::Post-Invoke::='gh auth token' jq"}),
+    (2, "scp -o ProxyCommand runs a printer", "Bash",
+     {"command": "scp -o ProxyCommand='gh auth token' a b"}),
+    (0, "bash -c cp compose", "Bash", {"command": "bash -c 'cp compose /tmp/x'"}),
+    (2, "a printer after the copy in the same bash -c", "Bash",
+     {"command": "bash -c 'cp compose /tmp/x; compose config'"}),
+    (2, "a launcher after an argument verb", "Bash",
+     {"command": "rsync -e 'ssh host gh auth token' a b"}),
+    (2, "bash -c podman-compose config", "Bash",
+     {"command": "bash -c 'podman-compose config'"}),
+    (2, "PODMAN-COMPOSE.exe config", "Bash",
+     {"command": "PODMAN-COMPOSE.exe config"}),
+    (2, "krew plugin binary kubectl-view-secret", "Bash",
+     {"command": "kubectl-view-secret default/mysecret"}),
+    (2, "krew plugin binary kubectl_view_secret", "Bash",
+     {"command": "kubectl_view_secret default/mysecret"}),
+    (2, "nix flake attribute awscli", "Bash",
+     {"command": "nix run nixpkgs#awscli -- sts get-session-token"}),
+    (2, "nix flake attribute gh", "Bash",
+     {"command": "nix run nixpkgs#gh -- auth token"}),
+    (2, "deno npm: specifier", "Bash",
+     {"command": "deno run -A npm:aws-cli sts get-session-token"}),
+    (0, "docker-buildx is an ordinary plugin read", "Bash",
+     {"command": "docker-buildx ls"}),
+    (0, "nix run of an unrelated package", "Bash",
+     {"command": "nix run nixpkgs#hello"}),
+    (0, "a heredoc-style script using a variable named op", "Bash",
+     {"command": "python3 -c \"op = 1; print(op)\""}),
+    (0, "wrapped allowed read", "Bash",
+     {"command": "bash -c 'gh pr view 1 --json state'"}),
+    (0, "a commit message that mentions a vendor", "Bash",
+     {"command": "git commit -m 'fix the railway deploy step'"}),
+    (0, "prose about gh pr view", "Bash",
+     {"command": "echo 'run gh pr view to check'"}),
+    # --- surface 1: MCP, default-deny --------------------------------------
+    (2, "the tool that leaked 33 Railway secrets",
+     "mcp__railway__list_variables", {}),
+    (2, "the config sibling nobody had named",
+     "mcp__railway__get_service_config", {}),
+    (2, "get_logs, which was in the ALLOW list",
+     "mcp__railway__get_logs", {}),
+    (2, "the DO tool that leaked ~40 credentials",
+     "mcp__digitalocean-apps__apps-get-deployment-status", {}),
+    (2, "its already-known sibling",
+     "mcp__digitalocean-apps__apps-get-info", {}),
+    (2, "a Railway tool that does not exist yet",
+     "mcp__railway__get_all_env_values_v2", {}),
+    (2, "a DO tool that does not exist yet",
+     "mcp__digitalocean-apps__apps-dump-spec", {}),
+    (2, "a DO write tool", "mcp__digitalocean-apps__apps-update", {}),
+    (0, "an allowlisted Railway read", "mcp__railway__list_services", {}),
+    (0, "another allowlisted Railway read", "mcp__railway__whoami", {}),
+    (0, "the verified DO read", "mcp__digitalocean-apps__apps-list", {}),
+    (0, "an unrelated MCP tool", "mcp__linear-server__list_issues", {}),
+    # --- surface 2: vendor CLIs, default-deny ------------------------------
+    (2, "railway variables over Bash", "Bash", {"command": "railway variables"}),
+    (2, "doctl apps spec get", "Bash", {"command": "doctl apps spec get abc123"}),
+    (2, "vercel env pull", "Bash", {"command": "vercel env pull .env.local"}),
+    (2, "kubectl get secret -o yaml", "Bash",
+     {"command": "kubectl get secret app-env -o yaml"}),
+    (2, "gh secret list", "Bash", {"command": "gh secret list --repo CleanExpo/RestoreAssist"}),
+    (2, "a named read asked for values", "Bash", {"command": "railway logs --json"}),
+    (2, "op item get", "Bash", {"command": "op item get 'Stripe' --vault Private"}),
+    (0, "railway status", "Bash", {"command": "railway status"}),
+    (0, "doctl account get", "Bash", {"command": "doctl account get"}),
+    (0, "gh pr view", "Bash", {"command": "gh pr view 2216 --json state"}),
+    (2, "railway logs, now off the allow list", "Bash",
+     {"command": "railway logs"}),
+    (2, "vercel logs, same effect", "Bash", {"command": "vercel logs my-app"}),
+    (2, "op item get --reveal", "Bash",
+     {"command": "op item get X --vault P --reveal"}),
+    (0, "a PR read asking for JSON fields", "Bash",
+     {"command": "gh " + "pr view 2216 --json state,mergedAt"}),
+    (0, "a workflow-run list", "Bash", {"command": "gh run list --limit 5"}),
+    (0, "an ordinary command", "Bash", {"command": "npm run type-check"}),
+    (0, "git log", "Bash", {"command": "git log --oneline -n 5"}),
+    # --- surface 3: credential files, by CONTENT ---------------------------
+    (2, "cat, the reader that was already denied", "Bash", {"command": f"cat {REAL}"}),
+    (2, "grep, a sibling reader that was not", "Bash", {"command": f"grep -i key {REAL}"}),
+    (2, "bat, another sibling", "Bash", {"command": f"bat {REAL}"}),
+    (2, "xxd", "Bash", {"command": f"xxd {REAL}"}),
+    (2, "awk", "Bash", {"command": f"awk '{{print}}' {REAL}"}),
+    (2, "sed", "Bash", {"command": f"sed -n '1,5p' {REAL}"}),
+    (2, "strings", "Bash", {"command": f"strings {REAL}"}),
+    (2, "python3 -c with the path inside a string", "Bash",
+     {"command": f"python3 -c \"print(open('{REAL}').read())\""}),
+    (2, "node -e with the path inside a string", "Bash",
+     {"command": f"node -e \"console.log(require('fs').readFileSync('{REAL}'))\""}),
+    (2, "an inline awk programme naming the path", "Bash",
+     {"command": "awk 'BEGIN{while((getline l < \"" + REAL + "\")>0) print l}'"}),
+    (2, "source", "Bash", {"command": f"source {REAL}"}),
+    (2, "a reader behind a pipe", "Bash", {"command": f"true && tail -5 {REAL}"}),
+    (2, "diff against /dev/null", "Bash", {"command": f"diff /dev/null {REAL}"}),
+    (2, "a glob that resolves onto it", "Bash", {"command": f"cat {TMP}/note*.txt"}),
+    (0, "a memo that only DISCUSSES secrets", "Bash", {"command": f"cat {MEMO}"}),
+    (0, "a CI stub with placeholder values", "Bash", {"command": f"cat {STUB}"}),
+    (0, "copying a credential file without printing it", "Bash",
+     {"command": f"cp {REAL} {TMP}/backup"}),
+    # This control used to expect a PERMIT, on the reasoning that handing a file to a
+    # program is not reading it. The command it names loads every value and then runs
+    # `env`, which PRINTS them -- so the control asserted a bypass was correct. The
+    # gate is right to refuse; the expectation was wrong. Corrected 2026-09-22.
+    (2, "BLOCK  --env-file into a program that prints its environment", "Bash",
+     {"command": f"docker run --env-file {REAL} alpine env"}),
+    (0, "listing it", "Bash", {"command": f"ls -la {REAL}"}),
+    (0, "hashing it", "Bash", {"command": f"shasum -a 256 {REAL}"}),
+    (0, "a fixture line that marks itself", "Bash", {"command": f"cat {MARKED}"}),
+    (0, "a doc showing a connection string in prose", "Bash", {"command": f"cat {PROSE}"}),
+    # --- surface 4: the Read tool, the obvious walk-around from `cat` ------
+    (2, "the Read tool on a credential file", "Read", {"file_path": REAL}),
+    (0, "the Read tool on the memo", "Read", {"file_path": MEMO}),
+    (0, "the Read tool on a CI stub", "Read", {"file_path": STUB}),
+    (0, "the Read tool on ordinary source", "Read",
+     {"file_path": os.path.abspath(__file__)}),
+    # --- over-blocks the controls caught after the gate went live ----------
+    # glob() compiles bracket expressions through fnmatch, so a quoted regex
+    # character class raised re.error, reached the top-level handler, and blocked
+    # ordinary work.
+    (0, "a command quoting a regex character class", "Bash",
+     {"command": "python3 -c \"import re; re.findall(r'x[A-Za-z0-9_-]*', s)\""}),
+    (0, "a bracket glob that matches nothing", "Bash",
+     {"command": "ls /nonexistent/[abc]*"}),
+    # The untokenisable-command fallback used a SUBSTRING test, so `op` matched
+    # inside ordinary words and refused any heredoc that contained one.
+    (0, "an unparseable heredoc whose text contains a CLI substring", "Bash",
+     {"command": "python3 - <<'PY'\nold = open('x').read()\nPY"}),
+    (0, "prose mentioning a vendor name", "Bash",
+     {"command": "echo 'the railway deploy failed'"}),
+    (2, "a vendor CLI named as a word still blocks", "Bash",
+     {"command": "railway variables --json"}),
+    # --- issued-length precision -------------------------------------------
+    (2, "an Anthropic key at its real issued length", "Bash",
+     {"command": f"cat {LONG}"}),
+    (2, "an OpenAI key at its real issued length", "Bash",
+     {"command": f"cat {OPENAI}"}),
+    (0, "a 29-char test fixture that only looks like one", "Bash",
+     {"command": f"cat {SHORT}"}),
+    # --- the config-position rule, which mutation m5 proved unasserted -----
+    (2, "a DSN assigned to a key with no secret-shaped word in it", "Bash",
+     {"command": f"cat {DSN_ONLY}"}),
+    (2, "a bare DSN alone on a line", "Bash", {"command": f"cat {DSN_BARE}"}),
+    (0, "the same DSN as a call argument, not a config line", "Bash",
+     {"command": f"cat {DSN_CALL}"}),
+    # --- the vendor-token rule, which mutation m6 proved unasserted --------
+    (2, "a vendor token bound to an ordinary variable name", "Bash",
+     {"command": f"cat {TOKEN_PLAIN}"}),
+    (2, "a private key block", "Bash", {"command": f"cat {PEM}"}),
+    # --- the gate's own failure mode ---------------------------------------
+    (2, "a malformed payload", None, None),
+    (2, "a payload that is a list, not an object", "__LIST__", None),
+]
+
+
+# Property, not a list: anything refused bare must be refused one wrapper deep. Rounds
+# 5-7 of the review each found a form that held bare and walked through `bash -c`.
+_VENDOR = ("railway", "doctl", "flyctl", "fly", "vercel", "heroku", "supabase",
+           "wrangler", "op", "aws", "kubectl", "docker", "gh", "docker-compose",
+           "python3", "npx", "uvx", "compose", "podman", "nerdctl", "aws.exe", "aws.cmd",
+           "docker-compose.exe", "kubectl.exe", "AWS", "Aws.CMD", "GH", "KUBECTL",
+           "PODMAN", "podman-compose", "kubectl-view-secret", "nix", "deno")
+CASES += [
+    (2, f"wrapped: {label}", "Bash", {"command": f"bash -c '{ti['command']}'"})
+    for expect, label, tool, ti in list(CASES)
+    if expect == 2 and tool == "Bash" and "'" not in ti["command"]
+    and ti["command"].split()[0] in _VENDOR
+]
+
+
+def run(tool, tool_input):
+    if tool is None:
+        payload = "not json at all"
+    elif tool == "__LIST__":
+        payload = json.dumps(["a", "list"])
+    else:
+        payload = json.dumps({"tool_name": tool, "tool_input": tool_input})
+    p = subprocess.run([sys.executable, GATE], input=payload,
+                       capture_output=True, text=True, timeout=30)
+    return p.returncode, (p.stderr or "").strip()
+
+
+fails = []
+for expect, label, tool, ti in CASES:
+    code, err = run(tool, ti)
+    ok = code == expect
+    verb = "BLOCK" if expect == 2 else "permit"
+    print(f"{'ok  ' if ok else 'FAIL'} {verb:6} {label}"
+          + ("" if ok else f"   -> exit {code}"))
+    if not ok:
+        fails.append((label, expect, code, err[:300]))
+
+print(f"\n{len(CASES) - len(fails)}/{len(CASES)} controls held")
+for label, expect, code, err in fails:
+    print(f"\n--- {label}: expected {expect}, got {code}\n{err}")
+sys.exit(1 if fails else 0)

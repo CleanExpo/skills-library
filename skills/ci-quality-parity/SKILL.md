@@ -5,6 +5,12 @@ description: Run every gate CI's "Quality Checks" job runs, LOCALLY, before you 
 
 # CI Quality-Parity
 
+> **Superseded for enforcement, 19/09/2026.** `pr-release-gate/scripts/ci_mirror.py` now runs
+> every step of every pull_request workflow (this repo's Quality Checks included, with its
+> Postgres service in Docker) and `pr_release_gate.py issue` refuses to sign a receipt without
+> it. This page stays as the explanation of the introduced-vs-pre-existing distinction below;
+> you no longer need to remember to invoke it.
+
 The RestoreAssist release-gate recorder runs type-check, lint, tests and build. **CI's "Quality
 Checks" job runs ~10 MORE guards on top of those.** None of them are in the local gate, so a
 branch can pass the full release gate, get a receipt, push — and open UNSTABLE the moment one of

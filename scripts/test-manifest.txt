@@ -24,6 +24,7 @@
 
 # ---- run ----------------------------------------------------------------------
 run  fence/test_surrogate_crash.py
+run  hooks/parse-guard/test_parse_guard.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/phone/test_backend_allowlist.py
 run  hooks/phone/test_gate_exit_code_class.py
@@ -34,6 +35,7 @@ run  hooks/phone/test_state_file.py
 run  hooks/phone/test_tier_classifier.py
 run  hooks/test_stop_autonomous_continue.py
 run  hooks/test_stop_verify_git.py
+run  scripts/test_check_memory_index.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
 run  skills/enforcement-loop/install/test_reviewer.py
@@ -43,15 +45,19 @@ run  skills/estate-sync/scripts/test_repair_prettier_hooks.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/forge/tests/test_evidence_gate.py
+run  skills/gs-freeze/bin/test_check_freeze.py
 run  skills/forge/tests/test_scan.py
 run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
+run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
+run  skills/pr-release-gate/tests/test_independent_review_facts.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
 run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py
-run  skills/senior-harness/scripts/test_senior_harness.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
+run  tests/test_cloud_secrets_gate.py
+run  tests/test_find_cred.py
 
 # ---- skipped, with the reason each was skipped ----------------------------------
 # Third-party runtime dependencies this repo does not vendor or install. Observed

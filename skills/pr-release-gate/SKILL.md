@@ -44,6 +44,15 @@ because implementation stopped.
    **Complete when:** provisioning exits zero and every required local command exits zero on
    the candidate HEAD.
 
+   **Then mirror GitHub, not a subset of it** (founder, 19/09/2026, after #782 reached him red
+   behind "26/26 green"): `python3 scripts/ci_mirror.py --repo <worktree>` runs every step of
+   every `pull_request` workflow whose paths match the change, with `services:` containers
+   started in Docker. A step that cannot run locally FAILs unless it is exempted with a reason
+   in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
+   `issue` runs it and binds the PASS into the receipt, `verify` refuses a receipt without it,
+   and `gh pr ready` is refused until GitHub's own checks on the head are all green. Phill gets
+   a PR link only after that, never while checks are pending.
+
 4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
    agent or its subagents. **Codex is one option, not the requirement.** Pick in this order:
 
@@ -105,10 +114,14 @@ because implementation stopped.
 
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
 
-7. **Release through the correct lane.** Push the final tip and open one draft PR with a
-   non-empty body containing the SHA, exact commands/results and reviewer identity. Do not
-   add commits after opening. Keep it draft until fresh remote checks for that exact SHA are
-   green. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
+7. **Release through the correct lane.** Push the final tip, **wait until GitHub itself has
+   run that exact SHA green** (the workflows run on `push` to any branch), then open one
+   draft PR with a non-empty body containing the SHA, exact commands/results and reviewer
+   identity. The hook refuses `gh pr create` before that, and names a job GitHub never
+   started (runner offline, billing) separately from one that ran and failed: from 13/09 to
+   25/09/2026 GitHub started no job at all on skills-library, every PR showed red, and seven
+   merged untested. Do not add commits after opening. Keep it draft until fresh remote checks
+   for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.
 

@@ -1,0 +1,224 @@
+"""An exemption may not quietly skip a step that runs tests (review of 1d17806)."""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import ci_mirror as mirror  # noqa: E402
+
+EXEMPT_DIR = SCRIPTS.parent / "ci-mirror-exempt"
+
+
+class ExemptionProblemTests(unittest.TestCase):
+    def test_skipping_a_test_step_without_a_declared_gap_is_refused(self):
+        entry = {"reason": "needs a database", "source": "x.json"}
+        self.assertIn("test_gap", mirror.exemption_problem(entry, [({"run": "npm test"}, "Test")]))
+
+    def test_a_test_step_found_by_its_command_not_its_name(self):
+        entry = {"reason": "r"}
+        self.assertIsNotNone(mirror.exemption_problem(entry, [({"run": "pnpm vitest run"}, "Spine")]))
+
+    def test_a_declared_gap_is_allowed(self):
+        entry = {"reason": "r", "test_gap": True}
+        self.assertIsNone(mirror.exemption_problem(entry, [({"run": "npm test"}, "Test")]))
+
+    def test_a_provisioning_step_needs_no_declaration(self):
+        entry = {"reason": "r"}
+        self.assertIsNone(mirror.exemption_problem(entry, [({"run": "sudo apt-get install jq"}, "Install jq")]))
+
+    def test_a_declared_gap_is_counted_even_when_the_detector_misses_it(self):
+        entry = {"reason": "r", "test_gap": True}
+        step = {"run": "& python skills/estate-sync/scripts/test_estate_sync.py", "shell": "pwsh"}
+        self.assertTrue(mirror.skipped_is_gap(entry, [(step, "RED — archived path")]))
+
+    def test_a_provisioning_skip_is_not_a_gap(self):
+        self.assertFalse(mirror.skipped_is_gap({"reason": "r"},
+                                               [({"run": "sudo apt-get install zsh"}, "Install zsh")]))
+
+    def test_every_shipped_exemption_file_parses_and_has_reasons(self):
+        for path in sorted(EXEMPT_DIR.glob("*.json")):
+            for e in json.loads(path.read_text())["exempt"]:
+                self.assertTrue(str(e.get("reason", "")).strip(), f"{path.name}: {e}")
+
+
+class PwshStepTests(unittest.TestCase):
+    """`shell: pwsh` steps run under pwsh, not bash (24/09/2026: bash died on `$x = ...`)."""
+
+    def _run(self, script):
+        import os, shutil, tempfile
+        if not shutil.which("pwsh"):
+            self.skipTest("pwsh is not installed here")
+        root = Path(tempfile.mkdtemp())
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        for f in files.values():
+            f.write_text("")
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        return mirror.run_step({"run": script, "shell": "pwsh"}, {}, {}, root, ctx,
+                               dict(os.environ), files, 60)[0]
+
+    def test_a_powershell_assignment_runs(self):
+        self.assertEqual(self._run("$x = 'ok'\nWrite-Host $x"), "PASS")
+
+    def test_a_throw_fails_the_step(self):
+        self.assertEqual(self._run("throw 'red'"), "FAIL")
+
+    def test_a_failing_native_exit_code_fails_the_step(self):
+        self.assertEqual(self._run("& pwsh -NoProfile -Command 'exit 3'"), "FAIL")
+
+
+class MissingInterpreterTests(unittest.TestCase):
+    """An absent `shell:` interpreter is a step FAIL with a reason, never a mirror crash."""
+
+    def test_a_missing_pwsh_is_a_fail_not_a_crash(self):
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        for f in files.values():
+            f.write_text("")
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        status, detail = mirror.run_step({"run": "Write-Host hi", "shell": "pwsh"}, {}, {}, root,
+                                         ctx, {"PATH": "/nonexistent"}, files, 30)
+        self.assertEqual(status, "FAIL")
+        self.assertIn("is not installed", detail)
+
+
+class RunnerEnvironmentTests(unittest.TestCase):
+    """This Mac mirrors a self-hosted runner: github-hosted-only steps skip (25/09/2026)."""
+
+    def test_hosted_only_steps_skip_and_self_hosted_steps_run(self):
+        import tempfile
+        ctx = mirror.Ctx(Path(tempfile.mkdtemp()), "b", "h", "br", "main")
+        self.assertFalse(ctx.condition("runner.environment == 'github-hosted'"))
+        self.assertTrue(ctx.condition("runner.environment == 'self-hosted'"))
+
+    def test_each_job_gets_an_empty_home_like_a_runner(self):
+        # 25/09/2026: with the real HOME, tests reading ~/.claude passed here and failed on the Mini
+        import os, tempfile
+        root = Path(tempfile.mkdtemp())
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        env = mirror.base_env(root, ctx, {})
+        self.assertNotEqual(Path(env["HOME"]).resolve(), Path.home().resolve())
+        self.assertEqual(os.listdir(env["HOME"]), [])
+
+    def test_the_context_keeps_every_value_workflows_can_read(self):
+        # round 28: a comment placed mid-line silently dropped github.repository_owner
+        import tempfile
+        ctx = mirror.Ctx(Path(tempfile.mkdtemp()), "b", "h", "br", "main")
+        for key in ("github.event_name", "github.sha", "github.head_ref", "github.base_ref",
+                    "github.ref", "github.workspace", "github.event.pull_request.base.sha",
+                    "github.event.pull_request.head.sha", "github.event.pull_request.head.ref",
+                    "github.event.pull_request.base.ref", "runner.os", "runner.environment",
+                    "runner.temp", "github.repository_owner"):
+            self.assertIn(key, ctx.values)
+        self.assertEqual(ctx.values["github.repository_owner"], "CleanExpo")
+
+
+class SelfHostedPythonStepTests(unittest.TestCase):
+    """The workflows' own Python steps, read from the YAML and run (round 27, P1)."""
+
+    WORKFLOWS = [SCRIPTS.parents[2] / ".github" / "workflows" / n
+                 for n in ("estate-checks.yml", "enforcement-loop.yml")]
+
+    def _steps(self, path):
+        import yaml
+        jobs = yaml.safe_load(path.read_text())["jobs"]
+        job = jobs.get("checks") or jobs["installer"]
+        return job["steps"]
+
+    def test_setup_python_is_hosted_only(self):
+        for wf in self.WORKFLOWS:
+            setup = [s for s in self._steps(wf) if "setup-python" in str(s.get("uses", ""))]
+            self.assertEqual([s.get("if") for s in setup], ["runner.environment == 'github-hosted'"], wf.name)
+
+    @staticmethod
+    def _other_python():
+        import os, shutil, subprocess
+        return next((p for p in ("/usr/bin/python3", shutil.which("python3.9"), shutil.which("python3.12"))
+                     if p and os.path.exists(p)
+                     and subprocess.run([p, "-c", "import sys; exit(sys.version_info[:2] == (3, 11))"]).returncode == 0),
+                    None)
+
+    def test_a_python311_that_is_really_another_version_stops_the_job(self):
+        # round 28: with --clear alone, deleting the version assertion left every test green
+        import os, subprocess, tempfile
+        other = self._other_python()
+        if not other:
+            self.skipTest("needs a python that is not 3.11")
+        for wf in self.WORKFLOWS:
+            step = next(s for s in self._steps(wf) if s.get("name") == "Python 3.11 without sudo (self-hosted)")
+            temp = Path(tempfile.mkdtemp())
+            shim = temp / "shim"
+            shim.mkdir()
+            # A python3.11 on PATH that is not 3.11. A wrapper, not a symlink: macOS's
+            # /usr/bin/python3 picks its tool by the name it is called with, so a link named
+            # python3.11 finds a real 3.11 and the control could not go red.
+            real = subprocess.run([other, "-c", "import sys; print(sys.executable)"],
+                                  capture_output=True, text=True).stdout.strip()
+            (shim / "python3.11").write_text(f'#!/bin/sh\nexec "{real}" "$@"\n')
+            (shim / "python3.11").chmod(0o755)
+            gh_path = temp / "GITHUB_PATH"
+            gh_path.write_text("")
+            r = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True,
+                               env=dict(os.environ, PATH=f"{shim}:{os.environ['PATH']}",
+                                        RUNNER_TEMP=str(temp), GITHUB_PATH=str(gh_path)))
+            self.assertNotEqual(r.returncode, 0, f"{wf.name} accepted a non-3.11 python")
+            self.assertEqual(gh_path.read_text(), "", f"{wf.name} put a non-3.11 python on PATH")
+
+    def test_a_leftover_venv_of_another_python_is_replaced_or_refused(self):
+        import os, shutil, subprocess, tempfile
+        py311 = shutil.which("python3.11")
+        other = self._other_python()
+        if not (py311 and other):
+            self.skipTest("needs python3.11 and one other python")
+        for wf in self.WORKFLOWS:
+            step = next(s for s in self._steps(wf) if s.get("name") == "Python 3.11 without sudo (self-hosted)")
+            temp = Path(tempfile.mkdtemp())
+            subprocess.run([other, "-m", "venv", str(temp / "py311")], check=True)  # the leftover
+            gh_path = temp / "GITHUB_PATH"
+            gh_path.write_text("")
+            r = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True,
+                               env=dict(os.environ, RUNNER_TEMP=str(temp), GITHUB_PATH=str(gh_path)))
+            if r.returncode == 0:
+                v = subprocess.run([str(temp / "py311" / "bin" / "python"), "-c",
+                                    "import sys; print(sys.version_info[:2])"], capture_output=True, text=True)
+                self.assertEqual(v.stdout.strip(), "(3, 11)", f"{wf.name} kept the leftover interpreter")
+
+
+class NestedLockTests(unittest.TestCase):
+    """A mirror run by a step of a running mirror must not wait for its parent's lock."""
+
+    def _help_returns(self, nested):
+        import fcntl, os, subprocess, tempfile
+        home = Path(tempfile.mkdtemp())
+        state = home / ".local" / "state" / "pr-release-gate" / "ci-mirror"
+        state.mkdir(parents=True)
+        held = open(state / ".mirror.lock", "w")
+        fcntl.flock(held, fcntl.LOCK_EX)  # the parent run
+        import yaml  # a fake HOME hides user site-packages, so hand the child yaml's path
+        env = dict(os.environ, HOME=str(home),
+                   PYTHONPATH=str(Path(yaml.__file__).resolve().parent.parent))
+        env.pop("CI_MIRROR_NESTED", None)
+        if nested:
+            env["CI_MIRROR_NESTED"] = "1"
+        try:
+            r = subprocess.run([sys.executable, str(SCRIPTS / "ci_mirror.py"), "--help"],
+                               env=env, capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            return False
+        finally:
+            held.close()
+        # a crash before the lock would also "return"; only a real --help counts
+        self.assertIn("usage:", r.stdout, r.stderr[-500:])
+        return True
+
+    def test_a_nested_run_does_not_wait_for_the_parent_lock(self):
+        self.assertTrue(self._help_returns(nested=True))
+
+    def test_an_unrelated_run_still_waits_for_the_lock(self):
+        self.assertFalse(self._help_returns(nested=False))
+
+
+if __name__ == "__main__":
+    unittest.main()

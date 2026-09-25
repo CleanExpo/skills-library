@@ -324,6 +324,102 @@ class GateTests(unittest.TestCase):
 REPO = "/tmp/some-repo"
 
 
+class HeadGithubProblemsTests(unittest.TestCase):
+    """A PR opens only after GitHub itself ran the exact head green (25/09/2026)."""
+
+    def fake(self, runs, jobs=None):
+        jobs = jobs or {}
+        for run in runs:  # a run is a GitHub Actions run unless the test says otherwise
+            run.setdefault("app", {"slug": "github-actions"})
+
+        def api(path, cwd):
+            if "/check-runs" in path:
+                return {"check_runs": runs}
+            return jobs[int(path.rsplit("/", 1)[1])]
+        return api
+
+    def test_no_runs_for_the_head_refuses(self):
+        self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
+
+    def test_a_job_github_never_started_refuses_and_says_why(self):
+        runs = [{"id": 7, "name": "checks", "status": "completed", "conclusion": "failure"}]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(runs, {7: {"steps": [], "runner_name": ""}}))
+        self.assertIn("never started", problems[0])
+
+    def test_a_job_that_ran_and_failed_refuses(self):
+        runs = [{"id": 8, "name": "checks", "status": "completed", "conclusion": "failure"}]
+        problems = gate.head_github_problems(
+            "a" * 40, ".", self.fake(runs, {8: {"steps": [{"name": "t"}], "runner_name": "mini"}}))
+        self.assertEqual(problems, ["checks: FAILURE"])
+
+    def test_a_pending_run_refuses(self):
+        runs = [{"id": 9, "name": "installer", "status": "in_progress", "conclusion": None}]
+        self.assertIn("still in_progress", gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
+
+    def test_all_green_or_skipped_is_allowed(self):
+        runs = [{"id": 1, "name": "checks", "status": "completed", "conclusion": "success"},
+                {"id": 2, "name": "estate-sync-windows", "status": "completed", "conclusion": "skipped"}]
+        self.assertEqual(gate.head_github_problems("a" * 40, ".", self.fake(runs)), [])
+
+    def test_another_apps_green_is_not_proof_github_ran_the_head(self):
+        runs = [{"id": 3, "name": "Cursor Bugbot", "status": "completed", "conclusion": "success",
+                 "app": {"slug": "cursor"}}]
+        self.assertIn("no GitHub Actions run",
+                      gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
+
+    def test_all_skipped_is_not_proof_github_ran_the_head(self):
+        runs = [{"id": 4, "name": "checks", "status": "completed", "conclusion": "skipped"},
+                {"id": 5, "name": "installer", "status": "completed", "conclusion": "skipped"}]
+        self.assertIn("no GitHub Actions check succeeded",
+                      gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
+
+    def test_a_failure_on_a_later_page_is_seen(self):
+        green = {"status": "completed", "conclusion": "success", "app": {"slug": "github-actions"}}
+        pages = {1: [dict(green, id=i, name=f"c{i}") for i in range(100)],
+                 2: [{"id": 500, "name": "late", "status": "completed", "conclusion": "failure",
+                      "app": {"slug": "github-actions"}}]}
+
+        def api(path, cwd):
+            if "/check-runs" in path:
+                page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+                return {"total_count": 101, "check_runs": pages.get(page, [])}
+            return {"steps": [{"name": "t"}], "runner_name": "mini"}
+        self.assertEqual(gate.head_github_problems("a" * 40, ".", api), ["late: FAILURE"])
+
+    def test_an_empty_page_short_of_the_total_refuses(self):
+        run = {"id": 1, "name": "checks", "status": "completed", "conclusion": "success",
+               "app": {"slug": "github-actions"}}
+
+        def api(path, cwd):
+            first = "&page=1" in path
+            return {"total_count": 5, "check_runs": [run] if first else []}
+        self.assertIn("could not read every check", gate.head_github_problems("a" * 40, ".", api)[0])
+
+    def test_a_page_that_never_ends_refuses_instead_of_looping(self):
+        run = {"id": 1, "name": "checks", "status": "completed", "conclusion": "success",
+               "app": {"slug": "github-actions"}}
+
+        def api(path, cwd):
+            return {"total_count": 10 ** 6, "check_runs": [run]}
+        self.assertIn("could not read every check", gate.head_github_problems("a" * 40, ".", api)[0])
+
+    def hook(self, command):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        return subprocess.run(["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
+                              input=payload, text=True, capture_output=True, cwd="/")
+
+    def test_ready_undo_is_allowed_without_a_receipt(self):
+        result = self.hook("gh pr ready 54 --undo")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_undo_waives_nothing_else(self):
+        """Round 23: a chained push rode along; a commented `--undo` marked the PR ready."""
+        for command in ("gh pr ready 54 --undo && git push", "git push && gh pr ready 54 --undo",
+                        "gh pr ready 54 --undo || git push", "gh pr ready 54 # --undo",
+                        "gh pr ready 54"):
+            self.assertEqual(self.hook(command).returncode, 2, command)
+
+
 class ReceiptVerificationEnvTests(unittest.TestCase):
     """The receipt's tests are re-run from inside the push hook, where git has already
     exported GIT_DIR. Inheriting it pointed every `git` call in those suites at the
@@ -1219,13 +1315,30 @@ class ReviewReportPersistenceTests(unittest.TestCase):
     later `verify`/`gh pr ready` for that exact head needed.
     """
 
-    def _repo(self):
+    # `issue` runs ci_mirror.py over the repo's pull_request workflows (19/09/2026), and
+    # a repo with none at all fails closed -- "nothing was mirrored" is not evidence that
+    # nothing would run. So the fixture carries one, or these tests would be asserting
+    # against a shape no real release target has.
+    WORKFLOW = (
+        "name: Fixture\n"
+        "on:\n  pull_request:\n"
+        "jobs:\n"
+        "  check:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Check\n"
+        "        run: {run}\n"
+    )
+
+    def _repo(self, run: str = "true"):
         tmp = tempfile.TemporaryDirectory()
         repo = Path(tmp.name)
         git(repo, "init", "-q", "-b", "main")
         git(repo, "config", "user.email", "test@example.com")
         git(repo, "config", "user.name", "Test")
         (repo / "base.txt").write_text("base\n")
+        (repo / ".github" / "workflows").mkdir(parents=True)
+        (repo / ".github" / "workflows" / "fixture.yml").write_text(self.WORKFLOW.format(run=run))
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "base")
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -1307,6 +1420,86 @@ class ReviewReportPersistenceTests(unittest.TestCase):
 
                     # Before the fix this raised "independent review report is missing".
                     self.assertEqual(gate.verify_receipt(repo, rerun_tests=False), 0)
+                finally:
+                    gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
+                    gate.ensure_branch_not_reused = old_reused
+        finally:
+            tmp.cleanup()
+
+    def test_verify_refuses_a_receipt_whose_mirror_report_was_altered(self):
+        """`verify` must re-check the mirror, not only `issue`. Review of 1d17806 replaced
+        the check_ci_mirror call in verify_receipt with `pass` and 67 tests stayed green."""
+        tmp, repo, base, head = self._repo()
+        try:
+            with tempfile.TemporaryDirectory() as wt_raw, \
+                    tempfile.TemporaryDirectory() as state_raw:
+                review = self._review(Path(wt_raw), base, head)
+                old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
+                gate.STATE_DIR = Path(state_raw)
+                gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
+                gate.ensure_branch_not_reused = lambda root: None
+                try:
+                    gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    gate.KEY_PATH.write_bytes(b"test-key")
+                    old_cwd = os.getcwd()
+                    os.chdir(repo)
+                    try:
+                        args = argparse.Namespace(
+                            primary_agent="claude", review_report=str(review), test=["true"],
+                        )
+                        self.assertEqual(gate.issue(args), 0)
+                    finally:
+                        os.chdir(old_cwd)
+                    report = gate.STATE_DIR / "ci-mirror" / f"{head}.json"
+                    data = json.loads(report.read_text())
+                    data["verdict"] = "FAIL"
+                    report.write_text(json.dumps(data))
+                    with self.assertRaises(ValueError) as caught:
+                        gate.verify_receipt(repo, rerun_tests=False)
+                    self.assertIn("ci-mirror", str(caught.exception))
+                finally:
+                    gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
+                    gate.ensure_branch_not_reused = old_reused
+        finally:
+            tmp.cleanup()
+
+    def test_issue_refuses_when_a_pull_request_workflow_step_fails(self):
+        """The control for the test above: it must be the mirror passing that let `issue`
+        through, not the mirror being ignored. Same fixture, one workflow step that exits
+        non-zero -- which is exactly the case that reached the founder red on PR #782.
+        """
+        tmp, repo, base, head = self._repo(run="exit 1")
+        try:
+            with tempfile.TemporaryDirectory() as wt_raw, \
+                    tempfile.TemporaryDirectory() as state_raw:
+                worktree = Path(wt_raw)
+                review = self._review(worktree, base, head)
+                old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
+                gate.STATE_DIR = Path(state_raw)
+                gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
+                gate.ensure_branch_not_reused = lambda root: None
+                try:
+                    gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
+                    gate.KEY_PATH.write_bytes(b"test-key")
+                    old_cwd = os.getcwd()
+                    os.chdir(repo)
+                    try:
+                        args = argparse.Namespace(
+                            primary_agent="claude", review_report=str(review), test=["true"],
+                        )
+                        # `issue` refuses by raising; main() turns that into a non-zero
+                        # exit. Asserting the raise keeps the test on the refusal itself
+                        # rather than on the CLI wrapper around it.
+                        with self.assertRaises(ValueError) as caught:
+                            gate.issue(args)
+                        self.assertIn("ci-mirror", str(caught.exception))
+                    finally:
+                        os.chdir(old_cwd)
+                    # And it leaves no receipt behind: `verify` must still find nothing,
+                    # not a half-written one it could accept.
+                    with self.assertRaises(ValueError) as after:
+                        gate.verify_receipt(repo, rerun_tests=False)
+                    self.assertIn("missing exact-SHA PR release receipt", str(after.exception))
                 finally:
                     gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
                     gate.ensure_branch_not_reused = old_reused

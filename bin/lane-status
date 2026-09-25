@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""lane-status — fetch CURRENT review-lane and quota truth. Never read from memory.
+
+Every number this prints is fetched at run time. Nothing here is cached, and no
+memory file should ever restate a value it produces: a quota date, a credit
+balance and a lane's health all change without anyone editing a note.
+
+Usage:
+  lane-status            # table of every review lane's live state
+  lane-status --json     # same, machine readable
+  lane-status --no-probe # roster only: no network calls, no CLI probes
+
+The roster comes from lane_registry, never from a list typed here. Until 23/09/2026
+this file kept its own three-entry dict, and the cost of that was exactly what a
+hand-written list always costs: gemini — registered, and routed by
+independent_review.py — did not appear at all, and the footnote about having no shell
+named only gemini, because openrouter's identical limitation was never typed in.
+
+Secrets are resolved programmatically and NEVER printed.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+HERMES = pathlib.Path.home() / ".hermes" / ".env"
+GATE = pathlib.Path.home() / ".claude" / "skills" / "pr-release-gate" / "scripts"
+
+sys.path.insert(0, str(GATE))
+import lane_registry  # noqa: E402 - GATE must be on the path before this import
+
+
+def _secret(name: str) -> str | None:
+    """Resolve a key from the env then ~/.hermes/.env. Returns it for USE, never to print."""
+    if os.environ.get(name):
+        return os.environ[name]
+    if not HERMES.exists():
+        return None
+    try:
+        for line in HERMES.read_text().splitlines():
+            line = line.strip()
+            if line.startswith(f"{name}="):
+                return line.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        return None
+    return None
+
+
+def codex_state() -> tuple[str, str]:
+    """Token expiry from ~/.codex/auth.json. 'Logged in' output is not a liveness check."""
+    auth = pathlib.Path.home() / ".codex" / "auth.json"
+    if not auth.exists():
+        return "UNKNOWN", "no ~/.codex/auth.json"
+    try:
+        # access_token is what the CLI presents. id_token lives about an hour and was
+        # read here until 19/09/2026, which reported a working lane as TOKEN EXPIRED.
+        tok = json.loads(auth.read_text()).get("tokens", {}).get("access_token", "")
+        if not tok:
+            return "UNKNOWN", "auth.json has no access_token"
+        body = tok.split(".")[1]
+        body += "=" * (-len(body) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(body)).get("exp")
+        if not exp:
+            return "UNKNOWN", "token has no exp claim"
+        import datetime as dt
+        when = dt.datetime.fromtimestamp(exp, dt.timezone.utc)
+        now = dt.datetime.now(dt.timezone.utc)
+        if when < now:
+            return "TOKEN EXPIRED", f"expired {when:%Y-%m-%d %H:%M}Z — run `codex login` (founder only)"
+        return "TOKEN OK", f"valid to {when:%Y-%m-%d %H:%M}Z (quota is separate; run the lane to learn it)"
+    except Exception as exc:  # noqa: BLE001 - diagnostic only
+        return "UNKNOWN", f"could not decode: {type(exc).__name__}"
+
+
+def _openrouter_credit() -> str:
+    """Metered balance, as a labelled aside. It does NOT gate the free pool."""
+    key = _secret("OPENROUTER_API_KEY")
+    if not key:
+        return "metered credit unknown (no key)"
+    req = urllib.request.Request(
+        "https://openrouter.ai/api/v1/credits",
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            d = json.load(r).get("data", {})
+        left = float(d.get("total_credits", 0)) - float(d.get("total_usage", 0))
+        return f"metered credit ${left:,.2f} (metered models only; free models do not draw on it)"
+    except urllib.error.HTTPError as e:
+        return f"metered credit unreadable (HTTP {e.code})"
+    except Exception as exc:  # noqa: BLE001
+        return f"metered credit unreadable ({type(exc).__name__})"
+
+
+def openrouter_state() -> tuple[str, str]:
+    """
+    OpenRouter is used here as a FREE-model harness, so the lane's health is
+    whether free models ANSWER — never the credit balance.
+
+    This row used to report `EXHAUSTED` off a zero balance. On 2026-09-20 that
+    was read as "the free review lane is dead", a swarm review was abandoned and
+    a stale cumulative spend figure was reported to the founder as news. The free
+    tier costs $0.00, so a zero balance cannot exhaust it. Capability is proved
+    by calling the models, which is what `free-models --probe` exists for; this
+    reuses that probe rather than re-deriving one.
+    """
+    key = _secret("OPENROUTER_API_KEY")
+    credit = _openrouter_credit()
+    if not key:
+        return "NO KEY", "OPENROUTER_API_KEY not in env or ~/.hermes/.env — run find-cred before calling it absent"
+
+    fm = pathlib.Path.home() / ".claude" / "bin" / "free-models"
+    if not fm.exists():
+        return "UNKNOWN", f"free-models probe not installed at {fm}; {credit}"
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_loader(
+            "free_models", loader=None, origin=str(fm))
+        mod = importlib.util.module_from_spec(spec)
+        mod.__file__ = str(fm)
+        exec(compile(fm.read_text(), str(fm), "exec"), mod.__dict__)  # noqa: S102
+        ranked = mod.rank(mod.fetch(key), "code", True)[:3]
+        if not ranked:
+            return "NO FREE MODELS", f"catalogue returned no usable free model; {credit}"
+        results = [(m["id"], mod.probe(key, m["id"])) for m in ranked]
+    except Exception as exc:  # noqa: BLE001
+        return "UNKNOWN", f"free-pool probe failed ({type(exc).__name__}); {credit}"
+
+    ok = [mid for mid, r in results if r.startswith("OK")]
+    n, total = len(ok), len(results)
+    detail = f"free pool {n}/{total} answered"
+    if ok:
+        detail += f" (e.g. {ok[0]})"
+    else:
+        detail += " — " + "; ".join(f"{mid}: {r[:60]}" for mid, r in results)
+    detail += f"; {credit}"
+    if n == 0:
+        return "FREE POOL DOWN", detail + " — widen with `free-models -n 8 --probe`"
+    return f"FREE OK ({n}/{total})", detail
+
+
+def cursor_state() -> tuple[str, str]:
+    """Control run in a neutral dir. Cursor can work globally and still refuse inside a repo."""
+    exe = pathlib.Path.home() / ".local" / "bin" / "cursor-agent"
+    if not exe.exists():
+        return "ABSENT", "cursor-agent not installed"
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        (pathlib.Path(td) / "probe.txt").write_text("ok\n")
+        try:
+            out = subprocess.run(
+                [str(exe), "--print", "--force", "--output-format", "text",
+                 "Read probe.txt and print its contents. Say BLOCKED if any tool is refused."],
+                cwd=td, capture_output=True, text=True, timeout=180,
+            ).stdout
+        except subprocess.TimeoutExpired:
+            return "TIMEOUT", "no answer in 180s"
+    if "BLOCKED" in out.upper():
+        return "BLOCKED", "refused tools even in a neutral dir"
+    if "ok" in out:
+        return "OK (neutral dir)", "works outside a repo; re-probe inside the target repo before trusting it"
+    return "UNCLEAR", out.strip()[:80]
+
+
+def lanes_registered() -> list[str]:
+    script = GATE / "independent_review.py"
+    if not script.exists():
+        return []
+    try:
+        out = subprocess.run([sys.executable, str(script), "--list-lanes"],
+                             capture_output=True, text=True, timeout=60).stdout
+    except subprocess.TimeoutExpired:
+        return []
+    return [ln.strip() for ln in out.splitlines() if ln.strip() and "credential" not in ln]
+
+
+# A probe lives here, next to the transport it has to drive. WHAT a lane is lives in the
+# registry. A registered lane with no entry in this map is NOT dropped from the table: it
+# is reported NO PROBE, because once the row is missing an unchecked lane and a healthy
+# one render identically, and the reader has no way to tell which they are looking at.
+PROBES = {
+    "cursor": cursor_state,
+    "codex": codex_state,
+    "openrouter": openrouter_state,
+}
+
+
+def build_rows(probe: bool = True) -> dict[str, tuple[str, str]]:
+    rows: dict[str, tuple[str, str]] = {}
+    for row in lane_registry.ordered(enabled_only=False):
+        lane_id = row["id"]
+        if not row["enabled"]:
+            rows[lane_id] = ("NOT ROUTED", f"registered, no driver yet — {row['note']}")
+        elif lane_id not in PROBES:
+            rows[lane_id] = ("NO PROBE", "routed, but nothing here checks it is alive — "
+                                         "no red row is not evidence it works")
+        elif not probe:
+            rows[lane_id] = ("SKIPPED", "--no-probe: roster only, nothing was checked")
+        else:
+            rows[lane_id] = PROBES[lane_id]()
+    return rows
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--no-probe", action="store_true",
+                    help="print the roster without running any probe")
+    args = ap.parse_args()
+
+    rows = build_rows(probe=not args.no_probe)
+    if args.json:
+        print(json.dumps({k: {"state": v[0], "detail": v[1]} for k, v in rows.items()}, indent=2))
+        return 0
+
+    print("Review-lane status — fetched now, valid only now\n")
+    width = max(len(k) for k in rows)
+    for name, (state, detail) in rows.items():
+        print(f"  {name:<{width}}  {state:<16}  {detail}")
+    reg = lanes_registered()
+    if reg:
+        print("\nRegistered lanes and credential resolution:")
+        for line in reg:
+            print("  " + line)
+    shell_less = [r["id"] for r in lane_registry.ordered()
+                  if lane_registry.SHELL not in r["capabilities"]]
+    print(f"\nNo shell, so cannot discharge `mutation-control`: {', '.join(shell_less)}.")
+    print("Confirm that by reading the refusal, not by trusting this line:")
+    print("  python3 skills/pr-release-gate/scripts/lane_registry.py "
+          "--self-test --require-refusal-control")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

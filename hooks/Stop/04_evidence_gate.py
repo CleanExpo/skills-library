@@ -86,6 +86,12 @@ def main():
         return  # fail open, but not silently
     if payload.get("stop_hook_active"):
         return
+    # Stop supplies the current reply before it is guaranteed to reach the transcript.
+    # A transcript tail can be an older reply or intermediate commentary, so the payload's
+    # copy wins. A payload without one (an older Claude Code, the installer's probe)
+    # falls back to the transcript's last text block, as this gate always did.
+    final_text = payload.get("last_assistant_message")
+    use_payload_text = isinstance(final_text, str)
     path = payload.get("transcript_path")
     if not path or not os.path.exists(path):
         # The THIRD fail-open path, and the last silent one. Same rule as the two
@@ -123,14 +129,15 @@ def main():
                         continue
                 turn.append(e)
         tool_activity = 0
-        final_text = ""
+        if not use_payload_text:
+            final_text = ""
         for e in turn:
             if e.get("type") != "assistant":
                 continue
             for c in e.get("message", {}).get("content", []) or []:
                 if isinstance(c, dict) and c.get("type") == "tool_use":
                     tool_activity += 1
-                if isinstance(c, dict) and c.get("type") == "text":
+                if not use_payload_text and isinstance(c, dict) and c.get("type") == "text":
                     final_text = c.get("text", "")
         if not final_text or tool_activity > 0:
             return

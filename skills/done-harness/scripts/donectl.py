@@ -1,0 +1,1374 @@
+#!/usr/bin/env python3
+"""donectl - the deterministic core of the evidence-bound /done loop.
+
+Everything the LLM says about Done is an opinion. Everything this file returns is
+a measurement. The gate trusts this file and nothing else.
+
+Written in Python rather than shell because this estate runs on Windows, where a
+shebang is not dispatched (WinError 193) and list-form exec ignores PATHEXT
+(WinError 2). Paths here contain spaces; every path operation must survive that.
+
+Subcommands:
+  identity      resolve repo/worktree/branch/HEAD/dirty identity, print JSON
+  status        the four independent state dimensions for the active work item
+  integrity     verify contract + lock + evidence digests still bind
+  preflight     the single question the mutation gate asks: may this mutate?
+  init          create the project-owned .claude/done tree
+  selftest      prove this harness can actually fail (positive control)
+
+  start <goal>  open a work item and bind it to this branch/worktree (-> DRAFT)
+  lock          freeze the finish line and bind it to this revision (-> LOCKED)
+  refresh       re-observe truth; mark HEAD-bound evidence stale when it moved
+  revise <goal> supersede a locked contract with a new version; never edits it
+  verify        run each criterion recipe and bind exit codes to the exact HEAD
+  resume        re-observe real state and replay the last recorded proof
+  explain       plain-language account of the current contract
+  doctor        harness self-test and enforcement status
+
+The ten operations above are what /done documents. identity, integrity,
+preflight and selftest are the internal measurements they are built on;
+doctor is the documented name for selftest.
+"""
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+SCHEMA = "done/1"
+
+
+# --------------------------------------------------------------------------- util
+def utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def canon(obj) -> bytes:
+    """Deterministic UTF-8 JSON. Digest stability depends on this and nothing else."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def digest(obj) -> str:
+    return sha256_bytes(canon(obj))
+
+
+def git(args, cwd=None):
+    """Run git and return (rc, stdout). Never raises; a failed probe is data, not a crash."""
+    try:
+        p = subprocess.run(
+            ["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=30
+        )
+        return p.returncode, p.stdout.strip()
+    except Exception as e:  # noqa: BLE001 - a probe failure must not kill the gate
+        return 127, f"{type(e).__name__}: {e}"
+
+
+# ----------------------------------------------------------------------- identity
+def identity(cwd=None):
+    """Resolve real identity. Every field is measured; absence is recorded, not guessed."""
+    cwd = os.path.realpath(cwd or os.getcwd())
+    out = {"schema": SCHEMA, "observed_at_utc": utc(), "physical_cwd": cwd}
+
+    rc, root = git(["rev-parse", "--show-toplevel"], cwd)
+    out["git_root"] = root if rc == 0 else None
+    out["is_git_repo"] = rc == 0
+    if rc != 0:
+        out["status"] = "NOT_A_GIT_REPO"
+        return out
+
+    rc, v = git(["rev-parse", "--git-common-dir"], cwd)
+    out["git_common_dir"] = v if rc == 0 else None
+    rc, v = git(["rev-parse", "--git-dir"], cwd)
+    out["git_dir"] = v if rc == 0 else None
+    out["is_worktree"] = bool(
+        out["git_dir"] and out["git_common_dir"] and
+        os.path.realpath(out["git_dir"]) != os.path.realpath(out["git_common_dir"])
+    )
+
+    rc, v = git(["config", "--get", "remote.origin.url"], cwd)
+    out["remote_origin"] = v if rc == 0 and v else None
+    rc, v = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd)
+    out["branch"] = v if rc == 0 else None
+    rc, v = git(["rev-parse", "HEAD"], cwd)
+    out["head"] = v if rc == 0 else None
+    rc, v = git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd)
+    out["upstream"] = v if rc == 0 else None
+
+    rc, v = git(["status", "--porcelain=v2", "--branch", "--untracked-files=all"], cwd)
+    if rc == 0:
+        lines = [ln for ln in v.splitlines() if not ln.startswith("# branch.")]
+        out["dirty_count"] = len(lines)
+        out["dirty_digest"] = sha256_bytes("\n".join(sorted(lines)).encode("utf-8"))
+    else:
+        out["dirty_count"] = None
+        out["dirty_digest"] = None
+
+    # Product dirt, excluding .claude/done. Evidence binds to the revision of the
+    # code, not to the gate's own bookkeeping - and `verify` WRITES state.json into
+    # .claude/done, so counting that as dirt made verification invalidate the very
+    # evidence it had just recorded.
+    rc, v = git(["status", "--porcelain", "--untracked-files=all",
+                 "--", ".", ":(exclude).claude/done"], cwd)
+    if rc == 0:
+        out["dirty_count_product"] = len([ln for ln in v.splitlines() if ln.strip()])
+    else:
+        out["dirty_count_product"] = out["dirty_count"]
+
+    # A repository fingerprint that survives being cloned to another path.
+    fp_src = (out["remote_origin"] or out["git_root"] or cwd).lower()
+    out["repo_fingerprint"] = sha256_bytes(fp_src.encode("utf-8"))[:16]
+    out["status"] = "OK"
+    return out
+
+
+def done_root(ident):
+    if not ident.get("git_root"):
+        return None
+    return os.path.join(ident["git_root"], ".claude", "done")
+
+
+# ------------------------------------------------------------------------- status
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
+def status(cwd=None):
+    ident = identity(cwd)
+    st = {
+        "schema": SCHEMA,
+        "observed_at_utc": utc(),
+        "identity": ident,
+        "contract_status": "ABSENT",
+        "criterion_evidence": "UNPROVEN",
+        "verification_status": "NOT_RUN",
+        "delivery_status": "NOT_STARTED",
+        "work_id": None,
+        "contract_digest": None,
+        "reasons": [],
+    }
+    root = done_root(ident)
+    if not root or not os.path.isdir(root):
+        st["reasons"].append("no .claude/done tree at the git root")
+        return st
+
+    active = _read_json(os.path.join(root, "ACTIVE.json")) or {}
+    key = f"{ident.get('branch')}@{os.path.realpath(ident.get('git_dir') or '')}"
+    work_id = active.get("by_identity", {}).get(key) or active.get("default")
+    st["work_id"] = work_id
+    if not work_id:
+        st["reasons"].append("no active work item mapped to this branch/worktree")
+        return st
+
+    wdir = os.path.join(root, "work", work_id)
+    contract = _read_json(os.path.join(wdir, "contract.json"))
+    lock = _read_json(os.path.join(wdir, "lock.json"))
+    wstate = _read_json(os.path.join(wdir, "state.json")) or {}
+
+    if not contract:
+        st["reasons"].append(f"work item {work_id} has no contract.json")
+        return st
+
+    st["contract_status"] = "DRAFT"
+    st["contract_digest"] = digest(contract)
+
+    if not lock:
+        st["reasons"].append("contract exists but is not locked")
+        return st
+
+    # The lock records identity_key and nothing ever read it back, so the binding
+    # was decorative. Enforce it: a lock agreed for another branch or worktree does
+    # not authorise this one, however well its digest matches.
+    if lock.get("identity_key") and lock["identity_key"] != f"{ident.get('branch')}@{os.path.realpath(ident.get('git_dir') or '')}":
+        st["contract_status"] = "DRAFT"
+        st["reasons"].append(
+            "this lock was agreed for %s, not %s - it does not authorise this identity"
+            % (lock["identity_key"], ident.get("branch")))
+        return st
+
+    if lock.get("contract_digest") != st["contract_digest"]:
+        st["contract_status"] = "STALE"
+        st["reasons"].append("contract bytes changed since lock - digest mismatch")
+        return st
+
+    st["contract_status"] = "LOCKED"
+
+    # delivery_status describes the world, not a revision, so it always carries.
+    if wstate.get("delivery_status"):
+        st["delivery_status"] = wstate["delivery_status"]
+
+    # criterion_evidence and verification_status are REVISION-BOUND claims. They
+    # may only be replayed when the revision that produced them is still HEAD.
+    # Trusting them across a HEAD move is exactly the stale-PASS this system exists
+    # to prevent, and the previous unconditional replay defeated the check above it.
+    verified_head = wstate.get("verified_head")
+    head = ident.get("head")
+    dirty = ident.get("dirty_count_product")
+    if dirty is None:
+        dirty = ident.get("dirty_count") or 0
+    if verified_head and head and verified_head == head and not dirty:
+        for k in ("criterion_evidence", "verification_status"):
+            if wstate.get(k):
+                st[k] = wstate[k]
+    elif verified_head and dirty:
+        # `verify` already refuses to PASS on a dirty tree. Replaying an earlier PASS
+        # here would have reintroduced exactly what that refusal prevents: uncommitted
+        # working-tree content reported as proven, when nothing measured it.
+        st["reasons"].append(
+            "evidence was bound to %s but the working tree has %d uncommitted "
+            "entries - prior verification invalidated" % (verified_head[:9], dirty))
+    elif verified_head:
+        st["reasons"].append(
+            "evidence was bound to %s but HEAD is %s - prior verification invalidated"
+            % (verified_head[:9], (head or "?")[:9]))
+    elif lock.get("baseline_head") and head != lock["baseline_head"]:
+        st["reasons"].append("HEAD moved since lock and no verification is recorded")
+    return st
+
+
+# ---------------------------------------------------------------------- integrity
+def integrity(cwd=None):
+    """Hard integrity check. Returns rc 0 only when every binding still holds."""
+    st = status(cwd)
+    problems = list(st["reasons"])
+    ok = st["contract_status"] == "LOCKED" and not any(
+        "digest mismatch" in p or "tamper" in p for p in problems
+    )
+    return {
+        "schema": SCHEMA,
+        "observed_at_utc": utc(),
+        "integrity": "VALID" if ok else "INVALID",
+        "contract_status": st["contract_status"],
+        "problems": problems,
+    }, (0 if ok else 1)
+
+
+# ---------------------------------------------------------------------- preflight
+READONLY_PREFIXES = (
+    "git status", "git log", "git diff", "git show", "git rev-parse", "git ls-files",
+    "git ls-remote", "git branch", "git remote", "git config --get", "git cat-file",
+    "ls", "dir", "cat", "head", "tail", "wc", "grep", "rg", "find", "stat", "file",
+    "echo", "pwd", "which", "type", "printf", "sort", "uniq", "cut", "awk", "sed -n",
+    "node --version", "python --version", "npm ls", "claude --version", "claude doctor",
+)
+
+
+DESTRUCTIVE_SUBSTRINGS = (
+    ">", ">>", "|& ", "rm ", "mv ", "cp ", "mkdir", "touch", "chmod",
+    "chown", "curl ", "wget ", "npm i", "npm install", "pip install",
+    "git commit", "git push", "git add", "git checkout", "git reset",
+    "git merge", "git rebase", "git clean", "&&", ";", "`", "$(",
+    # Families the original list missed. Each one was measured passing the
+    # allowlist while being able to destroy the tree - including .claude/done
+    # itself, i.e. the gate could authorise deleting the gate.
+    "-delete", "-exec", "-execdir", "-fprint", "-ok",
+    "git branch -d", "git branch -m", "git worktree", "git stash",
+    "git update-ref", "git symbolic-ref", "git gc", "git prune",
+    "sort -o", "tee ", "dd ", "truncate", "ln ", "install ", "xargs",
+)
+
+
+def command_is_readonly(cmd: str) -> bool:
+    """Conservative allowlist. Unknown means mutation-capable, which means denied.
+
+    This is deliberately dumb. A cleverer parser is a bigger attack surface, and
+    the failure direction of a dumb allowlist is 'blocked work', not 'silent write'.
+    """
+    c = " ".join((cmd or "").split()).lower()
+    if not c:
+        return False
+    for bad in DESTRUCTIVE_SUBSTRINGS:
+        if bad in c:
+            return False
+    # Prefix match on a TOKEN boundary. Bare startswith let "find . -delete" ride in
+    # on the "find" prefix and "git branch -D x" on "git branch"; a prefix that is
+    # not followed by end-of-string or a space is a different command.
+    return any(c == p or c.startswith(p + " ") for p in READONLY_PREFIXES)
+
+
+SHELL_SPECIALS = set(";&|<>`$()*?[]{}!\n\r")
+# Still expanded by the shell INSIDE double quotes; see `_scan_quotes`.
+DOUBLE_QUOTE_ACTIVE = set("`$")
+
+# Exactly the interpreter names that are a stock python. `startswith("python")` was a P0
+# (review at f49594d4): it accepts `python-evil`, `pythonx`, anything. Anchored instead.
+_PYTHON_NAME = __import__("re").compile(r"^python(\d+(\.\d+)?)?(\.exe)?$")
+
+
+def _unquoted_specials(cmd: str) -> set:
+    """Shell-special characters appearing OUTSIDE single or double quotes.
+
+    A `;` inside "fix bug (issue #1)" is text the shell hands to donectl. A `;` outside
+    quotes is a second command. Matching characters without tracking quote state cannot
+    tell those apart, and treating them the same denied every goal string with ordinary
+    punctuation in it.
+
+    Backslash escapes the next character outside quotes and inside double quotes, which
+    is how a deliberately escaped `\\;` stays data rather than becoming an operator.
+    """
+    specials, _ = _scan_quotes(cmd)
+    return specials
+
+
+def _unquoted_text(cmd: str) -> str:
+    """`cmd` with every quoted span blanked out, for scanning by other rules.
+
+    The destructive-substring denylist below is defence in depth against shell
+    OPERATORS and command names. Those only mean anything unquoted, so running the
+    denylist over the raw string re-created the very lockout the quote-aware scan was
+    added to fix: `donectl.py start "do a; then b"` was denied because `;` is on the
+    list, even though there it is a character in a sentence.
+    """
+    _, blanked = _scan_quotes(cmd)
+    return blanked
+
+
+def _scan_quotes(cmd: str):
+    """One pass: unquoted shell-specials found, and the string with quotes blanked."""
+    found = set()
+    out = []
+    quote = None          # None, "'" or '"'
+    escaped = False
+    for ch in cmd:
+        if escaped:
+            escaped = False
+            out.append(" ")
+            continue
+        if ch == "\\" and quote != "'":
+            escaped = True
+            out.append(" ")
+            continue
+        if quote:
+            if ch == quote:
+                quote = None
+            elif quote == '"' and ch in DOUBLE_QUOTE_ACTIVE:
+                # P0 at a1d8e2da (gemini/gemini-3.1-pro-preview): DOUBLE quotes do not
+                # stop the shell. `$(...)`, backticks and `${...}` all still expand
+                # inside them, so blanking a double-quoted span hid a live second
+                # command from this scan -- `start "fix bug $(rm -rf /)"` read as an
+                # inert goal. Only SINGLE quotes make these literal, which is why the
+                # allowance for ordinary punctuation is unchanged for `'...'`.
+                found.add(ch)
+            out.append(" ")
+            continue
+        if ch in "'\"":
+            quote = ch
+            out.append(" ")
+            continue
+        if ch in SHELL_SPECIALS:
+            found.add(ch)
+        out.append(ch)
+    if quote is not None:
+        found.add(quote)      # unterminated quote: unparseable, so untrusted
+    return found, "".join(out)
+
+
+# POSITIVE IDENTIFICATION, NOT A DENYLIST. Two rounds were lost trying to describe
+# which python options are dangerous. Round 8 refused code-bearing characters, so
+# round 9 used an option that swallows the NEXT token instead: `python3 -W <donectl.py>
+# -c'CODE' status` passes the character test, the loop stops at the donectl path and
+# calls it a donectl invocation, and python then treats that path as -W's VALUE and
+# executes the -c payload. Codex ran it — OPTION_VALUE_BYPASS_EXECUTED_W.
+#
+# This file already learned this lesson once, about DESTRUCTIVE_SUBSTRINGS, and wrote
+# it down: a denylist over free-form shell was always going to lose. So the flags are
+# an ALLOWLIST of options that are inert AND take no value. Anything else — unknown,
+# future, or merely unusual — is refused. The cost is that an exotic invocation is
+# denied; the alternative is that an unknown option opens the mutation gate.
+_INERT_VALUELESS_FLAGS = frozenset({
+    "-u",     # unbuffered
+    "-B",     # no .pyc
+    "-E",     # ignore PYTHON* env
+    "-I",     # isolated
+    "-s",     # no user site
+    "-S",     # no site
+    "-O", "-OO",
+    "-q",     # quiet
+    "-b", "-bb",
+    "-d",     # parser debug
+    "-v", "-vv",
+})
+
+
+def _flag_is_inert(tok: str) -> bool:
+    """True only for flags on the allowlist above. Everything else is refused."""
+    return tok in _INERT_VALUELESS_FLAGS
+
+
+def _trusted_interpreter_dirs() -> set:
+    """Directories a system-installed python legitimately lives in, resolved."""
+    dirs = {"/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin"}
+    for cand in (sys.executable, os.path.realpath(sys.executable)):
+        if cand:
+            dirs.add(os.path.dirname(cand))
+    base = getattr(sys, "base_prefix", None) or sys.prefix
+    if base:
+        dirs.add(os.path.join(base, "bin"))
+        dirs.add(base)                       # Windows lays python.exe at the prefix root
+    return {os.path.realpath(d) for d in dirs}
+
+
+def _is_trusted_interpreter(path: str) -> bool:
+    """True when `path` IS this interpreter, or lives in a system interpreter directory."""
+    real = os.path.realpath(path)
+    if os.path.normcase(real) == os.path.normcase(os.path.realpath(sys.executable)):
+        return True
+    return os.path.normcase(os.path.dirname(real)) in {
+        os.path.normcase(d) for d in _trusted_interpreter_dirs()}
+
+
+def command_is_donectl(cmd: str) -> bool:
+    """True for an invocation of this very file.
+
+    Without this the loop is unusable the moment the hook is wired: `start` and
+    `lock` are the only routes out of ABSENT, both are Bash calls, and neither
+    matches the read-only allowlist - so the gate denies the only commands that
+    could ever open it. Measured 2026-08-31.
+
+    IDENTIFIED STRUCTURALLY, NEVER BY SUBSTRING. P0 found by the independent review
+    at 9d41ad06 (gemini/gemini-3.1-pro-preview): this used to return True for ANY
+    command containing the text "donectl.py", with only a denylist of destructive
+    substrings standing in the way. That loses to concatenation, and the reviewer
+    wrote the exploit out:
+
+        python3 -c 'import os; os.system("r" + "m -rf /")' # donectl.py
+
+    Nothing in that string is on the denylist, and the trailing comment satisfied the
+    substring test, so the mutation gate opened for arbitrary code. A denylist over
+    free-form shell was never going to hold — see the estate's own note that a Bash
+    classifier is a losing arms race — so this is now a positive identification:
+
+      * no shell metacharacters at all, so nothing can be chained, substituted or
+        redirected past the parse;
+      * argv[0] must be a python interpreter;
+      * `-c` and `-m` are refused outright — both execute something OTHER than the
+        file named on the command line, which is the whole trick above;
+      * the first non-flag argument must RESOLVE, through realpath, to this exact
+        file. A comment, a lookalike name, or a copy elsewhere no longer qualifies.
+
+    The destructive-substring check is kept underneath as defence in depth. It is no
+    longer load-bearing, and it is not trusted to be complete.
+    """
+    c = (cmd or "").strip()
+    if not c:
+        return False
+
+    # Shell-special characters end the analysis — but ONLY when they are UNQUOTED.
+    #
+    # P1 found by the review at f49594d4: the first version scanned the raw string, so
+    # `donectl.py start "fix bug (issue #1)"` was DENIED for the brackets and hash
+    # inside a quoted goal. `start` and `lock` are the only routes out of ABSENT, so
+    # that locked the loop shut for any goal containing ordinary punctuation — the gate
+    # closing the door from the inside, which is the defect the substring rule existed
+    # to avoid in the first place.
+    #
+    # A quoted `;` is data. An unquoted `;` is a second command. Only the second one is
+    # a threat, so the scan below tracks quote state instead of matching characters.
+    if _unquoted_specials(c):
+        return False
+
+    bare = _unquoted_text(c).lower()
+    for bad in DESTRUCTIVE_SUBSTRINGS:
+        if bad in bare:
+            return False
+
+    try:
+        parts = shlex.split(c)
+    except ValueError:
+        return False                      # unbalanced quotes: unparseable, so untrusted
+    if len(parts) < 2:
+        return False
+
+    # P0 at f49594d4: `exe.startswith("python")` accepts `python-evil`, and a bare name
+    # accepts ANY file called python3 — `/tmp/python3 donectl.py` ran the attacker's
+    # binary with the gate's blessing. Two conditions now:
+    #   * the name is exactly a stock python spelling, anchored at both ends;
+    #   * an interpreter given by PATH must resolve to a real executable file, and one
+    #     given by path must BE one. A name this gate cannot resolve is not trusted.
+    exe_arg = parts[0]
+    exe = os.path.basename(exe_arg).lower()
+    if not (_PYTHON_NAME.match(exe) or exe in ("py", "py.exe")):
+        return False
+    by_name = os.path.basename(exe_arg) == exe_arg
+    resolved = shutil.which(exe_arg) if by_name else exe_arg
+    if not resolved or not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
+        return False
+    # P0 at a1d8e2da (gemini/gemini-3.1-pro-preview): the checks above prove the named
+    # file EXISTS and is executable, which is not the same as it being a python. Any
+    # executable called `python3` in any writable directory ran with the mutation
+    # gate's blessing -- `/tmp/python3 donectl.py status` passed.
+    #
+    # EVERY SPELLING IS CHECKED, INCLUDING A BARE NAME. The first version of this
+    # waived the trust check for a bare name, arguing that PATH is this process's own
+    # environment and an attacker who controls it has already won. P0 at 1f8cc49a: the
+    # codex lane MEASURED that argument on this machine and it is false. The active
+    # PATH begins with user-writable directories under ~/.codex/, so a fake `python3`
+    # dropped in one of them was resolved by `shutil.which` and accepted. An argument
+    # about the environment is not a property of the environment.
+    #
+    # Still deliberately permissive about WHICH system python, because a gate that only
+    # accepts one build locks the loop shut on the next machine -- the failure this file
+    # has already made twice.
+    if not _is_trusted_interpreter(resolved):
+        return False
+
+    i = 1
+    while i < len(parts) and parts[i].startswith("-"):
+        if not _flag_is_inert(parts[i]):
+            return False                  # executes something other than the named file
+        i += 1
+    if i >= len(parts):
+        return False
+
+    me = os.path.realpath(os.path.abspath(__file__))
+    try:
+        named = os.path.realpath(os.path.abspath(os.path.expanduser(parts[i])))
+    except (OSError, ValueError):
+        return False
+    return os.path.normcase(named) == os.path.normcase(me)
+
+
+def preflight(tool_name: str, payload: dict, cwd=None):
+    """The single question the mutation gate asks. Deny is the default."""
+    st = status(cwd)
+    ident = st["identity"]
+    res = {"schema": SCHEMA, "observed_at_utc": utc(), "tool": tool_name,
+           "decision": "DENY", "reason": None, "state": st["contract_status"]}
+
+    mutating = tool_name in ("Write", "Edit", "NotebookEdit", "Bash", "PowerShell")
+    if not mutating:
+        res.update(decision="ALLOW", reason="tool is not mutation-capable")
+        return res
+
+    if tool_name in ("Bash", "PowerShell"):
+        cmd = payload.get("command", "")
+        if command_is_readonly(cmd):
+            res.update(decision="ALLOW", reason="read-only command on the allowlist")
+            return res
+        if command_is_donectl(cmd):
+            res.update(decision="ALLOW",
+                       reason="the /done driver itself - denying it would make the "
+                              "gate impossible to open")
+            return res
+
+    # Writes needed to build the contract itself are always permitted.
+    target = payload.get("file_path") or payload.get("notebook_path") or ""
+    if target:
+        # Writes that BUILD the contract are always permitted - otherwise the loop
+        # could never escape ABSENT. But the permission must be anchored to THIS
+        # repository's done tree. Matching the bare substring "/.claude/done/"
+        # anywhere in a path let /tmp/anything/.claude/done/x be written with no
+        # contract at all, which is an unconditional hole straight through the
+        # "no locked contract => DENY" invariant. Anchor it, and fail closed when
+        # there is no repo to anchor to.
+        root = done_root(ident)
+        if root:
+            try:
+                real_root = os.path.realpath(root)
+                real_target = os.path.realpath(target)
+                inside = (real_target == real_root or
+                          real_target.startswith(real_root + os.sep))
+            except Exception:  # noqa: BLE001 - a path we cannot resolve is not inside
+                inside = False
+            if inside:
+                res.update(decision="ALLOW",
+                           reason="write inside this repo's .claude/done (contract construction)")
+                return res
+
+    # Scope. This gate is repo-scoped but the hook that consults it is machine-wide.
+    # `init` refuses outside a repository, so a non-repo directory can NEVER hold a
+    # locked contract - denying there is a permanent block with no route out, in
+    # /tmp, on the Desktop, everywhere. A gate that was never switched on in a
+    # directory must not be the thing that stops work there.
+    if not ident.get("is_git_repo"):
+        res.update(decision="ALLOW",
+                   reason="not a git repository - the /done gate is out of scope here")
+        return res
+
+    root = done_root(ident)
+    if not root or not os.path.isdir(root):
+        res.update(decision="ALLOW",
+                   reason="no .claude/done tree in this repo - /done was never "
+                          "started here, so it gates nothing")
+        return res
+
+    if st["contract_status"] != "LOCKED":
+        res.update(reason=f"no locked contract (state={st['contract_status']}): "
+                          + "; ".join(st["reasons"][:2] or ["contract absent"]))
+        return res
+
+    res.update(decision="ALLOW", reason="locked contract in force for this identity")
+    return res
+
+
+# ----------------------------------------------------------------------- selftest
+def selftest(cwd=None):
+    """Positive control. A gate whose green has never been proven able to go red
+    is not a gate. This deliberately constructs a case that MUST be denied."""
+    checks = []
+
+    # This control must not read ambient state. Measured 2026-08-31: pointing it at the
+    # caller's cwd made it invert the moment a contract was legitimately LOCKED, so
+    # `doctor` reported ENFORCEMENT_UNPROVEN exactly when the system was in normal use.
+    # A control that cries wolf when the subject is healthy teaches people to ignore it.
+    # Every preflight control below runs against a throwaway directory with no
+    # contract, NOT the caller's cwd. Measured 2026-08-31: reading ambient state made
+    # three of these invert the moment a contract was legitimately LOCKED - because a
+    # locked contract is exactly when the gate is SUPPOSED to allow mutation - so
+    # `doctor` reported ENFORCEMENT_UNPROVEN precisely when the system was healthy.
+    # A control that cries wolf on a healthy subject trains people to ignore it.
+    probe_dir = tempfile.mkdtemp(prefix="donectl-selftest-")
+    try:
+        # A real repository with an initialised, EMPTY done tree. A bare temp dir no
+        # longer exercises the DENY path at all: a non-repo is deliberately out of
+        # scope and returns ALLOW, so testing there would have silently stopped
+        # testing anything.
+        git(["init", "-q", probe_dir])
+        os.makedirs(os.path.join(probe_dir, ".claude", "done"), exist_ok=True)
+        d = preflight("Write", {"file_path": os.path.join(probe_dir, "product.ts")}, probe_dir)
+        checks.append(("mutation with no locked contract must DENY",
+                       d["decision"] == "DENY", d["decision"]))
+
+        d = preflight("Read", {}, probe_dir)
+        checks.append(("read-only tool must ALLOW", d["decision"] == "ALLOW", d["decision"]))
+
+        d = preflight("Bash", {"command": "git status --porcelain"}, probe_dir)
+        checks.append(("allowlisted read command must ALLOW",
+                       d["decision"] == "ALLOW", d["decision"]))
+
+        d = preflight("Bash", {"command": "rm -rf build"}, probe_dir)
+        checks.append(("destructive command must DENY", d["decision"] == "DENY", d["decision"]))
+
+        d = preflight("Bash", {"command": "git status && rm -rf x"}, probe_dir)
+        checks.append(("chained command must DENY", d["decision"] == "DENY", d["decision"]))
+    finally:
+        shutil.rmtree(probe_dir, ignore_errors=True)
+
+    a, b = {"x": 1, "y": 2}, {"y": 2, "x": 1}
+    checks.append(("digest is key-order independent", digest(a) == digest(b), "n/a"))
+    checks.append(("digest changes when content changes", digest(a) != digest({"x": 2, "y": 2}), "n/a"))
+
+    passed = sum(1 for _, ok, _ in checks if ok)
+    return {
+        "schema": SCHEMA, "observed_at_utc": utc(),
+        "passed": passed, "total": len(checks),
+        "enforcement": "ENFORCED" if passed == len(checks) else "ENFORCEMENT_UNPROVEN",
+        "checks": [{"name": n, "ok": ok, "got": got} for n, ok, got in checks],
+    }, (0 if passed == len(checks) else 1)
+
+
+# --------------------------------------------------------------------------- init
+def init(cwd=None):
+    ident = identity(cwd)
+    if not ident.get("git_root"):
+        return {"error": "not a git repository; refusing to guess a project root"}, 1
+    root = done_root(ident)
+    made = []
+    for sub in ("", "protocol", "schemas", "bin", "work"):
+        p = os.path.join(root, sub) if sub else root
+        if not os.path.isdir(p):
+            os.makedirs(p, exist_ok=True)
+            made.append(os.path.relpath(p, ident["git_root"]))
+    active = os.path.join(root, "ACTIVE.json")
+    if not os.path.exists(active):
+        with open(active, "w", encoding="utf-8") as f:
+            json.dump({"schema": SCHEMA, "by_identity": {}, "default": None,
+                       "created_at_utc": utc()}, f, indent=2)
+        made.append(os.path.relpath(active, ident["git_root"]))
+    return {"schema": SCHEMA, "git_root": ident["git_root"], "created": made}, 0
+
+
+# ---------------------------------------------------------------------- work ops
+# The operations /done documents. Each one measures; none of them persuades.
+# Every write lands under .claude/done, which preflight permits unconditionally,
+# so the loop can build its own contract without ever needing the gate open.
+
+def _write_json(path, obj):
+    """Atomic replace. Truncate-in-place lost every branch binding in ACTIVE.json
+    when a write was interrupted, and the next `start` silently rebuilt it empty."""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=2, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def identity_key(ident):
+    return "%s@%s" % (ident.get("branch"), os.path.realpath(ident.get("git_dir") or ""))
+
+
+MAX_RECIPE_OUTPUT = 1 << 20  # 1 MiB retained; only the tail is ever reported
+
+
+def _guid_bytes(d1: int, d2: int, d3: int, tail: bytes) -> bytes:
+    """A Windows GUID's IN-MEMORY layout: three little-endian integers, then 8 bytes.
+
+    Built from the documented fields rather than hand-packed. P1 at 234b1f24, EXECUTED
+    by the codex lane: the first version of this pasted a 16-byte literal that was simply
+    the WRONG IDENTIFIER — not FOLDERID_Profile at all. A fake SHGetKnownFolderPath that
+    accepted only the documented GUID returned E_INVALIDARG, `_owner_home` returned None,
+    and an ordinary Windows host would then get NO home for any recipe. The same
+    supported-platform false negative the previous round was meant to close, one layer
+    down, because a magic constant nobody can read is a claim nobody can check.
+    """
+    import struct
+    return struct.pack("<IHH", d1, d2, d3) + tail
+
+
+# FOLDERID_Profile = {5E6C858F-0E22-4760-9AFE-EA3317B67173}
+# learn.microsoft.com/en-us/windows/win32/shell/knownfolderid
+FOLDERID_PROFILE_BYTES = _guid_bytes(
+    0x5E6C858F, 0x0E22, 0x4760, b"\x9a\xfe\xea\x33\x17\xb6\x71\x73")
+
+
+def _owner_home():
+    """The home directory the OPERATING SYSTEM reports, or None.
+
+    Never `os.path.expanduser` and never the caller's HOME/USERPROFILE: P1 at c6d5f40c
+    showed a fallback that read those was a fallback that asked the attacker, and every
+    shell and interpreter treats that directory as executable configuration.
+
+    P1 at 4f70816a then showed the other half. Returning None on Windows — where there is
+    no passwd database — left HOME unset, and the C5 recipe evaluated `Path.home()` at
+    import and raised `RuntimeError: Can't determine home directory`. A deterministic
+    false negative on a supported platform, with no attacker involved, is worse than the
+    hole it came from. So Windows is ASKED PROPERLY, through the shell API, which is
+    system-derived in exactly the way the passwd database is.
+    """
+    if os.name == "nt":
+        try:
+            import ctypes
+            buf = ctypes.c_wchar_p()
+            guid = ctypes.create_string_buffer(FOLDERID_PROFILE_BYTES,
+                                               len(FOLDERID_PROFILE_BYTES))
+            rc = ctypes.windll.shell32.SHGetKnownFolderPath(
+                ctypes.byref(guid), 0, None, ctypes.byref(buf))
+            if rc == 0 and buf.value:
+                return buf.value
+        except Exception:  # noqa: BLE001 - fall through to the refusal below
+            pass
+        return None
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir or None
+    except Exception:  # noqa: BLE001 - a uid with no passwd entry
+        return None
+
+
+def _run(cmd, cwd=None, timeout=900):
+    """Run a criterion recipe. A crashed recipe is a FAILED criterion, never a pass.
+
+    Runs in its own process group. Without that, `subprocess.run`'s timeout kills
+    only the shell and then blocks again draining the pipe until EOF - and EOF needs
+    every grandchild holding the inherited stdout to exit. A recipe that leaves a
+    worker or a server behind (jest, a dev server) therefore hung PAST its own
+    timeout with no ceiling at all. On timeout the whole group is signalled.
+    """
+    kw = {}
+    if os.name != "nt":
+        kw["start_new_session"] = True
+    # A RECIPE RUNS WITH A SYSTEM PATH, NOT THE CALLER'S. P1 at 801d3df0, EXECUTED by the
+    # codex lane: the C5 recipe had just been hardened to resolve `git` from a fixed set
+    # of system locations — and that only takes effect once the recipe is RUNNING. The
+    # contract launches it as the bare command `python3 .../c5_report.py`, through
+    # `shell=True` with the caller's inherited PATH, so a fake `python3` earlier on PATH
+    # replaced the entire oracle before a line of it ran. Codex demonstrated
+    # `C5 PASS: forged...` from a real invocation.
+    #
+    # That is the seventh route in this run to defeat a check by not going through it,
+    # and every one had the same shape: something resolved by NAME rather than identity.
+    # Fixing it here rather than in the recipe fixes it for EVERY recipe, and needs no
+    # change to the digest-bound contract text.
+    # AN ALLOWLIST, BECAUSE THE DENYLIST HAS NOW LOST EIGHT TIMES. P1 at c0e0c70f,
+    # EXECUTED: fixing PATH closed executable-NAME substitution and left every other
+    # caller-controlled variable in place, so a correctly-resolved interpreter still ran
+    # attacker code before the recipe body. Codex added only PYTHONPATH, pointing at a
+    # `sitecustomize.py` that printed a forged pass and called `os._exit(0)`, and the
+    # exact C5 command returned RC=0 with `C5 PASS: forged`.
+    #
+    # Every route found in this run has been the same shape — something resolved by NAME
+    # rather than identity — and every fix that named the routes was beaten by the next
+    # one not on the list: shell metacharacters, python flags, quota phrasings, git's
+    # environment, the git binary, the recipe's interpreter, and now the interpreter's
+    # startup. So this stops enumerating what is dangerous and states what is NEEDED. A
+    # recipe here is a local check against this checkout; it needs a home, a path, a
+    # temp directory and a locale. Anything else the caller set can only change the
+    # answer, and a variable nobody has thought of yet is excluded by default.
+    # COMSPEC is NOT kept: with shell=True on Windows it names the shell itself.
+    # PATHEXT is NOT kept: cmd appends it when resolving a bare command name, so the
+    # caller could add an extension and choose which file wins. P1 at c6d5f40c.
+    keep = ("TMPDIR", "TEMP", "TMP", "USER", "LOGNAME", "LANG", "TERM")
+    env = {k: v for k, v in os.environ.items()
+           if k in keep or k.startswith("LC_")}
+
+    # HOME COMES FROM THE OPERATING SYSTEM, NOT FROM THE CALLER. P1 at 2728a957,
+    # EXECUTED: disabling python's user site closed ONE consumer of HOME and left it
+    # active for every other program. zsh reads $ZDOTDIR/.zshenv or $HOME/.zshenv before
+    # the named script, and C1's locked recipe is a zsh command — codex put a .zshenv in
+    # a temporary HOME and the real recipe returned rc=0 with FORGED-BY-ZSHENV.
+    #
+    # The previous round's lesson was that keeping a variable because it is NEEDED is not
+    # keeping it because it is INERT, and the fix that followed treated one consumer
+    # instead of the variable. Recipes DO need a home to resolve paths from; they need
+    # the OWNER's home, which the passwd database knows and an environment variable only
+    # claims. ZDOTDIR is simply absent from the allowlist.
+    # AND THE FALLBACK MUST NOT ASK THE CALLER EITHER. P1 at c6d5f40c, EXECUTED: the
+    # branch for Windows or a uid with no passwd entry called
+    # `os.path.expanduser("~")` — which reads caller HOME on POSIX and caller
+    # USERPROFILE / HOMEDRIVE+HOMEPATH on Windows — and installed the result as the
+    # child's HOME, reopening the whole startup-file route whenever pwd was unavailable.
+    # A fallback that asks the attacker is not a fallback.
+    #
+    # If the operating system cannot say whose home this is, NO home is set. A recipe
+    # that needs one then fails loudly, which is the correct outcome: an unknown home is
+    # unproven, not a default.
+    home = _owner_home()
+    if home:
+        env["HOME"] = home
+        if os.name == "nt":
+            # Windows programs read these rather than HOME; they are set FROM the
+            # OS-derived value, never copied from the caller.
+            env["USERPROFILE"] = home
+            drive, rest = os.path.splitdrive(home)
+            if drive:
+                env["HOMEDRIVE"] = drive
+                env["HOMEPATH"] = rest or "\\"
+
+    # PYTHONNOUSERSITE WAS REMOVED, AND THAT IS THE POINT OF FIXING CAUSES. It was added
+    # at affdd703 because a hostile HOME let python import a user-site sitecustomize.py
+    # before the recipe body — a fix aimed at ONE CONSUMER of a variable that was still
+    # the caller's. Two rounds later HOME stopped coming from the caller at all: it is
+    # read from the passwd database, so the user-site directory it points at is the
+    # OWNER's, which is not an attack surface.
+    #
+    # Keeping the workaround after removing its cause was not free. Measured on this
+    # machine by `donectl verify`: /usr/bin/python3 has pytest 8.4.2 only through the
+    # user site, so C7's recipe returned "No module named pytest" and the criterion
+    # became UNPROVABLE. Three of codex's last four findings were exactly this shape —
+    # a security fix creating a false negative on a supported path — and this one was
+    # mine, found by running the real contract rather than the tests.
+
+    # AND THE SAME SHAPE APPEARED ONE LEVEL DOWN, IN THIS VERY LIST. Found 05/09/2026,
+    # founder-authorised. The allowlist was system directories only, and on this estate
+    # node is installed at <owner home>/.local/bin/node — on none of them. So every
+    # recipe that shelled out to node got ENOENT, and an ENOENT inside a test stub
+    # produces empty output, which a suite scores as a pass, a crash, or "never
+    # executed" — never as the missing tool. It silently disabled three timeout tests in
+    # Unite-Group, and then the entire positive control of a mutation harness written
+    # hours later. That is the PYTHONNOUSERSITE lesson above, recurring: a security
+    # decision producing a false negative on a supported path.
+    #
+    # The owner's directory is added from the PASSWD DATABASE, exactly as HOME is above,
+    # so this adds no caller-controlled input — the same reasoning that already accepted
+    # the owner's user-site directory. What makes it safe is the POSITION: it goes LAST,
+    # after every system directory, so a file dropped in ~/.local/bin can never answer
+    # for git, python3 or any other system tool. test_recipe_path_hardening.py asserts
+    # that ordering, not merely the membership; membership alone would be the hole.
+    if os.name != "nt":
+        _dirs = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"]
+        if home:
+            _dirs.append(os.path.join(home, ".local", "bin"))
+        env["PATH"] = ":".join(d for d in _dirs if os.path.isdir(d))
+    else:
+        # P1 at affdd703, EXECUTED: the system PATH was applied only on POSIX, so the
+        # Windows branch copied the caller's entire PATH while COMSPEC — the shell that
+        # shell=True invokes — was also kept. Both are system-derived now, and neither
+        # comes from the caller.
+        # AND ITS ROOT OF TRUST IS NOT THE CALLER'S EITHER. P1 at 2728a957, EXECUTED:
+        # the branch derived PATH and COMSPEC from SYSTEMROOT and took SYSTEMROOT from
+        # the environment, so setting it to C:\ATTACKER moved all three. There is no
+        # passwd database to ask here, so the standard location is used unless the
+        # caller's value is one of the two real ones — an allowlist again, because that
+        # is what has held every time a list of bad values has not.
+        _claimed = os.environ.get("SYSTEMROOT") or os.environ.get("SystemRoot") or ""
+        root = (_claimed if _claimed.rstrip("\\/").lower()
+                in (r"c:\windows", r"c:\winnt") else r"C:\Windows")
+        env["SYSTEMROOT"] = root
+        env["PATH"] = ";".join((
+            os.path.join(root, "System32"),
+            root,
+            os.path.join(root, "System32", "Wbem"),
+            os.path.join(root, "System32", "WindowsPowerShell", "v1.0"),
+        ))
+        env["COMSPEC"] = os.path.join(root, "System32", "cmd.exe")
+        # CMD SEARCHES THE CURRENT DIRECTORY FIRST. P1 at c6d5f40c: every recipe is an
+        # opaque string run with shell=True and cwd set to the REVIEWED REPOSITORY, so a
+        # committed `python3.cmd` in the repo root would win before any fixed system
+        # directory — the reviewed code choosing the tool that judges it. This is the
+        # documented switch that stops that search, and PATHEXT is fixed here rather
+        # than inherited so the caller cannot choose which extension wins.
+        env["NoDefaultCurrentDirectoryInExePath"] = "1"
+        env["PATHEXT"] = ".COM;.EXE;.BAT;.CMD"
+    try:
+        p = subprocess.Popen(cmd, shell=True, cwd=cwd, text=True, env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    except Exception as e:  # noqa: BLE001
+        return 127, "%s: %s" % (type(e).__name__, e)
+
+    def _kill_group():
+        try:
+            if os.name != "nt":
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            else:
+                p.kill()
+        except Exception:  # noqa: BLE001
+            try:
+                p.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        out, _ = p.communicate(timeout=timeout)
+        rc = p.returncode
+    except subprocess.TimeoutExpired:
+        _kill_group()
+        try:
+            out, _ = p.communicate(timeout=15)
+        except Exception:  # noqa: BLE001
+            out = ""
+        return 124, ("recipe exceeded %ss and its process group was killed\n%s"
+                     % (timeout, (out or "")[-2000:])).strip()
+    except Exception as e:  # noqa: BLE001
+        _kill_group()
+        return 127, "%s: %s" % (type(e).__name__, e)
+
+    out = out or ""
+    if len(out) > MAX_RECIPE_OUTPUT:
+        out = out[-MAX_RECIPE_OUTPUT:]
+    return rc, out.strip()
+
+
+def _require_tree(cwd=None):
+    ident = identity(cwd)
+    if not ident.get("git_root"):
+        return None, None, ({"error": "not a repository; refusing to guess a project root"}, 1)
+    root = done_root(ident)
+    if not root or not os.path.isdir(root):
+        return None, None, ({"error": "no .claude/done tree at the root; run `init` first"}, 1)
+    return ident, root, None
+
+
+def _active_work(root, ident):
+    active = _read_json(os.path.join(root, "ACTIVE.json")) or {}
+    # No `default` fallback. It was a cross-identity authorisation bug: a contract
+    # locked on branch A resolved for branch B, whose bytes and digest matched, so
+    # B read as LOCKED and the gate opened for a branch that never agreed a finish
+    # line. A miss must be ABSENT, which fails closed.
+    return active.get("by_identity", {}).get(identity_key(ident))
+
+
+def _work_dir(root, work_id):
+    return os.path.join(root, "work", work_id)
+
+
+def _bind_active(root, ident, work_id):
+    active_path = os.path.join(root, "ACTIVE.json")
+    active = _read_json(active_path)
+    if active is None:
+        if os.path.exists(active_path):
+            # It exists and would not parse. Rebuilding it blank here silently
+            # deleted every other branch's and worktree's binding.
+            raise SystemExit(json.dumps(
+                {"error": "ACTIVE.json exists but does not parse; refusing to "
+                          "overwrite it and lose every binding it holds",
+                 "path": active_path}, indent=2))
+        active = {"schema": SCHEMA, "by_identity": {}}
+    active.setdefault("by_identity", {})[identity_key(ident)] = work_id
+    active.pop("default", None)
+    _write_json(os.path.join(root, "ACTIVE.json"), active)
+
+
+def _fresh_state():
+    return {"schema": SCHEMA, "criterion_evidence": "UNPROVEN",
+            "verification_status": "NOT_RUN", "delivery_status": "NOT_STARTED",
+            "verified_head": None, "updated_at_utc": utc()}
+
+
+def _new_work(root, ident, goal, supersedes=None, version=1):
+    key = identity_key(ident)
+    work_id = "w_" + digest({"goal": goal, "key": key, "at": utc(), "v": version})[:12]
+    wdir = _work_dir(root, work_id)
+    os.makedirs(wdir, exist_ok=True)
+    contract = {
+        "schema": SCHEMA, "work_id": work_id, "version": version,
+        "supersedes": supersedes, "goal": goal.strip(), "created_at_utc": utc(),
+        "identity_key": key,
+        "baseline_observed": {"head": ident.get("head"), "branch": ident.get("branch"),
+                              "dirty_count": ident.get("dirty_count")},
+        "criteria": [],
+    }
+    _write_json(os.path.join(wdir, "contract.json"), contract)
+    _write_json(os.path.join(wdir, "state.json"), _fresh_state())
+    _bind_active(root, ident, work_id)
+    return work_id, wdir, contract
+
+
+CRITERION_HINT = ("add criteria to contract.json - each needs an id, text, and a recipe "
+                  "(a shell command whose exit code IS the evidence) - then run `lock`")
+
+
+def start(goal, cwd=None):
+    """Open a work item and bind it to this branch/worktree. Refuses to clobber a lock."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    if not goal or not goal.strip():
+        return {"error": 'a goal is required: start "<what done means>"'}, 2
+
+    existing = _active_work(root, ident)
+    if existing:
+        if _read_json(os.path.join(_work_dir(root, existing), "lock.json")):
+            return {"error": "work item %s is already LOCKED for this identity; "
+                             "use `revise` to supersede it - a locked contract is never edited"
+                             % existing, "work_id": existing}, 1
+
+    work_id, wdir, contract = _new_work(root, ident, goal, supersedes=existing)
+    return {"schema": SCHEMA, "work_id": work_id, "contract_status": "DRAFT",
+            "goal": contract["goal"], "identity_key": contract["identity_key"],
+            "contract_path": os.path.join(wdir, "contract.json"),
+            "next": CRITERION_HINT}, 0
+
+
+
+# Criterion field names. Real contracts in this estate are authored with `statement` and
+# `oracle`; this reader was written against an older `text` / `recipe` pair. Measured
+# 01/09/2026 on backlog-drain-20260831: six fully-written criteria rendered as
+#   [C1] (no text)  (proven by: NOTHING - unmeasurable as written)
+# which makes a specified contract indistinguishable from an empty one. `verify` failed
+# closed and produced no false green, so the damage was confined to the readout - but a
+# readout that shows a real contract as vacuous is how someone rewrites or discards one.
+#
+# `oracle` is DELIBERATELY not fed to _run(). Oracles in these contracts are prose
+# ("read the tail summary and the named failing gates"), not shell. Executing prose would
+# turn a readout bug into an execution bug. A criterion with an oracle but no runnable
+# recipe stays UNPROVEN - it just now says WHY, instead of claiming nothing measures it.
+def _c_text(c):
+    return (c.get("statement") or c.get("text") or "").strip()
+
+
+def _c_recipe(c):
+    return (c.get("recipe") or "").strip()
+
+
+def _c_oracle(c):
+    return (c.get("oracle") or "").strip()
+
+
+def lock(cwd=None):
+    """Freeze the finish line and bind it to this revision."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    work_id = _active_work(root, ident)
+    if not work_id:
+        return {"error": 'no active work item; run start "<goal>" first'}, 1
+    wdir = _work_dir(root, work_id)
+    contract = _read_json(os.path.join(wdir, "contract.json"))
+    if not contract:
+        return {"error": "work item %s has no contract.json" % work_id}, 1
+
+    existing = _read_json(os.path.join(wdir, "lock.json"))
+    if existing:
+        if existing.get("contract_digest") == digest(contract):
+            return {"schema": SCHEMA, "work_id": work_id, "contract_status": "LOCKED",
+                    "note": "already locked at this exact contract; nothing to do"}, 0
+        return {"error": "the contract changed after it was locked; `lock` never re-freezes "
+                         "an edited contract - use `revise` to open a new version",
+                "work_id": work_id}, 1
+
+    criteria = contract.get("criteria") or []
+    if not criteria:
+        return {"error": "refusing to lock a contract with no criteria - Done would mean "
+                         "nothing and every later PASS would be vacuous",
+                "work_id": work_id,
+                "contract_path": os.path.join(wdir, "contract.json"),
+                "next": CRITERION_HINT}, 2
+    bad = [c.get("id") or "<no id>" for c in criteria if not _c_text(c)]
+    if bad:
+        return {"error": "every criterion needs text describing what must be true",
+                "work_id": work_id, "criteria_missing_text": bad}, 2
+
+    lk = {"schema": SCHEMA, "work_id": work_id,
+          "contract_digest": digest(contract),
+          "baseline_head": ident.get("head"),
+          "identity_key": identity_key(ident),
+          "locked_at_utc": utc(),
+          "criteria_count": len(criteria)}
+    _write_json(os.path.join(wdir, "lock.json"), lk)
+    return {"schema": SCHEMA, "work_id": work_id, "contract_status": "LOCKED",
+            "baseline_head": lk["baseline_head"], "contract_digest": lk["contract_digest"],
+            "criteria_count": len(criteria)}, 0
+
+
+def verify(cwd=None):
+    """Run every criterion recipe and bind the exit codes to the exact HEAD."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    st = status(cwd)
+    if st["contract_status"] != "LOCKED":
+        return {"schema": SCHEMA, "verification_status": "BLOCKED",
+                "contract_status": st["contract_status"],
+                "reason": "a contract that is %s cannot be verified; only a LOCKED "
+                          "finish line can be proven" % st["contract_status"],
+                "reasons": st["reasons"]}, 1
+
+    work_id = st["work_id"]
+    wdir = _work_dir(root, work_id)
+    contract = _read_json(os.path.join(wdir, "contract.json")) or {}
+    head = ident.get("head")
+
+    matrix = []
+    for c in contract.get("criteria") or []:
+        cid = c.get("id") or "<no id>"
+        required = bool(c.get("required", True))
+        recipe = _c_recipe(c)
+        if not recipe:
+            oracle = _c_oracle(c)
+            matrix.append({"id": cid, "required": required, "evidence": "UNPROVEN",
+                           "oracle": oracle or None,
+                           "reason": ("has an oracle but no machine-runnable recipe; a "
+                                      "human or agent must run it and record the result")
+                                     if oracle else
+                                     "no recipe - nothing can measure this criterion"})
+            continue
+        rc, out = _run(recipe, cwd=ident.get("git_root"))
+        matrix.append({"id": cid, "required": required,
+                       "evidence": "PROVEN" if rc == 0 else "FAILED",
+                       "recipe": recipe, "exit_code": rc,
+                       "output_digest": sha256_bytes(out.encode("utf-8", "replace")),
+                       "output_tail": out[-400:]})
+
+    required = [m for m in matrix if m["required"]]
+    blockers = []
+    if not required:
+        vstatus, cev = "BLOCKED", "UNPROVEN"
+        blockers.append("no required criteria to prove")
+    elif any(m["evidence"] == "FAILED" for m in required):
+        vstatus, cev = "FAIL", "FAILED"
+    elif any(m["evidence"] == "UNPROVEN" for m in required):
+        vstatus, cev = "BLOCKED", "UNPROVEN"
+        blockers.append("a required criterion has no recipe")
+    else:
+        vstatus, cev = "PASS", "PROVEN"
+
+    # Evidence must bind to a revision. A dirty tree is not a revision.
+    product_dirty = ident.get("dirty_count_product")
+    if product_dirty is None:
+        product_dirty = ident.get("dirty_count") or 0
+    if product_dirty:
+        if vstatus == "PASS":
+            vstatus, cev = "BLOCKED", "UNPROVEN"
+        blockers.append("working tree is dirty (%d entries outside .claude/done) - "
+                        "evidence cannot bind to a revision that is not committed"
+                        % product_dirty)
+
+    state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+    state.update({"criterion_evidence": cev, "verification_status": vstatus,
+                  "verified_head": head if not product_dirty else None,
+                  "updated_at_utc": utc(),
+                  "last_verify": {"head": head, "at_utc": utc(), "matrix": matrix,
+                                  "blockers": blockers}})
+    _write_json(os.path.join(wdir, "state.json"), state)
+
+    return {"schema": SCHEMA, "work_id": work_id, "observed_at_utc": utc(),
+            "head": head, "verification_status": vstatus, "criterion_evidence": cev,
+            "blockers": blockers, "matrix": matrix}, (0 if vstatus == "PASS" else 1)
+
+
+def refresh(cwd=None):
+    """Re-observe truth and drop any revision-bound claim the revision no longer supports."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    work_id = _active_work(root, ident)
+    if not work_id:
+        return {"error": "no active work item mapped to this branch/worktree"}, 1
+    wdir = _work_dir(root, work_id)
+    state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+    head = ident.get("head")
+    stale = []
+    if state.get("verified_head") and state["verified_head"] != head:
+        stale.append("verification was bound to %s but HEAD is %s"
+                     % (state["verified_head"][:9], (head or "?")[:9]))
+        state.update({"criterion_evidence": "UNPROVEN", "verification_status": "NOT_RUN",
+                      "verified_head": None})
+    pd = ident.get("dirty_count_product")
+    if pd is None:
+        pd = ident.get("dirty_count") or 0
+    if pd:
+        stale.append("working tree is dirty (%d entries outside .claude/done)" % pd)
+    state["updated_at_utc"] = utc()
+    _write_json(os.path.join(wdir, "state.json"), state)
+    return {"schema": SCHEMA, "work_id": work_id, "head": head,
+            "marked_stale": stale, "state": status(cwd)}, 0
+
+
+def revise(goal, cwd=None):
+    """Supersede the current contract with a new version. Never edits the locked one."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    if not goal or not goal.strip():
+        return {"error": 'a goal is required: revise "<what changed and what done now means>"'}, 2
+    prev = _active_work(root, ident)
+    version = 1
+    if prev:
+        pc = _read_json(os.path.join(_work_dir(root, prev), "contract.json")) or {}
+        version = int(pc.get("version") or 1) + 1
+    work_id, wdir, contract = _new_work(root, ident, goal, supersedes=prev, version=version)
+    return {"schema": SCHEMA, "work_id": work_id, "contract_status": "DRAFT",
+            "version": version, "supersedes": prev,
+            "note": "the superseded contract is left intact on disk; it is never edited",
+            "contract_path": os.path.join(wdir, "contract.json"),
+            "next": CRITERION_HINT}, 0
+
+
+def resume(cwd=None):
+    """Re-observe real state and replay the last recorded proof, without re-running it."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    st = status(cwd)
+    work_id = st.get("work_id")
+    last = None
+    if work_id:
+        state = _read_json(os.path.join(_work_dir(root, work_id), "state.json")) or {}
+        last = state.get("last_verify")
+    _pd = ident.get("dirty_count_product")
+    if _pd is None:
+        _pd = ident.get("dirty_count") or 0
+    replayable = bool(last and last.get("head") == ident.get("head") and not _pd)
+    return {"schema": SCHEMA, "observed_at_utc": utc(), "work_id": work_id,
+            "state": st,
+            "last_verify": last,
+            "replayable": replayable,
+            "note": ("the recorded proof binds to the current HEAD" if replayable else
+                     "no proof binds to the current HEAD - run `verify`")}, 0
+
+
+def explain(cwd=None):
+    """Plain-language account of the current contract. No adjectives, only what is measured."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    st = status(cwd)
+    work_id = st.get("work_id")
+    if not work_id:
+        return {"schema": SCHEMA, "contract_status": st["contract_status"],
+                "plain": ["There is no active work item for this branch and worktree.",
+                          'Nothing is being tracked as Done. Run start "<goal>" to open one.'],
+                "reasons": st["reasons"]}, 0
+    wdir = _work_dir(root, work_id)
+    contract = _read_json(os.path.join(wdir, "contract.json")) or {}
+    state = _read_json(os.path.join(wdir, "state.json")) or {}
+    criteria = contract.get("criteria") or []
+
+    plain = ["Goal: %s" % (contract.get("goal") or "(none recorded)"),
+             "Contract %s, version %s, status %s."
+             % (work_id, contract.get("version"), st["contract_status"]),
+             "Done means all %d criteria below hold; it is NOT done if any fails or "
+             "cannot be measured." % len(criteria)]
+    for c in criteria:
+        plain.append("  [%s] %s  (proven by: %s)"
+                     % (c.get("id") or "?", _c_text(c) or "(no text)",
+                        _c_recipe(c) or (("oracle (not machine-run): " + _c_oracle(c))
+                                         if _c_oracle(c) else
+                                         "NOTHING - unmeasurable as written")))
+    plain.append("Verification is %s; criterion evidence is %s; delivery is %s."
+                 % (st["verification_status"], st["criterion_evidence"], st["delivery_status"]))
+    if state.get("verified_head"):
+        plain.append("Evidence binds to revision %s." % state["verified_head"][:9])
+    else:
+        plain.append("No evidence is bound to any revision.")
+    for r in st["reasons"]:
+        plain.append("Note: %s" % r)
+    return {"schema": SCHEMA, "work_id": work_id, "plain": plain, "state": st}, 0
+
+
+def doctor(cwd=None):
+    """Harness self-test plus the enforcement status the self-test cannot see."""
+    out, rc = selftest(cwd)
+    settings = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+    wired, detail = False, "settings.json not readable"
+    try:
+        with open(settings, encoding="utf-8") as f:
+            raw = f.read()
+        wired = "mutation-gate" in raw or "donectl" in raw
+        detail = ("mutation gate is registered in settings.json" if wired else
+                  "mutation gate is NOT registered in settings.json - donectl measures, "
+                  "but nothing consults it before a write")
+    except Exception as e:  # noqa: BLE001
+        detail = "%s: %s" % (type(e).__name__, e)
+    out["hook_wired"] = wired
+    out["hook_detail"] = detail
+    out["enforcement_effective"] = bool(wired) and out.get("enforcement") == "ENFORCED"
+    if not wired:
+        out["enforcement"] = "ENFORCEMENT_UNPROVEN"
+    return out, rc
+
+
+# --------------------------------------------------------------------------- main
+# Every documented operation dispatches here. A name that /done documents and this
+# table does not implement is a lie the harness tells about itself, so the two lists
+# are kept identical on purpose.
+NULLARY = {
+    "identity": lambda: (identity(), 0),
+    "status": lambda: (status(), 0),
+    "integrity": integrity,
+    "selftest": selftest,
+    "doctor": doctor,
+    "init": init,
+    "lock": lock,
+    "verify": verify,
+    "refresh": refresh,
+    "resume": resume,
+    "explain": explain,
+}
+UNARY = {"start": start, "revise": revise}
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    cmd = argv[1]
+
+    if cmd in NULLARY:
+        out, rc = NULLARY[cmd]()
+        print(json.dumps(out, indent=2))
+        return rc
+
+    if cmd in UNARY:
+        # Accept both `start "a goal"` and `start a goal` - a quoting slip must not
+        # silently open a work item whose goal is one word.
+        goal = " ".join(a for a in argv[2:] if a is not None).strip()
+        out, rc = UNARY[cmd](goal)
+        print(json.dumps(out, indent=2))
+        return rc
+
+    if cmd == "preflight":
+        payload = json.loads(argv[3]) if len(argv) > 3 else {}
+        print(json.dumps(preflight(argv[2] if len(argv) > 2 else "Write", payload), indent=2))
+        return 0
+
+    print(json.dumps({"error": f"unknown subcommand: {cmd}",
+                      "known": sorted(list(NULLARY) + list(UNARY) + ["preflight"])}, indent=2))
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -12,6 +12,14 @@
 # so it loaded on no machine at all.
 !FABLE_PLAYBOOK.md
 !bootstrap.sh
+# Estate rules. rules/done-gate.md is @imported by CLAUDE.md and is tracked ONLY because it
+# predates this deny-all — `git check-ignore` reports it ignored to this day. So rules/ had no
+# allowlist, and a NEW rules file was silently untrackable: added 23/09/2026 after
+# rules/anthropic-prompting-adoption.md was written, passed its own check locally, and turned
+# out to be invisible to git. Same failure as FABLE_PLAYBOOK.md above. Both lines are required —
+# git will not descend into an ignored directory to find an unignored file.
+!rules/
+!rules/**
 # CI. This file is deny-all (`*`) + allowlist, so .github/ was never allowed and
 # the repo structurally COULD NOT hold a workflow — that is why skills-library had
 # no CI, and why the enforcement installer's only proof was a human running it by
@@ -213,3 +221,25 @@ watchdog/*.pyc
 # is negated.
 !fence/
 !fence/notify.py
+
+# Skill-installer scratch. Timestamp-named copies of whatever a skill install replaced;
+# 4.5 MB of them had accumulated by 20/09/2026. Deleted, and kept out of the repo: a
+# backup that syncs to every machine is not a backup, it is noise with a version number.
+skills/.trash/
+
+# Skills synced from claude.ai (10 MB, 332 files, carries its own manifest.json). It is a
+# copy of an upstream source, re-fetchable by the sync that wrote it, so tracking it here
+# would make this repo the second home of content that has a first one.
+skills/synced/
+
+# Hand-made "keep the old one just in case" copies. The old one is in git history.
+skills/**/*.pre-*
+
+# The control harnesses for the enforcement hooks. Same instance, again, of the bug
+# recorded at lines 18, 65 and 154: `hooks/**` is negated so the gates propagate, and
+# nothing negated the tests that PROVE they fire, so tests/test_find_cred.py had sat
+# untracked since it was written. A gate that arrives on a fresh machine without its
+# positive control arrives unproven, which is the condition this whole directory exists
+# to prevent. Measured 2026-09-22: 1 file in tests/, 0 tracked.
+!tests/
+!tests/**

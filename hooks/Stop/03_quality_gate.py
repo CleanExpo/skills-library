@@ -1,21 +1,21 @@
-"""Stop-hook L6 Tier-1: Haiku-3 minority-veto quality gate.
+"""Stop-hook L6: asynchronous advisory review of the actual final reply.
 
 Per Pi-CEO Board memo 2026-05-15 (Supabase board_directives id
 a3c493cc-055f-44ef-b646-28950e1b55ee). Layer 6 of the enforcement
 loop. Closes the TPR>96%/TNR<25% TNR gap identified in research
 finding Q1.5 by running 3 specialist reviewers in parallel with
-minority-veto aggregation.
+advisory aggregation.
 
 Mechanism:
-  1. Read last assistant emit from transcript
+  1. Read the authoritative last_assistant_message from the Stop payload
   2. Fork 3 background subprocesses, one per reviewer role
      (qa-lead, brand-guardian, contrarian) via reviewer.py
   3. Each subprocess writes its verdict to reviewer-verdict.jsonl
   4. Subprocess also writes to pending-rewrite.json if its verdict
-     was the deciding NO (minority-veto)
+     indicates concerns; this feedback is advisory only
   5. The UserPromptSubmit hook (decision_rights_matrix.py) reads
-     pending-rewrite.json on the next prompt and injects a REWRITE
-     instruction into additionalContext
+     session-scoped feedback on the next prompt and injects an
+     advisory into additionalContext; it cannot veto task progress
 
 This hook itself exits in milliseconds (fork-and-forget) — the
 reviewers complete async over the next 10-60 seconds while the
@@ -28,6 +28,7 @@ Stdlib only. Default-safe: any unexpected error → silent exit 0.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -98,41 +99,6 @@ def _read_stdin_json() -> dict:
         return {}
 
 
-def _last_assistant_text(transcript_path: str | None) -> str:
-    if not transcript_path:
-        return ""
-    p = Path(transcript_path).expanduser()
-    if not p.exists():
-        return ""
-    last = ""
-    try:
-        # encoding is explicit, not inherited. On Windows the locale default is
-        # cp1252 and this transcript is UTF-8, so the bare read_text() raised
-        # UnicodeDecodeError ('charmap' codec, byte 0x8f) on every real session.
-        # That is a ValueError, NOT an OSError, so the handler below missed it and
-        # main()'s default-safe `except Exception: return 0` swallowed it — the
-        # gate exited 0 having done nothing, which is indistinguishable from a pass.
-        # PYTHONUTF8=1 also fixes it, but only on the machine where it is set;
-        # this file has to be correct wherever it is deployed.
-        for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-            if not line.strip():
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if obj.get("type") == "assistant":
-                msg = obj.get("message", {})
-                for part in msg.get("content", []):
-                    if part.get("type") == "text":
-                        last = part.get("text", "")
-    except (OSError, UnicodeDecodeError) as e:
-        record_failure("03_quality_gate", "_last_assistant_text", e,
-                       note=f"transcript={transcript_path}")
-        return ""
-    return last
-
-
 def _should_skip(text: str) -> str | None:
     """Return skip reason if gate should NOT fire for this emit, else None."""
     if len(text) < MIN_DRAFT_LEN:
@@ -167,7 +133,9 @@ def _spawn_reviewer(role: str, draft_path: Path, session_id: str) -> None:
     draft_lit = repr(str(draft_path))
     script_lit = repr(str(REVIEWER_SCRIPT))
     verdict_lit = repr(str(VERDICT_PATH))
-    pending_lit = repr(str(PENDING_PATH))
+    pending_lit = repr(str(PENDING_PATH.with_name(
+        "pending-rewrite-" + hashlib.sha256(session_id.encode()).hexdigest() + ".json"
+    )))
     role_lit = repr(role)
     session_lit = repr(session_id)
     failure_log_lit = repr(str(FAILURE_LOG))
@@ -176,7 +144,7 @@ def _spawn_reviewer(role: str, draft_path: Path, session_id: str) -> None:
     # lost: a failed write to reviewer-verdict.jsonl hit `except: pass`.
     child_fail_src = CHILD_APPEND_SRC
     wrapper = f"""
-import json, subprocess, sys, time
+import hashlib, json, os, subprocess, sys, time
 from pathlib import Path
 
 DRAFT = Path({draft_lit}).read_text(encoding="utf-8", errors="replace")
@@ -208,6 +176,7 @@ except Exception as e:
 v["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
 v["session_id"] = SESSION
 v["draft_path"] = DRAFT_PATH
+v["draft_sha256"] = hashlib.sha256(DRAFT.encode()).hexdigest()
 v["_elapsed_s"] = round(time.time() - started, 1)
 
 try:
@@ -233,11 +202,16 @@ try:
         pending = {{
             "draft_path": DRAFT_PATH,
             "session_id": SESSION,
+            "draft_sha256": hashlib.sha256(DRAFT.encode()).hexdigest(),
+            "created_at": started,
+            "advisory": True,
             "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "verdicts": related,
             "veto_by": [x["reviewer"] for x in no_high],
         }}
-        Path(PENDING).write_text(json.dumps(pending, indent=2), encoding="utf-8")
+        temp = Path(PENDING + "." + str(os.getpid()) + ".tmp")
+        temp.write_text(json.dumps(pending, indent=2), encoding="utf-8")
+        os.replace(temp, PENDING)
 except Exception as e:
     _hook_fail("minority-veto", e)
 """
@@ -257,8 +231,18 @@ def main() -> int:
     try:
         SWARM_DIR.mkdir(parents=True, exist_ok=True)
         session = _read_stdin_json()
-        tp = session.get("transcript_path") or os.environ.get("CLAUDE_TRANSCRIPT_PATH")
-        text = _last_assistant_text(tp)
+        if session.get("stop_hook_active"):
+            return 0
+        # The transcript may not yet contain the final reply when Stop runs.
+        # Never review earlier commentary in its place.
+        text = session.get("last_assistant_message")
+        if not isinstance(text, str):
+            record_skip("03_quality_gate", "no-authoritative-final-message")
+            return 0
+        sid = session.get("session_id")
+        if not isinstance(sid, str) or not sid.strip():
+            record_skip("03_quality_gate", "no-session-id")
+            return 0
         if not text:
             # Distinguishable from a crash: the gate ran, the transcript had
             # nothing to review. Without this line both look like exit 0.
@@ -269,7 +253,6 @@ def main() -> int:
             record_skip("03_quality_gate", skip_reason)
             return 0
         draft_path = _stage_draft(text)
-        sid = session.get("session_id", "unknown")
         for role in ROLES:
             _spawn_reviewer(role, draft_path, sid)
         return 0

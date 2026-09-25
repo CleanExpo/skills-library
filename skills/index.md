@@ -1,102 +1,60 @@
 ---
 type: skill-index
-updated: 2026-08-25
+updated: 2026-09-24
 ---
 
 # Skills Index — Pure-Doc Router
 
-Always-loaded routing map — keep this file ≤60 lines. Maps intent to the canonical entry point; the entry point dispatches its own sub-skills — never invoke sub-skills directly. Full inventory: read `~/.claude/skills/README.md` on demand (do NOT inline it here).
+Always loaded; keep ≤60 lines. Intent → canonical entry point; the entry point dispatches its own sub-skills.
 
-## Entry-point map (canonical top-level skills)
-
-| Intent / trigger phrase | Canonical skill |
+| Intent / trigger phrase | Skill |
 |---|---|
-| "make a video" / explainer / promo / social cut / demo reel / testimonial / case study video | `video-director` |
-| "/brand-video" / styled faceless marketing reel / "another video in the <style> look" / batch of consistent brand videos | `brand-video` |
-| "/wayfinder" / plan an effort too big for one agent session / "too much fog to spec directly" / chart a map of decision tickets on the issue tracker (upstream of `/spm`) | `wayfinder` |
-| "/waterline" / dictate a goal then ramble at it / "get this out of my head" / want a build-ready brief that a fresh Codex process has independently challenged before you build (upstream of `/spm`; the only Codex adversary aimed at intent, not a diff) | `waterline` |
-| "/capture-intent" / "intent.md" / "capture intent" / "I have an idea" / brain dump / an intent pasted from Mission Control / "/plan-ceo-review" or "CEO review this plan" with no accepted intent yet — Stage 1 of the AI-Native SDLC, runs BEFORE `gstack-plan-ceo-review` | `capture-intent` |
-| "/spm" / plan/build/fix/investigate a project task / decision-grade spec before implementation | `spm` |
-| "/bench" / "/boris" / "engineering requirements" / "engineer this" / "what am I missing" / "review this properly" / before ANY spec or non-trivial change becomes code — dispatches the 17-seat principal-engineer bench in parallel, merges to a machine-checked `engineering.md`, blocks until all ten categories are answered (fires automatically at `/spm` step 7a) | `engineering-requirements` |
-| "/judge" / pre-build challenge gate / devil's-advocate review before approving or building | `judge` |
-| "/readiness-architect" / "is X ready to ship" / go-live / ship gate / go-no-go / production-readiness / what's blocking launch | `readiness-architect` |
-| "/senior-harness" / full-system overhaul / recurring regressions / false-green evidence / diagnose and repair an entire software or AI system | `senior-harness` |
-| "verified" / "it's green" / "tests pass" / "done" / "complete" / "fixed" / "shipped" / before marking ANY gate, test or task passing — and before asserting any fact not yet checked against the live system | `proof-discipline` |
-| "add a check" / "write a test for" / "gate this" / "assert that" / "guard against" / designing any guard or assertion — BEFORE the control exists. Answers: will this FIRE when the defect is present? | `control-design` |
-| "add it to the fixture" / "paste the token" / "retrieve it from the dashboard" / "so it still boots" / "generate a default if unset" / any test, runbook or startup branch that names a credential. Answers: does anything have to TOUCH the secret? | `credential-custody` |
-| "confirmed" / "nothing found" / "scanned clean" / "no matches" / "sampled" / "-maxdepth" / "--include" / "the broad search timed out" / planting a canary / narrowing a search / enumerating a guarded surface. Answers: what did it LOOK AT, and what may I claim? | `control-scope` |
-| "already failing" / "pre-existing" / "same before and after" / "not caused by my change" / "just the environment" / "skipped" / "no results" / "it was already red" / reading ANY verdict you did not write — the read-path half of `control-design`, for when its result IS read | `control-readout` |
-| /goal Stop-hook re-fires the same "Condition unsatisfied" verdict across turns / unsatisfiable goal loop / judge won't pass on structurally-blocked residual / stop-start with no state change | `goal-circuit-breaker` |
-| "/session-handoff" / handoff before stopping/switching/PR/handing to another agent | `session-handoff` |
-| "/resume-from-handoff" / pick up from a prior handoff, verify state, continue | `resume-from-handoff` |
-| "campaign" / "GTM" / "launch plan" / "positioning" / "landing page" / "blog post" / "email sequence" | `marketing-orchestrator` |
-| "SEO" / "keyword research" / "rank check" / "backlinks" / "competitor analysis" / "site audit" / "content gap" | `seo` |
-| "/geo" / "GEO" / "generative engine optimization" / "AI search visibility" / "ChatGPT/Perplexity/Gemini citations" / "AI Overviews" / "llms.txt" | `geo-optimization` |
-| "AI website" / "build an AI website" / "GBP to site" / "turn this Google Business Profile into a website" / "AI-website for {business}" | `ai-website` |
-| "AI communication intelligence" / "agents talking to each other" / "cross-specialist" / "specialists consult each other" / "get input from all relevant specialists" / "council" | `specialist-council` |
-| "HeyGen" / "avatar video" / "talking head" / "AI presenter" / "spokesperson video" / "hyperframes" | `heygen-director` |
-| "autonomy ladder" / "autonomy gate" / "can the agent do X autonomously" / "gate this action" / "should this escalate" / multi-move executor design | `autonomy-ladder` |
-| "E-E-A-T" / "EEAT" / "experience expertise authoritativeness trust" / "trust signals" / "author authority" / "does this look credible" | `eeat` |
-| "write/draft copy" / "post" / "caption" / "email sequence" / "landing page" / "ad copy" / "headline" / "thought leadership" / ANY client-or-public-facing words before they ship | `nexus-copywriter` |
-| "what do we know about" / "have we decided" / "is there prior context" / recall from the wiki / ground this in the vault / ANY question or plan that could turn on prior estate context | `nexus-recall` |
-| "search for" / "look up" / "find out" / "what's the latest on" / "who is" / any web question not answerable from context or the vault | `nexus-search` |
-| a pasted URL / "read this page" / "extract" / "scrape" / "grab the content" / "summarise this link" / a list of links to process | `nexus-extract` |
-| "research" / "deep dive" / "look into" / "competitive landscape" / "build me a picture of" / any question one search cannot honestly answer | `nexus-research` |
-| "enrich this list" / "fill in the details for" / "build me a table of" / a CSV or list of companies/people/domains needing columns completed | `nexus-enrich` |
-| "send invoice" / "stripe link" / "bill {client} deposit" / "set up billing" | `stripe-milestone-invoice` |
-| "onboard {client}" / "spin up portal for" / "new client setup" | `client-portal-provision` |
-| "scope statement" / "SOW" / "draft scope" | `sow-draft` |
-| "scheduled task" / "cron" / "cron job for Claude" | `curator-scheduled-tasks` |
-| "deploy" / "CI/CD" / "merging PRs" / "tunnel" / "LaunchAgent" | `curator-deployment` |
-| `git push` / `gh pr create` / `gh pr ready` / `gh pr merge` / opening or updating any pull request | `pr-release-gate` |
-| "quality checks failed" / "PR is unstable" / "emoji guard" / "lucide guard" / "au-english" / "check:no-emoji" / "green locally red in CI" / BEFORE any push in RestoreAssist — runs the ~10 extra CI Quality-Checks guards the release-gate recorder misses, so a locally-green branch never opens UNSTABLE | `ci-quality-parity` |
-| "security review" / "PR review" / "pressure-test" / "adversarial review" | `opus-adversary` |
-| "grill with docs" / "ubiquitous language" / "what's the right term" | `grill-with-docs` |
-| "grill me" / "interview me" / "stress-test this plan" / "find the rabbit holes" — sketch before code | `grill-me` |
-| "viral" / "short-form" / "reel" / "TikTok" / "YouTube Shorts" / "Instagram Reels" / "hook" / "repurpose" / "1→8" / "UGC clip" / "short video" | `nexus-viral` |
-| "ingest wiki" / "session learnings" / "update brain" | `wiki-ingest` |
-| "adopt the second brain standard" / "index this knowledge tree" / "put {repo/bot} under the second brain" / knowledge-base adoption | `second-brain-adopt` |
-| "/pantheon" / "convene the council on" / "what would the greats say" / contested high-stakes decision needing sourced minds | `pantheon` |
-| "/forge" / "forge a skill" / "turn this verdict into a skill" / "build a skill for" | `forge` |
-| "/wiki-growth" / "audit the wiki" / "challenge the vault ideas" / "grow the knowledge base" | `wiki-growth` |
-| "nexus prompt" / "nexus wrapper" / dispatch a task to a sub-Fable model (Opus/Sonnet/Haiku subagent, SDK, other CLI) at full discipline | `nexus` |
-| second task in a domain an agent already served / iterate-review loops / "resume the agent" / warm specialist / before any follow-up sub-agent spawn | `persistent-subagents` |
-| "Browser extension is not connected" / list_connected_browsers empty / new-machine Chrome setup for Claude / claude.ai account mismatch | `chrome-account-align` |
-| "write a skill" / "review this skill" / "skill standard" / "skill frontmatter" / authoring or editing any skill | `skill-authoring-standard` |
-| "/context-cockpit" / "audit my context" / "trim MCP tools" / "why is this session heavy" / "clear vs compact" / model ladder / red MCP | `context-cockpit` |
-| "use both machines" / "use the fleet" / "use the mini" / "split the work" / "use all the compute" / adding a node / ANY task big enough that one box is the bottleneck — founder directive 2026-07-29 | `fleet-compute` |
-| "Mac Mini disk" / "Macintosh HD is full" / "save on the external drive" / "don't write models to internal SSD" / Ollama/HF/Codex/Docker paths on Phills-Mac-mini | `mac-mini-external-storage` |
-| "/crew" / "dispatch the crew" / "run the roles on this" / work wanting several independent lenses at once (map + plan + build + verify + review + security + CI + release) with a live view of what each is doing | `crew` |
-| "which skills do I need" / "is there a skill for X" / "find a skill" / "install these skills" / before a multi-domain task when the right skills aren't obvious / about to read the 346-skill README to decide / a task needs a skill that is not installed — the check-out / check-in loop: `skill_shelf.mjs find` → `checkout` → use → `checkin`; outside repos go to the vault via `pull`, never straight into `~/.claude/skills` | `skill-selector` |
-| "test scenario" / "QA gate" / "ship gate" / "PASS or FAIL" | `qa-lead` |
-| "gstack" / "QA the site and fix it" / "benchmark the page" / "careful" / "freeze edits" / "retro" / "document the release" / "office hours" / "CEO review this plan" | `adopt-gstack` (routes to the `gstack-*` skill) |
-| "decision" / "Board review" / "go or no-go" / "help me decide" / "should we" | `ceo-board` |
-| "/deep-loop" / "deep dive on {topic}" / "research {topic} deeply with current data" / iterative MoA/swarm research / "watch this topic" | `deep-loop` |
-| "/build-tournament" / "compete mode" / "tournament this build" / high-stakes page/component/app where contestants should compete (creative-variant briefs stay with `output-tournament`) | `build-tournament` |
-| "/gauntlet-loop" / "gauntlet this" / "loop until it beats X" / want a paste-ready prompt that holds a fresh session to a real named bar (upstream of the build; `build-tournament` runs the contest itself) | `gauntlet-loop` |
-| "/gauntlet-ship" / "ship the backlog" / "get X production ready" / "grind the go-live list" / "what's blocking launch and fix it" — gauntlet whose bar is a production-observable gate per item, ranked by what blocks selling. Use instead of `gauntlet-loop` whenever the goal is launch rather than beating a rival | `gauntlet-ship` |
-| "/inbox-triage" / "triage my inbox" / "morning email pass" / "what's in my email" | `inbox-triage` |
-| "/daily-intel-brief" / "morning brief" / "what moved overnight" / "what's trending in {domain} today" | `daily-intel-brief` |
-| "/content-cascade" / "repurpose this video into posts" / "cascade the new {brand} video" / video→blog/LinkedIn/X | `content-cascade` |
-| "/nexus-scientific" / any scientific/research task — genomics, single-cell, RNA-seq, cheminformatics, drug discovery, docking, proteomics, clinical/EHR, medical imaging, materials, physics/astronomy/quantum, stats + scientific ML, geospatial — or the research workflow itself (literature review, hypothesis generation, experimental design, peer review, grants, scientific writing/figures/posters/slides). Also any named scientific library or database (rdkit, scanpy, biopython, astropy, qiskit, pymc…) | `nexus-scientific` |
-| "Mobbin" / "UI reference" / "design inspiration" / BEFORE any UI build — founder directive 2026-07-13 | `mobbin-ui-patterns` |
-| "/impeccable" / "/impeccable audit\|critique\|polish\|craft <target>" / de-AI-slop a frontend / "make this design bolder/quieter" (Mobbin-first still applies) | `impeccable` |
-| "build/make/design me a {deck / poster / web page / report / brand look / prototype}" from a short, underspecified prompt | `creative-director` |
+| `git push` / `gh pr create\|ready\|merge` / opening or updating any PR | `pr-release-gate` (auto-merge threat, checks, conflicts: `merge-gate`) |
+| "quality checks failed" / "PR is unstable" / "green locally red in CI" / before any RestoreAssist push | `ci-quality-parity` |
+| "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
+| "add a check" / "write a test for" / "gate this" / "guard against" — before the control exists | `control-design` |
+| "already failing" / "pre-existing" / "skipped" — reading a verdict you did not write · "nothing found" / "scanned clean" / "no matches" — what did the check look at | `control-readout` · `control-scope` |
+| "add it to the fixture" / "paste the token" / "so it still boots" — anything that names a credential | `credential-custody` |
+| "is X ready to ship" / go-live / what's blocking launch · "ship the backlog" / "get X production ready" | `readiness-architect` · `gauntlet-ship` |
+| "/shipyard" / "run overnight" / "clear the shelf" / "finish these PRs" | `shipyard` |
+| "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |
+| "/wayfinder" / too big for one session, too much fog to spec · "/waterline" / "get this out of my head" | `wayfinder` · `waterline` |
+| "/bench" / "engineering requirements" / "what am I missing" — before a spec becomes code | `engineering-requirements` |
+| "/judge" / pre-build challenge / devil's advocate before approving a build | `judge` |
+| "help me decide" / "Board review" / "go or no-go" · "/pantheon" / "what would the greats say" | `ceo-board` · `pantheon` |
+| "security review" / "review this PR" / "pressure-test" / "adversarial review" | `opus-adversary` |
+| "grill me" / "stress-test this plan" · "ubiquitous language" / "what's the right term" | `grill-me` · `grill-with-docs` |
+| "/senior-harness" / full-system overhaul / false-green evidence · /goal hook repeats "Condition unsatisfied" | `senior-harness` · `goal-circuit-breaker` |
+| "/new-feature" / starting any feature, fix or task — worktree off `origin/main` | `new-feature` |
+| "/session-handoff" / "hand off this session" / before stopping · "/resume-from-handoff" | `session-handoff` · `resume-from-handoff` |
+| "/unslop" / before sending any text a person reads (commit, PR body, doc, reply) | `unslop` |
+| "what do we know about" / "have we decided" · "search the web for" / "look up" / "who is" | `nexus-recall` · `nexus-search` |
+| "research" / "deep dive" / "competitive landscape" · iterative or watched topic: "/deep-loop" | `nexus-research` · `deep-loop` |
+| pasted URL / "read this page" / "scrape" · "enrich this list" / "build me a table of" | `nexus-extract` · `nexus-enrich` |
+| any scientific task or library (genomics, rdkit, scanpy, astropy, pymc, literature review) | `nexus-scientific` |
+| "make a video" / explainer / promo · styled brand reel · avatar / talking head | `video-director` · `brand-video` · `heygen-director` |
+| "viral" / "short-form" / "reel" / "TikTok" · "repurpose this video into posts" | `nexus-viral` · `content-cascade` |
+| "campaign" / "GTM" / "positioning" · "write/draft copy" / "post" / any public-facing words | `marketing-orchestrator` · `nexus-copywriter` |
+| "SEO" / "keyword research" / "backlinks" · "GEO" / "AI search visibility" · "E-E-A-T" | `seo` · `geo-optimization` · `eeat` |
+| "build me a deck / poster / page / prototype" from a short prompt · "AI website" / "GBP to site" | `creative-director` · `ai-website` |
+| before any UI build / "Mobbin" · "/impeccable" de-slop a frontend · "SwiftUI" / "Liquid Glass" / foldable | `mobbin-ui-patterns` · `impeccable` · `swiftui-liquid-glass` · `swiftui-iphone-duo` |
+| "send invoice" / "stripe link" · "onboard {client}" · "SOW" / "draft scope" | `stripe-milestone-invoice` · `client-portal-provision` · `sow-draft` |
+| "deploy" / "CI/CD" / "LaunchAgent" · "scheduled task" / "cron" · "production is down" | `curator-deployment` · `curator-scheduled-tasks` · `vercel-prod-debug` |
+| "use the fleet" / "use both machines" / "split the work" · "/crew" · "resume the agent" | `fleet-compute` · `crew` · `persistent-subagents` |
+| "autonomy gate" / "can the agent do X autonomously" · "Browser extension is not connected" | `autonomy-ladder` · `chrome-account-align` |
+| "install this repo/skills" / "are we bloating the context" · "write a skill" · "/forge" · "which skills do I need" | `skill-watch` · `skill-authoring-standard` · `forge` · `skill-selector` |
+| "/context-cockpit" / "why is this session heavy" · Mac Mini disk full | `context-cockpit` · `mac-mini-external-storage` |
+| "ingest wiki" / "update brain" · "/wiki-growth" · "adopt the second brain standard" | `wiki-ingest` · `wiki-growth` · `second-brain-adopt` |
+| "QA gate" / "PASS or FAIL" · "/build-tournament" · "/gauntlet-loop" / "loop until it beats X" | `qa-lead` · `build-tournament` · `gauntlet-loop` |
+| "morning brief" · "triage my inbox" · "reticle" / "verify the flow" (CARSI) | `daily-intel-brief` · `inbox-triage` · `reticle-verify` |
+| "council" / specialists consult each other · "nexus prompt" · "actions vs services" | `specialist-council` · `nexus` · `code-structure` |
 
-Plaud recordings: `plaud-shared` first, then `plaud-browse` / `plaud-find` / `plaud-read` / `plaud-digest` / `plaud-followup` / `plaud-export` by intent.
-Browser work (automate / UI review / debug / QA a page): `browser-routing` — routes across claude-in-chrome, chrome-devtools MCP and `browser-harness`, and carries the Fable 5 browser rules. (`vibetest` was named here but exists nowhere in the estate; `browser-harness` is a symlink to `~/Developer/browser-harness`, so it resolves on the Mini and is dangling on Windows.)
-Vercel prod incidents: `vercel-prod-debug` — "production is down" / all `/api` 500 but pages 200 / deploy URL 401 / CLI deploy succeeded but live domain stale / smoke test red against prod alias.
-
-## Deprecated aliases (redirect to canonical above)
-
-`remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `adversarial-review` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer`
-
-All five are gone from disk (2026-08-29) — these rows redirect prose, not live skills. `codex-adversarial` pointed at `opus-adversary` until 2026-08-29; wrong, because that is the Claude-native reviewer and sending the cross-vendor escalation back to it collapses the independence the gate exists for.
+"/capture-intent" / intent.md / brain dump with no accepted intent → `capture-intent` (Stage 1, before any CEO review). Upstream gstack install (`gstack-*`) → `adopt-gstack`; which set survives is Board Q14. gstack: "I have an idea" / "is this worth building" → `gs-office-hours`; plan scope → `gs-plan-ceo-review`; architecture → `gs-plan-eng-review`; "make the decisions for me" → `gs-autoplan`; lock edits to one folder → `gs-freeze`. Long unattended runs follow `shipyard/references/autonomous-run-contract.md`.
+Diagrams ("draw the architecture" / workflow / sequence / data flow / Mermaid) → `archify`. Browser work (automate / UI review / QA a page) → `browser-routing`; headless scripted automation, test generation or PASS/FAIL QA in coding work → `playwright-cli`. Plaud → `plaud-shared` first.
+Retired names: `remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `adversarial-review` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer` · `release-path`, `pr-merge-ci-gate` → `merge-gate` · `council-of-logic` → `judge`.
 
 ## The Library
 
-- Full skill inventory (grouped by domain): `~/.claude/skills/README.md` — read on demand.
-- External connections (APIs / CLIs / MCPs / credential locations): `~/.claude/skills/library/connections.md` — read on demand.
-- Catalog hygiene rules (3-place rule, lifecycle buckets): `~/.claude/skills/CLAUDE.md`.
-- Maintained on consolidation events, not per-skill-edit. 200-line soft cap on SKILL.md per [[feedback-tight-code]].
-- **`updated:` date convention** — the frontmatter `updated:` reflects the last time this router or the README catalog was reconciled (new entry-point, deprecation, or a count/date refresh), NOT every skill body edit. Bump it whenever you change a router row or the README skill count.
+- Full catalog: read `~/.claude/skills/README.md`. Hygiene rules: `~/.claude/skills/CLAUDE.md`.
+- "which credential" / "where does the key live": read `~/.claude/skills/library/connections.md`, and **before claiming ANY credential is missing, run `find-cred <service>`** (`~/.claude/bin/find-cred`, sweeps all 7 stores). Exit 2 + `INCOMPLETE` means a store could not be searched: never evidence of absence. `--live` checks keys without printing one.
+- `updated:` bumps whenever a router row or the README catalog changes.

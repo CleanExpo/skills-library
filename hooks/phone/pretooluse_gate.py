@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse gate — RA-1457 S-slice.
 
-Posts an authority prompt to Telegram via /api/phone/gate, then polls
-/status every 2 s up to 60 s.
+Requests protected-action approval in Claude Code by default. Telegram is
+optional via PICEO_APPROVAL_CHANNEL=telegram; it is never required for local work.
+Requires Claude Code >= 2.1.211 for native ask enforcement in auto mode.
 
 EXIT CODES ARE NOT SYMMETRIC. Claude Code blocks a PreToolUse call on
 exit **2** only; every other non-zero exit is a non-blocking error and
@@ -10,7 +11,8 @@ the tool proceeds. So "non-zero = fail-closed" — which this docstring
 used to say — is false, and the denied, expired and timeout paths
 returned 1 for it. Every refusal here returns 2:
 
-    approved                     -> 0   the call runs
+    native ask                   -> 0   JSON asks Claude Code for consent
+    Telegram approved            -> 0   the call runs
     denied / expired / timeout   -> 2   the call is blocked
     backend unreachable          -> 2   the call is blocked
     payload unreadable           -> 2   the call is blocked
@@ -30,6 +32,7 @@ Claude Code provides the tool-call JSON on stdin:
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
@@ -102,6 +105,25 @@ def main() -> int:
         # Allowed without prompting. Announce the tier for the audit trail.
         print(f"tier-gate: L{tier} auto-allowed ({rule})", file=sys.stderr)
         return 0
+
+    channel = os.environ.get("PICEO_APPROVAL_CHANNEL", "terminal")
+    if channel == "terminal":
+        # Never emit allow: the host must obtain explicit user permission.
+        # Silence or a headless host is not approval. Keep bypass mode blocked.
+        if payload.get("permission_mode") == "bypassPermissions":
+            print("approval-gate: BLOCKED - protected actions require a permission-capable session.",
+                  file=sys.stderr)
+            return 2
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "ask",
+            "permissionDecisionReason": f"Protected action (L{tier}: {rule}). Approve this action here; no phone required.",
+        }}), flush=True)
+        return 0
+    if channel != "telegram":
+        print("approval-gate: BLOCKED - unknown PICEO_APPROVAL_CHANNEL (use terminal or telegram).",
+              file=sys.stderr)
+        return 2
 
     summary, reason = _summarise_input(tool_name, tool_input)
     reason = f"[L{tier}: {rule}] {reason}"

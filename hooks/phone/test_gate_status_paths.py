@@ -39,6 +39,11 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+# This suite drives the Telegram approval path. The gate now defaults to the
+# terminal channel (native "ask", exit 0), so without this every Telegram-path
+# assertion saw exit 0 and reported "never blocked". Select the path under test.
+os.environ["PICEO_APPROVAL_CHANNEL"] = "telegram"
+
 GATE = pathlib.Path(__file__).resolve().parent / "pretooluse_gate.py"
 BLOCK, PERMIT = 2, 0
 

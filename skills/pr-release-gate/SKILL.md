@@ -129,6 +129,12 @@ because implementation stopped.
    target repository. Do not chain `cd`, `pushd`, conditionals, pipes, newlines or multiple
    PR actions. Put multiline PR text in a body file.
 
+   **Reporting rule (founder, 25/09/2026, binding).** "Green" in any message to Phill means
+   GitHub's checks on the exact pushed head, nothing else. A local run is "local checks pass",
+   never "green". Every status report names three things: the PR's draft or ready state as
+   GitHub shows it, the pushed head SHA, and GitHub's result for that SHA. Name any unpushed
+   commit as unpushed. Twice on 25/09 the local mirror passed while GitHub failed the same head.
+
 ## Absolute stops
 
 - No exemptions for docs, tests, dependency bumps, urgency or "small" changes.

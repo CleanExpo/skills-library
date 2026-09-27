@@ -1465,7 +1465,10 @@ def attest(args) -> int:
         # so no git transport, rewrite or proxy stands between the check and the post.
         # Every character encoded: '#' or '?' in a valid ref name would otherwise end the
         # path, and GitHub would answer for the prefix branch instead (review e8ec861b).
-        cp = subprocess.run(["gh", "api", f"repos/{repo}/branches/{quote(branch, safe='')}", "--jq", ".commit.sha"],
+        # --hostname pins both calls to github.com, where origin was validated: GH_CONFIG_DIR
+        # or XDG_CONFIG_HOME can otherwise make gh's default host another server (review 536c61e).
+        cp = subprocess.run(["gh", "api", f"repos/{repo}/branches/{quote(branch, safe='')}", "--jq", ".commit.sha",
+                             "--hostname", "github.com"],
                             cwd=root, text=True, capture_output=True)
         remote = cp.stdout.strip() if cp.returncode == 0 else ""
         if remote != receipted:
@@ -1479,7 +1482,7 @@ def attest(args) -> int:
     cp = subprocess.run(
         ["gh", "api", "--method", "POST", f"repos/{repo}/statuses/{receipted}",
          "-f", "state=success", "-f", f"context={RECEIPT_STATUS_CONTEXT}",
-         "-f", f"description={description}"],
+         "-f", f"description={description}", "--hostname", "github.com"],
         cwd=root, text=True, capture_output=True,
     )
     if cp.returncode != 0:

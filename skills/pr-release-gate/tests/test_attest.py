@@ -107,6 +107,16 @@ class AttestTests(unittest.TestCase):
         self.assertIn("context=nexus/release-receipt", post)
         self.assertIn("state=success", post)
 
+    def test_every_github_call_is_pinned_to_github_com(self):
+        # gh's default host comes from GH_CONFIG_DIR / XDG_CONFIG_HOME, which attest does not
+        # refuse, so each API call must name github.com itself
+        self.assertEqual(self.attest(), 0)
+        api = [c for c in self.calls if c[:2] == ["gh", "api"]]
+        self.assertEqual(len(api), 2)  # the tip read and the status post
+        for call in api:
+            i = call.index("--hostname")
+            self.assertEqual(call[i + 1], "github.com")
+
     def test_posts_to_the_origin_repository_in_https_form(self):
         self.origin = "https://github.com/CleanExpo/Unite-Group"
         self.assertEqual(self.attest(), 0)

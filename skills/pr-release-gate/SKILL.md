@@ -122,8 +122,9 @@ because implementation stopped.
    25/09/2026 GitHub started no job at all on skills-library, every PR showed red, and seven
    merged untested. Where `main` requires the `nexus/release-receipt` status (Unite-Group
    since 27/09/2026), run `pr_release_gate.py attest --repo-path <worktree>` after the push:
-   it re-verifies the receipt, refuses unless the remote branch head is the receipted head,
-   and posts the status on that one SHA. Do not add commits after opening. Keep it draft until fresh remote checks
+   it re-verifies the receipt, refuses unless the branch head GitHub reports is the receipted
+   head, and posts the status on that one SHA. It refuses to run with any `GIT_*` variable
+   other than `GIT_EDITOR`/`GIT_PAGER`, or `GH_HOST`/`GH_REPO`, set. Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.

@@ -25,11 +25,18 @@ class AttestTests(unittest.TestCase):
     """`attest` posts nexus/release-receipt only for a verified receipt on the exact pushed head."""
 
     def setUp(self):
+        # attest refuses ambient GIT_*/GH_* target variables; start each test without them
+        ambient = {k: v for k, v in os.environ.items()
+                   if (k.startswith("GIT_") and k not in ("GIT_EDITOR", "GIT_PAGER")) or k in ("GH_HOST", "GH_REPO")}
+        for k in ambient:
+            del os.environ[k]
+        self.addCleanup(os.environ.update, ambient)
         self.cwd = os.getcwd()  # attest() chdirs into the repo path
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.write_receipt(HEAD)
         self.calls: list[list[str]] = []
+        self.branch_reads: list[str] = []
         self.saved = {n: getattr(gate, n) for n in
                       ("verify_receipt", "repo_state", "receipt_path", "run_git", "declares_exemption")}
         self.saved_run = gate.subprocess.run
@@ -43,10 +50,8 @@ class AttestTests(unittest.TestCase):
         def run_git(*args, cwd=None):
             if args[0] == "symbolic-ref":
                 return "feat/x"
-            if args[:2] == ("remote", "get-url"):
+            if args == ("config", "--local", "--get", "remote.origin.url"):
                 return self.origin
-            if args[0] == "ls-remote":
-                return f"{self.remote_head}\trefs/heads/feat/x" if self.remote_head else ""
             raise AssertionError(args)
         gate.run_git = run_git
 
@@ -54,6 +59,11 @@ class AttestTests(unittest.TestCase):
             self.calls.append(list(cmd))
             if cmd[:3] == ["gh", "repo", "view"]:  # gh's default repo is a fork: must be ignored
                 return SimpleNamespace(returncode=0, stdout="someone/fork\n", stderr="")
+            if cmd[:2] == ["gh", "api"] and "/branches/" in cmd[2]:
+                self.branch_reads.append(cmd[2])
+                if not self.remote_head:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="Branch not found")
+                return SimpleNamespace(returncode=0, stdout=self.remote_head + "\n", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         gate.subprocess.run = fake_run
 
@@ -85,10 +95,12 @@ class AttestTests(unittest.TestCase):
         return rc
 
     def posts(self) -> list[list[str]]:
-        return [c for c in self.calls if c[:2] == ["gh", "api"]]
+        return [c for c in self.calls if c[:4] == ["gh", "api", "--method", "POST"]]
 
     def test_posts_one_success_status_on_the_exact_head(self):
         self.assertEqual(self.attest(), 0)
+        # the pushed head was read from the repository the status is posted to
+        self.assertEqual(self.branch_reads, ["repos/CleanExpo/Unite-Group/branches/feat/x"])
         [post] = self.posts()
         self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", post)
         self.assertIn("context=nexus/release-receipt", post)
@@ -165,6 +177,21 @@ class AttestTests(unittest.TestCase):
         gate.verify_receipt = lambda root, rerun_tests=True, validated=None: 0
         self.assertEqual(self.attest(), 2)
         self.assertEqual(self.posts(), [])
+
+    def test_refuses_any_other_git_or_gh_target_variable(self):
+        # GIT_CONFIG_* injects url.*.insteadOf; GH_* points gh at another host or repo
+        for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_SSH_COMMAND",
+                     "GIT_EXEC_PATH", "GIT_SOMETHING_NEW", "GH_HOST", "GH_REPO"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "x"}):
+                self.calls.clear()
+                self.assertEqual(self.attest(), 2)
+                self.assertIn(name, self.stderr)
+                self.assertEqual(self.posts(), [])
+
+    def test_editor_and_pager_variables_are_allowed(self):
+        with mock.patch.dict(os.environ, {"GIT_EDITOR": "vi", "GIT_PAGER": "less"}):
+            self.assertEqual(self.attest(), 0)
+        self.assertEqual(len(self.posts()), 1)
 
     def test_refuses_a_dot_git_repository_name(self):
         self.origin = "https://github.com/CleanExpo/.git"

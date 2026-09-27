@@ -630,6 +630,9 @@ def sign(receipt: dict) -> str:
 # own fixtures: two suites that had just passed came back 6/18 and 1 failure with 11
 # errors, and the gate blocked a release that was in fact green. Reproduced directly —
 # `GIT_DIR=... python3 <suite>` fails identically, and unset it passes.
+# attest refuses every other GIT_* variable (see attest()).
+ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER"})
+
 GIT_REDIRECT_VARS = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -1418,9 +1421,15 @@ def attest(args) -> int:
     if not root.is_dir():
         sys.stderr.write(f"PR release gate BLOCKED: repo path does not exist: {root}\n")
         return 2
-    # Every git call below reads --repo-path, but a GIT_DIR (or any redirect git honours)
-    # would answer from another repository: its exemption marker, its HEAD, its receipt.
-    redirected = [name for name in GIT_REDIRECT_VARS if name in os.environ]
+    # Every git call below must answer from --repo-path. GIT_DIR and its kin point git at
+    # another repository; GIT_CONFIG_COUNT/KEY_n/VALUE_n inject config such as
+    # url.*.insteadOf; GH_HOST and GH_REPO point gh elsewhere. A denylist kept missing the
+    # next one, so every GIT_* is refused except two that only choose an editor or pager.
+    redirected = sorted(
+        name for name in os.environ
+        if (name.startswith("GIT_") and name not in ATTEST_ALLOWED_GIT_VARS)
+        or name in ("GH_HOST", "GH_REPO")
+    )
     if redirected:
         sys.stderr.write("PR release gate BLOCKED: git is redirected by "
                          f"{', '.join(redirected)}; attest reads only --repo-path\n")
@@ -1444,16 +1453,21 @@ def attest(args) -> int:
         receipt = validated["receipt"]
         root, head, _ = repo_state(root)
         branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
-        remote = run_git("ls-remote", "origin", f"refs/heads/{branch}", cwd=root).split()
         receipted = receipt.get("head_sha")
         if receipted != head:
             raise ValueError(f"HEAD is {head}, but the receipt was issued for {receipted}")
-        if not remote or remote[0] != receipted:
-            raise ValueError(f"remote {branch} is {remote[0] if remote else 'absent'}, "
+        # origin as this repository's own config file records it: --local reads one file
+        # with includes off, and `config --get` applies no url.*.insteadOf rewrite, which
+        # `remote get-url` would. Not gh's default repo either (a fork or an override).
+        repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+        # The pushed head is read from the same GitHub repository the status is posted to,
+        # so no git transport, rewrite or proxy stands between the check and the post.
+        cp = subprocess.run(["gh", "api", f"repos/{repo}/branches/{branch}", "--jq", ".commit.sha"],
+                            cwd=root, text=True, capture_output=True)
+        remote = cp.stdout.strip() if cp.returncode == 0 else ""
+        if remote != receipted:
+            raise ValueError(f"{repo} branch {branch} is {remote or 'absent'}, "
                              f"not receipted head {receipted}")
-        # The status must land on the repository whose branch was just checked, not on
-        # whatever gh resolves as its default repo (a fork or a gh default override).
-        repo = origin_github_repo(run_git("remote", "get-url", "origin", cwd=root))
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2

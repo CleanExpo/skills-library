@@ -37,6 +37,7 @@ class AttestTests(unittest.TestCase):
         self.write_receipt(HEAD)
         self.calls: list[list[str]] = []
         self.branch_reads: list[str] = []
+        self.branch = "feat/x"
         self.saved = {n: getattr(gate, n) for n in
                       ("verify_receipt", "repo_state", "receipt_path", "run_git", "declares_exemption")}
         self.saved_run = gate.subprocess.run
@@ -49,7 +50,7 @@ class AttestTests(unittest.TestCase):
 
         def run_git(*args, cwd=None):
             if args[0] == "symbolic-ref":
-                return "feat/x"
+                return self.branch
             if args == ("config", "--local", "--get", "remote.origin.url"):
                 return self.origin
             raise AssertionError(args)
@@ -100,7 +101,7 @@ class AttestTests(unittest.TestCase):
     def test_posts_one_success_status_on_the_exact_head(self):
         self.assertEqual(self.attest(), 0)
         # the pushed head was read from the repository the status is posted to
-        self.assertEqual(self.branch_reads, ["repos/CleanExpo/Unite-Group/branches/feat/x"])
+        self.assertEqual(self.branch_reads, ["repos/CleanExpo/Unite-Group/branches/feat%2Fx"])
         [post] = self.posts()
         self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", post)
         self.assertIn("context=nexus/release-receipt", post)
@@ -192,6 +193,14 @@ class AttestTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GIT_EDITOR": "vi", "GIT_PAGER": "less"}):
             self.assertEqual(self.attest(), 0)
         self.assertEqual(len(self.posts()), 1)
+
+    def test_encodes_a_branch_name_that_would_end_the_api_path(self):
+        # main#candidate is a valid ref; unencoded, the request would be for branches/main
+        for branch, encoded in (("main#candidate", "main%23candidate"), ("feat?x=1", "feat%3Fx%3D1")):
+            with self.subTest(branch=branch):
+                self.branch, self.branch_reads = branch, []
+                self.attest()
+                self.assertEqual(self.branch_reads, [f"repos/CleanExpo/Unite-Group/branches/{encoded}"])
 
     def test_refuses_a_dot_git_repository_name(self):
         self.origin = "https://github.com/CleanExpo/.git"

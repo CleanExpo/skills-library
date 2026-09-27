@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess
 import sys
+from urllib.parse import quote
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1462,7 +1463,9 @@ def attest(args) -> int:
         repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
         # The pushed head is read from the same GitHub repository the status is posted to,
         # so no git transport, rewrite or proxy stands between the check and the post.
-        cp = subprocess.run(["gh", "api", f"repos/{repo}/branches/{branch}", "--jq", ".commit.sha"],
+        # Every character encoded: '#' or '?' in a valid ref name would otherwise end the
+        # path, and GitHub would answer for the prefix branch instead (review e8ec861b).
+        cp = subprocess.run(["gh", "api", f"repos/{repo}/branches/{quote(branch, safe='')}", "--jq", ".commit.sha"],
                             cwd=root, text=True, capture_output=True)
         remote = cp.stdout.strip() if cp.returncode == 0 else ""
         if remote != receipted:

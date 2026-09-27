@@ -34,12 +34,16 @@ class AttestTests(unittest.TestCase):
         self.cwd = os.getcwd()  # attest() chdirs into the repo path
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
+        self.saved = {n: getattr(gate, n) for n in
+                      ("verify_receipt", "repo_state", "receipt_path", "run_git", "declares_exemption", "KEY_PATH")}
+        # a throwaway key: the suite must run where no attestation key is installed (CI),
+        # and must never sign with the machine's real one
+        gate.KEY_PATH = self.root / "test.key"
+        gate.KEY_PATH.write_bytes(b"test-key")
         self.write_receipt(HEAD)
         self.calls: list[list[str]] = []
         self.branch_reads: list[str] = []
         self.branch = "feat/x"
-        self.saved = {n: getattr(gate, n) for n in
-                      ("verify_receipt", "repo_state", "receipt_path", "run_git", "declares_exemption")}
         self.saved_run = gate.subprocess.run
         gate.verify_receipt = self.verify_reads_file
         gate.repo_state = lambda root: (self.root, HEAD, "branch")

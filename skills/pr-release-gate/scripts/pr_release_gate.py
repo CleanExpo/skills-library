@@ -1197,7 +1197,8 @@ def vault_exemption(root: Path) -> bool:
     return True
 
 
-def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
+def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
+                   validated: dict | None = None) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -1220,6 +1221,10 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     signature = receipt.pop("signature", "")
     if not signature or not hmac.compare_digest(signature, sign(receipt)):
         raise ValueError("receipt signature is missing or invalid")
+    if validated is not None:
+        # The caller gets the receipt this call read, so it never has to read the file
+        # again: a second read is a second receipt, verified by nobody (attest review).
+        validated["receipt"] = dict(receipt)
     if receipt.get("schema") != SCHEMA or receipt.get("root") != str(root):
         raise ValueError("invalid receipt schema or repository")
     if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
@@ -1420,18 +1425,19 @@ def attest(args) -> int:
         if declares_exemption(root):
             raise ValueError("this repository declares itself exempt from the gate; "
                              "there is no receipt to attest")
-        rc = verify_receipt(root, rerun_tests=False)
+        validated: dict = {}
+        rc = verify_receipt(root, rerun_tests=False, validated=validated)
         if rc != 0:
             return rc
+        # Only the receipt verify_receipt itself read and checked may choose the SHA.
+        # The file is not read again: a receipt rewritten after verification, signed or
+        # not, would otherwise pick which commit gets the status.
+        if "receipt" not in validated:
+            raise ValueError("verification returned no receipt to attest")
+        receipt = validated["receipt"]
         root, head, _ = repo_state(root)
-        receipt = json.loads(receipt_path(root).read_text())
         branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
         remote = run_git("ls-remote", "origin", f"refs/heads/{branch}", cwd=root).split()
-        # The receipt is read again here, so it is verified again here: a file rewritten
-        # after verify_receipt returned must not choose which SHA gets the status.
-        signature = receipt.pop("signature", "")
-        if not signature or not hmac.compare_digest(signature, sign(receipt)):
-            raise ValueError("receipt signature does not verify on re-read")
         receipted = receipt.get("head_sha")
         if receipted != head:
             raise ValueError(f"HEAD is {head}, but the receipt was issued for {receipted}")

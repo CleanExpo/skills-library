@@ -32,7 +32,7 @@ class AttestTests(unittest.TestCase):
         self.saved = {n: getattr(gate, n) for n in
                       ("verify_receipt", "repo_state", "receipt_path", "run_git", "declares_exemption")}
         self.saved_run = gate.subprocess.run
-        gate.verify_receipt = lambda root, rerun_tests=True: 0
+        gate.verify_receipt = self.verify_reads_file
         gate.repo_state = lambda root: (self.root, HEAD, "branch")
         gate.receipt_path = lambda root: self.root / "receipt.json"
         self.remote_head = HEAD
@@ -61,6 +61,13 @@ class AttestTests(unittest.TestCase):
         if signed:
             body["signature"] = gate.sign(dict(body))
         (self.root / "receipt.json").write_text(json.dumps(body))
+
+    def verify_reads_file(self, root, rerun_tests=True, validated=None):
+        # what a passing verify_receipt hands back: the signed receipt it read
+        body = json.loads((self.root / "receipt.json").read_text())
+        body.pop("signature")
+        validated["receipt"] = body
+        return 0
 
     def tearDown(self):
         for n, f in self.saved.items():
@@ -96,7 +103,7 @@ class AttestTests(unittest.TestCase):
 
     def test_refuses_a_repository_that_declares_itself_exempt(self):
         gate.declares_exemption = lambda root: True
-        gate.verify_receipt = lambda root, rerun_tests=True: 0  # what an exempt verify returns
+        gate.verify_receipt = lambda root, rerun_tests=True, validated=None: 0  # what an exempt verify returns
         self.assertEqual(self.attest(), 2)
         self.assertEqual(self.posts(), [])
 
@@ -110,12 +117,31 @@ class AttestTests(unittest.TestCase):
     def test_refuses_an_unsigned_receipt_rewritten_after_verify(self):
         # verify passed for HEAD; the file is then rewritten, unsigned, for SHA B,
         # and HEAD and the remote both move to B
-        def verify_then_rewrite(root, rerun_tests=True):
+        def verify_then_rewrite(root, rerun_tests=True, validated=None):
+            self.verify_reads_file(root, validated=validated)
             self.write_receipt("b" * 40, signed=False)
             return 0
         gate.verify_receipt = verify_then_rewrite
         gate.repo_state = lambda root: (self.root, "b" * 40, "branch")
         self.remote_head = "b" * 40
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_a_signed_receipt_swapped_in_after_verify(self):
+        # verify passed for HEAD; a validly signed receipt for SHA B, which never
+        # passed verification in this call, replaces it, and HEAD and the remote move to B
+        def verify_then_swap(root, rerun_tests=True, validated=None):
+            self.verify_reads_file(root, validated=validated)
+            self.write_receipt("b" * 40)
+            return 0
+        gate.verify_receipt = verify_then_swap
+        gate.repo_state = lambda root: (self.root, "b" * 40, "branch")
+        self.remote_head = "b" * 40
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_when_verification_returns_no_receipt(self):
+        gate.verify_receipt = lambda root, rerun_tests=True, validated=None: 0
         self.assertEqual(self.attest(), 2)
         self.assertEqual(self.posts(), [])
 
@@ -125,7 +151,7 @@ class AttestTests(unittest.TestCase):
         self.assertEqual(self.posts(), [])
 
     def test_refuses_when_receipt_does_not_verify(self):
-        gate.verify_receipt = lambda root, rerun_tests=True: 2
+        gate.verify_receipt = lambda root, rerun_tests=True, validated=None: 2
         self.assertEqual(self.attest(), 2)
         self.assertEqual(self.posts(), [])
 

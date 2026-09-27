@@ -113,7 +113,15 @@ class AttestTests(unittest.TestCase):
         self.assertEqual(self.posts(), [])
 
     def test_refuses_when_any_git_redirect_is_set(self):
-        for name in gate.GIT_REDIRECT_VARS:
+        # Written out here, not read from the gate: a shortened gate list must fail this test.
+        redirects = {
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+            "GIT_PREFIX", "GIT_QUARANTINE_PATH", "GIT_CONFIG", "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM", "GIT_INDEX_VERSION",
+        }
+        self.assertTrue(redirects <= set(gate.GIT_REDIRECT_VARS))
+        for name in sorted(redirects):
             with self.subTest(name=name), mock.patch.dict(os.environ, {name: str(self.root)}):
                 self.calls.clear()
                 self.assertEqual(self.attest(), 2)

@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("pr_release_gate_attest", ROOT / "scripts" / "pr_release_gate.py")
+gate = importlib.util.module_from_spec(spec)
+assert spec.loader
+spec.loader.exec_module(gate)
+
+HEAD = "a" * 40
+
+
+class AttestTests(unittest.TestCase):
+    """`attest` posts nexus/release-receipt only for a verified receipt on the exact pushed head."""
+
+    def setUp(self):
+        self.cwd = os.getcwd()  # attest() chdirs into the repo path
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.write_receipt(HEAD)
+        self.calls: list[list[str]] = []
+        self.saved = {n: getattr(gate, n) for n in
+                      ("verify_receipt", "repo_state", "receipt_path", "run_git", "declares_exemption")}
+        self.saved_run = gate.subprocess.run
+        gate.verify_receipt = lambda root, rerun_tests=True: 0
+        gate.repo_state = lambda root: (self.root, HEAD, "branch")
+        gate.receipt_path = lambda root: self.root / "receipt.json"
+        self.remote_head = HEAD
+        self.origin = "git@github.com:CleanExpo/Unite-Group.git"
+        gate.declares_exemption = lambda root: False
+
+        def run_git(*args, cwd=None):
+            if args[0] == "symbolic-ref":
+                return "feat/x"
+            if args[:2] == ("remote", "get-url"):
+                return self.origin
+            if args[0] == "ls-remote":
+                return f"{self.remote_head}\trefs/heads/feat/x" if self.remote_head else ""
+            raise AssertionError(args)
+        gate.run_git = run_git
+
+        def fake_run(cmd, **kwargs):
+            self.calls.append(list(cmd))
+            if cmd[:3] == ["gh", "repo", "view"]:  # gh's default repo is a fork: must be ignored
+                return SimpleNamespace(returncode=0, stdout="someone/fork\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        gate.subprocess.run = fake_run
+
+    def write_receipt(self, head, signed=True):
+        body = {"head_sha": head, "reviewer_agent": "cursor", "review_report_sha256": "f" * 64}
+        if signed:
+            body["signature"] = gate.sign(dict(body))
+        (self.root / "receipt.json").write_text(json.dumps(body))
+
+    def tearDown(self):
+        for n, f in self.saved.items():
+            setattr(gate, n, f)
+        gate.subprocess.run = self.saved_run
+        os.chdir(self.cwd)
+        self.tmp.cleanup()
+
+    def attest(self) -> int:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return gate.attest(argparse.Namespace(repo_path=str(self.root)))
+
+    def posts(self) -> list[list[str]]:
+        return [c for c in self.calls if c[:2] == ["gh", "api"]]
+
+    def test_posts_one_success_status_on_the_exact_head(self):
+        self.assertEqual(self.attest(), 0)
+        [post] = self.posts()
+        self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", post)
+        self.assertIn("context=nexus/release-receipt", post)
+        self.assertIn("state=success", post)
+
+    def test_posts_to_the_origin_repository_in_https_form(self):
+        self.origin = "https://github.com/CleanExpo/Unite-Group"
+        self.assertEqual(self.attest(), 0)
+        [post] = self.posts()
+        self.assertIn(f"repos/CleanExpo/Unite-Group/statuses/{HEAD}", post)
+
+    def test_refuses_an_origin_that_is_not_github(self):
+        self.origin = "https://gitlab.com/CleanExpo/Unite-Group.git"
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_a_repository_that_declares_itself_exempt(self):
+        gate.declares_exemption = lambda root: True
+        gate.verify_receipt = lambda root, rerun_tests=True: 0  # what an exempt verify returns
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_when_head_moved_after_the_receipt(self):
+        # verify passed for the receipt's SHA, then HEAD and the remote both moved on
+        gate.repo_state = lambda root: (self.root, "b" * 40, "branch")
+        self.remote_head = "b" * 40
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_an_unsigned_receipt_rewritten_after_verify(self):
+        # verify passed for HEAD; the file is then rewritten, unsigned, for SHA B,
+        # and HEAD and the remote both move to B
+        def verify_then_rewrite(root, rerun_tests=True):
+            self.write_receipt("b" * 40, signed=False)
+            return 0
+        gate.verify_receipt = verify_then_rewrite
+        gate.repo_state = lambda root: (self.root, "b" * 40, "branch")
+        self.remote_head = "b" * 40
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_a_dot_git_repository_name(self):
+        self.origin = "https://github.com/CleanExpo/.git"
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_when_receipt_does_not_verify(self):
+        gate.verify_receipt = lambda root, rerun_tests=True: 2
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_when_remote_branch_is_another_commit(self):
+        self.remote_head = "b" * 40
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+    def test_refuses_when_branch_was_never_pushed(self):
+        self.remote_head = ""
+        self.assertEqual(self.attest(), 2)
+        self.assertEqual(self.posts(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

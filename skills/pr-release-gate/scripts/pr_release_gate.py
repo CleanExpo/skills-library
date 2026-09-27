@@ -1386,6 +1386,79 @@ def pr_create(args) -> int:
     return cp.returncode
 
 
+RECEIPT_STATUS_CONTEXT = "nexus/release-receipt"
+_ORIGIN_RE = re.compile(
+    r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?$")
+
+
+def origin_github_repo(url: str) -> str:
+    """owner/repo from a github.com origin URL; anything else is refused."""
+    match = _ORIGIN_RE.match(url.strip())
+    if not match or match.group(2) in {".", "..", ".git"}:
+        raise ValueError(f"origin is not a github.com repository URL: {url.strip()!r}")
+    return f"{match.group(1)}/{match.group(2)}"
+
+
+def attest(args) -> int:
+    """Publish the verified receipt to GitHub as a commit status on the exact pushed head.
+
+    WHY (founder ruling 27/09/2026): `main` requires the `nexus/release-receipt` status,
+    and branch protection enforces admins, so GitHub refuses to merge any PR whose head
+    commit never passed this gate -- whichever account holds the token. The status is
+    bound to one SHA, so any later commit drops it and needs a fresh receipt. Posting is
+    refused unless the full receipt chain verifies here AND the remote branch head is
+    exactly the receipted head: a receipt for a commit nobody pushed attests nothing."""
+    root = Path(args.repo_path).expanduser().resolve()
+    if not root.is_dir():
+        sys.stderr.write(f"PR release gate BLOCKED: repo path does not exist: {root}\n")
+        return 2
+    os.chdir(root)
+    try:
+        # Refuse, not decide: verify_receipt returns 0 for a declared exemption, and an
+        # exempt repository has no receipt this status could stand for.
+        if declares_exemption(root):
+            raise ValueError("this repository declares itself exempt from the gate; "
+                             "there is no receipt to attest")
+        rc = verify_receipt(root, rerun_tests=False)
+        if rc != 0:
+            return rc
+        root, head, _ = repo_state(root)
+        receipt = json.loads(receipt_path(root).read_text())
+        branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+        remote = run_git("ls-remote", "origin", f"refs/heads/{branch}", cwd=root).split()
+        # The receipt is read again here, so it is verified again here: a file rewritten
+        # after verify_receipt returned must not choose which SHA gets the status.
+        signature = receipt.pop("signature", "")
+        if not signature or not hmac.compare_digest(signature, sign(receipt)):
+            raise ValueError("receipt signature does not verify on re-read")
+        receipted = receipt.get("head_sha")
+        if receipted != head:
+            raise ValueError(f"HEAD is {head}, but the receipt was issued for {receipted}")
+        if not remote or remote[0] != receipted:
+            raise ValueError(f"remote {branch} is {remote[0] if remote else 'absent'}, "
+                             f"not receipted head {receipted}")
+        # The status must land on the repository whose branch was just checked, not on
+        # whatever gh resolves as its default repo (a fork or a gh default override).
+        repo = origin_github_repo(run_git("remote", "get-url", "origin", cwd=root))
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    description = (f"PASS reviewer={receipt['reviewer_agent']} "
+                   f"review={receipt['review_report_sha256'][:12]}")
+    cp = subprocess.run(
+        ["gh", "api", "--method", "POST", f"repos/{repo}/statuses/{receipted}",
+         "-f", "state=success", "-f", f"context={RECEIPT_STATUS_CONTEXT}",
+         "-f", f"description={description}"],
+        cwd=root, text=True, capture_output=True,
+    )
+    if cp.returncode != 0:
+        sys.stderr.write(cp.stderr)
+        return cp.returncode
+    print(f"PR_RELEASE_GATE_ATTESTED repo={repo} head={head} context={RECEIPT_STATUS_CONTEXT}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
@@ -1402,6 +1475,8 @@ def main() -> int:
     create_parser.add_argument("--base", default="main")
     create_parser.add_argument("--title", required=True)
     create_parser.add_argument("--body-file", required=True)
+    attest_parser = sub.add_parser("attest")
+    attest_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()
     if args.action == "issue":
         return issue(args)
@@ -1412,6 +1487,8 @@ def main() -> int:
         return 0
     if args.action == "pr-create":
         return pr_create(args)
+    if args.action == "attest":
+        return attest(args)
     return hook()
 
 

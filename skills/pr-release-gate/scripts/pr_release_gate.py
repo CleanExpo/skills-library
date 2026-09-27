@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess
 import sys
+from urllib.parse import quote
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -630,6 +631,9 @@ def sign(receipt: dict) -> str:
 # own fixtures: two suites that had just passed came back 6/18 and 1 failure with 11
 # errors, and the gate blocked a release that was in fact green. Reproduced directly —
 # `GIT_DIR=... python3 <suite>` fails identically, and unset it passes.
+# attest refuses every other GIT_* variable (see attest()).
+ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER"})
+
 GIT_REDIRECT_VARS = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
@@ -1197,7 +1201,8 @@ def vault_exemption(root: Path) -> bool:
     return True
 
 
-def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
+def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
+                   validated: dict | None = None) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -1220,6 +1225,10 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True) -> int:
     signature = receipt.pop("signature", "")
     if not signature or not hmac.compare_digest(signature, sign(receipt)):
         raise ValueError("receipt signature is missing or invalid")
+    if validated is not None:
+        # The caller gets the receipt this call read, so it never has to read the file
+        # again: a second read is a second receipt, verified by nobody (attest review).
+        validated["receipt"] = dict(receipt)
     if receipt.get("schema") != SCHEMA or receipt.get("root") != str(root):
         raise ValueError("invalid receipt schema or repository")
     if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
@@ -1386,6 +1395,103 @@ def pr_create(args) -> int:
     return cp.returncode
 
 
+RECEIPT_STATUS_CONTEXT = "nexus/release-receipt"
+_ORIGIN_RE = re.compile(
+    r"^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
+    r"([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?/?$")
+
+
+def origin_github_repo(url: str) -> str:
+    """owner/repo from a github.com origin URL; anything else is refused."""
+    match = _ORIGIN_RE.match(url.strip())
+    if not match or match.group(2) in {".", "..", ".git"}:
+        raise ValueError(f"origin is not a github.com repository URL: {url.strip()!r}")
+    return f"{match.group(1)}/{match.group(2)}"
+
+
+def attest(args) -> int:
+    """Publish the verified receipt to GitHub as a commit status on the exact pushed head.
+
+    WHY (founder ruling 27/09/2026): `main` requires the `nexus/release-receipt` status,
+    and branch protection enforces admins, so GitHub refuses to merge any PR whose head
+    commit never passed this gate -- whichever account holds the token. The status is
+    bound to one SHA, so any later commit drops it and needs a fresh receipt. Posting is
+    refused unless the full receipt chain verifies here AND the remote branch head is
+    exactly the receipted head: a receipt for a commit nobody pushed attests nothing."""
+    root = Path(args.repo_path).expanduser().resolve()
+    if not root.is_dir():
+        sys.stderr.write(f"PR release gate BLOCKED: repo path does not exist: {root}\n")
+        return 2
+    # Every git call below must answer from --repo-path. GIT_DIR and its kin point git at
+    # another repository; GIT_CONFIG_COUNT/KEY_n/VALUE_n inject config such as
+    # url.*.insteadOf; GH_HOST and GH_REPO point gh elsewhere. A denylist kept missing the
+    # next one, so every GIT_* is refused except two that only choose an editor or pager.
+    redirected = sorted(
+        name for name in os.environ
+        if (name.startswith("GIT_") and name not in ATTEST_ALLOWED_GIT_VARS)
+        or name in ("GH_HOST", "GH_REPO")
+    )
+    if redirected:
+        sys.stderr.write("PR release gate BLOCKED: git is redirected by "
+                         f"{', '.join(redirected)}; attest reads only --repo-path\n")
+        return 2
+    os.chdir(root)
+    try:
+        # Refuse, not decide: verify_receipt returns 0 for a declared exemption, and an
+        # exempt repository has no receipt this status could stand for.
+        if declares_exemption(root):
+            raise ValueError("this repository declares itself exempt from the gate; "
+                             "there is no receipt to attest")
+        validated: dict = {}
+        rc = verify_receipt(root, rerun_tests=False, validated=validated)
+        if rc != 0:
+            return rc
+        # Only the receipt verify_receipt itself read and checked may choose the SHA.
+        # The file is not read again: a receipt rewritten after verification, signed or
+        # not, would otherwise pick which commit gets the status.
+        if "receipt" not in validated:
+            raise ValueError("verification returned no receipt to attest")
+        receipt = validated["receipt"]
+        root, head, _ = repo_state(root)
+        branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+        receipted = receipt.get("head_sha")
+        if receipted != head:
+            raise ValueError(f"HEAD is {head}, but the receipt was issued for {receipted}")
+        # origin as this repository's own config file records it: --local reads one file
+        # with includes off, and `config --get` applies no url.*.insteadOf rewrite, which
+        # `remote get-url` would. Not gh's default repo either (a fork or an override).
+        repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+        # The pushed head is read from the same GitHub repository the status is posted to,
+        # so no git transport, rewrite or proxy stands between the check and the post.
+        # Every character encoded: '#' or '?' in a valid ref name would otherwise end the
+        # path, and GitHub would answer for the prefix branch instead (review e8ec861b).
+        # --hostname pins both calls to github.com, where origin was validated: GH_CONFIG_DIR
+        # or XDG_CONFIG_HOME can otherwise make gh's default host another server (review 536c61e).
+        cp = subprocess.run(["gh", "api", f"repos/{repo}/branches/{quote(branch, safe='')}", "--jq", ".commit.sha",
+                             "--hostname", "github.com"],
+                            cwd=root, text=True, capture_output=True)
+        remote = cp.stdout.strip() if cp.returncode == 0 else ""
+        if remote != receipted:
+            raise ValueError(f"{repo} branch {branch} is {remote or 'absent'}, "
+                             f"not receipted head {receipted}")
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    description = (f"PASS reviewer={receipt['reviewer_agent']} "
+                   f"review={receipt['review_report_sha256'][:12]}")
+    cp = subprocess.run(
+        ["gh", "api", "--method", "POST", f"repos/{repo}/statuses/{receipted}",
+         "-f", "state=success", "-f", f"context={RECEIPT_STATUS_CONTEXT}",
+         "-f", f"description={description}", "--hostname", "github.com"],
+        cwd=root, text=True, capture_output=True,
+    )
+    if cp.returncode != 0:
+        sys.stderr.write(cp.stderr)
+        return cp.returncode
+    print(f"PR_RELEASE_GATE_ATTESTED repo={repo} head={head} context={RECEIPT_STATUS_CONTEXT}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
@@ -1402,6 +1508,8 @@ def main() -> int:
     create_parser.add_argument("--base", default="main")
     create_parser.add_argument("--title", required=True)
     create_parser.add_argument("--body-file", required=True)
+    attest_parser = sub.add_parser("attest")
+    attest_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()
     if args.action == "issue":
         return issue(args)
@@ -1412,6 +1520,8 @@ def main() -> int:
         return 0
     if args.action == "pr-create":
         return pr_create(args)
+    if args.action == "attest":
+        return attest(args)
     return hook()
 
 

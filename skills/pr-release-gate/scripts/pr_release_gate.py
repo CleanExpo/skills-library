@@ -1418,6 +1418,13 @@ def attest(args) -> int:
     if not root.is_dir():
         sys.stderr.write(f"PR release gate BLOCKED: repo path does not exist: {root}\n")
         return 2
+    # Every git call below reads --repo-path, but a GIT_DIR (or any redirect git honours)
+    # would answer from another repository: its exemption marker, its HEAD, its receipt.
+    redirected = [name for name in GIT_REDIRECT_VARS if name in os.environ]
+    if redirected:
+        sys.stderr.write("PR release gate BLOCKED: git is redirected by "
+                         f"{', '.join(redirected)}; attest reads only --repo-path\n")
+        return 2
     os.chdir(root)
     try:
         # Refuse, not decide: verify_receipt returns 0 for a declared exemption, and an

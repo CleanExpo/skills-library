@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("pr_release_gate_attest", ROOT / "scripts" / "pr_release_gate.py")
@@ -77,8 +78,11 @@ class AttestTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def attest(self) -> int:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return gate.attest(argparse.Namespace(repo_path=str(self.root)))
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = gate.attest(argparse.Namespace(repo_path=str(self.root)))
+        self.stderr = err.getvalue()
+        return rc
 
     def posts(self) -> list[list[str]]:
         return [c for c in self.calls if c[:2] == ["gh", "api"]]
@@ -102,10 +106,19 @@ class AttestTests(unittest.TestCase):
         self.assertEqual(self.posts(), [])
 
     def test_refuses_a_repository_that_declares_itself_exempt(self):
+        # verify still hands back a valid receipt, so only the exemption refusal can stop this
         gate.declares_exemption = lambda root: True
-        gate.verify_receipt = lambda root, rerun_tests=True, validated=None: 0  # what an exempt verify returns
         self.assertEqual(self.attest(), 2)
+        self.assertIn("declares itself exempt", self.stderr)
         self.assertEqual(self.posts(), [])
+
+    def test_refuses_when_any_git_redirect_is_set(self):
+        for name in gate.GIT_REDIRECT_VARS:
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: str(self.root)}):
+                self.calls.clear()
+                self.assertEqual(self.attest(), 2)
+                self.assertIn(name, self.stderr)
+                self.assertEqual(self.posts(), [])
 
     def test_refuses_when_head_moved_after_the_receipt(self):
         # verify passed for the receipt's SHA, then HEAD and the remote both moved on

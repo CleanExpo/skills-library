@@ -381,7 +381,7 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
             pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
             got = _version_of(str(pinned_venv / "python"), env)
             got_v = (got.stdout or got.stderr).split()[-1] if (got.stdout or got.stderr) else ""
-            if got.returncode == 0 and got_v.startswith(need):
+            if got.returncode == 0 and (got_v == need or got_v.startswith(need + ".")):
                 env["PATH"] = f"{pinned_venv}:{env['PATH']}"
                 return None
             exe = subprocess.run(["which", f"python{need}"], capture_output=True, text=True,

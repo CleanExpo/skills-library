@@ -50,6 +50,7 @@ class AttestTests(unittest.TestCase):
         gate.receipt_path = lambda root: self.root / "receipt.json"
         self.remote_head = HEAD
         self.origin = "git@github.com:CleanExpo/Unite-Group.git"
+        self.local_config: dict[str, str] = {}  # branch.<name>.remote / .merge, unset by default
         gate.declares_exemption = lambda root: False
 
         def run_git(*args, cwd=None):
@@ -57,6 +58,10 @@ class AttestTests(unittest.TestCase):
                 return self.branch
             if args == ("config", "--local", "--get", "remote.origin.url"):
                 return self.origin
+            if args[:3] == ("config", "--local", "--get") and args[3].startswith("branch."):
+                if args[3] not in self.local_config:
+                    raise RuntimeError("")  # git config --get exits 1 for an unset key
+                return self.local_config[args[3]]
             raise AssertionError(args)
         gate.run_git = run_git
 
@@ -207,6 +212,25 @@ class AttestTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GIT_EDITOR": "vi", "GIT_PAGER": "less"}):
             self.assertEqual(self.attest(), 0)
         self.assertEqual(len(self.posts()), 1)
+
+    def test_credential_prompt_variable_is_allowed(self):
+        # Claude Code shells always export GIT_ASKPASS; it picks no repository (RA-7791)
+        with mock.patch.dict(os.environ, {"GIT_ASKPASS": "/some/askpass"}):
+            self.assertEqual(self.attest(), 0, self.stderr)
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_reads_the_origin_upstream_branch_not_the_local_name(self):
+        # local ug-dep-1154 tracking origin/dependabot/... was refused as absent (RA-7791);
+        # an upstream on any other remote keeps the local name
+        self.branch = "ug-dep-1154"
+        for remote, expected in (("origin", "dependabot%2Fnpm_and_yarn%2Fx-1.2"),
+                                 ("fork", "ug-dep-1154")):
+            with self.subTest(remote=remote):
+                self.branch_reads = []
+                self.local_config = {"branch.ug-dep-1154.remote": remote,
+                                     "branch.ug-dep-1154.merge": "refs/heads/dependabot/npm_and_yarn/x-1.2"}
+                self.attest()
+                self.assertEqual(self.branch_reads, [f"repos/CleanExpo/Unite-Group/branches/{expected}"])
 
     def test_encodes_a_branch_name_that_would_end_the_api_path(self):
         # main#candidate is a valid ref; unencoded, the request would be for branches/main

@@ -13,6 +13,7 @@ INDEPENDENT REVIEWER, PR release gate. REFUTE, do not bless. Default FAIL when u
 Repo: {org/repo}. Your cwd is a disposable review worktree at the candidate head.
 base_sha: {40-char base}
 head_sha: {40-char head}
+implementation_agent: {claude|codex — the --primary-agent `issue` will be run with}
 Scope: {full review | drain-verification of findings <ids> | rebind after rebase/merge}
 Budget: ~{N} tool calls.
 
@@ -21,7 +22,9 @@ Write `reviewer-report.json` in your cwd EARLY, then revise. Schema and exact fi
 names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
 (schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s are documented
 warnings with a ticket reference; `checklist` and `coverage` as below). A report in any
-other shape is rejected by the recorder unread.
+other shape is rejected by the recorder unread. Set `implementation_agent` to exactly the
+value above, even when the PR's author is a bot such as dependabot: it names the agent
+releasing the change, and `issue` rejects any other value.
 
 WHAT PASS MEANS — it is a checklist, not an absence of objections. You may return PASS
 only when BOTH hold: every item below is answered PASS or N/A with the evidence that

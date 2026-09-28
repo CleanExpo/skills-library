@@ -67,7 +67,7 @@ def install_claude_hook() -> None:
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
     wanted = command_argv(command)
     if not any(any(command_argv(str(h.get("command", ""))) == wanted for h in item.get("hooks", []))
-               for item in pre):
+               for item in pre if item.get("matcher") == "Bash"):
         pre.append(entry)
     # ensure_ascii=False: the default rewrote every "—" in the user's settings as "\u2014".
     SETTINGS.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

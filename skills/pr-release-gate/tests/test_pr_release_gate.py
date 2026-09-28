@@ -334,8 +334,8 @@ class InstallClaudeHookTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def pre_tool_use(self, command: str) -> list:
-        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+    def pre_tool_use(self, command: str, matcher: str = "Bash") -> list:
+        entry = {"matcher": matcher, "hooks": [{"type": "command", "command": command}]}
         self.installer.SETTINGS.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}))
         self.installer.install_claude_hook()
         return json.loads(self.installer.SETTINGS.read_text())["hooks"]["PreToolUse"]
@@ -344,6 +344,11 @@ class InstallClaudeHookTests(unittest.TestCase):
         # an entry from before GATE was quoted gained a twin, and the gate ran twice per call
         self.assertEqual(len(self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} hook")), 1)
         self.assertEqual(len(self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} verify")), 2)
+
+    def test_a_gate_entry_under_another_matcher_does_not_count(self):
+        # Cursor round 1 P1: the gate under "Read" stopped the Bash entry being added at all
+        pre = self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} hook", matcher="Read")
+        self.assertEqual([item["matcher"] for item in pre], ["Read", "Bash"])
 
     def test_non_ascii_settings_survive_the_rewrite(self):
         self.pre_tool_use("echo 'a — b'")

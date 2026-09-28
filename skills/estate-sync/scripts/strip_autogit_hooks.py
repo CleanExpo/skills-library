@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 
-AUTOGIT = re.compile(r"(?:^|[\s;&|({/])autogit(?=$|[\s;&|)}])")  # autogit run as a program, not a word in a name
+AUTOGIT = re.compile(r"""(?:^|[\s;&|({/"'`])autogit(?=$|[\s;&|)}"'`])""")  # autogit run as a program, quoted or not; not a word in a name
 
 
 def _is_autogit(hook: dict) -> bool:

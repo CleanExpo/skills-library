@@ -182,7 +182,7 @@ def check_hooks(blob: dict, source: str, plugin_root: Path | None,
                             f"    command: {cmd[:110]}")
 
 
-AUTOGIT = re.compile(r"(?:^|[\s;&|({/])autogit(?=$|[\s;&|)}])")  # autogit run as a program, not a word in a name
+AUTOGIT = re.compile(r"""(?:^|[\s;&|({/"'`])autogit(?=$|[\s;&|)}"'`])""")  # autogit run as a program, quoted or not; not a word in a name
 
 
 def autogit_problems(hooks: dict) -> list[str]:
@@ -391,6 +391,8 @@ def drift_self_test() -> list[str]:
                                          {"command": "python3 /hooks/no-autogit-guard.py"}]}]}
         cases = [
             ("an autogit hook is drift", bool(autogit_problems(autogit)), True),
+            ("a quoted autogit hook is drift",
+             bool(autogit_problems({"Stop": [{"hooks": [{"command": 'sh -c "autogit ship"'}]}]})), True),
             ("a hook merely named like autogit is not drift", bool(autogit_problems(lookalike)), False),
             ("no autogit hook is not drift", bool(autogit_problems({"Stop": []})), False),
             ("a side branch is drift", bool(checkout_problem(td, fake_git("feat/x"))), True),

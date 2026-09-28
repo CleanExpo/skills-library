@@ -74,6 +74,9 @@ MINI_AUTOGIT = [
     'export PATH="/opt/homebrew/bin:$PATH"; cd "${CLAUDE_PROJECT_DIR:-.}" && command -v autogit >/dev/null 2>&1 && autogit busy || true',
     'cd "${CLAUDE_PROJECT_DIR:-.}" && command -v autogit >/dev/null 2>&1 && { case "$b" in main) ;; *) autogit ship ;; esac; } || true',
     "/usr/local/bin/autogit ship",
+    # Quoted and nested spellings (Cursor round 4): none seen in the estate, but a miss here
+    # leaves autogit committing and pushing, so these must be caught too.
+    '"autogit" ship', "'autogit' ship", "`autogit` ship", 'sh -c "autogit ship"',
 ]
 # Commands that merely CONTAIN the word, and must survive (Gemini cross-examination, 28/09).
 NOT_AUTOGIT = ["/bin/check-autogit-status", "echo no-autogit-here", "python3 /hooks/no-autogit-guard.py",

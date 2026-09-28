@@ -47,6 +47,23 @@ class PinnedVenvTests(unittest.TestCase):
             self.assertIn("none installed", mirror.check_runtime(step, CTX, env))
             self.assertEqual(env["PATH"], "/usr/bin:/bin")
 
+    def test_a_default_python_sharing_only_a_text_prefix_does_not_block_the_venv(self):
+        step = {"uses": "actions/setup-python@v5", "with": {"python-version": "3.99.1"}}
+        with tempfile.TemporaryDirectory() as ws:
+            default = Path(ws) / "default"
+            default.mkdir()
+            exe = default / "python"
+            exe.write_text("#!/bin/sh\necho 'Python 3.99.10'\n")
+            exe.chmod(0o755)
+            bin_dir = Path(ws) / ".venv-py3.99.1" / "bin"
+            bin_dir.mkdir(parents=True)
+            venv_py = bin_dir / "python"
+            venv_py.write_text("#!/bin/sh\necho 'Python 3.99.1'\n")
+            venv_py.chmod(0o755)
+            env = {"PATH": f"{default}:/usr/bin:/bin", "GITHUB_WORKSPACE": ws}
+            self.assertIsNone(mirror.check_runtime(step, CTX, env))
+            self.assertEqual(env["PATH"].split(":")[0], str(bin_dir))
+
     def test_a_venv_reporting_another_version_is_not_used(self):
         with tempfile.TemporaryDirectory() as ws:
             _fake_venv(ws, "3.11.4")

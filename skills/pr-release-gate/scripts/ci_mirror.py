@@ -356,6 +356,11 @@ def _version_of(binary: str, env: dict) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess([binary, "--version"], 127, "", "")
 
 
+def _version_matches(have: str, need: str) -> bool:
+    """3.11 matches 3.11.4; 3.11.1 matches 3.11.1 but never 3.11.10."""
+    return have == need or have.startswith(need + ".")
+
+
 def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
     """Put the pinned runtime first on PATH when installed. Returns a WARN note when it is not:
     the step then runs on the runtime this machine has, and the report says so."""
@@ -373,7 +378,7 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
         need = str(ctx.sub(want["python-version"])).strip().rstrip(".x")
         have = _version_of("python", env)
         have_v = (have.stdout or have.stderr).split()[-1] if (have.stdout or have.stderr) else ""
-        if need and not have_v.startswith(need):
+        if need and not _version_matches(have_v, need):
             # A bare interpreter has none of the job's packages (its install step is
             # SKIP-setup), so a provisioned `.venv-py<version>` in the repo wins.
             # Its own interpreter must report the pinned version: a stale or mislabelled
@@ -381,7 +386,7 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
             pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
             got = _version_of(str(pinned_venv / "python"), env)
             got_v = (got.stdout or got.stderr).split()[-1] if (got.stdout or got.stderr) else ""
-            if got.returncode == 0 and (got_v == need or got_v.startswith(need + ".")):
+            if got.returncode == 0 and _version_matches(got_v, need):
                 env["PATH"] = f"{pinned_venv}:{env['PATH']}"
                 return None
             exe = subprocess.run(["which", f"python{need}"], capture_output=True, text=True,

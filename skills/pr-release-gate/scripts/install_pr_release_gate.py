@@ -130,7 +130,18 @@ fi
 # -- and closing it would gate every tag push in every repo on this machine,
 # which is a separate decision from post-merge branch cleanup. Named here so the
 # next reader does not mistake this loop for tag coverage it has never had.
+#
+# MESH RUNNER EXEMPTION, founder ruling 28/09/2026 (RA-7789). A mesh runner ships each
+# run by pushing its own `mesh/<host>/<ticket>-<run>` work branch, unattended. That push
+# is not a release: it cannot merge anything, and opening, readying or merging a PR from
+# it still runs through `pr_release_gate.py hook`, which this does not touch. Without it
+# every Mac node refused its own work ("missing exact-SHA PR release receipt"), and the
+# node still on older runner code reported those unshipped runs as done.
+# Deliberately narrow: only refs/heads/mesh/*, only a new branch or a fast-forward (a
+# history rewrite, or a remote tip this clone cannot see, still needs a receipt), and a
+# push that also touches any other branch is gated whole. It announces on stderr.
 needs_gate=0
+mesh_waived=0
 while read local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
     refs/heads/*) ;;
@@ -142,10 +153,23 @@ while read local_ref local_sha remote_ref remote_sha; do
       *) ;;
     esac
   else
-    needs_gate=1
+    case "$remote_ref" in
+      refs/heads/mesh/*)
+        if [ "$remote_sha" = "0000000000000000000000000000000000000000" ] \\
+           || git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+          mesh_waived=1
+        else
+          needs_gate=1
+        fi
+        ;;
+      *) needs_gate=1 ;;
+    esac
   fi
 done < "$payload"
-[ "$needs_gate" -eq 0 ] && exit 0
+if [ "$needs_gate" -eq 0 ]; then
+  [ "$mesh_waived" -eq 1 ] && echo "pr-release-gate: mesh runner branch, gate skipped (RA-7789)" >&2
+  exit 0
+fi
 
 # Throwaway remotes under the OS temp directory are not releases. This hook is global -- it
 # runs for every push to refs/heads/* in EVERY repository on the machine -- so without this

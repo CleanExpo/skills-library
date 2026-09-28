@@ -1507,5 +1507,105 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             tmp.cleanup()
 
 
+ZERO = "0" * 40
+
+
+class PrePushHookExemptionTests(unittest.TestCase):
+    """Drive the RENDERED pre-push hook with the ref lines git hands it on stdin.
+
+    The receipt check is swapped for a stub that exits 3, so exit 3 means "this push
+    reached the gate" and exit 0 means "the hook waved it through". The remote URL is
+    a network URL on purpose, so the temp-remote exemption can never be what passed.
+
+    Founder ruling, 28/09/2026 (RA-7789): mesh runner work branches are exempt. Only
+    `refs/heads/mesh/*`, only a new branch or a fast-forward, and never alongside any
+    other branch. A PR from a mesh branch is still gated, because opening, readying and
+    merging it run through `pr_release_gate.py hook`, which this does not touch.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        installer = load("install_pr_release_gate", ROOT / "scripts" / "install_pr_release_gate.py")
+        stub = base / "gate_stub.py"
+        stub.write_text("import sys\nsys.exit(3)\n")
+        installer.GATE = stub
+        self.hook = base / "pre-push"
+        self.hook.write_text(installer.render_hook(base / "no-previous-hook"))
+        self.repo = base / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        git(self.repo, "config", "user.email", "t@example.invalid")
+        git(self.repo, "config", "user.name", "t")
+        self.old = self._commit("one")
+        self.new = self._commit("two")
+        git(self.repo, "checkout", "-q", "--detach", self.old)
+        self.unrelated = self._commit("elsewhere")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _commit(self, text: str) -> str:
+        (self.repo / "f").write_text(text)
+        git(self.repo, "add", "f")
+        git(self.repo, "commit", "-q", "-m", text)
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def _push(self, *refs: tuple[str, str, str]):
+        stdin = "".join(f"refs/heads/x {local} {remote_ref} {remote}\n"
+                        for local, remote_ref, remote in refs)
+        env = {**os.environ, "PR_RELEASE_GATE_HUMAN_OVERRIDE": "0"}
+        return subprocess.run(["sh", str(self.hook), "origin", "https://github.com/o/r.git"],
+                              input=stdin, cwd=self.repo, text=True,
+                              capture_output=True, env=env)
+
+    def test_a_new_mesh_branch_is_waved_through_and_says_so(self):
+        result = self._push((self.new, "refs/heads/mesh/pc/ra-1-abc", ZERO))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("mesh runner branch", result.stderr)
+
+    def test_a_fast_forward_of_a_mesh_branch_is_waved_through(self):
+        result = self._push((self.new, "refs/heads/mesh/pc/ra-1-abc", self.old))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_mesh_history_rewrite_still_needs_a_receipt(self):
+        """A force-push replaces the remote tip with a commit that does not contain it."""
+        result = self._push((self.unrelated, "refs/heads/mesh/pc/ra-1-abc", self.new))
+        self.assertEqual(result.returncode, 3, result.stderr)
+
+    def test_an_unknown_remote_tip_on_a_mesh_branch_fails_closed(self):
+        result = self._push((self.new, "refs/heads/mesh/pc/ra-1-abc", "f" * 40))
+        self.assertEqual(result.returncode, 3, result.stderr)
+
+    def test_a_non_mesh_branch_still_needs_a_receipt(self):
+        """GREEN CONTROL for the exemption: without it every row here is 3."""
+        for ref in ("refs/heads/main", "refs/heads/fix/x", "refs/heads/meshy/x",
+                    "refs/heads/feat/mesh/x"):
+            with self.subTest(ref=ref):
+                self.assertEqual(self._push((self.new, ref, ZERO)).returncode, 3)
+
+    def test_a_mesh_branch_cannot_carry_another_branch_past_the_gate(self):
+        result = self._push((self.new, "refs/heads/mesh/pc/ra-1-abc", ZERO),
+                            (self.new, "refs/heads/main", self.old))
+        self.assertEqual(result.returncode, 3, result.stderr)
+
+    def test_a_mesh_branch_cannot_carry_a_deletion_past_the_gate(self):
+        mesh = (self.new, "refs/heads/mesh/pc/ra-1-abc", ZERO)
+        delete = (ZERO, "refs/heads/feat/old", self.old)
+        for refs in ((mesh, delete), (delete, mesh)):
+            with self.subTest(order=refs[0][1]):
+                self.assertEqual(self._push(*refs).returncode, 3)
+
+    def test_the_deletion_exemption_is_unchanged(self):
+        self.assertEqual(self._push((ZERO, "refs/heads/fix/x", self.old)).returncode, 0)
+        self.assertEqual(self._push((ZERO, "refs/heads/main", self.old)).returncode, 3)
+
+    def test_a_protected_name_is_protected_as_the_last_path_component(self):
+        """Mirrors pr_release_gate.is_branch_deletion_only, which reads the last component."""
+        for ref in ("refs/heads/foo/main", "refs/heads/backup/master"):
+            with self.subTest(ref=ref):
+                self.assertEqual(self._push((ZERO, ref, self.old)).returncode, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

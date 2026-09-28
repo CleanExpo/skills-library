@@ -105,11 +105,79 @@ if [ -x "$repo_hook" ] && [ "$repo_hook" != "$0" ]; then
   "$repo_hook" "$@" < "$payload"
 fi
 
+# BRANCH-DELETION EXEMPTION, mirrored from pr_release_gate.py.
+# Deleting a merged branch publishes nothing, and the Python gate exempts it
+# (DELETION_PROTECTED_REFS / DELETION_DISQUALIFYING_FLAGS). But that exemption
+# parses a COMMAND LINE, and a pre-push hook never sees one -- it gets refs on
+# stdin. So the gate's own exemption was unreachable from here and every
+# post-merge `git push --delete` was refused for a missing receipt, which is
+# what happened cleaning up a merged branch on 25/08/2026.
+#
+# Pointing this hook at the `hook` subcommand does NOT fix that: hook() does
+# json.load(sys.stdin) expecting Claude Code's tool_input schema, so git's ref
+# lines would raise and block EVERY push. The exemption has to be mirrored here,
+# against the refs this hook actually receives.
+#
+# Of the refs this loop gates -- refs/heads/* only -- exactly one is waved
+# through: a deletion (all-zero local sha) of a non-protected branch. A real
+# update, a protected branch, or a mixed push carrying both a deletion and an
+# update all still set needs_gate and demand the receipt.
+#
+# PRE-EXISTING GAP, deliberately not closed here: refs outside refs/heads/*
+# never set needs_gate, so a tag-only push has always bypassed this hook. That
+# predates this exemption -- the original loop was
+#   case "$remote_ref" in refs/heads/*) needs_gate=1 ;; esac
+# -- and closing it would gate every tag push in every repo on this machine,
+# which is a separate decision from post-merge branch cleanup. Named here so the
+# next reader does not mistake this loop for tag coverage it has never had.
+#
+# MESH RUNNER EXEMPTION, founder ruling 28/09/2026 (RA-7789). A mesh runner ships each
+# run by pushing its own `mesh/<host>/<ticket>-<run>` work branch, unattended. That push
+# is not a release: it cannot merge anything, and opening, readying or merging a PR from
+# it still runs through `pr_release_gate.py hook`, which this does not touch. Without it
+# every Mac node refused its own work ("missing exact-SHA PR release receipt"), and the
+# node still on older runner code reported those unshipped runs as done.
+# Deliberately narrow: only refs/heads/mesh/*, only a new branch or a fast-forward (a
+# history rewrite, or a remote tip this clone cannot see, still needs a receipt), and a
+# push that also touches any other branch is gated whole. It announces on stderr.
 needs_gate=0
+mesh_waived=0
+other_ref=0
 while read local_ref local_sha remote_ref remote_sha; do
-  case "$remote_ref" in refs/heads/*) needs_gate=1 ;; esac
+  case "$remote_ref" in
+    refs/heads/*) ;;
+    *) continue ;;
+  esac
+  case "$remote_ref" in
+    refs/heads/mesh/*) ;;
+    *) other_ref=1 ;;
+  esac
+  if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
+    # Last path component, as pr_release_gate.py reads it: `foo/main` is protected too.
+    case "${{remote_ref##*/}}" in
+      main|master|develop|trunk|release|HEAD) needs_gate=1 ;;
+      *) ;;
+    esac
+  else
+    case "$remote_ref" in
+      refs/heads/mesh/*)
+        if [ "$remote_sha" = "0000000000000000000000000000000000000000" ] \\
+           || git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+          mesh_waived=1
+        else
+          needs_gate=1
+        fi
+        ;;
+      *) needs_gate=1 ;;
+    esac
+  fi
 done < "$payload"
-[ "$needs_gate" -eq 0 ] && exit 0
+# A mesh waiver never carries another branch with it, not even a deletion.
+[ "$mesh_waived" -eq 1 ] && [ "$other_ref" -eq 1 ] && needs_gate=1
+if [ "$needs_gate" -eq 0 ]; then
+  [ "$mesh_waived" -eq 1 ] && echo "pr-release-gate: mesh runner branch, gate skipped (RA-7789)" >&2
+  exit 0
+fi
 
 # Throwaway remotes under the OS temp directory are not releases. This hook is global -- it
 # runs for every push to refs/heads/* in EVERY repository on the machine -- so without this

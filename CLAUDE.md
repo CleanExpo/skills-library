@@ -96,6 +96,13 @@ no job on skills-library (billing), every PR showed a red X, and seven were merg
 Push first, let the `push` run finish green on GitHub, then `gh pr create`; the gate refuses
 it otherwise. skills-library's checks run on the Mac Mini runner (label `mini`).
 
+**Mesh runner work branches are exempt from the pre-push receipt (founder ruling, 28/09/2026,
+RA-7789).** A mesh runner pushes its own `refs/heads/mesh/*` branch unattended to ship a
+run. That push cannot merge anything. The installed pre-push hook waves it through only as a
+new branch or a fast-forward, and only when the push touches no other branch; it prints
+`mesh runner branch, gate skipped`. Opening, readying or merging a PR from a mesh branch is
+NOT exempt, and neither is an agent hand-pushing any other branch.
+
 **Default:** human merge only. Project instructions may strengthen this law but cannot waive or
 weaken it; a conflict stops the release action.
 

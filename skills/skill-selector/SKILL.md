@@ -24,6 +24,27 @@ node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs pull <registry-name
 Search comes from `sorcerai/skill-router` (MIT, vendored unchanged in `scripts/vendor/`).
 The only new code is the pull / checkout / checkin / overrides wrapper around it.
 
+## 0. Name the phase first, then pull only that phase's skills
+
+Work moves through these phases in order. Name the one you are in, check out its entry-point,
+and check it in when the phase ends — the next phase's skills are not loaded until it starts.
+Skip a phase only when its output already exists (an accepted brief, an approved spec).
+
+| Phase | Question it answers | Entry-point(s) |
+|---|---|---|
+| 1 Intent | What does the founder actually want? | `capture-intent` (Mission Control box) · `/waterline` (ramble → challenged brief) · `grill-me` (stress a sketch) |
+| 2 Decide | Should we, and is it one session's work? | `/judge` · `/wayfinder` (too big or foggy) · `ceo-board` (strategic) |
+| 3 Spec | What exactly gets built, and how is done proven? | `/spm` (runs `engineering-requirements` at step 7a) · `superpowers:writing-plans` (spec → steps) |
+| 4 Bar | What does "good" beat? | `gauntlet-loop` (named exemplar) · `gauntlet-ship` (launch: a production gate per item) |
+| 5 Build | Make it, test first | `superpowers:test-driven-development` · UI: `mobbin-ui-patterns` then `impeccable` · bugs: `superpowers:systematic-debugging` |
+| 6 Prove | Can each check fail, and is the claim true? | `control-design` (before a check exists) · `proof-discipline` (before any "green/done") |
+| 7 Review + release | Independent eyes, receipt, draft PR | `pr-release-gate` (its runner picks the reviewer lane) · repo gates: `ci-quality-parity` (RestoreAssist) · go-live: `/readiness-architect` |
+| 8 Done / handoff | Is it provably done, or where does it stop? | Done gate (`rules/done-gate.md`, `donectl`) · `session-handoff` · `/resume-from-handoff` |
+
+Order disputes resolve to this table: `/readiness-architect` is a release-phase check, not a step
+before the build; `capture-intent` and `/waterline` are alternative front doors to the same
+phase. More than 5 skills inside one phase means the phase holds two tasks — split it.
+
 ## 1. Search first (`find`)
 
 - Run `find` before a multi-step task, before any `/nexus` fan-out, and the moment you think

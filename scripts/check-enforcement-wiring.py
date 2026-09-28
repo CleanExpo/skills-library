@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -181,12 +182,15 @@ def check_hooks(blob: dict, source: str, plugin_root: Path | None,
                             f"    command: {cmd[:110]}")
 
 
+AUTOGIT = re.compile(r"(?:^|[\s;&|({/])autogit(?=$|[\s;&|)}])")  # autogit run as a program, not a word in a name
+
+
 def autogit_problems(hooks: dict) -> list[str]:
     """autogit auto-commits and pushes from every session (disarmed under RA-7038)."""
     found = [f"{event}: {h.get('command', '')[:80]}"
              for event, entries in (hooks or {}).items() if isinstance(entries, list)
              for entry in entries for h in entry.get("hooks", []) or []
-             if "autogit" in str(h.get("command", "")) + " ".join(map(str, h.get("args", []) or []))]
+             if AUTOGIT.search(" ".join([str(h.get("command", "")), *map(str, h.get("args", []) or [])]))]
     return [f"DRIFT autogit hook registered — {f}" for f in found]
 
 
@@ -383,8 +387,11 @@ def drift_self_test() -> list[str]:
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         autogit = {"Stop": [{"hooks": [{"command": "cd x && autogit ship"}]}]}
+        lookalike = {"Stop": [{"hooks": [{"command": "/bin/check-autogit-status"},
+                                         {"command": "python3 /hooks/no-autogit-guard.py"}]}]}
         cases = [
             ("an autogit hook is drift", bool(autogit_problems(autogit)), True),
+            ("a hook merely named like autogit is not drift", bool(autogit_problems(lookalike)), False),
             ("no autogit hook is not drift", bool(autogit_problems({"Stop": []})), False),
             ("a side branch is drift", bool(checkout_problem(td, fake_git("feat/x"))), True),
             ("main but behind is drift", bool(checkout_problem(td, fake_git("main", "3"))), True),

@@ -69,10 +69,34 @@ def t4_a_gate_sharing_an_entry_with_autogit_survives() -> None:
         assert json.loads(p.read_text(encoding="utf-8"))["hooks"]["Stop"] == [{"matcher": "", "hooks": [gate]}]
 
 
+# The three autogit hooks from the Mac Mini's settings.json (backup of 28/09/2026), verbatim.
+MINI_AUTOGIT = [
+    'export PATH="/opt/homebrew/bin:$PATH"; cd "${CLAUDE_PROJECT_DIR:-.}" && command -v autogit >/dev/null 2>&1 && autogit busy || true',
+    'cd "${CLAUDE_PROJECT_DIR:-.}" && command -v autogit >/dev/null 2>&1 && { case "$b" in main) ;; *) autogit ship ;; esac; } || true',
+    "/usr/local/bin/autogit ship",
+]
+# Commands that merely CONTAIN the word, and must survive (Gemini cross-examination, 28/09).
+NOT_AUTOGIT = ["/bin/check-autogit-status", "echo no-autogit-here", "python3 /hooks/no-autogit-guard.py",
+               "python3 /hooks/autogit_audit.py"]
+
+
+def t5_only_autogit_itself_is_removed() -> None:
+    """A hook is autogit when autogit is the program it runs, not when the word
+    appears inside another name. The real Mini commands are the positive control."""
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "settings.json"
+        hooks = [{"type": "command", "command": c} for c in MINI_AUTOGIT + NOT_AUTOGIT]
+        p.write_text(json.dumps({"hooks": {"Stop": [{"hooks": hooks}]}}))
+        assert strip(p) == len(MINI_AUTOGIT)
+        left = [h["command"] for h in json.loads(p.read_text(encoding="utf-8"))["hooks"]["Stop"][0]["hooks"]]
+        assert left == NOT_AUTOGIT, left
+
+
 TESTS = (t1_removes_every_autogit_entry_and_keeps_the_rest,
          t2_backs_up_before_changing_and_leaves_a_clean_file_alone,
          t3_a_missing_or_broken_file_is_left_alone,
-         t4_a_gate_sharing_an_entry_with_autogit_survives)
+         t4_a_gate_sharing_an_entry_with_autogit_survives,
+         t5_only_autogit_itself_is_removed)
 
 
 def main() -> int:

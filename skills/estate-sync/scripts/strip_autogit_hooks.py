@@ -7,8 +7,9 @@ MacBook under RA-7038 as a hazard, but nothing removed it anywhere else: on
 autogit, not the mesh runner, that committed RA-7794. bootstrap.sh runs this on
 every machine so the removal cannot drift again.
 
-Only hooks whose command or args mention autogit are removed, the same test
-check-enforcement-wiring.py reports on. A gate sharing an entry with autogit
+Only hooks that RUN autogit, in their command or args, are removed: the same
+test check-enforcement-wiring.py reports on. A hook whose name merely contains
+the word, such as check-autogit-status, is left alone. A gate sharing an entry with autogit
 stays; an entry is dropped only when nothing but autogit was in it. Every other
 setting is left exactly as it was. A backup is written before any change.
 Exit 0 always: a machine without the file, or with unreadable JSON, is left alone.
@@ -16,14 +17,19 @@ Exit 0 always: a machine without the file, or with unreadable JSON, is left alon
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 import time
 from pathlib import Path
 
 
+AUTOGIT = re.compile(r"(?:^|[\s;&|({/])autogit(?=$|[\s;&|)}])")  # autogit run as a program, not a word in a name
+
+
 def _is_autogit(hook: dict) -> bool:
-    return "autogit" in str(hook.get("command", "")) + " ".join(map(str, hook.get("args", []) or []))
+    """Same test as check-enforcement-wiring.py. `check-autogit-status` is not autogit."""
+    return bool(AUTOGIT.search(" ".join([str(hook.get("command", "")), *map(str, hook.get("args", []) or [])])))
 
 
 def strip(settings: Path) -> int:

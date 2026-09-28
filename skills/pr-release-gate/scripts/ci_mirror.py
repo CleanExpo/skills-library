@@ -376,8 +376,12 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
         if need and not have_v.startswith(need):
             # A bare interpreter has none of the job's packages (its install step is
             # SKIP-setup), so a provisioned `.venv-py<version>` in the repo wins.
+            # Its own interpreter must report the pinned version: a stale or mislabelled
+            # venv would otherwise stand in for the runtime the workflow asked for.
             pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
-            if (pinned_venv / "python").exists():
+            got = _version_of(str(pinned_venv / "python"), env)
+            got_v = (got.stdout or got.stderr).split()[-1] if (got.stdout or got.stderr) else ""
+            if got.returncode == 0 and got_v.startswith(need):
                 env["PATH"] = f"{pinned_venv}:{env['PATH']}"
                 return None
             exe = subprocess.run(["which", f"python{need}"], capture_output=True, text=True,

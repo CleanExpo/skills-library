@@ -14,68 +14,70 @@ sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
 CTX = SimpleNamespace(sub=lambda text: text)
-STEP = {"uses": "actions/setup-python@v5", "with": {"python-version": "3.99"}}
 
 
-def _fake_venv(ws: str, reports: str) -> Path:
-    """A `.venv-py3.99/bin/python` whose `--version` prints `reports`."""
-    bin_dir = Path(ws) / ".venv-py3.99" / "bin"
-    bin_dir.mkdir(parents=True)
-    exe = bin_dir / "python"
-    exe.write_text(f"#!/bin/sh\necho 'Python {reports}'\n")
-    exe.chmod(0o755)
+def _step(pin: str) -> dict:
+    return {"uses": "actions/setup-python@v5", "with": {"python-version": pin}}
+
+
+def _fake_bin(bin_dir: Path, reports: str, names=("python", "python3")) -> Path:
+    """Interpreters in `bin_dir` whose `--version` prints `Python <reports>`."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        exe = bin_dir / name
+        exe.write_text(f"#!/bin/sh\necho 'Python {reports}'\n")
+        exe.chmod(0o755)
     return bin_dir
 
 
+def _venv(ws: str, pin: str, reports: str, names=("python", "python3")) -> Path:
+    return _fake_bin(Path(ws) / f".venv-py{pin}" / "bin", reports, names)
+
+
 class PinnedVenvTests(unittest.TestCase):
+    def _check(self, ws: str, pin: str, path: str = "/usr/bin:/bin"):
+        env = {"PATH": path, "GITHUB_WORKSPACE": ws}
+        return mirror.check_runtime(_step(pin), CTX, env), env
+
     def test_pinned_venv_in_the_workspace_goes_first_on_path(self):
         with tempfile.TemporaryDirectory() as ws:
-            bin_dir = _fake_venv(ws, "3.99.1")
-            env = {"PATH": "/usr/bin:/bin", "GITHUB_WORKSPACE": ws}
-            self.assertIsNone(mirror.check_runtime(STEP, CTX, env))
+            bin_dir = _venv(ws, "3.99", "3.99.1")
+            note, env = self._check(ws, "3.99")
+            self.assertIsNone(note)
             self.assertEqual(env["PATH"].split(":")[0], str(bin_dir))
 
     def test_a_pin_matches_whole_version_parts_not_a_text_prefix(self):
-        step = {"uses": "actions/setup-python@v5", "with": {"python-version": "3.99.1"}}
         with tempfile.TemporaryDirectory() as ws:
-            bin_dir = Path(ws) / ".venv-py3.99.1" / "bin"
-            bin_dir.mkdir(parents=True)
-            exe = bin_dir / "python"
-            exe.write_text("#!/bin/sh\necho 'Python 3.99.10'\n")
-            exe.chmod(0o755)
-            env = {"PATH": "/usr/bin:/bin", "GITHUB_WORKSPACE": ws}
-            self.assertIn("none installed", mirror.check_runtime(step, CTX, env))
+            _venv(ws, "3.99.1", "3.99.10")
+            note, env = self._check(ws, "3.99.1")
+            self.assertIn("none installed", note)
             self.assertEqual(env["PATH"], "/usr/bin:/bin")
 
     def test_a_default_python_sharing_only_a_text_prefix_does_not_block_the_venv(self):
-        step = {"uses": "actions/setup-python@v5", "with": {"python-version": "3.99.1"}}
         with tempfile.TemporaryDirectory() as ws:
-            default = Path(ws) / "default"
-            default.mkdir()
-            exe = default / "python"
-            exe.write_text("#!/bin/sh\necho 'Python 3.99.10'\n")
-            exe.chmod(0o755)
-            bin_dir = Path(ws) / ".venv-py3.99.1" / "bin"
-            bin_dir.mkdir(parents=True)
-            venv_py = bin_dir / "python"
-            venv_py.write_text("#!/bin/sh\necho 'Python 3.99.1'\n")
-            venv_py.chmod(0o755)
-            env = {"PATH": f"{default}:/usr/bin:/bin", "GITHUB_WORKSPACE": ws}
-            self.assertIsNone(mirror.check_runtime(step, CTX, env))
+            default = _fake_bin(Path(ws) / "default", "3.99.10")
+            bin_dir = _venv(ws, "3.99.1", "3.99.1")
+            note, env = self._check(ws, "3.99.1", f"{default}:/usr/bin:/bin")
+            self.assertIsNone(note)
             self.assertEqual(env["PATH"].split(":")[0], str(bin_dir))
+
+    def test_a_venv_without_python3_is_not_used(self):
+        with tempfile.TemporaryDirectory() as ws:
+            _venv(ws, "3.99", "3.99.1", names=("python",))
+            note, env = self._check(ws, "3.99")
+            self.assertIn("pins Python 3.99; none installed", note)
+            self.assertEqual(env["PATH"], "/usr/bin:/bin")
 
     def test_a_venv_reporting_another_version_is_not_used(self):
         with tempfile.TemporaryDirectory() as ws:
-            _fake_venv(ws, "3.11.4")
-            env = {"PATH": "/usr/bin:/bin", "GITHUB_WORKSPACE": ws}
-            note = mirror.check_runtime(STEP, CTX, env)
+            _venv(ws, "3.99", "3.11.4")
+            note, env = self._check(ws, "3.99")
             self.assertIn("pins Python 3.99; none installed", note)
             self.assertEqual(env["PATH"], "/usr/bin:/bin")
 
     def test_without_the_venv_a_missing_interpreter_still_warns(self):
         with tempfile.TemporaryDirectory() as ws:
-            env = {"PATH": "/usr/bin:/bin", "GITHUB_WORKSPACE": ws}
-            note = mirror.check_runtime(STEP, CTX, env)
+            note, env = self._check(ws, "3.99")
             self.assertIn("pins Python 3.99; none installed", note)
             self.assertEqual(env["PATH"], "/usr/bin:/bin")
 

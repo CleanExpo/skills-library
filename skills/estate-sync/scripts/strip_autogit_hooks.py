@@ -7,7 +7,9 @@ MacBook under RA-7038 as a hazard, but nothing removed it anywhere else: on
 autogit, not the mesh runner, that committed RA-7794. bootstrap.sh runs this on
 every machine so the removal cannot drift again.
 
-Only hook entries whose command mentions autogit are removed; every other
+Only hooks whose command or args mention autogit are removed, the same test
+check-enforcement-wiring.py reports on. A gate sharing an entry with autogit
+stays; an entry is dropped only when nothing but autogit was in it. Every other
 setting is left exactly as it was. A backup is written before any change.
 Exit 0 always: a machine without the file, or with unreadable JSON, is left alone.
 """
@@ -20,8 +22,12 @@ import time
 from pathlib import Path
 
 
+def _is_autogit(hook: dict) -> bool:
+    return "autogit" in str(hook.get("command", "")) + " ".join(map(str, hook.get("args", []) or []))
+
+
 def strip(settings: Path) -> int:
-    """Remove autogit hook entries; return how many entries were removed."""
+    """Remove autogit hooks; return how many hooks were removed."""
     try:
         data = json.loads(settings.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -33,9 +39,16 @@ def strip(settings: Path) -> int:
     for event, entries in hooks.items():
         if not isinstance(entries, list):
             continue
-        kept = [e for e in entries
-                if not any("autogit" in str(h.get("command", "")) for h in (e.get("hooks") or []))]
-        removed += len(entries) - len(kept)
+        kept = []
+        for e in entries:
+            inner = e.get("hooks") if isinstance(e, dict) else None
+            if not isinstance(inner, list):
+                kept.append(e)
+                continue
+            left = [h for h in inner if not (isinstance(h, dict) and _is_autogit(h))]
+            removed += len(inner) - len(left)
+            if left or not inner:
+                kept.append({**e, "hooks": left} if len(left) != len(inner) else e)
         hooks[event] = kept
     if removed:
         shutil.copy2(settings, settings.with_name(settings.name + time.strftime(".bak-autogit-%Y%m%d%H%M%S")))
@@ -46,5 +59,5 @@ def strip(settings: Path) -> int:
 if __name__ == "__main__":
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / ".claude" / "settings.json"
     n = strip(path)
-    print(f"removed {n} autogit hook entr{'y' if n == 1 else 'ies'} from {path}" if n
+    print(f"removed {n} autogit hook{'' if n == 1 else 's'} from {path}" if n
           else f"no autogit hooks in {path}")

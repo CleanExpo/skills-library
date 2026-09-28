@@ -81,6 +81,23 @@ def looks_like_a_path(token: str) -> bool:
             token.endswith(SCRIPT_SUFFIXES))
 
 
+def _git_bash_path(token: str, git: str | None = None) -> Path | None:
+    """Where Git Bash finds a POSIX path such as /usr/bin/env on Windows (RA-7802).
+
+    Claude Code runs hooks through Git Bash there, so `/usr/bin/env python3` runs
+    although no C:\\usr exists. Read as a Windows path it was reported MISSING,
+    yet the PC's enforcement hooks wrote their logs on 28/09: they do run.
+    """
+    git = git or shutil.which("git")
+    if not git or not token.startswith("/") or token.startswith("//"):
+        return None
+    for root in Path(git).parents:  # <Git>\cmd\git.exe, <Git>\bin\git.exe, <Git>\mingw64\bin\git.exe
+        if (root / "usr" / "bin").is_dir():
+            rel = root / token.lstrip("/")
+            return next((c for c in (rel, rel.with_name(rel.name + ".exe")) if c.is_file()), None)
+    return None
+
+
 def resolve(token: str, *, is_interpreter: bool = False) -> tuple[bool, str]:
     """Return (found, how). A bare interpreter name is looked up on PATH."""
     token = token.strip().strip('"').strip("'")
@@ -88,6 +105,10 @@ def resolve(token: str, *, is_interpreter: bool = False) -> tuple[bool, str]:
         return True, "empty"
     if not is_interpreter and not looks_like_a_path(token):
         return True, f"{token} (subcommand, not a path)"
+    if os.name == "nt":
+        mapped = _git_bash_path(token)
+        if mapped:
+            return True, str(mapped)
     p = Path(token)
     if p.is_absolute() or token.startswith("."):
         return (p.exists(), str(p))
@@ -133,7 +154,8 @@ def check_hooks(blob: dict, source: str, plugin_root: Path | None,
                 # ("C:\Program Files\...\python.exe" unquoted on the PC); otherwise it is a
                 # command line, e.g. "/usr/bin/env python3" with the script in `args`.
                 whole = expand(cmd, plugin_root).strip()
-                parts = [whole] if whole and Path(whole).is_file() else split_command(whole)
+                is_file = bool(whole) and Path(whole).is_file()
+                parts = [whole] if is_file else split_command(whole)
                 first = parts[0].strip() if parts else ""
                 if first:
                     targets.append((first, True))
@@ -142,7 +164,9 @@ def check_hooks(blob: dict, source: str, plugin_root: Path | None,
                     targets.append((expand(a, plugin_root), False))
                 # inline script paths inside the command string
                 seen = {t for t, _ in targets}
-                for t in script_tokens(expand(cmd, plugin_root)):
+                # ...and never re-split a command that is one existing file, or its
+                # spaced path comes back as MISSING fragments (Cursor round 1).
+                for t in ([] if is_file else script_tokens(expand(cmd, plugin_root))):
                     if t not in seen:
                         targets.append((t, False))
 
@@ -274,6 +298,7 @@ def self_test() -> int:
                 failures.append(label)
             print(f"{mark}  {label}")
 
+    failures += spaced_path_self_test() + git_bash_self_test()
     failures += drift_self_test()
     if failures:
         print("\nself-test FAILED — this checker cannot be trusted to report a "
@@ -283,6 +308,50 @@ def self_test() -> int:
         return 1
     print("\nself-test: all controls held")
     return 0
+
+
+def spaced_path_self_test() -> list[str]:
+    """An unquoted command with spaces: whole when the file exists, missing when not.
+    Cursor round 1: the whole path passed, then script_tokens re-split it on spaces
+    and reported the fragments missing, which is the Windows phantom this closed."""
+    import tempfile
+    failures = []
+    with tempfile.TemporaryDirectory() as td:
+        hook = Path(td) / "Disaster Recovery 4" / "hooks" / "gate.py"
+        hook.parent.mkdir(parents=True)
+        hook.write_text("")
+        for label, cmd, want_ok in (
+                ("an unquoted existing spaced script path is whole", str(hook), True),
+                ("an unquoted missing spaced script path is missing", str(hook.with_name("gone.py")), False)):
+            problems: list = []
+            check_hooks({"Stop": [{"hooks": [{"type": "command", "command": cmd}]}]},
+                        "self-test", None, problems, [])
+            print(f"{'ok  ' if (not problems) == want_ok else 'FAIL'}  {label}")
+            if (not problems) != want_ok:
+                failures.append(label)
+    return failures
+
+
+def git_bash_self_test() -> list[str]:
+    """/usr/bin/env resolves inside a planted Git for Windows tree, and a POSIX path
+    Git Bash does not have stays unresolved."""
+    import tempfile
+    failures = []
+    with tempfile.TemporaryDirectory() as td:
+        git_root = Path(td) / "Program Files" / "Git"
+        for rel in ("cmd/git.exe", "usr/bin/env.exe"):
+            (git_root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (git_root / rel).write_text("")
+        git = str(git_root / "cmd" / "git.exe")
+        for label, got, want in (
+                ("/usr/bin/env resolves under Git for Windows",
+                 _git_bash_path("/usr/bin/env", git), git_root / "usr" / "bin" / "env.exe"),
+                ("a POSIX path Git Bash lacks stays missing",
+                 _git_bash_path("/usr/bin/not-here", git), None)):
+            print(f"{'ok  ' if got == want else 'FAIL'}  {label}")
+            if got != want:
+                failures.append(label)
+    return failures
 
 
 def drift_self_test() -> list[str]:

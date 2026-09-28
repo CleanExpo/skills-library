@@ -57,9 +57,22 @@ def t3_a_missing_or_broken_file_is_left_alone() -> None:
         assert strip(bad) == 0 and bad.read_text() == "{not json"
 
 
+def t4_a_gate_sharing_an_entry_with_autogit_survives() -> None:
+    """Cursor round 1: an entry was dropped whole if any hook in it mentioned
+    autogit, disarming a real gate registered beside it."""
+    gate = {"type": "command", "command": "python3 /hooks/real_enforcement_gate.py"}
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "settings.json"
+        p.write_text(json.dumps({"hooks": {"Stop": [
+            {"matcher": "", "hooks": [gate, AUTOGIT["hooks"][0]]}]}}))
+        assert strip(p) == 1
+        assert json.loads(p.read_text(encoding="utf-8"))["hooks"]["Stop"] == [{"matcher": "", "hooks": [gate]}]
+
+
 TESTS = (t1_removes_every_autogit_entry_and_keeps_the_rest,
          t2_backs_up_before_changing_and_leaves_a_clean_file_alone,
-         t3_a_missing_or_broken_file_is_left_alone)
+         t3_a_missing_or_broken_file_is_left_alone,
+         t4_a_gate_sharing_an_entry_with_autogit_survives)
 
 
 def main() -> int:

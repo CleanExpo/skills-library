@@ -58,6 +58,7 @@ CLAUDE = HOME / ".claude"
 # A hook entry names its program in `command` and may put the script in `args`.
 # Both spellings are live in this estate, so both are resolved.
 SCRIPT_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".ts", ".ps1")
+ON_WINDOWS = os.name == "nt"  # one switch, so the self-test can drive the Windows branch on a Mac
 
 
 def expand(raw: str, plugin_root: Path | None) -> str:
@@ -105,7 +106,7 @@ def resolve(token: str, *, is_interpreter: bool = False) -> tuple[bool, str]:
         return True, "empty"
     if not is_interpreter and not looks_like_a_path(token):
         return True, f"{token} (subcommand, not a path)"
-    if os.name == "nt":
+    if ON_WINDOWS:
         mapped = _git_bash_path(token)
         if mapped:
             return True, str(mapped)
@@ -339,15 +340,27 @@ def git_bash_self_test() -> list[str]:
     failures = []
     with tempfile.TemporaryDirectory() as td:
         git_root = Path(td) / "Program Files" / "Git"
-        for rel in ("cmd/git.exe", "usr/bin/env.exe"):
+        for rel in ("cmd/git.exe", "usr/bin/env.exe", "usr/bin/only-in-git-bash.exe"):
             (git_root / rel).parent.mkdir(parents=True, exist_ok=True)
             (git_root / rel).write_text("")
         git = str(git_root / "cmd" / "git.exe")
-        for label, got, want in (
-                ("/usr/bin/env resolves under Git for Windows",
-                 _git_bash_path("/usr/bin/env", git), git_root / "usr" / "bin" / "env.exe"),
-                ("a POSIX path Git Bash lacks stays missing",
-                 _git_bash_path("/usr/bin/not-here", git), None)):
+        cases = [
+            ("/usr/bin/env resolves under Git for Windows",
+             _git_bash_path("/usr/bin/env", git), git_root / "usr" / "bin" / "env.exe"),
+            ("a POSIX path Git Bash lacks stays missing",
+             _git_bash_path("/usr/bin/not-here", git), None)]
+        # Through resolve() itself, as Windows runs it: Cursor round 2 showed a
+        # mutant that switched the Windows branch off passed every case above.
+        from unittest import mock
+        which = shutil.which
+        with mock.patch.dict(globals(), ON_WINDOWS=True), \
+                mock.patch.object(shutil, "which", lambda cmd, *a, **k: git if cmd == "git" else which(cmd, *a, **k)):
+            # a tool no Mac or Linux box has, so only the Windows branch can find it
+            cases += [("on Windows, resolve() finds a /usr/bin tool where Git Bash does",
+                       resolve("/usr/bin/only-in-git-bash", is_interpreter=True)[0], True),
+                      ("on Windows, resolve() still reports a path Git Bash lacks",
+                       resolve("/usr/bin/not-here", is_interpreter=True)[0], False)]
+        for label, got, want in cases:
             print(f"{'ok  ' if got == want else 'FAIL'}  {label}")
             if got != want:
                 failures.append(label)

@@ -70,8 +70,10 @@ ungated work to the same public repo, and the suite carried four tests that fail
 3. `CONFLICT` line → the machine has local commits that no longer rebase: reconcile by
    hand (`git status`, resolve, `git rebase --continue`), then the next cycle resumes.
    The agent never force-pushes and never resolves conflicts itself.
-4. `skip: on branch <x>` → a session is mid-work on a feature branch; normal. If it
-   persists for days, the branch was abandoned — merge or reset it to main.
+4. `WARN: on branch <x>, not main — N commit(s) behind` → nothing syncs until it is
+   back on main. On 28/09/2026 all three machines were found this way, weeks stale
+   (RA-7802); `fleet.py health` now reports it for every node. Merge or park the
+   branch's work, then switch back to main.
 5. Nothing in the log → the agent isn't installed/loaded on this machine; run install.
 6. Network layer: machines need not reach each other — sync rides GitHub. Tailscale is
    for direct machine-to-machine work (`tailscale status`); a peer shown `offline` for

@@ -8,6 +8,7 @@ Adding a node is one entry in NODES. Nothing else changes.
 
     fleet.py probe                      # capacity + runtime matrix for every node
     fleet.py probe --json               # machine-readable
+    fleet.py health                     # drift per node: autogit, ~/.claude off main, untrusted runtime
     fleet.py dispatch --node mini --prompt-file /tmp/job.md [--timeout 1800]
     fleet.py dispatch --all-remote --prompt-file /tmp/job.md
     fleet.py collect                    # gather finished job outputs
@@ -251,6 +252,51 @@ def cmd_probe(args):
     return 0
 
 
+# Machine drift, per node (RA-7802). THIS checkout's checker is streamed to every node on
+# stdin, so each node is judged by the current checks rather than by whatever stale copy
+# its own ~/.claude holds -- a stale ~/.claude is one of the things being checked.
+CHECKER = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "..", "..", "..", "scripts", "check-enforcement-wiring.py")
+
+
+def node_health(name):
+    n = NODES[name]
+    row = {"node": name, "state": "unreachable", "findings": []}
+    if n.get("local_only") and name != LOCAL_NODE:
+        row.update(state="skipped", findings=["local_only node"])
+        return row
+    if name == LOCAL_NODE or n["host"] is None:
+        cmd = [sys.executable, "-"]
+    else:
+        cmd = SSH + [n["host"], ("python" if dialect(name) == "powershell" else "python3") + " -"]
+    try:
+        with open(CHECKER, encoding="utf-8") as f:
+            p = subprocess.run(cmd, input=f.read(), capture_output=True, text=True, timeout=90)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        row["findings"] = [f"could not run the check: {type(e).__name__}"]
+        return row
+    ran = "registered hook commands" in p.stdout
+    row["findings"] = [line.strip() for line in p.stdout.splitlines()
+                       if line.strip().startswith(("DRIFT", "MISSING:"))]
+    if not ran:  # never read "no output" as "no drift"
+        row["findings"] = [f"check did not run (rc={p.returncode}): {(p.stderr or p.stdout)[:160]}"]
+        return row
+    row["state"] = "ok" if p.returncode == 0 and not row["findings"] else "drift"
+    return row
+
+
+def cmd_health(args):
+    rows = [node_health(n) for n in NODES]
+    if args.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for r in rows:
+            print(f"{r['node']:10} {r['state'].upper()}")
+            for f in r["findings"]:
+                print(f"           - {f}")
+    return 0 if all(r["state"] in ("ok", "skipped") for r in rows) else 1
+
+
 def cmd_dispatch(args):
     targets = args.node or []
     if args.all_remote:
@@ -336,6 +382,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("probe"); p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_probe)
+    h = sub.add_parser("health"); h.add_argument("--json", action="store_true")
+    h.set_defaults(fn=cmd_health)
     d = sub.add_parser("dispatch")
     d.add_argument("--node", action="append")
     d.add_argument("--all-remote", action="store_true")

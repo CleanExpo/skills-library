@@ -42,6 +42,7 @@ run  skills/enforcement-loop/install/test_reviewer.py
 run  skills/estate-mailbox/scripts/test_mailbox.py
 run  skills/estate-sync/scripts/test_estate_sync.py
 run  skills/estate-sync/scripts/test_repair_prettier_hooks.py
+run  skills/estate-sync/scripts/test_strip_autogit_hooks.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/forge/tests/test_evidence_gate.py

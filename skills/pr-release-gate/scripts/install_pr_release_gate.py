@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import shlex
 import stat
 import subprocess
 import sys
@@ -47,14 +48,29 @@ def hook_command() -> str:
     return f'/usr/bin/env python3 "{GATE}" hook'
 
 
+def command_argv(command: str) -> list[str]:
+    """A hook command as the shell would split it, so quoted and unquoted GATE compare equal.
+
+    An entry installed before GATE was quoted (`... python3 /Users/.../pr_release_gate.py
+    hook`) did not string-match hook_command(), so a re-install appended a second entry
+    and the gate ran twice per Bash call (RA-7791)."""
+    try:
+        return [token.strip('"') for token in shlex.split(command, posix=os.name != "nt")]
+    except ValueError:
+        return []
+
+
 def install_claude_hook() -> None:
-    data = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+    data = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
     command = hook_command()
     entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    if not any(any(h.get("command") == command for h in item.get("hooks", [])) for item in pre):
+    wanted = command_argv(command)
+    if not any(any(command_argv(str(h.get("command", ""))) == wanted for h in item.get("hooks", []))
+               for item in pre):
         pre.append(entry)
-    SETTINGS.write_text(json.dumps(data, indent=2) + "\n")
+    # ensure_ascii=False: the default rewrote every "—" in the user's settings as "\u2014".
+    SETTINGS.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def configured_hooks_path() -> Path | None:

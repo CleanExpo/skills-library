@@ -106,6 +106,10 @@ because implementation stopped.
      --test '<repo test command>'
    ```
 
+   `--primary-agent` is the agent releasing the change, and the report's `implementation_agent`
+   must equal it — for a Dependabot or other bot-authored PR too, or `issue` refuses with
+   "review implementation_agent does not match primary". The brief template carries that slot.
+
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    keyed by head SHA before it signs the receipt (RA-7534). The disposable review
    worktree from step 4 is safe to remove immediately after this step — the receipt no
@@ -121,10 +125,14 @@ because implementation stopped.
    started (runner offline, billing) separately from one that ran and failed: from 13/09 to
    25/09/2026 GitHub started no job at all on skills-library, every PR showed red, and seven
    merged untested. Where `main` requires the `nexus/release-receipt` status (Unite-Group
-   since 27/09/2026), run `pr_release_gate.py attest --repo-path <worktree>` after the push:
-   it re-verifies the receipt, refuses unless the branch head GitHub reports is the receipted
-   head, and posts the status on that one SHA. It refuses to run with any `GIT_*` variable
-   other than `GIT_EDITOR`/`GIT_PAGER`, or `GH_HOST`/`GH_REPO`, set. Do not add commits after opening. Keep it draft until fresh remote checks
+   since 27/09/2026, and CleanExpo/skills-library: #59 stayed BLOCKED until attest ran), run
+   `pr_release_gate.py attest --repo-path <worktree>` after the push: it re-verifies the
+   receipt, refuses unless the branch head GitHub reports is the receipted head, and posts the
+   status on that one SHA. The branch read is the local branch's `origin` upstream when one is
+   configured, else the local branch name. It refuses to run with any `GIT_*` variable other
+   than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set. GitHub's "Update
+   branch" button makes a new head and voids the receipt and the review; strict status checks
+   are off on these repos, so tell the founder not to click it once a receipt exists. Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.

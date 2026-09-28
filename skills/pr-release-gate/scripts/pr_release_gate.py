@@ -632,7 +632,9 @@ def sign(receipt: dict) -> str:
 # errors, and the gate blocked a release that was in fact green. Reproduced directly —
 # `GIT_DIR=... python3 <suite>` fails identically, and unset it passes.
 # attest refuses every other GIT_* variable (see attest()).
-ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER"})
+# GIT_ASKPASS only names a credential-prompt program; it cannot choose the repository,
+# config or objects git reads, and Claude Code shells always set it (RA-7791).
+ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER", "GIT_ASKPASS"})
 
 GIT_REDIRECT_VARS = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -1409,6 +1411,22 @@ def origin_github_repo(url: str) -> str:
     return f"{match.group(1)}/{match.group(2)}"
 
 
+def origin_upstream_branch(root: Path, branch: str) -> str:
+    """The origin branch `branch` tracks, else `branch` itself (RA-7791).
+
+    A worktree on local `ug-dep-1154` tracking `origin/dependabot/...` was refused as
+    "remote ug-dep-1154 is absent". Read with --local like the origin URL: one file, no
+    includes. Any other upstream (another remote, a local one) keeps the local name."""
+    try:
+        remote = run_git("config", "--local", "--get", f"branch.{branch}.remote", cwd=root)
+        merge = run_git("config", "--local", "--get", f"branch.{branch}.merge", cwd=root)
+    except RuntimeError:  # no upstream configured
+        return branch
+    if remote == "origin" and merge.startswith("refs/heads/") and merge != "refs/heads/":
+        return merge[len("refs/heads/"):]
+    return branch
+
+
 def attest(args) -> int:
     """Publish the verified receipt to GitHub as a commit status on the exact pushed head.
 
@@ -1425,7 +1443,8 @@ def attest(args) -> int:
     # Every git call below must answer from --repo-path. GIT_DIR and its kin point git at
     # another repository; GIT_CONFIG_COUNT/KEY_n/VALUE_n inject config such as
     # url.*.insteadOf; GH_HOST and GH_REPO point gh elsewhere. A denylist kept missing the
-    # next one, so every GIT_* is refused except two that only choose an editor or pager.
+    # next one, so every GIT_* is refused except three that only choose an editor, a
+    # pager or a credential prompt.
     redirected = sorted(
         name for name in os.environ
         if (name.startswith("GIT_") and name not in ATTEST_ALLOWED_GIT_VARS)
@@ -1453,7 +1472,7 @@ def attest(args) -> int:
             raise ValueError("verification returned no receipt to attest")
         receipt = validated["receipt"]
         root, head, _ = repo_state(root)
-        branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+        branch = origin_upstream_branch(root, run_git("symbolic-ref", "--short", "HEAD", cwd=root))
         receipted = receipt.get("head_sha")
         if receipted != head:
             raise ValueError(f"HEAD is {head}, but the receipt was issued for {receipted}")

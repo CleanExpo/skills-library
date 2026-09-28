@@ -321,6 +321,35 @@ class GateTests(unittest.TestCase):
             self.assertIn("relative global core.hooksPath", result.stderr)
 
 
+class InstallClaudeHookTests(unittest.TestCase):
+    """install_claude_hook() re-run over an existing settings.json (RA-7791)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.installer = load("install_pr_release_gate", ROOT / "scripts" / "install_pr_release_gate.py")
+        self.installer.GATE = base / "gate" / "pr_release_gate.py"  # no space: valid unquoted
+        self.installer.SETTINGS = base / "settings.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pre_tool_use(self, command: str) -> list:
+        entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
+        self.installer.SETTINGS.write_text(json.dumps({"hooks": {"PreToolUse": [entry]}}))
+        self.installer.install_claude_hook()
+        return json.loads(self.installer.SETTINGS.read_text())["hooks"]["PreToolUse"]
+
+    def test_an_unquoted_gate_entry_counts_as_installed(self):
+        # an entry from before GATE was quoted gained a twin, and the gate ran twice per call
+        self.assertEqual(len(self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} hook")), 1)
+        self.assertEqual(len(self.pre_tool_use(f"/usr/bin/env python3 {self.installer.GATE} verify")), 2)
+
+    def test_non_ascii_settings_survive_the_rewrite(self):
+        self.pre_tool_use("echo 'a — b'")
+        self.assertIn("a — b", self.installer.SETTINGS.read_text(encoding="utf-8"))
+
+
 REPO = "/tmp/some-repo"
 
 

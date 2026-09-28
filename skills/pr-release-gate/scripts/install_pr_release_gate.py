@@ -142,13 +142,19 @@ fi
 # push that also touches any other branch is gated whole. It announces on stderr.
 needs_gate=0
 mesh_waived=0
+other_ref=0
 while read local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
     refs/heads/*) ;;
     *) continue ;;
   esac
+  case "$remote_ref" in
+    refs/heads/mesh/*) ;;
+    *) other_ref=1 ;;
+  esac
   if [ "$local_sha" = "0000000000000000000000000000000000000000" ]; then
-    case "${{remote_ref#refs/heads/}}" in
+    # Last path component, as pr_release_gate.py reads it: `foo/main` is protected too.
+    case "${{remote_ref##*/}}" in
       main|master|develop|trunk|release|HEAD) needs_gate=1 ;;
       *) ;;
     esac
@@ -166,6 +172,8 @@ while read local_ref local_sha remote_ref remote_sha; do
     esac
   fi
 done < "$payload"
+# A mesh waiver never carries another branch with it, not even a deletion.
+[ "$mesh_waived" -eq 1 ] && [ "$other_ref" -eq 1 ] && needs_gate=1
 if [ "$needs_gate" -eq 0 ]; then
   [ "$mesh_waived" -eq 1 ] && echo "pr-release-gate: mesh runner branch, gate skipped (RA-7789)" >&2
   exit 0

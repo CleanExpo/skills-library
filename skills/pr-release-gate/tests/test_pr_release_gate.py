@@ -1589,9 +1589,22 @@ class PrePushHookExemptionTests(unittest.TestCase):
                             (self.new, "refs/heads/main", self.old))
         self.assertEqual(result.returncode, 3, result.stderr)
 
+    def test_a_mesh_branch_cannot_carry_a_deletion_past_the_gate(self):
+        mesh = (self.new, "refs/heads/mesh/pc/ra-1-abc", ZERO)
+        delete = (ZERO, "refs/heads/feat/old", self.old)
+        for refs in ((mesh, delete), (delete, mesh)):
+            with self.subTest(order=refs[0][1]):
+                self.assertEqual(self._push(*refs).returncode, 3)
+
     def test_the_deletion_exemption_is_unchanged(self):
         self.assertEqual(self._push((ZERO, "refs/heads/fix/x", self.old)).returncode, 0)
         self.assertEqual(self._push((ZERO, "refs/heads/main", self.old)).returncode, 3)
+
+    def test_a_protected_name_is_protected_as_the_last_path_component(self):
+        """Mirrors pr_release_gate.is_branch_deletion_only, which reads the last component."""
+        for ref in ("refs/heads/foo/main", "refs/heads/backup/master"):
+            with self.subTest(ref=ref):
+                self.assertEqual(self._push((ZERO, ref, self.old)).returncode, 3)
 
 
 if __name__ == "__main__":

@@ -208,7 +208,12 @@ git fetch origin main --quiet 2>> $log
 if ($LASTEXITCODE -ne 0) { Log 'FAIL: fetch'; exit 1 }
 
 $branch = git branch --show-current
-if ($branch -ne 'main') { Log "skip: on branch $branch (session working) - fetched only"; exit 0 }
+if ($branch -ne 'main') {
+    # RA-7802: say how far behind, not just "skip" - see estate-sync.sh
+    $behind = git rev-list --count HEAD..origin/main 2>$null
+    Log "WARN: on branch $branch, not main - $behind commit(s) behind origin/main; fetched only, NOT synced"
+    exit 0
+}
 
 git pull --rebase --autostash origin main --quiet 2>> $log
 if ($LASTEXITCODE -ne 0) {

@@ -136,6 +136,14 @@ if [ -f "$DEST/hooks/parse-guard/install/install-parse-guard.py" ]; then
     echo "note: parse-guard install skipped (see message above)"
 fi
 
+# Remove autogit hooks (RA-7038 hazard). Installers here only ever ADD hooks, so the
+# Mac Mini kept autogit on three events long after the MacBook dropped it, and it
+# was autogit, not the mesh runner, that committed RA-7794 (RA-7802, 28/09/2026).
+if [ -f "$DEST/skills/estate-sync/scripts/strip_autogit_hooks.py" ]; then
+  python3 "$DEST/skills/estate-sync/scripts/strip_autogit_hooks.py" "$DEST/settings.json" || \
+    echo "note: autogit hook removal skipped (see message above)"
+fi
+
 # Report dangling skill symlinks (machine-local deps not present here)
 for link in "$DEST"/skills/*; do
   if [ -L "$link" ] && [ ! -e "$link" ]; then

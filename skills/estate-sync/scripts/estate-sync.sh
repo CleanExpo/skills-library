@@ -194,7 +194,12 @@ git fetch origin main --quiet 2>>"$LOG" || { log "FAIL: fetch"; exit 1 }
 
 BRANCH=$(git branch --show-current)
 if [ "$BRANCH" != "main" ]; then
-  log "skip: on branch $BRANCH (session working) — fetched only"
+  # RA-7802: this used to log "skip" and exit 0, and three machines sat off main for
+  # weeks unseen. Still never syncs a working branch; it says how far behind it is,
+  # and `fleet.py health` reports it for every node.
+  BEHIND=$(git rev-list --count HEAD..origin/main 2>/dev/null)
+  [ -n "$BEHIND" ] || BEHIND="?"  # a fallback print would be a 4th raw output site (header caps 3)
+  log "WARN: on branch $BRANCH, not main — $BEHIND commit(s) behind origin/main; fetched only, NOT synced"
   exit 0
 fi
 

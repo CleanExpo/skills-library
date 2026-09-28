@@ -27,7 +27,20 @@ WHAT IT CHECKS, AND WHAT IT DELIBERATELY DOES NOT
     directory. A plugin that is present but not enabled is reported and not failed:
     its hooks are not registered, so a missing file inside it is not a live hole.
 
-EXIT CODES: 0 = every registered command resolves, 1 = at least one does not.
+DRIFT (RA-7802, 28/09/2026)
+    Machines drifted apart in ways no check saw, and each cost a debugging
+    session: the Mac Mini still ran the `autogit` hooks the MacBook had removed,
+    and the MacBook's ~/.claude sat on a stale branch whose CI mirror deadlocked.
+    `drift_problems()` reports both. Its first fleet run found all three
+    machines' ~/.claude on side branches.
+
+    Workspace trust is deliberately NOT checked here. It was, for one draft: the
+    PC's runtime is untrusted in its config yet its agent ships work, so trust
+    is no proxy for "the agent can act". The mesh runner's own preflight answers
+    that directly, by having the agent write a file before it claims anything.
+
+EXIT CODES: 0 = every registered command resolves and nothing has drifted,
+            1 = at least one does not, or the machine has drifted.
 """
 
 from __future__ import annotations
@@ -35,6 +48,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -81,10 +95,25 @@ def resolve(token: str, *, is_interpreter: bool = False) -> tuple[bool, str]:
     return (found is not None, found or f"{token} (not on PATH)")
 
 
+def split_command(cmd: str) -> list[str]:
+    """Split a hook command, keeping a quoted path in one piece.
+
+    Splitting on whitespace cut every Windows path at its first space
+    ("C:\\Program Files\\...", "C:\\Users\\Disaster Recovery 4\\...") and reported
+    ~50 missing hooks on the PC that all existed (RA-7802). Backslashes stay
+    literal, so Windows paths survive; an unbalanced quote falls back to spaces.
+    """
+    import shlex
+    try:
+        return [t.strip('"').strip("'") for t in shlex.split(cmd, posix=False)]
+    except ValueError:
+        return cmd.replace('"', " ").replace("'", " ").split()
+
+
 def script_tokens(cmd: str) -> list[str]:
     """Pull path-like arguments out of a shell-ish command string."""
     out = []
-    for tok in cmd.replace('"', " ").replace("'", " ").split():
+    for tok in split_command(cmd):
         if tok.endswith(SCRIPT_SUFFIXES) or tok.startswith(("/", "~", "./")):
             out.append(tok)
     return out
@@ -100,7 +129,12 @@ def check_hooks(blob: dict, source: str, plugin_root: Path | None,
                 cmd = h.get("command", "")
                 targets: list[tuple[str, bool]] = []
                 # the interpreter itself — a bare name here IS resolved on PATH
-                first = expand(cmd, plugin_root).split()[0] if cmd.split() else ""
+                # A command that IS an existing file is one program path, even with spaces
+                # ("C:\Program Files\...\python.exe" unquoted on the PC); otherwise it is a
+                # command line, e.g. "/usr/bin/env python3" with the script in `args`.
+                whole = expand(cmd, plugin_root).strip()
+                parts = [whole] if whole and Path(whole).is_file() else split_command(whole)
+                first = parts[0].strip() if parts else ""
                 if first:
                     targets.append((first, True))
                 # explicit args — paths only; subcommands are skipped by resolve()
@@ -120,6 +154,34 @@ def check_hooks(blob: dict, source: str, plugin_root: Path | None,
                             f"{event:<18} {source}\n"
                             f"    MISSING: {how}\n"
                             f"    command: {cmd[:110]}")
+
+
+def autogit_problems(hooks: dict) -> list[str]:
+    """autogit auto-commits and pushes from every session (disarmed under RA-7038)."""
+    found = [f"{event}: {h.get('command', '')[:80]}"
+             for event, entries in (hooks or {}).items() if isinstance(entries, list)
+             for entry in entries for h in entry.get("hooks", []) or []
+             if "autogit" in str(h.get("command", "")) + " ".join(map(str, h.get("args", []) or []))]
+    return [f"DRIFT autogit hook registered — {f}" for f in found]
+
+
+def checkout_problem(repo: Path, git=subprocess.run) -> str:
+    """~/.claude must be on main and not behind the origin/main it last fetched."""
+    def out(*args: str) -> str:
+        done = git(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+        return done.stdout.strip() if done.returncode == 0 else ""
+    branch = out("branch", "--show-current")
+    if not branch:
+        return ""  # not a git checkout here: nothing to compare
+    if branch != "main":
+        return f"DRIFT {repo} is on branch {branch}, not main"
+    behind = out("rev-list", "--count", "HEAD..origin/main")
+    return f"DRIFT {repo} is {behind} commit(s) behind origin/main" if behind not in ("", "0") else ""
+
+
+def drift_problems(hooks: dict) -> list[str]:
+    checkout = checkout_problem(CLAUDE)
+    return autogit_problems(hooks) + ([checkout] if checkout else [])
 
 
 def main() -> int:
@@ -150,6 +212,7 @@ def main() -> int:
             check_hooks(blob.get("hooks", blob), f"plugin {key}", root,
                         problems, checked)
 
+    drift = drift_problems(data.get("hooks", {}))
     ok_count = sum(1 for *_x, ok in checked if ok)
     print(f"resolved {ok_count}/{len(checked)} registered hook commands")
     for n in notes:
@@ -162,9 +225,16 @@ def main() -> int:
               f"nothing is printed.\n")
         for p in problems:
             print(p + "\n")
+        for d in drift:
+            print("  " + d)
         return 1
 
-    print("every registered hook command resolves on this machine")
+    if drift:
+        print(f"\nMACHINE DRIFT — {len(drift)} finding(s):")
+        for d in drift:
+            print("  " + d)
+        return 1
+    print("every registered hook command resolves on this machine; no drift")
     return 0
 
 
@@ -204,6 +274,7 @@ def self_test() -> int:
                 failures.append(label)
             print(f"{mark}  {label}")
 
+    failures += drift_self_test()
     if failures:
         print("\nself-test FAILED — this checker cannot be trusted to report a "
               "missing hook:")
@@ -212,6 +283,40 @@ def self_test() -> int:
         return 1
     print("\nself-test: all controls held")
     return 0
+
+
+def drift_self_test() -> list[str]:
+    """Each drift check, planted both ways (RA-7802)."""
+    import subprocess as sp
+    import tempfile
+    failures = []
+
+    def fake_git(branch: str, behind: str = "0"):
+        def run(cmd, **_):
+            out = {"--show-current": branch, "--count": behind}
+            key = next((k for k in out if k in cmd), "")
+            return sp.CompletedProcess(cmd, 0 if out.get(key) else 1, stdout=out.get(key, ""))
+        return run
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        autogit = {"Stop": [{"hooks": [{"command": "cd x && autogit ship"}]}]}
+        cases = [
+            ("an autogit hook is drift", bool(autogit_problems(autogit)), True),
+            ("no autogit hook is not drift", bool(autogit_problems({"Stop": []})), False),
+            ("a side branch is drift", bool(checkout_problem(td, fake_git("feat/x"))), True),
+            ("main but behind is drift", bool(checkout_problem(td, fake_git("main", "3"))), True),
+            ("main and current is not drift", bool(checkout_problem(td, fake_git("main", "0"))), False),
+            ("no git checkout here is not drift", bool(checkout_problem(td, fake_git(""))), False),
+            ("a quoted path with spaces stays whole",
+             split_command('"C:\\Program Files\\node.exe" "C:\\Users\\A B\\hook.js" run')
+             == ["C:\\Program Files\\node.exe", "C:\\Users\\A B\\hook.js", "run"], True),
+        ]
+    for label, got, want in cases:
+        print(f"{'ok  ' if got == want else 'FAIL'}  {label}")
+        if got != want:
+            failures.append(label)
+    return failures
 
 
 if __name__ == "__main__":

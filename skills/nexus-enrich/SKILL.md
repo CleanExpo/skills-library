@@ -1,6 +1,6 @@
 ---
 name: nexus-enrich
-description: Take a list of entities — companies, people, domains, products, leads — and fill in requested fields for each one from the web, returning a table with a source per cell and blanks where nothing was found. The estate's replacement for a metered list-building or enrichment API. Use when the user says "enrich this list", "fill in the details for", "find the emails/ABNs/employee counts for", "build me a table of", "who are the competitors and their pricing", or supplies a CSV, spreadsheet or list needing columns completed.
+description: "Take a list of entities (companies, people, domains, products, leads) and fill in the requested fields for each from the web, returning a table with a source per cell and a blank where nothing was found. The estate's replacement for a metered list-building or enrichment API. Use when handed a CSV, spreadsheet or list that needs columns completed."
 ---
 
 # Nexus Enrich

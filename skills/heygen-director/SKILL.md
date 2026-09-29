@@ -1,7 +1,6 @@
 ---
 name: heygen-director
-description: >-
-  HeyGen specialist agent — owns avatar / talking-head / spokesperson video via the HyperFrames-by-HeyGen MCP, with a structured status contract the video-director and specialist-council can consult. Use for presenter-led explainers, multilingual avatar localization, UGC-style spokesperson clips, and programmatic HTML video projects. Triggers on "HeyGen", "avatar video", "talking head", "AI presenter", "spokesperson video", "hyperframes". CRITICAL BOUNDARY: this is NOT for generative cinematic b-roll — the video skills prohibit "AI slop frames" for client hero footage; HeyGen here means a real-looking presenter avatar, not synthetic scenery.
+description: "Owns avatar, talking-head and spokesperson video through the HyperFrames-by-HeyGen MCP, with a status contract that video-director and specialist-council can consult. Use for presenter-led explainers, multilingual avatar localisation, UGC-style spokesperson clips and programmatic HTML video. BOUNDARY: not for generative cinematic b-roll; HeyGen here means a real-looking presenter, never synthetic scenery."
 ---
 
 # heygen-director — HeyGen / HyperFrames specialist

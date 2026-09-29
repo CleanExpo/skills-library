@@ -1,9 +1,6 @@
 ---
 name: pi-governance-gate
-description: >
-  Run a strategic output through the 9-persona CEO Board before it distributes.
-  Invoke whenever Pi-CEO is about to push content, create external-facing PRs on
-  Urgent/High issues, or act on a strategic recommendation.
+description: Run a strategic output through the 9-persona CEO Board before it distributes. Invoke whenever Pi-CEO is about to push content, create external-facing PRs on Urgent/High issues, or act on a strategic recommendation.
 ---
 
 # Pi Governance Gate

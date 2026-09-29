@@ -1,6 +1,6 @@
 ---
 name: nexus-recall
-description: The estate's wiki-first recall gate. Before answering, researching, or planning ANY task, deterministically pull grounding from the 2nd-Brain wiki via brain.js — score every estate index (vault OKF + MEMORY.md + skills index) without opening files, open the single best-matching section, and ground the answer in it before reaching outward. Global and reusable; the read-gate counterpart to nexus-copywriter. Fable-5 calibrated — cheap deterministic recall first (low effort), evidence-tagged, context-lean (one section, never a whole-vault dump). Triggers on any question, research request, "what do we know about", "have we decided", "is there prior context", or the start of any plan/spec/decision. Nexus G2 runs it as the deterministic wiki-mine.
+description: "The wiki-first recall gate. Before answering, researching or planning any task, pull grounding from the 2nd-Brain wiki via brain.js: score every estate index (vault OKF, MEMORY.md, skills index) without opening files, open the single best-matching section, and ground the answer in it before reaching outward. Cheap and deterministic first, evidence-tagged, one section never a vault dump. The read-gate counterpart to nexus-copywriter; Nexus G2 runs it as the wiki-mine."
 disable-model-invocation: false
 allowed-tools: Bash, Read, Grep, Glob
 ---

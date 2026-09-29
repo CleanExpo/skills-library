@@ -1,11 +1,6 @@
 ---
 name: mac-mini-external-storage
-description: >
-  Mac Mini only. Use when writing models, caches, worktrees, TMP, Docker data,
-  Ollama, HuggingFace, Codex runtime, or any large artifact on Phills-Mac-mini,
-  or when Macintosh HD / internal Data is full, or when relocating files onto
-  Storage Unit. Do not invoke on other machines unless /Volumes/Storage Unit
-  with UUID 26197317-E479-4856-A823-11F9999EC1CD is mounted.
+description: Mac Mini only. Use when writing models, caches, worktrees, TMP, Docker data, Ollama, HuggingFace, Codex runtime, or any large artifact on Phills-Mac-mini, or when Macintosh HD / internal Data is full, or when relocating files onto Storage Unit. Do not invoke on other machines unless /Volumes/Storage Unit with UUID 26197317-E479-4856-A823-11F9999EC1CD is mounted.
 ---
 
 # Mac Mini external storage lock

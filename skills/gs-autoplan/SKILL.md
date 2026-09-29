@@ -1,15 +1,6 @@
 ---
 name: gs-autoplan
-description: |
-  Auto-review pipeline — reads the full /gs-plan-ceo-review and /gs-plan-eng-review
-  skills from disk and runs them sequentially (CEO then Eng) with auto-decisions using
-  6 decision principles. Surfaces taste decisions (close approaches, borderline scope,
-  outside-review disagreements) and user challenges at one final approval gate. One
-  command, fully reviewed plan out. Use when asked to "auto review", "autoplan",
-  "auto plan", "run all reviews", "automatic review pipeline", "review this plan
-  automatically", or "make the decisions for me". Proactively suggest when the user has
-  a plan file and wants the full review gauntlet without answering 15-30 intermediate
-  questions.
+description: Auto-review pipeline — reads the full /gs-plan-ceo-review and /gs-plan-eng-review skills from disk and runs them sequentially (CEO then Eng) with auto-decisions using 6 decision principles. Surfaces taste decisions (close approaches, borderline scope, outside-review disagreements) and user challenges at one final approval gate. One command, fully reviewed plan out. Use when asked to "auto review", "autoplan", "auto plan", "run all reviews", "automatic review pipeline", "review this plan automatically", or "make the decisions for me". Proactively suggest when the user has a plan file and wants the full review gauntlet without answering 15-30 intermediate questions.
 allowed-tools:
   - Bash
   - Read

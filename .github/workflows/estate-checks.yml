@@ -165,6 +165,15 @@ jobs:
       - name: Every skill has exactly one home
         run: python3 scripts/check-skill-homes.py
 
+      # FRESHNESS (plan step 6, 29/09/2026). A skill naming a model its provider has shut down
+      # tells an agent to call something that no longer answers. scripts/retired-models.txt is
+      # copied from each provider's deprecations page, one source URL per line.
+      - name: Skill freshness self-test (prove the check can fail)
+        run: python3 scripts/check-skill-freshness.py --self-test
+
+      - name: No skill names a retired model unless declared
+        run: python3 scripts/check-skill-freshness.py
+
       - name: Manifest coverage self-test (prove the check can fail)
         run: python3 scripts/run-estate-checks.py --self-test
 

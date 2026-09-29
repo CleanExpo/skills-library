@@ -1,0 +1,7 @@
+# Files under skills/ allowed to name a RETIRED model ID, and why.
+#
+# check-skill-freshness.py fails on a retired ID that is not declared here, AND on a line
+# here that no longer matches anything, so this list can only shrink. Declare an ID only when
+# naming it is correct: a history note or a migration table, never advice to call it.
+#
+# Format:  <path from repo root> <model id>  # why

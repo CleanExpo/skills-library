@@ -28,6 +28,14 @@ Place in the command chain — do not merge these responsibilities:
 `/spm` is not a builder. It is the Senior Project Manager that produces the best possible
 spec before the builder (`/goal`) starts.
 
+## Unite-Group Nexus North Star
+
+For Unite-Group work, read the founder-approved [Built for the Hard Day](https://github.com/CleanExpo/Pi-Dev-Ops/blob/main/docs/governance/NEXUS-NORTH-STAR.md) at its current revision. In Pi-Dev-Ops, prefer the checked-out `docs/governance/NEXUS-NORTH-STAR.md`; elsewhere use the connected repository or the [Nexus initiative document](https://linear.app/unite-group/document/nexus-north-star-built-for-the-hard-day-founder-approved-827c5aa7118b). Record the source and revision in spec §2. If unavailable, mark North Star fit `UNVERIFIED` and do not invent an alignment score.
+
+In spec §§4, 8, 9, 15, and the goal command, state which customer, team, partner, or truthful-delivery promise the work serves. Challenge the hard-day failure case: bad news, disagreement, weak evidence, cash/capacity stress, or a failed release. Include a short **decision card** with impact, current evidence and unknowns, options, dissent, accountable owner, authority boundary, and next check. Show the founder five answers: where we are, what matters now, what is hard, what needs a decision, and what is truly shipped. An unobserved state stays `unknown`.
+
+This is a purpose and evidence lens, not a new lifecycle or approval. Preserve the repo's existing judge, Board, Waterline, human and release gates. Do not score people's loyalty, private relationships, or health. UNI-2432 and UNI-2427 still govern the unresolved constitutional mechanics.
+
 ## Fast lane — component spec micro-pattern
 
 The full 19-section spec is the default. For a single component or tightly-scoped
@@ -42,6 +50,7 @@ the full spec. Still `No spec. No build.` — it produces the micro-spec, not th
 
 1. Understand the user request (`$ARGUMENTS`; if empty, ask what to plan).
 2. Inspect current project state (read-only: `git branch`/`status`/`log`/`diff`, README, CLAUDE.md, AGENTS.md, `.judge/`, `.session-handoff/`, `.resume-from-handoff/`, `.spm/`, `skills/`, `scripts/`, `tests/`, `.harness/`, relevant `app/`/`dashboard/`/`mcp/`/`src/`).
+2a. For Unite-Group work, load the versioned Nexus North Star above and identify the specific promise and hard-day scenario before rating or recommending.
 3. Review existing capabilities (do not rebuild what exists).
 4. Apply 15+ year specialist perspectives (see `references/agent-board.md`): Product Manager, Software Architect, UX/UI Reviewer, Security Reviewer, QA/Test Lead, Devil's Advocate / Judge. Use subagents where helpful.
 5. Apply judge-style pushback (score out of 100; REJECT / REDUCE SCOPE / APPROVE EXPERIMENT / APPROVE BUILD). **Hard line: APPROVE BUILD requires a real 100/100 — every mandatory criterion satisfied. Below 100 is never a build authorisation; iterate to a real 100 or report the honest ceiling.**

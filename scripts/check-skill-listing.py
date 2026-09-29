@@ -86,6 +86,20 @@ def split_cells(line: str) -> list[str]:
     return [c.replace("\0", "|").strip() for c in line.replace("\\|", "\0").split("|")]
 
 
+def routed_names(index_md: Path) -> list[str]:
+    """Every backticked name in every table row's skill cell. A row can route several
+    skills (`x` · `y`), and a name in any position must exist, not only the first."""
+    names = []
+    if not index_md.exists():
+        return names
+    for line in index_md.read_text(encoding="utf-8").split("\n"):
+        cells = split_cells(line)
+        if len(cells) < 4 or cells[1].startswith("Intent") or cells[1].startswith("---"):
+            continue
+        names.extend(m.group(1) for m in NAME_RE.finditer(cells[2]))
+    return names
+
+
 def router_rows(index_md: Path) -> list[str]:
     """Canonical (first backticked) name of every table row."""
     names = []
@@ -119,7 +133,7 @@ def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[s
     notes: list[str] = []
     upstream = vendored(manifest) if manifest else {}
     entry_points = set(router_rows(skills / "index.md")) | GATES
-    for name in router_rows(skills / "index.md"):
+    for name in dict.fromkeys(routed_names(skills / "index.md")):
         if not (skills / name / "SKILL.md").exists() and name in CANONICAL_ELSEWHERE:
             notes.append(f"CANONICAL-ELSEWHERE {name}: linked from {CANONICAL_ELSEWHERE[name]}, not tracked here")
         elif not (skills / name / "SKILL.md").exists():
@@ -163,12 +177,13 @@ def selftest() -> int:
         mk("piped-entry", "---\nname: piped-entry\ndescription: " + ("word " * 120).strip() + "\n---")
         (skills / "index.md").write_text(
             '| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "v" | `long-vendored` |\n'
-            '| "/p audit\\|critique\\|polish" / "make it bolder" | `piped-entry` |\n| "y" | `ghost` |\n| "z" | `senior-harness` |\n')
+            '| "/p audit\\|critique\\|polish" / "make it bolder" | `piped-entry` |\n| "y" | `ghost` |\n| "z" | `senior-harness` |\n'
+            '| "w" · /ghost-second | `good` · `ghost-second` |\n')
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
-        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING"]
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING"]
         if classes != want:
             print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
             return 1

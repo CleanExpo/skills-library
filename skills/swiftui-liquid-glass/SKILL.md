@@ -1,10 +1,6 @@
 ---
 name: swiftui-liquid-glass
-description: >-
-  Implement, review, and refactor SwiftUI features using the iOS 26+ Liquid Glass
-  API. Use when adopting Liquid Glass in new UI, converting existing surfaces to
-  glass, reviewing glass usage for correctness, or fixing common Liquid Glass
-  pitfalls (custom blur stacks, scroll views, button shapes, bottom bars).
+description: Implement, review, and refactor SwiftUI features using the iOS 26+ Liquid Glass API. Use when adopting Liquid Glass in new UI, converting existing surfaces to glass, reviewing glass usage for correctness, or fixing common Liquid Glass pitfalls (custom blur stacks, scroll views, button shapes, bottom bars).
 ---
 
 # SwiftUI Liquid Glass

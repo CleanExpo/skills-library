@@ -37,6 +37,10 @@ import tempfile
 from pathlib import Path
 
 CAP = 500
+# Routed skills whose one canonical home is another repo, linked in per machine and
+# gitignored here on purpose. senior-harness: founder ruling 26/08/2026, .gitignore records
+# why a tracked copy would run every tool call ungoverned. Noted, never failed.
+CANONICAL_ELSEWHERE = {"senior-harness": "Pi-Dev-Ops skills/senior-harness"}
 SKIP_DIRS = {"deprecated", "in-progress", "personal", "node_modules", ".git"}
 GATES = {
     "merge-gate", "task-completion-gate", "dead-checks", "supabase-write-gate",
@@ -116,7 +120,9 @@ def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[s
     upstream = vendored(manifest) if manifest else {}
     entry_points = set(router_rows(skills / "index.md")) | GATES
     for name in router_rows(skills / "index.md"):
-        if not (skills / name / "SKILL.md").exists():
+        if not (skills / name / "SKILL.md").exists() and name in CANONICAL_ELSEWHERE:
+            notes.append(f"CANONICAL-ELSEWHERE {name}: linked from {CANONICAL_ELSEWHERE[name]}, not tracked here")
+        elif not (skills / name / "SKILL.md").exists():
             findings.append(f"ROW-CANONICAL-MISSING {name}: index.md routes to a skill that is not in skills/")
     for d in sorted(skills.iterdir()):
         if d.name in SKIP_DIRS or d.is_symlink() or not d.is_dir():
@@ -157,7 +163,7 @@ def selftest() -> int:
         mk("piped-entry", "---\nname: piped-entry\ndescription: " + ("word " * 120).strip() + "\n---")
         (skills / "index.md").write_text(
             '| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "v" | `long-vendored` |\n'
-            '| "/p audit\\|critique\\|polish" / "make it bolder" | `piped-entry` |\n| "y" | `ghost` |\n')
+            '| "/p audit\\|critique\\|polish" / "make it bolder" | `piped-entry` |\n| "y" | `ghost` |\n| "z" | `senior-harness` |\n')
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
@@ -172,8 +178,8 @@ def selftest() -> int:
         if any("good" in g for g in got):
             print("SELFTEST FAIL: the clean skill was flagged")
             return 1
-        if [n.split(" ")[1].rstrip(":") for n in notes] != ["long-vendored"]:
-            print(f"SELFTEST FAIL: expected one VENDORED-OVER-CAP note for long-vendored, got {notes}")
+        if sorted(n.split(" ")[1].rstrip(":") for n in notes) != ["long-vendored", "senior-harness"]:
+            print(f"SELFTEST FAIL: expected notes for long-vendored and senior-harness only, got {notes}")
             return 1
         print("SELFTEST OK: 4 planted offenders fired, the clean skill did not, the vendored one was noted not failed")
         return 0

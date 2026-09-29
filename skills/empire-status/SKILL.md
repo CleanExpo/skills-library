@@ -1,9 +1,6 @@
 ---
 name: empire-status
-description: >
-  Instant empire status snapshot. Queries Pi-CEO, Supabase, Linear, and Hermes
-  to produce a 30-second executive briefing on the state of all 6 businesses.
-  Use anytime to get a pulse check. Model: llama-3.3-70b (free — routine query).
+description: "Instant empire status snapshot. Queries Pi-CEO, Supabase, Linear, and Hermes to produce a 30-second executive briefing on the state of all 6 businesses. Use anytime to get a pulse check. Model: llama-3.3-70b (free — routine query)."
 allowed-tools: Bash, WebFetch
 model: meta-llama/llama-3.3-70b-instruct
 ---

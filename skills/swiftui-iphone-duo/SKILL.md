@@ -1,11 +1,6 @@
 ---
 name: swiftui-iphone-duo
-description: >-
-  Adapts and reviews SwiftUI apps for iPhone Duo and continuously changing
-  window sizes. Use when supporting the foldable iPhone Duo, hinge or fold
-  layout, ArrangementView, reserved regions, scene accessories, outer or inner
-  display, NavigationSplitView, adaptive TabView, ViewThatFits, AnyLayout, or
-  when replacing UIDevice / UIScreen / idiom / orientation layout branches.
+description: Adapts and reviews SwiftUI apps for iPhone Duo and continuously changing window sizes. Use when supporting the foldable iPhone Duo, hinge or fold layout, ArrangementView, reserved regions, scene accessories, outer or inner display, NavigationSplitView, adaptive TabView, ViewThatFits, AnyLayout, or when replacing UIDevice / UIScreen / idiom / orientation layout branches.
 ---
 
 # SwiftUI iPhone Duo

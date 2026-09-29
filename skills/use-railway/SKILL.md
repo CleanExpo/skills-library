@@ -1,13 +1,6 @@
 ---
 name: use-railway
-description: >
-  Operate Railway infrastructure: create projects, provision services and
-  databases, manage object storage buckets, deploy code, configure environments
-  and variables, manage domains, troubleshoot failures, check status and metrics,
-  set up Railway agent tooling, and query Railway docs. Use this skill whenever
-  the user mentions Railway, deployments, services, environments, buckets,
-  object storage, build failures, agent setup, MCP, or infrastructure operations,
-  even if they don't say "Railway" explicitly.
+description: "Operate Railway infrastructure: create projects, provision services and databases, manage object storage buckets, deploy code, configure environments and variables, manage domains, troubleshoot failures, check status and metrics, set up Railway agent tooling, and query Railway docs. Use this skill whenever the user mentions Railway, deployments, services, environments, buckets, object storage, build failures, agent setup, MCP, or infrastructure operations, even if they don't say \"Railway\" explicitly."
 allowed-tools: Bash(railway:*), Bash(which:*), Bash(command:*), Bash(npm:*), Bash(npx:*), Bash(curl:*), Bash(python3:*)
 ---
 

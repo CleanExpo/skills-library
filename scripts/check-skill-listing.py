@@ -93,40 +93,41 @@ def split_cells(line: str) -> list[str]:
     return [c.replace("\0", "|").strip() for c in line.replace("\\|", "\0").split("|")]
 
 
-def malformed_rows(index_md: Path) -> list[str]:
-    """Lines between the table header and the first blank line that are not `| a | b |`."""
-    bad = []
+def table_body(index_md: Path) -> tuple[list[str], bool]:
+    """The ONE reading of the router table every check uses: the header is the first
+    `| Intent` line only, the delimiter is exempt only straight after it, and every later
+    line up to the first blank line is a body row. Returns (body, delimiter_present).
+    Rows that merely start like the header or the delimiter are body rows (round-7 and
+    round-9 reviewer findings, 29/09/2026)."""
     if not index_md.exists():
-        return bad
-    in_table = False
-    after_header = False
-    for line in index_md.read_text(encoding="utf-8").split("\n"):
-        if not in_table:
-            in_table = after_header = line.startswith("| Intent")
-            continue
+        return [], True
+    lines = index_md.read_text(encoding="utf-8").split("\n")
+    start = next((i for i, line in enumerate(lines) if line.startswith("| Intent")), None)
+    if start is None:
+        return [], True
+    has_delim = start + 1 < len(lines) and bool(SEPARATOR_RE.match(lines[start + 1].strip()))
+    body = []
+    for line in lines[start + (2 if has_delim else 1):]:
         if not line.strip():
             break
-        # The delimiter is exempt only as the exact row straight after the header; a data
-        # row that merely starts "|---" is not (round-7 reviewer finding, 29/09/2026).
-        if after_header and SEPARATOR_RE.match(line.strip()):
-            after_header = False
-            continue
-        after_header = False
-        if not (line.startswith("| ") and line.rstrip().endswith("|") and len(split_cells(line)) >= 4):
-            bad.append(line.strip())
-    return bad
+        body.append(line)
+    return body, has_delim
+
+
+def malformed_rows(index_md: Path) -> list[str]:
+    """Body lines that are not a canonical `| intent | skill |` row, plus a missing delimiter."""
+    body, has_delim = table_body(index_md)
+    bad = [] if has_delim else ["<no table delimiter after the header>"]
+    return bad + [line.strip() for line in body
+                  if not (line.startswith("| ") and line.rstrip().endswith("|") and len(split_cells(line)) >= 4)]
 
 
 def unnamed_rows(index_md: Path) -> list[str]:
     """Table body rows whose skill cell, or any " · " group of it, has no backticked name."""
     bad = []
-    if not index_md.exists():
-        return bad
-    for line in index_md.read_text(encoding="utf-8").split("\n"):
+    for line in table_body(index_md)[0]:
         cells = split_cells(line)
-        if len(cells) < 4 or cells[1].startswith("Intent") or cells[1].startswith("---"):
-            continue
-        if not all(NAME_RE.search(g) for g in cells[2].split(" · ")):
+        if len(cells) >= 4 and not all(NAME_RE.search(g) for g in cells[2].split(" · ")):
             bad.append(line.strip())
     return bad
 
@@ -135,13 +136,10 @@ def routed_names(index_md: Path) -> list[str]:
     """Every backticked name in every table row's skill cell. A row can route several
     skills (`x` · `y`), and a name in any position must exist, not only the first."""
     names = []
-    if not index_md.exists():
-        return names
-    for line in index_md.read_text(encoding="utf-8").split("\n"):
+    for line in table_body(index_md)[0]:
         cells = split_cells(line)
-        if len(cells) < 4 or cells[1].startswith("Intent") or cells[1].startswith("---"):
-            continue
-        names.extend(m.group(1) for m in NAME_RE.finditer(cells[2]))
+        if len(cells) >= 4:
+            names.extend(m.group(1) for m in NAME_RE.finditer(cells[2]))
     return names
 
 
@@ -218,12 +216,13 @@ def selftest() -> int:
             '| "s" · "t" | `good` · `long-second` |\n'
             '| "u" | plain-name |\n'
             '"pipeless" | `ghost-pipe`\n'
-            '|--- "sep-prefixed" | `ghost-sep` |\n')
+            '|--- "sep-prefixed" | `ghost-sep` |\n'
+            '| Intent-looking data row | `ghost-intent` |\n')
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
-        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-MALFORMED", "ROW-NO-SKILL"]
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-MALFORMED", "ROW-NO-SKILL"]
         if classes != want:
             print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
             return 1

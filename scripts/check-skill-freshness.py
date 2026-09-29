@@ -94,9 +94,11 @@ def check(root: Path, today: dt.date) -> tuple[list[str], list[str]]:
     found = scan(root / "skills", ids)
     warnings = []
     for rel, mid in sorted(found):
+        if (rel, mid) in declared:
+            continue
         if ids[mid] > today:
             warnings.append(f"{rel}: {mid} shuts down {ids[mid]:%d/%m/%Y}")
-        elif (rel, mid) not in declared:
+        else:
             errors.append(f"{rel}: names {mid}, retired {ids[mid]:%d/%m/%Y}")
     errors += [f"manifest declares {rel} {mid} but it is no longer there: delete the line"
                for rel, mid in sorted(declared - found)]
@@ -138,6 +140,10 @@ def self_test() -> int:
         errors, warnings = check(root, today)
         expect("an announced shutdown only warns before its date", not errors and len(warnings) == 1)
         expect("and fails on its date", any("names gpt-4" in e for e in check(root, dt.date(2026, 10, 23))[0]))
+        (root / "scripts" / MANIFEST.name).write_text("skills/a/SKILL.md gpt-4  # a variable, not the model\n")
+        expect("a declared entry is silent before and after its date",
+               check(root, today) == ([], []) and check(root, dt.date(2026, 10, 23)) == ([], []))
+        (root / "scripts" / MANIFEST.name).write_text("")
         (root / "scripts" / RETIRED.name).write_text("old-1  # gone\n")
         expect("a retired line with no date or source fails", any("retired dd" in e for e in check(root, today)[0]))
     return 1 if failed else 0

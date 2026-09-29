@@ -5,3 +5,6 @@
 # naming it is correct: a history note or a migration table, never advice to call it.
 #
 # Format:  <path from repo root> <model id>  # why
+
+skills/archify/renderers/shared/geometry.mjs o1  # a JavaScript orientation variable in segment intersection, not the OpenAI model
+skills/archify/scripts/check-render-output.mjs o1  # the same orientation variable (o1..o4), not the OpenAI model

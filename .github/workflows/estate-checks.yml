@@ -157,6 +157,14 @@ jobs:
       - name: Every skill exists on every machine that clones this repo
         run: python3 scripts/check-skill-portability.py
 
+      # ONE HOME PER SKILL (founder ruling 29/09/2026). skills/HOMES.json is generated
+      # from vendored-skills.txt; Pi-Dev-Ops reads it to know which names it may carry.
+      - name: Skill homes self-test (prove the check can fail)
+        run: python3 scripts/check-skill-homes.py --self-test
+
+      - name: Every skill has exactly one home
+        run: python3 scripts/check-skill-homes.py
+
       - name: Manifest coverage self-test (prove the check can fail)
         run: python3 scripts/run-estate-checks.py --self-test
 

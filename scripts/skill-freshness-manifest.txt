@@ -2,9 +2,17 @@
 #
 # check-skill-freshness.py fails on a retired ID that is not declared here, AND on a line
 # here that no longer matches anything, so this list can only shrink. Declare an ID only when
-# naming it is correct: a history note or a migration table, never advice to call it.
+# naming it is correct: a history note, a migration table, a variable that only looks like an ID,
+# or a vendored file that cannot be edited here and whose skill carries an override. Never
+# declare advice to call a retired model in a file you can edit.
 #
 # Format:  <path from repo root> <model id>  # why
 
 skills/archify/renderers/shared/geometry.mjs o1  # a JavaScript orientation variable in segment intersection, not the OpenAI model
 skills/archify/scripts/check-render-output.mjs o1  # the same orientation variable (o1..o4), not the OpenAI model
+skills/nexus-scientific/library/gget/SKILL.md gpt-3.5-turbo  # vendored verbatim (library/ is not edited); documents gget's upstream default; nexus-scientific/SKILL.md says to pass a current model
+skills/nexus-scientific/library/gget/references/database_info.md gpt-3.5-turbo  # vendored verbatim; documents gget's upstream default; override in nexus-scientific/SKILL.md
+skills/nexus-scientific/library/gget/references/module_reference.md gpt-3.5-turbo  # vendored verbatim; gget parameter-table default; override in nexus-scientific/SKILL.md
+skills/nexus-scientific/library/hypogenic/references/config_template.yaml gpt-3.5-turbo  # vendored verbatim; example in a config template; override in nexus-scientific/SKILL.md
+skills/nexus-scientific/library/hypogenic/references/config_template.yaml gpt-4  # vendored verbatim; example in a config template; override in nexus-scientific/SKILL.md
+skills/nexus-scientific/library/modal/references/functions.md gpt-4  # vendored verbatim; example Worker model; override in nexus-scientific/SKILL.md

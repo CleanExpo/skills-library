@@ -106,3 +106,13 @@ The sub-skills are third-party. Estate doctrine wins on conflict:
 
 Sub-skills are vendored **verbatim**. Do not edit anything under `library/` — a
 refresh overwrites it. Estate-specific behaviour belongs in this file.
+
+## Retired model names in sub-skills
+
+Some sub-skills show an OpenAI model as a default or example, and OpenAI has retired or
+scheduled the shutdown of some of those models. Current cases: gget `openai`, hypogenic
+`config_template.yaml`, modal `functions.md`. The full list is `scripts/retired-models.txt`
+in skills-library. Before you run code that sets a model, check the name against that list.
+If it is on the list, pass a current model explicitly. Never rely on a tool's default model
+name. These files are declared in `scripts/skill-freshness-manifest.txt` because `library/`
+cannot be edited here.

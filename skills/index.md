@@ -37,7 +37,7 @@ Always loaded; keep ≤60 lines. Intent → canonical entry point; the entry poi
 | "campaign" / "GTM" / "positioning" · "write/draft copy" / "post" / any public-facing words | `marketing-orchestrator` · `nexus-copywriter` |
 | "SEO" / "keyword research" / "backlinks" · "GEO" / "AI search visibility" · "E-E-A-T" | `seo` · `geo-optimization` · `eeat` |
 | "build me a deck / poster / page / prototype" from a short prompt · "AI website" / "GBP to site" | `creative-director` · `ai-website` |
-| before any UI build / "Mobbin" · "/impeccable" de-slop a frontend · "SwiftUI" / "Liquid Glass" / foldable | `mobbin-ui-patterns` · `impeccable` · `swiftui-liquid-glass` · `swiftui-iphone-duo` |
+| before any UI build / "Mobbin" · "/impeccable" de-slop a frontend · "SwiftUI" / "Liquid Glass" · foldable | `mobbin-ui-patterns` · `impeccable` · `swiftui-liquid-glass` · `swiftui-iphone-duo` |
 | "send invoice" / "stripe link" · "onboard {client}" · "SOW" / "draft scope" | `stripe-milestone-invoice` · `client-portal-provision` · `sow-draft` |
 | "deploy" / "CI/CD" / "LaunchAgent" · "scheduled task" / "cron job" · "production is down" | `curator-deployment` · `curator-scheduled-tasks` · `vercel-prod-debug` |
 | "use the fleet" / "use both machines" / "split the work" · "/crew" · "resume the agent" | `fleet-compute` · `crew` · `persistent-subagents` |

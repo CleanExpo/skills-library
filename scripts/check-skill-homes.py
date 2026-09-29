@@ -154,6 +154,11 @@ def check(root: Path) -> list[str]:
     want = expected(root)
     want_aliases, errors = identities(root)
     errors += declarations(root)[1]
+    # A folder name is an identity too (Pi-Dev-Ops's fallback), and macOS folds case: `foo` and
+    # `Foo` are one folder there. NAME_FORM is lower-case only, so holding every name to it means
+    # no two names can differ by case alone.
+    errors += [f"skills/{n}: folder name is not a plain {NAME_FORM.pattern} name"
+               for n in want if not NAME_FORM.fullmatch(n)]
     errors += [f"{n}: listed more than once, so it has two homes" for n in dupes]
     if aliases != want_aliases:
         errors.append(f"aliases in HOMES.json {aliases} differ from the skills' frontmatter names {want_aliases}")
@@ -251,6 +256,24 @@ def self_test() -> int:
         mine.write_text("---\ndescription: no name key\n---\n")
         write(root)
         expect("no name key falls back to the folder and passes", check(root) == [])
+        mine.write_text("---\nname: mine\n---\n")
+        write(root)
+
+        # Folder names are identities too, and macOS folds case (review round 4).
+        # `foo` + `Foo` cannot both exist on a case-insensitive disk, so plant a capitalised
+        # folder with no twin, and a name that differs from a folder only by case.
+        upper = root / "skills" / "Other"
+        upper.mkdir()
+        (upper / "SKILL.md").write_text("body only, no frontmatter\n")
+        write(root)
+        expect("a capitalised folder name fails", any("folder name is not a plain" in e for e in check(root)))
+        (upper / "SKILL.md").unlink()
+        upper.rmdir()
+        write(root)
+        mine.write_text("---\nname: MINE\n---\n")
+        write(root)
+        expect("a frontmatter name differing from a folder only by case fails",
+               any("not a plain" in e for e in check(root)))
         mine.write_text("---\nname: mine\n---\n")
         write(root)
 

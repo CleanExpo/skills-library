@@ -1,7 +1,6 @@
 ---
 name: spm
-description: >-
-  Senior Project Manager command (/spm). Use before implementation to turn a rough task, feature, bug, idea, ticket, PR, or repo area into a decision-grade spec.md — via read-only project inspection, a 15+ year specialist board, judge-style challenge, verification + stress-test planning, and goal-ready acceptance criteria. Read-only: produces the spec, never the build.
+description: "Senior Project Manager command (/spm). Use before implementation to turn a rough task, feature, bug, idea, ticket, PR, or repo area into a decision-grade spec.md — via read-only project inspection, a 15+ year specialist board, judge-style challenge, verification + stress-test planning, and goal-ready acceptance criteria. Read-only: produces the spec, never the build."
 argument-hint: "<task, feature, bug, idea, ticket, PR, repo area, or implementation request>"
 disable-model-invocation: true
 allowed-tools: Read, Grep, Glob, LS, Bash

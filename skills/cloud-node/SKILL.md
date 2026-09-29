@@ -1,12 +1,6 @@
 ---
 name: cloud-node
-description: >
-  How an ephemeral managed Claude Code container (claude.ai/code, the mobile and web app,
-  a GitHub Action) joins the estate as a first-class node instead of working blind. Use at
-  the start of any cloud session, when a cloud session needs work another machine must
-  finish, or when something present on every workstation appears to be missing. Triggers on
-  "am I in the estate", "why can't I see the skills", "run this on the mini", "hand this
-  off before the container dies".
+description: How an ephemeral managed Claude Code container (claude.ai/code, the mobile and web app, a GitHub Action) joins the estate as a first-class node instead of working blind. Use at the start of any cloud session, when a cloud session needs work another machine must finish, or when something present on every workstation appears to be missing. Triggers on "am I in the estate", "why can't I see the skills", "run this on the mini", "hand this off before the container dies".
 version: 1
 updated: 2026-08-31
 allowed-tools: Read, Grep, Glob, Bash

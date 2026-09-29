@@ -1,13 +1,6 @@
 ---
 name: decision-room-production
-description: >
-  Production bible for RestoreAssist "Decision Room" episodes — cinematic Remotion compositions
-  at senior production house quality. Use this skill whenever writing, designing, or rendering
-  any Decision Room episode. Covers the full stack: cold open philosophy, frame-precise timing
-  charts, per-act colour grading, kinetic typography, heartbeat emotional arc, real asset
-  pipeline (Playwright screenshots, code reveals, Linear ticket citations), sound design cues,
-  and the Remotion TSX patterns that encode all of it. Do NOT produce generic bullet-card
-  output. Every frame must be intentional.
+description: "Production bible for RestoreAssist \"Decision Room\" episodes — cinematic Remotion compositions at senior production house quality. Use this skill whenever writing, designing, or rendering any Decision Room episode. Covers the full stack: cold open philosophy, frame-precise timing charts, per-act colour grading, kinetic typography, heartbeat emotional arc, real asset pipeline (Playwright screenshots, code reveals, Linear ticket citations), sound design cues, and the Remotion TSX patterns that encode all of it. Do NOT produce generic bullet-card output. Every frame must be intentional."
 ---
 
 # Decision Room — Production Bible

@@ -1,11 +1,6 @@
 ---
 name: task-completion-gate
-description: >
-  Invoke before reporting a task "done", "complete", "fixed", "green", or "shipped" —
-  the final gate that blocks a completion claim unless a this-session tool result proves
-  the desired state was reached, tested, and left green. Prevents CASHE (incomplete /
-  untidy / false-result work): stale cache hits, partial summaries, unverified claims.
-  Model: inherits caller tier.
+description: "Invoke before reporting a task \"done\", \"complete\", \"fixed\", \"green\", or \"shipped\" — the final gate that blocks a completion claim unless a this-session tool result proves the desired state was reached, tested, and left green. Prevents CASHE (incomplete / untidy / false-result work): stale cache hits, partial summaries, unverified claims. Model: inherits caller tier."
 allowed-tools: Bash, Read, Grep, Glob
 ---
 

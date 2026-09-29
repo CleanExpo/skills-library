@@ -1,14 +1,6 @@
 ---
 name: curator-security
-description: >
-  Prevents the three recurring security failures distilled from portfolio
-  incidents across dr-nrpg, synthex, ccw-crm, and Pi-Dev-Ops: (1) secrets
-  exposed in tracked docs/runbooks/scripts, (2) environment variable
-  misreads in Vercel Next.js API routes causing silent auth failures, and
-  (3) CI breakage when hardcoded fallback secrets are removed without
-  pre-validating the env is populated. Run this gate before any PR that
-  touches .env files, API route handlers, secret references, or CI/CD
-  configuration.
+description: "Prevents the three recurring security failures distilled from portfolio incidents across dr-nrpg, synthex, ccw-crm, and Pi-Dev-Ops: (1) secrets exposed in tracked docs/runbooks/scripts, (2) environment variable misreads in Vercel Next.js API routes causing silent auth failures, and (3) CI breakage when hardcoded fallback secrets are removed without pre-validating the env is populated. Run this gate before any PR that touches .env files, API route handlers, secret references, or CI/CD configuration."
 owner_role: security-reviewer
 status: active
 ---

@@ -1,6 +1,6 @@
 ---
 name: nexus-viral
-description: Turns one idea into a hook-first, 9:16 short-form video and repurposes it into 8 platform-native cuts — YouTube (Shorts) and Instagram (Reels) first, then TikTok and the rest — grounded in live trend + competitor intelligence. Use when a brief mentions "viral", "short-form", "reel", "TikTok", "YouTube", "Shorts", "Instagram", "hook", "repurpose", "1 to 8", or "short video". Reads trend signals + brand voice; never generates blind. Delegates hooks/captions to nexus-copywriter, generates through the Synthex generative-video engine, and gates every publish through the Broadcast Grill. The YouTube cut anchors the set with Google/Bing-indexable search metadata.
+description: "Turn one idea into a hook-first 9:16 short-form video and repurpose it into 8 platform-native cuts, YouTube Shorts and Instagram Reels first, grounded in live trend and competitor intelligence. Reads trend signals and brand voice, never generates blind. Delegates hooks and captions to nexus-copywriter, generates through the Synthex video engine, and gates every publish through the Broadcast Grill. The YouTube cut carries the search metadata."
 disable-model-invocation: false
 allowed-tools: Read, Grep, Glob, Bash, WebFetch, WebSearch
 ---

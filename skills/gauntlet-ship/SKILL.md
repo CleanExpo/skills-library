@@ -1,6 +1,6 @@
 ---
 name: gauntlet-ship
-description: The gauntlet variant for getting a real product to market - grinds a ship backlog to live instead of grinding one surface against a competitor. The bar is a production-observable gate per item, not a taste comparison; selection is by ship-blocking rank, not by which surface is fun to polish; the exit is the gate passing in production, observed by an agent that did not build it. Dispatched by gauntlet-loop when the goal is "ship it" rather than "beat X". Triggers on "ship the backlog", "get X production ready", "grind the go-live list", "what's blocking launch and fix it".
+description: "The gauntlet for getting a real product to market: grinds a ship backlog to live instead of polishing one surface against a competitor. The bar is a production-observable gate per item, selection is by ship-blocking rank, and the exit is the gate passing in production, observed by an agent that did not build it. Dispatched by gauntlet-loop when the goal is 'ship it' rather than 'beat X'."
 ---
 
 # Gauntlet Ship

@@ -1,13 +1,6 @@
 ---
 name: seo
-description: >
-  Full SEO toolkit for Claude Code, powered by the DataForSEO API. Replaces the
-  data layer of an SEO agency: keyword research, competitor analysis, rank
-  tracking, backlink audits, technical site crawls, content gap analysis, and
-  client-ready PDF reports — all with real Google search data, not scraping.
-  Use when the user says "seo", "keyword research", "rank check", "backlinks",
-  "competitor analysis", "site audit", "content gap", "compare domains", or
-  passes a domain / URL / keyword for SEO analysis.
+description: "Full SEO toolkit powered by the DataForSEO API. Replaces the data layer of an SEO agency: keyword research, competitor analysis, rank tracking, backlink audits, technical site crawls, content gap analysis and client-ready PDF reports, all from real Google search data, not scraping. The entry point for any domain, URL or keyword handed over for SEO analysis; dispatches the seo-* sub-skills."
 allowed-tools: Read, Grep, Glob, Bash, WebFetch, Write, Agent
 ---
 

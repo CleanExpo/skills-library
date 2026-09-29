@@ -1,6 +1,6 @@
 ---
 name: control-design
-description: Use BEFORE writing or changing any check, test, gate, guard or assertion — while the control is being built. Answers ONE question, will this fire when the defect is present. Catches controls that cannot fail, negative controls that planted nothing, probes answered by a guard before they reach the subject, floors that cannot detect a relocation, and checks that enumerate documents while the surface is what those documents need. Triggers on "add a check", "write a test for", "gate this", "assert that", "guard against", or any first run of a new control. Secrets in fixtures, verifications and startup branches moved to credential-custody.
+description: "Use BEFORE writing or changing any check, test, gate, guard or assertion, while the control is being built. Answers one question: will this fire when the defect is present? Catches controls that cannot fail, negative controls that planted nothing, probes answered by a guard before they reach the subject, floors that cannot detect a relocation, and checks that enumerate documents when the surface is what those documents need. Secrets in fixtures belong to credential-custody."
 ---
 
 # Control Design — will this control fire when the defect is present?

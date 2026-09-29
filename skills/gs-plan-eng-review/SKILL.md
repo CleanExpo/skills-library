@@ -1,13 +1,6 @@
 ---
 name: gs-plan-eng-review
-description: |
-  Eng manager-mode plan review. Lock in the execution plan — architecture,
-  data flow, diagrams, edge cases, test coverage, performance. Walks through
-  issues interactively with opinionated recommendations. Use when asked to
-  "review the architecture", "engineering review", "eng plan review", "tech review",
-  "check the implementation plan" or "lock in the plan". Proactively suggest when the
-  user has a plan or design doc and is about to start coding — to catch architecture
-  issues before implementation. Reads the /gs-office-hours design doc when one exists.
+description: Eng manager-mode plan review. Lock in the execution plan — architecture, data flow, diagrams, edge cases, test coverage, performance. Walks through issues interactively with opinionated recommendations. Use when asked to "review the architecture", "engineering review", "eng plan review", "tech review", "check the implementation plan" or "lock in the plan". Proactively suggest when the user has a plan or design doc and is about to start coding — to catch architecture issues before implementation. Reads the /gs-office-hours design doc when one exists.
 allowed-tools:
   - Read
   - Write

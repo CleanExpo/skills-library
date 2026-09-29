@@ -1,11 +1,6 @@
 ---
 name: pm-core
-description: >
-  PM-Core — the first autonomous execution agent. Claims the highest-priority
-  agent-ready ticket from the Unite-Group Linear board, clones the repo,
-  implements the fix on a feature branch, runs CI, and opens a PR.
-  Model: claude-sonnet-5 (senior agent tier).
-  Trigger: /pm-core [ticket-id] or autonomous via Hermes cron.
+description: "PM-Core — the first autonomous execution agent. Claims the highest-priority agent-ready ticket from the Unite-Group Linear board, clones the repo, implements the fix on a feature branch, runs CI, and opens a PR. Model: claude-sonnet-5 (senior agent tier). Trigger: /pm-core [ticket-id] or autonomous via Hermes cron."
 allowed-tools: Bash, Read, Write, Agent
 model: claude-sonnet-5
 ---

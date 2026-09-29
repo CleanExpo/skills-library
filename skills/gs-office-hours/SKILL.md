@@ -1,16 +1,6 @@
 ---
 name: gs-office-hours
-description: |
-  YC Office Hours — two modes. Startup mode: six forcing questions that expose
-  demand reality, status quo, desperate specificity, narrowest wedge, observation,
-  and future-fit. Builder mode: design thinking brainstorming for side projects,
-  hackathons, learning, and open source. Saves a design doc that /gs-plan-ceo-review
-  and /gs-plan-eng-review pick up automatically. Use when asked to "brainstorm this",
-  "I have an idea", "help me think through this", "office hours", or "is this worth
-  building". Proactively invoke (do NOT answer directly) when the user describes a new
-  product idea, asks whether something is worth building, wants to think through design
-  decisions for something that doesn't exist yet, or is exploring a concept before any
-  code is written. Use before /gs-plan-ceo-review or /gs-plan-eng-review.
+description: "YC Office Hours — two modes. Startup mode: six forcing questions that expose demand reality, status quo, desperate specificity, narrowest wedge, observation, and future-fit. Builder mode: design thinking brainstorming for side projects, hackathons, learning, and open source. Saves a design doc that /gs-plan-ceo-review and /gs-plan-eng-review pick up automatically. Use when asked to \"brainstorm this\", \"I have an idea\", \"help me think through this\", \"office hours\", or \"is this worth building\". Proactively invoke (do NOT answer directly) when the user describes a new product idea, asks whether something is worth building, wants to think through design decisions for something that doesn't exist yet, or is exploring a concept before any code is written. Use before /gs-plan-ceo-review or /gs-plan-eng-review."
 allowed-tools:
   - Bash
   - Read

@@ -1,13 +1,6 @@
 ---
 name: estate-mailbox
-description: >
-  The async channel between fleet nodes. Use when work must reach a machine you cannot
-  SSH to right now — handing the Mini a Codex review packet, returning a verdict, passing
-  a blocker to whoever picks up next, or telling the estate what a node just finished.
-  Complements fleet-compute: that skill dispatches to a node you can reach this second,
-  this one reaches the ones you cannot. Triggers on "send this to the mini", "hand it to
-  the PC", "what is waiting for me", "check the mailbox", "leave a note for the other
-  machine".
+description: "The async channel between fleet nodes. Use when work must reach a machine you cannot SSH to right now — handing the Mini a Codex review packet, returning a verdict, passing a blocker to whoever picks up next, or telling the estate what a node just finished. Complements fleet-compute: that skill dispatches to a node you can reach this second, this one reaches the ones you cannot. Triggers on \"send this to the mini\", \"hand it to the PC\", \"what is waiting for me\", \"check the mailbox\", \"leave a note for the other machine\"."
 version: 1
 updated: 2026-08-31
 allowed-tools: Read, Grep, Glob, Bash

@@ -1,12 +1,6 @@
 ---
 name: supabase-write-gate
-description: >
-  Fail-closed PreToolUse gate on Supabase MCP writes. Read tools stay open; every
-  write is denied unless a founder break-glass file names the project. Fires
-  automatically on any mcp__*Supabase* call — you do not invoke it. Read this when
-  a Supabase write is blocked, when adding a machine to the fleet, when a new
-  Supabase read tool needs allowlisting, or when deciding how a schema change
-  should reach production.
+description: Fail-closed PreToolUse gate on Supabase MCP writes. Read tools stay open; every write is denied unless a founder break-glass file names the project. Fires automatically on any mcp__*Supabase* call — you do not invoke it. Read this when a Supabase write is blocked, when adding a machine to the fleet, when a new Supabase read tool needs allowlisting, or when deciding how a schema change should reach production.
 version: 1
 updated: 2026-07-29
 ---

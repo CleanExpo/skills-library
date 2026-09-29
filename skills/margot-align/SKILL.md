@@ -1,10 +1,6 @@
 ---
 name: margot-align
-description: >
-  Aligns Margot's knowledge corpus with the latest 2nd Brain wiki, Pi-CEO health data,
-  and empire context. Runs sync scripts, verifies Supabase tables are current, and
-  sends Margot a context refresh prompt. Use weekly or after major wiki updates.
-  Model: claude-sonnet-5
+description: "Aligns Margot's knowledge corpus with the latest 2nd Brain wiki, Pi-CEO health data, and empire context. Runs sync scripts, verifies Supabase tables are current, and sends Margot a context refresh prompt. Use weekly or after major wiki updates. Model: claude-sonnet-5"
 allowed-tools: Bash, Read
 model: claude-sonnet-5
 ---

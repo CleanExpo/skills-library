@@ -52,6 +52,8 @@ def declarations(root: Path) -> tuple[dict[str, str], list[str]]:
         name = parts[1].split("/")[-1]
         if parts[0] == "vendor" and (len(parts) < 3 or parts[2] != parts[1] or parts[1] != f"skills/{name}"):
             errors.append(f"vendor line {line.strip()!r} must read `vendor skills/{name} skills/{name}`")
+        if parts[0] == "unportable" and (parts[1] != f"skills/{name}" or not (root / parts[1]).is_symlink()):
+            errors.append(f"unportable line {line.strip()!r} must name skills/<name>, a top-level symlink")
         if name in out:
             errors.append(f"{name}: declared more than once in vendored-skills.txt")
         out[name] = kinds[parts[0]]
@@ -195,6 +197,7 @@ def self_test() -> int:
             (root / "skills" / n).mkdir(parents=True)
             (root / "skills" / n / "SKILL.md").write_text(f"---\nname: {n}\n---\n")
         (root / "skills" / "not-a-skill").mkdir()
+        (root / "skills" / "local").symlink_to("../../machine-only/local")  # dangles, as on CI
         homes = root / "skills" / "HOMES.json"
 
         expect("missing HOMES.json fails", bool(check(root)))
@@ -283,15 +286,22 @@ def self_test() -> int:
         # A machine-local skill is a symlink that does not resolve on CI, so it has no readable
         # SKILL.md. Its name is still taken; a library skill may not claim it (review round 5).
         vend = root / "scripts" / "vendored-skills.txt"
-        (root / "skills" / "local").symlink_to("../../machine-only/local")
         mine.write_text("---\nname: local\n---\n")
         write(root)
         expect("a name taken by a dangling machine-local skill fails",
                any("another skill" in e for e in check(root)))
         mine.write_text("---\nname: mine\n---\n")
-        (root / "skills" / "local").unlink()
         write(root)
         good_vend = vend.read_text()
+
+        # An `unportable` line must name the top-level skills/<name> symlink itself, or a nested
+        # link's basename could take the home of an unrelated real skill (review round 6).
+        (root / "skills" / "mine" / "up").symlink_to("../../../external/up")
+        vend.write_text(good_vend + "unportable skills/mine/up ../../../external/up  # nested\n")
+        expect("a nested unportable path fails", any("must name skills/" in e for e in check(root)))
+        (root / "skills" / "mine" / "up").unlink()
+        vend.write_text(good_vend + "unportable skills/mine ../../x  # a real folder, not a link\n")
+        expect("an unportable line naming a real folder fails", any("must name skills/" in e for e in check(root)))
         vend.write_text(good_vend.replace("vendor skills/up skills/up", "vendor skills/other skills/up"))
         expect("a vendor line copying one skill onto another fails", any("must read" in e for e in check(root)))
         vend.write_text(good_vend + "vendor skills/up skills/up\n")

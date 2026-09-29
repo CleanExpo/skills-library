@@ -360,5 +360,9 @@
     "wiki-lint": "pi-dev-ops",
     "wiki-query": "pi-dev-ops",
     "zte-maturity": "pi-dev-ops"
+  },
+  "aliases": {
+    "graphify-windows": "graphify",
+    "vercel-react-best-practices": "react-best-practices"
   }
 }

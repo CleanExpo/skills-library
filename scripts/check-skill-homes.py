@@ -27,6 +27,7 @@ Stdlib only.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -56,7 +57,34 @@ def expected(root: Path) -> dict[str, str]:
     return dict(sorted(homes.items()))
 
 
-def load(path: Path) -> tuple[dict[str, str], list[str]]:
+def frontmatter_name(skill_md: Path) -> str | None:
+    m = re.match(r"---\r?\n(.*?)\r?\n---", skill_md.read_text("utf-8", errors="replace"), re.S)
+    n = re.search(r"^name:\s*(.+?)\s*$", m.group(1), re.M) if m else None
+    return n.group(1).strip("\"'") if n else None
+
+
+def identities(root: Path) -> tuple[dict[str, str], list[str]]:
+    """Pi-Dev-Ops keys a skill by its frontmatter `name` (folder name as fallback), so that is an
+    identity too. Returns {name: folder} for every name that differs from its folder, plus
+    errors for any identity two skills share or any name that is another skill's folder."""
+    aliases: dict[str, str] = {}
+    owner: dict[str, str] = {}
+    errors: list[str] = []
+    folders = {d.name for d in (root / "skills").iterdir() if (d / "SKILL.md").is_file()}
+    for folder in sorted(folders):
+        name = frontmatter_name(root / "skills" / folder / "SKILL.md") or folder
+        if name in owner:
+            errors.append(f"{name}: claimed by both skills/{owner[name]} and skills/{folder}, so it has two homes")
+            continue
+        owner[name] = folder
+        if name != folder:
+            if name in folders:
+                errors.append(f"{name}: skills/{folder} calls itself the name of another skill's folder")
+            aliases[name] = folder
+    return dict(sorted(aliases.items())), errors
+
+
+def load(path: Path) -> tuple[dict[str, str], list[str], dict[str, str]]:
     """Parse HOMES.json, refusing a name that appears twice (json.load keeps the last)."""
     dupes: list[str] = []
 
@@ -69,16 +97,19 @@ def load(path: Path) -> tuple[dict[str, str], list[str]]:
         return seen
 
     data = json.loads(path.read_text(), object_pairs_hook=pairs)
-    return data.get("homes", {}), dupes
+    return data.get("homes", {}), dupes, data.get("aliases", {})
 
 
 def check(root: Path) -> list[str]:
     path = root / "skills" / "HOMES.json"
     if not path.is_file():
         return [f"{path.relative_to(root)} is missing; run with --write"]
-    homes, dupes = load(path)
+    homes, dupes, aliases = load(path)
     want = expected(root)
-    errors = [f"{n}: listed more than once, so it has two homes" for n in dupes]
+    want_aliases, errors = identities(root)
+    errors += [f"{n}: listed more than once, so it has two homes" for n in dupes]
+    if aliases != want_aliases:
+        errors.append(f"aliases in HOMES.json {aliases} differ from the skills' frontmatter names {want_aliases}")
     errors += [f"{n}: home '{h}' is not one of {HOMES}" for n, h in homes.items() if h not in HOMES]
     errors += [f"{n}: skill has no home in HOMES.json" for n in want if n not in homes]
     errors += [f"{n}: HOMES.json lists a skill that does not exist" for n in homes if n not in want]
@@ -88,7 +119,7 @@ def check(root: Path) -> list[str]:
 
 
 def write(root: Path) -> None:
-    body = {"_about": ABOUT, "homes": expected(root)}
+    body = {"_about": ABOUT, "homes": expected(root), "aliases": identities(root)[0]}
     (root / "skills" / "HOMES.json").write_text(json.dumps(body, indent=2) + "\n")
 
 
@@ -107,7 +138,7 @@ def self_test() -> int:
             "vendor skills/up skills/up\nunportable skills/local ../../x  # reason\n")
         for n in ("up", "mine"):
             (root / "skills" / n).mkdir(parents=True)
-            (root / "skills" / n / "SKILL.md").write_text("---\nname: x\n---\n")
+            (root / "skills" / n / "SKILL.md").write_text(f"---\nname: {n}\n---\n")
         (root / "skills" / "not-a-skill").mkdir()
         homes = root / "skills" / "HOMES.json"
 
@@ -133,6 +164,19 @@ def self_test() -> int:
         (root / "skills" / "new" / "SKILL.md").unlink()
         expect("a deleted skill left in HOMES.json fails", any("does not exist" in e for e in check(root)))
 
+        # Pi-Dev-Ops keys skills by frontmatter name, so a shared name is two homes too.
+        (root / "skills" / "new").rmdir()
+        mine = root / "skills" / "mine" / "SKILL.md"
+        mine.write_text("---\nname: up\n---\n")
+        write(root)
+        expect("two skills claiming one frontmatter name fails", any("claimed by both" in e for e in check(root)))
+        mine.write_text("---\nname: my-real-name\n---\n")
+        write(root)
+        expect("a frontmatter name that differs from its folder is recorded as an alias",
+               check(root) == [] and load(homes)[2] == {"my-real-name": "mine"})
+        mine.write_text("---\nname: mine\n---\n")
+        expect("an alias left behind after the name changes fails", any("aliases" in e for e in check(root)))
+
     print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
     return 1 if failed else 0
 
@@ -145,10 +189,11 @@ def main(argv: list[str]) -> int:
     errors = check(ROOT)
     for e in errors:
         print(f"FAIL  {e}")
-    homes, _ = load(ROOT / "skills" / "HOMES.json") if not errors else ({}, [])
     if not errors:
+        homes, _, aliases = load(ROOT / "skills" / "HOMES.json")
         counts = {h: sum(v == h for v in homes.values()) for h in HOMES}
-        print("one home per skill: " + ", ".join(f"{h}={c}" for h, c in counts.items()))
+        print("one home per skill: " + ", ".join(f"{h}={c}" for h, c in counts.items())
+              + f"; {len(aliases)} frontmatter alias(es)")
     return 1 if errors else 0
 
 

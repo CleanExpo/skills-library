@@ -52,6 +52,7 @@ GATES = {
     "merge-gate", "task-completion-gate", "dead-checks", "supabase-write-gate",
     "claim-verifier", "adversarial-review", "spec-development",
 }
+SEPARATOR_RE = re.compile(r"^\|(\s*:?-+:?\s*\|)+$")
 NAME_RE = re.compile(r"`([a-z0-9][a-z0-9:_-]*)`")
 
 
@@ -98,14 +99,19 @@ def malformed_rows(index_md: Path) -> list[str]:
     if not index_md.exists():
         return bad
     in_table = False
+    after_header = False
     for line in index_md.read_text(encoding="utf-8").split("\n"):
         if not in_table:
-            in_table = line.startswith("| Intent")
+            in_table = after_header = line.startswith("| Intent")
             continue
         if not line.strip():
             break
-        if line.startswith("|---"):
+        # The delimiter is exempt only as the exact row straight after the header; a data
+        # row that merely starts "|---" is not (round-7 reviewer finding, 29/09/2026).
+        if after_header and SEPARATOR_RE.match(line.strip()):
+            after_header = False
             continue
+        after_header = False
         if not (line.startswith("| ") and line.rstrip().endswith("|") and len(split_cells(line)) >= 4):
             bad.append(line.strip())
     return bad
@@ -211,12 +217,13 @@ def selftest() -> int:
             '| "w" · /ghost-second | `good` · `ghost-second` |\n'
             '| "s" · "t" | `good` · `long-second` |\n'
             '| "u" | plain-name |\n'
-            '"pipeless" | `ghost-pipe`\n')
+            '"pipeless" | `ghost-pipe`\n'
+            '|--- "sep-prefixed" | `ghost-sep` |\n')
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
-        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-NO-SKILL"]
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-MALFORMED", "ROW-NO-SKILL"]
         if classes != want:
             print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
             return 1

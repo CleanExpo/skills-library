@@ -14,7 +14,7 @@ symlinks skipped):
   B. NAME-MISMATCH       frontmatter `name` differs from the directory name. For a personal
                          skill `name` is only the label in the listing while the command
                          is the directory, so the model reads a name it cannot invoke.
-  C. ENTRY-POINT-OVER-CAP  a router entry point (canonical name of an index.md table row)
+  C. ENTRY-POINT-OVER-CAP  a router entry point (any name an index.md table row routes to)
                          or a standing gate has description + when_to_use over CAP chars.
                          Entry points are always fully listed; their trigger phrases live
                          in index.md, which `skill_shelf.mjs find` indexes, so the
@@ -100,20 +100,6 @@ def routed_names(index_md: Path) -> list[str]:
     return names
 
 
-def router_rows(index_md: Path) -> list[str]:
-    """Canonical (first backticked) name of every table row."""
-    names = []
-    if not index_md.exists():
-        return names
-    for line in index_md.read_text(encoding="utf-8").split("\n"):
-        cells = split_cells(line)
-        if len(cells) < 4 or cells[1].startswith("Intent") or cells[1].startswith("---"):
-            continue
-        m = NAME_RE.search(cells[2])
-        if m:
-            names.append(m.group(1))
-    return names
-
 
 def vendored(manifest: Path) -> dict[str, str]:
     """skill name -> upstream path, from `vendor skills/<name> <upstream-path>` lines."""
@@ -132,7 +118,7 @@ def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[s
     findings: list[str] = []
     notes: list[str] = []
     upstream = vendored(manifest) if manifest else {}
-    entry_points = set(router_rows(skills / "index.md")) | GATES
+    entry_points = set(routed_names(skills / "index.md")) | GATES
     for name in dict.fromkeys(routed_names(skills / "index.md")):
         if not (skills / name / "SKILL.md").exists() and name in CANONICAL_ELSEWHERE:
             notes.append(f"CANONICAL-ELSEWHERE {name}: linked from {CANONICAL_ELSEWHERE[name]}, not tracked here")
@@ -174,18 +160,23 @@ def selftest() -> int:
         mk("long-vendored", "---\nname: long-vendored\ndescription: " + ("word " * 120).strip() + "\n---")
         # A row whose phrase cell holds an escaped pipe (like the real impeccable row): a naive
         # split on "|" loses its canonical and the over-cap skill silently escapes the cap.
+        mk("long-second", "---\nname: long-second\ndescription: " + ("word " * 120).strip() + "\n---")
         mk("piped-entry", "---\nname: piped-entry\ndescription: " + ("word " * 120).strip() + "\n---")
         (skills / "index.md").write_text(
             '| Intent | Skill |\n|---|---|\n| "x" | `long-entry` |\n| "v" | `long-vendored` |\n'
             '| "/p audit\\|critique\\|polish" / "make it bolder" | `piped-entry` |\n| "y" | `ghost` |\n| "z" | `senior-harness` |\n'
-            '| "w" · /ghost-second | `good` · `ghost-second` |\n')
+            '| "w" · /ghost-second | `good` · `ghost-second` |\n'
+            '| "s" · "t" | `good` · `long-second` |\n')
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
-        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING"]
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING"]
         if classes != want:
             print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
+            return 1
+        if not any(g.startswith("ENTRY-POINT-OVER-CAP long-second") for g in got):
+            print("SELFTEST FAIL: an over-cap skill in a row's second group escaped the cap\n" + "\n".join(got))
             return 1
         if not any(g.startswith("ENTRY-POINT-OVER-CAP piped-entry") for g in got):
             print("SELFTEST FAIL: the escaped-pipe row's over-cap skill escaped the cap\n" + "\n".join(got))

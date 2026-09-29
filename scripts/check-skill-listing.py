@@ -22,6 +22,10 @@ symlinks skipped):
   D. ROW-CANONICAL-MISSING  an index.md table row routes to a skill that is not in the tree.
   E. ROW-NO-SKILL        an index.md table row, or one of its " · " groups, names no skill
                          in backticks, so every other check here would silently skip it.
+  F. ROW-MALFORMED       a line inside the router table (header to first blank line) is not
+                         a canonical `| intent | skill |` row. Markdown also renders rows
+                         without outer pipes, which every reader here would skip; one
+                         enforced shape closes that whole class.
 
 A skill vendored from Pi-Dev-Ops (`vendor` lines in scripts/vendored-skills.txt) is the
 upstream's to edit: changing the copy here is the drift check-skill-portability exists to
@@ -88,6 +92,25 @@ def split_cells(line: str) -> list[str]:
     return [c.replace("\0", "|").strip() for c in line.replace("\\|", "\0").split("|")]
 
 
+def malformed_rows(index_md: Path) -> list[str]:
+    """Lines between the table header and the first blank line that are not `| a | b |`."""
+    bad = []
+    if not index_md.exists():
+        return bad
+    in_table = False
+    for line in index_md.read_text(encoding="utf-8").split("\n"):
+        if not in_table:
+            in_table = line.startswith("| Intent")
+            continue
+        if not line.strip():
+            break
+        if line.startswith("|---"):
+            continue
+        if not (line.startswith("| ") and line.rstrip().endswith("|") and len(split_cells(line)) >= 4):
+            bad.append(line.strip())
+    return bad
+
+
 def unnamed_rows(index_md: Path) -> list[str]:
     """Table body rows whose skill cell, or any " · " group of it, has no backticked name."""
     bad = []
@@ -135,6 +158,8 @@ def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[s
     notes: list[str] = []
     upstream = vendored(manifest) if manifest else {}
     entry_points = set(routed_names(skills / "index.md")) | GATES
+    for row in malformed_rows(skills / "index.md"):
+        findings.append(f"ROW-MALFORMED {row[:80]}: router table lines must be `| intent | skill |`")
     for row in unnamed_rows(skills / "index.md"):
         findings.append(f"ROW-NO-SKILL {row[:80]}: a router row or group names no skill in backticks")
     for name in dict.fromkeys(routed_names(skills / "index.md")):
@@ -185,12 +210,13 @@ def selftest() -> int:
             '| "/p audit\\|critique\\|polish" / "make it bolder" | `piped-entry` |\n| "y" | `ghost` |\n| "z" | `senior-harness` |\n'
             '| "w" · /ghost-second | `good` · `ghost-second` |\n'
             '| "s" · "t" | `good` · `long-second` |\n'
-            '| "u" | plain-name |\n')
+            '| "u" | plain-name |\n'
+            '"pipeless" | `ghost-pipe`\n')
         manifest = skills / "vendored-skills.txt"
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
-        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-NO-SKILL"]
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-NO-SKILL"]
         if classes != want:
             print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
             return 1

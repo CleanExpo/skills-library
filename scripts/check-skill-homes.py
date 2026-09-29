@@ -113,6 +113,9 @@ def identities(root: Path) -> tuple[dict[str, str], list[str]]:
     owner: dict[str, str] = {}
     errors: list[str] = []
     folders = {d.name for d in (root / "skills").iterdir() if (d / "SKILL.md").is_file()}
+    # Every name with a home is taken, including a machine-local symlink whose SKILL.md does
+    # not resolve on this runner (review round 5): it still loads by that name on its machine.
+    taken = set(expected(root))
     for folder in sorted(folders):
         raw = frontmatter_name(root / "skills" / folder / "SKILL.md")
         if raw is not ABSENT and not (isinstance(raw, str) and NAME_FORM.fullmatch(raw)):
@@ -124,8 +127,8 @@ def identities(root: Path) -> tuple[dict[str, str], list[str]]:
             continue
         owner[name] = folder
         if name != folder:
-            if name in folders:
-                errors.append(f"{name}: skills/{folder} calls itself the name of another skill's folder")
+            if name in taken:
+                errors.append(f"{name}: skills/{folder} calls itself the name of another skill's home")
             aliases[name] = folder
     return dict(sorted(aliases.items())), errors
 
@@ -277,7 +280,17 @@ def self_test() -> int:
         mine.write_text("---\nname: mine\n---\n")
         write(root)
 
+        # A machine-local skill is a symlink that does not resolve on CI, so it has no readable
+        # SKILL.md. Its name is still taken; a library skill may not claim it (review round 5).
         vend = root / "scripts" / "vendored-skills.txt"
+        (root / "skills" / "local").symlink_to("../../machine-only/local")
+        mine.write_text("---\nname: local\n---\n")
+        write(root)
+        expect("a name taken by a dangling machine-local skill fails",
+               any("another skill" in e for e in check(root)))
+        mine.write_text("---\nname: mine\n---\n")
+        (root / "skills" / "local").unlink()
+        write(root)
         good_vend = vend.read_text()
         vend.write_text(good_vend.replace("vendor skills/up skills/up", "vendor skills/other skills/up"))
         expect("a vendor line copying one skill onto another fails", any("must read" in e for e in check(root)))

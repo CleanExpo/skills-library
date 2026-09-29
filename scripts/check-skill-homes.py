@@ -75,11 +75,34 @@ def expected(root: Path) -> dict[str, str]:
 NAME_FORM = re.compile(r"[a-z0-9][a-z0-9:_-]*")
 
 
-def frontmatter_name(skill_md: Path) -> str | None:
-    """The raw `name:` value, unquoted and untrimmed of nothing but spaces; None if absent."""
-    m = re.match(r"---\r?\n(.*?)\r?\n---", skill_md.read_text("utf-8", errors="replace"), re.S)
-    n = re.search(r"^name:(.*)$", m.group(1), re.M) if m else None
-    return n.group(1).strip() if n else None
+# Pi-Dev-Ops src/tao/skills.py _FRONTMATTER_RE and _parse_frontmatter, reproduced so the name
+# checked here is the name Pi-Dev-Ops registers: real YAML first (an indented or repeated `name:`
+# key means what YAML says it means), line-by-line only when YAML rejects the block.
+_PDO_FRONTMATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)", re.DOTALL)
+
+
+ABSENT = object()  # no `name` key: Pi-Dev-Ops falls back to the folder name
+
+
+def frontmatter_name(skill_md: Path) -> object:
+    """The `name` Pi-Dev-Ops would read from this SKILL.md, or ABSENT when there is no name key.
+    A key with no value is None, which Pi-Dev-Ops registers as None, not as the folder."""
+    import yaml  # PyYAML, installed by estate-checks.yml; the consumer parses with it too
+
+    m = _PDO_FRONTMATTER.match(skill_md.read_text("utf-8", errors="replace"))
+    if not m:
+        return ABSENT
+    try:
+        meta = yaml.safe_load(m.group(1))
+    except yaml.YAMLError:
+        meta = None
+    if not isinstance(meta, dict):
+        meta = {}
+        for line in m.group(1).split("\n"):
+            if ":" in line.strip():
+                key, val = line.strip().split(":", 1)
+                meta[key.strip()] = val.strip()
+    return meta.get("name", ABSENT)
 
 
 def identities(root: Path) -> tuple[dict[str, str], list[str]]:
@@ -92,10 +115,10 @@ def identities(root: Path) -> tuple[dict[str, str], list[str]]:
     folders = {d.name for d in (root / "skills").iterdir() if (d / "SKILL.md").is_file()}
     for folder in sorted(folders):
         raw = frontmatter_name(root / "skills" / folder / "SKILL.md")
-        if raw is not None and not NAME_FORM.fullmatch(raw):
+        if raw is not ABSENT and not (isinstance(raw, str) and NAME_FORM.fullmatch(raw)):
             errors.append(f"skills/{folder}: frontmatter name {raw!r} is not a plain {NAME_FORM.pattern} name")
             continue
-        name = raw or folder
+        name = folder if raw is ABSENT else raw
         if name in owner:
             errors.append(f"{name}: claimed by both skills/{owner[name]} and skills/{folder}, so it has two homes")
             continue
@@ -207,8 +230,27 @@ def self_test() -> int:
             up.write_text(f"---\nname: {bad}\n---\n")
             mine.write_text(f"---\nname: {bad}\n---\n")
             write(root)
-            expect(f"a frontmatter name of {bad} fails", any("not a plain" in e for e in check(root)))
+            # YAML reads "mine" as mine, so that case is a clash rather than a malformed name.
+            expect(f"two skills both named {bad} fail",
+                   any("not a plain" in e or "claimed by both" in e for e in check(root)))
         up.write_text("---\nname: up\n---\n")
+        mine.write_text("---\nname: mine\n---\n")
+        write(root)
+
+        # The name that counts is the one Pi-Dev-Ops's YAML parse yields (review round 3).
+        for shape, text in (("an indented name key", "---\n name: up\n---\n"),
+                            ("a repeated name key", "---\nname: mine\nname: up\n---\n"),
+                            ("a CRLF frontmatter block", "---\r\nname: up\r\n---\r\n")):
+            mine.write_text(text)
+            write(root)
+            expect(f"{shape} that collides in Pi-Dev-Ops fails", any("claimed by both" in e for e in check(root)))
+        for shape, text in (("a number", "---\nname: 7\n---\n"), ("null", "---\nname:\n---\n")):
+            mine.write_text(text)
+            write(root)
+            expect(f"a name YAML reads as {shape} fails", any("not a plain" in e for e in check(root)))
+        mine.write_text("---\ndescription: no name key\n---\n")
+        write(root)
+        expect("no name key falls back to the folder and passes", check(root) == [])
         mine.write_text("---\nname: mine\n---\n")
         write(root)
 

@@ -325,8 +325,11 @@ def cmd_dispatch(args):
         # or ssh's join leaves `zsh -lc` holding just the first word and the job never starts.
         # This silently launched nothing for three jobs before it was caught — the launch
         # returned 0 because ssh itself succeeded.
+        # `< /dev/null` is not optional: `codex exec` reads a non-TTY stdin until EOF even
+        # with the prompt in argv ("Reading additional input from stdin..."), and a nohup'd
+        # job otherwise inherits the ssh session's stdin (proven 30/09/2026, >7 min hang).
         inner = (f"cd /tmp && codex exec --sandbox read-only --skip-git-repo-check "
-                 f"\"$(cat {rprompt})\" > {rout} 2>&1; echo DONE >> {rout}")
+                 f"\"$(cat {rprompt})\" < /dev/null > {rout} 2>&1; echo DONE >> {rout}")
         launcher = f"nohup zsh -c {shlex.quote(inner)} >/dev/null 2>&1 &"
         wrapped = f"{NODES[t]['shell']} {shlex.quote(launcher)}"
         subprocess.run(SSH + [NODES[t]["host"], wrapped], capture_output=True, text=True,

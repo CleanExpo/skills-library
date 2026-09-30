@@ -41,7 +41,10 @@ try:
     r = subprocess.run(cmd, **kw)
     el = round(time.time() - t0, 1)
     body = open(last, encoding="utf-8").read() if os.path.exists(last) else ""
-    hit = nonce in body or nonce in (r.stdout or "")
+    # Success is the model's final answer, not an echo: stdout/stderr can carry the
+    # prompt (which contains the nonce), so only a clean exit whose -o artefact IS the
+    # nonce counts. A failed run that still echoed the nonce must exit non-zero.
+    hit = r.returncode == 0 and body.strip() == nonce
     print(f"RESULT mode={mode} rc={r.returncode} elapsed={el}s nonce_echoed={hit}")
     print("stderr_tail:", (r.stderr or "")[-300:].replace("\n", " | "))
     sys.exit(0 if hit else 2)

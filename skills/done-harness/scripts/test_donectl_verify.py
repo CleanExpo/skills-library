@@ -167,6 +167,20 @@ def test_a_failing_partial_withdraws_an_earlier_pass(repo):
     assert donectl.resume()[0].get("replayable") is not True
 
 
+def test_a_refused_verify_withdraws_an_earlier_pass(repo):
+    """Review P1-PRECHECK-REPLAYS-PASS: cleaning the tree after a refusal must not restore an old PASS."""
+    locked([crit("C1", "true")])
+    assert donectl.verify()[1] == 0
+    for only in (None, ["C1"]):
+        open(os.path.join(repo, "a.txt"), "w").write("changed\n")
+        out, rc = donectl.verify(only=only)
+        assert out["verification_status"] == "BLOCKED", out
+        git(repo, "checkout", "--", "a.txt")
+        assert donectl.status()["verification_status"] != "PASS"
+        assert donectl.resume()[0].get("replayable") is not True
+    assert donectl.verify()[1] == 0 and donectl.status()["verification_status"] == "PASS"
+
+
 def test_status_has_no_default_fallback(repo):
     locked([crit("C1", "true")])
     p = os.path.join(donectl.done_root(donectl.identity()), "ACTIVE.json")

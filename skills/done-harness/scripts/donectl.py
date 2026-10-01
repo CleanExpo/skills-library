@@ -1180,6 +1180,12 @@ def verify(cwd=None, only=None):
     # A dirty or unmeasurable tree cannot bind evidence, so say so BEFORE running recipes
     # that can take an hour, not after them (audit 02/10/2026).
     if _product_dirt(ident):
+        # A refused verify is newer evidence that the last proof no longer holds: withdraw it, so
+        # cleaning the tree cannot bring an old PASS back without a fresh full run (review r3).
+        state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+        state.update({"verification_status": "BLOCKED", "criterion_evidence": "UNPROVEN",
+                      "verified_head": None, "updated_at_utc": utc()})
+        _write_json(os.path.join(wdir, "state.json"), state)
         return {"schema": SCHEMA, "work_id": work_id, "head": head,
                 "verification_status": "BLOCKED", "criterion_evidence": "UNPROVEN",
                 "blockers": ["working tree is dirty or could not be measured (outside "

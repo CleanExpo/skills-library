@@ -37,6 +37,7 @@ run  hooks/test_stop_autonomous_continue.py
 run  hooks/test_stop_verify_git.py
 run  scripts/test_check_memory_index.py
 run  skills/capture-intent/tests/test_stage_intent.py
+run  skills/done-harness/scripts/test_donectl_verify.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
 run  skills/enforcement-loop/install/test_reviewer.py
 run  skills/estate-mailbox/scripts/test_mailbox.py

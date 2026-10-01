@@ -714,7 +714,6 @@ def identity_key(ident):
     return "%s@%s" % (ident.get("branch"), os.path.realpath(ident.get("git_dir") or ""))
 
 
-MAX_RECIPE_OUTPUT = 1 << 20  # 1 MiB retained, all of it written to the evidence log
 DEFAULT_CRITERION_TIMEOUT = 900
 MAX_CRITERION_TIMEOUT = 7200
 REPORT_TAIL = 4000  # 400 lost the one line that named a surviving mutant (02/10/2026)
@@ -947,15 +946,12 @@ def _run(cmd, cwd=None, timeout=900):
         except Exception:  # noqa: BLE001
             out = ""
         return 124, ("recipe exceeded %ss and its process group was killed\n%s"
-                     % (timeout, (out or "")[-MAX_RECIPE_OUTPUT:])).strip()
+                     % (timeout, out or "")).strip()
     except Exception as e:  # noqa: BLE001
         _kill_group()
         return 127, "%s: %s" % (type(e).__name__, e)
 
-    out = out or ""
-    if len(out) > MAX_RECIPE_OUTPUT:
-        out = out[-MAX_RECIPE_OUTPUT:]
-    return rc, out.strip()
+    return rc, (out or "").strip()  # whole output: the evidence log keeps all of it
 
 
 def _require_tree(cwd=None):
@@ -1085,7 +1081,8 @@ def _c_timeout(c):
 
 def _evidence_log(work_id, head, cid, out):
     """Full recipe output to a log OUTSIDE the repository (no tree dirt). Returns its path."""
-    safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(cid))
+    safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(cid))[:60]
+    safe += "-" + sha256_bytes(str(cid).encode("utf-8"))[:12]  # C/1 and C?1 must not share a file
     d = os.path.join(os.path.expanduser("~"), ".cache", "donectl", str(work_id), (head or "nohead")[:12])
     try:
         os.makedirs(d, exist_ok=True)
@@ -1209,6 +1206,11 @@ def verify(cwd=None, only=None):
                                       "human or agent must run it and record the result")
                                      if oracle else
                                      "no recipe - nothing can measure this criterion"})
+            continue
+        if _c_timeout(c) is None:  # a contract locked by an older donectl; never run unbounded
+            matrix.append({"id": cid, "required": required, "evidence": "FAILED", "recipe": recipe,
+                           "exit_code": 2, "reason": "invalid timeout %r in the locked contract; "
+                           "revise it (1-%d s)" % (c.get("timeout"), MAX_CRITERION_TIMEOUT)})
             continue
         started = time.monotonic()
         rc, out = _run(recipe, cwd=ident.get("git_root"), timeout=_c_timeout(c))

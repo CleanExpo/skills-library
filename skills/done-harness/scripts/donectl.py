@@ -1231,8 +1231,13 @@ def verify(cwd=None, only=None):
         state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
         state["last_partial"] = {"head": head, "at_utc": utc(), "ids": list(only), "matrix": matrix,
                                  "tree_moved": moved}
-        _write_json(os.path.join(wdir, "state.json"), state)
         ok = not moved and all(m["evidence"] == "PROVEN" for m in matrix)
+        if not ok:  # newer evidence contradicts any earlier PASS: withdraw it until a full verify
+            failed = any(m["evidence"] == "FAILED" and m["required"] for m in matrix)
+            state.update({"verification_status": "FAIL" if failed else "NOT_RUN",
+                          "criterion_evidence": "FAILED" if failed else "UNPROVEN",
+                          "verified_head": None, "updated_at_utc": utc()})
+        _write_json(os.path.join(wdir, "state.json"), state)
         return {"schema": SCHEMA, "work_id": work_id, "observed_at_utc": utc(), "head": head,
                 "verification_status": "PARTIAL",
                 "note": "a subset run proves nothing about Done; run `verify` with no ids for that",
@@ -1332,7 +1337,9 @@ def resume(cwd=None):
         state = _read_json(os.path.join(_work_dir(root, work_id), "state.json")) or {}
         last = state.get("last_verify")
     _pd = _product_dirt(ident)
-    replayable = bool(last and last.get("head") == ident.get("head") and not _pd)
+    # verified_head is withdrawn when newer evidence (a failing partial run) contradicts the last proof
+    replayable = bool(last and last.get("head") == ident.get("head") and not _pd
+                      and state.get("verified_head") == ident.get("head"))
     return {"schema": SCHEMA, "observed_at_utc": utc(), "work_id": work_id,
             "state": st,
             "last_verify": last,

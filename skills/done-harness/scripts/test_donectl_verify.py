@@ -152,6 +152,21 @@ def test_a_subset_is_partial_and_never_a_pass(repo):
     assert rc == 2
 
 
+def test_a_failing_partial_withdraws_an_earlier_pass(repo):
+    """Review P1-PARTIAL-FAILURE-REPLAYS-PASS: newer failing evidence must not leave a PASS standing."""
+    os.makedirs(os.environ["HOME"], exist_ok=True)
+    flag = os.path.join(os.environ["HOME"], "c1.ok")
+    open(flag, "w").close()
+    locked([crit("C1", "test -f '%s'" % flag)])
+    out, rc = donectl.verify()
+    assert rc == 0 and donectl.status()["verification_status"] == "PASS"
+    os.remove(flag)
+    out, rc = donectl.verify(only=["C1"])
+    assert rc == 1 and out["subset_result"] == "FAILED"
+    assert donectl.status()["verification_status"] != "PASS"
+    assert donectl.resume()[0].get("replayable") is not True
+
+
 def test_status_has_no_default_fallback(repo):
     locked([crit("C1", "true")])
     p = os.path.join(donectl.done_root(donectl.identity()), "ACTIVE.json")

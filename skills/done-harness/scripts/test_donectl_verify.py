@@ -181,6 +181,45 @@ def test_a_refused_verify_withdraws_an_earlier_pass(repo):
     assert donectl.verify()[1] == 0 and donectl.status()["verification_status"] == "PASS"
 
 
+def test_a_second_verify_cannot_run_while_one_holds_the_lock(repo):
+    """Review P1-OVERLAPPING-RUN-RESTORES-REVOKED-PROOF: verifies of one work item are serialised."""
+    locked([crit("C1", "true")])
+    held = donectl._verify_lock(donectl.status()["work_id"])
+    assert held not in (None, True)
+    out, rc = donectl.verify(only=["C1"])
+    assert rc == 1 and "another verify" in out["blockers"][0]
+    held.close()
+    assert donectl.verify()[1] == 0
+
+
+def test_a_contract_changed_then_restored_needs_a_fresh_verify(repo):
+    """Review P1-STALE-CONTRACT-PROOF-REPLAY."""
+    locked([crit("C1", "true")])
+    assert donectl.verify()[1] == 0
+    st = donectl.status()
+    path = os.path.join(repo, ".claude", "done", "work", st["work_id"], "contract.json")
+    original = open(path).read()
+    c = json.loads(original)
+    c["criteria"][0]["text"] = "changed after lock"
+    json.dump(c, open(path, "w"))
+    assert donectl.resume()[0].get("replayable") is not True
+    assert donectl.verify()[0]["verification_status"] == "BLOCKED"
+    open(path, "w").write(original)
+    assert donectl.status()["verification_status"] != "PASS"
+    assert donectl.resume()[0].get("replayable") is not True
+
+
+def test_a_dirty_refresh_withdraws_the_proof(repo):
+    """Review P1-REFRESH-DIRT-RETAINS-PROOF."""
+    locked([crit("C1", "true")])
+    assert donectl.verify()[1] == 0
+    open(os.path.join(repo, "a.txt"), "w").write("changed\n")
+    donectl.refresh()
+    git(repo, "checkout", "--", "a.txt")
+    assert donectl.status()["verification_status"] != "PASS"
+    assert donectl.resume()[0].get("replayable") is not True
+
+
 def test_status_has_no_default_fallback(repo):
     locked([crit("C1", "true")])
     p = os.path.join(donectl.done_root(donectl.identity()), "ACTIVE.json")

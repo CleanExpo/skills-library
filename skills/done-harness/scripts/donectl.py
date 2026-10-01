@@ -964,6 +964,34 @@ def _require_tree(cwd=None):
     return ident, root, None
 
 
+def _withdraw(wdir, vstatus="NOT_RUN", cev="UNPROVEN"):
+    """Newer evidence says the last proof may not hold: drop it. Only a full verify restores PASS."""
+    state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+    state.update({"verification_status": vstatus, "criterion_evidence": cev,
+                  "verified_head": None, "updated_at_utc": utc()})
+    _write_json(os.path.join(wdir, "state.json"), state)
+    return state
+
+
+def _verify_lock(work_id):
+    """Exclusive per-work-item lock, so two verifies cannot interleave and the later writer
+    restore a proof the earlier one withdrew (review r4). None = held elsewhere; True = no
+    locking on this platform."""
+    try:
+        import fcntl
+    except ImportError:
+        return True
+    d = os.path.join(os.path.expanduser("~"), ".cache", "donectl", str(work_id))
+    os.makedirs(d, exist_ok=True)
+    fh = open(os.path.join(d, "verify.lock"), "w")
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
 def _product_dirt(ident):
     """Entries of product dirt; 1 when it could not be measured. An unmeasured tree is
     never a clean one: `or 0` here let a failed `git status` bind a PASS (audit 02/10/2026)."""
@@ -1157,6 +1185,24 @@ def lock(cwd=None):
 
 
 def verify(cwd=None, only=None):
+    """Serialised wrapper: see _verify."""
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    work_id = status(cwd).get("work_id")
+    lock = _verify_lock(work_id) if work_id else True
+    if lock is None:
+        return {"schema": SCHEMA, "work_id": work_id, "verification_status": "BLOCKED",
+                "criterion_evidence": "UNPROVEN",
+                "blockers": ["another verify of this work item is running; nothing was run"]}, 1
+    try:
+        return _verify(cwd, only)
+    finally:
+        if lock is not True:
+            lock.close()
+
+
+def _verify(cwd=None, only=None):
     """Run every criterion recipe and bind the exit codes to the exact HEAD.
 
     `only` (criterion ids) runs a subset for diagnosis. A subset is PARTIAL: it never
@@ -1166,6 +1212,8 @@ def verify(cwd=None, only=None):
         return err
     st = status(cwd)
     if st["contract_status"] != "LOCKED":
+        if st.get("work_id") and root:
+            _withdraw(_work_dir(root, st["work_id"]), "BLOCKED", "UNPROVEN")
         return {"schema": SCHEMA, "verification_status": "BLOCKED",
                 "contract_status": st["contract_status"],
                 "reason": "a contract that is %s cannot be verified; only a LOCKED "
@@ -1182,10 +1230,7 @@ def verify(cwd=None, only=None):
     if _product_dirt(ident):
         # A refused verify is newer evidence that the last proof no longer holds: withdraw it, so
         # cleaning the tree cannot bring an old PASS back without a fresh full run (review r3).
-        state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
-        state.update({"verification_status": "BLOCKED", "criterion_evidence": "UNPROVEN",
-                      "verified_head": None, "updated_at_utc": utc()})
-        _write_json(os.path.join(wdir, "state.json"), state)
+        _withdraw(wdir, "BLOCKED", "UNPROVEN")
         return {"schema": SCHEMA, "work_id": work_id, "head": head,
                 "verification_status": "BLOCKED", "criterion_evidence": "UNPROVEN",
                 "blockers": ["working tree is dirty or could not be measured (outside "
@@ -1238,12 +1283,10 @@ def verify(cwd=None, only=None):
         state["last_partial"] = {"head": head, "at_utc": utc(), "ids": list(only), "matrix": matrix,
                                  "tree_moved": moved}
         ok = not moved and all(m["evidence"] == "PROVEN" for m in matrix)
+        _write_json(os.path.join(wdir, "state.json"), state)
         if not ok:  # newer evidence contradicts any earlier PASS: withdraw it until a full verify
             failed = any(m["evidence"] == "FAILED" and m["required"] for m in matrix)
-            state.update({"verification_status": "FAIL" if failed else "NOT_RUN",
-                          "criterion_evidence": "FAILED" if failed else "UNPROVEN",
-                          "verified_head": None, "updated_at_utc": utc()})
-        _write_json(os.path.join(wdir, "state.json"), state)
+            _withdraw(wdir, "FAIL" if failed else "NOT_RUN", "FAILED" if failed else "UNPROVEN")
         return {"schema": SCHEMA, "work_id": work_id, "observed_at_utc": utc(), "head": head,
                 "verification_status": "PARTIAL",
                 "note": "a subset run proves nothing about Done; run `verify` with no ids for that",
@@ -1304,9 +1347,13 @@ def refresh(cwd=None):
                       "verified_head": None})
     pd = _product_dirt(ident)
     if pd:
-        stale.append("working tree is dirty (%d entries outside .claude/done)" % pd)
+        stale.append("working tree is dirty or unmeasurable (%d entries outside .claude/done)" % pd)
+    if status(cwd)["contract_status"] != "LOCKED":
+        stale.append("the contract is no longer LOCKED as agreed")
     state["updated_at_utc"] = utc()
     _write_json(os.path.join(wdir, "state.json"), state)
+    if pd or status(cwd)["contract_status"] != "LOCKED":
+        _withdraw(wdir)
     return {"schema": SCHEMA, "work_id": work_id, "head": head,
             "marked_stale": stale, "state": status(cwd)}, 0
 
@@ -1345,7 +1392,8 @@ def resume(cwd=None):
     _pd = _product_dirt(ident)
     # verified_head is withdrawn when newer evidence (a failing partial run) contradicts the last proof
     replayable = bool(last and last.get("head") == ident.get("head") and not _pd
-                      and state.get("verified_head") == ident.get("head"))
+                      and state.get("verified_head") == ident.get("head")
+                      and st.get("contract_status") == "LOCKED")
     return {"schema": SCHEMA, "observed_at_utc": utc(), "work_id": work_id,
             "state": st,
             "last_verify": last,

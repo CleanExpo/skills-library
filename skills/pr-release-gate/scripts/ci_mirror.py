@@ -593,7 +593,9 @@ def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
 
 def stop_services(names: list[str]) -> None:
     if names:
-        subprocess.run(["docker", "rm", "-f", *names], capture_output=True, text=True)
+        # -v: an explicit rm skips --rm's cleanup, so without it every postgres
+        # service orphaned its data volume (584 of them, ~50 GB, 02/10/2026).
+        subprocess.run(["docker", "rm", "-f", "-v", *names], capture_output=True, text=True)
 
 
 def first_matrix(job: dict, ctx: Ctx) -> dict:

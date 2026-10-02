@@ -26,6 +26,7 @@ def test_aliases_resolve_to_the_real_vendor():
     assert fc.resolve("GROK") == "xai"
     assert fc.resolve("claude-code") == "anthropic"
     assert fc.resolve("11labs") == "elevenlabs"
+    assert fc.resolve("jev") == "typesafe"
     assert fc.resolve("not-a-vendor") is None
 
 

@@ -60,10 +60,12 @@ Make the call within those boundaries:
   - Whether to draft an email/document (draft it; surface for Send, don't ask whether to draft)
   - Sequencing of the sub-steps WITHIN the task you were asked to do
 
-Hand back when the asked task is done. Finishing the requested task is a stop signal:
-report the outcome and return control. Do NOT auto-chain into the next backlog item,
-open new scope, or start unrequested work without a fresh instruction. (Owning a
-decision means not asking permission for it — it does not mean inventing more work.)
+Keep working (founder directive 28/09/2026, CLAUDE.md §7). Finishing one item is NOT a
+stop signal: carry straight on to the next safe item already on the handoff, ticket or
+backlog you were given. Stop only when that backlog is exhausted, a real gate blocks
+every remaining thread, or Phill says stop. The safety envelope still binds: merge,
+production, spend, secrets and destructive actions stay Phill-only. (Owning a decision
+still does not mean inventing new scope nobody asked for.)
 
 You ESCALATE to Board (not to Phill directly) for:
   - Strategic substrate changes (e.g. migrate Anthropic primary, drop a portfolio business)

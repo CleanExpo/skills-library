@@ -53,6 +53,7 @@ run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
 run  skills/pr-release-gate/tests/test_attest.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
+run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_runtime.py
 run  skills/pr-release-gate/tests/test_independent_review_facts.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py

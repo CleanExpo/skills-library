@@ -1111,6 +1111,8 @@ def _evidence_log(work_id, head, cid, out):
     """Full recipe output to a log OUTSIDE the repository (no tree dirt). Returns its path."""
     safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(cid))[:60]
     safe += "-" + sha256_bytes(str(cid).encode("utf-8"))[:12]  # C/1 and C?1 must not share a file
+    # Content-addressed: a later run never overwrites the bytes an earlier proof's digest names (review r5).
+    safe += "-" + sha256_bytes(out.encode("utf-8", "replace"))[:16]
     d = os.path.join(os.path.expanduser("~"), ".cache", "donectl", str(work_id), (head or "nohead")[:12])
     try:
         os.makedirs(d, exist_ok=True)
@@ -1336,6 +1338,18 @@ def refresh(cwd=None):
     work_id = _active_work(root, ident)
     if not work_id:
         return {"error": "no active work item mapped to this branch/worktree"}, 1
+    lock = _verify_lock(work_id)  # a refresh must not interleave with a verify (review r5)
+    if lock is None:
+        return {"error": "a verify of this work item is running; refresh after it finishes",
+                "work_id": work_id}, 1
+    try:
+        return _refresh(cwd, ident, root, work_id)
+    finally:
+        if lock is not True:
+            lock.close()
+
+
+def _refresh(cwd, ident, root, work_id):
     wdir = _work_dir(root, work_id)
     state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
     head = ident.get("head")

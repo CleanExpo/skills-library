@@ -220,6 +220,28 @@ def test_a_dirty_refresh_withdraws_the_proof(repo):
     assert donectl.resume()[0].get("replayable") is not True
 
 
+def test_a_later_run_never_overwrites_an_earlier_proof_log(repo):
+    """Review P1-PARTIAL-OVERWRITES-FULL-PROOF-LOG: logs are content-addressed."""
+    os.makedirs(os.environ["HOME"], exist_ok=True)
+    src = os.path.join(os.environ["HOME"], "out.txt")
+    open(src, "w").write("EARLY_FULL_PROOF" + "x" * 6000)
+    locked([crit("C1", "cat '%s'" % src)])
+    full = donectl.verify()[0]["matrix"][0]
+    open(src, "w").write("second diagnosis")
+    assert donectl.verify(only=["C1"])[1] == 0
+    kept = open(full["output_log"]).read()
+    assert "EARLY_FULL_PROOF" in kept
+    assert donectl.sha256_bytes(kept.encode("utf-8")) == full["output_digest"]
+
+
+def test_refresh_waits_for_a_running_verify(repo):
+    locked([crit("C1", "true")])
+    held = donectl._verify_lock(donectl.status()["work_id"])
+    out, rc = donectl.refresh()
+    held.close()
+    assert rc == 1 and "running" in out["error"]
+
+
 def test_status_has_no_default_fallback(repo):
     locked([crit("C1", "true")])
     p = os.path.join(donectl.done_root(donectl.identity()), "ACTIVE.json")

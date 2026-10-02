@@ -755,11 +755,16 @@ def _ignored(root: Path) -> set[str]:
 
 
 def _clean_ignored_since(root: Path, before: set[str]) -> None:
-    """Remove gitignored paths that were not on disk when the mirror started."""
+    """Remove gitignored paths that were not on disk when the mirror started.
+
+    A symlink is removed as a link: resolving it first would delete what it points at,
+    which can be a tracked folder or something outside the repo.
+    """
     top = root.resolve()
     for rel in sorted(p for p in _ignored(root) - before if p):
-        target = (root / rel).resolve()
-        if top not in target.parents:
+        target = root / rel.rstrip("/")
+        parent = target.parent.resolve()
+        if parent != top and top not in parent.parents:
             continue
         if target.is_dir() and not target.is_symlink():
             shutil.rmtree(target, ignore_errors=True)

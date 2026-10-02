@@ -47,6 +47,24 @@ class FreshJobTests(unittest.TestCase):
             self.assertTrue((root / "untracked.txt").exists())
             self.assertTrue((root / ".gitignore").exists())
 
+    def test_a_new_ignored_symlink_is_removed_without_touching_its_target(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as outside:
+            root = _repo(d)
+            (root / "src").mkdir()
+            (root / "src" / "kept.ts").write_text("y")
+            (root / ".gitignore").write_text("next-env.d.ts\n.next/\nnode_modules/\nlink*\n")
+            before = mirror._ignored(root)
+
+            (root / "link-in").symlink_to(root / "src", target_is_directory=True)
+            (root / "link-out").symlink_to(outside, target_is_directory=True)
+            (Path(outside) / "theirs").write_text("z")
+            mirror._clean_ignored_since(root, before)
+
+            self.assertFalse((root / "link-in").is_symlink())
+            self.assertFalse((root / "link-out").is_symlink())
+            self.assertTrue((root / "src" / "kept.ts").exists())
+            self.assertTrue((Path(outside) / "theirs").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1679,6 +1679,24 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 gate.append_ledger = original
             self.assertFalse(gate.receipt_path(repo).exists())
 
+    def test_a_verify_failure_after_the_write_removes_the_receipt_too(self):
+        """Independent review round 1 (cursor, P1): the unlink covered only the append, so a
+        verify_receipt that raised after the receipt was written left it on disk with no
+        ledger line, pushable once whatever made verify raise had passed."""
+        with self._issuing() as (repo, head, args):
+            original = gate.verify_receipt
+
+            def late_failure(root=None, rerun_tests=True, validated=None):
+                raise ValueError("verify failed after the receipt was written")
+            gate.verify_receipt = late_failure
+            try:
+                with self.assertRaisesRegex(ValueError, "receipt NOT issued"):
+                    gate.issue(args)
+            finally:
+                gate.verify_receipt = original
+            self.assertFalse(gate.receipt_path(repo).exists())
+            self.assertFalse((gate.STATE_DIR / "ledger.jsonl").exists())
+
     def test_a_torn_ledger_tail_is_not_glued_to_the_next_line(self):
         with self._issuing() as (repo, head, args):
             ledger = gate.STATE_DIR / "ledger.jsonl"

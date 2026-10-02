@@ -1253,13 +1253,18 @@ def issue(args: argparse.Namespace) -> int:
     target = receipt_path(root)
     target.write_text(json.dumps(receipt, indent=2) + "\n")
     target.chmod(0o600)
-    validated: dict = {}
-    result = verify_receipt(root, rerun_tests=False, validated=validated)
-    if "receipt" not in validated:
-        return result  # a declared-exempt repository: nothing was verified, so nothing is logged
     # No receipt without a ledger line: a receipt that is pushable but absent from the
-    # history is the silent gap the ledger exists to close (RA-7876).
+    # history is the silent gap the ledger exists to close (RA-7876). So ANY failure after
+    # the write removes it, verify included (independent review round 1, P1). A hard kill
+    # between the write and the append can still orphan one; push does not check the
+    # ledger, by the bench's decision, so that window is accepted rather than closed.
+    validated: dict = {}
+    stage = "verification"
     try:
+        result = verify_receipt(root, rerun_tests=False, validated=validated)
+        if "receipt" not in validated:
+            return result  # a declared-exempt repository: nothing was verified, nothing is logged
+        stage = "ledger append"
         unsigned = {k: v for k, v in receipt.items() if k != "signature"}
         if validated["receipt"] != unsigned:
             raise ValueError("the receipt verify_receipt read is not the one this run wrote "
@@ -1280,7 +1285,7 @@ def issue(args: argparse.Namespace) -> int:
         })
     except Exception as exc:
         target.unlink(missing_ok=True)
-        raise ValueError(f"receipt NOT issued: ledger append failed: {exc}") from exc
+        raise ValueError(f"receipt NOT issued: {stage} failed: {exc}") from exc
     print(f"PR_RELEASE_GATE_LEDGER appended={path} head={head}")
     return result
 

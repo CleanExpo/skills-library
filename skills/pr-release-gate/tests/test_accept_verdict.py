@@ -65,8 +65,13 @@ class AcceptVerdictTests(unittest.TestCase):
             "reviewer_agent": "codex", "reviewer_session_id": "x",
             "base_sha": self.base, "head_sha": self.head,
             "verdict": "PASS", "blocking_findings": [],
-            "checklist": [{"id": i, "verdict": "PASS", "evidence": "e"}
-                          for i in sorted(gate.REVIEW_CHECKLIST)],
+            "checklist": [
+                {"id": i, "verdict": "PASS", "evidence": "e",
+                 # RA-7876: a mutation-control PASS carries a record, not prose.
+                 **({"mutants": [{"file": "one.py", "planted": "p", "test_command": "t",
+                                  "exit_under_mutant": 1, "exit_restored": 0}]}
+                    if i == "mutation-control" else {})}
+                for i in sorted(gate.REVIEW_CHECKLIST)],
             "coverage": {"reviewed": ["one.py", "two.py"], "not_reviewed": []},
             "reviewed_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }

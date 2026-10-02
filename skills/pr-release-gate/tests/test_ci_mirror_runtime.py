@@ -82,5 +82,41 @@ class PinnedVenvTests(unittest.TestCase):
             self.assertEqual(env["PATH"], "/usr/bin:/bin")
 
 
+class DiskFloorTests(unittest.TestCase):
+    """RA-7876: the mirror refuses below PR_RELEASE_GATE_MIN_FREE_GB, writes a report saying
+    so, and does it BEFORE taking the mirror lock, so a refusal never waits out another run.
+
+    Driven as a subprocess through the environment: that is how the gate runs the mirror,
+    and a patch in this process would never reach it."""
+
+    def test_disk_floor_refusal_writes_a_report_and_does_not_wait_for_the_lock(self):
+        import fcntl
+        import json
+        import os
+        import subprocess
+        mirror.STATE.mkdir(parents=True, exist_ok=True)
+        holder = open(mirror.STATE / ".mirror.lock", "w")
+        try:
+            try:
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass  # a real mirror holds it: the lock is busy either way, which is the point
+            with tempfile.TemporaryDirectory() as raw:
+                out = Path(raw) / "report.json"
+                env = {**os.environ, "PR_RELEASE_GATE_MIN_FREE_GB": "1e12"}
+                env.pop("CI_MIRROR_NESTED", None)
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", raw,
+                     "--json", str(out)],
+                    env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("PR_RELEASE_GATE_MIN_FREE_GB", proc.stdout + proc.stderr)
+                report = json.loads(out.read_text())
+                self.assertEqual(report["verdict"], "REFUSED-DISK")
+                self.assertIn("GB free", report["results"][0]["detail"])
+        finally:
+            holder.close()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,22 @@ def load(name: str, path: Path):
 
 
 gate = load("pr_release_gate", ROOT / "scripts" / "pr_release_gate.py")
+mutant_cases = load("mutant_cases", ROOT / "tests" / "mutant_cases.py")
+
+# Every test here that issues a receipt would otherwise depend on this machine's free disk
+# (RA-7876). The floor has its own tests below, which set it explicitly.
+os.environ.setdefault("PR_RELEASE_GATE_MIN_FREE_GB", "0")
+
+
+def passing_checklist(mutated_file: str) -> list[dict]:
+    """Every item PASS; mutation-control carries the structured record RA-7876 requires."""
+    items = []
+    for name in sorted(gate.REVIEW_CHECKLIST):
+        item = {"id": name, "verdict": "PASS", "evidence": f"discharged {name}"}
+        if name == "mutation-control":
+            item["mutants"] = [{**mutant_cases.GOOD, "file": mutated_file}]
+        items.append(item)
+    return items
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -956,10 +972,7 @@ class ReviewChecklistTests(unittest.TestCase):
             "reviewer_session_id": "independent",
             "base_sha": base, "head_sha": head,
             "verdict": "PASS", "blocking_findings": [],
-            "checklist": [
-                {"id": name, "verdict": "PASS", "evidence": f"discharged {name}"}
-                for name in sorted(gate.REVIEW_CHECKLIST)
-            ],
+            "checklist": passing_checklist("one.py"),
             "coverage": {"reviewed": ["one.py", "two.py"], "not_reviewed": []},
             "reviewed_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -1091,6 +1104,30 @@ class ReviewChecklistTests(unittest.TestCase):
             path = repo / "reviewer-report.json"
             path.write_text(json.dumps(report))
             with self.assertRaisesRegex(ValueError, "no `checklist` list"):
+                self._load(path, repo, base, head)
+
+    # --- RA-7876: a mutation-control PASS carries a mutant record, not prose ----------------
+    def test_mutant_record_case_table(self):
+        """Shared with test_independent_review_facts.py so the two validators cannot drift."""
+        for label, entry, reviewer, expected in mutant_cases.cases():
+            with self.subTest(label):
+                review = mutant_cases.review_with(entry, reviewer, gate.REVIEW_CHECKLIST)
+                if expected is None:
+                    gate.check_review_checklist(review)
+                    continue
+                with self.assertRaises(ValueError) as caught:
+                    gate.check_review_checklist(review)
+                self.assertIn(expected, str(caught.exception))
+
+    def test_a_prose_only_mutation_control_pass_says_the_rule_is_new(self):
+        """Cutover is fail-closed: a report written before RA-7876 must read as needing a
+        fresh review, not as a broken reviewer."""
+        with self._repo() as (repo, base, head):
+            checklist = passing_checklist("one.py")
+            for item in checklist:
+                item.pop("mutants", None)
+            path = self._review(repo, base, head, checklist=checklist)
+            with self.assertRaisesRegex(ValueError, "RA-7876.*fresh review"):
                 self._load(path, repo, base, head)
 class ProvisioningTests(unittest.TestCase):
     """Cover for 16/08/2026: step 3 ran the repository's checks against an INHERITED
@@ -1392,10 +1429,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             "reviewer_session_id": "independent",
             "base_sha": base, "head_sha": head,
             "verdict": "PASS", "blocking_findings": [],
-            "checklist": [
-                {"id": name, "verdict": "PASS", "evidence": f"discharged {name}"}
-                for name in sorted(gate.REVIEW_CHECKLIST)
-            ],
+            "checklist": passing_checklist("change.txt"),
             "coverage": {"reviewed": ["change.txt"], "not_reviewed": []},
             "reviewed_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -1534,11 +1568,130 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError) as after:
                         gate.verify_receipt(repo, rerun_tests=False)
                     self.assertIn("missing exact-SHA PR release receipt", str(after.exception))
+                    # RA-7876: a receipt that was never issued has no ledger line.
+                    self.assertFalse((gate.STATE_DIR / "ledger.jsonl").exists())
                 finally:
                     gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
                     gate.ensure_branch_not_reused = old_reused
         finally:
             tmp.cleanup()
+
+    # --- RA-7876: disk floor and per-SHA ledger ---------------------------------------------
+    @contextlib.contextmanager
+    def _issuing(self, floor: str = "0"):
+        """A repo, a review, an isolated STATE_DIR and the floor under test, with cwd in the
+        repo. The floor is set through the environment because the mirror is a subprocess
+        (pr_release_gate.run_ci_mirror); a mock in this process would never reach it."""
+        tmp, repo, base, head = self._repo()
+        old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
+        old_floor, old_cwd = os.environ.get("PR_RELEASE_GATE_MIN_FREE_GB"), os.getcwd()
+        with tempfile.TemporaryDirectory() as wt_raw, tempfile.TemporaryDirectory() as state_raw:
+            gate.STATE_DIR = Path(state_raw)
+            gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
+            gate.ensure_branch_not_reused = lambda root: None
+            gate.KEY_PATH.write_bytes(b"test-key")
+            os.environ["PR_RELEASE_GATE_MIN_FREE_GB"] = floor
+            os.chdir(repo)
+            try:
+                review = self._review(Path(wt_raw), base, head)
+                yield repo, head, argparse.Namespace(
+                    primary_agent="claude", review_report=str(review), test=["true"])
+            finally:
+                os.chdir(old_cwd)
+                os.environ["PR_RELEASE_GATE_MIN_FREE_GB"] = old_floor or "0"
+                gate.STATE_DIR, gate.KEY_PATH = old_state, old_key
+                gate.ensure_branch_not_reused = old_reused
+                tmp.cleanup()
+
+    def test_disk_floor_refuses_issue_before_persisting_anything(self):
+        with self._issuing(floor="1e12") as (repo, head, args):
+            with self.assertRaises(ValueError) as caught:
+                gate.issue(args)
+            message = str(caught.exception)
+            self.assertIn("PR_RELEASE_GATE_MIN_FREE_GB", message)
+            self.assertIn("GB free", message)
+            # The floor ran first: issue() persists the review before anything else.
+            self.assertFalse((gate.STATE_DIR / "reviews").exists())
+            self.assertFalse(gate.receipt_path(repo).exists())
+
+    def test_disk_floor_refuses_a_value_it_cannot_honour(self):
+        # nan compares False with everything, so an unrefused nan silently disables the floor.
+        for value in ("abc", "", "nan", "inf", "-1"):
+            with self.subTest(value=value), self._issuing(floor=value) as (repo, head, args):
+                with self.assertRaisesRegex(ValueError, "PR_RELEASE_GATE_MIN_FREE_GB"):
+                    gate.issue(args)
+                # Refused by issue() itself, before anything ran. The mirror subprocess
+                # refuses the same value with the same variable named, so without this a
+                # floor that issue() let through still read as a refusal (mutant run, RA-7876).
+                self.assertFalse((gate.STATE_DIR / "reviews").exists())
+
+    def test_refused_disk_mirror_is_reported_as_disk_not_a_failing_check(self):
+        """A disk refusal is not a failing GitHub check, even when an older PASS report for
+        the same head is still on disk (eng-failure / eng-observability, round 1)."""
+        with self._issuing(floor="1e12") as (repo, head, args):
+            stale = gate.STATE_DIR / "ci-mirror" / f"{head}.json"
+            stale.parent.mkdir(parents=True)
+            stale.write_text(json.dumps({"head_sha": head, "verdict": "PASS", "results": []}))
+            with self.assertRaises(ValueError) as caught:
+                gate.run_ci_mirror(repo, head)
+            message = str(caught.exception)
+            self.assertIn("disk", message.lower())
+            self.assertNotIn("GitHub PR check would fail", message)
+
+    def test_two_issues_append_two_ledger_lines(self):
+        old_umask = os.umask(0o022)
+        try:
+            with self._issuing() as (repo, head, args):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(gate.issue(args), 0)
+                    self.assertEqual(gate.issue(args), 0)
+                ledger = gate.STATE_DIR / "ledger.jsonl"
+                lines = [json.loads(line) for line in ledger.read_text().splitlines()]
+                self.assertEqual(len(lines), 2, "a second issue must append, not overwrite")
+                receipt = json.loads(gate.receipt_path(repo).read_text())
+                last = lines[-1]
+                self.assertEqual(last["schema"], 1)
+                self.assertEqual(last["receipt_signature"], receipt["signature"])
+                self.assertEqual(last["head_sha"], head)
+                self.assertEqual(last["review_report_sha256"], receipt["review_report_sha256"])
+                self.assertEqual(last["mutants"], 1)
+                self.assertEqual(last["mutation_control_verdict"], "PASS")
+                self.assertIsInstance(last["disk_free_gb_start"], float)
+                self.assertEqual(ledger.stat().st_mode & 0o777, 0o600)
+                self.assertIn("PR_RELEASE_GATE_LEDGER appended=", out.getvalue())
+        finally:
+            os.umask(old_umask)
+
+    def test_a_failed_ledger_append_removes_the_receipt(self):
+        """No receipt without a ledger line: a pushable receipt with no history is the
+        silent gap the ledger exists to close."""
+        with self._issuing() as (repo, head, args):
+            original = gate.append_ledger
+
+            def broken(line):
+                raise OSError(28, "No space left on device")
+            gate.append_ledger = broken
+            try:
+                with self.assertRaisesRegex(ValueError, "receipt NOT issued: ledger append failed"):
+                    gate.issue(args)
+            finally:
+                gate.append_ledger = original
+            self.assertFalse(gate.receipt_path(repo).exists())
+
+    def test_a_torn_ledger_tail_is_not_glued_to_the_next_line(self):
+        with self._issuing() as (repo, head, args):
+            ledger = gate.STATE_DIR / "ledger.jsonl"
+            ledger.write_text('{"schema": 1, "torn')
+            # An existing ledger keeps its mode through os.open's create mode; only the
+            # explicit chmod on every append narrows it.
+            ledger.chmod(0o644)
+            with contextlib.redirect_stdout(io.StringIO()):
+                gate.issue(args)
+            lines = ledger.read_text().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(json.loads(lines[1])["head_sha"], head)
+            self.assertEqual(ledger.stat().st_mode & 0o777, 0o600)
 
 
 ZERO = "0" * 40

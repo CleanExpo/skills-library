@@ -39,7 +39,10 @@ not a PASS; say N/A with a reason, or return FAIL. Emit all eight, by these exac
                            tests asserting nothing, swallowed errors. NAME THE SEARCH.
   mutation-control         Every test claiming to prevent X DEMONSTRATED failing under a
                            mutant reintroducing X, source restored byte-identical. A
-                           regression test that cannot fail is P0.
+                           regression test that cannot fail is P0. A PASS carries
+                           "mutants": [{file, planted, test_command,
+                           exit_under_mutant: <non-zero int>, exit_restored: 0}]; prose
+                           alone is refused. No mutant run means N/A with the reason.
   guard-falsification      For each guard or allow-list, the bad input PLANTED AND RUN.
                            Reading the regex does not discharge this.
   clean-environment-suite  Suites run ONCE, exactly as CI invokes them, via

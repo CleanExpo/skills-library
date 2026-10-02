@@ -200,6 +200,7 @@ class NestedLockTests(unittest.TestCase):
         env = dict(os.environ, HOME=str(home),
                    PYTHONPATH=str(Path(yaml.__file__).resolve().parent.parent))
         env.pop("CI_MIRROR_NESTED", None)
+        env["PR_RELEASE_GATE_MIN_FREE_GB"] = "0"  # this probes the lock, not the disk (RA-7876)
         if nested:
             env["CI_MIRROR_NESTED"] = "1"
         try:

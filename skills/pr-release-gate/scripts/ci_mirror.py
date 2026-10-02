@@ -690,8 +690,54 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             record_step(name, "FAIL", f"cannot run locally: {exc}")
 
 
+MIN_FREE_ENV = "PR_RELEASE_GATE_MIN_FREE_GB"
+DEFAULT_MIN_FREE_GB = 20.0  # same rule and reasoning as pr_release_gate.DEFAULT_MIN_FREE_GB
+
+
+def disk_floor_problem(paths: list[Path]) -> str | None:
+    """pr_release_gate.disk_floor_problem's twin. The gate runs this file as a subprocess,
+    and the mirror is also run standalone, so each refuses on its own (RA-7876)."""
+    raw = os.environ.get(MIN_FREE_ENV)
+    try:
+        floor = DEFAULT_MIN_FREE_GB if raw is None else float(raw)
+    except ValueError:
+        floor = float("nan")
+    free = float("inf")
+    for path in paths:
+        probe = Path(path).expanduser().resolve()
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        free = min(free, shutil.disk_usage(probe).free / 1e9)
+    if not (floor == floor and floor != float("inf")) or floor < 0:
+        return (f"{MIN_FREE_ENV}={raw!r} is not a usable floor (a finite number of GB >= 0; "
+                "0 disables it). Refusing rather than guessing.")
+    if free < floor:
+        return (f"only {free:.1f} GB free, below the {floor:g} GB floor ({MIN_FREE_ENV}). "
+                "A mirror that starts this low dies mid-way, as on 02/10/2026; free space first.")
+    return None
+
+
 def main() -> int:
     STATE.mkdir(parents=True, exist_ok=True)
+    # Before the lock: a refusal must not first wait out another mirror's run (RA-7876).
+    # It writes a report like every other exit, with a verdict of its own, so the gate
+    # never reads it as a failing check or a crash. Only --repo and --json are read here,
+    # and without --help, so argument handling below keeps its place after the lock.
+    early = argparse.ArgumentParser(add_help=False)
+    early.add_argument("--repo", default=".")
+    early.add_argument("--json")
+    pre, _ = early.parse_known_args()
+    problem = disk_floor_problem([Path.home(), Path(pre.repo), STATE])
+    if problem:
+        target = Path(pre.json) if pre.json else STATE / "refused-disk.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({
+            "schema": 1, "root": str(Path(pre.repo).resolve()), "head_sha": "", "base_sha": "",
+            "changed_files": 0, "verdict": "REFUSED-DISK",
+            "results": [{"workflow": "-", "job": "-", "step": "-", "status": "REFUSED-DISK",
+                         "detail": problem, "seconds": 0}]}, indent=2) + "\n")
+        print(f"CI_MIRROR_REFUSED_DISK report={target}\n{problem}", file=sys.stderr)
+        return 2
     lock = open(STATE / ".mirror.lock", "w")
     # A mirror started by one of this mirror's own steps must not wait for the lock its
     # parent holds: on 24/09/2026 the release gate's tests did exactly that and the suite

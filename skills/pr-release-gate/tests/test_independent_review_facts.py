@@ -47,5 +47,59 @@ class RunFactsTests(unittest.TestCase):
             self.assertIn("reviewer-report.json", facts, lane)
 
 
+class MutantRecordTests(unittest.TestCase):
+    """RA-7876: the runner refuses what the gate will refuse, from the SAME case table, so a
+    lane round is never spent producing a report the receipt then rejects."""
+
+    def test_runner_mutant_case_table_matches_the_gate(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "mutant_cases", Path(__file__).resolve().parent / "mutant_cases.py")
+        cases = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cases)
+        for label, entry, reviewer, expected in cases.cases():
+            with self.subTest(label):
+                review = cases.review_with(entry, reviewer, runner.CHECKLIST_IDS)
+                ok, why = runner._check_schema2_pass(review)
+                if expected is None:
+                    self.assertTrue(ok, why)
+                else:
+                    self.assertFalse(ok)
+                    self.assertIn(expected, why)
+
+    def test_a_refused_mutant_record_stops_the_chain_instead_of_fall_through(self):
+        """A malformed record is a reviewer defect, not an outage. Falling through would land
+        on the next lane and, at the end of the chain, on metered OpenRouter."""
+        calls = []
+
+        def bad_lane(brief, workdir, out, base, head):
+            calls.append("cursor")
+            return False, runner.MUTANT_REFUSAL + " mutants[0].exit_restored must be 0"
+
+        def next_lane(brief, workdir, out, base, head):
+            calls.append("gemini")
+            return True, "verdict=PASS blocking=0"
+
+        root = Path(tempfile.mkdtemp())
+        brief = root / "brief.md"
+        brief.write_text("review")
+        old_lanes, old_argv = runner.LANES, sys.argv
+        runner.LANES = [("cursor", bad_lane), ("gemini", next_lane)]
+        sys.argv = ["independent_review.py", "--brief", str(brief), "--base", BASE,
+                    "--head", HEAD, "--repo", str(root), "--out", str(root / "r.json")]
+        try:
+            rc = runner.main()
+        finally:
+            runner.LANES, sys.argv = old_lanes, old_argv
+        self.assertEqual(calls, ["cursor"], "the chain fell through after a mutant refusal")
+        self.assertEqual(rc, 3)
+
+    def test_api_lanes_stamp_their_own_identity(self):
+        """The lane check reads reviewer_agent, so a reasoning-only lane must not be able to
+        name itself `cursor` (setdefault kept whatever the model wrote)."""
+        source = (SCRIPTS / "independent_review.py").read_text()
+        self.assertNotIn('setdefault("reviewer_agent"', source)
+
+
 if __name__ == "__main__":
     unittest.main()

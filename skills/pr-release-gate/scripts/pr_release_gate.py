@@ -8,9 +8,11 @@ import hashlib
 import hmac
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from urllib.parse import quote
@@ -92,6 +94,22 @@ REVIEW_CHECKLIST = {
         "purchases, or pushes.",
 }
 CHECKLIST_VERDICTS = {"PASS", "N/A"}
+
+# RA-7876: a mutation-control PASS used to be discharged by any prose. It now carries one
+# record per mutant, so "planted, failed under it, passed once restored" is a set of fields
+# a validator can refuse rather than a sentence it cannot. The record is still self-reported;
+# what this buys is a concrete, re-runnable command and exit codes instead of an adjective.
+# independent_review._check_schema2_pass mirrors this rule, and tests/mutant_cases.py runs
+# one case table against both so they cannot drift.
+MUTANT_TEXT_FIELDS = ("file", "planted", "test_command")
+# Lanes with no shell (independent_review.py: "You have NO shell, NO repo and NO tools").
+# A mutant record from one of them cannot describe a run that happened.
+REASONING_ONLY_LANES = ("gemini", "openrouter", "ollama")
+MIN_FREE_ENV = "PR_RELEASE_GATE_MIN_FREE_GB"
+# Not measured yet: on 02/10/2026 runs died having STARTED at 13 GB free, so the default
+# must sit above that. Every ledger line records free GB at the start and end of an issue,
+# which is the measurement this number should eventually be replaced with.
+DEFAULT_MIN_FREE_GB = 20.0
 GIT_PUSH = re.compile(r"\bgit\b(?:(?![;&|]).)*?\bpush\b")
 GIT_INVOCATION = re.compile(r"\bgit\b")
 GH_PR_ANY = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\b")
@@ -503,6 +521,65 @@ def check_review_checklist(review: dict) -> None:
         if verdict == "N/A" and not str(entry.get("reason", "")).strip():
             raise ValueError(
                 f"checklist item {item_id!r} is N/A without a reason")
+
+    mutation = seen["mutation-control"]
+    if str(mutation.get("verdict", "")).strip() == "PASS":
+        problem = mutant_record_problem(mutation, coverage_paths(review),
+                                        str(review.get("reviewer_agent", "")))
+        if problem:
+            raise ValueError(problem)
+
+
+def coverage_paths(review: dict) -> set[str]:
+    """Every path the report's coverage ledger names. check_review_coverage separately
+    proves that ledger equals the real changed set, so a mutant whose file is in it is a
+    mutant of this diff."""
+    coverage = review.get("coverage") if isinstance(review.get("coverage"), dict) else {}
+    paths = {str(p) for p in (coverage.get("reviewed") or [])}
+    for entry in coverage.get("not_reviewed") or []:
+        if isinstance(entry, dict):
+            paths.add(str(entry.get("path", "")))
+    return paths
+
+
+def mutant_record_problem(entry: dict, changed: set[str], reviewer: str) -> str | None:
+    """Why a mutation-control PASS's `mutants` record cannot discharge it, or None."""
+    mutants = entry.get("mutants")
+    if not isinstance(mutants, list) or not mutants:
+        return ("mutation-control PASS carries no `mutants` record. Since RA-7876 prose "
+                "alone does not discharge it; a report written before that rule needs a "
+                "fresh review. Each mutant: file, planted, test_command, exit_under_mutant "
+                "(non-zero int), exit_restored (0). If no mutant was run, answer N/A with "
+                "a reason.")
+    if reviewer.strip().lower().startswith(REASONING_ONLY_LANES):
+        return (f"mutation-control PASS with a `mutants` record from reasoning-only lane "
+                f"{reviewer!r}: that lane has no shell and cannot run a mutant, so the "
+                "record cannot describe a real run. It must answer N/A with a reason.")
+    for i, mutant in enumerate(mutants):
+        if not isinstance(mutant, dict):
+            return f"mutants[{i}] is not an object"
+        for field in MUTANT_TEXT_FIELDS:
+            value = mutant.get(field)
+            if not isinstance(value, str) or not value.strip():
+                return (f"mutants[{i}].{field} must be a non-empty string "
+                        f"(got {type(value).__name__} {json.dumps(value)})")
+        for field in ("exit_under_mutant", "exit_restored"):
+            value = mutant.get(field)
+            # `type is int`, not isinstance: JSON true/false are Python bools, and bool is
+            # an int subclass, so `true`/`false` would pass as 1 and 0.
+            if type(value) is not int:
+                return (f"mutants[{i}].{field} must be an integer exit code "
+                        f"(got {type(value).__name__} {json.dumps(value)})")
+        if mutant["exit_under_mutant"] == 0:
+            return (f"mutants[{i}].exit_under_mutant must be non-zero: a test that passes "
+                    "under the mutant did not catch it")
+        if mutant["exit_restored"] != 0:
+            return (f"mutants[{i}].exit_restored must be 0: the suite did not pass once the "
+                    f"source was restored (got {mutant['exit_restored']})")
+        if mutant["file"].strip() not in changed:
+            return (f"mutants[{i}].file {mutant['file']!r} is not a file in this diff's "
+                    "coverage ledger")
+    return None
 
 
 def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
@@ -935,6 +1012,65 @@ def persist_review_report(review_path: Path, head: str) -> Path:
     return stable_path
 
 
+def free_gb(paths: list[Path]) -> float:
+    """Lowest free space across `paths`, each measured at its nearest existing ancestor.
+    The run fills more than one place: $HOME, the repository and the state directory can
+    sit on different volumes (the Mini keeps worktrees on external storage)."""
+    lowest = math.inf
+    for path in paths:
+        probe = Path(path).expanduser().resolve()
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        lowest = min(lowest, shutil.disk_usage(probe).free / 1e9)
+    return lowest
+
+
+def disk_floor_problem(paths: list[Path]) -> tuple[float, str | None]:
+    """(free GB, why this run must not start or None). ci_mirror.py carries the same rule."""
+    raw = os.environ.get(MIN_FREE_ENV)
+    try:
+        floor = DEFAULT_MIN_FREE_GB if raw is None else float(raw)
+    except ValueError:
+        floor = math.nan
+    free = free_gb(paths)
+    # nan compares False with everything, so an unrefused nan would switch the floor off
+    # without saying so. 0 is the explicit off switch.
+    if not math.isfinite(floor) or floor < 0:
+        return free, (f"{MIN_FREE_ENV}={raw!r} is not a usable floor (a finite number of "
+                      "GB >= 0; 0 disables it). Refusing rather than guessing.")
+    if free < floor:
+        return free, (f"only {free:.1f} GB free, below the {floor:g} GB floor "
+                      f"({MIN_FREE_ENV}). A run that starts this low dies mid-way, as on "
+                      "02/10/2026; free space first.")
+    return free, None
+
+
+def append_ledger(line: dict) -> Path:
+    """Append one line to STATE_DIR/ledger.jsonl and never rewrite an earlier one.
+
+    One os.write on an O_APPEND descriptor, so concurrent issuers never interleave inside a
+    line; a short write (ENOSPC) raises instead of leaving half a record for the next
+    append to glue onto; a torn tail left by a killed run gets its newline first.
+    """
+    path = STATE_DIR / "ledger.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(line, sort_keys=True) + "\n").encode()
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        # The open mode only applies when the file is created; an existing ledger keeps
+        # whatever it had, and the line carries the receipt signature.
+        os.fchmod(fd, 0o600)
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            data = b"\n" + data
+        written = os.write(fd, data)
+        if written != len(data):
+            raise OSError(f"short write to {path}: {written} of {len(data)} bytes")
+    finally:
+        os.close(fd)
+    return path
+
+
 def run_ci_mirror(root: Path, head: str) -> dict:
     """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
 
@@ -957,6 +1093,12 @@ def run_ci_mirror(root: Path, head: str) -> dict:
             f"reach a verdict, so nothing is known about whether a GitHub check would "
             f"fail. It crashed before writing {report}:\n{proc.stderr.strip()[-1500:]}")
     data = json.loads(report.read_text())
+    if data.get("verdict") == "REFUSED-DISK":
+        # Checked before the exit code: a refusal exits 2 like a failing step, and the
+        # sentence for that ("a GitHub PR check would fail") would be false here (RA-7876).
+        detail = "".join(r.get("detail", "") for r in data.get("results", []))
+        raise ValueError(f"ci-mirror refused to start for lack of disk, so nothing is known "
+                         f"about {head}: {detail.strip()}")
     if data.get("verdict") == "CRASH":
         # The mirror wrote a report saying it DIED, not that a check failed. Those are
         # different facts and only one of them is about this head. Saying "a GitHub PR
@@ -1074,6 +1216,10 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
 
 
 def issue(args: argparse.Namespace) -> int:
+    # First, before anything is persisted: a run that starts too low dies mid-way (RA-7876).
+    disk_free_start, problem = disk_floor_problem([Path.home(), Path.cwd(), STATE_DIR])
+    if problem:
+        raise ValueError(problem)
     root, head, base = repo_state()
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or no effective candidate content")
@@ -1107,7 +1253,41 @@ def issue(args: argparse.Namespace) -> int:
     target = receipt_path(root)
     target.write_text(json.dumps(receipt, indent=2) + "\n")
     target.chmod(0o600)
-    return verify_receipt(root, rerun_tests=False)
+    # No receipt without a ledger line: a receipt that is pushable but absent from the
+    # history is the silent gap the ledger exists to close (RA-7876). So ANY failure after
+    # the write removes it, verify included (independent review round 1, P1). A hard kill
+    # between the write and the append can still orphan one; push does not check the
+    # ledger, by the bench's decision, so that window is accepted rather than closed.
+    validated: dict = {}
+    stage = "verification"
+    try:
+        result = verify_receipt(root, rerun_tests=False, validated=validated)
+        if "receipt" not in validated:
+            return result  # a declared-exempt repository: nothing was verified, nothing is logged
+        stage = "ledger append"
+        unsigned = {k: v for k, v in receipt.items() if k != "signature"}
+        if validated["receipt"] != unsigned:
+            raise ValueError("the receipt verify_receipt read is not the one this run wrote "
+                             "(another issue ran in this worktree)")
+        mutation = next(e for e in review["checklist"] if e.get("id") == "mutation-control")
+        path = append_ledger({
+            "schema": 1, "head_sha": head, "base_sha": base, "root": str(root),
+            "primary_agent": receipt["primary_agent"], "reviewer_agent": receipt["reviewer_agent"],
+            "review_report_sha256": receipt["review_report_sha256"], "tests": tests,
+            "ci_mirror_verdict": mirror["verdict"],
+            "ci_mirror_report_sha256": mirror["report_sha256"],
+            "mutation_control_verdict": str(mutation.get("verdict", "")).strip(),
+            "mutation_control_reason": str(mutation.get("reason", "")).strip(),
+            "mutants": len(mutation.get("mutants") or []),
+            "disk_free_gb_start": round(disk_free_start, 1),
+            "disk_free_gb_end": round(free_gb([Path.home(), root, STATE_DIR]), 1),
+            "issued_at": receipt["issued_at"], "receipt_signature": receipt["signature"],
+        })
+    except Exception as exc:
+        target.unlink(missing_ok=True)
+        raise ValueError(f"receipt NOT issued: {stage} failed: {exc}") from exc
+    print(f"PR_RELEASE_GATE_LEDGER appended={path} head={head}")
+    return result
 
 
 # WHICH REPOSITORIES ARE EXEMPT, and how we know.

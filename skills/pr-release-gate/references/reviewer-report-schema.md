@@ -44,7 +44,14 @@ string and run it rather than reading the regex.
     {"id": "weakened-checks", "verdict": "PASS",
      "evidence": "grep -nE 'skipif|pytest.skip|noqa|# type: ignore' over the diff: 1 hit, justified at tests/x.py:88"},
     {"id": "mutation-control", "verdict": "PASS",
-     "evidence": "3 mutants planted, each caught, sources restored byte-identical"},
+     "evidence": "1 mutant planted and caught, source restored byte-identical",
+     "mutants": [
+       {"file": "<a path from this diff's coverage list>",
+        "planted": "<the exact change you made>",
+        "test_command": "<the command you ran>",
+        "exit_under_mutant": "<its real exit code under the mutant: a non-zero JSON integer>",
+        "exit_restored": "<its real exit code after restoring: the JSON integer 0>"}
+     ]},
     {"id": "guard-falsification", "verdict": "N/A",
      "reason": "no guard or allow-list in this diff", "evidence": "grep for allow/deny lists: 0 hits"},
     {"id": "clean-environment-suite", "verdict": "PASS",
@@ -95,6 +102,22 @@ that fail. `id`, `line`, `where` and `why_it_matters` are conventional and unche
    what discharged it, and every `N/A` carrying a `reason`. A `FAIL` on an item is a blocking
    finding, so it belongs in `blocking_findings` and the verdict is FAIL.
 2. **Zero unresolved P0/P1 findings** — the schema-1 rule, unchanged.
+
+**`mutation-control` PASS carries a `mutants` record (RA-7876).** One object per mutant
+actually planted and run, with these fields:
+
+- `file`: a path in the coverage list.
+- `planted`, `test_command`: non-empty strings.
+- `exit_under_mutant`: a non-zero JSON integer.
+- `exit_restored`: the integer 0.
+
+The gate checks it this way:
+
+- **Refused:** `true`/`false` and strings as exit codes, a file outside the diff, prose alone, and an empty list.
+- **Ignored:** unknown keys.
+- **No shell:** a reasoning-only lane (`gemini/…`, `openrouter/…`) cannot run a mutant, so it must answer `N/A` with that reason. A `mutants` record from one is refused.
+- **Placeholders:** the example above deliberately uses placeholders that fail validation if copied.
+- **Old reports:** a report written before this rule needs a fresh review.
 
 The eight ids and what discharges each are owned by `REVIEW_CHECKLIST` in
 `scripts/pr_release_gate.py`. `coverage` must account for **every** file in the two-dot diff:

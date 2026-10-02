@@ -107,6 +107,51 @@ CHECKLIST_IDS = frozenset({
 })
 CHECKLIST_VERDICTS = frozenset({"PASS", "N/A"})
 
+# RA-7876. Mirrors pr_release_gate.mutant_record_problem; tests/mutant_cases.py runs one
+# case table against both. A report that fails ONLY this rule is a reviewer defect, not a
+# lane outage, so main() stops the chain on this prefix instead of falling through to the
+# next lane and, at the end of the chain, to metered OpenRouter.
+MUTANT_REFUSAL = "MUTANT RECORD REFUSED:"
+MUTANT_TEXT_FIELDS = ("file", "planted", "test_command")
+REASONING_ONLY_LANES = ("gemini", "openrouter", "ollama")
+
+
+def _mutant_record_problem(entry: dict, changed: set, reviewer: str) -> str | None:
+    mutants = entry.get("mutants")
+    if not isinstance(mutants, list) or not mutants:
+        return ("mutation-control PASS carries no `mutants` record. Since RA-7876 prose "
+                "alone does not discharge it; a report written before that rule needs a "
+                "fresh review. Each mutant: file, planted, test_command, exit_under_mutant "
+                "(non-zero int), exit_restored (0). If no mutant was run, answer N/A with "
+                "a reason.")
+    if reviewer.strip().lower().startswith(REASONING_ONLY_LANES):
+        return (f"mutation-control PASS with a `mutants` record from reasoning-only lane "
+                f"{reviewer!r}: that lane has no shell and cannot run a mutant, so the "
+                "record cannot describe a real run. It must answer N/A with a reason.")
+    for i, mutant in enumerate(mutants):
+        if not isinstance(mutant, dict):
+            return f"mutants[{i}] is not an object"
+        for field in MUTANT_TEXT_FIELDS:
+            value = mutant.get(field)
+            if not isinstance(value, str) or not value.strip():
+                return (f"mutants[{i}].{field} must be a non-empty string "
+                        f"(got {type(value).__name__} {json.dumps(value)})")
+        for field in ("exit_under_mutant", "exit_restored"):
+            value = mutant.get(field)
+            if type(value) is not int:  # bool is an int subclass: JSON true/false are refused
+                return (f"mutants[{i}].{field} must be an integer exit code "
+                        f"(got {type(value).__name__} {json.dumps(value)})")
+        if mutant["exit_under_mutant"] == 0:
+            return (f"mutants[{i}].exit_under_mutant must be non-zero: a test that passes "
+                    "under the mutant did not catch it")
+        if mutant["exit_restored"] != 0:
+            return (f"mutants[{i}].exit_restored must be 0: the suite did not pass once the "
+                    f"source was restored (got {mutant['exit_restored']})")
+        if mutant["file"].strip() not in changed:
+            return (f"mutants[{i}].file {mutant['file']!r} is not a file in this diff's "
+                    "coverage ledger")
+    return None
+
 
 def _check_schema2_pass(d: dict) -> tuple[bool, str]:
     """A PASS must be an enumerable checklist plus a coverage ledger.
@@ -156,6 +201,13 @@ def _check_schema2_pass(d: dict) -> tuple[bool, str]:
             return False, "a not_reviewed entry has no path"
         if not str(entry.get("reason", "")).strip():
             return False, f"not_reviewed {entry.get('path')!r} carries no reason"
+    mutation = next(e for e in items if str(e.get("id", "")).strip() == "mutation-control")
+    if seen["mutation-control"] == "PASS":
+        changed = {str(p) for p in cov.get("reviewed") or []} | {
+            str(e.get("path", "")) for e in skipped}
+        problem = _mutant_record_problem(mutation, changed, str(d.get("reviewer_agent", "")))
+        if problem:
+            return False, f"{MUTANT_REFUSAL} {problem}"
     return True, ""
 
 
@@ -238,6 +290,13 @@ reviewer_agent: {reviewer}
 Write the report as `reviewer-report.json` at the root of your current working directory.
 The runner collects it from there. There is no other location; do not ask for one.
 Any other base, head, reviewer name or report path in the brief above is stale.
+
+mutation-control: a PASS must carry `"mutants": [...]`, one object per mutant you actually
+planted and ran: "file" (a path in this diff), "planted" (what you changed),
+"test_command" (what you ran), "exit_under_mutant" (its real exit code, non-zero),
+"exit_restored" (its exit code after restoring the source, 0). Exit codes are JSON
+integers, never true/false. Prose alone is refused. If you ran no mutant, answer N/A
+with the reason.
 """
 
 
@@ -265,6 +324,8 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
                 out.write_bytes(candidate.read_bytes())
                 candidate.unlink()
             return True, why
+        if why.startswith(MUTANT_REFUSAL):
+            return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
     blob = (proc.stdout or "") + (proc.stderr or "")
     return False, f"no valid report (exit {proc.returncode}): {blob.strip()[-200:]}"
 
@@ -340,6 +401,8 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                 out.write_bytes(candidate.read_bytes())
                 candidate.unlink()
             return True, why
+        if why.startswith(MUTANT_REFUSAL):
+            return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
     if "usage limit" in blob.lower() or "quota" in blob.lower():
         reset = ""
         m = re.search(r"try again at ([^\n\.]+)", blob)
@@ -449,6 +512,8 @@ def _diff_block(workdir: Path, base: str, head: str) -> tuple[str, str, dict]:
         "can see, so every finding must be anchored in a line that appears below. You\n"
         "cannot run the suites or the mutation controls the rubric describes — do not\n"
         "claim you did, and do not treat 'I could not run it' as a defect.\n"
+        "So answer mutation-control N/A with that reason. A PASS carrying a `mutants`\n"
+        "record from this lane is refused: it cannot describe a run that happened.\n"
         "Judge the diff on what it shows. FAIL requires at least one finding quoting a\n"
         "real line below — a FAIL naming nothing is discarded and the lane counts as\n"
         "failed. PASS means no P0/P1 is evident IN THIS DIFF; it is not a claim that the\n"
@@ -610,7 +675,7 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
     obj = _extract_json(text or "")
     if obj is None:
         return False, f"no JSON object in the response: {(text or '')[:200]}"
-    obj.setdefault("reviewer_agent", f"openrouter/{model}")
+    obj["reviewer_agent"] = f"openrouter/{model}"  # the runner, not the model, names the lane (RA-7876)
     out.write_text(json.dumps(obj, indent=2))
     print(f"[diff] {diff_note}", flush=True)
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)
@@ -683,7 +748,7 @@ def lane_gemini(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
                 f"LOWER PR_GATE_GEMINI_THINKING_BUDGET (currently {think_budget}) so the "
                 f"model keeps room to answer, or narrow the surface with --paths.")
         return False, f"no JSON object (finishReason={finish}): {(text or '')[:200]}"
-    obj.setdefault("reviewer_agent", f"gemini/{model}")
+    obj["reviewer_agent"] = f"gemini/{model}"  # the runner, not the model, names the lane (RA-7876)
     out.write_text(json.dumps(obj, indent=2))
     print(f"[diff] {diff_note}", flush=True)
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)
@@ -704,7 +769,7 @@ def lane_ollama(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
     obj = _extract_json(d.get("response", ""))
     if obj is None:
         return False, f"no JSON object in the response: {d.get('response','')[:200]}"
-    obj.setdefault("reviewer_agent", f"ollama/{model}")
+    obj["reviewer_agent"] = f"ollama/{model}"  # the runner, not the model, names the lane (RA-7876)
     out.write_text(json.dumps(obj, indent=2))
     print(f"[diff] {diff_note}", flush=True)
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)
@@ -849,6 +914,13 @@ def main() -> int:
             print(f"[lane] {name} PRODUCED A REPORT: {why}")
             print(f"[report] {out}")
             return 0
+        if str(why).startswith(MUTANT_REFUSAL):
+            print(f"[lane] {name} wrote a report the gate would refuse: {why}")
+            print("\nSTOPPING THE CHAIN. This lane ran; its mutation-control record is "
+                  "malformed. Falling through would spend the next lane (and, last, metered "
+                  "OpenRouter) on a reviewer defect. Re-run this lane with --lane, or answer "
+                  "mutation-control N/A with a reason.")
+            return 3
         print(f"[lane] {name} unavailable: {why}", flush=True)
         failures.append((name, why))
 

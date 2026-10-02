@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import traceback
@@ -747,6 +748,26 @@ def main() -> int:
         return 1
 
 
+def _ignored(root: Path) -> set[str]:
+    """Gitignored paths on disk; a wholly ignored directory is one entry ending in /."""
+    return set(git(root, "ls-files", "--others", "--ignored", "--exclude-standard",
+                   "--directory").splitlines())
+
+
+def _clean_ignored_since(root: Path, before: set[str]) -> None:
+    """Remove gitignored paths that were not on disk when the mirror started."""
+    top = root.resolve()
+    for rel in sorted(p for p in _ignored(root) - before if p):
+        target = (root / rel).resolve()
+        if top not in target.parents:
+            continue
+        if target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target, ignore_errors=True)
+        else:
+            target.unlink(missing_ok=True)
+        print(f"cleaned   {rel} (gitignored, written by an earlier mirrored job)")
+
+
 def _mirror(args, root: Path, head: str, out: Path) -> int:
     base = git(root, "merge-base", args.base, "HEAD")
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
@@ -762,6 +783,7 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     })
     exempts = load_exemptions(root)
     untracked_before = set(git(root, "ls-files", "--others", "--exclude-standard").splitlines())
+    ignored_before = _ignored(root)
     results: list[dict] = []
     wf_dir = root / ".github" / "workflows"
     wf_files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))) if wf_dir.is_dir() else []
@@ -778,6 +800,10 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
                             "detail": why_not, "seconds": 0})
             continue
         for job_id, job in (wf.get("jobs") or {}).items():
+            # GitHub gives every job a fresh checkout. Without this, a gitignored file one
+            # job writes (`next build` writes next-env.d.ts) is still on disk for the next
+            # job's tests, which fail on a file GitHub's runner never has.
+            _clean_ignored_since(root, ignored_before)
             run_job(path.name, wf, job_id, job or {}, root, ctx, exempts, results)
     created = set(git(root, "ls-files", "--others", "--exclude-standard").splitlines()) - untracked_before
     for rel in sorted(c for c in created if c):

@@ -37,6 +37,25 @@ class RunFactsTests(unittest.TestCase):
             runner.which = old
         return seen.read_text()
 
+    def test_a_written_but_rejected_codex_report_is_not_called_quota(self):
+        """28/09/2026: a FAIL-with-no-blockers report was logged as "quota exhausted", because
+        the quota guess matches the word anywhere in the output, brief echo included."""
+        root = Path(tempfile.mkdtemp())
+        work = root / "work"
+        work.mkdir()
+        fake = root / "fake-codex"
+        fake.write_text('#!/bin/sh\ncat > /dev/null\necho "{}" > reviewer-report.json\n'
+                        'echo "brief echo: quota"\nexit 0\n')
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        old = runner.which
+        runner.which = lambda name: str(fake)
+        try:
+            ok, why = runner.lane_codex("review", work, root / "out.json", BASE, HEAD)
+        finally:
+            runner.which = old
+        self.assertFalse(ok)
+        self.assertTrue(why.startswith("report written but rejected:"), why)
+
     def test_each_shell_lane_ends_with_the_runs_own_facts(self):
         for lane in ("cursor", "codex"):
             given = self._capture(lane)

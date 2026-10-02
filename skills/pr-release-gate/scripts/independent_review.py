@@ -392,6 +392,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     _evict_new_untracked(workdir, before, out)
     blob = (proc.stdout or "") + (proc.stderr or "")
     # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
+    rejected = ""
     for candidate in (workdir / "reviewer-report.json", out):
         ok, why = validate_report(candidate, base, head, "codex")
         if ok:
@@ -403,6 +404,13 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
             return True, why
         if why.startswith(MUTANT_REFUSAL):
             return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
+        if candidate.is_file() and not rejected:
+            rejected = why
+    if rejected:
+        # A report exists but fails the contract. Say so: the quota guess below matches
+        # the word "quota" anywhere in the output, including the brief codex echoes back
+        # (28/09/2026: a FAIL-with-no-blockers report was logged as "quota exhausted").
+        return False, f"report written but rejected: {rejected}"
     if "usage limit" in blob.lower() or "quota" in blob.lower():
         reset = ""
         m = re.search(r"try again at ([^\n\.]+)", blob)

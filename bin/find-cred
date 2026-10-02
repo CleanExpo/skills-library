@@ -78,6 +78,7 @@ SERVICES: dict[str, dict] = {
                     "probe": None},
     "replicate": {"alias": [], "tokens": ["replicate"], "shape": r"^r8_", "probe": None},
     "hermes": {"alias": ["nous"], "tokens": ["hermes", "nous"], "shape": None, "probe": None},
+    "typesafe": {"alias": ["jev"], "tokens": ["typesafe"], "shape": None, "probe": None},
 }
 
 SKIP_DIRS = {"Library", "node_modules", ".git", ".venv", "venv", ".Trash", "Applications",

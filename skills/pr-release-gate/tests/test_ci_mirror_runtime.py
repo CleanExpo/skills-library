@@ -120,3 +120,28 @@ class DiskFloorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlaywrightBrowserTests(unittest.TestCase):
+    """The replay skips `npx playwright install` and empties HOME, so it must point a
+    job at the browsers already on this machine (Pi-Dev-Ops placecards-e2e, 04/10/2026)."""
+
+    def test_finds_the_macos_cache_under_the_real_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / "Library/Caches/ms-playwright"
+            cache.mkdir(parents=True)
+            self.assertEqual(mirror.playwright_browsers({}, Path(home), "darwin"), str(cache))
+
+    def test_finds_the_linux_cache(self):
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / ".cache/ms-playwright"
+            cache.mkdir(parents=True)
+            self.assertEqual(mirror.playwright_browsers({}, Path(home), "linux"), str(cache))
+
+    def test_an_explicit_path_wins(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(mirror.playwright_browsers({"PLAYWRIGHT_BROWSERS_PATH": "/b"}, Path(home), "darwin"), "/b")
+
+    def test_no_cache_sets_nothing(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertIsNone(mirror.playwright_browsers({}, Path(home), "darwin"))

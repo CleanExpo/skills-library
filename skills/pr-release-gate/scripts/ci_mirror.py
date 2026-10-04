@@ -451,6 +451,19 @@ def timeout_shim() -> Path | None:
     return d
 
 
+def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
+    """Where this machine's Playwright browsers already are, or None.
+
+    The replay SKIPs `npx playwright install` as setup and gives every job an empty HOME,
+    so without this a Playwright job dies with "Executable doesn't exist" having tested
+    nothing (Pi-Dev-Ops placecards-e2e, 04/10/2026). Pointing at the browsers the install
+    step would have provided is what GitHub's job has after that step."""
+    if environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return environ["PLAYWRIGHT_BROWSERS_PATH"]
+    cache = home / ("Library/Caches" if platform == "darwin" else ".cache") / "ms-playwright"
+    return str(cache) if cache.is_dir() else None
+
+
 def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     path = os.environ.get("PATH", "/usr/bin:/bin")
     shim = timeout_shim()
@@ -476,6 +489,9 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
            "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1",
            # a step that runs a mirror (the release gate's own tests do) is part of THIS run
            "CI_MIRROR_NESTED": "1"}
+    browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform)
+    if browsers:
+        env["PLAYWRIGHT_BROWSERS_PATH"] = browsers
     env.update({k: str(v) for k, v in files.items()})
     return env
 

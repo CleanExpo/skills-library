@@ -1159,6 +1159,36 @@ def _gh_api(path: str, cwd: str) -> object:
     return json.loads(proc.stdout)
 
 
+def dispatch_hint(root: Path) -> str:
+    """When a head has no checks, name the workflows that can be run on it by hand.
+
+    Some repositories run their workflows only on `pull_request` and pushes to main, to stop
+    every branch push billing twice (Pi-Dev-Ops, RA-7222). There a push alone never gives this
+    gate a run to read, and "push and wait" waits forever. A `workflow_dispatch` run on the
+    branch IS a GitHub Actions run on the exact head, judged by the same rules as any other,
+    so the hint names those workflows instead of lowering the bar (RA-7903)."""
+    try:
+        branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    except RuntimeError:
+        branch = "<branch>"
+    names = []
+    for wf in sorted((root / ".github" / "workflows").glob("*.y*ml")):
+        try:
+            text = wf.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+        # Only PR checks. A scheduled job that also takes workflow_dispatch (a briefing, a
+        # board meeting, a production watch) does real work when run, and is no check.
+        if re.search(r"\bworkflow_dispatch\b", code) and re.search(r"\bpull_request\b", code):
+            names.append(wf.name)
+    if not names:
+        return ""
+    commands = "; ".join(f"gh workflow run {n} --ref {shlex.quote(branch)}" for n in names)
+    return (". If this repo's workflows do not run on a branch push, run them on this branch "
+            f"and wait for them to finish green: {commands}")
+
+
 def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     """Before a PR is opened: GitHub itself must already have run this exact commit green.
 
@@ -1184,7 +1214,8 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         return [f"could not read every check on {head[:12]} (GitHub stopped short of its total, "
                 "or over 20 pages); refusing rather than judging a partial list"]
     if not runs:
-        return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
+        return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"
+                + dispatch_hint(Path(cwd))]
     problems = []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
     # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and

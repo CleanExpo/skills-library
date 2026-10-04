@@ -391,6 +391,43 @@ class HeadGithubProblemsTests(unittest.TestCase):
     def test_no_runs_for_the_head_refuses(self):
         self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
 
+    def no_checks_message(self, workflows):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "feat/x", str(root)], check=True)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            for name, text in workflows.items():
+                (root / ".github" / "workflows" / name).write_text(text)
+            return gate.head_github_problems("a" * 40, str(root), self.fake([]))
+
+    def test_no_runs_names_the_workflows_that_can_be_run_by_hand(self):
+        # RA-7903: a repo whose workflows skip branch pushes never gets a run from a push.
+        problems = self.no_checks_message({
+            "fail-open.yml": "on:\n  pull_request:\n  workflow_dispatch:\n",
+            "ci.yml": "on:\n  pull_request:\n  push:\n    branches: [main]\n",
+            "old.yml": "on:\n  pull_request:\n  # workflow_dispatch:\n",
+            # A scheduled job that takes dispatch does real work when run; it is no PR check.
+            "briefing.yml": "on:\n  schedule:\n    - cron: '0 7 * * *'\n  workflow_dispatch:\n",
+        })
+        self.assertEqual(len(problems), 1)
+        self.assertIn("no checks", problems[0])
+        self.assertIn("gh workflow run fail-open.yml --ref feat/x", problems[0])
+        self.assertNotIn("ci.yml", problems[0])
+        self.assertNotIn("old.yml", problems[0])
+        self.assertNotIn("briefing.yml", problems[0])
+
+    def test_no_runs_and_nothing_dispatchable_keeps_the_plain_refusal(self):
+        problems = self.no_checks_message({"ci.yml": "on: [pull_request]\n"})
+        self.assertEqual(problems, [f"GitHub has run no checks on {'a' * 12} yet; "
+                                    "push the branch and wait for them"])
+
+    def test_a_red_dispatched_run_still_refuses(self):
+        # The hint lowers no bar: a dispatched run is judged like any other.
+        runs = [{"id": 9, "name": "Fail-Open Check", "status": "completed", "conclusion": "failure"}]
+        problems = gate.head_github_problems(
+            "a" * 40, ".", self.fake(runs, {9: {"steps": [{"name": "t"}], "runner_name": "gh"}}))
+        self.assertEqual(problems, ["Fail-Open Check: FAILURE"])
+
     def test_a_job_github_never_started_refuses_and_says_why(self):
         runs = [{"id": 7, "name": "checks", "status": "completed", "conclusion": "failure"}]
         problems = gate.head_github_problems("a" * 40, ".", self.fake(runs, {7: {"steps": [], "runner_name": ""}}))

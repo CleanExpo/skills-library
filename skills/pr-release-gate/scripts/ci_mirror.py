@@ -464,6 +464,24 @@ def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
     return str(cache) if cache.is_dir() else None
 
 
+def job_uses_playwright(job: dict) -> bool:
+    return any("playwright" in str(step.get("run") or "") for step in job.get("steps") or [])
+
+
+def clone_browsers(src: str, home: str, platform: str) -> str | None:
+    """Copy the browsers INTO the job's empty HOME and return that copy's path, or None.
+
+    Pointing the job at the real cache would hand it a path into the real home, which the
+    empty HOME exists to hide (review of fdef1e3). On APFS `cp -c` clones, so 3.7 GB copies
+    in about 1.5 s and uses no space. A failed copy gives the job no browser: fail closed."""
+    dest = Path(home) / "ms-playwright"
+    cmd = ["cp", "-cR", src, str(dest)] if platform == "darwin" else ["cp", "-a", "--reflink=auto", src, str(dest)]
+    if subprocess.run(cmd, capture_output=True).returncode != 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        return None
+    return str(dest)
+
+
 def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     path = os.environ.get("PATH", "/usr/bin:/bin")
     shim = timeout_shim()
@@ -489,9 +507,6 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
            "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1",
            # a step that runs a mirror (the release gate's own tests do) is part of THIS run
            "CI_MIRROR_NESTED": "1"}
-    browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform)
-    if browsers:
-        env["PLAYWRIGHT_BROWSERS_PATH"] = browsers
     env.update({k: str(v) for k, v in files.items()})
     return env
 
@@ -650,6 +665,10 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
     try:
         ctx.matrix = first_matrix(job, ctx)
         env = base_env(root, ctx, files)
+        browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform) if job_uses_playwright(job) else None
+        copy = clone_browsers(browsers, env["HOME"], sys.platform) if browsers else None
+        if copy:
+            env["PLAYWRIGHT_BROWSERS_PATH"] = copy
         ctx.env = env
         env.update({k: ctx.sub(v) for k, v in {**(wf.get("env") or {}), **(job.get("env") or {})}.items()})
     except Unrunnable as exc:
@@ -663,6 +682,7 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)
     finally:
         stop_services(services)
+        shutil.rmtree(Path(env["HOME"]) / "ms-playwright", ignore_errors=True)
 
 
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:

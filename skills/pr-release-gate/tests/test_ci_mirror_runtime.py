@@ -145,3 +145,29 @@ class PlaywrightBrowserTests(unittest.TestCase):
     def test_no_cache_sets_nothing(self):
         with tempfile.TemporaryDirectory() as home:
             self.assertIsNone(mirror.playwright_browsers({}, Path(home), "darwin"))
+
+
+class BrowserCloneTests(unittest.TestCase):
+    """The job gets a COPY inside its own empty HOME, never a path into the real home
+    (review of fdef1e3: the real cache path let a job walk up to the real ~/.claude)."""
+
+    def test_the_copy_lives_in_the_job_home_and_names_no_real_path(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home:
+            src = Path(real) / "Library/Caches/ms-playwright"
+            (src / "chromium-1").mkdir(parents=True)
+            (src / "chromium-1" / "chrome").write_text("bin")
+            copy = mirror.clone_browsers(str(src), job_home, sys.platform)
+            self.assertIsNotNone(copy)
+            self.assertTrue(Path(copy).resolve().is_relative_to(Path(job_home).resolve()))
+            self.assertNotIn(real, copy)
+            self.assertFalse(Path(copy).is_symlink())
+            self.assertEqual((Path(copy) / "chromium-1" / "chrome").read_text(), "bin")
+
+    def test_a_failed_copy_gives_no_browser(self):
+        with tempfile.TemporaryDirectory() as job_home:
+            self.assertIsNone(mirror.clone_browsers("/does/not/exist", job_home, sys.platform))
+            self.assertFalse((Path(job_home) / "ms-playwright").exists())
+
+    def test_only_playwright_jobs_get_browsers(self):
+        self.assertTrue(mirror.job_uses_playwright({"steps": [{"run": "npx playwright test"}]}))
+        self.assertFalse(mirror.job_uses_playwright({"steps": [{"run": "npm test"}, {"uses": "actions/checkout@v4"}]}))

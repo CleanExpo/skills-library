@@ -391,6 +391,61 @@ class HeadGithubProblemsTests(unittest.TestCase):
     def test_no_runs_for_the_head_refuses(self):
         self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
 
+    def no_checks_message(self, workflows, declared=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "feat/x", str(root)], check=True)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            for name, text in workflows.items():
+                (root / ".github" / "workflows" / name).write_text(text)
+            if declared is not None:
+                (root / ".github" / "pr-release-gate-dispatch").write_text(declared)
+            return gate.head_github_problems("a" * 40, str(root), self.fake([]))
+
+    def test_no_runs_names_only_the_declared_workflows(self):
+        # RA-7903: a repo whose workflows skip branch pushes never gets a run from a push.
+        pr_and_dispatch = "on: [pull_request, workflow_dispatch]\n"
+        problems = self.no_checks_message(
+            {"fail-open.yml": pr_and_dispatch, "deploy.yml": pr_and_dispatch},
+            declared="# safe to start by hand\nfail-open.yml\n\nmissing.yml\n../pr-release-gate-dispatch\n")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("no checks", problems[0])
+        self.assertIn("gh workflow run fail-open.yml --ref feat/x", problems[0])
+        # Undeclared is never named, however check-like its triggers look.
+        self.assertNotIn("deploy.yml", problems[0])
+        # A declared name that is not an existing workflow file, or is a path, is dropped.
+        self.assertNotIn("missing.yml", problems[0])
+        # `../pr-release-gate-dispatch` exists (it is the declaration itself) but is a path.
+        self.assertNotIn("../", problems[0])
+
+    def test_no_runs_undeclared_names_nothing_but_says_how(self):
+        problems = self.no_checks_message({"deploy.yml": "on: [pull_request, workflow_dispatch]\n"})
+        self.assertIn("gh workflow run <file> --ref feat/x", problems[0])
+        self.assertIn(".github/pr-release-gate-dispatch", problems[0])
+        self.assertNotIn("deploy.yml", problems[0])
+
+    def test_no_runs_with_an_unreadable_declaration_still_refuses_plainly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "feat/x", str(root)], check=True)
+            (root / ".github").mkdir()
+            (root / ".github" / "pr-release-gate-dispatch").write_bytes(b"\xff\xfe")
+            problems = gate.head_github_problems("a" * 40, str(root), self.fake([]))
+        self.assertIn("no checks", problems[0])
+        self.assertIn("gh workflow run <file> --ref feat/x", problems[0])
+
+    def test_no_runs_quotes_a_declared_name_so_the_hint_is_safe_to_paste(self):
+        problems = self.no_checks_message({"a;touch pwned.yml": "on: workflow_dispatch\n"},
+                                          declared="a;touch pwned.yml\n")
+        self.assertIn("gh workflow run 'a;touch pwned.yml' --ref feat/x", problems[0])
+
+    def test_a_red_dispatched_run_still_refuses(self):
+        # The hint lowers no bar: a dispatched run is judged like any other.
+        runs = [{"id": 9, "name": "Fail-Open Check", "status": "completed", "conclusion": "failure"}]
+        problems = gate.head_github_problems(
+            "a" * 40, ".", self.fake(runs, {9: {"steps": [{"name": "t"}], "runner_name": "gh"}}))
+        self.assertEqual(problems, ["Fail-Open Check: FAILURE"])
+
     def test_a_job_github_never_started_refuses_and_says_why(self):
         runs = [{"id": 7, "name": "checks", "status": "completed", "conclusion": "failure"}]
         problems = gate.head_github_problems("a" * 40, ".", self.fake(runs, {7: {"steps": [], "runner_name": ""}}))

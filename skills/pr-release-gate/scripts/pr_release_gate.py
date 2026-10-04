@@ -1159,6 +1159,51 @@ def _gh_api(path: str, cwd: str) -> object:
     return json.loads(proc.stdout)
 
 
+DISPATCH_DECLARATION = Path(".github") / "pr-release-gate-dispatch"
+
+
+def dispatch_hint(root: Path) -> str:
+    """When a head has no checks, say how to give GitHub a run to read.
+
+    Some repositories run their workflows only on `pull_request` and pushes to main, to stop
+    every branch push billing twice (Pi-Dev-Ops, RA-7222). There a push alone never gives this
+    gate a run to read, and "push and wait" waits forever. A `workflow_dispatch` run on the
+    branch IS a GitHub Actions run on the exact head, judged by the same rules as any other,
+    so the hint says how to start one instead of lowering the bar (RA-7903).
+
+    Which workflows are safe to start by hand is DECLARED by the repository, one file name per
+    line in `.github/pr-release-gate-dispatch`, never inferred from workflow YAML. Four review
+    rounds each found a workflow the inference wrongly named (a quoted schedule, a step that
+    echoed "pull_request", a dispatch-only deploy job inside a PR workflow); pasting the hint
+    would have run it. The exemption classifier went the same way and was replaced by a
+    committed marker (AGENTS.md, 2026-08-09). Undeclared, the hint names nothing."""
+    try:
+        branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    except RuntimeError:
+        branch = "<branch>"
+    workflows = root / ".github" / "workflows"
+    try:
+        declared = (root / DISPATCH_DECLARATION).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):  # unreadable is undeclared, never a crash of the refusal
+        declared = []
+    names = []
+    for line in declared:
+        name = line.split("#", 1)[0].strip()
+        # A bare file name of a workflow that exists: no paths, nothing outside the directory.
+        if name and name == Path(name).name and (workflows / name).is_file() and name not in names:
+            names.append(name)
+    if not names:
+        return (". If this repo's workflows do not run on a branch push, start its PR checks on "
+                f"this branch by hand (gh workflow run <file> --ref {shlex.quote(branch)}) and wait "
+                f"for them to finish green; list the safe ones in {DISPATCH_DECLARATION} and this "
+                "message will name them")
+    # Both quoted: the hint is meant to be pasted, and a file name is as untrusted as a branch.
+    commands = "; ".join(f"gh workflow run {shlex.quote(n)} --ref {shlex.quote(branch)}"
+                         for n in names)
+    return (". If this repo's workflows do not run on a branch push, run its declared PR checks "
+            f"on this branch and wait for them to finish green: {commands}")
+
+
 def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     """Before a PR is opened: GitHub itself must already have run this exact commit green.
 
@@ -1184,7 +1229,8 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
         return [f"could not read every check on {head[:12]} (GitHub stopped short of its total, "
                 "or over 20 pages); refusing rather than judging a partial list"]
     if not runs:
-        return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"]
+        return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"
+                + dispatch_hint(Path(cwd))]
     problems = []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
     # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and

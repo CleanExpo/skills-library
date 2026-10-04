@@ -472,6 +472,21 @@ class HeadGithubProblemsTests(unittest.TestCase):
         self.assertIn("no GitHub Actions run",
                       gate.head_github_problems("a" * 40, ".", self.fake(runs))[0])
 
+    def test_only_another_apps_result_still_names_the_declared_checks(self):
+        # Pi-Dev-Ops: Vercel and Railway report on every push, so the head is never empty and
+        # this is the refusal an agent sees. It must carry the same dispatch advice (RA-7903).
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "feat/x", str(root)], check=True)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "fail-open.yml").write_text("on: workflow_dispatch\n")
+            (root / ".github" / "pr-release-gate-dispatch").write_text("fail-open.yml\n")
+            runs = [{"id": 3, "name": "Vercel", "status": "completed", "conclusion": "success",
+                     "app": {"slug": "vercel"}}]
+            problems = gate.head_github_problems("a" * 40, str(root), self.fake(runs))
+        self.assertIn("no GitHub Actions run", problems[0])
+        self.assertIn("gh workflow run fail-open.yml --ref feat/x", problems[0])
+
     def test_all_skipped_is_not_proof_github_ran_the_head(self):
         runs = [{"id": 4, "name": "checks", "status": "completed", "conclusion": "skipped"},
                 {"id": 5, "name": "installer", "status": "completed", "conclusion": "skipped"}]

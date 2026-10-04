@@ -1237,8 +1237,10 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     # neither is a head where every Actions job was skipped (round 24): one must have succeeded.
     actions = [r for r in runs if (r.get("app") or {}).get("slug") == "github-actions"]
     if not actions:
+        # Same advice as an empty head: on Pi-Dev-Ops, Vercel and Railway post a result on
+        # every push, so a head is rarely empty and this is the refusal agents actually see.
         problems.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
-                        "proof that this repo's workflows ran")
+                        "proof that this repo's workflows ran" + dispatch_hint(Path(cwd)))
     for run in runs:
         name = run.get("name") or "?"
         if run.get("status") != "completed":

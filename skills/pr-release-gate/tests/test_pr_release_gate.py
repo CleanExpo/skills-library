@@ -391,77 +391,43 @@ class HeadGithubProblemsTests(unittest.TestCase):
     def test_no_runs_for_the_head_refuses(self):
         self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
 
-    def no_checks_message(self, workflows):
+    def no_checks_message(self, workflows, declared=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             subprocess.run(["git", "init", "-q", "-b", "feat/x", str(root)], check=True)
             (root / ".github" / "workflows").mkdir(parents=True)
             for name, text in workflows.items():
                 (root / ".github" / "workflows" / name).write_text(text)
+            if declared is not None:
+                (root / ".github" / "pr-release-gate-dispatch").write_text(declared)
             return gate.head_github_problems("a" * 40, str(root), self.fake([]))
 
-    def test_no_runs_names_the_workflows_that_can_be_run_by_hand(self):
+    def test_no_runs_names_only_the_declared_workflows(self):
         # RA-7903: a repo whose workflows skip branch pushes never gets a run from a push.
-        problems = self.no_checks_message({
-            "fail-open.yml": "on:\n  pull_request:\n  workflow_dispatch:\n",
-            "ci.yml": "on:\n  pull_request:\n  push:\n    branches: [main]\n",
-            "old.yml": "on:\n  pull_request:\n  # workflow_dispatch:\n",
-            # A scheduled job that takes dispatch does real work when run; it is no PR check.
-            "briefing.yml": "on:\n  schedule:\n    - cron: '0 7 * * *'\n  workflow_dispatch:\n",
-        })
+        pr_and_dispatch = "on: [pull_request, workflow_dispatch]\n"
+        problems = self.no_checks_message(
+            {"fail-open.yml": pr_and_dispatch, "deploy.yml": pr_and_dispatch},
+            declared="# safe to start by hand\nfail-open.yml\n\nmissing.yml\n../pr-release-gate-dispatch\n")
         self.assertEqual(len(problems), 1)
         self.assertIn("no checks", problems[0])
         self.assertIn("gh workflow run fail-open.yml --ref feat/x", problems[0])
-        self.assertNotIn("ci.yml", problems[0])
-        self.assertNotIn("old.yml", problems[0])
-        self.assertNotIn("briefing.yml", problems[0])
-
-    def test_no_runs_never_names_a_scheduled_workflow_even_with_a_pr_trigger(self):
-        problems = self.no_checks_message({
-            "scheduled.yml": "on:\n  schedule:\n    - cron: '0 7 * * *'\n"
-                             "  pull_request:\n  workflow_dispatch:\n",
-        })
-        self.assertNotIn("scheduled.yml", problems[0])
-
-    def test_quoted_event_names_are_still_events(self):
-        # Codex review of a39ff52: quoting `schedule` slipped it past the exclusion.
-        for text in ("on: [pull_request, workflow_dispatch, 'schedule']",
-                     "on: {pull_request: {}, workflow_dispatch: {}, 'schedule': [{cron: x}]}",
-                     "on:\n  pull_request:\n  workflow_dispatch:\n  \"schedule\":\n"):
-            self.assertIn("schedule", gate.workflow_triggers(text), text)
-        self.assertEqual(gate.workflow_triggers("\"on\": ['pull_request', \"workflow_dispatch\"]"),
-                         {"pull_request", "workflow_dispatch"})
-        problems = self.no_checks_message({
-            "q.yml": "on: [pull_request, workflow_dispatch, 'schedule']\n",
-            # A YAML explicit key the parser does not read: the file-wide word still excludes it.
-            "k.yml": "on:\n  pull_request:\n  workflow_dispatch:\n  ? schedule\n  : [{cron: x}]\n",
-        })
-        self.assertNotIn("q.yml", problems[0])
-        self.assertNotIn("k.yml", problems[0])
-
-    def test_no_runs_reads_triggers_only_from_the_on_key(self):
-        # A dispatch-only deploy whose step text says "pull_request" is no PR check.
-        problems = self.no_checks_message({
-            "deploy.yml": "on: workflow_dispatch\njobs:\n  deploy:\n    runs-on: x\n    steps:\n"
-                          "      - run: echo pull_request && echo deploy-production\n",
-            "check.yml": "name: c\non:\n  pull_request:\n    branches: [main]\n"
-                         "  workflow_dispatch:\njobs:\n  build:\n    runs-on: x\n",
-        })
+        # Undeclared is never named, however check-like its triggers look.
         self.assertNotIn("deploy.yml", problems[0])
-        # Nested filters in a flow map are not events: this deploy has no pull_request trigger.
-        self.assertEqual(gate.workflow_triggers(
-            "on: {workflow_dispatch: {inputs: {pull_request: {type: string}}}}"),
-            {"workflow_dispatch"})
-        self.assertIn("gh workflow run check.yml --ref feat/x", problems[0])
+        # A declared name that is not an existing workflow file, or is a path, is dropped.
+        self.assertNotIn("missing.yml", problems[0])
+        # `../pr-release-gate-dispatch` exists (it is the declaration itself) but is a path.
+        self.assertNotIn("../", problems[0])
 
-    def test_no_runs_quotes_a_workflow_name_so_the_hint_is_safe_to_paste(self):
-        problems = self.no_checks_message({"a;touch pwned;#.yml": "on: [pull_request, workflow_dispatch]\n"})
-        self.assertIn("gh workflow run 'a;touch pwned;#.yml' --ref feat/x", problems[0])
+    def test_no_runs_undeclared_names_nothing_but_says_how(self):
+        problems = self.no_checks_message({"deploy.yml": "on: [pull_request, workflow_dispatch]\n"})
+        self.assertIn("gh workflow run <file> --ref feat/x", problems[0])
+        self.assertIn(".github/pr-release-gate-dispatch", problems[0])
+        self.assertNotIn("deploy.yml", problems[0])
 
-    def test_no_runs_and_nothing_dispatchable_keeps_the_plain_refusal(self):
-        problems = self.no_checks_message({"ci.yml": "on: [pull_request]\n"})
-        self.assertEqual(problems, [f"GitHub has run no checks on {'a' * 12} yet; "
-                                    "push the branch and wait for them"])
+    def test_no_runs_quotes_a_declared_name_so_the_hint_is_safe_to_paste(self):
+        problems = self.no_checks_message({"a;touch pwned.yml": "on: workflow_dispatch\n"},
+                                          declared="a;touch pwned.yml\n")
+        self.assertIn("gh workflow run 'a;touch pwned.yml' --ref feat/x", problems[0])
 
     def test_a_red_dispatched_run_still_refuses(self):
         # The hint lowers no bar: a dispatched run is judged like any other.

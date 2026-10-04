@@ -120,3 +120,114 @@ class DiskFloorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlaywrightBrowserTests(unittest.TestCase):
+    """The replay skips `npx playwright install` and empties HOME, so it must point a
+    job at the browsers already on this machine (Pi-Dev-Ops placecards-e2e, 04/10/2026)."""
+
+    def test_finds_the_macos_cache_under_the_real_home(self):
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / "Library/Caches/ms-playwright"
+            cache.mkdir(parents=True)
+            self.assertEqual(mirror.playwright_browsers({}, Path(home), "darwin"), str(cache))
+
+    def test_finds_the_linux_cache(self):
+        with tempfile.TemporaryDirectory() as home:
+            cache = Path(home) / ".cache/ms-playwright"
+            cache.mkdir(parents=True)
+            self.assertEqual(mirror.playwright_browsers({}, Path(home), "linux"), str(cache))
+
+    def test_an_explicit_path_wins(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(mirror.playwright_browsers({"PLAYWRIGHT_BROWSERS_PATH": "/b"}, Path(home), "darwin"), "/b")
+
+    def test_no_cache_sets_nothing(self):
+        with tempfile.TemporaryDirectory() as home:
+            self.assertIsNone(mirror.playwright_browsers({}, Path(home), "darwin"))
+
+
+class BrowserCloneTests(unittest.TestCase):
+    """The job gets a COPY inside its own empty HOME, never a path into the real home
+    (review of fdef1e3: the real cache path let a job walk up to the real ~/.claude)."""
+
+    def test_the_copy_lives_in_the_job_home_and_names_no_real_path(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home:
+            src = Path(real) / "Library/Caches/ms-playwright"
+            (src / "chromium-1").mkdir(parents=True)
+            (src / "chromium-1" / "chrome").write_text("bin")
+            copy = mirror.clone_browsers(str(src), job_home, sys.platform)
+            self.assertIsNotNone(copy)
+            self.assertTrue(Path(copy).resolve().is_relative_to(Path(job_home).resolve()))
+            self.assertNotIn(real, copy)
+            self.assertFalse(Path(copy).is_symlink())
+            self.assertEqual((Path(copy) / "chromium-1" / "chrome").read_text(), "bin")
+
+    def test_a_failed_copy_gives_no_browser(self):
+        with tempfile.TemporaryDirectory() as job_home:
+            self.assertIsNone(mirror.clone_browsers("/does/not/exist", job_home, sys.platform))
+            self.assertFalse((Path(job_home) / "ms-playwright").exists())
+
+    def test_only_playwright_jobs_get_browsers(self):
+        self.assertTrue(mirror.job_uses_playwright({"steps": [{"run": "npx playwright test"}]}))
+        self.assertFalse(mirror.job_uses_playwright({"steps": [{"run": "npm test"}, {"uses": "actions/checkout@v4"}]}))
+
+
+def _git_repo(d: str) -> Path:
+    import subprocess
+    subprocess.run(["git", "init", "-q", d], check=True)
+    (Path(d) / "f").write_text("x")
+    subprocess.run(["git", "-C", d, "add", "."], check=True)
+    subprocess.run(["git", "-C", d, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i"], check=True)
+    return Path(d)
+
+
+class BrowserCopyJobTests(unittest.TestCase):
+    """Whole-job regressions for the review of 4915d44."""
+
+    def _run(self, root: Path, src: Path, wf: dict, step: str) -> list:
+        from unittest import mock
+        results: list = []
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        job = {"runs-on": "self-hosted", "steps": [{"name": "s", "run": step}]}
+        with mock.patch.object(mirror, "playwright_browsers", return_value=str(src)):
+            mirror.run_job("w.yml", wf, "j", job, root, ctx, [], results)
+        return results
+
+    def test_a_link_out_of_the_cache_means_no_browser(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as real:
+            root = _git_repo(d)
+            secret = Path(real) / ".claude" / "private"
+            secret.parent.mkdir()
+            secret.write_text("REAL_HOME_READ")
+            src = Path(real) / "ms-playwright" / "chromium-1"
+            src.mkdir(parents=True)
+            (src / "escape").symlink_to(secret)
+            res = self._run(root, src.parent, {}, 'test -z "$PLAYWRIGHT_BROWSERS_PATH"  # playwright')
+            self.assertEqual([r["status"] for r in res if r["step"] == "s"], ["PASS"])
+
+    def test_cleanup_ignores_a_home_the_workflow_sets(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as real, \
+                tempfile.TemporaryDirectory() as external:
+            root = _git_repo(d)
+            src = Path(real) / "ms-playwright"
+            (src / "chromium-1").mkdir(parents=True)
+            keep = Path(external) / "ms-playwright" / "keep"
+            keep.parent.mkdir()
+            keep.write_text("theirs")
+            res = self._run(root, src, {"env": {"HOME": external}}, 'test -d "$PLAYWRIGHT_BROWSERS_PATH"  # playwright')
+            self.assertEqual([r["status"] for r in res if r["step"] == "s"], ["PASS"])
+            self.assertTrue(keep.exists())
+
+    def test_a_passing_step_keeps_its_whole_output(self):
+        # round 23: a 25-line tail named 12 of 13 passing tests; the full log must exist on PASS
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as real:
+            root = _git_repo(d)
+            src = Path(real) / "ms-playwright"
+            src.mkdir()
+            res = self._run(root, src, {}, "for i in $(seq 1 40); do echo line-$i; done  # playwright")
+            step = [r for r in res if r["step"] == "s"][0]
+            self.assertEqual(step["status"], "PASS")
+            log = Path(step["detail"].split("(full output: ")[1].split(")")[0])
+            self.assertIn("line-1\n", log.read_text())
+            log.unlink()

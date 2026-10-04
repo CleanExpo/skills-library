@@ -451,6 +451,57 @@ def timeout_shim() -> Path | None:
     return d
 
 
+def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
+    """Where this machine's Playwright browsers already are, or None.
+
+    The replay SKIPs `npx playwright install` as setup and gives every job an empty HOME,
+    so without this a Playwright job dies with "Executable doesn't exist" having tested
+    nothing (Pi-Dev-Ops placecards-e2e, 04/10/2026). Pointing at the browsers the install
+    step would have provided is what GitHub's job has after that step."""
+    if environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        return environ["PLAYWRIGHT_BROWSERS_PATH"]
+    cache = home / ("Library/Caches" if platform == "darwin" else ".cache") / "ms-playwright"
+    return str(cache) if cache.is_dir() else None
+
+
+def job_uses_playwright(job: dict) -> bool:
+    return any("playwright" in str(step.get("run") or "") for step in job.get("steps") or [])
+
+
+def clone_browsers(src: str, home: str, platform: str) -> str | None:
+    """Copy the browsers INTO the job's empty HOME and return that copy's path, or None.
+
+    Pointing the job at the real cache would hand it a path into the real home, which the
+    empty HOME exists to hide (review of fdef1e3). On APFS `cp -c` clones, so 3.7 GB copies
+    in about 1.5 s and uses no space. A failed copy gives the job no browser: fail closed."""
+    dest = Path(home) / "ms-playwright"
+    cmd = ["cp", "-cR", src, str(dest)] if platform == "darwin" else ["cp", "-a", "--reflink=auto", src, str(dest)]
+    if subprocess.run(cmd, capture_output=True).returncode != 0 or links_escape(dest):
+        shutil.rmtree(dest, ignore_errors=True)
+        return None
+    return str(dest)
+
+
+def drop_copy(copy: str | None) -> None:
+    """Remove only the browser copy this job made, by the path recorded when it was made.
+    A workflow or step may set HOME; cleanup must never follow it (review of 4915d44)."""
+    if copy:
+        shutil.rmtree(copy, ignore_errors=True)
+
+
+def links_escape(tree: Path) -> bool:
+    """True when any symlink in `tree` resolves outside it. `cp` keeps links as links, so
+    one pointing into the real home would hand the job the real home after all (review of
+    4915d44). App bundles' own relative links resolve inside and are fine."""
+    root = os.path.realpath(tree)
+    for dirpath, dirnames, filenames in os.walk(tree):
+        for name in dirnames + filenames:
+            entry = os.path.join(dirpath, name)
+            if os.path.islink(entry) and os.path.commonpath([root, os.path.realpath(entry)]) != root:
+                return True
+    return False
+
+
 def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     path = os.environ.get("PATH", "/usr/bin:/bin")
     shim = timeout_shim()
@@ -547,17 +598,17 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
                            r"|^\s*(\x1b\[[0-9;]*m)*\s*\d+ (passed|failed|skipped|flaky|did not run)\b", ln)]
     if counts:
         tail = ["[counts] " + c for c in counts] + tail
+    # A 25-line tail is often all server noise, and on a PASS it can cut the very test a
+    # reviewer must see named (Pi-Dev-Ops RA-7898 round 23: 13 passed, 12 named). Keep the
+    # whole output on disk for every step, pass or fail.
+    logs = STATE / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", f"{wf.get('name', '')}-{step.get('name', '')}").strip("-")[:80]
+    full = logs / f"{ctx.values['github.sha'][:12]}-{slug}.log"
+    full.write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr)
     if proc.returncode != 0 and not step.get("continue-on-error"):
-        # A 25-line tail is often all server noise; keep the whole output on disk.
-        logs = STATE / "logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        slug = re.sub(r"[^A-Za-z0-9]+", "-", f"{wf.get('name', '')}-{step.get('name', '')}").strip("-")[:80]
-        full = logs / f"{ctx.values['github.sha'][:12]}-{slug}.log"
-        full.write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr)
         return "FAIL", f"exit {proc.returncode} (full output: {full})\n" + "\n".join(tail)
-    # Keep the tail on PASS too: a passing step's counts ("Tests 1158 passed") are
-    # the evidence a reviewer asks for, and a report with only a verdict can't give it.
-    return "PASS", "\n".join(tail)
+    return "PASS", f"(full output: {full})\n" + "\n".join(tail)
 
 
 def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
@@ -631,22 +682,31 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
     files = {k: tmp / k for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")}
     for f in files.values():
         f.write_text("")
+    browser_copy = None
     try:
         ctx.matrix = first_matrix(job, ctx)
         env = base_env(root, ctx, files)
+        browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform) if job_uses_playwright(job) else None
+        copy = clone_browsers(browsers, env["HOME"], sys.platform) if browsers else None
+        browser_copy = copy
+        if copy:
+            env["PLAYWRIGHT_BROWSERS_PATH"] = copy
         ctx.env = env
         env.update({k: ctx.sub(v) for k, v in {**(wf.get("env") or {}), **(job.get("env") or {})}.items()})
     except Unrunnable as exc:
+        drop_copy(browser_copy)
         return record("*", "FAIL", str(exc))
     timeout_s = int(job.get("timeout-minutes") or 30) * 60
     try:
         services = start_services(job_id, job, ctx)
     except Unrunnable as exc:
+        drop_copy(browser_copy)
         return record("*", "FAIL", f"cannot run locally: {exc}")
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)
     finally:
         stop_services(services)
+        drop_copy(browser_copy)
 
 
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:

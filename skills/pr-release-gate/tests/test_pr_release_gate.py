@@ -423,6 +423,21 @@ class HeadGithubProblemsTests(unittest.TestCase):
         })
         self.assertNotIn("scheduled.yml", problems[0])
 
+    def test_no_runs_reads_triggers_only_from_the_on_key(self):
+        # A dispatch-only deploy whose step text says "pull_request" is no PR check.
+        problems = self.no_checks_message({
+            "deploy.yml": "on: workflow_dispatch\njobs:\n  deploy:\n    runs-on: x\n    steps:\n"
+                          "      - run: echo pull_request && echo deploy-production\n",
+            "check.yml": "name: c\non:\n  pull_request:\n    branches: [main]\n"
+                         "  workflow_dispatch:\njobs:\n  schedule:\n    runs-on: x\n",
+        })
+        self.assertNotIn("deploy.yml", problems[0])
+        # Nested filters in a flow map are not events: this deploy has no pull_request trigger.
+        self.assertEqual(gate.workflow_triggers(
+            "on: {workflow_dispatch: {inputs: {pull_request: {type: string}}}}"),
+            {"workflow_dispatch"})
+        self.assertIn("gh workflow run check.yml --ref feat/x", problems[0])
+
     def test_no_runs_quotes_a_workflow_name_so_the_hint_is_safe_to_paste(self):
         problems = self.no_checks_message({"a;touch pwned;#.yml": "on: [pull_request, workflow_dispatch]\n"})
         self.assertIn("gh workflow run 'a;touch pwned;#.yml' --ref feat/x", problems[0])

@@ -1159,6 +1159,46 @@ def _gh_api(path: str, cwd: str) -> object:
     return json.loads(proc.stdout)
 
 
+def workflow_triggers(text: str) -> set[str]:
+    """The event names under a workflow's top-level `on:` key, and nothing else.
+
+    Read from the key itself, not the whole file: a step that merely echoes "pull_request"
+    must not make a dispatch-only deploy look like a PR check (Codex review of 0303d35).
+    Handles the scalar, flow-list, flow-map and block forms; anything else yields no
+    triggers, which names nothing -- the safe direction for advice that gets pasted."""
+    lines = [line.split("#", 1)[0].rstrip() for line in text.splitlines()]
+    for i, line in enumerate(lines):
+        match = re.match(r"""^(?:on|"on"|'on')\s*:(.*)$""", line)
+        if not match:
+            continue
+        inline = match.group(1).strip()
+        if inline:
+            # Only names at the outermost level: in `{pull_request: {branches: [main]}}` the
+            # nested `branches` and `main` are filters, not events.
+            top, depth = [], 0
+            for char in inline:
+                if char in "[{":
+                    depth += 1
+                elif char in "]}":
+                    depth -= 1
+                top.append(char if depth <= 1 else " ")
+            return set(re.findall(r"[A-Za-z_]+(?=\s*(?:[,\]}:]|$))", "".join(top)))
+        block, indent = [], None
+        for item in lines[i + 1:]:
+            if not item.strip():
+                continue
+            if not item[0].isspace():
+                break
+            depth = len(item) - len(item.lstrip())
+            indent = depth if indent is None else indent
+            if depth == indent:
+                key = re.match(r"^\s*(?:-\s*)?([A-Za-z_]+)\s*(?::|$)", item)
+                if key:
+                    block.append(key.group(1))
+        return set(block)
+    return set()
+
+
 def dispatch_hint(root: Path) -> str:
     """When a head has no checks, name the workflows that can be run on it by hand.
 
@@ -1177,12 +1217,11 @@ def dispatch_hint(root: Path) -> str:
             text = wf.read_text(encoding="utf-8")
         except OSError:
             continue
-        code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+        triggers = workflow_triggers(text)
         # Only PR checks. A scheduled job that also takes workflow_dispatch (a briefing, a
         # board meeting, a production watch) does real work when run, and is no check --
         # even when it also runs on pull_request, so any schedule excludes it.
-        if (re.search(r"\bworkflow_dispatch\b", code) and re.search(r"\bpull_request\b", code)
-                and not re.search(r"\bschedule\b", code)):
+        if {"workflow_dispatch", "pull_request"} <= triggers and "schedule" not in triggers:
             names.append(wf.name)
     if not names:
         return ""

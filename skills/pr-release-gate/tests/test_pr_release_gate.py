@@ -416,6 +416,17 @@ class HeadGithubProblemsTests(unittest.TestCase):
         self.assertNotIn("old.yml", problems[0])
         self.assertNotIn("briefing.yml", problems[0])
 
+    def test_no_runs_never_names_a_scheduled_workflow_even_with_a_pr_trigger(self):
+        problems = self.no_checks_message({
+            "scheduled.yml": "on:\n  schedule:\n    - cron: '0 7 * * *'\n"
+                             "  pull_request:\n  workflow_dispatch:\n",
+        })
+        self.assertNotIn("scheduled.yml", problems[0])
+
+    def test_no_runs_quotes_a_workflow_name_so_the_hint_is_safe_to_paste(self):
+        problems = self.no_checks_message({"a;touch pwned;#.yml": "on: [pull_request, workflow_dispatch]\n"})
+        self.assertIn("gh workflow run 'a;touch pwned;#.yml' --ref feat/x", problems[0])
+
     def test_no_runs_and_nothing_dispatchable_keeps_the_plain_refusal(self):
         problems = self.no_checks_message({"ci.yml": "on: [pull_request]\n"})
         self.assertEqual(problems, [f"GitHub has run no checks on {'a' * 12} yet; "

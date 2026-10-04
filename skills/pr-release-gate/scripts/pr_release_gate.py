@@ -1179,12 +1179,16 @@ def dispatch_hint(root: Path) -> str:
             continue
         code = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
         # Only PR checks. A scheduled job that also takes workflow_dispatch (a briefing, a
-        # board meeting, a production watch) does real work when run, and is no check.
-        if re.search(r"\bworkflow_dispatch\b", code) and re.search(r"\bpull_request\b", code):
+        # board meeting, a production watch) does real work when run, and is no check --
+        # even when it also runs on pull_request, so any schedule excludes it.
+        if (re.search(r"\bworkflow_dispatch\b", code) and re.search(r"\bpull_request\b", code)
+                and not re.search(r"\bschedule\b", code)):
             names.append(wf.name)
     if not names:
         return ""
-    commands = "; ".join(f"gh workflow run {n} --ref {shlex.quote(branch)}" for n in names)
+    # Both quoted: the hint is meant to be pasted, and a file name is as untrusted as a branch.
+    commands = "; ".join(f"gh workflow run {shlex.quote(n)} --ref {shlex.quote(branch)}"
+                         for n in names)
     return (". If this repo's workflows do not run on a branch push, run them on this branch "
             f"and wait for them to finish green: {commands}")
 

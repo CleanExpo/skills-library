@@ -423,13 +423,29 @@ class HeadGithubProblemsTests(unittest.TestCase):
         })
         self.assertNotIn("scheduled.yml", problems[0])
 
+    def test_quoted_event_names_are_still_events(self):
+        # Codex review of a39ff52: quoting `schedule` slipped it past the exclusion.
+        for text in ("on: [pull_request, workflow_dispatch, 'schedule']",
+                     "on: {pull_request: {}, workflow_dispatch: {}, 'schedule': [{cron: x}]}",
+                     "on:\n  pull_request:\n  workflow_dispatch:\n  \"schedule\":\n"):
+            self.assertIn("schedule", gate.workflow_triggers(text), text)
+        self.assertEqual(gate.workflow_triggers("\"on\": ['pull_request', \"workflow_dispatch\"]"),
+                         {"pull_request", "workflow_dispatch"})
+        problems = self.no_checks_message({
+            "q.yml": "on: [pull_request, workflow_dispatch, 'schedule']\n",
+            # A YAML explicit key the parser does not read: the file-wide word still excludes it.
+            "k.yml": "on:\n  pull_request:\n  workflow_dispatch:\n  ? schedule\n  : [{cron: x}]\n",
+        })
+        self.assertNotIn("q.yml", problems[0])
+        self.assertNotIn("k.yml", problems[0])
+
     def test_no_runs_reads_triggers_only_from_the_on_key(self):
         # A dispatch-only deploy whose step text says "pull_request" is no PR check.
         problems = self.no_checks_message({
             "deploy.yml": "on: workflow_dispatch\njobs:\n  deploy:\n    runs-on: x\n    steps:\n"
                           "      - run: echo pull_request && echo deploy-production\n",
             "check.yml": "name: c\non:\n  pull_request:\n    branches: [main]\n"
-                         "  workflow_dispatch:\njobs:\n  schedule:\n    runs-on: x\n",
+                         "  workflow_dispatch:\njobs:\n  build:\n    runs-on: x\n",
         })
         self.assertNotIn("deploy.yml", problems[0])
         # Nested filters in a flow map are not events: this deploy has no pull_request trigger.

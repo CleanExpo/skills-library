@@ -1166,9 +1166,12 @@ def workflow_triggers(text: str) -> set[str]:
     must not make a dispatch-only deploy look like a PR check (Codex review of 0303d35).
     Handles the scalar, flow-list, flow-map and block forms; anything else yields no
     triggers, which names nothing -- the safe direction for advice that gets pasted."""
-    lines = [line.split("#", 1)[0].rstrip() for line in text.splitlines()]
+    # Quotes dropped first: `'schedule':` and `"pull_request"` are the same events unquoted
+    # (Codex review of a39ff52).
+    lines = [line.split("#", 1)[0].replace('"', "").replace("'", "").rstrip()
+             for line in text.splitlines()]
     for i, line in enumerate(lines):
-        match = re.match(r"""^(?:on|"on"|'on')\s*:(.*)$""", line)
+        match = re.match(r"^on\s*:(.*)$", line)
         if not match:
             continue
         inline = match.group(1).strip()
@@ -1220,8 +1223,11 @@ def dispatch_hint(root: Path) -> str:
         triggers = workflow_triggers(text)
         # Only PR checks. A scheduled job that also takes workflow_dispatch (a briefing, a
         # board meeting, a production watch) does real work when run, and is no check --
-        # even when it also runs on pull_request, so any schedule excludes it.
-        if {"workflow_dispatch", "pull_request"} <= triggers and "schedule" not in triggers:
+        # even when it also runs on pull_request, so any schedule excludes it. Matched on the
+        # word anywhere in the file, not the parsed triggers: a form the parser misreads must
+        # fail towards naming less, never towards suggesting a scheduled job.
+        if ({"workflow_dispatch", "pull_request"} <= triggers
+                and not re.search(r"schedule", text, re.IGNORECASE)):
             names.append(wf.name)
     if not names:
         return ""

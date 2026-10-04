@@ -1184,7 +1184,7 @@ def dispatch_hint(root: Path) -> str:
     workflows = root / ".github" / "workflows"
     try:
         declared = (root / DISPATCH_DECLARATION).read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeError):  # unreadable is undeclared, never a crash of the refusal
         declared = []
     names = []
     for line in declared:

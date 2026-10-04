@@ -424,6 +424,16 @@ class HeadGithubProblemsTests(unittest.TestCase):
         self.assertIn(".github/pr-release-gate-dispatch", problems[0])
         self.assertNotIn("deploy.yml", problems[0])
 
+    def test_no_runs_with_an_unreadable_declaration_still_refuses_plainly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", "-b", "feat/x", str(root)], check=True)
+            (root / ".github").mkdir()
+            (root / ".github" / "pr-release-gate-dispatch").write_bytes(b"\xff\xfe")
+            problems = gate.head_github_problems("a" * 40, str(root), self.fake([]))
+        self.assertIn("no checks", problems[0])
+        self.assertIn("gh workflow run <file> --ref feat/x", problems[0])
+
     def test_no_runs_quotes_a_declared_name_so_the_hint_is_safe_to_paste(self):
         problems = self.no_checks_message({"a;touch pwned.yml": "on: workflow_dispatch\n"},
                                           declared="a;touch pwned.yml\n")

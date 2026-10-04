@@ -171,3 +171,63 @@ class BrowserCloneTests(unittest.TestCase):
     def test_only_playwright_jobs_get_browsers(self):
         self.assertTrue(mirror.job_uses_playwright({"steps": [{"run": "npx playwright test"}]}))
         self.assertFalse(mirror.job_uses_playwright({"steps": [{"run": "npm test"}, {"uses": "actions/checkout@v4"}]}))
+
+
+def _git_repo(d: str) -> Path:
+    import subprocess
+    subprocess.run(["git", "init", "-q", d], check=True)
+    (Path(d) / "f").write_text("x")
+    subprocess.run(["git", "-C", d, "add", "."], check=True)
+    subprocess.run(["git", "-C", d, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i"], check=True)
+    return Path(d)
+
+
+class BrowserCopyJobTests(unittest.TestCase):
+    """Whole-job regressions for the review of 4915d44."""
+
+    def _run(self, root: Path, src: Path, wf: dict, step: str) -> list:
+        from unittest import mock
+        results: list = []
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        job = {"runs-on": "self-hosted", "steps": [{"name": "s", "run": step}]}
+        with mock.patch.object(mirror, "playwright_browsers", return_value=str(src)):
+            mirror.run_job("w.yml", wf, "j", job, root, ctx, [], results)
+        return results
+
+    def test_a_link_out_of_the_cache_means_no_browser(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as real:
+            root = _git_repo(d)
+            secret = Path(real) / ".claude" / "private"
+            secret.parent.mkdir()
+            secret.write_text("REAL_HOME_READ")
+            src = Path(real) / "ms-playwright" / "chromium-1"
+            src.mkdir(parents=True)
+            (src / "escape").symlink_to(secret)
+            res = self._run(root, src.parent, {}, 'test -z "$PLAYWRIGHT_BROWSERS_PATH"  # playwright')
+            self.assertEqual([r["status"] for r in res if r["step"] == "s"], ["PASS"])
+
+    def test_cleanup_ignores_a_home_the_workflow_sets(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as real, \
+                tempfile.TemporaryDirectory() as external:
+            root = _git_repo(d)
+            src = Path(real) / "ms-playwright"
+            (src / "chromium-1").mkdir(parents=True)
+            keep = Path(external) / "ms-playwright" / "keep"
+            keep.parent.mkdir()
+            keep.write_text("theirs")
+            res = self._run(root, src, {"env": {"HOME": external}}, 'test -d "$PLAYWRIGHT_BROWSERS_PATH"  # playwright')
+            self.assertEqual([r["status"] for r in res if r["step"] == "s"], ["PASS"])
+            self.assertTrue(keep.exists())
+
+    def test_a_passing_step_keeps_its_whole_output(self):
+        # round 23: a 25-line tail named 12 of 13 passing tests; the full log must exist on PASS
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as real:
+            root = _git_repo(d)
+            src = Path(real) / "ms-playwright"
+            src.mkdir()
+            res = self._run(root, src, {}, "for i in $(seq 1 40); do echo line-$i; done  # playwright")
+            step = [r for r in res if r["step"] == "s"][0]
+            self.assertEqual(step["status"], "PASS")
+            log = Path(step["detail"].split("(full output: ")[1].split(")")[0])
+            self.assertIn("line-1\n", log.read_text())
+            log.unlink()

@@ -42,6 +42,13 @@ class ExemptionProblemTests(unittest.TestCase):
             for e in json.loads(path.read_text())["exempt"]:
                 self.assertTrue(str(e.get("reason", "")).strip(), f"{path.name}: {e}")
 
+    def test_synthex_rls_adversarial_jest_suite_is_a_declared_gap(self):
+        """Its step runs `npm run rls:adversarial`, an aliased Jest suite the detector cannot see."""
+        entries = json.loads((EXEMPT_DIR / "CleanExpo__Synthex.json").read_text())["exempt"]
+        rls = [e for e in entries if (e["workflow"], e["job"]) == ("rls-checks.yml", "rls-adversarial")]
+        self.assertEqual(len(rls), 1)
+        self.assertIs(rls[0].get("test_gap"), True)
+
 
 class PwshStepTests(unittest.TestCase):
     """`shell: pwsh` steps run under pwsh, not bash (24/09/2026: bash died on `$x = ...`)."""

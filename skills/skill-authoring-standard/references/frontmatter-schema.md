@@ -28,8 +28,9 @@ disagree, this file wins.
 - **`name`** — lowercase-hyphen, matches the folder name. It is the skill's
   [`Leading word`](../GLOSSARY.md); front-load it in the description.
 - **`description`** — obeys [`WHEN-not-WHAT`](../GLOSSARY.md). For model-invoked archetypes:
-  trigger phrasing ("Use when the user mentions… / asks to…"), one trigger per branch, no
-  workflow summary, **no `Model: …` prose**. For user-invoked command-skills: a one-line
+  third person, one short clause of what it does, then trigger phrasing ("Use when the user
+  mentions… / asks to…"), one trigger per branch, no workflow summary, **no `Model: …` prose**.
+  Hard limits from Anthropic: ≤ 1024 characters, no XML tags. For user-invoked command-skills: a one-line
   human summary. Every word is context load — prune it harder than the body.
 - **`disable-model-invocation: true`** — the one switch that makes a skill user-invoked
   (zero context load). Default to it unless the agent or another skill must reach the skill

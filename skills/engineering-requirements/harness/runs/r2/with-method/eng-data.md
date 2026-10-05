@@ -1,3 +1,8 @@
+## Contents
+- [Ownership is a bare uuid with nothing to reference](#ownership-is-a-bare-uuid-with-nothing-to-reference)
+- [Migration 003 is unapplied and unrunnable](#migration-003-is-unapplied-and-unrunnable)
+- [The distribution gate has no column to live in](#the-distribution-gate-has-no-column-to-live-in)
+
 by: eng-data
 contributed: [eng-data]
 categories:

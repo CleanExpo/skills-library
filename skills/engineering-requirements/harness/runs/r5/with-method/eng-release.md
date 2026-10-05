@@ -1,3 +1,8 @@
+## Contents
+- [Migration 003 is merged but not applied](#migration-003-is-merged-but-not-applied)
+- [No down path for 003](#no-down-path-for-003)
+- [Nothing observes the deployed system](#nothing-observes-the-deployed-system)
+
 by: eng-release
 contributed: [eng-release]
 categories:

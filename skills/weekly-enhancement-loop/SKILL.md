@@ -1,6 +1,6 @@
 ---
 name: weekly-enhancement-loop
-description: "Weekly cross-repo self-improvement loop. Every Monday 02:00 AEST it applies the 8-Claude-Loops method (INGEST / BUILD / COMPOUND + North Star) across every repo in config/harness/projects.json, opening review PRs so all projects compound over time. Cost-optimised open-weight ladder (Qwen/DeepSeek) via OpenRouter — cheap grunt tiers, one reserved reasoner for the planner handoff (~$5/full run)."
+description: "Weekly cross-repo self-improvement loop. Every Monday 02:00 AEST it applies the 8-Claude-Loops method (INGEST / BUILD / COMPOUND + North Star) across every repo in config/harness/projects.json, opening review PRs so all projects compound over time. Cost-optimised open-weight ladder (Qwen/DeepSeek) via OpenRouter — cheap grunt tiers, one reserved reasoner for the planner handoff (~$5/full run). Use when the user asks for the weekly cross-repo self-improvement pass, the Monday 02:00 AEST enhancement run, or the 8-Claude-Loops INGEST/BUILD/COMPOUND method across the repos in config/harness/projects.json, or when debugging scripts/weekly_enhancement_loop.py, its OpenRouter open-weight model ladder, or the enhance/weekly review PRs."
 owner_role: "Senior PM"
 status: "wave-6"
 automation: scheduled

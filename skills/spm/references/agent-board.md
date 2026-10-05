@@ -1,5 +1,14 @@
 # SPM Specialist Board
 
+## Contents
+- [Senior Product Manager](#senior-product-manager)
+- [Senior Software Architect](#senior-software-architect)
+- [Senior UX/UI Reviewer](#senior-uxui-reviewer)
+- [Senior Security Reviewer](#senior-security-reviewer)
+- [Senior QA/Test Lead](#senior-qatest-lead)
+- [Devil's Advocate / Judge](#devils-advocate--judge)
+
+
 Use this board inside `/spm`.
 
 ## Senior Product Manager

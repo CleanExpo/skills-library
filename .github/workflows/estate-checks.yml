@@ -141,8 +141,8 @@ jobs:
       # mirror caught this on 24/09/2026 (ModuleNotFoundError under the pinned 3.11).
       - name: Install PyYAML (senior-harness parses workflow YAML semantically) and pytest
         run: |
-          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2'
-          python3 -c "import yaml, pytest; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__)"
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2' 'markdown-it-py==4.2.0'
+          python3 -c "import yaml, pytest, markdown_it; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__, 'markdown-it-py', markdown_it.__version__)"
 
       # SKILL PORTABILITY. 145 of 360 entries in skills/ were tracked symlinks pointing
       # outside the repo. They resolved on the MacBook and nowhere else — and on Windows
@@ -209,6 +209,17 @@ jobs:
 
       - name: Every listed skill has a description under the cap and a name it answers to
         run: python3 scripts/check-skill-listing.py
+
+      # AUTHORING RULES. Anthropic's skill authoring best practices: a third-person
+      # description that says what the skill does and when to use it (<= 1024 chars, no XML),
+      # no reserved words in the name, body under 500 lines, references one level deep and a
+      # contents list on long reference files. Vendored and third-party skills are reported
+      # upstream, not failed here.
+      - name: Skill authoring rules self-test (prove the check can fail)
+        run: python3 scripts/check-skill-best-practices.py --self-test
+
+      - name: Every owned skill meets the authoring rules
+        run: python3 scripts/check-skill-best-practices.py
 
       # BODY WEIGHT. An invoked skill body stays in context for the session. A heavy one
       # must either run forked (context: fork) or say in the manifest why it stays inline.

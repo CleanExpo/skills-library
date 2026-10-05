@@ -1,6 +1,6 @@
 ---
 name: brand-video
-description: "Produce one or many consistent, on-brand faceless marketing videos from a topic: script, ElevenLabs voiceover with timestamps, one styled illustration per beat, ffmpeg stitch to 1080p, optional Unlisted YouTube upload. The look is a named style from styles.md (flat-line, hand-doodle, bold-kinetic, cinematic-photoreal, minimal-corporate, retro-print), so one command yields repeatable output per brand. The automated pipeline; distinct from faceless-video and video-director."
+description: "Produces one or many consistent, on-brand faceless marketing videos from a topic: script, ElevenLabs voiceover with timestamps, one styled illustration per beat, ffmpeg stitch to 1080p, optional Unlisted YouTube upload. The look is a named style from styles.md, so one command yields repeatable output per brand. The automated pipeline; distinct from faceless-video and video-director. Use when asked for one or a batch of styled faceless marketing videos from a topic."
 ---
 
 # brand-video — consistent styled faceless videos, on demand

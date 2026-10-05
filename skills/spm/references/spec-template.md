@@ -1,5 +1,27 @@
 # SPM Spec
 
+## Contents
+- [1. Task being planned](#1-task-being-planned)
+- [2. Current project context](#2-current-project-context)
+- [3. Problem statement](#3-problem-statement)
+- [4. Desired outcome](#4-desired-outcome)
+- [5. Scope](#5-scope)
+- [6. Existing capability review](#6-existing-capability-review)
+- [7. Specialist board review](#7-specialist-board-review)
+- [8. Judge challenge](#8-judge-challenge)
+- [9. Proposed solution](#9-proposed-solution)
+- [10. UX requirements](#10-ux-requirements)
+- [11. Technical requirements](#11-technical-requirements)
+- [12. Security and privacy requirements](#12-security-and-privacy-requirements)
+- [13. Verification plan](#13-verification-plan)
+- [14. Loop testing and stress testing](#14-loop-testing-and-stress-testing)
+- [15. Acceptance criteria](#15-acceptance-criteria)
+- [16. Goal command](#16-goal-command)
+- [17. Implementation sequence](#17-implementation-sequence)
+- [18. Session handoff seed](#18-session-handoff-seed)
+- [19. Final recommendation](#19-final-recommendation)
+
+
 ## 1. Task being planned
 
 | Field | Detail |

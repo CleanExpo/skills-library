@@ -1,5 +1,20 @@
 # The ten categories — worked examples
 
+## Contents
+- [1. `data_model` — who writes this, who reads it, who owns the row](#1-datamodel--who-writes-this-who-reads-it-who-owns-the-row)
+- [2. `invariants` — what must never be true](#2-invariants--what-must-never-be-true)
+- [3. `failure_modes` — what breaks, and how far the damage travels](#3-failuremodes--what-breaks-and-how-far-the-damage-travels)
+- [4. `interface_contract` — the shape, and what happens to existing callers](#4-interfacecontract--the-shape-and-what-happens-to-existing-callers)
+- [5. `concurrency` — two of these at once, and the retry](#5-concurrency--two-of-these-at-once-and-the-retry)
+- [6. `migration` — how existing data reaches the new shape](#6-migration--how-existing-data-reaches-the-new-shape)
+- [7. `rollback` — the 3am sequence](#7-rollback--the-3am-sequence)
+- [8. `observability` — how you learn it broke without a customer telling you](#8-observability--how-you-learn-it-broke-without-a-customer-telling-you)
+- [9. `budget` — the number it must stay under](#9-budget--the-number-it-must-stay-under)
+- [10. `test_oracle` — what proves it works, and what would prove it doesn't](#10-testoracle--what-proves-it-works-and-what-would-prove-it-doesnt)
+- [Evidence tags](#evidence-tags)
+- [DECIDED vs PRESCRIBED — the distinction that took a rewrite to enforce](#decided-vs-prescribed--the-distinction-that-took-a-rewrite-to-enforce)
+
+
 Every example below is lifted from `~/ug-hermes-board-design/spec.md` §6 (Authority-Site CRM),
 the one spec in this estate that already does this properly. It is the calibration exemplar:
 if Boris blocks that spec, he is too aggressive.

@@ -1,3 +1,7 @@
+## Contents
+- [test oracle — the suite does not collect the only test file](#test-oracle--the-suite-does-not-collect-the-only-test-file)
+- [invariants — the three gates are prose with no executable assertion](#invariants--the-three-gates-are-prose-with-no-executable-assertion)
+
 by: eng-test
 contributed: [eng-test]
 categories:

@@ -1,3 +1,8 @@
+## Contents
+- [Unfenced leases and a retry guard that lets go](#unfenced-leases-and-a-retry-guard-that-lets-go)
+- [Reconciling an external balance is not an increment](#reconciling-an-external-balance-is-not-an-increment)
+- [Latest reading per point has no defined clock](#latest-reading-per-point-has-no-defined-clock)
+
 by: eng-concurrency
 contributed: [eng-concurrency]
 categories:

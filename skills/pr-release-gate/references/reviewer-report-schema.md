@@ -1,5 +1,11 @@
 # Independent reviewer report
 
+## Contents
+- [Check the citations before you act on the findings](#check-the-citations-before-you-act-on-the-findings)
+- [What a blocking finding must carry](#what-a-blocking-finding-must-carry)
+- [What PASS means](#what-pass-means)
+
+
 The independent reviewer writes this JSON itself after reviewing the exact two-dot diff and
 test evidence. The implementing agent must not create or edit it.
 

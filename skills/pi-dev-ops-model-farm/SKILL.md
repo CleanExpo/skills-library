@@ -1,6 +1,6 @@
 ---
 name: pi-dev-ops-model-farm
-description: Multi-CLI agent farm orchestrator. Manages Claude Code (3x Max Plan accounts) and OpenAI Codex CLI (1x Max/Plus account) as tmux-based background workers. Receives routing requests from Pi-Dev-Ops /nexus, dispatches tasks, monitors health, and returns structured outputs via JSON-over-file IPC. Enables hybrid Claude+OpenAI execution without API billing.
+description: Multi-CLI agent farm orchestrator. Manages Claude Code (3x Max Plan accounts) and OpenAI Codex CLI (1x Max/Plus account) as tmux-based background workers. Receives routing requests from Pi-Dev-Ops /nexus, dispatches tasks, monitors health, and returns structured outputs via JSON-over-file IPC. Enables hybrid Claude+OpenAI execution without API billing. Use when a task needs Claude Code and OpenAI Codex CLI workers run as tmux-based background agents, such as routing a /judge, /boardroom, /storm, /spm, /cto or /tao-loop request from Pi-Dev-Ops /nexus to a worker, or running pi-dev-ops-farm status, restart, dispatch, scale, drain or gc to manage workers, health and fallback.
 allowed-tools: Read, Grep, Glob, Bash, Agent, terminal, process, cronjob
 ---
 

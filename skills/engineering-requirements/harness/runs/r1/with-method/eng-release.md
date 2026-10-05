@@ -1,3 +1,8 @@
+## Contents
+- [Migration 003 is committed but not applied](#migration-003-is-committed-but-not-applied)
+- [Nothing observes the deploy against the live system](#nothing-observes-the-deploy-against-the-live-system)
+- [Deploy ordering against 003 is undefined](#deploy-ordering-against-003-is-undefined)
+
 by: eng-release
 contributed: [eng-release]
 categories:

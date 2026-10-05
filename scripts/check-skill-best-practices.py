@@ -46,9 +46,13 @@ VENDORED_DIRS = {"library", "vendor", "vendored", "node_modules", "third_party",
 WHEN = re.compile(r"\b(use when|use whenever|use for|use if|use before|use after|use this|use it|"
                   r"use the moment|use as soon|invoke|triggers?|triggered (?:when|by|after)|"
                   r"when the user|when asked|when you|before any|before |after any)\b", re.I)
-FIRST_PERSON = re.compile(r"(I |I'm|I can|You |You can|We )")
+# First or second person at the start of ANY sentence, not only the first one.
+FIRST_PERSON = re.compile(r"(?:^|[.!?;]\s+)(?:I|I'm|I've|I'll|I'd|We|We're|We've|We'll|You|You're|"
+                          r"You've|You'll|My|Our|Your)\b")
 XML = re.compile(r"<[A-Za-z/][^>]*>")
-MD_LINK = re.compile(r"\]\(\s*<?([^)\s>#]+\.md)(?:#[^)\s>]*)?>?\s*\)")
+# Inline links, with optional #fragment and optional "title"; reference-style definitions.
+MD_LINK = re.compile(r"\]\(\s*<?([^)\s>#]+\.md)(?:#[^)\s>]*)?>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)")
+REF_DEF = re.compile(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*<?([^\s>#]+\.md)(?:#\S*)?>?", re.M)
 CODE_PATH = re.compile(r"`([^`\s]+\.md)(?:#[^`\s]*)?`")
 FM = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 
@@ -76,7 +80,7 @@ def own_md(d):
 def refs(text, src, skill):
     """In-skill .md files that `text` (the content of file `src`) points to."""
     root = skill.resolve(); out = set()
-    for target in MD_LINK.findall(text) + CODE_PATH.findall(text):
+    for target in MD_LINK.findall(text) + REF_DEF.findall(text) + CODE_PATH.findall(text):
         for base in (src.parent, skill):
             p = (base / target).resolve()
             if p.is_file() and root in p.parents and p != (skill / "SKILL.md").resolve():
@@ -112,7 +116,7 @@ def audit(root):
             desc = ""
         if len(desc) > 1024: iss.append("description-too-long")
         if XML.search(desc): iss.append("xml-in-description")
-        if FIRST_PERSON.match(desc.strip()): iss.append("not-third-person")
+        if FIRST_PERSON.search(desc.strip()): iss.append("not-third-person")
         if desc.strip() and not user_only and not WHEN.search(desc): iss.append("no-when-to-use")
         if re.search(r"anthropic|claude", name): iss.append("reserved-word-name")
         if len(name) > 64: iss.append("name-too-long")
@@ -151,12 +155,18 @@ def self_test():
         "blk": ("---\nname: blk\ndescription: >\n  I format tables. Use when asked.\n---\n", "not-third-person"),
         "cmt": ("---\nname: cmt\ndescription: Formats tables. # Use when asked.\n---\n", "no-when-to-use"),
         "long": ('---\nname: long\ndescription: "' + ok_desc + " " * 1030 + '"\n---\n', "description-too-long"),
+        "mid": (f"---\nname: mid\ndescription: Formats tables. I can also format CSV. Use when asked.\n---\n",
+                "not-third-person"),
+        "midf": ("---\nname: midf\ndescription: >\n  Formats tables.\n  You can also format CSV. Use when asked.\n---\n",
+                 "not-third-person"),
         "bad": ("---\nname: bad\ndescription: Plan: then build. Use when asked.\n---\n", "frontmatter-invalid YAML"),
     }
     nested = {  # reference syntaxes agents follow (reviewer P1 on 91d59c53)
         "e": ("See [a](references/a.md).\n", "See [b](b.md).\n"),
         "frag": ("See [a](references/a.md#intro).\n", "See [b](b.md#body).\n"),
         "code": ("Read `references/a.md`.\n", "Then read `references/b.md`.\n"),
+        "title": ("See [a](references/a.md).\n", 'See [b](b.md "Details").\n'),
+        "refdef": ("See [a][detail].\n\n[detail]: references/a.md\n", "See [b][x].\n\n[x]: b.md\n"),
     }
     with tempfile.TemporaryDirectory() as t:
         s = Path(t) / "skills"; s.mkdir()
@@ -172,7 +182,8 @@ def self_test():
         (s / "toc" / "references" / "a.md").write_text("line\n" * 101)
         (s / "clean" / "references").mkdir(parents=True)
         (s / "clean" / "SKILL.md").write_text(
-            f"---\nname: clean\ndescription: {ok_desc}\n---\n[a](references/a.md) [b](references/b.md#x)\n")
+            f"---\nname: clean\ndescription: Formats tables. Use when the user asks you to.\n---\n"
+            f"[a](references/a.md \"A\") [b][bee]\n\n[bee]: references/b.md#x\n")
         (s / "clean" / "references" / "a.md").write_text("Back to [skill](../SKILL.md); see `references/b.md`.\n")
         (s / "clean" / "references" / "b.md").write_text("b\n")
         got = {line.split(":", 1)[0]: line.split(": ", 1)[1] for line in failures(s)}

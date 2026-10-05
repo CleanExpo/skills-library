@@ -141,8 +141,8 @@ jobs:
       # mirror caught this on 24/09/2026 (ModuleNotFoundError under the pinned 3.11).
       - name: Install PyYAML (senior-harness parses workflow YAML semantically) and pytest
         run: |
-          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2'
-          python3 -c "import yaml, pytest; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__)"
+          python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2' 'markdown-it-py==4.2.0'
+          python3 -c "import yaml, pytest, markdown_it; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__, 'markdown-it-py', markdown_it.__version__)"
 
       # SKILL PORTABILITY. 145 of 360 entries in skills/ were tracked symlinks pointing
       # outside the repo. They resolved on the MacBook and nowhere else — and on Windows

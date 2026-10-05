@@ -13,9 +13,10 @@ on the parsed value, never on the source text: a block scalar, a ` #` comment or
 whitespace changes what the agent is shown, so a regex over the raw line can pass a value the
 rule forbids. Frontmatter that does not parse is itself a failure.
 
-REFERENCES, AS AGENTS FOLLOW THEM. A reference counts whether it is a markdown link (with or
-without a #fragment) or a path written in inline code (`references/x.md`), resolved relative
-to the file and to the skill folder. Links back to SKILL.md and links into other skills are
+REFERENCES, AS AGENTS FOLLOW THEM. Markdown is read with a CommonMark parser (markdown-it-py),
+not regexes: every link node, every reference definition and every path written in inline
+code (`references/x.md`) counts, resolved relative to the file and to the skill folder; code
+blocks do not. Links back to SKILL.md and links into other skills are
 not nesting.
 
 SCOPE. Skills vendored from Pi-Dev-Ops (scripts/vendored-skills.txt) are fixed upstream and
@@ -27,7 +28,7 @@ enforced by Anthropic only on upload, so they are recorded exceptions for that o
     python3 scripts/check-skill-best-practices.py
     python3 scripts/check-skill-best-practices.py --self-test   # prove each check can fail
 
-Needs PyYAML (estate-checks.yml installs the pinned version).
+Needs PyYAML and markdown-it-py (estate-checks.yml installs the pinned versions).
 """
 import re
 import sys
@@ -35,6 +36,7 @@ import tempfile
 from pathlib import Path
 
 import yaml
+from markdown_it import MarkdownIt
 from urllib.parse import unquote
 
 RESERVED_OK = {"claude", "claude-runtime", "claude-max-runtime", "sync-claude-sessions"}
@@ -51,15 +53,9 @@ WHEN = re.compile(r"\b(use when|use whenever|use for|use if|use before|use after
 FIRST_PERSON = re.compile(r"(?:^|[.!?;]\s+)(?:I|I'm|I've|I'll|I'd|We|We're|We've|We'll|You|You're|"
                           r"You've|You'll|My|Our|Your)\b")
 XML = re.compile(r"<[A-Za-z/][^>]*>")
-# Markdown destinations as CommonMark reads them (0.31.2 sections 4.7 and 6.3): inline links
-# with an optional title, angle-bracketed destinations (which may contain spaces), and
-# reference definitions whose destination may sit on the next line. Destinations are
-# URI-decoded and stripped of #fragments before they are resolved.
-DEST = r"(<[^<>\n]*>|[^\s<>()]+)"
-TITLE = r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?"""
-MD_LINK = re.compile(r"\]\(\s*" + DEST + TITLE + r"\s*\)")
-REF_DEF = re.compile(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*(?:\r?\n[ \t]*)?" + DEST, re.M)
-CODE_PATH = re.compile(r"`([^`\s]+\.md)(?:#[^`\s]*)?`")
+# Inline-code paths (`references/x.md`) are references too: agents follow them.
+CODE_PATH = re.compile(r"^\s*([^\s`]+\.md)(?:#\S*)?\s*$")
+MD = MarkdownIt("commonmark")
 FM = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 
 
@@ -85,18 +81,37 @@ def own_md(d):
 
 def _local_md(dest):
     """A link destination -> local .md path, or None (URLs, anchors, other file types)."""
-    d = dest[1:-1] if dest.startswith("<") and dest.endswith(">") else dest
-    d = unquote(d.split("#", 1)[0]).strip()
+    d = unquote(dest.split("#", 1)[0]).strip()
     if not d or re.match(r"[a-z][a-z0-9+.-]*:", d, re.I) or not d.lower().endswith(".md"):
         return None
     return d
 
 
+def _targets(text):
+    """Every destination an agent would follow, read with a CommonMark parser: link nodes
+    (inline, reference-style, autolinks; escapes, entities, nested parentheses, container
+    blocks all handled by the parser), every reference definition, and inline-code paths.
+    Fenced and indented code blocks are code, not links, so they contribute nothing."""
+    env = {}
+    tokens = MD.parse(text, env)
+    out = [ref.get("href", "") for ref in (env.get("references") or {}).values()]
+    stack = list(tokens)
+    while stack:
+        tok = stack.pop()
+        if tok.type == "link_open":
+            out.append(tok.attrGet("href") or "")
+        elif tok.type == "code_inline":
+            m = CODE_PATH.match(tok.content)
+            if m:
+                out.append(m.group(1))
+        stack.extend(tok.children or [])
+    return [x for x in map(_local_md, out) if x]
+
+
 def refs(text, src, skill):
     """In-skill .md files that `text` (the content of file `src`) points to."""
     root = skill.resolve(); out = set()
-    targets = [_local_md(d) for d in MD_LINK.findall(text) + REF_DEF.findall(text)]
-    for target in [x for x in targets if x] + CODE_PATH.findall(text):
+    for target in _targets(text):
         for base in (src.parent, skill):
             p = (base / target).resolve()
             if p.is_file() and root in p.parents and p != (skill / "SKILL.md").resolve():
@@ -185,6 +200,12 @@ def self_test():
         "refnl": ("See [a](references/a.md).\n", "See [b][x].\n\n[x]:\n  b.md\n"),
         "angle": ("See [a](references/a.md).\n", "See [b](<b space.md>).\n"),
         "pct": ("See [a](references/a.md).\n", "See [b](b%20space.md).\n"),
+        "paren": ("See [a](references/a.md).\n", "See [b](b(v2).md).\n"),
+        "esc": ("See [a](references/a.md).\n", "See [b](b\\.md).\n"),
+        "ent": ("See [a](references/a.md).\n", "See [b](b&#46;md).\n"),
+        "defonly": ("See [a](references/a.md).\n", "Details live in b.\n\n[unused]: b.md\n"),
+        "quote": ("See [a](references/a.md).\n", "> [b][q]\n>\n> [q]: b.md\n"),
+        "fence": ("See [a](references/a.md).\n\n```\n[b](references/b.md)\n```\n", "See [b](b.md).\n"),
         "refdef": ("See [a][detail].\n\n[detail]: references/a.md\n", "See [b][x].\n\n[x]: b.md\n"),
     }
     with tempfile.TemporaryDirectory() as t:
@@ -197,6 +218,7 @@ def self_test():
             (s / n / "references" / "a.md").write_text(inner)
             (s / n / "references" / "b.md").write_text("b\n")
             (s / n / "references" / "b space.md").write_text("b\n")
+            (s / n / "references" / "b(v2).md").write_text("b\n")
         (s / "toc" / "references").mkdir(parents=True)
         (s / "toc" / "SKILL.md").write_text(f"---\nname: toc\ndescription: {ok_desc}\n---\n[a](references/a.md)\n")
         (s / "toc" / "references" / "a.md").write_text("line\n" * 101)

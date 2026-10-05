@@ -35,6 +35,7 @@ import tempfile
 from pathlib import Path
 
 import yaml
+from urllib.parse import unquote
 
 RESERVED_OK = {"claude", "claude-runtime", "claude-max-runtime", "sync-claude-sessions"}
 EXTERNAL = {"swiftui-liquid-glass", "swiftui-iphone-duo", "impeccable", "playwright-cli", "archify",
@@ -50,9 +51,14 @@ WHEN = re.compile(r"\b(use when|use whenever|use for|use if|use before|use after
 FIRST_PERSON = re.compile(r"(?:^|[.!?;]\s+)(?:I|I'm|I've|I'll|I'd|We|We're|We've|We'll|You|You're|"
                           r"You've|You'll|My|Our|Your)\b")
 XML = re.compile(r"<[A-Za-z/][^>]*>")
-# Inline links, with optional #fragment and optional "title"; reference-style definitions.
-MD_LINK = re.compile(r"\]\(\s*<?([^)\s>#]+\.md)(?:#[^)\s>]*)?>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^)]*\)))?\s*\)")
-REF_DEF = re.compile(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*<?([^\s>#]+\.md)(?:#\S*)?>?", re.M)
+# Markdown destinations as CommonMark reads them (0.31.2 sections 4.7 and 6.3): inline links
+# with an optional title, angle-bracketed destinations (which may contain spaces), and
+# reference definitions whose destination may sit on the next line. Destinations are
+# URI-decoded and stripped of #fragments before they are resolved.
+DEST = r"(<[^<>\n]*>|[^\s<>()]+)"
+TITLE = r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?"""
+MD_LINK = re.compile(r"\]\(\s*" + DEST + TITLE + r"\s*\)")
+REF_DEF = re.compile(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*(?:\r?\n[ \t]*)?" + DEST, re.M)
 CODE_PATH = re.compile(r"`([^`\s]+\.md)(?:#[^`\s]*)?`")
 FM = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 
@@ -77,10 +83,20 @@ def own_md(d):
             if p.name != "SKILL.md" and not (set(p.relative_to(d).parts[:-1]) & VENDORED_DIRS)]
 
 
+def _local_md(dest):
+    """A link destination -> local .md path, or None (URLs, anchors, other file types)."""
+    d = dest[1:-1] if dest.startswith("<") and dest.endswith(">") else dest
+    d = unquote(d.split("#", 1)[0]).strip()
+    if not d or re.match(r"[a-z][a-z0-9+.-]*:", d, re.I) or not d.lower().endswith(".md"):
+        return None
+    return d
+
+
 def refs(text, src, skill):
     """In-skill .md files that `text` (the content of file `src`) points to."""
     root = skill.resolve(); out = set()
-    for target in MD_LINK.findall(text) + REF_DEF.findall(text) + CODE_PATH.findall(text):
+    targets = [_local_md(d) for d in MD_LINK.findall(text) + REF_DEF.findall(text)]
+    for target in [x for x in targets if x] + CODE_PATH.findall(text):
         for base in (src.parent, skill):
             p = (base / target).resolve()
             if p.is_file() and root in p.parents and p != (skill / "SKILL.md").resolve():
@@ -166,6 +182,9 @@ def self_test():
         "frag": ("See [a](references/a.md#intro).\n", "See [b](b.md#body).\n"),
         "code": ("Read `references/a.md`.\n", "Then read `references/b.md`.\n"),
         "title": ("See [a](references/a.md).\n", 'See [b](b.md "Details").\n'),
+        "refnl": ("See [a](references/a.md).\n", "See [b][x].\n\n[x]:\n  b.md\n"),
+        "angle": ("See [a](references/a.md).\n", "See [b](<b space.md>).\n"),
+        "pct": ("See [a](references/a.md).\n", "See [b](b%20space.md).\n"),
         "refdef": ("See [a][detail].\n\n[detail]: references/a.md\n", "See [b][x].\n\n[x]: b.md\n"),
     }
     with tempfile.TemporaryDirectory() as t:
@@ -177,6 +196,7 @@ def self_test():
             (s / n / "SKILL.md").write_text(f"---\nname: {n}\ndescription: {ok_desc}\n---\n{top}")
             (s / n / "references" / "a.md").write_text(inner)
             (s / n / "references" / "b.md").write_text("b\n")
+            (s / n / "references" / "b space.md").write_text("b\n")
         (s / "toc" / "references").mkdir(parents=True)
         (s / "toc" / "SKILL.md").write_text(f"---\nname: toc\ndescription: {ok_desc}\n---\n[a](references/a.md)\n")
         (s / "toc" / "references" / "a.md").write_text("line\n" * 101)
@@ -186,6 +206,8 @@ def self_test():
             f"[a](references/a.md \"A\") [b][bee]\n\n[bee]: references/b.md#x\n")
         (s / "clean" / "references" / "a.md").write_text("Back to [skill](../SKILL.md); see `references/b.md`.\n")
         (s / "clean" / "references" / "b.md").write_text("b\n")
+        (s / "clean" / "references" / "c d.md").write_text("c\n")
+        (s / "clean" / "SKILL.md").write_text((s / "clean" / "SKILL.md").read_text() + "[c](<references/c d.md>) [web](https://x.test/a.md)\n")
         got = {line.split(":", 1)[0]: line.split(": ", 1)[1] for line in failures(s)}
         want = {n: issue for n, (_, issue) in cases.items()}
         want.update({n: "nested-reference" for n in nested}); want["toc"] = "long-ref-no-toc"

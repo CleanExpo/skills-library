@@ -1,0 +1,155 @@
+{
+  "_comment": "Steps GitHub runs on Synthex PRs that cannot be reproduced on a macOS laptop. Every entry says why. Each one is a place where local green does not predict GitHub green, so keep the list short and the reasons checkable. Written 02/10/2026.",
+  "exempt": [
+    {
+      "workflow": "accuracy-gate.yml",
+      "job": "accuracy-gate",
+      "step": "Check emergency override",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PIPELINE_SLACK_WEBHOOK. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "accuracy-gate.yml",
+      "job": "accuracy-gate",
+      "step": "Post failure to Slack",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PIPELINE_SLACK_WEBHOOK. KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "validate-agent-metadata",
+      "step": "Verify Agent Metadata in PR Description",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.GITHUB_TOKEN. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "run-quality-checks",
+      "step": "Unit Tests",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "update-pr-status",
+      "step": "Comment on PR",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.GITHUB_TOKEN. KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "skill-modification-check",
+      "step": "Detect skill modifications",
+      "reason": "Runs git diff against origin/<github.base_ref>...HEAD; github.base_ref is empty locally, and the mirror runs bash with pipefail so the no-match grep exits 1. GitHub's default bash -e has no pipefail and the step passed on PR #967. Local artefact. KNOWN GAP: only GitHub checks skill-file changes.",
+      "test_gap": true
+    },
+    {
+      "workflow": "ci.yml",
+      "job": "test",
+      "step": "Upload coverage to Codecov",
+      "reason": "Cannot run locally: third-party action codecov/codecov-action@v5 cannot run locally. KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "dependency-check.yml",
+      "job": "check-dependencies",
+      "step": "Extract SYN issue ID",
+      "reason": "Cannot run locally: cannot resolve ${{ github.event.pull_request.title }} locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "gitleaks.yml",
+      "job": "gitleaks",
+      "step": "gitleaks/gitleaks-action@v2",
+      "reason": "Cannot run locally: third-party action gitleaks/gitleaks-action@v2 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "migration-drift-visibility.yml",
+      "job": "drift-advisory",
+      "step": "Schema-vs-prod drift check (advisory)",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PROD_DB_READONLY_URL. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "rls-checks.yml",
+      "job": "rls-adversarial",
+      "step": "Adversarial RLS baseline (requires live DB)",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.SUPABASE_DB_URL. KNOWN GAP: only GitHub checks it. It runs `npm run rls:adversarial`, a Jest suite (tests/security/cross-tenant.spec.ts), so skipping it is a counted test gap.",
+      "test_gap": true
+    },
+    {
+      "workflow": "route-safety.yml",
+      "job": "route-safety",
+      "step": "Assert no route file is excluded from the deployment",
+      "reason": "scripts/check-route-not-deploy-ignored.mjs runs git check-ignore in a temp repo, which still reads the machine's global excludes file (~/.config/git/ignore has coverage/), flagging app/api/seo/search-console/coverage/route.ts. Proven 02/10/2026: with GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/nonexistent it reports 971 routes, none excluded. Local artefact. KNOWN GAP: GitHub's run is the authoritative one. The guard itself runs locally; ci_mirror inherits the machine's global git config, so the local result is untrustworthy, not unrunnable. Counted as a test gap until ci_mirror runs steps with neutral git globals (follow-up; a gate change).",
+      "test_gap": true
+    },
+    {
+      "workflow": "security.yml",
+      "job": "dependency-review",
+      "step": "Dependency Review",
+      "reason": "Cannot run locally: third-party action actions/dependency-review-action@v4 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "security.yml",
+      "job": "snyk-scan",
+      "step": "Run Snyk to check for vulnerabilities",
+      "reason": "Cannot run locally: third-party action snyk/actions/node@v1.0.0 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "security.yml",
+      "job": "trivy",
+      "step": "Run Trivy vulnerability scanner (filesystem)",
+      "reason": "Cannot run locally: third-party action aquasecurity/trivy-action@v0.35.0 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "security.yml",
+      "job": "trivy",
+      "step": "Upload Trivy scan results to GitHub Security tab",
+      "reason": "Cannot run locally: third-party action github/codeql-action/upload-sarif@v3 cannot run locally. KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "accuracy-gate.yml",
+      "job": "accuracy-gate",
+      "step": "Preflight — verify Supabase secrets present",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "run-quality-checks",
+      "step": "Build",
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. The same build runs locally in ci.yml :: build with CI's placeholder values. KNOWN GAP: only GitHub runs this copy.",
+      "test_gap": true
+    },
+    {
+      "workflow": "accuracy-gate.yml",
+      "job": "accuracy-gate",
+      "step": "Query accuracy rates",
+      "reason": "Cannot run locally: needs repository secrets NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to query the live accuracy tables. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "accuracy-gate.yml",
+      "job": "accuracy-gate",
+      "step": "Evaluate thresholds",
+      "reason": "Evaluates the output of 'Query accuracy rates', which cannot run locally (needs repository secrets). KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "e2e-smoke.yml",
+      "job": "e2e-smoke",
+      "step": "Run golden-journey smoke",
+      "reason": "GitHub runs this job with continue-on-error: true (e2e-smoke.yml line 32, 'non-blocking'), so it cannot turn a PR red there. In the local replay at d9fd089b the dev server could not resolve @vercel/turbopack-next/internal/font/google/font and timed out (300 s); on the Mac at the same SHA `npm run dev:next` served / with HTTP 200. Excused by Phill 03/10/2026 ('Lets continue with your recommendations'). Remove when the workflow promotes this job to required.",
+      "test_gap": true
+    },
+    {
+      "workflow": "lighthouse-agentic.yml",
+      "job": "agentic-audit",
+      "step": "Determine target URL",
+      "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally (the step looks up the PR's deployment URL through the GitHub API). Found releasing SYN-1218 at f3fbdd35, 05/10/2026. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
+    }
+  ]
+}

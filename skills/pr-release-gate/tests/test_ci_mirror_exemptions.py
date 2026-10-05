@@ -42,6 +42,20 @@ class ExemptionProblemTests(unittest.TestCase):
             for e in json.loads(path.read_text())["exempt"]:
                 self.assertTrue(str(e.get("reason", "")).strip(), f"{path.name}: {e}")
 
+    # Steps that only report or act. Every other exempted step checks something, so skipping it
+    # is a counted gap: the runs_tests detector misses aliased suites (`npm run rls:adversarial`),
+    # Python threshold guards and scanners, and three review rounds found one each (05/10/2026).
+    NON_CHECK_STEPS = {
+        "Upload coverage", "Upload coverage to Codecov", "Post failure to Slack", "Comment on PR",
+        "Upload Trivy scan results to GitHub Security tab", "Attempt merge (on PR event)",
+    }
+
+    def test_every_skipped_check_in_these_lists_is_a_counted_gap(self):
+        for name in ("CleanExpo__Synthex.json", "CleanExpo__DR-NRPG.json"):
+            for e in json.loads((EXEMPT_DIR / name).read_text())["exempt"]:
+                if e["step"] not in self.NON_CHECK_STEPS:
+                    self.assertIs(e.get("test_gap"), True, f"{name}: {e['workflow']} :: {e['step']}")
+
 
 class PwshStepTests(unittest.TestCase):
     """`shell: pwsh` steps run under pwsh, not bash (24/09/2026: bash died on `$x = ...`)."""

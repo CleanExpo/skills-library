@@ -5,7 +5,8 @@
       "workflow": "accuracy-gate.yml",
       "job": "accuracy-gate",
       "step": "Check emergency override",
-      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PIPELINE_SLACK_WEBHOOK. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PIPELINE_SLACK_WEBHOOK. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "accuracy-gate.yml",
@@ -17,7 +18,8 @@
       "workflow": "agent-pr-checks.yml",
       "job": "validate-agent-metadata",
       "step": "Verify Agent Metadata in PR Description",
-      "reason": "Cannot run locally: needs a repository secret/variable: secrets.GITHUB_TOKEN. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.GITHUB_TOKEN. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "agent-pr-checks.yml",
@@ -36,7 +38,8 @@
       "workflow": "agent-pr-checks.yml",
       "job": "skill-modification-check",
       "step": "Detect skill modifications",
-      "reason": "Runs git diff against origin/<github.base_ref>...HEAD; github.base_ref is empty locally, and the mirror runs bash with pipefail so the no-match grep exits 1. GitHub's default bash -e has no pipefail and the step passed on PR #967. Local artefact. KNOWN GAP: only GitHub checks skill-file changes."
+      "reason": "Runs git diff against origin/<github.base_ref>...HEAD; github.base_ref is empty locally, and the mirror runs bash with pipefail so the no-match grep exits 1. GitHub's default bash -e has no pipefail and the step passed on PR #967. Local artefact. KNOWN GAP: only GitHub checks skill-file changes.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
@@ -48,19 +51,22 @@
       "workflow": "dependency-check.yml",
       "job": "check-dependencies",
       "step": "Extract SYN issue ID",
-      "reason": "Cannot run locally: cannot resolve ${{ github.event.pull_request.title }} locally. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: cannot resolve ${{ github.event.pull_request.title }} locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "gitleaks.yml",
       "job": "gitleaks",
       "step": "gitleaks/gitleaks-action@v2",
-      "reason": "Cannot run locally: third-party action gitleaks/gitleaks-action@v2 cannot run locally. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action gitleaks/gitleaks-action@v2 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "migration-drift-visibility.yml",
       "job": "drift-advisory",
       "step": "Schema-vs-prod drift check (advisory)",
-      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PROD_DB_READONLY_URL. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PROD_DB_READONLY_URL. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "rls-checks.yml",
@@ -80,19 +86,22 @@
       "workflow": "security.yml",
       "job": "dependency-review",
       "step": "Dependency Review",
-      "reason": "Cannot run locally: third-party action actions/dependency-review-action@v4 cannot run locally. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action actions/dependency-review-action@v4 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "snyk-scan",
       "step": "Run Snyk to check for vulnerabilities",
-      "reason": "Cannot run locally: third-party action snyk/actions/node@v1.0.0 cannot run locally. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action snyk/actions/node@v1.0.0 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "trivy",
       "step": "Run Trivy vulnerability scanner (filesystem)",
-      "reason": "Cannot run locally: third-party action aquasecurity/trivy-action@v0.35.0 cannot run locally. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action aquasecurity/trivy-action@v0.35.0 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
@@ -104,25 +113,29 @@
       "workflow": "accuracy-gate.yml",
       "job": "accuracy-gate",
       "step": "Preflight — verify Supabase secrets present",
-      "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "agent-pr-checks.yml",
       "job": "run-quality-checks",
       "step": "Build",
-      "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. The same build runs locally in ci.yml :: build with CI's placeholder values. KNOWN GAP: only GitHub runs this copy."
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. The same build runs locally in ci.yml :: build with CI's placeholder values. KNOWN GAP: only GitHub runs this copy.",
+      "test_gap": true
     },
     {
       "workflow": "accuracy-gate.yml",
       "job": "accuracy-gate",
       "step": "Query accuracy rates",
-      "reason": "Cannot run locally: needs repository secrets NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to query the live accuracy tables. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: needs repository secrets NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY to query the live accuracy tables. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "accuracy-gate.yml",
       "job": "accuracy-gate",
       "step": "Evaluate thresholds",
-      "reason": "Evaluates the output of 'Query accuracy rates', which cannot run locally (needs repository secrets). KNOWN GAP: only GitHub checks it."
+      "reason": "Evaluates the output of 'Query accuracy rates', which cannot run locally (needs repository secrets). KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "e2e-smoke.yml",
@@ -135,7 +148,8 @@
       "workflow": "lighthouse-agentic.yml",
       "job": "agentic-audit",
       "step": "Determine target URL",
-      "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally (the step looks up the PR's deployment URL through the GitHub API). Found releasing SYN-1218 at f3fbdd35, 05/10/2026. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally (the step looks up the PR's deployment URL through the GitHub API). Found releasing SYN-1218 at f3fbdd35, 05/10/2026. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     }
   ]
 }

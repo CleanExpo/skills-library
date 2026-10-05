@@ -11,19 +11,22 @@
       "workflow": "lighthouse-agentic.yml",
       "job": "agentic-audit",
       "step": "Determine target URL",
-      "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally (the step looks up the PR's deployment URL through the GitHub API). KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally (the step looks up the PR's deployment URL through the GitHub API). KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "code-scan",
       "step": "github/codeql-action/init@v3",
-      "reason": "Cannot run locally: third-party action github/codeql-action/init@v3 cannot run locally. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action github/codeql-action/init@v3 cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "secrets-scan",
       "step": "trufflesecurity/trufflehog@main",
-      "reason": "Cannot run locally: third-party action trufflesecurity/trufflehog@main cannot run locally. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action trufflesecurity/trufflehog@main cannot run locally. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "test-all.yml",
@@ -41,19 +44,22 @@
       "workflow": "test-all.yml",
       "job": "security-tests",
       "step": "Run Snyk security scan",
-      "reason": "Cannot run locally: third-party action snyk/actions/node@master cannot run locally; 'Run pnpm audit' in the same job runs locally. KNOWN GAP: only GitHub runs Snyk."
+      "reason": "Cannot run locally: third-party action snyk/actions/node@master cannot run locally; 'Run pnpm audit' in the same job runs locally. KNOWN GAP: only GitHub runs Snyk.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "code-scan",
       "step": "github/codeql-action/autobuild@v3",
-      "reason": "Cannot run locally: third-party action github/codeql-action/autobuild@v3 cannot run locally (CodeQL, with init). KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action github/codeql-action/autobuild@v3 cannot run locally (CodeQL, with init). KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "code-scan",
       "step": "github/codeql-action/analyze@v3",
-      "reason": "Cannot run locally: third-party action github/codeql-action/analyze@v3 cannot run locally (CodeQL, with init). KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: third-party action github/codeql-action/analyze@v3 cannot run locally (CodeQL, with init). KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "test-all.yml",

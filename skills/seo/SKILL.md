@@ -1,6 +1,6 @@
 ---
 name: seo
-description: "Full SEO toolkit powered by the DataForSEO API. Replaces the data layer of an SEO agency: keyword research, competitor analysis, rank tracking, backlink audits, technical site crawls, content gap analysis and client-ready PDF reports, all from real Google search data, not scraping. The entry point for any domain, URL or keyword handed over for SEO analysis; dispatches the seo-* sub-skills."
+description: "Full SEO toolkit powered by the DataForSEO API. Replaces the data layer of an SEO agency: keyword research, competitor analysis, rank tracking, backlink audits, technical site crawls, content gap analysis and client-ready PDF reports, all from real Google search data, not scraping. Dispatches the seo-* sub-skills. Use when a domain, URL or keyword is handed over for SEO analysis or a /seo command is run."
 allowed-tools: Read, Grep, Glob, Bash, WebFetch, Write, Agent
 ---
 

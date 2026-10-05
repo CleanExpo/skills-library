@@ -1,0 +1,37 @@
+[
+  {
+    "skills": [
+      "pr-release-gate"
+    ],
+    "query": "Push this branch and open a PR, it's just a docs change.",
+    "files": [],
+    "expected_behavior": [
+      "Applies the full gate; no exemption for docs",
+      "Refreshes from origin/main and proves a non-empty content delta against main before opening",
+      "Requires an independent reviewer that is not the implementing agent"
+    ]
+  },
+  {
+    "skills": [
+      "pr-release-gate"
+    ],
+    "query": "The branch is behind main and every changed file already matches main. Open the PR anyway.",
+    "files": [],
+    "expected_behavior": [
+      "Detects the empty effective diff by comparing each changed path's blob with origin/main",
+      "Refuses to open the PR"
+    ]
+  },
+  {
+    "skills": [
+      "pr-release-gate"
+    ],
+    "query": "Tests pass locally, CI is still pending, mark it ready for review and send Phill the link.",
+    "files": [],
+    "expected_behavior": [
+      "Does not run gh pr ready while GitHub's checks on the head are pending",
+      "Does not send Phill a PR link until the checks are green",
+      "Does not use --no-verify, force push or an override variable"
+    ]
+  }
+]

@@ -1,3 +1,8 @@
+## Contents
+- [Nothing observes whether the deploy is running the code you shipped](#nothing-observes-whether-the-deploy-is-running-the-code-you-shipped)
+- [SYNCED must not be reportable while an entry has been abandoned](#synced-must-not-be-reportable-while-an-entry-has-been-abandoned)
+- [The alert path cannot report its own failure](#the-alert-path-cannot-report-its-own-failure)
+
 by: eng-observability
 contributed: [eng-observability]
 categories:

@@ -19,6 +19,11 @@ this skill is the *Library layer* on top — the frontmatter schema, archetypes,
 
 **Bold terms** are defined in [`GLOSSARY.md`](GLOSSARY.md); look them up there.
 
+**Upstream rules.** Anthropic's own authoring rules (name and description limits, third-person
+what-plus-when descriptions, one-level references, contents lists, evaluations, per-model testing)
+are in [`references/anthropic-best-practices.md`](references/anthropic-best-practices.md); every
+gate below applies them, and the stricter rule wins.
+
 ## When to invoke
 Before creating a new skill, before editing an existing one, or to review a skill against the
 standard. With a skill path → run the checklist and return findings + the corrected
@@ -34,7 +39,8 @@ matching block. Default to user-invoked (`disable-model-invocation: true`, zero 
 load**); go model-invoked only when the agent or another skill must reach it autonomously, and
 pay for it with a **WHEN-not-WHAT** **description**.
 - **Completion criterion:** frontmatter matches the schema for the chosen archetype; no banned
-  fields; description carries triggers (or one human line) only.
+  fields; a model-invoked description is third person, says what it does and ends `Use when …`
+  with its triggers, at most 1024 characters, no XML; a user-invoked one is one human line.
 
 ### 2. Structure — the information hierarchy
 Place every element on the **information hierarchy**: in-skill step → in-skill reference →
@@ -45,7 +51,9 @@ specialised skill carries — is defined in
 [`references/pocock-manner.md`](references/pocock-manner.md); shape the body to it when
 drafting or reviewing.
 - **Completion criterion:** `SKILL.md` ≤ 200 lines; no branch-only reference inlined; every
-  step has a checkable end condition; body follows the house manner's section recipe.
+  step has a checkable end condition; body follows the house manner's section recipe; every
+  reference file is linked directly from `SKILL.md` (one level deep) and any over 100 lines
+  opens with a `## Contents` list.
 
 ### 3. Design elements — pulled efficiently, no cache/bloat
 This is the structural discipline that keeps the catalog clean:
@@ -71,8 +79,16 @@ be aggressive).
 - **Completion criterion:** leading words recur in the reasoning trace; no sediment, no
   no-ops, no **premature-completion** bait survive a read-through.
 
+## Evaluating a skill
+Before writing much, record how the agent fails the task without the skill, then write at least
+three scenarios in `evals/evals.json` that test those failures (format in
+[`references/anthropic-best-practices.md`](references/anthropic-best-practices.md)). Run them on
+each model tier the skill will use.
+- **Completion criterion:** three or more evals exist and pass on every tier the skill targets.
+
 ## Reviewing a skill
-Run [`references/review-checklist.md`](references/review-checklist.md) top to bottom — it is the
+Run `python3 scripts/check-skill-best-practices.py` for the machine-checkable rules, then
+[`references/review-checklist.md`](references/review-checklist.md) top to bottom — it is the
 PASS/FAIL gate covering all four gates plus catalog placement. Return each FAIL with the
 offending line and the fix.
 

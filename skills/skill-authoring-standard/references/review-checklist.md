@@ -12,6 +12,10 @@ PASS / FAIL with the offending line. Terms link to [`GLOSSARY.md`](../GLOSSARY.m
 - [ ] `description` obeys [`WHEN-not-WHAT`](../GLOSSARY.md): triggers for model-invoked, one
       human line for user-invoked. No workflow summary, no `Model: …` prose, one trigger per
       [`Branch`](../GLOSSARY.md).
+- [ ] Model-invoked `description` is third person, states what the skill does and when to use it
+      (`Use when …` with concrete phrases, file types or situations), ≤ 1024 characters, no
+      XML tags. `name` ≤ 64 characters, lowercase-hyphen, no "claude" or "anthropic" (existing
+      exceptions are listed in `scripts/check-skill-best-practices.py`).
 - [ ] No [banned fields](frontmatter-schema.md) (`version`, `owner_role`, `status`,
       `metadata.requires`) without a stated reason.
 - [ ] Any skill that mutates state (writes, posts, deploys, migrates) declares an
@@ -23,6 +27,10 @@ PASS / FAIL with the offending line. Terms link to [`GLOSSARY.md`](../GLOSSARY.m
 - [ ] Branch-only or large (>~150-line) reference is in `references/`, reached by a worded
       [`Context pointer`](../GLOSSARY.md) — not inlined.
 - [ ] `SKILL.md` ≤ 200 lines. Over → it is [`Sprawl`](../GLOSSARY.md); disclose reference out.
+- [ ] Every reference file is linked directly from `SKILL.md` (one level deep); each over 100
+      lines opens with a `## Contents` list.
+- [ ] At least three evaluations in `evals/evals.json`, tested on each model tier the skill
+      targets (model-invoked and agent-role skills).
 - [ ] Each step ends on a checkable [`Completion criterion`](../GLOSSARY.md).
 - [ ] Body follows the house manner ([`pocock-manner.md`](pocock-manner.md)): one job,
       numbered core procedure, shaped output, calibration numbers, NOT-list, hard rules

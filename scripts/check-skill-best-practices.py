@@ -54,7 +54,8 @@ FIRST_PERSON = re.compile(r"(?:^|[.!?;]\s+)(?:I|I'm|I've|I'll|I'd|We|We're|We've
                           r"You've|You'll|My|Our|Your)\b")
 XML = re.compile(r"<[A-Za-z/][^>]*>")
 # Inline-code paths (`references/x.md`) are references too: agents follow them.
-CODE_PATH = re.compile(r"^\s*([^\s`]+\.md)(?:#\S*)?\s*$")
+# File names may contain spaces (including non-breaking ones), so the whole span is the path.
+CODE_PATH = re.compile(r"^\s*(\S.*?\.md)(?:#\S*)?\s*$", re.I)
 MD = MarkdownIt("commonmark")
 FM = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
 
@@ -203,6 +204,9 @@ def self_test():
         "paren": ("See [a](references/a.md).\n", "See [b](b(v2).md).\n"),
         "esc": ("See [a](references/a.md).\n", "See [b](b\\.md).\n"),
         "ent": ("See [a](references/a.md).\n", "See [b](b&#46;md).\n"),
+        "codesp": ("See [a](references/a.md).\n", "Read `b space.md`.\n"),
+        "codesp2": ("Read `references/a space.md`.\n", "See [b](b.md).\n"),
+        "nbsp": ("See [a](references/a.md).\n", "Read `b\u00a0nb.md`.\n"),
         "defonly": ("See [a](references/a.md).\n", "Details live in b.\n\n[unused]: b.md\n"),
         "quote": ("See [a](references/a.md).\n", "> [b][q]\n>\n> [q]: b.md\n"),
         "fence": ("See [a](references/a.md).\n\n```\n[b](references/b.md)\n```\n", "See [b](b.md).\n"),
@@ -219,6 +223,8 @@ def self_test():
             (s / n / "references" / "b.md").write_text("b\n")
             (s / n / "references" / "b space.md").write_text("b\n")
             (s / n / "references" / "b(v2).md").write_text("b\n")
+            (s / n / "references" / "b\u00a0nb.md").write_text("b\n")
+            (s / n / "references" / "a space.md").write_text(inner)
         (s / "toc" / "references").mkdir(parents=True)
         (s / "toc" / "SKILL.md").write_text(f"---\nname: toc\ndescription: {ok_desc}\n---\n[a](references/a.md)\n")
         (s / "toc" / "references" / "a.md").write_text("line\n" * 101)
@@ -229,7 +235,8 @@ def self_test():
         (s / "clean" / "references" / "a.md").write_text("Back to [skill](../SKILL.md); see `references/b.md`.\n")
         (s / "clean" / "references" / "b.md").write_text("b\n")
         (s / "clean" / "references" / "c d.md").write_text("c\n")
-        (s / "clean" / "SKILL.md").write_text((s / "clean" / "SKILL.md").read_text() + "[c](<references/c d.md>) [web](https://x.test/a.md)\n")
+        (s / "clean" / "references" / "e f.md").write_text("Back to `references/c d.md`.\n")
+        (s / "clean" / "SKILL.md").write_text((s / "clean" / "SKILL.md").read_text() + "[c](<references/c d.md>) [web](https://x.test/a.md) `references/e f.md`\n")
         got = {line.split(":", 1)[0]: line.split(": ", 1)[1] for line in failures(s)}
         want = {n: issue for n, (_, issue) in cases.items()}
         want.update({n: "nested-reference" for n in nested}); want["toc"] = "long-ref-no-toc"

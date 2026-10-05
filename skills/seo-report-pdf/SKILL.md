@@ -1,6 +1,6 @@
 ---
 name: seo-report-pdf
-description: Generate a professional, client-ready PDF SEO report from a saved DataForSEO-powered audit. Produces a polished PDF with score gauges, prioritized action plan, keyword opportunity tables, and competitive landscape — ready to send to a client.
+description: Generate a professional, client-ready PDF SEO report from a saved DataForSEO-powered audit. Produces a polished PDF with score gauges, prioritized action plan, keyword opportunity tables, and competitive landscape — ready to send to a client. Use when the user asks for a PDF, client-ready or printable SEO report from a saved audit.
 allowed-tools:
   - Bash
   - Read

@@ -1,6 +1,6 @@
 ---
 name: wiki-ingest
-description: Ingest current session learnings into the Brain-1 wiki at ~/2nd Brain/2nd Brain/Wiki/. Updates existing pages in place, creates new pages for genuinely new topics, appends to log.md. Run at the end of any significant working session.
+description: Ingest current session learnings into the Brain-1 wiki at ~/2nd Brain/2nd Brain/Wiki/. Updates existing pages in place, creates new pages for genuinely new topics, appends to log.md. Use when a significant working session ends with durable learnings or decisions worth keeping.
 allowed-tools: Read, Edit, Write, Bash
 ---
 

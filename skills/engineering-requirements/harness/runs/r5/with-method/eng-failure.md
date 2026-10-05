@@ -1,3 +1,8 @@
+## Contents
+- [Silent data loss in the offline sync queue](#silent-data-loss-in-the-offline-sync-queue)
+- [Migration 003 has no recovery from its own mid-file abort](#migration-003-has-no-recovery-from-its-own-mid-file-abort)
+- [Nothing in this system reports absence](#nothing-in-this-system-reports-absence)
+
 by: eng-failure
 contributed: [eng-failure]
 categories:

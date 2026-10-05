@@ -1,0 +1,66 @@
+{
+  "_comment": "Steps GitHub runs on DR-NRPG PRs that cannot be reproduced on a macOS laptop. Every entry says why. Each one is a place where local green does not predict GitHub green, so keep the list short and the reasons checkable. Written 05/10/2026 releasing DR-949 at 2e6aab3b; every other step of test-all.yml (unit, integration + RLS, e2e, go-live proof, pnpm audit, type-check, build) ran and passed locally.",
+  "exempt": [
+    {
+      "workflow": "auto-merge.yml",
+      "job": "auto-merge",
+      "step": "Attempt merge (on PR event)",
+      "reason": "Cannot run locally: third-party action actions/github-script@v7, and it MERGES a PR through the GitHub API. It only acts on PRs labelled auto-merge; agent PRs are never labelled. Must never run from a laptop. KNOWN GAP: only GitHub runs it."
+    },
+    {
+      "workflow": "lighthouse-agentic.yml",
+      "job": "agentic-audit",
+      "step": "Determine target URL",
+      "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally (the step looks up the PR's deployment URL through the GitHub API). KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "code-scan",
+      "step": "github/codeql-action/init@v3",
+      "reason": "Cannot run locally: third-party action github/codeql-action/init@v3 cannot run locally. KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "secrets-scan",
+      "step": "trufflesecurity/trufflehog@main",
+      "reason": "Cannot run locally: third-party action trufflesecurity/trufflehog@main cannot run locally. KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "test-all.yml",
+      "job": "unit-tests",
+      "step": "Upload coverage",
+      "reason": "Cannot run locally: third-party action codecov/codecov-action@v4 uploads a report; the unit tests themselves run locally in 'Run unit tests'. KNOWN GAP: only GitHub uploads it."
+    },
+    {
+      "workflow": "test-all.yml",
+      "job": "integration-tests",
+      "step": "Upload coverage",
+      "reason": "Cannot run locally: third-party action codecov/codecov-action@v4 uploads a report; the integration and RLS tests themselves run locally. KNOWN GAP: only GitHub uploads it."
+    },
+    {
+      "workflow": "test-all.yml",
+      "job": "security-tests",
+      "step": "Run Snyk security scan",
+      "reason": "Cannot run locally: third-party action snyk/actions/node@master cannot run locally; 'Run pnpm audit' in the same job runs locally. KNOWN GAP: only GitHub runs Snyk."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "code-scan",
+      "step": "github/codeql-action/autobuild@v3",
+      "reason": "Cannot run locally: third-party action github/codeql-action/autobuild@v3 cannot run locally (CodeQL, with init). KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "code-scan",
+      "step": "github/codeql-action/analyze@v3",
+      "reason": "Cannot run locally: third-party action github/codeql-action/analyze@v3 cannot run locally (CodeQL, with init). KNOWN GAP: only GitHub checks it."
+    },
+    {
+      "workflow": "test-all.yml",
+      "job": "test-summary",
+      "step": "Check if all tests passed",
+      "reason": "Its `if:` reads needs.<job>.result for unit-tests, integration-tests, e2e-tests, go-live-proof and build-check; the local replay does not populate needs.*.result, so the condition is always true and the step exits 1. Each of those five jobs' own steps runs in the same replay and fails it on any real failure (2e6aab3b: all passed). GitHub evaluates the real aggregate.",
+      "test_gap": true
+    }
+  ]
+}

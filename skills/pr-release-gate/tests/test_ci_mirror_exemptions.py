@@ -42,12 +42,14 @@ class ExemptionProblemTests(unittest.TestCase):
             for e in json.loads(path.read_text())["exempt"]:
                 self.assertTrue(str(e.get("reason", "")).strip(), f"{path.name}: {e}")
 
-    def test_synthex_rls_adversarial_jest_suite_is_a_declared_gap(self):
-        """Its step runs `npm run rls:adversarial`, an aliased Jest suite the detector cannot see."""
+    def test_synthex_guards_the_detector_cannot_see_are_declared_gaps(self):
+        """An aliased Jest suite (`npm run rls:adversarial`) and a runnable route guard whose local
+        result is untrustworthy: skipping either must be counted, not hidden."""
         entries = json.loads((EXEMPT_DIR / "CleanExpo__Synthex.json").read_text())["exempt"]
-        rls = [e for e in entries if (e["workflow"], e["job"]) == ("rls-checks.yml", "rls-adversarial")]
-        self.assertEqual(len(rls), 1)
-        self.assertIs(rls[0].get("test_gap"), True)
+        for key in (("rls-checks.yml", "rls-adversarial"), ("route-safety.yml", "route-safety")):
+            hits = [e for e in entries if (e["workflow"], e["job"]) == key]
+            self.assertEqual(len(hits), 1, key)
+            self.assertIs(hits[0].get("test_gap"), True, key)
 
 
 class PwshStepTests(unittest.TestCase):

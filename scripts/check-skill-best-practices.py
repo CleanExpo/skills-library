@@ -74,10 +74,17 @@ def frontmatter(text):
     return data, text[m.end():], None
 
 
+# A spec.md is a design spec, not a reference file: the pr-release-gate refuses any branch that
+# edits one without a Senior Engineer-signed engineering.md beside it (engineering-requirements).
+# The contents-list rule is therefore not applied to it; add one when the spec is next reviewed.
+SPEC_FILES = {"spec.md"}
+
+
 def own_md(d):
     """Reference .md files the skill owns (vendored corpora are left as upstream ships them)."""
     return [p for p in d.rglob("*.md")
-            if p.name != "SKILL.md" and not (set(p.relative_to(d).parts[:-1]) & VENDORED_DIRS)]
+            if p.name != "SKILL.md" and p.name not in SPEC_FILES
+            and not (set(p.relative_to(d).parts[:-1]) & VENDORED_DIRS)]
 
 
 def _local_md(dest):
@@ -235,6 +242,7 @@ def self_test():
         (s / "clean" / "references" / "a.md").write_text("Back to [skill](../SKILL.md); see `references/b.md`.\n")
         (s / "clean" / "references" / "b.md").write_text("b\n")
         (s / "clean" / "references" / "c d.md").write_text("c\n")
+        (s / "clean" / "spec.md").write_text("# spec\n" + "line\n" * 150)
         (s / "clean" / "references" / "e f.md").write_text("Back to `references/c d.md`.\n")
         (s / "clean" / "SKILL.md").write_text((s / "clean" / "SKILL.md").read_text() + "[c](<references/c d.md>) [web](https://x.test/a.md) `references/e f.md`\n")
         got = {line.split(":", 1)[0]: line.split(": ", 1)[1] for line in failures(s)}

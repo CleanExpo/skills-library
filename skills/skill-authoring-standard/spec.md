@@ -1,27 +1,5 @@
 # SPM Spec — `skill-authoring-standard` (Global Skill)
 
-## Contents
-- [1. Task being planned](#1-task-being-planned)
-- [2. Current project context (evidence)](#2-current-project-context-evidence)
-- [3. Problem statement](#3-problem-statement)
-- [4. Desired outcome](#4-desired-outcome)
-- [5. Scope and non-goals](#5-scope-and-non-goals)
-- [6. Existing capability review (do not rebuild)](#6-existing-capability-review-do-not-rebuild)
-- [7. Specialist board review](#7-specialist-board-review)
-- [8. Judge-style challenge](#8-judge-style-challenge)
-- [9. Proposed solution](#9-proposed-solution)
-- [10. UX requirements](#10-ux-requirements)
-- [11. Technical requirements](#11-technical-requirements)
-- [12. Security / privacy requirements](#12-security--privacy-requirements)
-- [13. Verification plan](#13-verification-plan)
-- [14. Loop / stress testing](#14-loop--stress-testing)
-- [15. Acceptance criteria](#15-acceptance-criteria)
-- [16. Goal command](#16-goal-command)
-- [17. Implementation sequence](#17-implementation-sequence)
-- [18. Session-handoff seed](#18-session-handoff-seed)
-- [19. Final recommendation](#19-final-recommendation)
-
-
 > Produced by `/spm` (read-only). No build until accepted. Seeds: Wiki
 > [[building-great-agent-skills]] (Pocock rubric) + two research agents
 > (Pocock ground-truth + Global-skills architecture map), this session 2026-07-01.

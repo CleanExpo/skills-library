@@ -131,3 +131,10 @@ per phase.
 - [ ] No premium Anthropic model appears in the run-log; grunt tiers are
       open-weight and only the planner uses the reserved reasoner.
 - [ ] Kill-switch file drains the loop mid-run.
+
+## Ship gate (Prove mode)
+
+When this skill changes something that already exists in a way a person would judge (wording, behaviour,
+design, a model or prompt, a cost line), the change ships only after it beats the current version. Call the
+Skill tool with "gauntlet-loop" and follow its Prove mode. Mechanical fixes that a hard check proves (a
+broken link repaired, a failing test made to pass) do not need it.

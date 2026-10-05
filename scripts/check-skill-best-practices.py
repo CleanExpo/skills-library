@@ -8,67 +8,127 @@ body under 500 lines; reference files linked directly from SKILL.md (one level d
 contents list on any reference file over 100 lines. The house reading is in
 skills/skill-authoring-standard/references/anthropic-best-practices.md.
 
+VALUES, NOT SPELLING. Frontmatter is parsed with a real YAML parser and every rule is checked
+on the parsed value, never on the source text: a block scalar, a ` #` comment or trailing
+whitespace changes what the agent is shown, so a regex over the raw line can pass a value the
+rule forbids. Frontmatter that does not parse is itself a failure.
+
+REFERENCES, AS AGENTS FOLLOW THEM. A reference counts whether it is a markdown link (with or
+without a #fragment) or a path written in inline code (`references/x.md`), resolved relative
+to the file and to the skill folder. Links back to SKILL.md and links into other skills are
+not nesting.
+
 SCOPE. Skills vendored from Pi-Dev-Ops (scripts/vendored-skills.txt) are fixed upstream and
 re-vendored, so they are reported, not failed. Third-party skills (EXTERNAL) and vendored
-corpora (library/, vendor/, assets/, templates/) are left as their upstream ships them.
-Names in RESERVED_OK predate the rule and are referenced across the estate; the rule is
-enforced by Anthropic only on upload, so they are recorded exceptions, not silent passes.
+corpora (library/, vendor/, assets/, templates/, harness/) are left as their upstream ships
+them. Names in RESERVED_OK predate the rule and are referenced across the estate; the rule is
+enforced by Anthropic only on upload, so they are recorded exceptions for that one rule only.
 
     python3 scripts/check-skill-best-practices.py
     python3 scripts/check-skill-best-practices.py --self-test   # prove each check can fail
 
-Stdlib only.
+Needs PyYAML (estate-checks.yml installs the pinned version).
 """
-import re, sys, tempfile
+import re
+import sys
+import tempfile
 from pathlib import Path
+
+import yaml
+
 RESERVED_OK = {"claude", "claude-runtime", "claude-max-runtime", "sync-claude-sessions"}
-EXTERNAL = {"swiftui-liquid-glass","swiftui-iphone-duo","impeccable","playwright-cli","archify","agent-browser","reticle-verify",
-            "domain-modeling","grill-with-docs","grilling","prototype","setup-matt-pocock-skills","_gstack-command","deprecated","react-best-practices","skybridge"}
-WHEN = re.compile(r"\b(use when|use whenever|use for|use if|use before|use after|use this|use it|use the moment|use as soon|invoke|triggers?|triggered (?:when|by|after)|when the user|when asked|when you|before any|before |after any)\b", re.I)
-VENDORED = {"library", "vendor", "vendored", "node_modules", "third_party", "assets", "templates", "harness"}  # vendored corpora + output templates
+EXTERNAL = {"swiftui-liquid-glass", "swiftui-iphone-duo", "impeccable", "playwright-cli", "archify",
+            "agent-browser", "reticle-verify", "domain-modeling", "grill-with-docs", "grilling",
+            "prototype", "setup-matt-pocock-skills", "_gstack-command", "deprecated",
+            "react-best-practices", "skybridge"}
+VENDORED_DIRS = {"library", "vendor", "vendored", "node_modules", "third_party", "assets",
+                 "templates", "harness"}
+WHEN = re.compile(r"\b(use when|use whenever|use for|use if|use before|use after|use this|use it|"
+                  r"use the moment|use as soon|invoke|triggers?|triggered (?:when|by|after)|"
+                  r"when the user|when asked|when you|before any|before |after any)\b", re.I)
+FIRST_PERSON = re.compile(r"(I |I'm|I can|You |You can|We )")
+XML = re.compile(r"<[A-Za-z/][^>]*>")
+MD_LINK = re.compile(r"\]\(\s*<?([^)\s>#]+\.md)(?:#[^)\s>]*)?>?\s*\)")
+CODE_PATH = re.compile(r"`([^`\s]+\.md)(?:#[^`\s]*)?`")
+FM = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.S)
+
+
+def frontmatter(text):
+    """-> (parsed dict | None, body, error)."""
+    m = FM.match(text)
+    if not m:
+        return None, text, "no frontmatter block"
+    try:
+        data = yaml.safe_load(m.group(1).replace("\r", ""))
+    except yaml.YAMLError as exc:
+        return None, text[m.end():], f"invalid YAML: {str(exc).splitlines()[0]}"
+    if not isinstance(data, dict):
+        return None, text[m.end():], "frontmatter is not a mapping"
+    return data, text[m.end():], None
+
+
 def own_md(d):
     """Reference .md files the skill owns (vendored corpora are left as upstream ships them)."""
-    return [p for p in d.rglob("*.md") if p.name != "SKILL.md" and not (set(p.relative_to(d).parts[:-1]) & VENDORED)]
-LINK = re.compile(r"\]\(([^)#\s]+\.md)\)")
-def fm_desc(fm):
-    m = re.search(r"^description:\s*(.*?)(?=^[A-Za-z][\w-]*:|\Z)", fm, re.M | re.S)
-    return re.sub(r"\s+", " ", m.group(1)).strip().strip('"').strip("'") if m else ""
+    return [p for p in d.rglob("*.md")
+            if p.name != "SKILL.md" and not (set(p.relative_to(d).parts[:-1]) & VENDORED_DIRS)]
+
+
+def refs(text, src, skill):
+    """In-skill .md files that `text` (the content of file `src`) points to."""
+    root = skill.resolve(); out = set()
+    for target in MD_LINK.findall(text) + CODE_PATH.findall(text):
+        for base in (src.parent, skill):
+            p = (base / target).resolve()
+            if p.is_file() and root in p.parents and p != (skill / "SKILL.md").resolve():
+                out.add(p); break
+    return out
+
+
 def vendored_names(root):
-    """Skills vendored from Pi-Dev-Ops: edited upstream, then re-vendored (scripts/vendored-skills.txt)."""
     f = Path(root).parent / "scripts" / "vendored-skills.txt"
-    return {l.split()[1].split("/")[-1] for l in f.read_text().splitlines() if l.startswith("vendor ")} if f.exists() else set()
+    if not f.exists():
+        return set()
+    return {l.split()[1].split("/")[-1] for l in f.read_text().splitlines() if l.startswith("vendor ")}
+
+
 def audit(root):
     out = []; vend = vendored_names(root)
     for d in sorted(Path(root).iterdir()):
         f = d / "SKILL.md"
-        if not d.is_dir() or d.is_symlink() or not f.exists(): continue
-        ext = d.name in EXTERNAL or d.name.startswith(("gstack", "gs-"))
-        upstream = d.name in vend
-        t = f.read_text(errors="ignore")
-        m = re.match(r"---\n(.*?)\n---\n?(.*)", t, re.S)
-        fm, body = (m.group(1), m.group(2)) if m else ("", t)
-        name = (re.search(r"^name:\s*['\"]?([^'\"\n]+)", fm, re.M) or [None, ""])[1].strip()
-        desc = fm_desc(fm)
-        user_only = bool(re.search(r"^disable-model-invocation:\s*true", fm, re.M))
+        if not d.is_dir() or d.is_symlink() or not f.exists():
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        data, body, err = frontmatter(text)
         iss = []
-        if not desc: iss.append("no-description")
+        if err:
+            iss.append(f"frontmatter-{err}")
+            data = {}
+        desc = data.get("description")
+        name = str(data.get("name") or "")
+        user_only = data.get("disable-model-invocation") is True
+        if not isinstance(desc, str) or not desc.strip():
+            if not err:
+                iss.append("no-description")
+            desc = ""
         if len(desc) > 1024: iss.append("description-too-long")
-        if re.search(r"<[A-Za-z/][^>]*>", desc): iss.append("xml-in-description")
-        if re.match(r"(I |I'm|I can|You |You can|We )", desc): iss.append("not-third-person")
-        if desc and not user_only and not WHEN.search(desc): iss.append("no-when-to-use")
+        if XML.search(desc): iss.append("xml-in-description")
+        if FIRST_PERSON.match(desc.strip()): iss.append("not-third-person")
+        if desc.strip() and not user_only and not WHEN.search(desc): iss.append("no-when-to-use")
         if re.search(r"anthropic|claude", name): iss.append("reserved-word-name")
+        if len(name) > 64: iss.append("name-too-long")
         if body.count("\n") > 500: iss.append("body-over-500")
-        root = d.resolve()  # links to other skills are separate skills, not nesting
-        direct = {(d / l).resolve() for l in LINK.findall(body)}
-        for l in direct:
-            if l.is_file() and root in l.parents and any((l.parent / x).resolve() not in direct and (l.parent / x).is_file() and root in (l.parent / x).resolve().parents and (l.parent / x).resolve() != (d / 'SKILL.md').resolve()
-                                   for x in LINK.findall(l.read_text(errors="ignore"))):
+        direct = refs(body, f, d)
+        for p in sorted(direct):
+            if refs(p.read_text(encoding="utf-8", errors="replace"), p, d) - direct:
                 iss.append("nested-reference"); break
         for p in own_md(d):
-            if p.read_text(errors="ignore").count("\n") > 100 and not re.search(r"^#+\s*(contents|table of contents)", p.read_text(errors="ignore"), re.I | re.M):
+            t = p.read_text(encoding="utf-8", errors="replace")
+            if t.count("\n") > 100 and not re.search(r"^#+\s*(contents|table of contents)", t, re.I | re.M):
                 iss.append("long-ref-no-toc"); break
-        out.append({"skill": d.name, "external": ext, "vendored": upstream, "user_only": user_only, "lines": body.count("\n"), "issues": iss})
+        ext = d.name in EXTERNAL or d.name.startswith(("gstack", "gs-"))
+        out.append({"skill": d.name, "external": ext, "vendored": d.name in vend, "issues": iss})
     return out
+
 
 def failures(root):
     out = []
@@ -78,30 +138,57 @@ def failures(root):
             out.append(f"{x['skill']}: {', '.join(iss)}")
     return out
 
+
 def self_test():
+    ok_desc = "Formats tables. Use when asked."
+    cases = {  # skill name -> (SKILL.md text, issue that must fire)
+        "a": (f"---\nname: a\ndescription: Formats tables.\n---\n# a\n", "no-when-to-use"),
+        "b": (f"---\nname: b\ndescription: Formats <b>tables</b>. Use when asked.\n---\n", "xml-in-description"),
+        "c": (f"---\nname: c\ndescription: I format tables. Use when asked.\n---\n", "not-third-person"),
+        "claude-x": (f"---\nname: claude-x\ndescription: {ok_desc}\n---\n", "reserved-word-name"),
+        "d": (f"---\nname: d\ndescription: {ok_desc}\n---\n" + "line\n" * 501, "body-over-500"),
+        # values, not spelling (reviewer P1 on 91d59c53)
+        "blk": ("---\nname: blk\ndescription: >\n  I format tables. Use when asked.\n---\n", "not-third-person"),
+        "cmt": ("---\nname: cmt\ndescription: Formats tables. # Use when asked.\n---\n", "no-when-to-use"),
+        "long": ('---\nname: long\ndescription: "' + ok_desc + " " * 1030 + '"\n---\n', "description-too-long"),
+        "bad": ("---\nname: bad\ndescription: Plan: then build. Use when asked.\n---\n", "frontmatter-invalid YAML"),
+    }
+    nested = {  # reference syntaxes agents follow (reviewer P1 on 91d59c53)
+        "e": ("See [a](references/a.md).\n", "See [b](b.md).\n"),
+        "frag": ("See [a](references/a.md#intro).\n", "See [b](b.md#body).\n"),
+        "code": ("Read `references/a.md`.\n", "Then read `references/b.md`.\n"),
+    }
     with tempfile.TemporaryDirectory() as t:
         s = Path(t) / "skills"; s.mkdir()
-        cases = {
-            "no-when-to-use": ("a", "Formats tables."),
-            "xml-in-description": ("b", "Formats <b>tables</b>. Use when asked."),
-            "not-third-person": ("c", "I format tables. Use when asked."),
-            "reserved-word-name": ("claude-x", "Formats tables. Use when asked."),
-        }
-        for _, (n, desc) in cases.items():
-            (s / n).mkdir(); (s / n / "SKILL.md").write_text(f"---\nname: {n}\ndescription: {desc}\n---\n# {n}\n")
-        (s / "d").mkdir(); (s / "d" / "SKILL.md").write_text("---\nname: d\ndescription: X. Use when asked.\n---\n" + "line\n" * 501)
-        (s / "e" / "references").mkdir(parents=True)
-        (s / "e" / "SKILL.md").write_text("---\nname: e\ndescription: X. Use when asked.\n---\nSee [a](references/a.md).\n")
-        (s / "e" / "references" / "a.md").write_text("See [b](b.md).\n" + "line\n" * 101)
-        (s / "e" / "references" / "b.md").write_text("b\n")
-        got = "\n".join(failures(s))
-        want = list(cases) + ["body-over-500", "nested-reference", "long-ref-no-toc"]
-        missing = [w for w in want if w not in got]
-        if missing: print("SELF-TEST FAILED, check cannot fire for:", missing); return 1
-        print(f"self-test ok: all {len(want)} checks fire"); return 0
+        for n, (text, _) in cases.items():
+            (s / n).mkdir(); (s / n / "SKILL.md").write_text(text)
+        for n, (top, inner) in nested.items():
+            (s / n / "references").mkdir(parents=True)
+            (s / n / "SKILL.md").write_text(f"---\nname: {n}\ndescription: {ok_desc}\n---\n{top}")
+            (s / n / "references" / "a.md").write_text(inner)
+            (s / n / "references" / "b.md").write_text("b\n")
+        (s / "toc" / "references").mkdir(parents=True)
+        (s / "toc" / "SKILL.md").write_text(f"---\nname: toc\ndescription: {ok_desc}\n---\n[a](references/a.md)\n")
+        (s / "toc" / "references" / "a.md").write_text("line\n" * 101)
+        (s / "clean" / "references").mkdir(parents=True)
+        (s / "clean" / "SKILL.md").write_text(
+            f"---\nname: clean\ndescription: {ok_desc}\n---\n[a](references/a.md) [b](references/b.md#x)\n")
+        (s / "clean" / "references" / "a.md").write_text("Back to [skill](../SKILL.md); see `references/b.md`.\n")
+        (s / "clean" / "references" / "b.md").write_text("b\n")
+        got = {line.split(":", 1)[0]: line.split(": ", 1)[1] for line in failures(s)}
+        want = {n: issue for n, (_, issue) in cases.items()}
+        want.update({n: "nested-reference" for n in nested}); want["toc"] = "long-ref-no-toc"
+        missed = [f"{n} ({i})" for n, i in want.items() if i not in got.get(n, "")]
+        if "clean" in got:
+            missed.append(f"clean skill flagged: {got['clean']}")
+        if missed:
+            print("SELF-TEST FAILED:", "; ".join(missed)); return 1
+        print(f"self-test ok: all {len(want)} planted violations fire and the clean skill passes"); return 0
+
 
 if __name__ == "__main__":
-    if "--self-test" in sys.argv: sys.exit(self_test())
+    if "--self-test" in sys.argv:
+        sys.exit(self_test())
     root = Path(__file__).resolve().parent.parent / "skills"
     f = failures(root)
     print("\n".join(f) if f else "ok: every owned skill meets the authoring rules")

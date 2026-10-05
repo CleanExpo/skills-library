@@ -212,7 +212,7 @@ else:
 
 #### Parts B and C - Semantic extraction, then merge
 
-Read [references/semantic-extraction.md](references/semantic-extraction.md) in full and follow it exactly. It holds the fast path for code-only corpora, the parallel subagent extraction (Part B) and the merge into the final extraction (Part C). Do not start Step 4 until Part C prints its `Merged:` line.
+Read [references/semantic-extraction.md](references/semantic-extraction.md) in full and follow it exactly. It holds the fast path for code-only corpora, the parallel subagent extraction (Part B) and the merge into the final extraction (Part C). The subagents' extraction prompt and JSON schema are in [references/extraction-spec.md](references/extraction-spec.md). Do not start Step 4 until Part C prints its `Merged:` line.
 
 ### Step 4 - Build graph, cluster, analyze, generate outputs
 

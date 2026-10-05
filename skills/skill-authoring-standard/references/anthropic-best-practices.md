@@ -77,7 +77,8 @@ preferred pattern exists, an exact script with "do not modify" where consistency
 - Windows-style paths.
 
 ## Machine check
-`~/ops/skill-upgrade/audit.py <skills_dir>` reports: no-description, description-too-long,
+`python3 scripts/check-skill-best-practices.py` (run in CI by estate-checks.yml) parses each
+SKILL.md's frontmatter with a YAML parser and reports: frontmatter that does not parse, no-description, description-too-long,
 xml-in-description, not-third-person, no-when-to-use (model-invoked only), reserved-word-name,
 body-over-500, nested-reference and long-ref-no-toc. Vendored skills are fixed upstream in
 Pi-Dev-Ops and re-vendored; external third-party skills are left as their upstream ships them.

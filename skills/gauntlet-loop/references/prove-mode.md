@@ -129,7 +129,7 @@ back. Any announcement uses measured claims only.
 | Result | Decision |
 |---|---|
 | Consistent wins ≥ 2× losses, no hard check worse | Ship, after a fresh-sample confirm |
-| Mostly ties, or wins ≈ losses | Iterate, or keep current |
+| Ties on at least half the cases, or wins ≈ losses | Iterate (sharpen the criteria), or keep current |
 | Any hard check worse | Do not ship until fixed |
 | Fewer than ~8 cases | Not enough evidence; get more cases |
 

@@ -5,8 +5,8 @@
   python prove_scoreboard.py verdicts.jsonl --json     # machine-readable
 
 W–L–T is always challenger vs current. Decision follows the skill's verdict rules:
-consistent wins >= 2x losses -> ship (after a fresh-sample confirm); fewer than 8
-judged cases -> not enough evidence. Hard checks are judged separately — a worse
+fewer than 8 judged cases -> not enough evidence; ties on at least half the cases ->
+mostly ties, iterate; consistent wins >= 2x losses -> ship (after a fresh-sample confirm). Hard checks are judged separately — a worse
 hard check blocks shipping regardless of this tally.
 
 Adapted from prove-it-better (MIT, Hamish Davison).
@@ -42,6 +42,8 @@ def main():
     n = len(ok)
     if n < 8:
         decision = f"not enough evidence ({n} judged cases; get at least ~8, ideally 10+)"
+    elif 2 * t >= n:
+        decision = f"mostly ties ({t} of {n}) — the criteria do not separate the outputs; sharpen them or iterate, then rerun"
     elif w >= 2 * max(l, 1) and w > l:
         decision = "ship candidate — confirm on a fresh sample, and only if no hard check got worse"
     elif w > l:

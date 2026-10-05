@@ -101,8 +101,8 @@ def call_judge(args, case, a, b, a_check, b_check):
     schema = build_schema(keys)
     user = prompt_for(case, a, b, a_check, b_check)
     if args.provider == "mock":  # pipeline test only: A wins every criterion
-        return {"criteria": {k: {"winner": "A", "reason": "mock"} for k in keys}, "overall": "A",
-                "overall_reason": "mock", "defects_A": [], "defects_B": ["mock defect"]}
+        return validate({"criteria": {k: {"winner": "A", "reason": "mock"} for k in keys}, "overall": "A",
+                         "overall_reason": "mock", "defects_A": [], "defects_B": ["mock defect"]}, keys)
     if args.provider == "anthropic":
         import anthropic
         client = anthropic.Anthropic(api_key=key("ANTHROPIC_API_KEY"))
@@ -117,7 +117,7 @@ def call_judge(args, case, a, b, a_check, b_check):
         text = "".join(b.text for b in r.content if b.type == "text")
         if not text:
             raise RuntimeError(f"judge returned no verdict (stop_reason={r.stop_reason})")
-        return json.loads(text)
+        return validate(json.loads(text), keys)
     import openai
     if args.provider == "openrouter":
         client = openai.OpenAI(base_url=OPENROUTER_URL, api_key=key("OPENROUTER_API_KEY"))
@@ -134,14 +134,37 @@ def call_judge(args, case, a, b, a_check, b_check):
         messages[0]["content"] += " Reply with one JSON object matching this schema: " + json.dumps(schema)
         r = client.chat.completions.create(model=args.model, messages=messages,
                                            response_format={"type": "json_object"})
-    verdict = json.loads(r.choices[0].message.content)
-    missing = [k for k in keys if k not in verdict.get("criteria", {})]
-    if missing or verdict.get("overall") not in ("A", "B", "tie"):
-        raise RuntimeError(f"judge reply does not match the verdict schema (missing {missing})")
-    return verdict
+    return validate(json.loads(r.choices[0].message.content), keys)
+
+
+VERDICTS = ("A", "B", "tie")
+
+
+def validate(v, keys):
+    """Every reply, from every provider and fallback, must match the verdict schema exactly.
+    A malformed reply fails the case (reported as an error), never counts as a verdict."""
+    def bad(why):
+        raise RuntimeError(f"judge reply does not match the verdict schema: {why}")
+    if not isinstance(v, dict) or set(v) != {"criteria", "overall", "overall_reason", "defects_A", "defects_B"}:
+        bad(f"top-level fields {sorted(v) if isinstance(v, dict) else type(v).__name__}")
+    crit = v["criteria"]
+    if not isinstance(crit, dict) or set(crit) != set(keys):
+        bad(f"criteria keys {sorted(crit) if isinstance(crit, dict) else crit!r}, expected {sorted(keys)}")
+    for k, c in crit.items():
+        if not isinstance(c, dict) or set(c) != {"winner", "reason"} or c["winner"] not in VERDICTS \
+                or not isinstance(c["reason"], str):
+            bad(f"criterion {k!r}: {c!r}")
+    if v["overall"] not in VERDICTS or not isinstance(v["overall_reason"], str):
+        bad(f"overall {v['overall']!r}")
+    for side in ("defects_A", "defects_B"):
+        if not isinstance(v[side], list) or not all(isinstance(x, str) for x in v[side]):
+            bad(f"{side} must be a list of strings")
+    return v
 
 
 def to_side(winner, current_is_a):
+    if winner not in VERDICTS:
+        raise RuntimeError(f"unknown verdict {winner!r}")
     if winner == "tie":
         return "tie"
     a_wins = winner == "A"

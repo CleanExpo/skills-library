@@ -2,6 +2,7 @@
 
 Each test pins one rule from references/prove-mode.md, so loosening the rule in a script fails here.
 """
+import importlib.util
 import json
 import subprocess
 import sys
@@ -72,3 +73,57 @@ def test_quote_check_catches_an_invented_quote():
         data = json.loads(r.stdout)
         text = json.dumps(data)
         assert "Friday" in text and r.returncode != 0, (r.returncode, data)
+
+
+def test_mostly_ties_is_not_a_ship():
+    b = board([verdict(i, "challenger") for i in range(2)] + [verdict(i, "tie") for i in range(2, 10)])
+    assert b["overall"] == [2, 0, 8] and b["decision"].startswith("mostly ties"), b
+
+
+def _judge_module():
+    spec = importlib.util.spec_from_file_location("prove_judge", HERE / "prove_judge.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+def test_malformed_judge_replies_are_rejected():
+    j = _judge_module()
+    good = {"criteria": {"accuracy": {"winner": "A", "reason": "r"}}, "overall": "B",
+            "overall_reason": "r", "defects_A": [], "defects_B": ["d"]}
+    assert j.validate(json.loads(json.dumps(good)), ["accuracy"]) == good
+    bad_cases = [
+        {**good, "criteria": {"accuracy": {"winner": "INVALID", "reason": "r"}}},
+        {**good, "criteria": {"accuracy": {"winner": "A"}}},
+        {**good, "criteria": {}},
+        {**good, "overall": "C"},
+        {**good, "defects_A": "not a list"},
+        {**good, "defects_B": [1]},
+        {**good, "extra": 1},
+    ]
+    for case in bad_cases:
+        try:
+            j.validate(case, ["accuracy"])
+        except RuntimeError:
+            continue
+        raise AssertionError(f"accepted malformed reply {case}")
+    try:
+        j.to_side("INVALID", True)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("to_side accepted an unknown verdict")
+
+
+if __name__ == "__main__":  # run-estate-checks runs this file directly: every test must execute
+    import traceback
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"PASS {name}")
+        except Exception:  # noqa: BLE001 - report every failure, then exit non-zero
+            failed += 1
+            print(f"FAIL {name}\n{traceback.format_exc()}")
+    print(f"{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)

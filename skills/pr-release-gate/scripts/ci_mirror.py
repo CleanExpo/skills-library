@@ -581,9 +581,18 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         # reaped when the job ends. On GitHub each job's machine is discarded; here the
         # next job shares this one (CCW-CRM 06/10/2026: security's dev server outlived
         # its job and Next refused to start smoke-erp's in the same folder).
-        child = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
-        ctx.step_groups.append(child.pid)
+        # SIGINT/SIGTERM are held from launch until the group is recorded, so an interrupt
+        # cannot land in between and leave a group nobody reaps; the child gets the
+        # original mask back before exec.
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+        try:
+            child = subprocess.Popen(
+                cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, start_new_session=True,
+                preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, held))
+            ctx.step_groups.append(child.pid)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
         try:
             out, err = child.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:

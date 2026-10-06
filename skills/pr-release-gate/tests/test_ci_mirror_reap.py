@@ -5,6 +5,7 @@ GitHub discards each job's machine. The mirror runs every job on this one, so a 
 its own, and Next refused a second dev server in the same folder.
 """
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -28,15 +29,62 @@ def _alive(pid: int) -> bool:
     return bool(state) and not state.startswith("Z")
 
 
+def _repo(d: str) -> Path:
+    root = Path(d)
+    subprocess.run(["git", "init", "-q", d], check=True)
+    (root / "f").write_text("x")
+    subprocess.run(["git", "-C", d, "add", "."], check=True)
+    subprocess.run(["git", "-C", d, "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "i"], check=True)
+    return root
+
+
+class _InterruptOnAppend(list):
+    """Sends SIGINT the moment a step's group is about to be recorded (review P1)."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen: list[int] = []
+
+    def append(self, pid):
+        self.seen.append(pid)
+        # Let the shell read its script first; run_step unlinks it on the way out, and a
+        # shell that never read it exits on its own, which would pass this test vacuously.
+        time.sleep(0.5)
+        os.kill(os.getpid(), signal.SIGINT)
+        super().append(pid)
+
+
 class ReapJobProcessesTests(unittest.TestCase):
+    def test_an_interrupt_while_recording_the_group_still_reaps_it(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            root = _repo(d)
+            job = {"runs-on": "self-hosted", "steps": [{"name": "s", "run": "sleep 300"}]}
+            ctx = mirror.Ctx(root, "b", "h", "br", "main")
+            groups = _InterruptOnAppend()
+            real = mirror.run_steps
+
+            def run_steps(*a, **kw):
+                ctx.step_groups = groups
+                return real(*a, **kw)
+            try:
+                with mock.patch.object(mirror, "run_steps", run_steps):
+                    with self.assertRaises(KeyboardInterrupt):
+                        mirror.run_job("w.yml", {}, "j", job, root, ctx, [], [])
+                self.assertEqual(len(groups.seen), 1)
+                deadline = time.time() + 3
+                while _alive(groups.seen[0]) and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(_alive(groups.seen[0]), "interrupted step's group outlived its job")
+            finally:
+                for pid in groups.seen:
+                    if _alive(pid):
+                        os.killpg(pid, signal.SIGKILL)
+
     def test_a_backgrounded_child_is_gone_when_the_job_returns(self):
         with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            subprocess.run(["git", "init", "-q", d], check=True)
-            (root / "f").write_text("x")
-            subprocess.run(["git", "-C", d, "add", "."], check=True)
-            subprocess.run(["git", "-C", d, "-c", "user.email=t@t", "-c", "user.name=t",
-                            "commit", "-qm", "i"], check=True)
+            root = _repo(d)
             pidfile = root / "child.pid"
             job = {"runs-on": "self-hosted", "steps": [{
                 "name": "start server",

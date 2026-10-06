@@ -1,0 +1,62 @@
+"""A process a step backgrounds does not outlive its job (06/10/2026).
+
+GitHub discards each job's machine. The mirror runs every job on this one, so a step's
+`npm run dev &` from CCW-CRM's `security` job was still running when `smoke-erp` started
+its own, and Next refused a second dev server in the same folder.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import ci_mirror as mirror  # noqa: E402
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # A reaped-but-unwaited child would still answer; ask ps for its state.
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                           capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+class ReapJobProcessesTests(unittest.TestCase):
+    def test_a_backgrounded_child_is_gone_when_the_job_returns(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            subprocess.run(["git", "init", "-q", d], check=True)
+            (root / "f").write_text("x")
+            subprocess.run(["git", "-C", d, "add", "."], check=True)
+            subprocess.run(["git", "-C", d, "-c", "user.email=t@t", "-c", "user.name=t",
+                            "commit", "-qm", "i"], check=True)
+            pidfile = root / "child.pid"
+            job = {"runs-on": "self-hosted", "steps": [{
+                "name": "start server",
+                "run": f"sleep 300 > /dev/null 2>&1 &\necho $! > {pidfile}",
+            }]}
+            ctx = mirror.Ctx(root, "b", "h", "br", "main")
+            results: list = []
+            pid = None
+            try:
+                mirror.run_job("w.yml", {}, "j", job, root, ctx, [], results)
+                self.assertEqual([r["status"] for r in results], ["PASS"], results)
+                pid = int(pidfile.read_text())
+                deadline = time.time() + 3
+                while _alive(pid) and time.time() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(_alive(pid), f"background child {pid} outlived its job")
+            finally:
+                if pid and _alive(pid):
+                    os.kill(pid, 9)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -39,6 +39,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import traceback
@@ -154,6 +155,8 @@ class Ctx:
         self.matrix: dict[str, object] = {}
         self.outputs: dict[str, dict[str, str]] = {}
         self.job_failed = False
+        # Process groups this job's steps started; reaped when the job ends.
+        self.step_groups: list[int] = []
 
     def lookup(self, name: str) -> str:
         if name in self.values:
@@ -574,10 +577,20 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     else:
         cmd = DEFAULT_SHELL + [fh.name]
     try:
-        proc = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
-                              timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        return "FAIL", f"timed out after {timeout_s}s"
+        # Own process group, so whatever the step backgrounds (`npm run dev &`) can be
+        # reaped when the job ends. On GitHub each job's machine is discarded; here the
+        # next job shares this one (CCW-CRM 06/10/2026: security's dev server outlived
+        # its job and Next refused to start smoke-erp's in the same folder).
+        child = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+        ctx.step_groups.append(child.pid)
+        try:
+            out, err = child.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            return "FAIL", f"timed out after {timeout_s}s"
+        proc = subprocess.CompletedProcess(cmd, child.returncode, out, err)
     except FileNotFoundError:  # `finally` below is the only cleanup (round 20: a second
         # unlink here raised from `finally` and replaced this FAIL with a crash)
         return "FAIL", f"`{cmd[0]}` is not installed here, so this `shell: {shell}` step cannot run"
@@ -702,11 +715,46 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
     except Unrunnable as exc:
         drop_copy(browser_copy)
         return record("*", "FAIL", f"cannot run locally: {exc}")
+    ctx.step_groups = []
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)
     finally:
+        reap_groups(ctx.step_groups)
         stop_services(services)
         drop_copy(browser_copy)
+
+
+def _group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def reap_groups(pgids: list[int], grace_s: float = 5.0) -> None:
+    """SIGTERM every process group a job's steps started, then SIGKILL what is left
+    after `grace_s`. Only groups this mirror created are touched."""
+    live = []
+    for pgid in pgids:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+            live.append(pgid)
+        except (ProcessLookupError, PermissionError):
+            pass
+    deadline = time.time() + grace_s
+    while live and time.time() < deadline:
+        live = [g for g in live if _group_alive(g)]
+        if live:
+            time.sleep(0.1)
+    for pgid in live:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    pgids.clear()
 
 
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:

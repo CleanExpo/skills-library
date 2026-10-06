@@ -587,8 +587,13 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         try:
             out, err = child.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            child.kill()
-            child.communicate()
+            # The whole group, so no backgrounded child keeps the pipes open; then
+            # wait() without draining them, as subprocess.run did.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                child.kill()
+            child.wait()
             return "FAIL", f"timed out after {timeout_s}s"
         proc = subprocess.CompletedProcess(cmd, child.returncode, out, err)
     except FileNotFoundError:  # `finally` below is the only cleanup (round 20: a second

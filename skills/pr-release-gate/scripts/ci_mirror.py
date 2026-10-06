@@ -733,12 +733,19 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)
     finally:
-        reap_groups(ctx.step_groups)
+        left = reap_groups(ctx.step_groups)
+        if left:
+            record("*", "FAIL", f"could not stop process group(s) {left} that this job's "
+                                "steps started; they are still running")
         stop_services(services)
         drop_copy(browser_copy)
 
 
 def _group_alive(pgid: int) -> bool:
+    try:  # collect our own exited step shell, so a zombie leader does not read as alive
+        os.waitpid(pgid, os.WNOHANG)
+    except ChildProcessError:
+        pass
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -748,27 +755,33 @@ def _group_alive(pgid: int) -> bool:
     return True
 
 
-def reap_groups(pgids: list[int], grace_s: float = 5.0) -> None:
+def _still_alive(pgids: list[int], secs: float) -> list[int]:
+    deadline = time.time() + secs
+    live = [g for g in pgids if _group_alive(g)]
+    while live and time.time() < deadline:
+        time.sleep(0.1)
+        live = [g for g in live if _group_alive(g)]
+    return live
+
+
+def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     """SIGTERM every process group a job's steps started, then SIGKILL what is left
-    after `grace_s`. Only groups this mirror created are touched."""
-    live = []
+    after `grace_s`. Only groups this mirror created are touched. Returns the groups
+    still alive afterwards; a signal that was refused does not count as success."""
     for pgid in pgids:
         try:
             os.killpg(pgid, signal.SIGTERM)
-            live.append(pgid)
         except (ProcessLookupError, PermissionError):
             pass
-    deadline = time.time() + grace_s
-    while live and time.time() < deadline:
-        live = [g for g in live if _group_alive(g)]
-        if live:
-            time.sleep(0.1)
+    live = _still_alive(list(pgids), grace_s)
     for pgid in live:
         try:
             os.killpg(pgid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+    left = _still_alive(live, 2.0)
     pgids.clear()
+    return left
 
 
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:

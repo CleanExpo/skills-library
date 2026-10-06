@@ -82,6 +82,36 @@ class ReapJobProcessesTests(unittest.TestCase):
                     if _alive(pid):
                         os.killpg(pid, signal.SIGKILL)
 
+    def test_a_group_that_cannot_be_stopped_fails_the_job(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            root = _repo(d)
+            pidfile = root / "child.pid"
+            job = {"runs-on": "self-hosted", "steps": [{
+                "name": "start server",
+                "run": f"sleep 300 > /dev/null 2>&1 &\necho $! > {pidfile}",
+            }]}
+            ctx = mirror.Ctx(root, "b", "h", "br", "main")
+            results: list = []
+            real_killpg = os.killpg
+
+            def denied(pgid, sig):
+                if sig in (signal.SIGTERM, signal.SIGKILL):
+                    raise PermissionError(1, "Operation not permitted")
+                return real_killpg(pgid, sig)
+            pid = None
+            try:
+                with mock.patch.object(mirror.os, "killpg", denied):
+                    mirror.run_job("w.yml", {}, "j", job, root, ctx, [], results)
+                pid = int(pidfile.read_text())
+                self.assertTrue(_alive(pid))
+                fails = [r for r in results if r["status"] == "FAIL"]
+                self.assertEqual(len(fails), 1, results)
+                self.assertIn("could not stop process group", fails[0]["detail"])
+            finally:
+                if pid and _alive(pid):
+                    os.kill(pid, signal.SIGKILL)
+
     def test_a_backgrounded_child_is_gone_when_the_job_returns(self):
         with tempfile.TemporaryDirectory() as d:
             root = _repo(d)

@@ -21,7 +21,7 @@ Act 4 Decision: #1a1508             #06b6d4 (100%)    #fef3c7 (warm)
 Act 5 Product:  #0f172a             #06b6d4           #f4f5f6
 ```
 
-Full hex values with interpolation keyframes: `references/color-system.md`
+Full hex values with interpolation keyframes: `color-system.md`
 
 ---
 

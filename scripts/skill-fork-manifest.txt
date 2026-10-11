@@ -6,7 +6,6 @@
 # the subagent can do the job without the conversation. Doctrine must stay inline, because
 # the point of doctrine is that it shapes the rest of the session.
 
-proof-discipline: doctrine applied to every claim the session makes afterwards; a fork would return nothing useful (docs warn exactly this).
 analyst: research doctrine that directs collector skills across the session; not a single task.
 geo-optimization: a standard for GEO/AEO infrastructure applied while building; not a single task.
 unite-group-ci-recovery: portfolio-wide PR shipping runbook read while recovering CI; consulted, not executed once.

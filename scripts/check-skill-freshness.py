@@ -24,14 +24,20 @@ Stdlib only.
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skill_scan
+
 ROOT = Path(__file__).resolve().parent.parent
 RETIRED = ROOT / "scripts" / "retired-models.txt"
+SUPERSEDED = ROOT / "scripts" / "superseded-models.txt"
 MANIFEST = ROOT / "scripts" / "skill-freshness-manifest.txt"
+SUPERSEDED_RX = re.compile(r"^(\S+)\s+#\s*superseded by (\S+)")
 RETIRED_RX = re.compile(r"^(\S+)\s+#\s*retired (\d\d/\d\d/\d{4}) source=(https://\S+)$")
 DECL_RX = re.compile(r"^(\S+)\s+(\S+)\s+#\s*\S.*$")
 
@@ -71,35 +77,83 @@ def matcher(ids) -> re.Pattern:
     return re.compile(r"(?<![\w.-])(" + alts + r")(?![\w.-]*\w)")
 
 
-def scan(skills: Path, ids) -> set[tuple[str, str]]:
-    found, rx = set(), matcher(ids)
-    for path in sorted(skills.rglob("*")):
-        if path.is_symlink() or not path.is_file():
+def parse_superseded(path: Path) -> tuple[dict[str, str], list[str]]:
+    """IDs that still answer but have a named successor: `<id>  # superseded by <id>`.
+
+    These never expire. A file that names one fails unless skill-freshness-manifest.txt declares
+    that exact file + ID with a reason, so the baseline can only shrink.
+    """
+    ids, errors = {}, []
+    if not path.exists():
+        return ids, errors
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
             continue
+        m = SUPERSEDED_RX.match(line.strip())
+        if not m:
+            errors.append(f"{path.name}:{n}: needs '<id>  # superseded by <id>'")
+            continue
+        ids[m.group(1)] = m.group(2)
+    return ids, errors
+
+
+def scan(skills: Path, ids, declared: set[str] = frozenset(), **scan_kw
+         ) -> tuple[set[tuple[str, str]], list[str], list[str], dict[str, int]]:
+    """-> (found, failures, notes, counts). A directory or file that cannot be read is a failure.
+
+    The top level of skills/ goes through skill_scan.scan_top first, so an undeclared link is a
+    named failure here exactly as it is in the other three checkers; a declared one is a note.
+    """
+    found, notes, rx = set(), [], matcher(ids)
+    counts = {"checked": 0, "skipped": 0}
+    top = skill_scan.scan_top(skills, set(declared), **scan_kw)
+    notes.extend(top.skipped)
+    files, failures = skill_scan.walk_files(skills)
+    failures = top.problems() + failures
+    for path in files:
         try:
+            if path.is_symlink() or not path.is_file():
+                counts["skipped"] += 1
+                continue
             text = path.read_text("utf-8")
-        except (UnicodeDecodeError, OSError):
+        except UnicodeDecodeError:
+            notes.append(f"{path.relative_to(skills.parent).as_posix()}: not UTF-8, not scanned")
+            counts["skipped"] += 1
             continue
+        except OSError as exc:
+            failures.append(f"UNREADABLE {path.relative_to(skills.parent).as_posix()}: {exc}")
+            continue
+        counts["checked"] += 1
         rel = path.relative_to(skills.parent).as_posix()
         found.update((rel, m.group(1)) for m in rx.finditer(text))
-    return found
+    if counts["checked"] == 0:
+        failures.append("NOTHING-CHECKED the scan read no file under skills/")
+    return found, failures, notes, counts
 
 
-def check(root: Path, today: dt.date) -> tuple[list[str], list[str]]:
+def check(root: Path, today: dt.date, summary: dict | None = None, **scan_kw) -> tuple[list[str], list[str]]:
     ids, errors = parse_retired(root / "scripts" / RETIRED.name)
+    superseded, sup_errors = parse_superseded(root / "scripts" / SUPERSEDED.name)
     declared, manifest_errors = parse_manifest(root / "scripts" / MANIFEST.name)
-    errors += manifest_errors
+    errors += manifest_errors + sup_errors
     if not ids:
         return errors + ["the retired-model list is empty, so a clean scan would mean nothing"], []
-    found = scan(root / "skills", ids)
-    warnings = []
+    found, scan_failures, notes, counts = scan(
+        root / "skills", set(ids) | set(superseded),
+        skill_scan.declared_links(root / "scripts" / "vendored-skills.txt"), **scan_kw)
+    if summary is not None:
+        summary.update(counts, failed=len(scan_failures))
+    errors += scan_failures
+    warnings = list(notes)
     for rel, mid in sorted(found):
         if (rel, mid) in declared:
             continue
-        if ids[mid] > today:
+        if mid in ids and ids[mid] > today:
             warnings.append(f"{rel}: {mid} shuts down {ids[mid]:%d/%m/%Y}")
-        else:
+        elif mid in ids:
             errors.append(f"{rel}: names {mid}, retired {ids[mid]:%d/%m/%Y}")
+        else:
+            errors.append(f"{rel}: names {mid}, superseded by {superseded[mid]}")
     errors += [f"manifest declares {rel} {mid} but it is no longer there: delete the line"
                for rel, mid in sorted(declared - found)]
     return errors, warnings
@@ -146,18 +200,101 @@ def self_test() -> int:
         (root / "scripts" / MANIFEST.name).write_text("")
         (root / "scripts" / RETIRED.name).write_text("old-1  # gone\n")
         expect("a retired line with no date or source fails", any("retired dd" in e for e in check(root, today)[0]))
+
+    # --- superseded IDs: still answering, but not the one to name -------------------------
+    sup_ids = ["claude-opus-5", "claude-sonnet-5"]
+    rx = matcher(sup_ids)
+    for text in ("claude-sonnet-5.", "`claude-opus-5`", "anthropic/claude-sonnet-5", "Model: claude-sonnet-5 (tier)"):
+        expect(f"superseded ID matches in {text!r}", rx.search(text) is not None)
+    for text in ("claude-opus-5-5", "claude-opus-5.5", "claude-sonnet-5-20261001", "claude-sonnet-5-5"):
+        expect(f"the successor or a snapshot does not match: {text!r}", rx.search(text) is None)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        (root / "skills" / "a").mkdir(parents=True)
+        (root / "scripts" / RETIRED.name).write_text("old-1  # retired 01/01/2025 source=https://example.com/d\n")
+        (root / "scripts" / SUPERSEDED.name).write_text("claude-opus-5  # superseded by claude-opus-5-5\n")
+        doc = root / "skills" / "a" / "SKILL.md"
+        doc.write_text("Run with claude-opus-5 here.\n")
+        errors, _ = check(root, today)
+        expect("a superseded ID fails", any("superseded by claude-opus-5-5" in e for e in errors))
+        (root / "scripts" / MANIFEST.name).write_text("skills/a/SKILL.md claude-opus-5  # recorded benchmark result\n")
+        expect("a declared superseded ID passes", check(root, today) == ([], []))
+        doc.write_text("Run with claude-opus-5-5 here.\n")
+        expect("a stale superseded declaration fails", any("no longer there" in e for e in check(root, today)[0]))
+        (root / "scripts" / SUPERSEDED.name).write_text("claude-opus-5\n")
+        expect("a superseded line with no successor fails", any("superseded by" in e for e in check(root, today)[0]))
+
+    # --- unreadable things are failures, never silent skips -----------------------------------
+    real_scandir = os.scandir
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        (root / "scripts" / RETIRED.name).write_text("old-1  # retired 01/01/2025 source=https://example.com/d\n")
+        for name in ("aaa-bad", "zzz-ok"):
+            (root / "skills" / name).mkdir(parents=True)
+            (root / "skills" / name / "SKILL.md").write_text("fine\n")
+        (root / "skills" / "zzz-ok" / "SKILL.md").write_text("Call old-1.\n")
+
+        def faulty(path=None):
+            if path is not None and Path(path).name == "aaa-bad":
+                raise PermissionError(13, "Access is denied", str(path), 5)
+            return real_scandir(path) if path is not None else real_scandir()
+
+        os.scandir = faulty
+        try:
+            summary: dict = {}
+            errors, _ = check(root, today, summary)
+        finally:
+            os.scandir = real_scandir
+        expect("a directory that cannot be listed fails and is named",
+               any(e.startswith("UNREADABLE") and "aaa-bad" in e for e in errors))
+        expect("the file after the fault is still scanned (the retired ID is found)",
+               any("names old-1" in e for e in errors))
+        expect("the summary counts the failure", summary.get("failed") == 1 and summary.get("checked", 0) >= 1)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        (root / "scripts" / RETIRED.name).write_text("old-1  # retired 01/01/2025 source=https://example.com/d\n")
+        (root / "skills" / "a").mkdir(parents=True)
+        (root / "skills" / "a" / "SKILL.md").write_bytes(b"\xff\xfe not utf8 \x80")
+        errors, warnings = check(root, today)
+        expect("an undecodable file is a note, and a run that read nothing fails",
+               any("not UTF-8" in w for w in warnings) and any(e.startswith("NOTHING-CHECKED") for e in errors))
+    # --- the top level of skills/ obeys the shared link policy, like the other three checkers --
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        (root / "scripts" / RETIRED.name).write_text(
+            "old-1  # retired 01/01/2025 source=https://example.com/d\n", encoding="utf-8")
+        (root / "skills" / "a").mkdir(parents=True)
+        (root / "skills" / "a" / "SKILL.md").write_text("fine\n", encoding="utf-8")
+        (root / "skills" / "zz-link").mkdir()
+        is_link = lambda p: Path(p).name == "zz-link"
+        errors, _ = check(root, today, islink=is_link)
+        expect("an undeclared link under skills/ fails and is named",
+               any(e.startswith("UNDECLARED-LINK zz-link") for e in errors))
+        (root / "scripts" / "vendored-skills.txt").write_text(
+            "unportable skills/zz-link ../x  # why\n", encoding="utf-8")
+        errors, warnings = check(root, today, islink=is_link)
+        expect("a declared link is a named note, not a failure",
+               not errors and any(w.startswith("SKIPPED zz-link") for w in warnings))
+    if skill_scan.self_test():
+        failed.append("skill_scan self-test")
     return 1 if failed else 0
 
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--self-test"]:
         return self_test()
-    errors, warnings = check(ROOT, dt.date.today())
+    summary: dict = {}
+    errors, warnings = check(ROOT, dt.date.today(), summary)
     for w in warnings:
         print("WARNING", w)
     for e in errors:
         print("FAIL", e)
     print(f"skill freshness: {len(errors)} failing, {len(warnings)} warning")
+    print(f"checked={summary.get('checked', 0)} skipped={summary.get('skipped', 0)} failed={summary.get('failed', 0)}")
     return 1 if errors else 0
 
 

@@ -16,3 +16,19 @@ skills/nexus-scientific/library/gget/references/module_reference.md gpt-3.5-turb
 skills/nexus-scientific/library/hypogenic/references/config_template.yaml gpt-3.5-turbo  # vendored verbatim; example in a config template; override in nexus-scientific/SKILL.md
 skills/nexus-scientific/library/hypogenic/references/config_template.yaml gpt-4  # vendored verbatim; example in a config template; override in nexus-scientific/SKILL.md
 skills/nexus-scientific/library/modal/references/functions.md gpt-4  # vendored verbatim; example Worker model; override in nexus-scientific/SKILL.md
+
+# --- superseded model IDs (scripts/superseded-models.txt) -----------------------------------
+# Recorded results: they say which model was measured, so rewriting the ID would credit a model
+# that was never benchmarked.
+skills/no-dead-ends/SKILL.md claude-opus-5  # recorded benchmark result: this model scored 2/4; keep the ID that was measured
+skills/pr-release-gate/SKILL.md claude-opus-5  # recorded benchmark result: this model scored 2/4; keep the ID that was measured
+skills/pr-release-gate/scripts/swarm_tiers.json claude-opus-5  # recorded benchmark result (score 2/4) in the tier table; keep the ID that was measured
+# Vendored from Pi-Dev-Ops: fixed there, then re-vendored (scripts/vendored-skills.txt).
+skills/boardroom/SKILL.md claude-opus-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
+skills/boardroom/SKILL.md claude-sonnet-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
+# W2b: each pin (`model:`) and its `Model: ...` description clause change together, after the live ID
+# is confirmed and a PASS/FAIL control exists. production-gate merges to main; qa-lead issues ship verdicts.
+skills/margot-align/SKILL.md claude-sonnet-5  # W2b: pin and description clause change together
+skills/pm-core/SKILL.md claude-sonnet-5  # W2b: pin and description clause change together
+skills/production-gate/SKILL.md claude-sonnet-5  # W2b: executes the production merge; needs a PASS/FAIL control first
+skills/qa-lead/SKILL.md claude-sonnet-5  # W2b: issues PASS/FAIL ship verdicts; needs a PASS/FAIL control first

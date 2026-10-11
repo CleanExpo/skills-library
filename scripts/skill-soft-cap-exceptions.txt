@@ -1,0 +1,9 @@
+# Skills allowed to stay over a soft cap from CLAUDE.md section 5: a listing (description plus
+# when_to_use) over 600 characters, or a SKILL.md over 200 lines. Both caps are warnings, never
+# failures. scripts/check-skill-listing.py counts an excepted skill but does not warn about it.
+#
+# This file ships empty on purpose. An entry needs a one-line reason for a PERMANENT overage; a
+# skill that is merely not fixed yet is not an exception. An entry whose skill is no longer over
+# a cap fails the check, so the list can only shrink.
+#
+#   <skill>  # why this one stays over

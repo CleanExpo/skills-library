@@ -97,11 +97,19 @@ def parse_superseded(path: Path) -> tuple[dict[str, str], list[str]]:
     return ids, errors
 
 
-def scan(skills: Path, ids) -> tuple[set[tuple[str, str]], list[str], list[str], dict[str, int]]:
-    """-> (found, failures, notes, counts). A directory or file that cannot be read is a failure."""
-    found, failures, notes, rx = set(), [], [], matcher(ids)
+def scan(skills: Path, ids, declared: set[str] = frozenset(), **scan_kw
+         ) -> tuple[set[tuple[str, str]], list[str], list[str], dict[str, int]]:
+    """-> (found, failures, notes, counts). A directory or file that cannot be read is a failure.
+
+    The top level of skills/ goes through skill_scan.scan_top first, so an undeclared link is a
+    named failure here exactly as it is in the other three checkers; a declared one is a note.
+    """
+    found, notes, rx = set(), [], matcher(ids)
     counts = {"checked": 0, "skipped": 0}
+    top = skill_scan.scan_top(skills, set(declared), **scan_kw)
+    notes.extend(top.skipped)
     files, failures = skill_scan.walk_files(skills)
+    failures = top.problems() + failures
     for path in files:
         try:
             if path.is_symlink() or not path.is_file():
@@ -123,14 +131,16 @@ def scan(skills: Path, ids) -> tuple[set[tuple[str, str]], list[str], list[str],
     return found, failures, notes, counts
 
 
-def check(root: Path, today: dt.date, summary: dict | None = None) -> tuple[list[str], list[str]]:
+def check(root: Path, today: dt.date, summary: dict | None = None, **scan_kw) -> tuple[list[str], list[str]]:
     ids, errors = parse_retired(root / "scripts" / RETIRED.name)
     superseded, sup_errors = parse_superseded(root / "scripts" / SUPERSEDED.name)
     declared, manifest_errors = parse_manifest(root / "scripts" / MANIFEST.name)
     errors += manifest_errors + sup_errors
     if not ids:
         return errors + ["the retired-model list is empty, so a clean scan would mean nothing"], []
-    found, scan_failures, notes, counts = scan(root / "skills", set(ids) | set(superseded))
+    found, scan_failures, notes, counts = scan(
+        root / "skills", set(ids) | set(superseded),
+        skill_scan.declared_links(root / "scripts" / "vendored-skills.txt"), **scan_kw)
     if summary is not None:
         summary.update(counts, failed=len(scan_failures))
     errors += scan_failures
@@ -251,6 +261,24 @@ def self_test() -> int:
         errors, warnings = check(root, today)
         expect("an undecodable file is a note, and a run that read nothing fails",
                any("not UTF-8" in w for w in warnings) and any(e.startswith("NOTHING-CHECKED") for e in errors))
+    # --- the top level of skills/ obeys the shared link policy, like the other three checkers --
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "scripts").mkdir()
+        (root / "scripts" / RETIRED.name).write_text(
+            "old-1  # retired 01/01/2025 source=https://example.com/d\n", encoding="utf-8")
+        (root / "skills" / "a").mkdir(parents=True)
+        (root / "skills" / "a" / "SKILL.md").write_text("fine\n", encoding="utf-8")
+        (root / "skills" / "zz-link").mkdir()
+        is_link = lambda p: Path(p).name == "zz-link"
+        errors, _ = check(root, today, islink=is_link)
+        expect("an undeclared link under skills/ fails and is named",
+               any(e.startswith("UNDECLARED-LINK zz-link") for e in errors))
+        (root / "scripts" / "vendored-skills.txt").write_text(
+            "unportable skills/zz-link ../x  # why\n", encoding="utf-8")
+        errors, warnings = check(root, today, islink=is_link)
+        expect("a declared link is a named note, not a failure",
+               not errors and any(w.startswith("SKIPPED zz-link") for w in warnings))
     if skill_scan.self_test():
         failed.append("skill_scan self-test")
     return 1 if failed else 0

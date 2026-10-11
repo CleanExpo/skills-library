@@ -11,7 +11,9 @@ THE POLICY (spec rev 3, section 9):
      scripts/vendored-skills.txt (`unportable skills/<name> ...`) is skipped, printed with its
      target, and does not change the exit code.
   b. A link that is NOT declared there is a named failure, exit 1.
-  c. An `OSError` on a real, non-link path is a named failure, exit 1. It is never a skip.
+  c. An `OSError` on a real, non-link path, or on its SKILL.md, is a named failure, exit 1. It
+     is never a skip, and a denied SKILL.md is never read as an absent one. Only a missing
+     SKILL.md (FileNotFoundError) leaves a directory in the scan for the caller to pass over.
   d. checked + skipped + failed + ignored == total top-level entries, counted once.
   e. A run that checked nothing fails.
 
@@ -69,10 +71,12 @@ class Scan:
 
 
 def scan_top(root: Path, declared: set[str], *, skip_names: frozenset[str] = frozenset(),
-             islink=os.path.islink, isdir=_is_dir) -> Scan:
+             islink=os.path.islink, isdir=_is_dir, skillstat=os.stat) -> Scan:
     """List `root`'s top-level entries and sort each into checked, skipped, failed or ignored.
 
-    `islink` and `isdir` are injectable so a self-test can raise the Windows fault on any OS.
+    `islink`, `isdir` and `skillstat` are injectable so a self-test can raise the Windows fault
+    on any OS. `skip_names` excludes a REAL directory from content checks; it never excludes a
+    link, so the link policy is applied to every entry first.
     """
     scan = Scan()
     try:
@@ -83,9 +87,6 @@ def scan_top(root: Path, declared: set[str], *, skip_names: frozenset[str] = fro
     for name in names:
         scan.total += 1
         path = Path(root) / name
-        if name in skip_names:
-            scan.ignored += 1
-            continue
         try:
             link = islink(path)
         except OSError as exc:
@@ -102,15 +103,25 @@ def scan_top(root: Path, declared: set[str], *, skip_names: frozenset[str] = fro
                 scan.failed.append(f"UNDECLARED-LINK {name} -> {target}: a link that "
                                    "vendored-skills.txt does not declare is never checked")
             continue
+        if name in skip_names:
+            scan.ignored += 1
+            continue
         try:
             is_directory = isdir(path)
         except OSError as exc:
             scan.failed.append(f"UNREADABLE {name}: {exc}")
             continue
-        if is_directory:
-            scan.dirs.append(path)
-        else:
+        if not is_directory:
             scan.ignored += 1
+            continue
+        try:
+            skillstat(path / "SKILL.md")
+        except FileNotFoundError:
+            pass  # a directory with no SKILL.md is not a skill; the caller skips it by name
+        except OSError as exc:  # denied is not absent: Path.exists() would report False here
+            scan.failed.append(f"UNREADABLE {name}/SKILL.md: {exc}")
+            continue
+        scan.dirs.append(path)
     return scan
 
 
@@ -212,6 +223,47 @@ def self_test() -> int:
         expect("E: a run that checked nothing fails", any(p.startswith("NOTHING-CHECKED") for p in scan.problems()))
         scan.total += 1
         expect("E: a miscounted entry is reported", any(p.startswith("COUNT-MISMATCH") for p in scan.problems()))
+
+    # Leg F: a SKILL.md that cannot be read is a named failure; a missing one is not.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = mkroot(tmp, ["aaa-denied", "bbb-empty", "zzz-clean"])
+        def skillstat_f(p):
+            if Path(p).parent.name == "aaa-denied":
+                raise denied
+            if Path(p).parent.name == "bbb-empty":
+                raise FileNotFoundError(2, "no such file", str(p))
+            return os.stat(p.parent)
+        scan = scan_top(root, set(), islink=lambda p: False, skillstat=skillstat_f)
+        expect("F: a denied SKILL.md fails and is named, the others are still examined",
+               scan.summary() == "checked=2 skipped=0 failed=1" and "UNREADABLE aaa-denied/SKILL.md" in scan.failed[0]
+               and [d.name for d in scan.dirs] == ["bbb-empty", "zzz-clean"] and scan.identity_holds())
+
+    # Leg G: the skip list excludes a real directory from content checks, never a link.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = mkroot(tmp, ["personal", "deprecated", "zzz-clean"])
+        is_link_g = lambda p: Path(p).name == "personal"
+        scan = scan_top(root, set(), skip_names=frozenset({"personal", "deprecated"}), islink=is_link_g)
+        expect("G: an undeclared link is a failure even when its name is on the skip list",
+               any(f.startswith("UNDECLARED-LINK personal") for f in scan.failed) and scan.ignored == 1
+               and scan.identity_holds())
+        scan = scan_top(root, {"personal"}, skip_names=frozenset({"personal", "deprecated"}), islink=is_link_g)
+        expect("G: a declared link on the skip list is skipped and named, not ignored",
+               scan.summary() == "checked=1 skipped=1 failed=0" and scan.ignored == 1)
+
+    # Leg H: the real thing, where the OS can do it: a skill directory with mode 000.
+    if hasattr(os, "geteuid") and os.geteuid() != 0 and os.name == "posix":
+        with tempfile.TemporaryDirectory() as tmp:
+            root = mkroot(tmp, ["aaa-locked", "zzz-clean"])
+            (root / "aaa-locked" / "SKILL.md").write_text("x", encoding="utf-8")
+            os.chmod(root / "aaa-locked", 0)
+            try:
+                scan = scan_top(root, set())
+            finally:
+                os.chmod(root / "aaa-locked", 0o755)
+            expect("H: a skill directory with mode 000 fails and is named",
+                   scan.summary() == "checked=1 skipped=0 failed=1" and "UNREADABLE aaa-locked" in scan.failed[0])
+    else:
+        print("skip H: needs a POSIX user that is not root; legs F and G inject the same fault")
 
     # The manifest reader takes only `unportable` lines.
     with tempfile.TemporaryDirectory() as tmp:

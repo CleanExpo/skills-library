@@ -22,7 +22,7 @@ or `NO_GO`. Confirmation requires the exact phrase printed by the driver and can
 leaf is unresolved. Only then may `materialize` write the bound transcript under the vault's sibling
 `Grills/` directory.
 
-Load [`references/grill-contract.md`](references/grill-contract.md) for the state schema and authority
+Load [`references/grill-contract.md`](grill-contract.md) for the state schema and authority
 boundary. A shared-understanding receipt proves the interview resolved; it grants no mutation,
 business, financial, privacy, deployment, or irreversible authority.
 
@@ -60,7 +60,7 @@ receipt must reproduce those values plus observed token usage and cost; a mismat
 activates a board, a persona, a worker, or a delivery task. Activation requires independent
 verification and explicit owner approval in a trusted authority runtime. Do not administer or claim
 Belbin, Hogan, or any other proprietary psychometric assessment; use the custom evidence and
-capability matrix in [`references/advisory-board-contract.md`](references/advisory-board-contract.md).
+capability matrix in [`references/advisory-board-contract.md`](advisory-board-contract.md).
 
 When the confirmed Grill objective explicitly requests advisory-board composition, create this
 proposal before routing board candidates or any downstream delivery. Do not auto-create boards for

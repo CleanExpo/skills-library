@@ -34,7 +34,7 @@
 # ~/Pi-Dev-Ops/skills/<name>. It is now a real directory. An edit made through that
 # path no longer writes into Pi-Dev-Ops.
 
-upstream pi-dev-ops https://github.com/CleanExpo/Pi-Dev-Ops 7f39fe0f1fa856e81f0adc476b1ac3d88c854a70
+upstream pi-dev-ops https://github.com/CleanExpo/Pi-Dev-Ops 391e206c614addbd4892b8ecc2e747b24c97d7d2
 
 # ---- vendored: 132 skills, 146 files, 1.6 MB ------------------------------------
 vendor skills/afk-agent skills/afk-agent

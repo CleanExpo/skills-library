@@ -42,6 +42,8 @@ missing control-scope scripts/prove-controls.sh  # MONOREPO-ROOT: upstream at Pi
 missing credential-custody scripts/route-exercise.mjs  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
 missing deployment scripts/send_telegram.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
 missing dream scripts/secrets_check.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing sandcastle-runner scripts/sandcastle-bootstrap.sh  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
+missing sandcastle-runner scripts/sandcastle_run.mts  # MONOREPO-ROOT: sibling of sandcastle-bootstrap.sh
 missing sync-claude-sessions scripts/secrets_check.py  # MONOREPO-ROOT: the same upstream file as dream/
 missing verify-test scripts/smoke_test.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/
 missing weekly-enhancement-loop scripts/weekly_enhancement_loop.py  # MONOREPO-ROOT: upstream at Pi-Dev-Ops/scripts/

@@ -7,3 +7,15 @@
 # a cap fails the check, so the list can only shrink.
 #
 #   <skill>  # why this one stays over
+agent-browser  # third party: coleam00/skills (MIT); edits would diverge from upstream
+archify  # third party: tt-a1i/archify @9e35d2b (MIT); edits would diverge from upstream
+graphify  # third party: safishamsi/graphify (provenance inferred, not confirmed)
+gs-autoplan  # third party: garrytan/gstack @b9706f36 (MIT, see NOTICE.md)
+gs-office-hours  # third party: garrytan/gstack @b9706f36 (MIT, see NOTICE.md)
+gs-plan-ceo-review  # third party: garrytan/gstack @b9706f36 (MIT, see NOTICE.md)
+gs-plan-eng-review  # third party: garrytan/gstack @b9706f36 (MIT, see NOTICE.md)
+playwright-cli  # third party: microsoft/playwright-cli @74354ec v0.1.21
+swiftui-iphone-duo  # third party: FloWritesCode/fwc-swiftui-skills @c2454e69 (MIT)
+swiftui-liquid-glass  # third party: FloWritesCode/fwc-swiftui-skills @c2454e69 (MIT)
+firecrawl  # vendor-shipped layout (provenance inferred, not confirmed)
+use-railway  # vendor-shipped layout (provenance inferred, not confirmed)

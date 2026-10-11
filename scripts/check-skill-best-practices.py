@@ -232,16 +232,16 @@ def self_test():
     with tempfile.TemporaryDirectory() as t:
         s = Path(t) / "skills"; s.mkdir()
         for n, (text, _) in cases.items():
-            (s / n).mkdir(); (s / n / "SKILL.md").write_text(text)
+            (s / n).mkdir(); (s / n / "SKILL.md").write_text(text, encoding="utf-8")
         for n, (top, inner) in nested.items():
             (s / n / "references").mkdir(parents=True)
-            (s / n / "SKILL.md").write_text(f"---\nname: {n}\ndescription: {ok_desc}\n---\n{top}")
-            (s / n / "references" / "a.md").write_text(inner)
+            (s / n / "SKILL.md").write_text(f"---\nname: {n}\ndescription: {ok_desc}\n---\n{top}", encoding="utf-8")
+            (s / n / "references" / "a.md").write_text(inner, encoding="utf-8")
             (s / n / "references" / "b.md").write_text("b\n")
             (s / n / "references" / "b space.md").write_text("b\n")
             (s / n / "references" / "b(v2).md").write_text("b\n")
             (s / n / "references" / "b\u00a0nb.md").write_text("b\n")
-            (s / n / "references" / "a space.md").write_text(inner)
+            (s / n / "references" / "a space.md").write_text(inner, encoding="utf-8")
         (s / "toc" / "references").mkdir(parents=True)
         (s / "toc" / "SKILL.md").write_text(f"---\nname: toc\ndescription: {ok_desc}\n---\n[a](references/a.md)\n")
         (s / "toc" / "references" / "a.md").write_text("line\n" * 101)

@@ -26,9 +26,3 @@ skills/pr-release-gate/scripts/swarm_tiers.json claude-opus-5  # recorded benchm
 # Vendored from Pi-Dev-Ops: fixed there, then re-vendored (scripts/vendored-skills.txt).
 skills/boardroom/SKILL.md claude-opus-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
 skills/boardroom/SKILL.md claude-sonnet-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
-# W2b: each pin (`model:`) and its `Model: ...` description clause change together, after the live ID
-# is confirmed and a PASS/FAIL control exists. production-gate merges to main; qa-lead issues ship verdicts.
-skills/margot-align/SKILL.md claude-sonnet-5  # W2b: pin and description clause change together
-skills/pm-core/SKILL.md claude-sonnet-5  # W2b: pin and description clause change together
-skills/production-gate/SKILL.md claude-sonnet-5  # W2b: executes the production merge; needs a PASS/FAIL control first
-skills/qa-lead/SKILL.md claude-sonnet-5  # W2b: issues PASS/FAIL ship verdicts; needs a PASS/FAIL control first

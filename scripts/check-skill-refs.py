@@ -54,6 +54,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skill_scan
+
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "skill-refs-manifest.txt"
 SUBSTRATE = ROOT / "scripts" / "skill-substrate.txt"
@@ -98,14 +101,22 @@ class Finding:
         return self.key() + (f"  ({self.note})" if self.note else "")
 
 
-def discover_skills(root: Path) -> list[Path]:
+def scan_for(root: Path):
+    """The one reading of skills/ every check-skill-* script shares (scripts/skill_scan.py)."""
+    declared = skill_scan.declared_links(root / "scripts" / "vendored-skills.txt")
+    return skill_scan.scan_top(root / "skills", declared)
+
+
+def discover_skills(root: Path, scan=None) -> list[Path]:
     """Every directory under skills/ carrying a SKILL.md.
 
     Uses the filesystem rather than git so a skill added-but-not-committed is still seen —
     the moment a contributor is deciding, which is when the check is worth something.
+    A link is never content-checked (declared ones are skipped by name, undeclared ones fail),
+    which matches check-skill-best-practices and check-skill-fork.
     """
-    d = root / "skills"
-    return sorted(p for p in d.iterdir() if p.is_dir() and (p / "SKILL.md").exists())
+    scan = scan or scan_for(root)
+    return sorted(p for p in scan.dirs if (p / "SKILL.md").exists())
 
 
 def body_of(skill_dir: Path) -> str:
@@ -298,7 +309,8 @@ def check_declarations(findings: list[Finding], declared: dict[str, str]) -> lis
 
 def report(skills: list[Path], root: Path) -> None:
     """The un-gateable signal. Printed for a human; never fails a build."""
-    known = {p.name for p in skills} | {p.name for p in (root / "skills").iterdir() if p.is_dir()}
+    # Names, not stat results: a link whose target cannot be read is still a skill that exists.
+    known = {p.name for p in skills} | set(os.listdir(root / "skills"))
     absent: dict[str, set[str]] = {}
     for sd in skills:
         body = body_of(sd)
@@ -500,6 +512,28 @@ def self_test() -> int:
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
+    # The discovery step goes on past a faulting entry and names the skip (leg C, in this checker).
+    fx = Path(tempfile.mkdtemp(prefix="skill-refs-fault-"))
+    try:
+        for n in ("aaa-link", "zzz-ok"):
+            (fx / "skills" / n).mkdir(parents=True)
+        (fx / "skills" / "zzz-ok" / "SKILL.md").write_text("---\nname: zzz-ok\ndescription: d\n---\nbody\n")
+
+        def isdir_fault(p):
+            if Path(p).name == "aaa-link":
+                raise PermissionError(13, "Access is denied", None, 5)
+            return skill_scan._is_dir(p)
+
+        sc = skill_scan.scan_top(fx / "skills", {"aaa-link"}, islink=lambda p: Path(p).name == "aaa-link",
+                                 isdir=isdir_fault)
+        expect("a fault on one entry does not hide the skill after it",
+               [p.name for p in discover_skills(fx, sc)] == ["zzz-ok"]
+               and sc.summary() == "checked=1 skipped=1 failed=0" and not sc.problems())
+    finally:
+        shutil.rmtree(fx, ignore_errors=True)
+    if skill_scan.self_test():
+        failed += 1
+
     print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
     return 1 if failed else 0
 
@@ -508,7 +542,8 @@ def main(argv: list[str]) -> int:
     if "--self-test" in argv:
         return self_test()
 
-    skills = discover_skills(ROOT)
+    scan = scan_for(ROOT)
+    skills = discover_skills(ROOT, scan)
     roots, sub_errors = parse_substrate(SUBSTRATE)
     declared, man_errors = parse_manifest(MANIFEST)
 
@@ -519,6 +554,9 @@ def main(argv: list[str]) -> int:
     # State the denominator. A clean verdict with no count is worthless — the estate's own
     # dead-checks doctrine, and the reason check-skill-portability prints DRIFT NOT CHECKED.
     print(f"scanned {len(skills)} skills carrying a SKILL.md")
+    for line in scan.skipped:
+        print("  " + line)
+    print("  " + scan.summary())
     ext = tally["external"]
     print(f"  substrate: {len(tally['self'])} reference this repo's own checkout path; "
           f"{sum(len(v) for v in ext.values())} references reach {len(ext)} external root(s); "
@@ -530,7 +568,7 @@ def main(argv: list[str]) -> int:
         report(skills, ROOT)
         return 0
 
-    problems = sub_errors + man_errors + check_declarations(findings, declared)
+    problems = scan.problems() + sub_errors + man_errors + check_declarations(findings, declared)
     kinds = {}
     for f in findings:
         kinds[f.kind] = kinds.get(f.kind, 0) + 1

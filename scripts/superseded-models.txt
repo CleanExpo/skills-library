@@ -1,0 +1,9 @@
+# Model IDs that still answer but have a named successor. Unlike retired-models.txt (generated
+# from each provider's deprecations page, with a shutdown date), these never expire: a skill that
+# names one fails scripts/check-skill-freshness.py unless scripts/skill-freshness-manifest.txt
+# declares that exact file + ID with a reason. Add a line when a successor ships and an owned
+# skill should name it; delete the line when no file names the old ID any more.
+#
+#   <id>  # superseded by <id>
+claude-opus-5  # superseded by claude-opus-5-5
+claude-sonnet-5  # superseded by claude-sonnet-5-5

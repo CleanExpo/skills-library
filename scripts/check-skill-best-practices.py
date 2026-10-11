@@ -35,6 +35,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skill_scan
+
 import yaml
 from markdown_it import MarkdownIt
 from urllib.parse import unquote
@@ -134,11 +137,17 @@ def vendored_names(root):
     return {l.split()[1].split("/")[-1] for l in f.read_text().splitlines() if l.startswith("vendor ")}
 
 
-def audit(root):
+def scan_root(root):
+    manifest = Path(root).parent / "scripts" / "vendored-skills.txt"
+    return skill_scan.scan_top(Path(root), skill_scan.declared_links(manifest))
+
+
+def audit(root, scan=None):
     out = []; vend = vendored_names(root)
-    for d in sorted(Path(root).iterdir()):
+    scan = scan or scan_root(root)
+    for d in scan.dirs:
         f = d / "SKILL.md"
-        if not d.is_dir() or d.is_symlink() or not f.exists():
+        if not f.exists():
             continue
         text = f.read_text(encoding="utf-8", errors="replace")
         data, body, err = frontmatter(text)
@@ -173,13 +182,14 @@ def audit(root):
     return out
 
 
-def failures(root):
+def failures(root, scan=None):
     out = []
-    for x in audit(root):
+    scan = scan or scan_root(root)
+    for x in audit(root, scan):
         iss = [i for i in x["issues"] if not (i == "reserved-word-name" and x["skill"] in RESERVED_OK)]
         if iss and not x["external"] and not x["vendored"]:
             out.append(f"{x['skill']}: {', '.join(iss)}")
-    return out
+    return out + scan.problems()
 
 
 def self_test():
@@ -253,6 +263,28 @@ def self_test():
             missed.append(f"clean skill flagged: {got['clean']}")
         if missed:
             print("SELF-TEST FAILED:", "; ".join(missed)); return 1
+        if skill_scan.self_test():
+            return 1
+        # The checker, not only the helper, must go on past a faulting entry (leg C).
+        with tempfile.TemporaryDirectory() as t2:
+            s2 = Path(t2) / "skills"; s2.mkdir()
+            (s2 / "aaa-link").mkdir()
+            (s2 / "zzz-bad").mkdir()
+            (s2 / "zzz-bad" / "SKILL.md").write_text(
+                "---\nname: zzz-bad\ndescription: Formats tables.\n---\n")
+            denied = PermissionError(13, "Access is denied", None, 5)
+            def isdir_fault(p):
+                if Path(p).name == "aaa-link":
+                    raise denied
+                return skill_scan._is_dir(p)
+            scan = skill_scan.scan_top(s2, {"aaa-link"}, islink=lambda p: Path(p).name == "aaa-link",
+                                       isdir=isdir_fault)
+            got2 = failures(s2, scan)
+            if not any(line.startswith("zzz-bad: ") and "no-when-to-use" in line for line in got2):
+                print("SELF-TEST FAILED: a fault on one entry stopped the scan; the violation after it was lost")
+                return 1
+            if len(scan.skipped) != 1 or scan.summary() != "checked=1 skipped=1 failed=0":
+                print(f"SELF-TEST FAILED: skip accounting wrong: {scan.summary()}"); return 1
         print(f"self-test ok: all {len(want)} planted violations fire and the clean skill passes"); return 0
 
 
@@ -260,6 +292,10 @@ if __name__ == "__main__":
     if "--self-test" in sys.argv:
         sys.exit(self_test())
     root = Path(__file__).resolve().parent.parent / "skills"
-    f = failures(root)
+    scan = scan_root(root)
+    f = failures(root, scan)
+    for line in scan.skipped:
+        print(line)
     print("\n".join(f) if f else "ok: every owned skill meets the authoring rules")
+    print(scan.summary())
     sys.exit(1 if f else 0)

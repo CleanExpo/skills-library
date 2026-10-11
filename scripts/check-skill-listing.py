@@ -37,12 +37,20 @@ Exit 0 when clean, 1 with one line per offender. `--self-test` proves it can fir
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skill_scan
+
 CAP = 500
+# Soft caps from CLAUDE.md section 5: warnings, never failures. A listing is
+# len(description) + len(when_to_use), the same string CAP measures; a body is every line of
+# SKILL.md. 600 and 200 themselves pass. GitHub keeps 10 warning annotations per step.
+SOFT_CHARS, SOFT_LINES, ANNOTATION_LIMIT = 600, 200, 10
 SKIP_DIRS = {"deprecated", "in-progress", "personal", "node_modules", ".git"}
 GATES = {
     "merge-gate", "task-completion-gate", "dead-checks", "supabase-write-gate",
@@ -152,9 +160,73 @@ def vendored(manifest: Path) -> dict[str, str]:
     return out
 
 
-def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[str]]:
+def scan_skills(skills: Path, manifest: Path | None = None) -> "skill_scan.Scan":
+    declared = skill_scan.declared_links(manifest) if manifest else set()
+    return skill_scan.scan_top(skills, declared, skip_names=frozenset(SKIP_DIRS))
+
+
+def read_exceptions(path: Path | None) -> dict[str, str]:
+    """`<skill>  # one-line reason` lines. An exception without a reason is ignored on purpose."""
+    out: dict[str, str] = {}
+    if path and path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"^([a-z0-9][a-z0-9:_-]*)\s+#\s*(\S.*)$", line.strip())
+            if m:
+                out[m.group(1)] = m.group(2)
+    return out
+
+
+def soft_overages(scan: "skill_scan.Scan", upstream: dict[str, str]) -> list[dict]:
+    rows = []
+    for d in scan.dirs:
+        f = d / "SKILL.md"
+        if not f.exists():
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        fm = frontmatter(text) or {}
+        chars = len(fm.get("description", "")) + len(fm.get("when_to_use", ""))
+        lines = len(text.splitlines())
+        if chars > SOFT_CHARS or lines > SOFT_LINES:
+            rows.append({"name": d.name, "chars": chars, "lines": lines, "vendored": d.name in upstream})
+    return rows
+
+
+def soft_report(rows: list[dict], exceptions: dict[str, str], env: dict[str, str]) -> tuple[list[str], list[str], list[str]]:
+    """-> (stdout lines, step-summary lines, failures). Over-cap skills warn; a stale exception fails."""
+    excepted = [r for r in rows if r["name"] in exceptions]
+    shown = [r for r in rows if r["name"] not in exceptions]
+    owned = [r for r in shown if not r["vendored"]]
+    failures = [f"SOFT-CAP-EXCEPTION-STALE {n}: listed in the exceptions file but not over a soft cap; delete the line"
+                for n in sorted(set(exceptions) - {r["name"] for r in rows})]
+
+    def what(r: dict) -> str:
+        bits = []
+        if r["chars"] > SOFT_CHARS:
+            bits.append(f"{r['chars']} chars (cap {SOFT_CHARS})")
+        if r["lines"] > SOFT_LINES:
+            bits.append(f"{r['lines']} lines (cap {SOFT_LINES})")
+        return ", ".join(bits)
+
+    out = [f"SOFT-CAP {r['name']}: {what(r)}" + (" [vendored: fix upstream]" if r["vendored"] else "") for r in shown]
+    if env.get("GITHUB_ACTIONS"):
+        room = ANNOTATION_LIMIT - 1 if len(owned) > ANNOTATION_LIMIT else len(owned)
+        out += [f"::warning file=skills/{r['name']}/SKILL.md::{what(r)}" for r in owned[:room]]
+        if len(owned) > room:
+            out.append(f"::warning::{len(owned) - room} more over soft cap, see step summary")
+    out.append(f"soft caps: {len(rows)} over ({len(owned)} owned, {len(shown) - len(owned)} vendored, "
+               f"{len(excepted)} excepted)")
+    summary = []
+    if env.get("GITHUB_STEP_SUMMARY") and rows:
+        summary = ["| skill | listing chars | lines | status |", "|---|---|---|---|"]
+        summary += [f"| {r['name']} | {r['chars']} | {r['lines']} | "
+                    f"{'excepted' if r['name'] in exceptions else 'vendored' if r['vendored'] else 'owned'} |" for r in rows]
+    return out, summary, failures
+
+
+def check(skills: Path, manifest: Path | None = None, scan: "skill_scan.Scan | None" = None) -> tuple[list[str], list[str]]:
     """-> (failures, upstream-only notes)."""
-    findings: list[str] = []
+    scan = scan or scan_skills(skills, manifest)
+    findings: list[str] = list(scan.problems())
     notes: list[str] = []
     upstream = vendored(manifest) if manifest else {}
     entry_points = set(routed_names(skills / "index.md")) | GATES
@@ -165,9 +237,7 @@ def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[s
     for name in dict.fromkeys(routed_names(skills / "index.md")):
         if not (skills / name / "SKILL.md").exists():
             findings.append(f"ROW-CANONICAL-MISSING {name}: index.md routes to a skill that is not in skills/")
-    for d in sorted(skills.iterdir()):
-        if d.name in SKIP_DIRS or d.is_symlink() or not d.is_dir():
-            continue
+    for d in scan.dirs:
         f = d / "SKILL.md"
         if not f.exists():
             continue
@@ -235,8 +305,83 @@ def selftest() -> int:
         if not any(g.startswith("ROW-CANONICAL-MISSING senior-harness:") for g in got):
             print("SELFTEST FAIL: a router row naming the retired senior-harness was not failed\n" + "\n".join(got))
             return 1
-        print("SELFTEST OK: 4 planted offenders fired, the clean skill did not, the vendored one was noted not failed")
-        return 0
+    bad = soft_selftest()
+    if bad:
+        print("SELFTEST FAIL: " + "; ".join(bad))
+        return 1
+    if skill_scan.self_test():
+        return 1
+    print("SELFTEST OK: 4 planted offenders fired, the clean skill did not, the vendored one was noted not failed, "
+          "soft caps and the skip policy behave")
+    return 0
+
+
+def soft_selftest() -> list[str]:
+    """Literal lengths, never the checker's own counting, so a boundary cannot drift with the code."""
+    bad: list[str] = []
+
+    def skill(root: Path, name: str, desc_len: int, total_lines: int, trailing_newline: bool = True) -> None:
+        (root / name).mkdir()
+        head = ["---", f"name: {name}", "description: " + "a" * desc_len, "---"]
+        text = "\n".join(head + ["x"] * (total_lines - len(head)))
+        (root / name / "SKILL.md").write_text(text + ("\n" if trailing_newline else ""), encoding="utf-8")
+
+    def over(rows: list[dict]) -> list[str]:
+        return sorted(r["name"] for r in rows)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        skill(root, "c600", 600, 10)
+        skill(root, "c601", 601, 10)
+        skill(root, "l200", 10, 200)
+        skill(root, "l201", 10, 201)
+        skill(root, "l200-nonl", 10, 200, trailing_newline=False)
+        scan = scan_skills(root)
+        rows = soft_overages(scan, {})
+        if over(rows) != ["c601", "l201"]:
+            bad.append(f"boundaries: 600 chars and 200 lines must pass, 601 and 201 must warn; got {over(rows)}")
+        findings, _ = check(root, None, scan)
+        if findings:
+            bad.append(f"a soft-cap overage must not fail the run, got {findings}")
+        out, _, fails = soft_report(rows, {"c601": "kept on purpose"}, {})
+        if any("c601" in line for line in out if line.startswith("SOFT-CAP")) or fails:
+            bad.append("an exception must suppress its warning")
+        if "1 excepted" not in out[-1]:
+            bad.append(f"the summary must count the excepted skill, got {out[-1]!r}")
+        _, _, fails = soft_report(rows, {"gone": "no longer over"}, {})
+        if not any(f.startswith("SOFT-CAP-EXCEPTION-STALE gone") for f in fails):
+            bad.append("a stale exception must be reported")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for i in range(12):
+            skill(root, f"over-{i:02d}", 700, 10)
+        rows = soft_overages(scan_skills(root), {})
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_STEP_SUMMARY": "x"}
+        out, summary, _ = soft_report(rows, {}, env)
+        annotations = [line for line in out if line.startswith("::warning")]
+        if len(annotations) != ANNOTATION_LIMIT or "3 more over soft cap" not in annotations[-1]:
+            bad.append(f"12 overages must give exactly {ANNOTATION_LIMIT} annotations ending in a count, got {len(annotations)}")
+        if len(summary) != 2 + 12 or "12 over" not in out[-1]:
+            bad.append("the step summary must list every overage and the count line must say 12")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for n in ("aaa-link", "zzz-bad"):
+            (root / n).mkdir()
+        (root / "zzz-bad" / "SKILL.md").write_text("---\nname: zzz-bad\n---\n", encoding="utf-8")
+        denied = PermissionError(13, "Access is denied", None, 5)
+
+        def isdir_fault(p):
+            if Path(p).name == "aaa-link":
+                raise denied
+            return skill_scan._is_dir(p)
+
+        scan = skill_scan.scan_top(root, {"aaa-link"}, islink=lambda p: Path(p).name == "aaa-link", isdir=isdir_fault)
+        findings, _ = check(root, None, scan)
+        if not any(f.startswith("EMPTY-DESCRIPTION zzz-bad") for f in findings):
+            bad.append("a fault on the first entry stopped the scan; the violation after it was lost")
+        if scan.summary() != "checked=1 skipped=1 failed=0":
+            bad.append(f"skip accounting wrong: {scan.summary()}")
+    return bad
 
 
 def main() -> int:
@@ -244,11 +389,20 @@ def main() -> int:
         return selftest()
     repo = Path(__file__).resolve().parent.parent
     root = Path(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else repo / "skills"
-    findings, notes = check(root, repo / "scripts" / "vendored-skills.txt")
-    total = sum(1 for d in root.iterdir() if d.is_dir() and not d.is_symlink() and (d / "SKILL.md").exists())
-    for line in findings + notes:
+    manifest = repo / "scripts" / "vendored-skills.txt"
+    scan = scan_skills(root, manifest)
+    findings, notes = check(root, manifest, scan)
+    total = sum(1 for d in scan.dirs if (d / "SKILL.md").exists())
+    exceptions = read_exceptions(repo / "scripts" / "skill-soft-cap-exceptions.txt")
+    out, summary, stale = soft_report(soft_overages(scan, vendored(manifest)), exceptions, dict(os.environ))
+    findings += stale
+    for line in scan.skipped + findings + notes + out:
         print(line)
+    if summary and os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+            fh.write("\n".join(summary) + "\n")
     print(f"{total} skills checked, {len(findings)} listing defect(s), {len(notes)} vendored over cap (upstream's to fix)")
+    print(scan.summary())
     return 1 if findings else 0
 
 

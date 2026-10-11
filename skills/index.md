@@ -1,6 +1,6 @@
 ---
 type: skill-index
-updated: 2026-09-24
+updated: 2026-10-11
 ---
 
 # Skills Index — Pure-Doc Router
@@ -24,7 +24,7 @@ Always loaded; keep ≤60 lines. Intent → canonical entry point; the entry poi
 | "help me decide" / "Board review" / "go or no-go" · "/pantheon" / "what would the greats say" | `ceo-board` · `pantheon` |
 | "security review" / "review this PR" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill me" / "stress-test this plan" · "ubiquitous language" / "what's the right term" | `grill-me` · `grill-with-docs` |
-| "/senior-harness" / full-system overhaul / false-green evidence · /goal hook repeats "Condition unsatisfied" | `senior-harness` · `goal-circuit-breaker` |
+| "/senior-harness" / full-system overhaul / false-green evidence · /goal hook repeats "Condition unsatisfied" | `senior-harness-control` · `goal-circuit-breaker` |
 | "/new-feature" / starting any feature, fix or task — worktree off `origin/main` | `new-feature` |
 | "/session-handoff" / "hand off this session" / before stopping · "/resume-from-handoff" | `session-handoff` · `resume-from-handoff` |
 | "/unslop" / before sending any text a person reads (commit, PR body, doc, reply) | `unslop` |

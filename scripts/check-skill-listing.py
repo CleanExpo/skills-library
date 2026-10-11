@@ -262,7 +262,7 @@ def selftest() -> int:
 
         def mk(name: str, fm: str) -> None:
             (skills / name).mkdir()
-            (skills / name / "SKILL.md").write_text(fm + "\n# body\n")
+            (skills / name / "SKILL.md").write_text(fm + "\n# body\n", encoding="utf-8")
 
         mk("good", "---\nname: good\ndescription: Short and fine.\n---")
         mk("blank", "---\nname: blank\ndescription:\n---")
@@ -281,9 +281,9 @@ def selftest() -> int:
             '| "u" | plain-name |\n'
             '"pipeless" | `ghost-pipe`\n'
             '|--- "sep-prefixed" | `ghost-sep` |\n'
-            '| Intent-looking data row | `ghost-intent` |\n')
+            '| Intent-looking data row | `ghost-intent` |\n', encoding="utf-8")
         manifest = skills / "vendored-skills.txt"
-        manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
+        manifest.write_text("vendor skills/long-vendored skills/long-vendored\n", encoding="utf-8")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
         want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-MALFORMED", "ROW-NO-SKILL"]

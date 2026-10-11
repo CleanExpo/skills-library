@@ -43,10 +43,6 @@ import tempfile
 from pathlib import Path
 
 CAP = 500
-# Routed skills whose one canonical home is another repo, linked in per machine and
-# gitignored here on purpose. senior-harness: founder ruling 26/08/2026, .gitignore records
-# why a tracked copy would run every tool call ungoverned. Noted, never failed.
-CANONICAL_ELSEWHERE = {"senior-harness": "Pi-Dev-Ops skills/senior-harness"}
 SKIP_DIRS = {"deprecated", "in-progress", "personal", "node_modules", ".git"}
 GATES = {
     "merge-gate", "task-completion-gate", "dead-checks", "supabase-write-gate",
@@ -167,9 +163,7 @@ def check(skills: Path, manifest: Path | None = None) -> tuple[list[str], list[s
     for row in unnamed_rows(skills / "index.md"):
         findings.append(f"ROW-NO-SKILL {row[:80]}: a router row or group names no skill in backticks")
     for name in dict.fromkeys(routed_names(skills / "index.md")):
-        if not (skills / name / "SKILL.md").exists() and name in CANONICAL_ELSEWHERE:
-            notes.append(f"CANONICAL-ELSEWHERE {name}: linked from {CANONICAL_ELSEWHERE[name]}, not tracked here")
-        elif not (skills / name / "SKILL.md").exists():
+        if not (skills / name / "SKILL.md").exists():
             findings.append(f"ROW-CANONICAL-MISSING {name}: index.md routes to a skill that is not in skills/")
     for d in sorted(skills.iterdir()):
         if d.name in SKIP_DIRS or d.is_symlink() or not d.is_dir():
@@ -222,7 +216,7 @@ def selftest() -> int:
         manifest.write_text("vendor skills/long-vendored skills/long-vendored\n")
         got, notes = check(skills, manifest)
         classes = sorted(g.split(" ")[0] for g in got)
-        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-MALFORMED", "ROW-NO-SKILL"]
+        want = ["EMPTY-DESCRIPTION", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "ENTRY-POINT-OVER-CAP", "NAME-MISMATCH", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-CANONICAL-MISSING", "ROW-MALFORMED", "ROW-MALFORMED", "ROW-NO-SKILL"]
         if classes != want:
             print(f"SELFTEST FAIL: expected {want}, got {classes}\n" + "\n".join(got))
             return 1
@@ -235,8 +229,11 @@ def selftest() -> int:
         if any("good" in g for g in got):
             print("SELFTEST FAIL: the clean skill was flagged")
             return 1
-        if sorted(n.split(" ")[1].rstrip(":") for n in notes) != ["long-vendored", "senior-harness"]:
-            print(f"SELFTEST FAIL: expected notes for long-vendored and senior-harness only, got {notes}")
+        if sorted(n.split(" ")[1].rstrip(":") for n in notes) != ["long-vendored"]:
+            print(f"SELFTEST FAIL: expected a note for long-vendored only, got {notes}")
+            return 1
+        if not any(g.startswith("ROW-CANONICAL-MISSING senior-harness:") for g in got):
+            print("SELFTEST FAIL: a router row naming the retired senior-harness was not failed\n" + "\n".join(got))
             return 1
         print("SELFTEST OK: 4 planted offenders fired, the clean skill did not, the vendored one was noted not failed")
         return 0

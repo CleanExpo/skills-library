@@ -3,9 +3,12 @@
 `docker rm -f` without `-v` skips the `--rm` auto-cleanup, so every postgres
 service left its ~86 MB data volume behind: 584 orphans, ~50 GB, on the MacBook.
 """
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -26,6 +29,118 @@ class StopServicesTests(unittest.TestCase):
         with mock.patch.object(mirror.subprocess, "run") as run:
             mirror.stop_services([])
         run.assert_not_called()
+
+
+class BusyHostPortTests(unittest.TestCase):
+    """15/10/2026: Homebrew postgres held 127.0.0.1:5432, so `localhost:5432` steps reached it."""
+
+    def _start(self, busy):
+        ctx = mock.Mock(port_map={}, sub=lambda v: v)
+        job = {"services": {"postgres": {"image": "postgres:16", "ports": ["5432:5432"]}}}
+        ok = mock.Mock(returncode=0, stdout="healthy")
+        with mock.patch.object(mirror, "loopback_port_free", return_value=not busy), \
+             mock.patch.object(mirror, "free_port", return_value=55432), \
+             mock.patch.object(mirror.subprocess, "run", return_value=ok) as run:
+            mirror.start_services("e2e", job, ctx)
+        return ctx, run.call_args_list[0].args[0]
+
+    def test_busy_port_moves_service_and_rewrites_urls(self):
+        ctx, args = self._start(busy=True)
+        self.assertIn("55432:5432", args)
+        self.assertEqual(ctx.port_map, {5432: 55432})
+        url = "postgresql://e2e:e2e@localhost:5432/nrpg_e2e"
+        self.assertEqual(mirror.remap_ports(url, ctx.port_map), "postgresql://e2e:e2e@localhost:55432/nrpg_e2e")
+        self.assertEqual(mirror.remap_ports("localhost:54321", ctx.port_map), "localhost:54321")
+
+    def test_free_port_is_published_as_written(self):
+        ctx, args = self._start(busy=False)
+        self.assertIn("5432:5432", args)
+        self.assertEqual(ctx.port_map, {})
+
+
+class ArtifactPairTests(unittest.TestCase):
+    """15/10/2026: upload/download-artifact were skipped as setup, so DR-NRPG's smoke-tests job
+    ran `next start` with no build. The pair is emulated through a per-run store."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="artifact-test-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        store = Path(tempfile.mkdtemp(prefix="artifact-store-"))
+        self.addCleanup(shutil.rmtree, store, True)
+        self.ctx = SimpleNamespace(artifact_store=store, sub=lambda v: v, condition=lambda c: True,
+                                   job_failed=False)
+
+    def _step(self, action, **with_):
+        return {"uses": f"actions/{action}@v4", "with": with_}
+
+    def _upload_next(self):
+        (self.root / "apps/web/.next/server").mkdir(parents=True)
+        (self.root / "apps/web/.next/BUILD_ID").write_text("abc")
+        (self.root / "apps/web/.next/server/page.js").write_text("js")
+        return mirror.emulate_artifact_step(
+            self._step("upload-artifact", name="build", path="apps/web/.next"), "ci.yml", self.root, self.ctx)
+
+    def test_download_restores_what_an_earlier_job_uploaded(self):
+        self.assertEqual(self._upload_next()[0], "PASS")
+        shutil.rmtree(self.root / "apps/web/.next")
+        status, _ = mirror.emulate_artifact_step(
+            self._step("download-artifact", name="build", path="apps/web/.next"), "ci.yml", self.root, self.ctx)
+        self.assertEqual(status, "PASS")
+        self.assertEqual((self.root / "apps/web/.next/BUILD_ID").read_text(), "abc")
+        self.assertEqual((self.root / "apps/web/.next/server/page.js").read_text(), "js")
+
+    def test_download_of_an_artifact_nobody_uploaded_fails(self):
+        self._upload_next()
+        with self.assertRaises(mirror.Unrunnable) as cm:
+            mirror.emulate_artifact_step(
+                self._step("download-artifact", name="other", path="x"), "ci.yml", self.root, self.ctx)
+        self.assertIn("other", str(cm.exception))
+
+    def test_artifact_steps_in_a_job_are_run_not_skipped_as_setup(self):
+        results = []
+        record = lambda name, status, detail="", secs=0.0: results.append((name, status))
+        job = {"steps": [self._step("upload-artifact", name="build", path="apps/web/.next"),
+                         self._step("download-artifact", name="missing", path="y")]}
+        (self.root / "apps/web/.next").mkdir(parents=True)
+        (self.root / "apps/web/.next/BUILD_ID").write_text("abc")
+        mirror.run_steps("ci.yml", {}, "build", job, self.root, self.ctx, [], {}, {}, 60, record)
+        self.assertEqual([s for _, s in results], ["PASS", "FAIL"])
+
+
+class FastScratchTests(unittest.TestCase):
+    """15/10/2026: per-job HOME and browser copy landed on the slow USB disk; the Mini's
+    release work belongs on the SSD when it is mounted."""
+
+    def setUp(self):
+        self.vol = Path(tempfile.mkdtemp(prefix="fake-ssd-"))
+        self.addCleanup(shutil.rmtree, self.vol, True)
+
+    def test_scratch_is_on_the_ssd_when_mounted(self):
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
+             mock.patch.object(mirror.os.path, "ismount", return_value=True):
+            got = mirror.fast_scratch_root()
+        self.assertEqual(got, str(self.vol / "hot" / "ci-mirror-tmp"))
+        self.assertTrue(Path(got).is_dir())
+
+    def test_scratch_falls_back_when_the_ssd_is_absent(self):
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
+             mock.patch.object(mirror.os.path, "ismount", return_value=False):
+            self.assertIsNone(mirror.fast_scratch_root())
+
+    def test_the_mini_prefers_the_ssd_to_the_storage_unit(self):
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
+            self.assertEqual(mirror.scratch_root({"TMPDIR": "/Volumes/Storage Unit/ccw-agent/tmp"}),
+                             str(self.vol / "hot" / "ci-mirror-tmp"))
+
+    def test_job_home_lives_on_the_ssd(self):
+        ctx = SimpleNamespace(values={"github.sha": "a" * 40, "github.base_ref": "main",
+                                      "github.head_ref": "b", "runner.temp": "/tmp",
+                                      "github.repository": "o/r", "github.actor": "x",
+                                      "github.ref": "refs/pull/0/merge"})
+        self.addCleanup(mirror.discard_scratch)
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
+            env = mirror.base_env(self.vol, ctx, {})
+        self.assertEqual(Path(env["HOME"]).parent, self.vol / "hot" / "ci-mirror-tmp")
 
 
 if __name__ == "__main__":

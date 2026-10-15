@@ -8,6 +8,12 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
+
+def tearDownModule():
+    # every Ctx and job HOME made here is a registered scratch dir (12/10/2026)
+    mirror.discard_scratch()
+
+
 EXEMPT_DIR = SCRIPTS.parent / "ci-mirror-exempt"
 
 
@@ -270,6 +276,7 @@ class NestedLockTests(unittest.TestCase):
         home = Path(tempfile.mkdtemp())
         state = home / ".local" / "state" / "pr-release-gate" / "ci-mirror"
         state.mkdir(parents=True)
+        (state / ".last-sweep").touch()  # a run that just swept: this one must not touch real temp dirs
         held = open(state / ".mirror.lock", "w")
         fcntl.flock(held, fcntl.LOCK_EX)  # the parent run
         import yaml  # a fake HOME hides user site-packages, so hand the child yaml's path

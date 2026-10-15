@@ -13,6 +13,12 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
+
+def tearDownModule():
+    # every Ctx and job HOME made here is a registered scratch dir (12/10/2026)
+    mirror.discard_scratch()
+
+
 CTX = SimpleNamespace(sub=lambda text: text)
 
 
@@ -103,7 +109,9 @@ class DiskFloorTests(unittest.TestCase):
                 pass  # a real mirror holds it: the lock is busy either way, which is the point
             with tempfile.TemporaryDirectory() as raw:
                 out = Path(raw) / "report.json"
-                env = {**os.environ, "PR_RELEASE_GATE_MIN_FREE_GB": "1e12"}
+                # real HOME: no stale sweep of this machine's temp dirs inside a 60 s test
+                env = {**os.environ, "PR_RELEASE_GATE_MIN_FREE_GB": "1e12",
+                       "CI_MIRROR_STALE_HOURS": "0"}
                 env.pop("CI_MIRROR_NESTED", None)
                 proc = subprocess.run(
                     [sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", raw,

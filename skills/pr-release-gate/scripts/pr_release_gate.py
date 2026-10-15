@@ -1570,6 +1570,8 @@ def hook() -> int:
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
         status = verify_receipt()
+        if status == 0 and any(a in ("create", "ready") for a in gh_actions):
+            status = publish_if_required(target)
         if status == 0 and "create" in gh_actions:
             problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=target), str(target))
             if problems:
@@ -1607,6 +1609,9 @@ def pr_create(args) -> int:
         return rc
     try:
         ensure_branch_not_reused(root)
+        rc = publish_if_required(root)
+        if rc != 0:
+            return rc
         problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=root), str(root))
         if problems:
             raise ValueError("PR create refused until GitHub itself has run this exact head "
@@ -1653,6 +1658,225 @@ def origin_upstream_branch(root: Path, branch: str) -> str:
     if remote == "origin" and merge.startswith("refs/heads/") and merge != "refs/heads/":
         return merge[len("refs/heads/"):]
     return branch
+
+
+def publication_environment() -> None:
+    redirected = [n for n in os.environ if
+                  (n.startswith("GIT_") and n not in ATTEST_ALLOWED_GIT_VARS) or n in ("GH_HOST", "GH_REPO")]
+    if redirected:
+        raise ValueError("publication target is redirected by " + ", ".join(sorted(redirected)))
+
+
+def _publication_api(path: str, root: Path) -> object:
+    """Read only github.com; never let gh's default repository/host choose policy."""
+    cp = subprocess.run(["gh", "api", path, "--hostname", "github.com"],
+                        cwd=root, text=True, capture_output=True)
+    if cp.returncode:
+        # GitHub distinguishes an unprotected branch from an inaccessible repository.
+        # A generic 404/403 is not evidence that no required checks exist.
+        if path.endswith("/protection/required_status_checks"):
+            try:
+                body = json.loads(cp.stdout)
+            except (ValueError, TypeError):
+                body = {}
+            if body.get("message") == "Branch not protected":
+                return {"contexts": [], "checks": []}
+        raise ValueError(f"could not read publication prerequisite {path}: {cp.stderr.strip()[:200]}")
+    return json.loads(cp.stdout)
+
+
+def publication_identity(root: Path) -> tuple[str, str, str, str, str]:
+    _, head, base = repo_state(root)
+    if not clean(root):
+        raise ValueError("publication requires a clean worktree")
+    repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+    branch = origin_upstream_branch(root, run_git("symbolic-ref", "--short", "HEAD", cwd=root))
+    remote = _publication_api(f"repos/{repo}/branches/{quote(branch, safe='')}", root)
+    if not isinstance(remote, dict) or remote.get("commit", {}).get("sha") != head:
+        raise ValueError(f"{repo} branch {branch} is not the exact local head; push the verified candidate first")
+    main = _publication_api(f"repos/{repo}/branches/main", root)
+    main_tip = main.get("commit", {}).get("sha") if isinstance(main, dict) else None
+    if not isinstance(main_tip, str) or not re.fullmatch(r"[0-9a-f]{40}", main_tip):
+        raise ValueError("could not establish current GitHub main tip")
+    # base binds the reviewed merge-base, not main's moving tip. Pin the live tip
+    # only for drift during this publication attempt; unrelated prior merges are valid.
+    return repo, branch, head, base, main_tip
+
+
+def publication_policy(root: Path, repo: str) -> tuple[list[tuple[str, int | None]], str]:
+    """Union of classic branch protection and effective repository/organisation rules."""
+    classic = _publication_api(f"repos/{repo}/branches/main/protection/required_status_checks", root)
+    if not isinstance(classic, dict) or not isinstance(classic.get("contexts"), list) or not isinstance(classic.get("checks"), list):
+        raise ValueError("malformed required status-check policy")
+    checks = list(classic["checks"])
+    known = {c.get("context") for c in checks if isinstance(c, dict)}
+    for context in classic["contexts"]:
+        if context not in known:
+            checks.append({"context": context, "app_id": None})
+    all_rules = []
+    for page in range(1, 21):
+        rules = _publication_api(f"repos/{repo}/rules/branches/main?per_page=100&page={page}", root)
+        if not isinstance(rules, list):
+            raise ValueError("malformed effective branch rules")
+        all_rules.extend(rules)
+        for rule in rules:
+            if not isinstance(rule, dict) or not isinstance(rule.get("type"), str):
+                raise ValueError("malformed effective branch rule")
+            if rule["type"] == "required_status_checks":
+                required = rule.get("parameters", {}).get("required_status_checks")
+                if not isinstance(required, list):
+                    raise ValueError("malformed ruleset required status checks")
+                checks.extend({"context": c.get("context"), "app_id": c.get("integration_id")}
+                              for c in required if isinstance(c, dict))
+                if any(not isinstance(c, dict) for c in required):
+                    raise ValueError("malformed ruleset check")
+        if len(rules) < 100:
+            break
+    else:
+        raise ValueError("effective branch policy exceeds 20 pages; refusing partial policy")
+    normalized = set()
+    for check in checks:
+        if not isinstance(check, dict) or not isinstance(check.get("context"), str) or not check["context"]:
+            raise ValueError("malformed required check context")
+        app = check.get("app_id")
+        if app is not None and (type(app) is not int or app == 0 or app < -1):
+            raise ValueError("malformed required check publisher binding")
+        normalized.add((check["context"], None if app == -1 else app))
+    fingerprint = hashlib.sha256(canonical({"classic": classic, "rules": all_rules})).hexdigest()
+    return sorted(normalized, key=lambda c: (c[0], c[1] or -1)), fingerprint
+
+
+def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], list[dict]]:
+    runs, statuses = [], []
+    seen = set()
+    total = None
+    for page in range(1, 21):
+        body = _publication_api(f"repos/{repo}/commits/{head}/check-runs?filter=latest&per_page=100&page={page}", root)
+        if not isinstance(body, dict) or type(body.get("total_count")) is not int or not isinstance(body.get("check_runs"), list):
+            raise ValueError("malformed check-run page")
+        if total is not None and total != body["total_count"]:
+            raise ValueError("check-run pagination changed during observation; retry")
+        total = body["total_count"]
+        batch = body["check_runs"]
+        for run in batch:
+            if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] in seen or run.get("head_sha") != head:
+                raise ValueError("partial, duplicate or wrong-head check-run page")
+            seen.add(run["id"])
+            runs.append(run)
+        if len(runs) == total:
+            break
+        if not batch or len(runs) > total:
+            raise ValueError("partial check-run pagination")
+    else:
+        raise ValueError("check runs exceed 20 pages; refusing partial checks")
+    seen = set()
+    for page in range(1, 21):
+        batch = _publication_api(f"repos/{repo}/commits/{head}/statuses?per_page=100&page={page}", root)
+        if not isinstance(batch, list):
+            raise ValueError("malformed classic status page")
+        for status in batch:
+            if not isinstance(status, dict) or type(status.get("id")) is not int or status["id"] in seen or not isinstance(status.get("context"), str):
+                raise ValueError("partial or duplicate classic status page")
+            seen.add(status["id"])
+            statuses.append(status)
+        if len(batch) < 100:
+            break
+    else:
+        raise ValueError("statuses exceed 20 pages; refusing partial statuses")
+    return runs, statuses
+
+
+def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
+    for context, app in policy:
+        matching = [r for r in runs if r.get("name") == context and
+                    (app is None or (r.get("app") or {}).get("id") == app)]
+        if context != RECEIPT_STATUS_CONTEXT:
+            # Both a check and a classic status bearing the required name must pass.
+            latest = next((s for s in statuses if s["context"] == context), None)
+            if latest is not None and latest.get("state") != "success":
+                raise ValueError(f"required status {context}: {latest.get('state') or 'unknown'}")
+            if not matching and (latest is None or app is not None):
+                raise ValueError(f"required check {context}: absent or wrong publisher")
+        # Only our classic status is produced later. Any observed same-name check
+        # still has to pass, including checks introduced during the POST/readback.
+        for run in matching:
+            if run.get("status") != "completed" or run.get("conclusion") != "success":
+                raise ValueError(f"required check {context}: {run.get('conclusion') or run.get('status') or 'unknown'}")
+    advisory = [r.get("name", "?") for r in runs if
+                r.get("name") not in {p[0] for p in policy} and r.get("conclusion") not in ("success",)]
+    if advisory:
+        sys.stderr.write("Publication advisory checks (not required by policy): " + ", ".join(advisory) + "\n")
+
+
+def published_status(statuses: list, receipt: dict, actor: int) -> bool:
+    latest = next((s for s in statuses if s["context"] == RECEIPT_STATUS_CONTEXT), None)
+    description = f"PASS reviewer={receipt['reviewer_agent']} review={receipt['review_report_sha256'][:12]}"
+    return bool(latest and latest.get("state") == "success" and
+                (latest.get("creator") or {}).get("id") == actor and latest.get("description") == description)
+
+
+def publish(args) -> int:
+    """Resume the already-pushed, signed candidate; never push, issue or merge."""
+    root = Path(args.repo_path).expanduser().resolve()
+    try:
+        publication_environment()
+        validated: dict = {}
+        rc = verify_receipt(root, rerun_tests=False, validated=validated)
+        if rc:
+            return rc
+        receipt = validated.get("receipt")
+        if not receipt:
+            raise ValueError("no authenticated receipt to publish")
+        identity = publication_identity(root)
+        repo, _, head, base, _ = identity
+        if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
+            raise ValueError("candidate changed after receipt verification")
+        policy = publication_policy(root, repo)
+        actor = _publication_api("user", root)
+        if not isinstance(actor, dict) or type(actor.get("id")) is not int:
+            raise ValueError("could not establish authenticated status publisher")
+        # A classic status cannot satisfy a required GitHub App binding.
+        if any(c == RECEIPT_STATUS_CONTEXT and app is not None for c, app in policy[0]):
+            raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
+        runs, statuses = publication_checks(root, repo, head)
+        publication_prerequisites(policy[0], runs, statuses)
+        if publication_identity(root) != identity or publication_policy(root, repo) != policy:
+            raise ValueError("publication identity or required-check policy changed; retry")
+        # Re-observe checks as well: a rerun or newer failure must supersede old success.
+        runs, statuses = publication_checks(root, repo, head)
+        publication_prerequisites(policy[0], runs, statuses)
+        revalidated: dict = {}
+        if verify_receipt(root, rerun_tests=False, validated=revalidated) != 0 or revalidated.get("receipt") != receipt:
+            raise ValueError("authenticated receipt changed before publication")
+        if publication_identity(root) != identity or publication_policy(root, repo) != policy:
+            raise ValueError("publication identity or policy changed before attestation")
+        if not published_status(statuses, receipt, actor["id"]):
+            rc = attest(argparse.Namespace(repo_path=str(root)))
+        else:
+            rc = 0
+        # The POST's exit alone is never success, including a lost acknowledgement.
+        runs, statuses = publication_checks(root, repo, head)
+        publication_prerequisites(policy[0], runs, statuses)
+        if publication_identity(root) != identity or publication_policy(root, repo) != policy:
+            raise ValueError("publication identity or policy drifted during attestation")
+        if not published_status(statuses, receipt, actor["id"]):
+            raise ValueError(f"attestation has no latest trusted success readback (attest exit {rc})")
+        final: dict = {}
+        if verify_receipt(root, rerun_tests=False, validated=final) != 0 or final.get("receipt") != receipt:
+            raise ValueError("authenticated receipt changed during publication readback")
+        print(f"PR_RELEASE_GATE_PUBLISHED repo={repo} head={head} context={RECEIPT_STATUS_CONTEXT}")
+        return 0
+    except Exception as exc:
+        sys.stderr.write(f"PR release publication BLOCKED: {exc}\n")
+        return 2
+
+
+def publish_if_required(root: Path) -> int:
+    publication_environment()
+    repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+    if any(context == RECEIPT_STATUS_CONTEXT for context, _ in publication_policy(root, repo)[0]):
+        return publish(argparse.Namespace(repo_path=str(root)))
+    return 0
 
 
 def attest(args) -> int:
@@ -1757,6 +1981,8 @@ def main() -> int:
     create_parser.add_argument("--body-file", required=True)
     attest_parser = sub.add_parser("attest")
     attest_parser.add_argument("--repo-path", required=True)
+    publish_parser = sub.add_parser("publish")
+    publish_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()
     if args.action == "issue":
         return issue(args)
@@ -1769,6 +1995,8 @@ def main() -> int:
         return pr_create(args)
     if args.action == "attest":
         return attest(args)
+    if args.action == "publish":
+        return publish(args)
     return hook()
 
 

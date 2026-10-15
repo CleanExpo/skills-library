@@ -87,6 +87,10 @@ def install(home, *, reachable=True):
     env = dict(os.environ)
     env.update({
         "HOME": home,
+        # Windows Path.home() reads USERPROFILE, not HOME. Without this the installer
+        # wrote the REAL settings.json (15/10/2026: an unquoted phone-gate entry that
+        # blocked every tool call in the session).
+        "USERPROFILE": home,
         "PICEO_ALLOW_LOCAL_BACKEND": "1",
         "TAO_PASSWORD": "stub",
         # An unreachable backend is a CLOSED port, not a missing variable: the

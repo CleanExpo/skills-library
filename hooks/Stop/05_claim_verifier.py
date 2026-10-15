@@ -446,6 +446,30 @@ def path_exists(p):
     return os.path.exists(q)
 
 
+FLEET_NODES = ("macmini", "macbook")
+
+
+def remote_path_exists(p):
+    """True only when a fleet node answers `test -e <p>` with exit 0.
+
+    Only POSIX home or volume paths are asked about, so a Windows path is never sent.
+    BatchMode and a short timeout keep a down node from stalling the Stop hook; an
+    unreachable node is "not found", so the claim still fails closed.
+    """
+    if not re.match(r"^(~/|/Users/|/Volumes/)", p) or "'" in p:
+        return False
+    for node in FLEET_NODES:
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
+                                f"test -e {p[:2] + chr(39) + p[2:] + chr(39) if p.startswith('~/') else chr(39) + p + chr(39)}"],
+                               capture_output=True, timeout=12)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            return True
+    return False
+
+
 def read_turn(path):
     """Entries after the last real user message. Mirrors 04's parser deliberately."""
     turn = []
@@ -499,15 +523,26 @@ def main():
     try:
         turn = read_turn(tpath)
         tool_results, tool_uses = [], 0
+        remote_cmd_ids, remote_blob = set(), []
         for e in turn:
             if e.get("type") == "assistant":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_use":
                         tool_uses += 1
+                        cmd = str((c.get("input") or {}).get("command", ""))
+                        if re.search(r"\bgh api\b|\bssh\b", cmd):
+                            remote_cmd_ids.add(c.get("id"))
             elif e.get("type") == "user":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_result":
-                        tool_results.append(json.dumps(c.get("content", ""))[:20000])
+                        txt = json.dumps(c.get("content", ""))[:20000]
+                        tool_results.append(txt)
+                        # 2026-10-12: a commit that lives only on GitHub or a fleet node is settled by
+                        # the lookup's own output (`gh api .../commits/<sha>` printing that sha), not
+                        # by a clone on this disk. A 404 or error output never counts.
+                        if c.get("tool_use_id") in remote_cmd_ids and not re.search(
+                                r"Not Found|HTTP 4\d\d|No commit found|fatal:|\"is_error\"", txt):
+                            remote_blob.append(txt)
         if not final_text:
             return
 
@@ -520,6 +555,8 @@ def main():
                 continue          # class 6 - hex token with nothing calling it a commit
             if NEGATED.search(clause):
                 continue          # class 7 - the reply already says it does not exist
+            if len(sha) == 40 and any(sha in b for b in remote_blob):
+                continue          # resolved by a remote lookup this turn (gh api / ssh), see above
             if not sha_resolves(sha, named_repos):
                 failures.append(
                     f"commit `{sha}` does not resolve in any repo on this machine "
@@ -542,6 +579,16 @@ def main():
             if path_exists(p):
                 continue
             norm = p.replace("\\", "/").lstrip("./")
+            # 2026-10-12: `~/rel/x.md` cited after `ssh macmini 'ls ~/rel/x.md'` is a claim about
+            # the REMOTE home. The tool output holds its absolute POSIX path; that is the evidence.
+            if p.startswith("~/") and re.search(
+                    r"(?:/Users|/home)/[^\s/]+/" + re.escape(p[2:]) + r"(?![\w./-])", tool_blob):
+                continue
+            # 2026-10-15: a path the reply places on the Mac Mini or MacBook was reported
+            # "does not exist on disk" because only THIS disk was searched. Ask the fleet
+            # node directly; only a zero exit from `test -e` there counts as evidence.
+            if remote_path_exists(p):
+                continue
             # An absolute path in the tool output ending with the cited relative path
             # is the same file. Confirm on disk; never trust the transcript alone.
             seen = False

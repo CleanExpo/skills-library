@@ -73,6 +73,14 @@ if [ -f "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py" ]; the
     echo "note: pr-release-gate install skipped (see message above)"
 fi
 
+# Keep-working Stop hook (CLAUDE.md section 7, founder-authorised 15/10/2026): when a
+# session tries to end while the Live Desk still lists open work, it is sent back to work.
+# Marker-gated (~/.claude/state/keep-working.on), capped at 3 blocks in a row, fail-open.
+if [ -f "$DEST/skills/keep-working/install/install_keep_working.py" ]; then
+  python3 "$DEST/skills/keep-working/install/install_keep_working.py" || \
+    echo "note: keep-working hook install skipped (see message above)"
+fi
+
 # Supabase MCP write gate — the estate's review sequence hangs off Bash and git, so
 # an MCP tool call reaches production without touching any of it. On 2026-07-28 an
 # agent created a table in RestoreAssist prod through apply_migration with no branch,

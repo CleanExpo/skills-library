@@ -30,6 +30,13 @@ REAL_CLEAN = gate.clean
 
 class PublishTests(unittest.TestCase):
     def setUp(self):
+        # Match AttestTests: inherited Git-hook targeting variables belong to the
+        # harness, while explicit redirect tests below must still exercise refusal.
+        ambient = {k: v for k, v in os.environ.items()
+                   if (k.startswith("GIT_") and k not in ("GIT_EDITOR", "GIT_PAGER")) or k in ("GH_HOST", "GH_REPO")}
+        for k in ambient:
+            del os.environ[k]
+        self.addCleanup(os.environ.update, ambient)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name).resolve()
@@ -312,7 +319,8 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.posts, 0)
 
     def test_handoff_environment_redirects_refuse_before_policy_or_git_reads(self):
-        for name in ("GIT_DIR", "GIT_CONFIG_COUNT", "GH_HOST", "GH_REPO"):
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_EXEC_PATH",
+                     "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GH_HOST", "GH_REPO"):
             with mock.patch.dict(os.environ, {name: "redirected"}), \
                     mock.patch.object(gate, "run_git") as git, \
                     mock.patch.object(gate, "_publication_api") as api:

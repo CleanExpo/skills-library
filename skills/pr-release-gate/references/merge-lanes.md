@@ -1,5 +1,11 @@
 # Release lanes — who merges
 
+When required, the exact-head `nexus/release-receipt` status is published through
+`pr_release_gate.py publish --repo-path <worktree>` after the verified candidate is pushed.
+The controller validates policy and reads back the latest trusted status; it does not push,
+issue review evidence or merge. `pr-create` and create/ready hooks perform this handoff when
+required. Publication success alone does not satisfy the merge conditions below.
+
 The default lane stops for human merge. The sole founder-ratified exception is
 `UG-AUTONOMY-001` (24/07/2026) for **CleanExpo/Unite-Group, CARSI and RestoreAssist**. In those
 repositories only, an automatic merge controller may merge the exact reviewed PR head without

@@ -1,0 +1,520 @@
+"""Post-push publication must close the local-receipt/remote-status handoff."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace
+from pathlib import Path
+from datetime import datetime, timezone
+from unittest import mock
+
+spec = importlib.util.spec_from_file_location(
+    "gate_publish", Path(__file__).resolve().parents[1] / "scripts/pr_release_gate.py")
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+HEAD, BASE = "a" * 40, "b" * 40
+CONTEXT = "nexus/release-receipt"
+REAL_VERIFY = gate.verify_receipt
+REAL_REPO_STATE = gate.repo_state
+REAL_RUN_GIT = gate.run_git
+REAL_CLEAN = gate.clean
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self):
+        # Match AttestTests: inherited Git-hook targeting variables belong to the
+        # harness, while explicit redirect tests below must still exercise refusal.
+        ambient = {k: v for k, v in os.environ.items()
+                   if (k.startswith("GIT_") and k not in ("GIT_EDITOR", "GIT_PAGER")) or k in ("GH_HOST", "GH_REPO")}
+        for k in ambient:
+            del os.environ[k]
+        self.addCleanup(os.environ.update, ambient)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.original_cwd = os.getcwd()
+        self.addCleanup(os.chdir, self.original_cwd)
+        self.receipt = dict(head_sha=HEAD, base_sha=BASE, reviewer_agent="cursor",
+                            review_report_sha256="f" * 64)
+        self.requirements = [{"context": "tests", "app_id": 7},
+                             {"context": CONTEXT, "app_id": None}]
+        self.statuses = []
+        self.runs = [dict(id=1, name="tests", head_sha=HEAD, status="completed",
+                          conclusion="success", app={"id": 7, "slug": "github-actions"})]
+        self.posts = 0
+        self.head, self.remote, self.base = HEAD, HEAD, BASE
+        self.main_tip = BASE
+        self.branch = "feature/test"
+        self.api_calls = []
+        self.failure = None
+        self.strict = False
+        self.patch("repo_state", lambda root=None: (self.root, self.head, self.base))
+        self.patch("clean", lambda root: True)
+        self.patch("declares_exemption", lambda root: False)
+        self.patch("verify_receipt", self.verify)
+        self.patch("run_git", self.git)
+        self.patch("_publication_api", self.api, create=True)
+        self.patch("attest", self.attest)
+        self.patch("head_github_problems", lambda *a, **kw: [])
+
+    def patch(self, name, value, **kwargs):
+        patcher = mock.patch.object(gate, name, value, **kwargs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def git(self, *args, **kwargs):
+        if args == ("rev-parse", "HEAD"):
+            return self.head
+        if args[0] == "symbolic-ref":
+            return self.branch
+        if args[-1] == "remote.origin.url":
+            return "git@github.com:Owner/Repo.git"
+        raise RuntimeError("no upstream")
+
+    def verify(self, root=None, rerun_tests=True, validated=None):
+        if self.failure:
+            raise ValueError(self.failure)
+        if validated is not None:
+            validated["receipt"] = dict(self.receipt)
+        return 0
+
+    def api(self, path, root):
+        self.api_calls.append(path)
+        if path == "user":
+            return {"id": 42, "login": "publisher"}
+        if "/branches/feature%2Ftest" in path:
+            return {"commit": {"sha": self.remote}}
+        if path.endswith("/branches/main"):
+            return {"commit": {"sha": self.main_tip}}
+        if "/protection/required_status_checks" in path:
+            return {"strict": self.strict, "contexts": [x["context"] for x in self.requirements],
+                    "checks": list(self.requirements)}
+        if "/rules/branches/main" in path:
+            return []
+        if "/check-runs?" in path:
+            return {"total_count": len(self.runs), "check_runs": self.runs}
+        if "/statuses?" in path:
+            return self.statuses
+        raise AssertionError(path)
+
+    def attest(self, args):
+        self.posts += 1
+        self.statuses.insert(0, dict(id=self.posts, context=CONTEXT, state="success",
+                                    creator={"id": 42},
+                                    description="PASS reviewer=cursor review=" + self.receipt["review_report_sha256"][:12]))
+        return 0
+
+    def publish(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = gate.publish(argparse.Namespace(repo_path=str(self.root)))
+        self.output = out.getvalue() + err.getvalue()
+        return rc
+
+    def test_publish_then_resume_without_reposting_or_source_push(self):
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.posts, 1)
+        self.assertIn("PR_RELEASE_GATE_PUBLISHED", self.output)
+
+    def test_unrelated_real_main_advance_preserves_receipted_merge_base(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                                  text=True, capture_output=True).stdout.strip()
+        def commit(name):
+            (self.root / name).write_text(name)
+            git("add", name)
+            git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                "commit", "-qm", name)
+            return git("rev-parse", "HEAD")
+        git("init", "-q", "-b", "main")
+        self.base = commit("base.txt")
+        git("branch", self.branch)
+        self.main_tip = commit("unrelated.txt")
+        git("update-ref", "refs/remotes/origin/main", self.main_tip)
+        git("checkout", "-q", self.branch)
+        self.head = self.remote = commit("feature.txt")
+        git("config", "remote.origin.url", "git@github.com:Owner/Repo.git")
+        self.receipt.update(head_sha=self.head, base_sha=self.base)
+        self.runs[0]["head_sha"] = self.head
+        self.patch("run_git", REAL_RUN_GIT)
+        self.patch("repo_state", REAL_REPO_STATE)
+        self.patch("clean", REAL_CLEAN)
+        self.assertNotEqual(self.main_tip, self.base)
+        self.assertEqual(REAL_REPO_STATE(self.root)[2], self.base)
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.posts, 1)
+        # Changing the actual merge-base still invalidates the authenticated binding.
+        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "rebase", "-q", "main")
+        self.head = self.remote = git("rev-parse", "HEAD")
+        self.runs[0]["head_sha"] = self.head
+        self.assertNotEqual(REAL_REPO_STATE(self.root)[2], self.base)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 1)
+
+    def test_missing_review_or_invalid_receipt_never_writes(self):
+        for problem in ("missing independent review", "invalid signature", "stale receipt"):
+            self.failure = problem
+            self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_required_classic_status_with_null_app_binding_is_enforced(self):
+        self.requirements.append({"context": "external", "app_id": None})
+        self.assertEqual(self.publish(), 2)
+        self.statuses.append(dict(id=9, context="external", state="success", creator={"id": 99}))
+        self.assertEqual(self.publish(), 0, self.output)
+
+    def test_required_failure_pending_neutral_skipped_and_wrong_app_block(self):
+        for conclusion in ("failure", "neutral", "skipped", None):
+            self.runs[0]["conclusion"] = conclusion
+            self.assertEqual(self.publish(), 2)
+        self.runs[0]["conclusion"] = "success"
+        self.runs[0]["app"]["id"] = 8
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_only_exact_own_context_is_excluded(self):
+        self.requirements.append({"context": CONTEXT + "-other", "app_id": None})
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_own_named_check_failure_or_pending_blocks_new_and_resumed_publication(self):
+        for resumed in (False, True):
+            for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+                with self.subTest(resumed=resumed, state=state):
+                    self.statuses, self.posts = [], 0
+                    self.runs = self.runs[:1]
+                    if resumed:
+                        self.attest(None)
+                    before = self.posts
+                    self.runs.append(dict(id=9, name=CONTEXT, head_sha=HEAD, status=state,
+                                          conclusion=conclusion, app={"id": 99}))
+                    self.assertEqual(self.publish(), 2)
+                    self.assertEqual(self.posts, before)
+        self.runs[-1].update(status="completed", conclusion="success")
+        self.assertEqual(self.publish(), 0, self.output)
+
+    def test_own_named_check_introduced_during_attest_must_pass_final_readback(self):
+        for state, conclusion in (("completed", "failure"), ("in_progress", None)):
+            with self.subTest(state=state):
+                self.statuses, self.posts = [], 0
+                self.runs = self.runs[:1]
+                def introduce(args):
+                    self.attest(args)
+                    self.runs.append(dict(id=9, name=CONTEXT, head_sha=HEAD, status=state,
+                                          conclusion=conclusion, app={"id": 99}))
+                    return 0
+                with mock.patch.object(gate, "attest", introduce):
+                    self.assertEqual(self.publish(), 2)
+                    self.assertNotIn("PR_RELEASE_GATE_PUBLISHED", self.output)
+                self.assertEqual(self.posts, 1)
+
+    def test_partial_check_pages_and_status_pages_refuse(self):
+        original = self.api
+        def partial(path, root):
+            if "/check-runs?" in path:
+                return {"total_count": 2, "check_runs": self.runs if "page=1" in path else []}
+            return original(path, root)
+        self.patch("_publication_api", partial)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_failure_on_later_check_page_is_not_hidden(self):
+        first = self.runs + [dict(id=i, name="optional", head_sha=HEAD, status="completed",
+                                  conclusion="success", app={"id": 7}) for i in range(2, 101)]
+        last = [dict(id=101, name="tests", head_sha=HEAD, status="completed",
+                     conclusion="failure", app={"id": 7})]
+        original = self.api
+        def pages(path, root):
+            if "/check-runs?" in path:
+                return {"total_count": 101, "check_runs": first if path.endswith("page=1") else last}
+            return original(path, root)
+        self.patch("_publication_api", pages)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_strictness_policy_drift_refuses_before_attest(self):
+        original = self.api
+        def change(path, root):
+            result = original(path, root)
+            if "/check-runs?" in path:
+                self.strict = True
+            return result
+        self.patch("_publication_api", change)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_identity_and_policy_drift_before_attest_refuse(self):
+        original = self.api
+        for drift in ("head", "branch", "base", "remote", "main_tip", "policy"):
+            self.head, self.remote, self.base, self.branch = HEAD, HEAD, BASE, "feature/test"
+            self.main_tip = BASE
+            count = 0
+            def mutate(path, root):
+                nonlocal count
+                result = original(path, root)
+                if "/check-runs?" in path:
+                    count += 1
+                    if drift == "policy":
+                        self.requirements.append({"context": "changed", "app_id": None})
+                    else:
+                        setattr(self, drift, "c" * 40 if drift != "branch" else "other")
+                return result
+            with mock.patch.object(gate, "_publication_api", mutate):
+                self.assertEqual(self.publish(), 2, drift)
+            self.requirements = self.requirements[:2]
+        self.assertEqual(self.posts, 0)
+
+    def test_failed_attest_requires_authoritative_matching_readback(self):
+        self.patch("attest", lambda args: 1)
+        self.assertNotEqual(self.publish(), 0)
+        self.assertNotIn("PR_RELEASE_GATE_PUBLISHED", self.output)
+
+    def test_lost_ack_can_recover_from_latest_matching_status(self):
+        def lost_ack(args):
+            self.attest(args)
+            return 1
+        self.patch("attest", lost_ack)
+        self.assertEqual(self.publish(), 0, self.output)
+
+    def test_wrong_publisher_or_newer_failure_does_not_prove_publication(self):
+        for change in ({"creator": {"id": 99}}, {"state": "failure"}, {"state": "pending"},
+                       {"description": "forged"}, {"context": CONTEXT + "-other"}):
+            def invalid(args):
+                self.attest(args)
+                self.statuses[0].update(change)
+                return 0
+            self.patch("attest", invalid)
+            self.statuses = []
+            self.assertEqual(self.publish(), 2)
+
+    def test_handoff_publishes_when_required_only(self):
+        self.assertEqual(gate.publish_if_required(self.root), 0)
+        self.assertEqual(self.posts, 1)
+        self.requirements = self.requirements[:1]
+        self.statuses = []
+        self.assertEqual(gate.publish_if_required(self.root), 0)
+        self.assertEqual(self.posts, 1)
+
+    def test_actual_missing_receipt_file_refuses_before_any_write(self):
+        self.patch("verify_receipt", REAL_VERIFY)
+        self.patch("receipt_path", lambda root: self.root / "absent-receipt.json")
+        self.assertEqual(self.publish(), 2)
+        self.assertIn("missing exact-SHA", self.output)
+        self.assertEqual(self.posts, 0)
+
+    def test_dirty_candidate_refuses(self):
+        self.patch("clean", lambda root: False)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_handoff_environment_redirects_refuse_before_policy_or_git_reads(self):
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_EXEC_PATH",
+                     "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GH_HOST", "GH_REPO"):
+            with mock.patch.dict(os.environ, {name: "redirected"}), \
+                    mock.patch.object(gate, "run_git") as git, \
+                    mock.patch.object(gate, "_publication_api") as api:
+                with self.assertRaisesRegex(ValueError, "redirected"):
+                    gate.publish_if_required(self.root)
+                git.assert_not_called()
+                api.assert_not_called()
+                self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_receipt_swap_after_checks_refuses_before_attest(self):
+        original = self.api
+        def swapped(path, root):
+            result = original(path, root)
+            if "/check-runs?" in path:
+                self.receipt["review_report_sha256"] = "e" * 64
+            return result
+        self.patch("_publication_api", swapped)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_optional_failure_is_visible_and_does_not_become_required(self):
+        self.runs.append(dict(id=2, name="advisory", head_sha=HEAD, status="completed",
+                              conclusion="failure", app={"id": 8}))
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("advisory", self.output)
+
+    def test_receipt_app_binding_and_malformed_publisher_objects_refuse(self):
+        self.requirements[1]["app_id"] = 42
+        self.assertEqual(self.publish(), 2)
+        self.requirements[1]["app_id"] = None
+        self.runs[0]["app"] = "malformed"
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_api_host_pinning_and_unreadable_policy_are_not_an_exemption(self):
+        spec = importlib.util.spec_from_file_location("transport_gate", Path(gate.__file__))
+        transport = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(transport)
+        with mock.patch.object(transport.subprocess, "run", return_value=SimpleNamespace(
+                returncode=0, stdout="[]", stderr="")) as run:
+            self.assertEqual(transport._publication_api("repos/Owner/Repo/rules/branches/main", self.root), [])
+            self.assertEqual(run.call_args.args[0][-2:], ["--hostname", "github.com"])
+        for message in ("Not Found", "Resource not accessible by integration"):
+            with mock.patch.object(transport.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=1, stdout=json.dumps({"message": message}), stderr=message)):
+                with self.assertRaises(ValueError):
+                    transport._publication_api("repos/Owner/Repo/branches/main/protection/required_status_checks", self.root)
+
+    def test_publish_cli_has_no_push_option(self):
+        with mock.patch.object(gate.sys, "argv", ["gate", "publish", "--repo-path", str(self.root), "--push"]), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rejected:
+            gate.main()
+        self.assertEqual(rejected.exception.code, 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_classic_failure_and_ruleset_binding_are_required(self):
+        self.requirements.append({"context": "external", "app_id": None})
+        self.statuses = [dict(id=10, context="external", state="failure")]
+        self.assertEqual(self.publish(), 2)
+        original = self.api
+        def bound_rules(path, root):
+            if "/rules/branches/main" in path:
+                return [{"type": "required_status_checks", "parameters": {
+                    "required_status_checks": [{"context": "tests", "integration_id": 8}]}}]
+            return original(path, root)
+        self.requirements = self.requirements[:2]
+        self.statuses = []
+        self.patch("_publication_api", bound_rules)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_app_bound_success_does_not_override_same_name_classic_failure(self):
+        for state in ("failure", "pending"):
+            self.statuses = [dict(id=999, context="tests", state=state)]
+            self.assertEqual(self.publish(), 2, state)
+            self.assertEqual(self.posts, 0)
+        self.runs = []
+        self.statuses = [dict(id=999, context="tests", state="success")]
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_final_receipt_revalidation_covers_new_and_existing_publication(self):
+        original = self.api
+        for already_published in (False, True):
+            self.failure = None
+            self.statuses = []
+            self.posts = 0
+            if already_published:
+                self.attest(None)
+            reads = 0
+            def invalidate(path, root):
+                nonlocal reads
+                result = original(path, root)
+                if "/statuses?" in path:
+                    reads += 1
+                    if reads == 3:
+                        self.failure = "independent review report changed during remote readback"
+                return result
+            with mock.patch.object(gate, "_publication_api", invalidate):
+                self.assertEqual(self.publish(), 2)
+                self.assertIn("review report changed", self.output)
+
+    def test_actual_report_change_and_receipt_deletion_during_readback_refuse(self):
+        # Exercise real HMAC/file-integrity validation; report-schema and mirror
+        # semantics have their own unchanged suites and are stubbed only here.
+        key = self.root / "throwaway.key"
+        key.write_bytes(b"fixture-only-key")
+        receipt_file, report = self.root / "receipt.json", self.root / "review.json"
+        self.patch("KEY_PATH", key)
+        self.patch("receipt_path", lambda root: receipt_file)
+        self.patch("verify_receipt", REAL_VERIFY)
+        self.patch("load_review", lambda *args: {})
+        self.patch("check_ci_mirror", lambda *args: None)
+        self.patch("check_engineering_requirements", lambda *args: None)
+        self.patch("has_content_delta", lambda *args: True)
+        original = self.api
+        for already_published in (False, True):
+            for mutation in ("report", "receipt"):
+                with self.subTest(existing=already_published, mutation=mutation):
+                    report.write_text("{}")
+                    self.receipt.update(schema=gate.SCHEMA, root=str(self.root), primary_agent="codex",
+                                        issued_at=datetime.now(timezone.utc).isoformat(),
+                                        review_report_path=str(report),
+                                        review_report_sha256=hashlib.sha256(report.read_bytes()).hexdigest())
+                    receipt_file.write_text(json.dumps(dict(self.receipt, signature=gate.sign(self.receipt))))
+                    self.statuses, self.posts = [], 0
+                    if already_published:
+                        self.attest(None)
+                    reads = 0
+                    def invalidate(path, root):
+                        nonlocal reads
+                        result = original(path, root)
+                        if "/statuses?" in path:
+                            reads += 1
+                            if reads == 3:
+                                if mutation == "report":
+                                    report.write_text('{"changed":true}')
+                                else:
+                                    receipt_file.unlink()
+                        return result
+                    with mock.patch.object(gate, "_publication_api", invalidate):
+                        self.assertEqual(self.publish(), 2)
+                    self.assertNotIn("PR_RELEASE_GATE_PUBLISHED", self.output)
+                    self.assertIn("changed after receipt issue" if mutation == "report" else "missing exact-SHA", self.output)
+
+    def test_unknown_policy_and_incomplete_status_history_refuse(self):
+        original = self.api
+        for malformed in (None, {}, {"contexts": []}, {"contexts": ["tests"], "checks": "unknown"}):
+            def bad_policy(path, root):
+                return malformed if "/protection/required_status_checks" in path else original(path, root)
+            with mock.patch.object(gate, "_publication_api", bad_policy):
+                self.assertEqual(self.publish(), 2)
+        def repeated_page(path, root):
+            if "/statuses?" in path:
+                return [dict(id=i, context="external", state="success") for i in range(100)]
+            return original(path, root)
+        self.patch("_publication_api", repeated_page)
+        self.assertEqual(self.publish(), 2)
+        self.assertEqual(self.posts, 0)
+
+    def test_newer_failure_supersedes_older_matching_success(self):
+        self.attest(None)
+        self.statuses.insert(0, dict(id=10, context=CONTEXT, state="failure", creator={"id": 42}))
+        self.patch("attest", lambda args: 1)
+        self.assertEqual(self.publish(), 2)
+
+    def test_pr_create_cannot_forget_required_publication(self):
+        self.patch("ensure_branch_not_reused", lambda root: None)
+        commands = []
+        def run(command, **kwargs):
+            commands.append(command)
+            return SimpleNamespace(returncode=0, stdout="created\n", stderr="")
+        self.patch("subprocess", SimpleNamespace(run=run))
+        args = argparse.Namespace(repo_path=str(self.root), base="main", title="Fix", body_file="body.md")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(gate.pr_create(args), 0)
+        self.assertEqual(self.posts, 1)
+        self.assertEqual(commands[0][:3], ["gh", "pr", "create"])
+        self.statuses = []
+        self.patch("attest", lambda args: 1)
+        commands.clear()
+        self.assertEqual(gate.pr_create(args), 2)
+        self.assertEqual(commands, [])
+
+    def test_hook_create_and_ready_cannot_forget_required_publication(self):
+        self.patch("remote_checks_problems", lambda *args: [])
+        for action in ("create", "ready"):
+            self.statuses = []
+            payload = json.dumps({"tool_input": {"command": "gh pr " + action, "cwd": str(self.root)}})
+            with mock.patch.object(gate.sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.hook(), 0)
+        self.assertEqual(self.posts, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

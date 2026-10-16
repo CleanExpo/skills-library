@@ -57,13 +57,112 @@ class RunFactsTests(unittest.TestCase):
         self.assertTrue(why.startswith("report written but rejected:"), why)
 
     def test_each_shell_lane_ends_with_the_runs_own_facts(self):
-        for lane in ("cursor", "codex"):
-            given = self._capture(lane)
+        for lane in ("cursor", "codex", "minimax"):
+            if lane == "minimax":
+                saved = (runner.resolve_secret, runner._minimax_quota)
+                runner.resolve_secret = lambda name: "mm-test-key"
+                runner._minimax_quota = lambda key: (True, "quota 90%")
+            try:
+                given = self._capture(lane)
+            finally:
+                if lane == "minimax":
+                    runner.resolve_secret, runner._minimax_quota = saved
             facts = given[given.rindex("RUN FACTS"):]
             self.assertIn(f"base_sha: {BASE}", facts, lane)
             self.assertIn(f"head_sha: {HEAD}", facts, lane)
             self.assertIn(f"reviewer_agent: {lane}", facts, lane)
             self.assertIn("reviewer-report.json", facts, lane)
+
+
+class MiniMaxLaneTests(unittest.TestCase):
+    """16/10/2026: Cursor and Codex were both down and the remaining lanes had no shell. The
+    minimax lane runs MiniMax-M3 inside the Claude Code CLI, so it must (a) name itself, since
+    the model may call itself claude, (b) talk to MiniMax and never to an Anthropic key from
+    the caller's environment, and (c) not spend a Token Plan window below its floor."""
+
+    def _run(self, quota=(True, "quota 90%")):
+        root = Path(tempfile.mkdtemp())
+        work = root / "work"
+        work.mkdir()
+        seen = root / "env.txt"
+        report = ('{"schema": 2, "base_sha": "%s", "head_sha": "%s", "reviewer_agent": "claude", '
+                  '"verdict": "FAIL", "blocking_findings": [{"id": "P1-X"}]}' % (BASE, HEAD))
+        fake = root / "fake-claude"
+        fake.write_text(
+            "#!/bin/sh\ncat > /dev/null\n"
+            f'env | grep "^ANTHROPIC_" | cut -d= -f1 | sort > "{seen}"\n'
+            f'echo "BASE_URL=$ANTHROPIC_BASE_URL" >> "{seen}"\n'
+            f"echo '{report}' > reviewer-report.json\n"
+            'echo \'{"session_id": "sess-123"}\'\nexit 0\n')
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        saved = (runner.which, runner.resolve_secret, runner._minimax_quota,
+                 os.environ.get("ANTHROPIC_API_KEY"))
+        runner.which = lambda name: str(fake)
+        runner.resolve_secret = lambda name: "mm-test-key"
+        runner._minimax_quota = lambda key: quota
+        os.environ["ANTHROPIC_API_KEY"] = "must-not-reach-the-reviewer"
+        try:
+            ok, why = runner.lane_minimax("review", work, root / "out.json", BASE, HEAD)
+        finally:
+            runner.which, runner.resolve_secret, runner._minimax_quota = saved[:3]
+            if saved[3] is None:
+                os.environ.pop("ANTHROPIC_API_KEY", None)
+            else:
+                os.environ["ANTHROPIC_API_KEY"] = saved[3]
+        return ok, why, root, seen
+
+    def test_the_lane_names_itself_even_when_the_model_writes_claude(self):
+        import json
+        ok, why, root, _ = self._run()
+        self.assertTrue(ok, why)
+        report = json.loads((root / "out.json").read_text())
+        self.assertEqual(report["reviewer_agent"], f"minimax/{runner.MINIMAX_MODEL}")
+        self.assertEqual(report["reviewer_session_id"], "sess-123")
+        self.assertFalse((root / "work" / "reviewer-report.json").exists())
+
+    def test_the_reviewer_talks_to_minimax_and_never_gets_an_anthropic_key(self):
+        _, _, _, seen = self._run()
+        lines = seen.read_text().split()
+        self.assertIn("BASE_URL=https://api.minimax.io/anthropic", lines)
+        self.assertIn("ANTHROPIC_AUTH_TOKEN", lines)
+        self.assertNotIn("ANTHROPIC_API_KEY", lines)
+
+    def test_below_the_quota_floor_the_cli_is_never_started(self):
+        ok, why, _, seen = self._run(quota=(False, "quota 5% is below the 20% floor"))
+        self.assertFalse(ok)
+        self.assertIn("below the 20% floor", why)
+        self.assertFalse(seen.exists())
+
+
+class ChecklistInstructionTests(unittest.TestCase):
+    """DR-900 1016b: Gemini wrote N/A items with a reason and no evidence, as the prompt
+    allowed, and validate_report rejected a PASS. The prompt states the rule it enforces."""
+
+    def test_the_prompt_asks_for_evidence_on_na_items(self):
+        text = runner._report_instruction(BASE, HEAD, "test")
+        self.assertIn('EVERY item, N/A included, also carries a non-empty "evidence"', text)
+
+
+class EvictAcrossVolumesTests(unittest.TestCase):
+    """sec-1016e (16/10): the clone was on the SSD and --out on the internal disk, so
+    os.replace raised EXDEV and the lane failed with the reviewer's work done."""
+
+    def test_leftovers_move_when_rename_cannot_cross_volumes(self):
+        import errno
+        from unittest import mock
+        root = Path(tempfile.mkdtemp())
+        work, out = root / "work", root / "rel" / "review.json"
+        work.mkdir()
+        out.parent.mkdir()
+        (work / "review-mutants.json").write_text("{}")
+
+        def exdev(*_a, **_k):
+            raise OSError(errno.EXDEV, "Cross-device link")
+        with mock.patch.object(runner, "_untracked", return_value={"review-mutants.json"}), \
+             mock.patch("os.replace", exdev), mock.patch("os.rename", exdev):
+            runner._evict_new_untracked(work, set(), out)
+        self.assertFalse((work / "review-mutants.json").exists())
+        self.assertEqual((root / "rel" / "review-evidence" / "review-mutants.json").read_text(), "{}")
 
 
 class MutantRecordTests(unittest.TestCase):

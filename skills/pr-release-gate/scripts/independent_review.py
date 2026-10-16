@@ -40,8 +40,10 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -63,6 +65,9 @@ CREDENTIAL_SOURCES = {
         HOME / ".claude/.env",
         HOME / "Unite-Group/.env.local",
         HOME / "Synthex/.env.local",
+    ],
+    "MINIMAX_API_KEY": [
+        HOME / ".hermes/.env",              # Token Plan key; lives on the Mac Mini only
     ],
     "GEMINI_API_KEY": [
         HOME / "CARSI/.env.local",          # verified live 19/08/2026
@@ -340,7 +345,9 @@ def _untracked(workdir: Path) -> set[str]:
 def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
     """Move what the reviewer left in the worktree (e.g. reviewer-evidence/) next to
     --out: left in place it dirties the tree and the receipt refuses. Moved, never
-    deleted, because it is the reviewer's evidence."""
+    deleted, because it is the reviewer's evidence. shutil.move, not os.replace: the clone
+    and --out can sit on different volumes (16/10: clone on the Mini's SSD, report in ~/rel),
+    and os.replace raises EXDEV there, which failed the lane."""
     new = sorted(_untracked(workdir) - before - {"reviewer-report.json"})
     if not new:
         return
@@ -349,7 +356,7 @@ def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
     for rel in new:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(workdir / rel, target)
+        shutil.move(str(workdir / rel), str(target))
     print(f"[lane] moved reviewer leftovers {new} -> {dest}", file=sys.stderr)
 
 
@@ -417,6 +424,115 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
         if m:
             reset = f" (resets {m.group(1).strip()})"
         return False, f"quota exhausted{reset} — note it EXITED {proc.returncode} with no report"
+    return False, f"no valid report (exit {proc.returncode}): {blob.strip()[-200:]}"
+
+
+# ── lane: MiniMax-M3 driven through the Claude Code CLI ─────────────────────
+# Added 16/10/2026, when Cursor (keychain locked) and Codex (quota) were both down and the
+# only remaining lanes had no shell, so every review was refused for missing mutation
+# evidence. MiniMax serves an Anthropic-compatible API on the founder's Token Plan (a
+# subscription with 5-hour and weekly quota windows, not metered), so Claude Code can run
+# it as the model: the reviewer gets the worktree, a shell and edit tools, and can plant
+# and run mutants. The MODEL is MiniMax, so the review is independent of the Claude that
+# wrote the change; the runner, not the model, names the lane in the report.
+MINIMAX_MODEL = os.environ.get("PR_GATE_MINIMAX_MODEL", "MiniMax-M3")
+MINIMAX_QUOTA_FLOOR = float(os.environ.get("PR_GATE_MINIMAX_FLOOR", "20"))
+MINIMAX_TIMEOUT_S = 3600
+
+
+def _minimax_quota(key: str) -> tuple[bool, str]:
+    """The Token Plan stops at its limit. Refuse below the floor so a review never
+    exhausts the window other work on this plan depends on."""
+    req = urllib.request.Request("https://www.minimax.io/v1/token_plan/remains",
+                                 headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            data = json.loads(r.read())
+        general = next(m for m in data["model_remains"] if m["model_name"] == "general")
+        left = min(general["current_interval_remaining_percent"],
+                   general["current_weekly_remaining_percent"])
+    except Exception as exc:  # noqa: BLE001 - an unreadable quota is not a green light
+        return False, f"quota check failed: {type(exc).__name__}: {exc}"
+    if left < MINIMAX_QUOTA_FLOOR:
+        return False, f"quota {left}% is below the {MINIMAX_QUOTA_FLOOR}% floor"
+    return True, f"quota {left}%"
+
+
+def lane_minimax(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
+    key = resolve_secret("MINIMAX_API_KEY")
+    if not key:
+        return False, "MINIMAX_API_KEY not found in env or any known file"
+    exe = which("claude") or (
+        str(Path.home() / ".local/bin/claude")
+        if (Path.home() / ".local/bin/claude").exists() else None)
+    if not exe:
+        return False, "claude CLI not on PATH"
+    ok, quota = _minimax_quota(key)
+    if not ok:
+        return False, quota
+    reviewer = f"minimax/{MINIMAX_MODEL}"
+    # A throwaway config dir: no estate hooks, settings or MCP servers from this machine
+    # reach the reviewer, and no Anthropic credential can be picked up instead of MiniMax.
+    config_dir = tempfile.mkdtemp(prefix="pr-gate-minimax-")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDE_CONFIG_DIR"))}
+    env.update({
+        "CLAUDE_CONFIG_DIR": config_dir,
+        "ANTHROPIC_BASE_URL": "https://api.minimax.io/anthropic",
+        "ANTHROPIC_AUTH_TOKEN": key,
+        "ANTHROPIC_MODEL": MINIMAX_MODEL,
+        "ANTHROPIC_SMALL_FAST_MODEL": MINIMAX_MODEL,
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_AUTOUPDATER": "1",
+    })
+    before = _untracked(workdir)
+    try:
+        proc = subprocess.run(
+            [exe, "-p", "--output-format", "json",
+             "--allowedTools", "Bash,Read,Write,Edit,Glob,Grep"],
+            input=brief + _shell_run_facts(base, head, reviewer), cwd=str(workdir), text=True,
+            capture_output=True, timeout=MINIMAX_TIMEOUT_S, env=env,
+        )
+    except subprocess.TimeoutExpired:
+        _evict_new_untracked(workdir, before, out)
+        return False, f"minimax timed out after {MINIMAX_TIMEOUT_S}s ({quota} before the run)"
+    finally:
+        shutil.rmtree(config_dir, ignore_errors=True)
+    _evict_new_untracked(workdir, before, out)
+    session = ""
+    try:
+        session = str(json.loads(proc.stdout or "{}").get("session_id") or "")
+    except json.JSONDecodeError:
+        pass
+    rejected = ""
+    for candidate in (workdir / "reviewer-report.json", out):
+        if not candidate.is_file():
+            continue
+        try:
+            d = json.loads(candidate.read_text())
+        except (json.JSONDecodeError, OSError):
+            d = None
+        if isinstance(d, dict):
+            # The harness is Claude Code, so the model may well call itself "claude"; the
+            # lane is what ran, and naming it here is what keeps the review attributable.
+            d["reviewer_agent"] = reviewer
+            if session and not str(d.get("reviewer_session_id", "")).strip():
+                d["reviewer_session_id"] = session
+            candidate.write_text(json.dumps(d, indent=2))
+        ok, why = validate_report(candidate, base, head, reviewer)
+        if ok:
+            if candidate != out:
+                # Move, byte-identical: a copy left in the worktree dirties it.
+                out.write_bytes(candidate.read_bytes())
+                candidate.unlink()
+            return True, why
+        if why.startswith(MUTANT_REFUSAL):
+            return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
+        if not rejected:
+            rejected = why
+    if rejected:
+        return False, f"report written but rejected: {rejected}"
+    blob = (proc.stdout or "") + (proc.stderr or "")
     return False, f"no valid report (exit {proc.returncode}): {blob.strip()[-200:]}"
 
 
@@ -574,7 +690,8 @@ ALL EIGHT checklist ids are REQUIRED, spelled exactly:
   coverage-ledger, plan-conformance, weakened-checks, mutation-control,
   guard-falsification, clean-environment-suite, blast-radius, outbound-actions
 A checklist verdict is PASS or N/A ONLY, never FAIL. An item you could not discharge is
-N/A WITH a reason. A real failure is a blocking finding and takes the verdict with it.
+N/A WITH a reason. EVERY item, N/A included, also carries a non-empty "evidence" string
+(for N/A: what you checked in the diff instead). A real failure is a blocking finding and takes the verdict with it.
 
 - coverage.reviewed plus coverage.not_reviewed must together name EVERY changed file
   EXACTLY ONCE, spelled exactly as supplied to you, and NOTHING that is not in the diff.
@@ -807,6 +924,7 @@ def lane_ollama(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
 _LANE_FUNCS = {
     "cursor": lane_cursor,
     "codex": lane_codex,
+    "minimax": lane_minimax,
     "gemini": lane_gemini,
     "openrouter": lane_openrouter,
 }

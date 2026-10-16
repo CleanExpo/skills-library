@@ -74,6 +74,18 @@ LANES: list[dict] = [
                 "it is judged on the report file and never on its exit code.",
     },
     {
+        "id": "minimax",
+        "transport": "cli",
+        "capabilities": [SHELL, MUTATION, CORROBORATION],
+        "cost_class": "owned_subscription",
+        "enabled": True,
+        "credential": {"kind": "secret", "env": "MINIMAX_API_KEY"},
+        "usage_policy": {},
+        "note": "MiniMax-M3 on the founder's Token Plan, driven through the Claude Code CLI "
+                "(Anthropic-compatible API), so it has a shell and can run mutants. Key in "
+                "the Mac Mini's ~/.hermes/.env only; refuses below a 20% quota floor.",
+    },
+    {
         "id": "deepseek",
         "transport": "cli",
         "capabilities": [SHELL, MUTATION, CORROBORATION, LONG_CONTEXT],

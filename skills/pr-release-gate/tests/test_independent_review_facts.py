@@ -147,6 +147,65 @@ class MiniMaxLaneTests(unittest.TestCase):
         self.assertFalse(seen.exists())
 
 
+class MiniMaxRepairTests(unittest.TestCase):
+    """16/10/2026: six MiniMax stages failed on the report's shape and each cost a full restage.
+    A refused report now goes back to the same session with the refusal text; every round is
+    checked by validate_report, and a CLI that failed is never resumed."""
+
+    BAD = {"schema": 2, "base_sha": BASE, "head_sha": HEAD, "verdict": "FAIL",
+           "blocking_findings": []}  # a FAIL that names no blocker: always refused
+    GOOD = dict(BAD, blocking_findings=[{"id": "P1-X"}])
+
+    def _run(self, good_on_resume: bool, exit_code: int = 0):
+        import json
+        root = Path(tempfile.mkdtemp())
+        work = root / "work"
+        work.mkdir()
+        calls = root / "calls.jsonl"
+        fake = root / "fake-claude"
+        fake.write_text(
+            "#!/usr/bin/env python3\nimport json, sys\n"
+            f"stdin = sys.stdin.read()\nwith open({str(calls)!r}, 'a') as f:\n"
+            "    f.write(json.dumps({'argv': sys.argv[1:], 'stdin': stdin}) + '\\n')\n"
+            f"good = {good_on_resume!r} and '--resume' in sys.argv\n"
+            f"report = {self.GOOD!r} if good else {self.BAD!r}\n"
+            "open('reviewer-report.json', 'w').write(json.dumps(report))\n"
+            f"print(json.dumps({{'session_id': 'sess-123'}}))\nsys.exit({exit_code})\n")
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        saved = (runner.which, runner.resolve_secret, runner._minimax_quota)
+        runner.which = lambda name: str(fake)
+        runner.resolve_secret = lambda name: "mm-test-key"
+        runner._minimax_quota = lambda key: (True, "quota 90%")
+        try:
+            ok, why = runner.lane_minimax("review", work, root / "out.json", BASE, HEAD)
+        finally:
+            runner.which, runner.resolve_secret, runner._minimax_quota = saved
+        seen = [json.loads(line) for line in calls.read_text().splitlines()]
+        return ok, why, seen
+
+    def test_a_refused_report_is_repaired_in_the_same_session(self):
+        ok, why, seen = self._run(good_on_resume=True)
+        self.assertTrue(ok, why)
+        self.assertIn("after 1 repair round(s)", why)
+        self.assertEqual(len(seen), 2)
+        first, second = seen[0]["argv"], seen[1]["argv"]
+        session = first[first.index("--session-id") + 1]
+        self.assertEqual(second[second.index("--resume") + 1], session)
+        self.assertIn("zero blocking_findings", seen[1]["stdin"])
+        self.assertIn("REPAIR IT IN THIS SAME SESSION", seen[1]["stdin"])
+
+    def test_repair_rounds_are_capped_and_the_refusal_is_returned(self):
+        ok, why, seen = self._run(good_on_resume=False)
+        self.assertFalse(ok)
+        self.assertEqual(len(seen), 1 + runner.MINIMAX_REPAIR_ROUNDS)
+        self.assertIn("zero blocking_findings", why)
+
+    def test_a_cli_that_failed_is_not_resumed(self):
+        ok, _, seen = self._run(good_on_resume=True, exit_code=1)
+        self.assertFalse(ok)
+        self.assertEqual(len(seen), 1)
+
+
 class ChecklistInstructionTests(unittest.TestCase):
     """DR-900 1016b: Gemini wrote N/A items with a reason and no evidence, as the prompt
     allowed, and validate_report rejected a PASS. The prompt states the rule it enforces."""

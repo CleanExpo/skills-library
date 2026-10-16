@@ -126,10 +126,23 @@ because implementation stopped.
    25/09/2026 GitHub started no job at all on skills-library, every PR showed red, and seven
    merged untested. Where `main` requires the `nexus/release-receipt` status (Unite-Group
    since 27/09/2026, and CleanExpo/skills-library: #59 stayed BLOCKED until attest ran), run
-   `pr_release_gate.py attest --repo-path <worktree>` after the push: it re-verifies the
-   receipt, refuses unless the branch head GitHub reports is the receipted head, and posts the
-   status on that one SHA. The branch read is the local branch's `origin` upstream when one is
-   configured, else the local branch name. It refuses to run with any `GIT_*` variable other
+   `pr_release_gate.py publish --repo-path <worktree>` after the push. This maintained handoff
+   verifies the authenticated receipt and exact pushed branch, pins the live main tip during
+   publication separately from the reviewed merge-base, reads classic
+   protection plus active branch rules, and requires the declared checks and commit statuses
+   to succeed with their publisher bindings. Only its own exact classic receipt status is
+   excluded before attestation; observed same-name check runs must still succeed. It calls
+   the existing attester and reports `PR_RELEASE_GATE_PUBLISHED`
+   only after latest exact-SHA status readback matches the verified review and authenticated
+   publisher, followed by final receipt/review-chain revalidation. Missing review, unavailable
+   policy, partial pagination or candidate/policy drift
+   blocks. Re-running resumes the unchanged candidate without pushing or reissuing evidence;
+   a failed POST can recover only when the actual trusted latest status proves success.
+   `pr-create` and the create/ready hook invoke this handoff automatically when policy requires
+   the receipt; publication failure prevents the PR action. The original push guard remains.
+   Raw `attest` remains available, but its POST exit alone is not publication readback proof.
+   The branch read is the local branch's `origin` upstream when one is configured, else the
+   local branch name. Publication refuses any `GIT_*` variable other
    than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set. GitHub's "Update
    branch" button makes a new head and voids the receipt and the review; strict status checks
    are off on these repos, so tell the founder not to click it once a receipt exists. Do not add commits after opening. Keep it draft until fresh remote checks

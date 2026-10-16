@@ -82,6 +82,9 @@ class RunFactsTests(unittest.TestCase):
                          "mutation-control", "guard-falsification", "clean-environment-suite",
                          "blast-radius", "outbound-actions"):
                 self.assertIn(item, facts, lane)
+            # 16/10/2026 sec-1016g/h: MiniMax put a correct mutants array at the report's top
+            # level, which validate_report never reads. The facts say where it goes.
+            self.assertIn('"mutants": [...]` INSIDE the mutation-control checklist', facts, lane)
 
 
 class MiniMaxLaneTests(unittest.TestCase):

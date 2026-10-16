@@ -298,8 +298,10 @@ repository root: a report anywhere else is moved away as a leftover and the revi
 The runner collects it from there. There is no other location; do not ask for one.
 Any other base, head, reviewer name or report path in the brief above is stale.
 
-mutation-control: a PASS must carry `"mutants": [...]`, one object per mutant you actually
-planted and ran: "file" (a path in this diff), "planted" (what you changed),
+mutation-control: a PASS must carry `"mutants": [...]` INSIDE the mutation-control checklist
+item, next to its "verdict" and "evidence". A top-level "mutants" key is ignored and the PASS
+is refused (16/10/2026: sec-1016g and sec-1016h were refused for this alone). One object per
+mutant you actually planted and ran: "file" (a path in this diff), "planted" (what you changed),
 "test_command" (what you ran), "exit_under_mutant" (its real exit code, non-zero),
 "exit_restored" (its exit code after restoring the source, 0). Exit codes are JSON
 integers, never true/false. Prose alone is refused. If you ran no mutant, answer N/A

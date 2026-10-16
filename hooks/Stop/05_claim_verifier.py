@@ -470,6 +470,41 @@ def remote_path_exists(p):
     return False
 
 
+GH_REPO = re.compile(r"(?:\brepos/|(?:^|\s)-R\s+|--repo[ =])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+SSH_GIT_DIR = re.compile(r"\bssh\b[^\n]*?\b(" + "|".join(FLEET_NODES) + r")\b[^\n]*?\bgit\s+-C\s+['\"]?([~/][A-Za-z0-9_./-]*)")
+
+
+def remote_sha_resolves(sha, cmds):
+    """True only when GitHub or a fleet node's git answers for this exact commit NOW.
+
+    A commit that lives only on GitHub or a fleet node is settled by asking again, not by
+    reading the transcript: review P1-REMOTE-SHA-ECHO-BYPASS (16/10/2026) showed that
+    `ssh macmini echo <sha>` passed the old "any ssh output containing the sha" rule.
+    Only repos and git dirs that this turn's own commands named are asked.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False
+    blob = "\n".join(cmds)
+    for repo in sorted(set(GH_REPO.findall(blob))):
+        try:
+            r = subprocess.run(["gh", "api", f"repos/{repo}/commits/{sha}", "--jq", ".sha"],
+                               capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip() == sha:
+            return True
+    for node, gdir in sorted(set(SSH_GIT_DIR.findall(blob))):
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
+                                "git", "-C", gdir, "cat-file", "-e", sha + "^{commit}"],
+                               capture_output=True, timeout=12)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            return True
+    return False
+
+
 def read_turn(path):
     """Entries after the last real user message. Mirrors 04's parser deliberately."""
     turn = []
@@ -523,26 +558,19 @@ def main():
     try:
         turn = read_turn(tpath)
         tool_results, tool_uses = [], 0
-        remote_cmd_ids, remote_blob = set(), []
+        remote_cmds = []
         for e in turn:
             if e.get("type") == "assistant":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_use":
                         tool_uses += 1
                         cmd = str((c.get("input") or {}).get("command", ""))
-                        if re.search(r"\bgh api\b|\bssh\b", cmd):
-                            remote_cmd_ids.add(c.get("id"))
+                        if re.search(r"\bgh\b|\bssh\b", cmd):
+                            remote_cmds.append(cmd)
             elif e.get("type") == "user":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_result":
-                        txt = json.dumps(c.get("content", ""))[:20000]
-                        tool_results.append(txt)
-                        # 2026-10-12: a commit that lives only on GitHub or a fleet node is settled by
-                        # the lookup's own output (`gh api .../commits/<sha>` printing that sha), not
-                        # by a clone on this disk. A 404 or error output never counts.
-                        if c.get("tool_use_id") in remote_cmd_ids and not re.search(
-                                r"Not Found|HTTP 4\d\d|No commit found|fatal:|\"is_error\"", txt):
-                            remote_blob.append(txt)
+                        tool_results.append(json.dumps(c.get("content", ""))[:20000])
         if not final_text:
             return
 
@@ -555,9 +583,9 @@ def main():
                 continue          # class 6 - hex token with nothing calling it a commit
             if NEGATED.search(clause):
                 continue          # class 7 - the reply already says it does not exist
-            if len(sha) == 40 and any(sha in b for b in remote_blob):
-                continue          # resolved by a remote lookup this turn (gh api / ssh), see above
-            if not sha_resolves(sha, named_repos):
+            if sha_resolves(sha, named_repos):
+                continue
+            if not remote_sha_resolves(sha, remote_cmds):
                 failures.append(
                     f"commit `{sha}` does not resolve in any repo on this machine "
                     f"({len(set(REPO_ROOTS) | set(named_repos) | set(discovered_roots()))} "

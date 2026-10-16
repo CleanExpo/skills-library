@@ -607,11 +607,6 @@ def main():
             if path_exists(p):
                 continue
             norm = p.replace("\\", "/").lstrip("./")
-            # 2026-10-12: `~/rel/x.md` cited after `ssh macmini 'ls ~/rel/x.md'` is a claim about
-            # the REMOTE home. The tool output holds its absolute POSIX path; that is the evidence.
-            if p.startswith("~/") and re.search(
-                    r"(?:/Users|/home)/[^\s/]+/" + re.escape(p[2:]) + r"(?![\w./-])", tool_blob):
-                continue
             # 2026-10-15: a path the reply places on the Mac Mini or MacBook was reported
             # "does not exist on disk" because only THIS disk was searched. Ask the fleet
             # node directly; only a zero exit from `test -e` there counts as evidence.

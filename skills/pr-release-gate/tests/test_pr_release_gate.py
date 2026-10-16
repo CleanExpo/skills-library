@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -48,6 +49,31 @@ def passing_checklist(mutated_file: str) -> list[dict]:
 def git(cwd: Path, *args: str) -> str:
     result = subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=True)
     return result.stdout.strip()
+
+
+def isolate_mirror_home(test: unittest.TestCase) -> Path:
+    """Point HOME at an empty directory for the rest of `test`.
+
+    ci_mirror.py keeps its one-at-a-time lock under HOME. With the real HOME, a fixture
+    mirror waited for every live mirror on the machine, so a pre-push run of this suite
+    sat 15 min behind a real release (16/10/2026)."""
+    import yaml  # an empty HOME hides user site-packages, so hand the child yaml's path
+    home = tempfile.TemporaryDirectory()
+    test.addCleanup(home.cleanup)
+    yaml_dir = str(Path(yaml.__file__).resolve().parent.parent)
+    patch = {"HOME": home.name,
+             "PYTHONPATH": os.pathsep.join(p for p in (yaml_dir, os.environ.get("PYTHONPATH")) if p)}
+    old = {k: os.environ.get(k) for k in patch}
+    os.environ.update(patch)
+
+    def restore():
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    test.addCleanup(restore)
+    return Path(home.name)
 
 
 class GateTests(unittest.TestCase):
@@ -1483,6 +1509,32 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         "      - name: Check\n"
         "        run: {run}\n"
     )
+
+    def setUp(self):
+        # These tests run ci_mirror.py for real; keep its lock off the real HOME.
+        isolate_mirror_home(self)
+
+    def test_fixture_mirror_does_not_wait_for_a_live_mirror(self):
+        import fcntl
+        # setUp's HOME stands in for the machine's: read it from the environment, not from
+        # the helper, so a helper that changed nothing locks the HOME the child would use.
+        live_home = Path(os.environ["HOME"])
+        state = live_home / ".local" / "state" / "pr-release-gate" / "ci-mirror"
+        state.mkdir(parents=True, exist_ok=True)
+        held = open(state / ".mirror.lock", "w")
+        self.addCleanup(held.close)
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # a release's mirror is running
+        except BlockingIOError:
+            pass  # one already is: the lock is busy either way
+        isolate_mirror_home(self)
+        env = {k: v for k, v in os.environ.items() if k != "CI_MIRROR_NESTED"}
+        try:
+            r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ci_mirror.py"), "--help"],
+                               env=env, capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            self.fail("the fixture mirror waited for the live mirror's lock")
+        self.assertIn("usage:", r.stdout, r.stderr[-500:])
 
     def _repo(self, run: str = "true"):
         tmp = tempfile.TemporaryDirectory()

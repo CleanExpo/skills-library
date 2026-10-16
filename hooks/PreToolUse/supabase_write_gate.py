@@ -938,11 +938,15 @@ def _tokenisable(command: str) -> bool:
 
 def bash_reason(command: str, depth: int = 0) -> str | None:
     """The reason this Bash command must be blocked, or None to permit."""
+    # Split heredocs BEFORE the tokenisability check: a quoted data body (commit
+    # message, `cat <<'EOF'`) may hold an apostrophe that shlex reads as an unbalanced
+    # quote. Bodies kept by split_heredocs (psql, shells, interpreters) are still
+    # present, so a still-untokenisable command fails closed.
+    command, foreign_bodies = split_heredocs(command)
     if not _tokenisable(command):
         return ("the command cannot be tokenised (unbalanced quoting or a trailing "
                 "escape), so this gate cannot tell a read from a write -- refusing "
                 "rather than guessing")
-    command, foreign_bodies = split_heredocs(command)
     for body in foreign_bodies:
         if _foreign_body_writes(body):
             return ("an inline program reaches a database and contains a write "
@@ -1046,8 +1050,21 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
                 # written, which is how a guard stops being read. The file is on disk, so
                 # it is readable -- classify its CONTENTS instead of refusing. Only when
                 # there is no readable file to look at is the input genuinely undecidable.
-                script = next((t for t in tokens
-                               if not t.startswith("-") and Path(t).is_file()), None)
+                # 12/10/2026: git-bash spells drive paths `/c/Users/...` and `~/...`, which
+                # Windows Python cannot open, so an existing script read as "no readable file".
+                def _on_disk(t):
+                    if t.startswith("-"):
+                        return None
+                    m = re.match(r"^/([A-Za-z])/(.*)$", t)
+                    cand = [t, os.path.expanduser(t)]
+                    if m:
+                        cand.append(m.group(1).upper() + ":/" + m.group(2))
+                    return next((c for c in cand if Path(c).is_file()), None)
+                # Only the FIRST operand is the script; later operands are its arguments.
+                # 15/10/2026: `bash "$R" D:/repo brief.md ...` took brief.md (an argument)
+                # for the script, failed to tokenise its markdown, and blocked a release.
+                first = next((t for t in tokens if not t.startswith("-")), None)
+                script = _on_disk(first) if first is not None else None
                 if script is not None and depth < 3:
                     try:
                         body = Path(script).read_text(encoding="utf-8", errors="replace")

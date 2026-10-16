@@ -446,6 +446,65 @@ def path_exists(p):
     return os.path.exists(q)
 
 
+FLEET_NODES = ("macmini", "macbook")
+
+
+def remote_path_exists(p):
+    """True only when a fleet node answers `test -e <p>` with exit 0.
+
+    Only POSIX home or volume paths are asked about, so a Windows path is never sent.
+    BatchMode and a short timeout keep a down node from stalling the Stop hook; an
+    unreachable node is "not found", so the claim still fails closed.
+    """
+    if not re.match(r"^(~/|/Users/|/Volumes/)", p) or "'" in p:
+        return False
+    for node in FLEET_NODES:
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
+                                f"test -e {p[:2] + chr(39) + p[2:] + chr(39) if p.startswith('~/') else chr(39) + p + chr(39)}"],
+                               capture_output=True, timeout=12)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            return True
+    return False
+
+
+GH_REPO = re.compile(r"(?:\brepos/|(?:^|\s)-R\s+|--repo[ =])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)")
+SSH_GIT_DIR = re.compile(r"\bssh\b[^\n]*?\b(" + "|".join(FLEET_NODES) + r")\b[^\n]*?\bgit\s+-C\s+['\"]?([~/][A-Za-z0-9_./-]*)")
+
+
+def remote_sha_resolves(sha, cmds):
+    """True only when GitHub or a fleet node's git answers for this exact commit NOW.
+
+    A commit that lives only on GitHub or a fleet node is settled by asking again, not by
+    reading the transcript: review P1-REMOTE-SHA-ECHO-BYPASS (16/10/2026) showed that
+    `ssh macmini echo <sha>` passed the old "any ssh output containing the sha" rule.
+    Only repos and git dirs that this turn's own commands named are asked.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return False
+    blob = "\n".join(cmds)
+    for repo in sorted(set(GH_REPO.findall(blob))):
+        try:
+            r = subprocess.run(["gh", "api", f"repos/{repo}/commits/{sha}", "--jq", ".sha"],
+                               capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0 and r.stdout.strip() == sha:
+            return True
+    for node, gdir in sorted(set(SSH_GIT_DIR.findall(blob))):
+        try:
+            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
+                                "git", "-C", gdir, "cat-file", "-e", sha + "^{commit}"],
+                               capture_output=True, timeout=12)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if r.returncode == 0:
+            return True
+    return False
+
+
 def read_turn(path):
     """Entries after the last real user message. Mirrors 04's parser deliberately."""
     turn = []
@@ -499,11 +558,15 @@ def main():
     try:
         turn = read_turn(tpath)
         tool_results, tool_uses = [], 0
+        remote_cmds = []
         for e in turn:
             if e.get("type") == "assistant":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_use":
                         tool_uses += 1
+                        cmd = str((c.get("input") or {}).get("command", ""))
+                        if re.search(r"\bgh\b|\bssh\b", cmd):
+                            remote_cmds.append(cmd)
             elif e.get("type") == "user":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_result":
@@ -520,7 +583,9 @@ def main():
                 continue          # class 6 - hex token with nothing calling it a commit
             if NEGATED.search(clause):
                 continue          # class 7 - the reply already says it does not exist
-            if not sha_resolves(sha, named_repos):
+            if sha_resolves(sha, named_repos):
+                continue
+            if not remote_sha_resolves(sha, remote_cmds):
                 failures.append(
                     f"commit `{sha}` does not resolve in any repo on this machine "
                     f"({len(set(REPO_ROOTS) | set(named_repos) | set(discovered_roots()))} "
@@ -542,6 +607,11 @@ def main():
             if path_exists(p):
                 continue
             norm = p.replace("\\", "/").lstrip("./")
+            # 2026-10-15: a path the reply places on the Mac Mini or MacBook was reported
+            # "does not exist on disk" because only THIS disk was searched. Ask the fleet
+            # node directly; only a zero exit from `test -e` there counts as evidence.
+            if remote_path_exists(p):
+                continue
             # An absolute path in the tool output ending with the cited relative path
             # is the same file. Confirm on disk; never trust the transcript alone.
             seen = False

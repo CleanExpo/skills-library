@@ -98,6 +98,27 @@ class MissingInterpreterTests(unittest.TestCase):
         self.assertIn("is not installed", detail)
 
 
+class GithubPathTests(unittest.TestCase):
+    """A $GITHUB_PATH entry is one LINE, as on GitHub. 16/10/2026: the Mini's scratch is
+    "/Volumes/Mini Mini 2T Storage/...", .split() cut the venv dir at each space, and the
+    next step ran Homebrew's python3, whose pip refuses installs (externally-managed)."""
+
+    def test_a_path_entry_with_spaces_reaches_the_next_step(self):
+        import os, tempfile
+        root = Path(tempfile.mkdtemp(prefix="gh path "))
+        tool = root / "dir with spaces"
+        tool.mkdir()
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        for f in files.values():
+            f.write_text("")
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        env = {"PATH": os.environ["PATH"], "GITHUB_PATH": str(files["GITHUB_PATH"])}
+        status, _ = mirror.run_step({"run": f'echo "{tool}" >> "$GITHUB_PATH"'}, {}, {}, root,
+                                    ctx, env, files, 30)
+        self.assertEqual(status, "PASS")
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], str(tool))
+
+
 class RunnerEnvironmentTests(unittest.TestCase):
     """This Mac mirrors a self-hosted runner: github-hosted-only steps skip (25/09/2026)."""
 

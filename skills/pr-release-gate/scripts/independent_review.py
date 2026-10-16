@@ -292,7 +292,9 @@ def _shell_run_facts(base: str, head: str, reviewer: str) -> str:
 base_sha: {base}
 head_sha: {head}
 reviewer_agent: {reviewer}
-Write the report as `reviewer-report.json` at the root of your current working directory.
+Write the report as `reviewer-report.json` at the REPOSITORY ROOT, the directory you were
+started in. If you cd into a subfolder (for example to run its tests), still write it at the
+repository root: a report anywhere else is moved away as a leftover and the review fails.
 The runner collects it from there. There is no other location; do not ask for one.
 Any other base, head, reviewer name or report path in the brief above is stale.
 
@@ -302,7 +304,11 @@ planted and ran: "file" (a path in this diff), "planted" (what you changed),
 "exit_restored" (its exit code after restoring the source, 0). Exit codes are JSON
 integers, never true/false. Prose alone is refused. If you ran no mutant, answer N/A
 with the reason.
-"""
+
+The report file is ONE JSON object of this shape. It is checked mechanically; any other
+schema is rejected (16/10/2026: two runs whose brief carried no contract were refused).
+
+""" + _report_shape(base, head, reviewer)
 
 
 def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
@@ -649,12 +655,18 @@ def _diff_block(workdir: Path, base: str, head: str) -> tuple[str, str, dict]:
 
 
 def _report_instruction(base: str, head: str, reviewer: str) -> str:
-    return f"""
+    return """
 
 ════════ OUTPUT CONTRACT — THIS OVERRIDES ANY OUTPUT FORMAT ABOVE ════════
 Reply with ONE JSON object and NOTHING else. No prose, no markdown fence.
 
-{{
+""" + _report_shape(base, head, reviewer)
+
+
+def _report_shape(base: str, head: str, reviewer: str) -> str:
+    """The report's JSON shape and the rules validate_report enforces. Shared by the API
+    lanes' reply contract and the shell lanes' run facts, so neither depends on the brief."""
+    return f"""{{
   "schema": 2,
   "implementation_agent": "claude",
   "reviewer_agent": "{reviewer}",

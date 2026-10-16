@@ -292,7 +292,9 @@ def _shell_run_facts(base: str, head: str, reviewer: str) -> str:
 base_sha: {base}
 head_sha: {head}
 reviewer_agent: {reviewer}
-Write the report as `reviewer-report.json` at the root of your current working directory.
+Write the report as `reviewer-report.json` at the REPOSITORY ROOT, the directory you were
+started in. If you cd into a subfolder (for example to run its tests), still write it at the
+repository root: a report anywhere else is moved away as a leftover and the review fails.
 The runner collects it from there. There is no other location; do not ask for one.
 Any other base, head, reviewer name or report path in the brief above is stale.
 

@@ -75,6 +75,9 @@ class RunFactsTests(unittest.TestCase):
             # 16/10/2026 lib3-1016i/j: a brief with no report contract left MiniMax to
             # invent the schema twice. The run facts carry the shape themselves.
             self.assertIn('"schema": 2', facts, lane)
+            # 16/10/2026 dr900-1016h: a reviewer that cd'd into apps/web wrote its report
+            # there, and the runner moved it away as a leftover.
+            self.assertIn("REPOSITORY ROOT", facts, lane)
             for item in ("coverage-ledger", "plan-conformance", "weakened-checks",
                          "mutation-control", "guard-falsification", "clean-environment-suite",
                          "blast-radius", "outbound-actions"):

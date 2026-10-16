@@ -27,6 +27,7 @@ def load(name: str, path: Path):
 
 gate = load("pr_release_gate", ROOT / "scripts" / "pr_release_gate.py")
 mutant_cases = load("mutant_cases", ROOT / "tests" / "mutant_cases.py")
+PNPM_INSTALL = "pnpm install --frozen-lockfile --config.confirm-modules-purge=false"
 
 # Every test here that issues a receipt would otherwise depend on this machine's free disk
 # (RA-7876). The floor has its own tests below, which set it explicitly.
@@ -1367,11 +1368,23 @@ class ProvisioningTests(unittest.TestCase):
             self._write(root / "package.json",
                         json.dumps({"name": "app", "packageManager": "pnpm@9.15.9"}))
             self.assertEqual(gate.declared_package_manager(root)[0], "pnpm")
-            self.assertEqual(gate.install_command(root), "pnpm install --frozen-lockfile")
+            self.assertEqual(gate.install_command(root), PNPM_INSTALL)
             # No corepack field: the committed lockfile decides.
             self._write(root / "package.json", json.dumps({"name": "app"}))
             self._write(root / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
-            self.assertEqual(gate.install_command(root), "pnpm install --frozen-lockfile")
+            self.assertEqual(gate.install_command(root), PNPM_INSTALL)
+
+    def test_pnpm_install_never_stops_at_the_modules_purge_prompt(self):
+        """2026-10-16, DR-NRPG deps-1016e: node_modules came from a clone installed with
+        another store. pnpm 9 printed its purge prompt with no TTY, installed nothing and
+        exited 0, and provisioning reported success over packages from another lockfile.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write(root / "package.json",
+                        json.dumps({"name": "app", "packageManager": "pnpm@9.15.9"}))
+            self.assertIn("--config.confirm-modules-purge=false",
+                          gate.install_command(root).split())
 
     def test_an_undecidable_package_manager_blocks_rather_than_guessing(self):
         for manifest in (

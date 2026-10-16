@@ -772,9 +772,15 @@ ENTRYPOINT_FIELDS = ("main", "module", "types", "typings", "exports")
 # 2026-08-16: Synthex and CARSI are npm, RestoreAssist and Authority-Site declare
 # `packageManager: pnpm@9`, so a hardcoded `npm ci` would have blocked half of it on an install
 # failure that says nothing whatever about the candidate.
+#
+# pnpm `--config.confirm-modules-purge=false`: when node_modules was made with a different store
+# or layout, pnpm 9 asks "The modules directories will be removed and reinstalled from scratch.
+# Proceed?". With no TTY it prints the question, installs NOTHING and exits 0, so provisioning
+# reported success over a node_modules built for another lockfile (DR-NRPG deps-1016e,
+# 2026-10-16). The flag makes it purge and reinstall instead.
 FROZEN_INSTALLS = {
     "npm": ("npm ci", ()),
-    "pnpm": ("pnpm install", ("--frozen-lockfile",)),
+    "pnpm": ("pnpm install", ("--frozen-lockfile", "--config.confirm-modules-purge=false")),
 }
 LOCKFILE_MANAGERS = (
     ("package-lock.json", "npm"),

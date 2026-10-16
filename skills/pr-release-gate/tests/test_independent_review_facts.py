@@ -237,6 +237,36 @@ class EvictAcrossVolumesTests(unittest.TestCase):
         self.assertEqual((root / "rel" / "review-evidence" / "review-mutants.json").read_text(), "{}")
 
 
+class RestoreHeadTests(unittest.TestCase):
+    """deps-1016h (16/10): the reviewer checked out base and head to run mutants and left
+    HEAD detached, so the receipt refused with 'ref HEAD is not a symbolic ref'."""
+
+    def test_each_shell_lane_puts_the_clone_back_on_its_branch(self):
+        import subprocess
+        for lane in ("cursor", "codex", "minimax"):
+            with self.subTest(lane):
+                root = Path(tempfile.mkdtemp())
+                work = root / "work"
+                work.mkdir()
+                git = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t"]
+                subprocess.run(git[:3] + ["init", "-q", "-b", "rel-branch"], check=True)
+                subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+                fake = root / "fake-cli"
+                fake.write_text("#!/bin/sh\ngit checkout -q --detach\ncat >/dev/null\nexit 0\n")
+                fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+                saved = (runner.which, runner.resolve_secret, runner._minimax_quota)
+                runner.which = lambda name: str(fake)
+                runner.resolve_secret = lambda name: "mm-test-key"
+                runner._minimax_quota = lambda key: (True, "quota 90%")
+                try:
+                    getattr(runner, f"lane_{lane}")("brief", work, root / "out.json", BASE, HEAD)
+                finally:
+                    runner.which, runner.resolve_secret, runner._minimax_quota = saved
+                ref = subprocess.run(["git", "-C", str(work), "symbolic-ref", "-q", "HEAD"],
+                                     capture_output=True, text=True).stdout.strip()
+                self.assertEqual(ref, "refs/heads/rel-branch")
+
+
 class MutantRecordTests(unittest.TestCase):
     """RA-7876: the runner refuses what the gate will refuse, from the SAME case table, so a
     lane round is never spent producing a report the receipt then rejects."""

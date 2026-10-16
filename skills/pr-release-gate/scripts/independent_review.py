@@ -320,6 +320,7 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
         if (Path.home() / ".local/bin/cursor-agent").exists() else None)
     if not exe:
         return False, "cursor-agent not on PATH"
+    start = _head_state(workdir)
     try:
         proc = subprocess.run(
             [exe, "--print", "--force", "--output-format", "text",
@@ -328,7 +329,9 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
             capture_output=True, timeout=CURSOR_TIMEOUT_S,
         )
     except subprocess.TimeoutExpired:
+        _restore_head(workdir, start)
         return False, f"cursor timed out after {CURSOR_TIMEOUT_S}s"
+    _restore_head(workdir, start)
     for candidate in (workdir / "reviewer-report.json", out):
         ok, why = validate_report(candidate, base, head, "cursor")
         if ok:
@@ -349,6 +352,28 @@ def _untracked(workdir: Path) -> set[str]:
     p = subprocess.run(["git", "-C", str(workdir), "ls-files", "--others", "--exclude-standard",
                         "--directory", "-z"], capture_output=True, text=True)
     return {x.rstrip("/") for x in p.stdout.split("\0") if x}
+
+
+def _head_state(workdir: Path) -> str:
+    """The branch the clone is on, or its commit when detached ("" outside a repo)."""
+    ref = subprocess.run(["git", "-C", str(workdir), "symbolic-ref", "-q", "HEAD"],
+                         capture_output=True, text=True).stdout.strip()
+    if ref:
+        return ref.removeprefix("refs/heads/")
+    return subprocess.run(["git", "-C", str(workdir), "rev-parse", "-q", "--verify", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _restore_head(workdir: Path, start: str) -> None:
+    """Put the clone back where the reviewer found it. A reviewer that checks out base or
+    head to run mutants leaves HEAD detached, and the receipt then refuses with 'ref HEAD
+    is not a symbolic ref' (deps-1016h, 16/10)."""
+    if not start or _head_state(workdir) == start:
+        return
+    p = subprocess.run(["git", "-C", str(workdir), "checkout", "-q", start],
+                       capture_output=True, text=True)
+    print(f"[lane] reviewer moved HEAD; checkout {start}: "
+          f"{'ok' if p.returncode == 0 else p.stderr.strip()[-200:]}", file=sys.stderr)
 
 
 def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
@@ -396,6 +421,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
         cmd += ["-m", CODEX_REVIEW_MODEL]
     cmd.append("-")
     before = _untracked(workdir)
+    start = _head_state(workdir)
     try:
         proc = subprocess.run(
             cmd,
@@ -403,8 +429,10 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
             capture_output=True, timeout=3600,
         )
     except subprocess.TimeoutExpired:
+        _restore_head(workdir, start)
         _evict_new_untracked(workdir, before, out)
         return False, "codex timed out after 3600s"
+    _restore_head(workdir, start)
     _evict_new_untracked(workdir, before, out)
     blob = (proc.stdout or "") + (proc.stderr or "")
     # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
@@ -503,6 +531,7 @@ def lane_minimax(brief: str, workdir: Path, out: Path, base: str, head: str) -> 
         "DISABLE_AUTOUPDATER": "1",
     })
     before = _untracked(workdir)
+    start = _head_state(workdir)
     session_id = str(uuid.uuid4())
     prompt = brief + _shell_run_facts(base, head, reviewer)
     session_args = ["--session-id", session_id]
@@ -517,8 +546,10 @@ def lane_minimax(brief: str, workdir: Path, out: Path, base: str, head: str) -> 
                     capture_output=True, timeout=timeout, env=env,
                 )
             except subprocess.TimeoutExpired:
+                _restore_head(workdir, start)
                 _evict_new_untracked(workdir, before, out)
                 return False, f"minimax timed out after {timeout}s ({quota} before the run)"
+            _restore_head(workdir, start)
             _evict_new_untracked(workdir, before, out)
             ok, why = _collect_minimax_report(proc, workdir, out, base, head, reviewer,
                                               session_id)

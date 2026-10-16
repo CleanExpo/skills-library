@@ -611,7 +611,10 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     finally:
         os.unlink(fh.name)
     job_env.update(read_kv_file(files["GITHUB_ENV"]))
-    for extra in (files["GITHUB_PATH"].read_text().split() if files["GITHUB_PATH"].exists() else []):
+    for extra in (files["GITHUB_PATH"].read_text().splitlines() if files["GITHUB_PATH"].exists() else []):
+        # one entry per LINE, as GitHub reads it: the Mini's scratch path has spaces (16/10/2026)
+        if not extra.strip():
+            continue
         job_env["PATH"] = f"{extra}:{job_env['PATH']}"
     if step.get("id"):
         ctx.outputs[step["id"]] = read_kv_file(files["GITHUB_OUTPUT"])

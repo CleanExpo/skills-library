@@ -134,6 +134,15 @@ class MiniMaxLaneTests(unittest.TestCase):
         self.assertFalse(seen.exists())
 
 
+class ChecklistInstructionTests(unittest.TestCase):
+    """DR-900 1016b: Gemini wrote N/A items with a reason and no evidence, as the prompt
+    allowed, and validate_report rejected a PASS. The prompt states the rule it enforces."""
+
+    def test_the_prompt_asks_for_evidence_on_na_items(self):
+        text = runner._report_instruction(BASE, HEAD, "test")
+        self.assertIn('EVERY item, N/A included, also carries a non-empty "evidence"', text)
+
+
 class MutantRecordTests(unittest.TestCase):
     """RA-7876: the runner refuses what the gate will refuse, from the SAME case table, so a
     lane round is never spent producing a report the receipt then rejects."""

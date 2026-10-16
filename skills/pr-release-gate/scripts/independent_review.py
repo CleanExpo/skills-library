@@ -688,7 +688,8 @@ ALL EIGHT checklist ids are REQUIRED, spelled exactly:
   coverage-ledger, plan-conformance, weakened-checks, mutation-control,
   guard-falsification, clean-environment-suite, blast-radius, outbound-actions
 A checklist verdict is PASS or N/A ONLY, never FAIL. An item you could not discharge is
-N/A WITH a reason. A real failure is a blocking finding and takes the verdict with it.
+N/A WITH a reason. EVERY item, N/A included, also carries a non-empty "evidence" string
+(for N/A: what you checked in the diff instead). A real failure is a blocking finding and takes the verdict with it.
 
 - coverage.reviewed plus coverage.not_reviewed must together name EVERY changed file
   EXACTLY ONCE, spelled exactly as supplied to you, and NOTHING that is not in the diff.

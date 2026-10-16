@@ -44,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -298,8 +299,10 @@ repository root: a report anywhere else is moved away as a leftover and the revi
 The runner collects it from there. There is no other location; do not ask for one.
 Any other base, head, reviewer name or report path in the brief above is stale.
 
-mutation-control: a PASS must carry `"mutants": [...]`, one object per mutant you actually
-planted and ran: "file" (a path in this diff), "planted" (what you changed),
+mutation-control: a PASS must carry `"mutants": [...]` INSIDE the mutation-control checklist
+item, next to its "verdict" and "evidence". A top-level "mutants" key is ignored and the PASS
+is refused (16/10/2026: sec-1016g and sec-1016h were refused for this alone). One object per
+mutant you actually planted and ran: "file" (a path in this diff), "planted" (what you changed),
 "test_command" (what you ran), "exit_under_mutant" (its real exit code, non-zero),
 "exit_restored" (its exit code after restoring the source, 0). Exit codes are JSON
 integers, never true/false. Prose alone is refused. If you ran no mutant, answer N/A
@@ -444,6 +447,14 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
 MINIMAX_MODEL = os.environ.get("PR_GATE_MINIMAX_MODEL", "MiniMax-M3")
 MINIMAX_QUOTA_FLOOR = float(os.environ.get("PR_GATE_MINIMAX_FLOOR", "20"))
 MINIMAX_TIMEOUT_S = 3600
+# 16/10/2026: of nine MiniMax stages that day, six failed on the report's SHAPE, not the code
+# (mutants at the top level, N/A without evidence or reason, report in a subfolder, a wrong
+# schema string), and each cost a whole restage of 30-60 minutes. The CLI keeps the session,
+# so the runner now hands the refusal back to the same reviewer (`claude -p --resume`), which
+# fixes the report with its review still in context. Every round is checked by the same
+# validate_report; a valid FAIL is returned like any FAIL, so no verdict is softened.
+MINIMAX_REPAIR_ROUNDS = int(os.environ.get("PR_GATE_MINIMAX_REPAIR_ROUNDS", "2"))
+MINIMAX_REPAIR_TIMEOUT_S = 1200
 
 
 def _minimax_quota(key: str) -> tuple[bool, str]:
@@ -492,24 +503,66 @@ def lane_minimax(brief: str, workdir: Path, out: Path, base: str, head: str) -> 
         "DISABLE_AUTOUPDATER": "1",
     })
     before = _untracked(workdir)
+    session_id = str(uuid.uuid4())
+    prompt = brief + _shell_run_facts(base, head, reviewer)
+    session_args = ["--session-id", session_id]
     try:
-        proc = subprocess.run(
-            [exe, "-p", "--output-format", "json",
-             "--allowedTools", "Bash,Read,Write,Edit,Glob,Grep"],
-            input=brief + _shell_run_facts(base, head, reviewer), cwd=str(workdir), text=True,
-            capture_output=True, timeout=MINIMAX_TIMEOUT_S, env=env,
-        )
-    except subprocess.TimeoutExpired:
-        _evict_new_untracked(workdir, before, out)
-        return False, f"minimax timed out after {MINIMAX_TIMEOUT_S}s ({quota} before the run)"
+        for round_no in range(MINIMAX_REPAIR_ROUNDS + 1):
+            timeout = MINIMAX_TIMEOUT_S if round_no == 0 else MINIMAX_REPAIR_TIMEOUT_S
+            try:
+                proc = subprocess.run(
+                    [exe, "-p", "--output-format", "json",
+                     "--allowedTools", "Bash,Read,Write,Edit,Glob,Grep", *session_args],
+                    input=prompt, cwd=str(workdir), text=True,
+                    capture_output=True, timeout=timeout, env=env,
+                )
+            except subprocess.TimeoutExpired:
+                _evict_new_untracked(workdir, before, out)
+                return False, f"minimax timed out after {timeout}s ({quota} before the run)"
+            _evict_new_untracked(workdir, before, out)
+            ok, why = _collect_minimax_report(proc, workdir, out, base, head, reviewer,
+                                              session_id)
+            if ok:
+                return True, why + (f" after {round_no} repair round(s)" if round_no else "")
+            # A CLI that failed (API error, crash) left no review to repair; only a run that
+            # finished and wrote a refused report, or none, goes back to the reviewer.
+            if proc.returncode != 0 or round_no == MINIMAX_REPAIR_ROUNDS:
+                return False, why
+            print(f"[lane] minimax report refused ({why}); repair round {round_no + 1} of "
+                  f"{MINIMAX_REPAIR_ROUNDS} in session {session_id}", file=sys.stderr, flush=True)
+            prompt = _repair_prompt(why, base, head, reviewer)
+            session_args = ["--resume", session_id]
     finally:
         shutil.rmtree(config_dir, ignore_errors=True)
-    _evict_new_untracked(workdir, before, out)
+    return False, "minimax: no repair round ran"  # unreachable: the loop always returns
+
+
+def _repair_prompt(why: str, base: str, head: str, reviewer: str) -> str:
+    return f"""
+
+════════ YOUR REPORT WAS REFUSED — REPAIR IT IN THIS SAME SESSION ════════
+The runner checked reviewer-report.json mechanically and refused it:
+
+  {why}
+
+Fix what that line names and write the whole report again as reviewer-report.json at the
+repository root. Your review stands; do not start the review again.
+- Never write a value you did not observe. If the refusal is about a mutant's exit code, run
+  that mutant again now, restore the source, and record the exit codes you see.
+- If a test really passes under a mutant, the change is not covered by its tests. That is a
+  blocking finding: add it and set the verdict to FAIL.
+- If you cannot discharge a checklist item, answer it N/A with a reason AND evidence.
+""" + _shell_run_facts(base, head, reviewer)
+
+
+def _collect_minimax_report(proc, workdir: Path, out: Path, base: str, head: str,
+                            reviewer: str, session_id: str) -> tuple[bool, str]:
     session = ""
     try:
         session = str(json.loads(proc.stdout or "{}").get("session_id") or "")
     except json.JSONDecodeError:
         pass
+    session = session or session_id
     rejected = ""
     for candidate in (workdir / "reviewer-report.json", out):
         if not candidate.is_file():

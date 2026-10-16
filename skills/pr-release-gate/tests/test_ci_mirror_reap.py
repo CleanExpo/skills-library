@@ -58,6 +58,11 @@ class _InterruptOnAppend(list):
 class ReapJobProcessesTests(unittest.TestCase):
     def test_an_interrupt_while_recording_the_group_still_reaps_it(self):
         from unittest import mock
+        # A launcher that backgrounds this suite (`nohup ... &`) starts it with SIGINT
+        # ignored, so the SIGINT below would never become KeyboardInterrupt and the step's
+        # `sleep 300` would run out (libm-1016a, 16/10/2026). Install the default handler.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
         with tempfile.TemporaryDirectory() as d:
             root = _repo(d)
             job = {"runs-on": "self-hosted", "steps": [{"name": "s", "run": "sleep 300"}]}

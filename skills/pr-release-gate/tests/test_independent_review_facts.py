@@ -143,6 +143,28 @@ class ChecklistInstructionTests(unittest.TestCase):
         self.assertIn('EVERY item, N/A included, also carries a non-empty "evidence"', text)
 
 
+class EvictAcrossVolumesTests(unittest.TestCase):
+    """sec-1016e (16/10): the clone was on the SSD and --out on the internal disk, so
+    os.replace raised EXDEV and the lane failed with the reviewer's work done."""
+
+    def test_leftovers_move_when_rename_cannot_cross_volumes(self):
+        import errno
+        from unittest import mock
+        root = Path(tempfile.mkdtemp())
+        work, out = root / "work", root / "rel" / "review.json"
+        work.mkdir()
+        out.parent.mkdir()
+        (work / "review-mutants.json").write_text("{}")
+
+        def exdev(*_a, **_k):
+            raise OSError(errno.EXDEV, "Cross-device link")
+        with mock.patch.object(runner, "_untracked", return_value={"review-mutants.json"}), \
+             mock.patch("os.replace", exdev), mock.patch("os.rename", exdev):
+            runner._evict_new_untracked(work, set(), out)
+        self.assertFalse((work / "review-mutants.json").exists())
+        self.assertEqual((root / "rel" / "review-evidence" / "review-mutants.json").read_text(), "{}")
+
+
 class MutantRecordTests(unittest.TestCase):
     """RA-7876: the runner refuses what the gate will refuse, from the SAME case table, so a
     lane round is never spent producing a report the receipt then rejects."""

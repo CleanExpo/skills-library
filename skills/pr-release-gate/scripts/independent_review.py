@@ -345,7 +345,9 @@ def _untracked(workdir: Path) -> set[str]:
 def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
     """Move what the reviewer left in the worktree (e.g. reviewer-evidence/) next to
     --out: left in place it dirties the tree and the receipt refuses. Moved, never
-    deleted, because it is the reviewer's evidence."""
+    deleted, because it is the reviewer's evidence. shutil.move, not os.replace: the clone
+    and --out can sit on different volumes (16/10: clone on the Mini's SSD, report in ~/rel),
+    and os.replace raises EXDEV there, which failed the lane."""
     new = sorted(_untracked(workdir) - before - {"reviewer-report.json"})
     if not new:
         return
@@ -354,7 +356,7 @@ def _evict_new_untracked(workdir: Path, before: set[str], out: Path) -> None:
     for rel in new:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(workdir / rel, target)
+        shutil.move(str(workdir / rel), str(target))
     print(f"[lane] moved reviewer leftovers {new} -> {dest}", file=sys.stderr)
 
 

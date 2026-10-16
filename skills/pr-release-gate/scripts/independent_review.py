@@ -302,7 +302,11 @@ planted and ran: "file" (a path in this diff), "planted" (what you changed),
 "exit_restored" (its exit code after restoring the source, 0). Exit codes are JSON
 integers, never true/false. Prose alone is refused. If you ran no mutant, answer N/A
 with the reason.
-"""
+
+The report file is ONE JSON object of this shape. It is checked mechanically; any other
+schema is rejected (16/10/2026: two runs whose brief carried no contract were refused).
+
+""" + _report_shape(base, head, reviewer)
 
 
 def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
@@ -649,12 +653,18 @@ def _diff_block(workdir: Path, base: str, head: str) -> tuple[str, str, dict]:
 
 
 def _report_instruction(base: str, head: str, reviewer: str) -> str:
-    return f"""
+    return """
 
 ════════ OUTPUT CONTRACT — THIS OVERRIDES ANY OUTPUT FORMAT ABOVE ════════
 Reply with ONE JSON object and NOTHING else. No prose, no markdown fence.
 
-{{
+""" + _report_shape(base, head, reviewer)
+
+
+def _report_shape(base: str, head: str, reviewer: str) -> str:
+    """The report's JSON shape and the rules validate_report enforces. Shared by the API
+    lanes' reply contract and the shell lanes' run facts, so neither depends on the brief."""
+    return f"""{{
   "schema": 2,
   "implementation_agent": "claude",
   "reviewer_agent": "{reviewer}",

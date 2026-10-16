@@ -72,6 +72,13 @@ class RunFactsTests(unittest.TestCase):
             self.assertIn(f"head_sha: {HEAD}", facts, lane)
             self.assertIn(f"reviewer_agent: {lane}", facts, lane)
             self.assertIn("reviewer-report.json", facts, lane)
+            # 16/10/2026 lib3-1016i/j: a brief with no report contract left MiniMax to
+            # invent the schema twice. The run facts carry the shape themselves.
+            self.assertIn('"schema": 2', facts, lane)
+            for item in ("coverage-ledger", "plan-conformance", "weakened-checks",
+                         "mutation-control", "guard-falsification", "clean-environment-suite",
+                         "blast-radius", "outbound-actions"):
+                self.assertIn(item, facts, lane)
 
 
 class MiniMaxLaneTests(unittest.TestCase):

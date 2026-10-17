@@ -1,0 +1,59 @@
+{
+  "_comment": "Steps GitHub runs on NodeJS-Starter-V1 PRs that cannot be reproduced on the Mac mini. Every entry says why. Written 2026-10-17 from the ci-mirror report for 010fc5c5 (PR #139). GitHub still runs every one of these on the PR, and the PR stays draft until those checks are green.",
+  "exempt": [
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "validate-agent-metadata",
+      "step": "Verify Agent Metadata in PR Description",
+      "reason": "Reads the PR description through secrets.GITHUB_TOKEN; there is no PR before push. On GitHub the job runs only when detect-agent-pr says the PR is an agent PR."
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "update-pr-status",
+      "step": "Comment on PR",
+      "reason": "Posts a PR comment with secrets.GITHUB_TOKEN; there is no PR before push."
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "security-scan",
+      "step": "Scan for Secrets",
+      "reason": "Runs grep -r over the working tree. On GitHub it runs straight after checkout with no install; locally the tree holds node_modules, whose @types/node crypto.d.ts docs contain \"const password = '...'\" samples. Checked 2026-10-17: the same two grep patterns over git-tracked *.py/*.ts/*.js files only return no match (grep rc 1), with a positive control that the password pattern matches a planted .ts file (rc 0)."
+    },
+    {
+      "workflow": "ci.yml",
+      "job": "backend-tests",
+      "step": "Audit locked backend dependencies",
+      "reason": "On the Mac mini, the Python that `uv python install 3.12` provides (python-build-standalone cpython-3.12.13-macos-aarch64) cannot build pip-audit's venv: `python3.12 -m ensurepip --upgrade --default-pip` dies with SIGABRT. Reproduced 17/10/2026 outside the mirror with a fresh HOME, with and without a space in the HOME path. The same `uv export --locked --no-dev ...` plus `uvx --from pip-audit==2.10.1 pip-audit -r ... --vulnerability-service osv` run with uv's default interpreter instead reports 'No known vulnerabilities found'. GitHub's Linux runner runs this step on the PR."
+    },
+    {
+      "workflow": "quality.yml",
+      "job": "secret-scan",
+      "step": "Run gitleaks",
+      "reason": "Third-party gitleaks/gitleaks-action cannot run locally."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "snyk-frontend",
+      "step": "Run Snyk to check for vulnerabilities",
+      "reason": "Third-party snyk/actions/node needs the SNYK_TOKEN secret and cannot run locally. GitHub marks the job optional."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "snyk-backend",
+      "step": "Run Snyk to check Python dependencies",
+      "reason": "Third-party snyk/actions/python needs the SNYK_TOKEN secret and cannot run locally. GitHub marks the job optional."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "dependency-review",
+      "step": "Dependency Review",
+      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "trivy-scan",
+      "step": "Run Trivy vulnerability scanner",
+      "reason": "Third-party aquasecurity/trivy-action cannot run locally."
+    }
+  ]
+}

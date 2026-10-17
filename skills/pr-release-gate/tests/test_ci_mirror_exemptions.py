@@ -119,6 +119,36 @@ class GithubPathTests(unittest.TestCase):
         self.assertEqual(env["PATH"].split(os.pathsep)[0], str(tool))
 
 
+class DefaultShellTests(unittest.TestCase):
+    """GitHub: no `shell:` means `bash -e {0}`; `shell: bash` adds -o pipefail (17/10/2026)."""
+
+    SCRIPT = 'found=$(echo "a" | grep b | head -1)\necho "reached [$found]"'
+
+    def _run(self, step, job=None, wf=None):
+        import os, tempfile
+        root = Path(tempfile.mkdtemp())
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        for f in files.values():
+            f.write_text("")
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        env = {"PATH": os.environ["PATH"]}
+        return mirror.run_step(step, job or {}, wf or {}, root, ctx, env, files, 30)[0]
+
+    def test_a_step_with_no_shell_runs_without_pipefail(self):
+        self.assertEqual(self._run({"run": self.SCRIPT}), "PASS")
+
+    def test_an_explicit_bash_shell_keeps_pipefail(self):
+        self.assertEqual(self._run({"run": self.SCRIPT, "shell": "bash"}), "FAIL")
+
+    def test_job_and_workflow_defaults_count_as_explicit(self):
+        defaults = {"defaults": {"run": {"shell": "bash"}}}
+        self.assertEqual(self._run({"run": self.SCRIPT}, job=defaults), "FAIL")
+        self.assertEqual(self._run({"run": self.SCRIPT}, wf=defaults), "FAIL")
+
+    def test_a_failing_command_still_fails_a_step_with_no_shell(self):
+        self.assertEqual(self._run({"run": "false\necho never"}), "FAIL")
+
+
 class RunnerEnvironmentTests(unittest.TestCase):
     """This Mac mirrors a self-hosted runner: github-hosted-only steps skip (25/09/2026)."""
 
@@ -136,6 +166,17 @@ class RunnerEnvironmentTests(unittest.TestCase):
         env = mirror.base_env(root, ctx, {})
         self.assertNotEqual(Path(env["HOME"]).resolve(), Path.home().resolve())
         self.assertEqual(os.listdir(env["HOME"]), [])
+
+    def test_each_job_gets_a_temp_dir_with_no_symlink_in_its_path(self):
+        # 17/10/2026: macOS /tmp and /var are symlinks; a runner's temp dir is not
+        import os, tempfile
+        root = Path(tempfile.mkdtemp())
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        env = mirror.base_env(root, ctx, {})
+        self.assertTrue(os.path.isdir(env["TMPDIR"]))
+        self.assertEqual(os.path.realpath(env["TMPDIR"]), env["TMPDIR"])
+        # a runner's /tmp has no spaces; the Mini's SSD scratch path does
+        self.assertNotIn(" ", env["TMPDIR"])
 
     def test_the_context_keeps_every_value_workflows_can_read(self):
         # round 28: a comment placed mid-line silently dropped github.repository_owner

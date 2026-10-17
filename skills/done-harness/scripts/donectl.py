@@ -910,6 +910,22 @@ def _run(cmd, cwd=None, timeout=900):
             os.path.join(root, "System32", "WindowsPowerShell", "v1.0"),
         ))
         env["COMSPEC"] = os.path.join(root, "System32", "cmd.exe")
+        # AND THE 05/09/2026 FALSE NEGATIVE, ONE PLATFORM OVER. Found 17/10/2026 on
+        # Synthex work w_700ccb6f54bf: the list above is System32, the Windows directory,
+        # Wbem and WindowsPowerShell and nothing else, so a recipe written as `node ...`
+        # fails with "'node' is not recognized" and the criterion reads FAILED for a
+        # tooling reason that looks exactly like a real failure. All three criteria at
+        # b5e5bb369 did, until the contract was revised to name C:\nvm\nodejs\node.exe
+        # by absolute path. The POSIX branch closed the same gap by appending the
+        # owner's ~/.local/bin from the passwd database; there is no passwd database
+        # here, so the two FIXED install locations are used instead - the standard
+        # installer's and nvm-windows's symlink - read from nowhere the caller controls
+        # (not NVM_SYMLINK, not ProgramFiles) and only when present. What makes them
+        # safe is the POSITION: LAST, after every system directory, so a file dropped
+        # in either can never answer for cmd, where or any other system tool.
+        # test_recipe_path_hardening.py asserts that ordering, not merely membership.
+        _node_dirs = [r"C:\Program Files\nodejs", r"C:\nvm\nodejs"]
+        env["PATH"] = ";".join([env["PATH"]] + [d for d in _node_dirs if os.path.isdir(d)])
         # CMD SEARCHES THE CURRENT DIRECTORY FIRST. P1 at c6d5f40c: every recipe is an
         # opaque string run with shell=True and cwd set to the REVIEWED REPOSITORY, so a
         # committed `python3.cmd` in the repo root would win before any fixed system

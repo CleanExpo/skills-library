@@ -137,6 +137,15 @@ class RunnerEnvironmentTests(unittest.TestCase):
         self.assertNotEqual(Path(env["HOME"]).resolve(), Path.home().resolve())
         self.assertEqual(os.listdir(env["HOME"]), [])
 
+    def test_each_job_gets_a_temp_dir_with_no_symlink_in_its_path(self):
+        # 17/10/2026: macOS /tmp and /var are symlinks; a runner's temp dir is not
+        import os, tempfile
+        root = Path(tempfile.mkdtemp())
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        env = mirror.base_env(root, ctx, {})
+        self.assertTrue(os.path.isdir(env["TMPDIR"]))
+        self.assertEqual(os.path.realpath(env["TMPDIR"]), env["TMPDIR"])
+
     def test_the_context_keeps_every_value_workflows_can_read(self):
         # round 28: a comment placed mid-line silently dropped github.repository_owner
         import tempfile

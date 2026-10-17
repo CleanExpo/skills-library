@@ -22,6 +22,10 @@ not project work.
 Small work may use a risk-scaled Tier 1 contract, but it cannot skip an observable finish
 line. "Obviously fine" is the phrase that precedes the defects.
 
+A criterion recipe runs with a system PATH, never yours. On Windows a recipe may name its
+interpreter by absolute path; a bare name resolves only from the system directories plus
+the fixed node locations (`C:\Program Files\nodejs`, `C:\nvm\nodejs`).
+
 ## What Done is not
 
 A successful build. A passing test count. A screenshot. A checklist with every box ticked.

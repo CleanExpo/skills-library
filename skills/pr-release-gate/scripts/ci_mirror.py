@@ -701,6 +701,22 @@ def first_matrix(job: dict, ctx: Ctx) -> dict:
     return pick
 
 
+def command_files_dir() -> Path:
+    """A fresh directory for a job's GITHUB_ENV / GITHUB_OUTPUT / GITHUB_PATH /
+    GITHUB_STEP_SUMMARY, at a path with no whitespace. GitHub's runners never put
+    whitespace in those paths, so workflows redirect to them unquoted
+    (`echo k=v >> $GITHUB_OUTPUT`, as GitHub's docs show), and bash refuses an unquoted
+    redirect to a path with a space ("ambiguous redirect"). tempfile follows the gate
+    shell's TMPDIR, and on the Mini that is a volume whose name has spaces: 4 Synthex
+    steps failed that way in a run of 117 (17/10/2026, agent-pr-checks.yml,
+    dependency-check.yml). The default temp dir when its path has no whitespace, else /tmp."""
+    for parent in (tempfile.gettempdir(), "/tmp"):
+        if not re.search(r"\s", parent):
+            return Path(tempfile.mkdtemp(prefix="ci-mirror-", dir=parent))
+    raise RuntimeError("no directory without whitespace for a job's command files: "
+                       f"TMPDIR is {tempfile.gettempdir()!r}")
+
+
 def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
             exempts: list[dict], results: list[dict]) -> None:
     def record(step: str, status: str, detail: str = "", secs: float = 0.0) -> None:
@@ -721,7 +737,7 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
         return record("*", "FAIL", "job runs inside a container image; exempt it with a reason")
     if job.get("uses"):
         return record("*", "FAIL", f"reusable workflow {job['uses']}; exempt it with a reason")
-    tmp = Path(tempfile.mkdtemp(prefix="ci-mirror-"))
+    tmp = command_files_dir()
     files = {k: tmp / k for k in ("GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")}
     for f in files.values():
         f.write_text("")

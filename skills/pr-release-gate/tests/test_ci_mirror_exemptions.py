@@ -119,6 +119,36 @@ class GithubPathTests(unittest.TestCase):
         self.assertEqual(env["PATH"].split(os.pathsep)[0], str(tool))
 
 
+class DefaultShellTests(unittest.TestCase):
+    """GitHub: no `shell:` means `bash -e {0}`; `shell: bash` adds -o pipefail (17/10/2026)."""
+
+    SCRIPT = 'found=$(echo "a" | grep b | head -1)\necho "reached [$found]"'
+
+    def _run(self, step, job=None, wf=None):
+        import os, tempfile
+        root = Path(tempfile.mkdtemp())
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        for f in files.values():
+            f.write_text("")
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        env = {"PATH": os.environ["PATH"]}
+        return mirror.run_step(step, job or {}, wf or {}, root, ctx, env, files, 30)[0]
+
+    def test_a_step_with_no_shell_runs_without_pipefail(self):
+        self.assertEqual(self._run({"run": self.SCRIPT}), "PASS")
+
+    def test_an_explicit_bash_shell_keeps_pipefail(self):
+        self.assertEqual(self._run({"run": self.SCRIPT, "shell": "bash"}), "FAIL")
+
+    def test_job_and_workflow_defaults_count_as_explicit(self):
+        defaults = {"defaults": {"run": {"shell": "bash"}}}
+        self.assertEqual(self._run({"run": self.SCRIPT}, job=defaults), "FAIL")
+        self.assertEqual(self._run({"run": self.SCRIPT}, wf=defaults), "FAIL")
+
+    def test_a_failing_command_still_fails_a_step_with_no_shell(self):
+        self.assertEqual(self._run({"run": "false\necho never"}), "FAIL")
+
+
 class RunnerEnvironmentTests(unittest.TestCase):
     """This Mac mirrors a self-hosted runner: github-hosted-only steps skip (25/09/2026)."""
 

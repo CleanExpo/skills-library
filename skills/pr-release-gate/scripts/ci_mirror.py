@@ -63,6 +63,11 @@ SETUP_LINE = re.compile(
     r"python3? -m pip install|uv (sync|pip install)|echo\b|set -[a-z]+$|cd\b)")
 EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 DEFAULT_SHELL = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+# GitHub runs a step with no `shell:` (at step, job or workflow level) as `bash -e {0}`:
+# no pipefail. Only an explicit `shell: bash` adds --noprofile --norc -eo pipefail.
+# 17/10/2026: NodeJS-Starter-V1's `x=$(echo "$c" | grep ... | head -5)` passed on GitHub
+# and failed here, because grep finding nothing failed the whole pipeline.
+UNSPECIFIED_SHELL = ["bash", "-e"]
 
 
 class Unrunnable(Exception):
@@ -568,7 +573,8 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     cwd = root / ctx.sub(wd) if wd else root
     script = ctx.sub(step["run"])
-    shell = step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell")
+    shell = step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell") or \
+        ((wf.get("defaults") or {}).get("run") or {}).get("shell")
     pwsh = shell in ("pwsh", "powershell")
     if pwsh:
         # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
@@ -581,7 +587,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     elif shell == "python":
         cmd = ["python3", fh.name]
     else:
-        cmd = DEFAULT_SHELL + [fh.name]
+        cmd = (UNSPECIFIED_SHELL if shell is None else DEFAULT_SHELL) + [fh.name]
     try:
         # Own process group, so whatever the step backgrounds (`npm run dev &`) can be
         # reaped when the job ends. On GitHub each job's machine is discarded; here the

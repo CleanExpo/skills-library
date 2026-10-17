@@ -175,6 +175,8 @@ class RunnerEnvironmentTests(unittest.TestCase):
         env = mirror.base_env(root, ctx, {})
         self.assertTrue(os.path.isdir(env["TMPDIR"]))
         self.assertEqual(os.path.realpath(env["TMPDIR"]), env["TMPDIR"])
+        # a runner's /tmp has no spaces; the Mini's SSD scratch path does
+        self.assertNotIn(" ", env["TMPDIR"])
 
     def test_the_context_keeps_every_value_workflows_can_read(self):
         # round 28: a comment placed mid-line silently dropped github.repository_owner

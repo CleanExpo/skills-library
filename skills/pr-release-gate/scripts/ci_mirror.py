@@ -535,12 +535,13 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
            "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1",
            # a step that runs a mirror (the release gate's own tests do) is part of THIS run
            "CI_MIRROR_NESTED": "1"}
-    # A runner's temp directory is a real path. On macOS both /tmp and /var (where TMPDIR
-    # points) are symlinks into /private, so a step with no TMPDIR got /tmp, and custody
-    # checks that refuse any symlink in a path failed here only (17/10/2026: Unite-Group
-    # build-codex assertNormal, "non_regular_path", 5 contract tests). Use the resolved
-    # per-run temp directory instead.
-    env["TMPDIR"] = os.path.realpath(ctx.values["runner.temp"])
+    # A runner's /tmp is a real directory. On macOS /tmp (and /var, where a shell's TMPDIR
+    # points) is a symlink into /private, so custody checks that refuse any symlink in a
+    # path failed here only (17/10/2026: Unite-Group build-codex assertNormal,
+    # "non_regular_path", 5 contract tests). Steps keep the /tmp they always used, resolved.
+    # Not runner.temp: on the Mini that path holds spaces ("Mini Mini 2T Storage"), and
+    # Unite-Group's autonomy-hook symlink test then failed instead.
+    env["TMPDIR"] = os.path.realpath("/tmp")
     env.update({k: str(v) for k, v in files.items()})
     return env
 

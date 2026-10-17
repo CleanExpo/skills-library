@@ -63,6 +63,11 @@ SETUP_LINE = re.compile(
     r"python3? -m pip install|uv (sync|pip install)|echo\b|set -[a-z]+$|cd\b)")
 EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
 DEFAULT_SHELL = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+# GitHub runs a step with no `shell:` (at step, job or workflow level) as `bash -e {0}`:
+# no pipefail. Only an explicit `shell: bash` adds --noprofile --norc -eo pipefail.
+# 17/10/2026: NodeJS-Starter-V1's `x=$(echo "$c" | grep ... | head -5)` passed on GitHub
+# and failed here, because grep finding nothing failed the whole pipeline.
+UNSPECIFIED_SHELL = ["bash", "-e"]
 
 
 class Unrunnable(Exception):
@@ -530,6 +535,13 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
            "GITHUB_RUN_NUMBER": "0", "GITHUB_RUN_ATTEMPT": "1",
            # a step that runs a mirror (the release gate's own tests do) is part of THIS run
            "CI_MIRROR_NESTED": "1"}
+    # A runner's /tmp is a real directory. On macOS /tmp (and /var, where a shell's TMPDIR
+    # points) is a symlink into /private, so custody checks that refuse any symlink in a
+    # path failed here only (17/10/2026: Unite-Group build-codex assertNormal,
+    # "non_regular_path", 5 contract tests). Steps keep the /tmp they always used, resolved.
+    # Not runner.temp: on the Mini that path holds spaces ("Mini Mini 2T Storage"), and
+    # Unite-Group's autonomy-hook symlink test then failed instead.
+    env["TMPDIR"] = os.path.realpath("/tmp")
     env.update({k: str(v) for k, v in files.items()})
     return env
 
@@ -562,7 +574,8 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     cwd = root / ctx.sub(wd) if wd else root
     script = ctx.sub(step["run"])
-    shell = step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell")
+    shell = step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell") or \
+        ((wf.get("defaults") or {}).get("run") or {}).get("shell")
     pwsh = shell in ("pwsh", "powershell")
     if pwsh:
         # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
@@ -575,7 +588,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     elif shell == "python":
         cmd = ["python3", fh.name]
     else:
-        cmd = DEFAULT_SHELL + [fh.name]
+        cmd = (UNSPECIFIED_SHELL if shell is None else DEFAULT_SHELL) + [fh.name]
     try:
         # Own process group, so whatever the step backgrounds (`npm run dev &`) can be
         # reaped when the job ends. On GitHub each job's machine is discarded; here the

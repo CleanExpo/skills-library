@@ -63,6 +63,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_reap.py
 run  skills/pr-release-gate/tests/test_ci_mirror_runtime.py
 run  skills/pr-release-gate/tests/test_ci_mirror_services.py
 run  skills/pr-release-gate/tests/test_independent_review_facts.py
+run  skills/pr-release-gate/tests/test_independent_review_reviewed_at.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py

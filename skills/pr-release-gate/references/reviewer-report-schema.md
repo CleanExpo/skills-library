@@ -77,6 +77,12 @@ string and run it rather than reading the regex.
 }
 ```
 
+`reviewed_at` is a real ISO-8601 instant with a timezone, no older than 24 hours (the
+recorder's `MAX_AGE`). The recorder refuses the placeholder above as "invalid review
+timestamp", and since 17/10/2026 the review runner refuses a PASS without a parseable one,
+so a report it accepts is one the recorder can issue on. The API lanes stamp the field at
+acceptance; a shell-lane reviewer writes it, and the run facts carry a ready value.
+
 ## What a blocking finding must carry
 
 Undocumented until 2026-08-13, when review 14 was rejected on all 16 of its findings for

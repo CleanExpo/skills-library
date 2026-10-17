@@ -47,7 +47,7 @@ import tempfile
 import uuid
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # The registry sits beside this file. Insert its directory explicitly rather than relying
@@ -217,6 +217,39 @@ def _check_schema2_pass(d: dict) -> tuple[bool, str]:
     return True, ""
 
 
+# The receipt (pr_release_gate.parse_time) reads `reviewed_at` and refuses a report whose value
+# it cannot parse as an ISO-8601 instant WITH a timezone, or that is older than its MAX_AGE.
+# 17/10/2026: a gemini PASS for Synthex 6c19cfc2b carried no `reviewed_at` at all. This validator
+# accepted it, and `issue` on the Mini refused the same file in one second with "invalid review
+# timestamp", so a whole review round produced a report no host could issue on. The rule is
+# mirrored here, and tests/test_independent_review_reviewed_at.py round-trips every timestamp
+# shape through both, so the two cannot drift apart unnoticed.
+REVIEW_MAX_AGE = timedelta(hours=24)  # == pr_release_gate.MAX_AGE
+
+
+def _reviewed_at_problem(value) -> str:
+    """Empty when the gate's parse_time(value, "review") would accept it; else the refusal,
+    quoting the gate's own words so the operator recognises what would have happened."""
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return (f"reviewed_at={value!r} is not an ISO-8601 timestamp; the receipt refuses "
+                "it as 'invalid review timestamp'")
+    if parsed.tzinfo is None or datetime.now(timezone.utc) - parsed > REVIEW_MAX_AGE:
+        return (f"reviewed_at={value!r} has no timezone or is older than {REVIEW_MAX_AGE}; "
+                "the receipt refuses it as 'review evidence is stale'")
+    return ""
+
+
+def _stamp_reviewed_at(d: dict) -> None:
+    """API lanes only: the runner received the reply, so it knows when the review happened;
+    the model does not (it copies the template's value, omits it, or invents one). Stamp the
+    acceptance time when the model's value is one the receipt would refuse, and never refuse
+    a good review over a field the runner can supply itself."""
+    if _reviewed_at_problem(d.get("reviewed_at")):
+        d["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+
+
 def validate_report(path: Path, base: str, head: str, reviewer: str,
                     coverage: dict | None = None) -> tuple[bool, str]:
     if not path.exists():
@@ -238,6 +271,10 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
         ok, why = _check_schema2_pass(d)
         if not ok:
             return False, why
+        # Only a PASS reaches the receipt, and the receipt parses this field before it signs.
+        problem = _reviewed_at_problem(d.get("reviewed_at"))
+        if problem:
+            return False, problem
     # A FAIL that names no blocking finding is not a review — it is a model
     # declining to answer in the shape of a verdict. Observed 19/08/2026: three
     # lanes in a row returned exactly {"verdict":"FAIL","blocking_findings":[]}
@@ -897,6 +934,7 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
     if obj is None:
         return False, f"no JSON object in the response: {(text or '')[:200]}"
     obj["reviewer_agent"] = f"openrouter/{model}"  # the runner, not the model, names the lane (RA-7876)
+    _stamp_reviewed_at(obj)
     out.write_text(json.dumps(obj, indent=2))
     print(f"[diff] {diff_note}", flush=True)
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)
@@ -970,6 +1008,7 @@ def lane_gemini(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
                 f"model keeps room to answer, or narrow the surface with --paths.")
         return False, f"no JSON object (finishReason={finish}): {(text or '')[:200]}"
     obj["reviewer_agent"] = f"gemini/{model}"  # the runner, not the model, names the lane (RA-7876)
+    _stamp_reviewed_at(obj)
     out.write_text(json.dumps(obj, indent=2))
     print(f"[diff] {diff_note}", flush=True)
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)

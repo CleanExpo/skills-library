@@ -80,7 +80,7 @@ test("T1 teach SKILL.md: model-invocable so /spm can load it, high effort, withi
 
 test("T2 every reference teach links exists; glossary linked; lessons link assets one folder up", () => {
   const md = read(path.join(TEACH, "SKILL.md"));
-  const links = [...rendered(md).matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
+  const links = [...rendered(md).replace(/`[^`\n]*`/g, "").matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
   assert.ok(links.length >= 5, `expected links to the format references and assets, got ${links.length}`);
   const missing = links.filter((l) => !fs.existsSync(path.join(TEACH, l)));
   assert.deepEqual(missing, [], `links to files that do not exist: ${missing.join(", ")}`);
@@ -191,6 +191,29 @@ test("T4d every option reaches every slot near-uniformly for 2 to 6 options", ()
     const expected = RUNS / n;
     grid.forEach((row, o) => row.forEach((c, slot) =>
       assert.ok(c > expected * 0.65 && c < expected * 1.35, `n=${n}: option ${o} in slot ${slot} ${c} times, expected ~${expected.toFixed(0)}`)));
+  }
+});
+
+test("T4e for 5 and 6 options, pair order is a coin flip and nearly every ordering is reached", () => {
+  // Core review r2: a random cyclic rotation fills every slot evenly (T4d passes) but reaches only
+  // n of n! orderings. In a true shuffle each pair of options appears in either order half the
+  // time, and 1500 shuffles of 5 options reach nearly all 120 orderings.
+  const RUNS = 1500;
+  for (const n of [5, 6]) {
+    const options = Array.from({ length: n }, (_, i) => `o${i}`);
+    const before = options.map(() => new Array(n).fill(0));
+    const seen = new Set();
+    for (let seed = 1; seed <= RUNS; seed++) {
+      const out = loadQuiz(seed + 104729 * n).shuffleOptions(options, 0).options;
+      seen.add(out.join(","));
+      const pos = Object.fromEntries(out.map((o, i) => [o, i]));
+      for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) if (a !== b && pos[`o${a}`] < pos[`o${b}`]) before[a][b]++;
+    }
+    for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) {
+      const share = before[a][b] / RUNS;
+      assert.ok(share > 0.42 && share < 0.58, `n=${n}: o${a} before o${b} in ${(share * 100).toFixed(0)}% of runs, expected ~50%`);
+    }
+    if (n === 5) assert.ok(seen.size >= 110, `n=5: only ${seen.size} of 120 orderings reached in ${RUNS} shuffles`);
   }
 });
 

@@ -36,11 +36,12 @@ engine; `/spm` decides.
 
 1. Name the phase(s) the task crosses (skill-selector's 8-phase table). Pull only the current
    phase's skills; the next phase's load when it starts.
-2. Per phase, search. Before the Done contract is locked (steps 1–9), search read-only:
-   `grep -n -i '<verb>' ~/.claude/skills/index.md ~/.claude/skills/README.md`, and load `active`
-   skills with the Skill tool. The shelf (`skill_shelf.mjs find`, `checkout <name>` for `vault`
-   skills) writes a checkout ledger, so the Done gate refuses it until the contract is locked;
-   use it from step 10 on. More than 5 skills for one phase means two tasks: split.
+2. Per phase, search: `skill_shelf.mjs find "<the task in plain words>"`, then load `active`
+   skills with the Skill tool and `checkout <name>` for `vault` ones. The shelf writes a checkout
+   ledger, so in a repo with a `.claude/done/` tree it needs the spec-work contract from workflow
+   step 1; before that, search read-only with
+   `grep -n -i '<verb>' ~/.claude/skills/index.md ~/.claude/skills/README.md`.
+   More than 5 skills for one phase means two tasks: split.
 3. Set each skill's mode: `effort` (high for teaching, judging, security; default otherwise),
    inline or forked (`context: fork` for heavy bodies and source reading), and an output style
    when it changes the work (`Learning` for hands-on coding drills).
@@ -63,7 +64,12 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
 1. **Preflight.** Read the nearest `CLAUDE.md` and what it says to read first (Unite-Group:
    `SOURCE-OF-TRUTH.md` → `NORTH-STAR.md` → `FOUNDER-QUEUE.md`; CARSI: `GOAL.md` → `DECISIONS.md` →
    `BACKLOG.md`). Run `donectl.py status` and `selftest` (done-harness) — a failing selftest is
-   `ENFORCEMENT_UNPROVEN` and goes in §2.
+   `ENFORCEMENT_UNPROVEN` and goes in §2. In a repo with a `.claude/done/` tree and no locked
+   contract, the Done gate allows only read-only commands and writes under `.claude/done/`, so
+   open and lock a Tier-1 **spec-work contract** now (`donectl start "spec: <slug>"`; criteria: the
+   spec exists at `.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md` and `engineering_gate.py --spec`
+   on it exits 0; `donectl lock`). It lets the tier script, the shelf and the engineering gate run;
+   step 10 replaces it with the build contract.
 2. **Recon, read-only.** `git branch/status/log/diff`, the relevant source, tests, schemas, CI, open
    PRs and tickets. Unobserved state stays `unknown`.
 3. **Search before you build.** By capability, not by the name you'd invent: repo grep, the
@@ -96,7 +102,8 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
    `engineering.md`. `engineering_gate.py --spec <spec.md>` must exit 0 — non-zero means a draft:
    no `/goal`, no "complete".
 10. **Lock the Done contract.** Turn §15's acceptance criteria into the done-harness contract
-    before any mutation; the builder cannot edit what verifies it.
+    before any mutation (`donectl revise` supersedes the spec-work contract); the builder cannot
+    edit what verifies it.
 11. **Assign the crew** (§3 below) in §17, then emit the `/goal` (`references/goal-template.md`) and
     the handoff seed (§18).
 12. **Hand to the build.** At APPROVE BUILD with the engineering gate passing, continue into `/goal`

@@ -110,10 +110,15 @@ class ShapeTests(unittest.TestCase):
         # Core review r1 P1-SPM-DONE-CONTRACT-ORDER: in a repo with a .claude/done tree and no locked
         # contract, donectl preflight DENIES skill_shelf find and spec writes outside .claude/done
         # (probed in Unite-Group 18/10/2026) and ALLOWS grep and writes under .claude/done.
-        self.assertIn("Before the Done contract is locked (steps 1–9), search read-only", self.view)
-        self.assertRegex(self.view, r"grep -n -i '<verb>' ~/\.claude/skills/index\.md")
-        self.assertRegex(self.view, r"use it from step 10 on")
         self.assertIn("`.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md`", self.view)
+        self.assertRegex(self.view, r"grep -n -i '<verb>' ~/\.claude/skills/index\.md")
+        # Core review r2 P1-SPM-DONE-CONTRACT-ORDER-ENGINEERING-GATE: tier.py and engineering_gate.py
+        # are DENIED with no locked contract (probed); donectl itself is always ALLOWED. So a Tier-1
+        # spec-work contract is locked at step 1 and revised into the build contract at step 10.
+        self.assertRegex(self.view, r"open and lock a Tier-1 \*\*spec-work contract\*\* now")
+        self.assertIn("`donectl revise` supersedes the spec-work contract", self.view)
+        self.assertLess(self.view.index("spec-work contract** now"), self.view.index("**Convene the bench.**"),
+                        "the spec-work contract must be locked before the tier script runs")
 
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.

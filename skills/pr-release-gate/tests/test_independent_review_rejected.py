@@ -57,6 +57,40 @@ class RejectedReportIsKeptTests(unittest.TestCase):
                           if l.startswith("[lane] codex unavailable"))
         self.assertIn(str(kept), codex_line)
 
+    def test_a_kept_report_is_not_kept_again_under_a_lane_that_wrote_nothing(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        work = root / "work"
+        work.mkdir()
+        brief = root / "brief.md"
+        brief.write_text("review")
+        out = root / "review.json"
+        report = work / "reviewer-report.json"
+
+        def codex(brief, workdir, out, base, head):
+            report.write_text(json.dumps({"reviewer_agent": "codex", "verdict": "FAIL"}))
+            return False, "report written but rejected"
+
+        def minimax(brief, workdir, out, base, head):
+            # What _collect_minimax_report does to any report it finds; minimax wrote none.
+            if report.is_file():
+                d = json.loads(report.read_text())
+                d["reviewer_agent"] = "minimax"
+                report.write_text(json.dumps(d))
+            return False, "no valid report"
+
+        old_lanes, old_argv = runner.LANES, sys.argv
+        runner.LANES = [("codex", codex), ("minimax", minimax)]
+        sys.argv = ["independent_review.py", "--brief", str(brief), "--base", BASE,
+                    "--head", HEAD, "--repo", str(work), "--out", str(out)]
+        try:
+            with redirect_stdout(io.StringIO()):
+                runner.main()
+        finally:
+            runner.LANES, sys.argv = old_lanes, old_argv
+        self.assertTrue((root / "review-rejected-codex.json").is_file())
+        self.assertFalse((root / "review-rejected-minimax.json").exists(),
+                         "codex's leftover was kept again as minimax's report")
+
 
 if __name__ == "__main__":
     unittest.main()

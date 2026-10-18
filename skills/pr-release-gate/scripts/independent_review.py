@@ -1100,7 +1100,7 @@ def _report_files(workdir: Path, out: Path) -> dict[Path, bytes]:
 
 
 def _keep_rejected(name: str, before: dict[Path, bytes], workdir: Path, out: Path) -> list[Path]:
-    """Copy, byte-identical, each report this lane wrote that the runner refused, to
+    """Move, byte-identical, each report this lane wrote that the runner refused, to
     <out stem>-rejected-<lane>.json next to --out. 18/10/2026: codex wrote FAIL with no
     blockers on CCW-CRM #325 and #326, the next lane overwrote it, and the cause was lost.
     A file unchanged since before the lane ran is not this lane's report and is not kept."""
@@ -1113,6 +1113,10 @@ def _keep_rejected(name: str, before: dict[Path, bytes], workdir: Path, out: Pat
             n += 1
             dest = out.parent / f"{out.stem}-rejected-{name}-{n}.json"
         dest.write_bytes(data)
+        # Cleared once kept: the next lane's collector rewrites any report it finds
+        # (minimax relabels reviewer_agent), so a leftover would be kept again under
+        # the next lane's name although that lane wrote nothing.
+        path.unlink()
         kept.append(dest)
     return kept
 

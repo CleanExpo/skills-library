@@ -47,7 +47,9 @@ way to ask for more than its brief).
 Rules: `must_fix` items become **mandatory acceptance criteria** in spec §15 unless explicitly
 retired by evidence in a later round. `confidence` is the seat's own calibration (0–1).
 A malformed contract gets ONE re-ask, then the seat abstains (excluded from divergence
-math, noted in §7). Seat failures are reported, never swallowed (boardroom rule).
+math, noted in §7). Seat failures are reported, never swallowed (boardroom rule). A mandatory
+seat that abstains, fails or never returns blocks APPROVE BUILD at every tier: the decision caps
+at APPROVE EXPERIMENT until that seat returns a valid contract.
 
 ## The 8 seats
 

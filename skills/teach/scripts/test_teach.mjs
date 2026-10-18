@@ -82,7 +82,9 @@ test("T2 every reference teach links exists; glossary linked; lessons link asset
   assert.ok(links.some((l) => /glossary-format\.md$/.test(l)), "GLOSSARY format must be linked from SKILL.md");
   // The link must be the Format cell of the GLOSSARY.md workspace row, not anywhere in the file
   // (core review r7, P0-TEACH-GLOSSARY-TABLE-LINK-FALSE-GREEN).
-  const glossaryRow = view.sections.flatMap((x) => x.tables).flat().find((r) => r[0] === "`GLOSSARY.md`");
+  // Only the first table of the Teaching workspace section counts (core review r8: an unrelated
+  // earlier table with a linked GLOSSARY.md row satisfied the old check).
+  const glossaryRow = tableRows(view, "Teaching workspace").find((r) => r[0] === "`GLOSSARY.md`");
   assert.ok(glossaryRow, "the workspace table needs a `GLOSSARY.md` row");
   assert.equal(glossaryRow[2], "[glossary-format.md](references/glossary-format.md)", "GLOSSARY.md's Format cell must link its format reference");
   // Lessons live in lessons/, assets in the workspace root (review finding P1-TEACH-ASSET-PATH).
@@ -94,8 +96,13 @@ test("T2 every reference teach links exists; glossary linked; lessons link asset
 test("T3 provenance pins the exact upstream commit and keeps the upstream licence", () => {
   const prov = read(path.join(TEACH, "PROVENANCE.md"));
   assert.match(prov, /mattpocock\/skills/);
-  const items = mdView(prov).sections.flatMap((x) => x.items);
-  const pinned = items.map((i) => i.match(/^Pinned commit: `([0-9a-f]{40})`/)).find(Boolean);
+  const sections = mdView(prov).sections;
+  const pins = sections.flatMap((x) => x.items.filter((i) => /^Pinned commit:/.test(i)).map((i) => [x.heading, i]));
+  // Exactly one pin, in the document's opening Provenance section: a second (superseded or decoy)
+  // pin must never decide what the test reads (core review r8).
+  assert.equal(pins.length, 1, `PROVENANCE.md must carry exactly one 'Pinned commit' item, found ${pins.length}`);
+  assert.equal(pins[0][0], "Provenance", "the pin belongs to the opening Provenance section");
+  const pinned = pins[0][1].match(/^Pinned commit: `([0-9a-f]{40})`/);
   assert.ok(pinned, "PROVENANCE.md needs a rendered '- Pinned commit: `<40-char sha>`' list item");
   assert.equal(pinned[1], "ad5400b930b297b0c0cb231ff1ffe42a7da666aa", "the Pinned commit field must be the reviewed upstream SHA");
   assert.match(read(path.join(TEACH, "LICENSE")), /MIT License/);

@@ -158,6 +158,12 @@ class ShapeTests(unittest.TestCase):
         tmpl = (SPM / "references" / "spec-template.md").read_text()
         self.assertRegex(tmpl, r"amends this spec and stops the build:\s+the engineering gate re-runs on the amended spec")
 
+    def test_a_missing_mandatory_seat_blocks_build(self):
+        # Core review r8, P1-SPM-MANDATORY-SECURITY-SEAT-ABSTAIN-PERMITS-BUILD: S=1 scores T1 and seats 4.
+        self.assertEqual(tier.tier(0, 0, 0, 0, 1), "T1")
+        self.assertRegex(self.board, r"A mandatory\s+seat that abstains, fails or never returns blocks APPROVE BUILD at every tier")
+        self.assertRegex(self.board, r"caps\s+at APPROVE EXPERIMENT until that seat returns a valid contract")
+
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.
         for word in ("spm_ledger", "Hygiene", "firing-line.md", "law-and-memory.md", "horizon.md"):

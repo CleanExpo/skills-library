@@ -24,31 +24,15 @@ function frontmatter(md) {
 
 // What a reader sees: no HTML comments and no fenced code (``` or ~~~). A row that exists only
 // inside either is a decoy, not a lane (review rounds 2 and 3).
-// CommonMark code spans: an opening run of N backticks closes at the next run of exactly N, so
-// ``[x](y) `z` `` is code, not a link (core review r3, P0-TEACH-GLOSSARY-DOUBLE-BACKTICK-FALSE-GREEN).
-function withoutCodeSpans(text) {
-  return text.replace(/(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, "");
-}
-
-// What a reader sees. A fence closes only on a run of its OWN character, at least as long, with
-// nothing but spaces after it (``` is not closed by ```~~~, core review r5); an unclosed fence runs
-// to the end of the document (r4). Raw HTML code containers (<pre>, <code>, <script>, <style>,
-// <textarea>) render their contents as text, never as Markdown (r5).
-function rendered(md) {
-  return md
-    .replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*$/, "")
-    .replace(/<(pre|code|script|style|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
-    .replace(/<(pre|code|script|style|textarea)\b[^>]*>[\s\S]*$/i, "")
-    .replace(/^ {0,3}(`{3,})[^`\n]*\n[\s\S]*?^ {0,3}\1`*[ \t]*$/gm, "")
-    .replace(/^ {0,3}(~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1~*[ \t]*$/gm, "")
-    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*(\n[\s\S]*)?$/m, "");
-}
-
-// Links a reader can click: outside comments, fences (closed or not), code spans, and any line
-// indented four spaces or a tab, which CommonMark may render as an indented code block. Dropping
-// every such line fails closed: a real link there is simply not counted (core review r4).
-function visibleLinkText(md) {
-  return withoutCodeSpans(rendered(md).split("\n").filter((l) => !/^( {4,}|\t)/.test(l)).join("\n"));
+// What a reader sees, from a real CommonMark parser (markdown-it-py, installed by CI): only real
+// anchors, list items, table cells and visible text count. Regex views kept accepting decoys a
+// renderer never shows (core reviews r2 to r6: comments, fences, code spans, indented code, raw
+// HTML, attributes, images). Fails closed when the parser is unavailable.
+const MD_VIEW = path.join(TEACH, "scripts", "md_view.py");
+function mdView(md) {
+  const out = spawnSync("python3", [MD_VIEW], { input: md, encoding: "utf8" });
+  assert.equal(out.status, 0, `md_view.py must parse the Markdown: ${out.stderr}`);
+  return JSON.parse(out.stdout);
 }
 
 // Frontmatter parsed by a real YAML parser (PyYAML, installed by CI), so a quoted key, True,
@@ -63,24 +47,12 @@ function yamlFrontmatter(md) {
   return JSON.parse(out.stdout);
 }
 
-// Rows of the first Markdown table after `heading`, as arrays of trimmed cells. Only real
-// `| a | b |` lines count: a comment or prose that merely mentions a lane is not a row
-// (review finding P1-LEARN-GUARD-FALSE-PASS, 18/10/2026).
-function tableRows(md, heading) {
-  // HTML comments are removed first: a table wrapped in <!-- --> renders nothing (review round 2,
-  // P0-LEARN-HYGIENE-COMMENT-ESCAPE).
-  const lines = rendered(md).split("\n");
-  let i = lines.findIndex((l) => l.startsWith(heading));
-  assert.ok(i >= 0, `heading not found: ${heading}`);
-  // The table must sit inside the section: a later heading ends the search (review round 5,
-  // P0-SPM-LANE-TABLE-CROSSES-HEADING).
-  for (i += 1; i < lines.length && !lines[i].startsWith("| "); i++) if (lines[i].startsWith("#")) return [];
-  const rows = [];
-  for (; i < lines.length && lines[i].startsWith("|"); i++) {
-    if (/^\|(\s*:?-+:?\s*\|)+$/.test(lines[i].trim())) continue;
-    rows.push(lines[i].split("|").slice(1, -1).map((c) => c.trim()));
-  }
-  return rows;
+// Rows of the first table in the section whose heading starts with `heading`; a table under
+// another heading never counts (review round 5, P0-SPM-LANE-TABLE-CROSSES-HEADING).
+function tableRows(view, heading) {
+  const section = view.sections.find((x) => x.heading.startsWith(heading));
+  assert.ok(section, `heading not found: ${heading}`);
+  return (section.tables[0] ?? []).slice(1);
 }
 
 test("T1 teach SKILL.md: model-invocable so /spm can load it, high effort, within the size cap", () => {
@@ -102,24 +74,24 @@ test("T1 teach SKILL.md: model-invocable so /spm can load it, high effort, withi
 });
 
 test("T2 every reference teach links exists; glossary linked; lessons link assets one folder up", () => {
-  const md = read(path.join(TEACH, "SKILL.md"));
-  // `[text](target)` not preceded by `!`: an image renders no anchor (core review r5).
-  const links = [...visibleLinkText(md).matchAll(/(?<!!)\[[^\]\n]*\]\((?!https?:)([^)#\s]+)\)/g)].map((m) => m[1]);
+  const view = mdView(read(path.join(TEACH, "SKILL.md")));
+  const links = view.links.filter((h) => !/^https?:/.test(h)).map((h) => h.replace(/#.*$/, ""));
   assert.ok(links.length >= 5, `expected links to the format references and assets, got ${links.length}`);
   const missing = links.filter((l) => !fs.existsSync(path.join(TEACH, l)));
   assert.deepEqual(missing, [], `links to files that do not exist: ${missing.join(", ")}`);
   assert.ok(links.some((l) => /glossary-format\.md$/.test(l)), "GLOSSARY format must be linked from SKILL.md");
   // Lessons live in lessons/, assets in the workspace root (review finding P1-TEACH-ASSET-PATH).
-  assert.match(md, /`\.\.\/assets\/lesson\.css`/);
-  assert.match(md, /`\.\.\/assets\/quiz\.js`/);
-  assert.doesNotMatch(md, /linking `assets\//, "a lesson linking assets/ resolves to lessons/assets/");
+  assert.match(view.text, /`\.\.\/assets\/lesson\.css`/);
+  assert.match(view.text, /`\.\.\/assets\/quiz\.js`/);
+  assert.doesNotMatch(view.text, /linking `assets\//, "a lesson linking assets/ resolves to lessons/assets/");
 });
 
 test("T3 provenance pins the exact upstream commit and keeps the upstream licence", () => {
   const prov = read(path.join(TEACH, "PROVENANCE.md"));
   assert.match(prov, /mattpocock\/skills/);
-  const pinned = rendered(prov).match(/^- Pinned commit: `([0-9a-f]{40})`/m);
-  assert.ok(pinned, "PROVENANCE.md needs a '- Pinned commit: `<40-char sha>`' line");
+  const items = mdView(prov).sections.flatMap((x) => x.items);
+  const pinned = items.map((i) => i.match(/^Pinned commit: `([0-9a-f]{40})`/)).find(Boolean);
+  assert.ok(pinned, "PROVENANCE.md needs a rendered '- Pinned commit: `<40-char sha>`' list item");
   assert.equal(pinned[1], "ad5400b930b297b0c0cb231ff1ffe42a7da666aa", "the Pinned commit field must be the reviewed upstream SHA");
   assert.match(read(path.join(TEACH, "LICENSE")), /MIT License/);
 });
@@ -266,9 +238,10 @@ test("T4b quiz.js mounts itself on page load, shuffles the buttons, and marks an
 });
 
 test("T5 /spm sizes a Learn lane row to teach and runs the skill loadout (find, checkout, check in)", () => {
-  const spm = rendered(read(path.join(SKILLS, "spm", "SKILL.md")));
-  const rows = tableRows(spm, "## 0. Size it first");
-  const learn = rows.find((r) => r[1] === "**Learn**");
+  const view = mdView(read(path.join(SKILLS, "spm", "SKILL.md")));
+  const spm = view.text;
+  const rows = tableRows(view, "0. Size it first");
+  const learn = rows.find((r) => r[1] === "Learn");
   assert.ok(learn, `the sizing table needs a **Learn** row, rows: ${rows.map((r) => r[1]).join(", ")}`);
   assert.match(learn[2], /`teach`/, "the Learn row must route to teach");
   // Search first, read-only before the Done contract is locked (core review r1), the shelf after.
@@ -277,7 +250,7 @@ test("T5 /spm sizes a Learn lane row to teach and runs the skill loadout (find, 
   assert.match(spm, /checkout <name>/);
   assert.match(spm, /checkin <name>/, "the loadout must check its own skills back in when the task ends");
   // Review round 4: --all also unlinks other sessions' checkouts.
-  assert.doesNotMatch(rendered(spm).replace(/Never `--all`[^.]*\./g, ""), /checkin --all/, "never instruct checkin --all");
+  assert.doesNotMatch(spm.replace(/Never `--all`[^.]*\./g, ""), /checkin --all/, "never instruct checkin --all");
   assert.match(spm, /`unslop`/, "every reader-facing output gets the canonical writing gate");
   assert.match(spm, /`effort`/, "the loadout records the mode (effort) each skill runs at");
 });

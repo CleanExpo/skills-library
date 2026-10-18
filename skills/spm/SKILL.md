@@ -23,7 +23,7 @@ but a spec never becomes a reason to stall: once the gates pass, the session car
 | Question with a one-line answer | **Answer** | the answer, with its source |
 | Business / strategy / "should we" | **Decision** | `ceo-board` memo → one recommendation with a yes/no |
 | "Teach me" / learn a topic over several sessions | **Learn** | hand to `teach` in a dedicated teaching workspace (never the working repo) |
-| One component or tightly scoped behaviour | **Micro-spec** | `container · behaviour · UI · kicker` (one rule per bullet; >8 bullets ⇒ full spec) |
+| One component or tightly scoped behaviour | **Micro-spec** | `container · behaviour · UI · kicker · acceptance` (one rule per bullet; acceptance = each check with the command that proves it, which become the Done criteria; >8 bullets ⇒ full spec) |
 | Anything bigger | **Full spec** | 19-section spec + `engineering.md` + Done contract + `/goal` |
 
 Operator pins in `$ARGUMENTS` win without argument: `no board`, `bench=T0..T3`, `micro`, `full`, `learn`.
@@ -65,9 +65,9 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
 1. **Preflight.** Read the nearest `CLAUDE.md` and what it says to read first (Unite-Group:
    `SOURCE-OF-TRUTH.md` → `NORTH-STAR.md` → `FOUNDER-QUEUE.md`; CARSI: `GOAL.md` → `DECISIONS.md` →
    `BACKLOG.md`). Run `donectl.py status` and `selftest` (done-harness) — a failing selftest is
-   `ENFORCEMENT_UNPROVEN` and goes in §2. In a repo with a `.claude/done/` tree and no locked
-   contract, the Done gate allows only read-only commands and writes under `.claude/done/`, so
-   open and lock a Tier-1 **spec-work contract** now (`donectl start "spec: <slug>"`; criteria: the
+   `ENFORCEMENT_UNPROVEN` and goes in §2. With no locked contract (run `donectl init` first when
+   the repo has no `.claude/done/` tree; it writes only there), the Done gate allows only read-only
+   commands and writes under `.claude/done/`, so open and lock a Tier-1 **spec-work contract** now (`donectl start "spec: <slug>"`; criteria: the
    spec exists at `.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md` and `engineering_gate.py --spec`
    on it exits 0; `donectl lock`) and note the `work_id` it prints. It lets the tier script, the
    shelf and the engineering gate run; step 10 replaces it with the build contract.

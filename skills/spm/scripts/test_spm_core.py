@@ -136,6 +136,16 @@ class ShapeTests(unittest.TestCase):
         self.assertRegex(self.view, r"build only once that revision is locked")
         self.assertNotIn("keep it: build under it", self.view)
 
+    def test_micro_spec_carries_lockable_acceptance(self):
+        # Core review r6, P1-SPM-MICRO-AC-GAP: a micro spec with no checks cannot lock a contract.
+        self.assertIn("`container · behaviour · UI · kicker · acceptance`", self.view)
+        self.assertRegex(self.view, r"acceptance = each check with the command that proves it, which become the Done criteria")
+
+    def test_done_tree_is_initialised_before_the_spec_contract(self):
+        # Core review r6, P1-SPM-NO-DONE-INIT-ROUTE: revise/lock fail in a repo with no Done tree.
+        self.assertRegex(self.view, r"run `donectl init` first when\s+the repo has no `\.claude/done/` tree")
+        self.assertLess(self.view.index("donectl init"), self.view.index("spec-work contract** now"))
+
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.
         for word in ("spm_ledger", "Hygiene", "firing-line.md", "law-and-memory.md", "horizon.md"):

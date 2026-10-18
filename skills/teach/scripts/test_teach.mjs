@@ -80,6 +80,11 @@ test("T2 every reference teach links exists; glossary linked; lessons link asset
   const missing = links.filter((l) => !fs.existsSync(path.join(TEACH, l)));
   assert.deepEqual(missing, [], `links to files that do not exist: ${missing.join(", ")}`);
   assert.ok(links.some((l) => /glossary-format\.md$/.test(l)), "GLOSSARY format must be linked from SKILL.md");
+  // The link must be the Format cell of the GLOSSARY.md workspace row, not anywhere in the file
+  // (core review r7, P0-TEACH-GLOSSARY-TABLE-LINK-FALSE-GREEN).
+  const glossaryRow = view.sections.flatMap((x) => x.tables).flat().find((r) => r[0] === "`GLOSSARY.md`");
+  assert.ok(glossaryRow, "the workspace table needs a `GLOSSARY.md` row");
+  assert.equal(glossaryRow[2], "[glossary-format.md](references/glossary-format.md)", "GLOSSARY.md's Format cell must link its format reference");
   // Lessons live in lessons/, assets in the workspace root (review finding P1-TEACH-ASSET-PATH).
   assert.match(view.text, /`\.\.\/assets\/lesson\.css`/);
   assert.match(view.text, /`\.\.\/assets\/quiz\.js`/);

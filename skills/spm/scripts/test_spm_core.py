@@ -143,8 +143,20 @@ class ShapeTests(unittest.TestCase):
 
     def test_done_tree_is_initialised_before_the_spec_contract(self):
         # Core review r6, P1-SPM-NO-DONE-INIT-ROUTE: revise/lock fail in a repo with no Done tree.
-        self.assertRegex(self.view, r"run `donectl init` first when\s+the repo has no `\.claude/done/` tree")
+        self.assertRegex(self.view, r"run `donectl init` first when\s+the\s+repo\s+has\s+no\s+`\.claude/done/`\s+tree")
         self.assertLess(self.view.index("donectl init"), self.view.index("spec-work contract** now"))
+
+    def test_an_existing_draft_is_never_replaced(self):
+        # Core review r7, P1-SPM-DRAFT-REBOUND-BY-SPEC-PREFLIGHT.
+        self.assertRegex(self.view, r"An active DRAFT is existing work: continue it when it is\s+this request's, otherwise stop")
+        self.assertRegex(self.view, r"never\s+start over it")
+        self.assertLess(self.view.index("An active DRAFT is existing work"), self.view.index("spec-work contract** now"))
+
+    def test_a_post_gate_amendment_stops_the_build(self):
+        # Core review r7, P1-SPM-AMENDED-SPEC-OUTRUNS-ENGINEERING-AND-DONE.
+        self.assertRegex(self.view, r"An amendment after step 9 stops the build: re-run the engineering gate\s+on the new spec, then revise and relock Done")
+        tmpl = (SPM / "references" / "spec-template.md").read_text()
+        self.assertRegex(tmpl, r"amends this spec and stops the build:\s+the engineering gate re-runs on the amended spec")
 
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.

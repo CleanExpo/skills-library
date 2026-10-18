@@ -7,7 +7,8 @@ This parses with markdown-it-py (the version CI installs) and reports only rende
 
   links     hrefs of real anchors (not images, not raw HTML)
   sections  [{heading, items, tables}] in document order; `items` are list-item texts and
-            `tables` are rows of cell texts, each under the heading that precedes it
+            `tables` are rows of cell texts (anchors kept as [text](href)), each under the
+            heading that precedes it
   text      the visible inline text of the whole document, code spans kept in backticks
 
 Usage: python3 md_view.py < file.md   (exits 2 when markdown-it-py is unavailable)
@@ -22,11 +23,17 @@ except ImportError:  # fail closed: no parser, no verdict
     sys.exit(2)
 
 
-def inline_text(tok):
-    """Visible text of an inline token: text and code spans, never raw HTML or images."""
-    out = []
+def inline_text(tok, links=False):
+    """Visible text of an inline token: text and code spans, never raw HTML or images. With
+    links=True, real anchors are kept as [text](href) so a cell can be checked for its link."""
+    out, hrefs = [], []
     for c in tok.children or []:
-        if c.type == "text":
+        if links and c.type == "link_open":
+            hrefs.append(c.attrGet("href") or "")
+            out.append("[")
+        elif links and c.type == "link_close":
+            out.append("](" + (hrefs.pop() if hrefs else "") + ")")
+        elif c.type == "text":
             out.append(c.content)
         elif c.type == "code_inline":
             out.append("`" + c.content + "`")
@@ -67,7 +74,7 @@ def view(md):
                 if c.type == "link_open":
                     links.append(c.attrGet("href"))
             if in_table and row is not None and tokens[i - 1].type in ("th_open", "td_open"):
-                row.append(text.strip())
+                row.append(inline_text(t, links=True).strip())
             elif depth_item and tokens[i - 1].type == "paragraph_open":
                 sections[-1]["items"].append(text.strip())
     return {"links": links, "sections": sections, "text": "\n".join(texts)}

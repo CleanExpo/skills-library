@@ -65,9 +65,11 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
 1. **Preflight.** Read the nearest `CLAUDE.md` and what it says to read first (Unite-Group:
    `SOURCE-OF-TRUTH.md` → `NORTH-STAR.md` → `FOUNDER-QUEUE.md`; CARSI: `GOAL.md` → `DECISIONS.md` →
    `BACKLOG.md`). Run `donectl.py status` and `selftest` (done-harness) — a failing selftest is
-   `ENFORCEMENT_UNPROVEN` and goes in §2. With no locked contract (run `donectl init` first when
-   the repo has no `.claude/done/` tree; it writes only there), the Done gate allows only read-only
-   commands and writes under `.claude/done/`, so open and lock a Tier-1 **spec-work contract** now (`donectl start "spec: <slug>"`; criteria: the
+   `ENFORCEMENT_UNPROVEN` and goes in §2. An active DRAFT is existing work: continue it when it is
+   this request's, otherwise stop and propose a revision that carries its criteria forward; never
+   start over it. With no contract at all (run `donectl init` first when the repo has no
+   `.claude/done/` tree; it writes only there), the Done gate allows only read-only commands and
+   writes under `.claude/done/`, so open and lock a Tier-1 **spec-work contract** now (`donectl start "spec: <slug>"`; criteria: the
    spec exists at `.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md` and `engineering_gate.py --spec`
    on it exits 0; `donectl lock`) and note the `work_id` it prints. It lets the tier script, the
    shelf and the engineering gate run; step 10 replaces it with the build contract.
@@ -98,7 +100,8 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
    allows only contract-building writes there. Otherwise write it to
    `~/.local/state/gs/projects/<repo>/spm/<YYYY-MM-DD>-<slug>/spec.md` unless the project keeps specs
    in-tree (e.g. `apps/spec-board/projects/<slug>/`). Amend in place with an append-only header;
-   never fork a duplicate. Verification (§13–14) obeys `references/sandbox-policy.md`.
+   never fork a duplicate. An amendment after step 9 stops the build: re-run the engineering gate
+   on the new spec, then revise and relock Done with every current §15 criterion before resuming. Verification (§13–14) obeys `references/sandbox-policy.md`.
 9. **Engineering gate.** Run the `engineering-requirements` skill on the spec; it writes sibling
    `engineering.md`. `engineering_gate.py --spec <spec.md>` must exit 0 — non-zero means a draft:
    no `/goal`, no "complete".

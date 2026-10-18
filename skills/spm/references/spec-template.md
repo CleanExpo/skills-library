@@ -113,8 +113,9 @@ Every bench must_fix appears here. Production-only checks are human-gated criter
 | Phase | Objective | Crew (senior / sub / Pi Durable / mini) · model | Validation command | State |
 |---|---|---|---|---|
 | 1 | | | | idle |
-States: idle / WIP / complete / failed. A failed phase amends this spec; the builder never
-silently continues. Pi Durable rows say `UNAVAILABLE → <fallback>` until UNI-2780 has merged.
+States: idle / WIP / complete / failed. A failed phase amends this spec and stops the build:
+the engineering gate re-runs on the amended spec and the Done contract is revised and relocked
+with every current §15 criterion before any phase resumes. The builder never silently continues. Pi Durable rows say `UNAVAILABLE → <fallback>` until UNI-2780 has merged.
 
 ## 18. Session-handoff seed
 What was planned · key files · expected verification · deferred risks · pickup instruction.

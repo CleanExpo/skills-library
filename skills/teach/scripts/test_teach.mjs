@@ -80,7 +80,7 @@ test("T1 teach SKILL.md: model-invocable so /spm can load it, high effort, withi
 
 test("T2 every reference teach links exists; glossary linked; lessons link assets one folder up", () => {
   const md = read(path.join(TEACH, "SKILL.md"));
-  const links = [...md.matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
+  const links = [...rendered(md).matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
   assert.ok(links.length >= 5, `expected links to the format references and assets, got ${links.length}`);
   const missing = links.filter((l) => !fs.existsSync(path.join(TEACH, l)));
   assert.deepEqual(missing, [], `links to files that do not exist: ${missing.join(", ")}`);
@@ -94,7 +94,9 @@ test("T2 every reference teach links exists; glossary linked; lessons link asset
 test("T3 provenance pins the exact upstream commit and keeps the upstream licence", () => {
   const prov = read(path.join(TEACH, "PROVENANCE.md"));
   assert.match(prov, /mattpocock\/skills/);
-  assert.match(prov, /\bad5400b930b297b0c0cb231ff1ffe42a7da666aa\b/, "pin the full 40-char upstream SHA");
+  const pinned = rendered(prov).match(/^- Pinned commit: `([0-9a-f]{40})`/m);
+  assert.ok(pinned, "PROVENANCE.md needs a '- Pinned commit: `<40-char sha>`' line");
+  assert.equal(pinned[1], "ad5400b930b297b0c0cb231ff1ffe42a7da666aa", "the Pinned commit field must be the reviewed upstream SHA");
   assert.match(read(path.join(TEACH, "LICENSE")), /MIT License/);
 });
 
@@ -175,6 +177,23 @@ test("T4c every ordering of the options is reachable and near-uniform, not just 
   }
 });
 
+test("T4d every option reaches every slot near-uniformly for 2 to 6 options", () => {
+  // Core review r1: a 5-option quiz that kept the wrong answers in order passed T4/T4c, which
+  // only covered n=3 and n=4 orderings. Per-option, per-slot frequencies catch any n.
+  const RUNS = 1500;
+  for (const n of [2, 3, 4, 5, 6]) {
+    const options = Array.from({ length: n }, (_, i) => `o${i}`);
+    const grid = options.map(() => new Array(n).fill(0));
+    for (let seed = 1; seed <= RUNS; seed++) {
+      const out = loadQuiz(seed + 7919 * n).shuffleOptions(options, 0).options;
+      out.forEach((o, slot) => grid[Number(o.slice(1))][slot]++);
+    }
+    const expected = RUNS / n;
+    grid.forEach((row, o) => row.forEach((c, slot) =>
+      assert.ok(c > expected * 0.65 && c < expected * 1.35, `n=${n}: option ${o} in slot ${slot} ${c} times, expected ~${expected.toFixed(0)}`)));
+  }
+});
+
 test("T4b quiz.js mounts itself on page load, shuffles the buttons, and marks answers", () => {
   const labels = ["Correct answer", "Wrong one", "Wrong two"];
   let moved = 0;
@@ -201,8 +220,10 @@ test("T5 /spm sizes a Learn lane row to teach and runs the skill loadout (find, 
   const learn = rows.find((r) => r[1] === "**Learn**");
   assert.ok(learn, `the sizing table needs a **Learn** row, rows: ${rows.map((r) => r[1]).join(", ")}`);
   assert.match(learn[2], /`teach`/, "the Learn row must route to teach");
-  assert.match(spm, /skill_shelf\.mjs find/, "the loadout must search the shelf, not guess skills");
-  assert.match(spm, /skill_shelf\.mjs checkout/);
+  // Search first, read-only before the Done contract is locked (core review r1), the shelf after.
+  assert.match(spm, /grep -n -i '<verb>' ~\/\.claude\/skills\/index\.md/, "the loadout must search, not guess skills");
+  assert.match(spm, /skill_shelf\.mjs find/);
+  assert.match(spm, /checkout <name>/);
   assert.match(spm, /checkin <name>/, "the loadout must check its own skills back in when the task ends");
   // Review round 4: --all also unlinks other sessions' checkouts.
   assert.doesNotMatch(rendered(spm).replace(/Never `--all`[^.]*\./g, ""), /checkin --all/, "never instruct checkin --all");

@@ -36,9 +36,11 @@ engine; `/spm` decides.
 
 1. Name the phase(s) the task crosses (skill-selector's 8-phase table). Pull only the current
    phase's skills; the next phase's load when it starts.
-2. Per phase: `node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs find "<the task in plain words>"`.
-   `active` → load with the Skill tool; `vault` → `skill_shelf.mjs checkout <name>` first.
-   More than 5 skills for one phase means two tasks: split.
+2. Per phase, search. Before the Done contract is locked (steps 1–9), search read-only:
+   `grep -n -i '<verb>' ~/.claude/skills/index.md ~/.claude/skills/README.md`, and load `active`
+   skills with the Skill tool. The shelf (`skill_shelf.mjs find`, `checkout <name>` for `vault`
+   skills) writes a checkout ledger, so the Done gate refuses it until the contract is locked;
+   use it from step 10 on. More than 5 skills for one phase means two tasks: split.
 3. Set each skill's mode: `effort` (high for teaching, judging, security; default otherwise),
    inline or forked (`context: fork` for heavy bodies and source reading), and an output style
    when it changes the work (`Learning` for hands-on coding drills).
@@ -84,7 +86,9 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
    Record every deduction below 100 (name, owner, closure action, evidence). Hard floors block any
    approval regardless of score: a security-seat `fail` ≥0.8, a missing rollback for irreversible
    work, unverified authority, or empty evidence.
-8. **Write the spec** (`references/spec-template.md`) to
+8. **Write the spec** (`references/spec-template.md`). In a repo with a `.claude/done/` tree, draft
+   it at `.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md`: before a contract is locked the Done gate
+   allows only contract-building writes there. Otherwise write it to
    `~/.local/state/gs/projects/<repo>/spm/<YYYY-MM-DD>-<slug>/spec.md` unless the project keeps specs
    in-tree (e.g. `apps/spec-board/projects/<slug>/`). Amend in place with an append-only header;
    never fork a duplicate. Verification (§13–14) obeys `references/sandbox-policy.md`.

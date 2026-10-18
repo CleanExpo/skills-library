@@ -106,6 +106,15 @@ class ShapeTests(unittest.TestCase):
         self.assertIn("mandatory seat is ever dropped", self.lev)
         self.assertIn("never dropping a mandatory seat", self.view)
 
+    def test_pre_contract_steps_stay_inside_what_the_done_gate_allows(self):
+        # Core review r1 P1-SPM-DONE-CONTRACT-ORDER: in a repo with a .claude/done tree and no locked
+        # contract, donectl preflight DENIES skill_shelf find and spec writes outside .claude/done
+        # (probed in Unite-Group 18/10/2026) and ALLOWS grep and writes under .claude/done.
+        self.assertIn("Before the Done contract is locked (steps 1–9), search read-only", self.view)
+        self.assertRegex(self.view, r"grep -n -i '<verb>' ~/\.claude/skills/index\.md")
+        self.assertRegex(self.view, r"use it from step 10 on")
+        self.assertIn("`.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md`", self.view)
+
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.
         for word in ("spm_ledger", "Hygiene", "firing-line.md", "law-and-memory.md", "horizon.md"):

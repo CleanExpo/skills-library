@@ -1100,11 +1100,17 @@ def _report_files(workdir: Path, out: Path) -> dict[Path, bytes]:
 
 
 def _move_report(path: Path, out: Path, label: str) -> Path:
-    dest, n = out.parent / f"{out.stem}-{label}.json", 1
-    while dest.exists():
-        n += 1
-        dest = out.parent / f"{out.stem}-{label}-{n}.json"
-    dest.write_bytes(path.read_bytes())
+    data, n = path.read_bytes(), 1
+    dest = out.parent / f"{out.stem}-{label}.json"
+    while True:
+        try:  # O_EXCL refuses any existing name, a dangling symlink included
+            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            break
+        except FileExistsError:
+            n += 1
+            dest = out.parent / f"{out.stem}-{label}-{n}.json"
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
     path.unlink()
     return dest
 

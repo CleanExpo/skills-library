@@ -126,6 +126,21 @@ class RejectedReportIsKeptTests(unittest.TestCase):
         self.assertEqual((root / "review-preexisting.json").read_text(), same)
         self.assertFalse((root / "review-rejected-minimax.json").exists())
 
+    def test_a_dangling_symlink_at_the_kept_name_is_not_written_through(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        work = root / "work"
+        work.mkdir()
+        out = root / "review.json"
+        (work / "reviewer-report.json").write_text("REJECTED")
+        try:
+            (root / "review-rejected-codex.json").symlink_to(root / "unrelated.json")
+        except OSError:
+            self.skipTest("this platform cannot create symlinks")
+        kept = runner._keep_rejected("codex", work, out)
+        self.assertFalse((root / "unrelated.json").exists())
+        self.assertEqual(kept, [root / "review-rejected-codex-2.json"])
+        self.assertEqual(kept[0].read_text(), "REJECTED")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -24,6 +24,12 @@ function frontmatter(md) {
 
 // What a reader sees: no HTML comments and no fenced code (``` or ~~~). A row that exists only
 // inside either is a decoy, not a lane (review rounds 2 and 3).
+// CommonMark code spans: an opening run of N backticks closes at the next run of exactly N, so
+// ``[x](y) `z` `` is code, not a link (core review r3, P0-TEACH-GLOSSARY-DOUBLE-BACKTICK-FALSE-GREEN).
+function withoutCodeSpans(text) {
+  return text.replace(/(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, "");
+}
+
 function rendered(md) {
   return md.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*$/, "").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[`~]*[ \t]*$/gm, "");
 }
@@ -80,7 +86,7 @@ test("T1 teach SKILL.md: model-invocable so /spm can load it, high effort, withi
 
 test("T2 every reference teach links exists; glossary linked; lessons link assets one folder up", () => {
   const md = read(path.join(TEACH, "SKILL.md"));
-  const links = [...rendered(md).replace(/`[^`\n]*`/g, "").matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
+  const links = [...withoutCodeSpans(rendered(md)).matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
   assert.ok(links.length >= 5, `expected links to the format references and assets, got ${links.length}`);
   const missing = links.filter((l) => !fs.existsSync(path.join(TEACH, l)));
   assert.deepEqual(missing, [], `links to files that do not exist: ${missing.join(", ")}`);
@@ -197,7 +203,7 @@ test("T4d every option reaches every slot near-uniformly for 2 to 6 options", ()
 test("T4e for 5 and 6 options, pair order is a coin flip and nearly every ordering is reached", () => {
   // Core review r2: a random cyclic rotation fills every slot evenly (T4d passes) but reaches only
   // n of n! orderings. In a true shuffle each pair of options appears in either order half the
-  // time, and 1500 shuffles of 5 options reach nearly all 120 orderings.
+  // time, and 1500 shuffles reach nearly all 120 orderings of 5 and most of the 720 of 6.
   const RUNS = 1500;
   for (const n of [5, 6]) {
     const options = Array.from({ length: n }, (_, i) => `o${i}`);
@@ -213,7 +219,11 @@ test("T4e for 5 and 6 options, pair order is a coin flip and nearly every orderi
       const share = before[a][b] / RUNS;
       assert.ok(share > 0.42 && share < 0.58, `n=${n}: o${a} before o${b} in ${(share * 100).toFixed(0)}% of runs, expected ~50%`);
     }
-    if (n === 5) assert.ok(seen.size >= 110, `n=5: only ${seen.size} of 120 orderings reached in ${RUNS} shuffles`);
+    // 1500 uniform draws from n! orderings reach n!(1 - e^(-1500/n!)) on average: ~119 of 120 and
+    // ~630 of 720. The floors sit far below that and far above any rotation/reversal family
+    // (core review r3, P0-TEACH-SIX-OPTION-SHUFFLE-FALSE-GREEN).
+    const floor = { 5: 110, 6: 560 }[n];
+    assert.ok(seen.size >= floor, `n=${n}: only ${seen.size} orderings reached in ${RUNS} shuffles (floor ${floor})`);
   }
 });
 

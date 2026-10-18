@@ -30,9 +30,18 @@ function withoutCodeSpans(text) {
   return text.replace(/(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, "");
 }
 
-// An unclosed fence runs to the end of the document, so everything after it is code too (core review r4).
+// What a reader sees. A fence closes only on a run of its OWN character, at least as long, with
+// nothing but spaces after it (``` is not closed by ```~~~, core review r5); an unclosed fence runs
+// to the end of the document (r4). Raw HTML code containers (<pre>, <code>, <script>, <style>,
+// <textarea>) render their contents as text, never as Markdown (r5).
 function rendered(md) {
-  return md.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*$/, "").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[`~]*[ \t]*$/gm, "").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*(\n[\s\S]*)?$/m, "");
+  return md
+    .replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*$/, "")
+    .replace(/<(pre|code|script|style|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<(pre|code|script|style|textarea)\b[^>]*>[\s\S]*$/i, "")
+    .replace(/^ {0,3}(`{3,})[^`\n]*\n[\s\S]*?^ {0,3}\1`*[ \t]*$/gm, "")
+    .replace(/^ {0,3}(~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1~*[ \t]*$/gm, "")
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*(\n[\s\S]*)?$/m, "");
 }
 
 // Links a reader can click: outside comments, fences (closed or not), code spans, and any line
@@ -94,7 +103,8 @@ test("T1 teach SKILL.md: model-invocable so /spm can load it, high effort, withi
 
 test("T2 every reference teach links exists; glossary linked; lessons link assets one folder up", () => {
   const md = read(path.join(TEACH, "SKILL.md"));
-  const links = [...visibleLinkText(md).matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
+  // `[text](target)` not preceded by `!`: an image renders no anchor (core review r5).
+  const links = [...visibleLinkText(md).matchAll(/(?<!!)\[[^\]\n]*\]\((?!https?:)([^)#\s]+)\)/g)].map((m) => m[1]);
   assert.ok(links.length >= 5, `expected links to the format references and assets, got ${links.length}`);
   const missing = links.filter((l) => !fs.existsSync(path.join(TEACH, l)));
   assert.deepEqual(missing, [], `links to files that do not exist: ${missing.join(", ")}`);

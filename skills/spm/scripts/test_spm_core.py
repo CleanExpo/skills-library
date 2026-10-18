@@ -130,7 +130,11 @@ class ShapeTests(unittest.TestCase):
         # Core review r4, P1-SPM-REVISE-CAN-DROP-EXISTING-DONE-CRITERIA.
         self.assertIn("note the `work_id` it prints", self.view)
         self.assertRegex(self.view, r"Revise only when the active contract is the spec-work `work_id` from step\s+1\.")
-        self.assertRegex(self.view, r"carries every existing criterion forward")
+        self.assertRegex(self.view, r"carries every\s+existing criterion forward")
+        # Core review r5, P1-SPM-BUILD-UNDER-UNRELATED-LOCK-HAS-NO-NEW-AC: an old lock cannot see new criteria.
+        self.assertRegex(self.view, r"do not build under it: it cannot\s+see the new criteria")
+        self.assertRegex(self.view, r"build only once that revision is locked")
+        self.assertNotIn("keep it: build under it", self.view)
 
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.

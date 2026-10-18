@@ -105,8 +105,10 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
 10. **Lock the Done contract.** Turn §15's acceptance criteria into the done-harness contract
     before any mutation (`donectl revise` supersedes the spec-work contract); the builder cannot
     edit what verifies it. Revise only when the active contract is the spec-work `work_id` from step
-    1. If another contract was already locked when /spm started, keep it: build under it, and send
-    any new criteria to Phill as a proposed revision that carries every existing criterion forward.
+    1. If another contract was already locked when /spm started, do not build under it: it cannot
+    see the new criteria. Stop at the spec and send Phill a proposed revision that carries every
+    existing criterion forward and adds the new ones; build only once that revision is locked. The
+    `/goal` names only criteria the locked contract actually contains.
 11. **Assign the crew** (§3 below) in §17, then emit the `/goal` (`references/goal-template.md`) and
     the handoff seed (§18).
 12. **Hand to the build.** At APPROVE BUILD with the engineering gate passing, continue into `/goal`

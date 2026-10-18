@@ -1,0 +1,62 @@
+"""A report the runner refuses is kept, and the [lane] line says where (18/10/2026).
+
+CCW-CRM #326 (ccw-erp-1018b) and #325 (ccw-1018f): codex wrote verdict=FAIL with zero
+blocking_findings, the runner refused it and fell through to minimax, and minimax's report
+overwrote codex's in the worktree. Nobody could read why codex wrote FAIL.
+"""
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import independent_review as runner  # noqa: E402
+
+BASE, HEAD = "a" * 40, "b" * 40
+
+
+class RejectedReportIsKeptTests(unittest.TestCase):
+    def test_a_refused_report_survives_the_next_lane_and_its_path_is_printed(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        work = root / "work"
+        work.mkdir()
+        brief = root / "brief.md"
+        brief.write_text("review")
+        out = root / "ccw-1018f-review.json"
+        rejected = json.dumps({"schema": 2, "base_sha": BASE, "head_sha": HEAD,
+                               "reviewer_agent": "codex", "verdict": "FAIL",
+                               "blocking_findings": [], "why": "the cause we need to read"})
+
+        def codex(brief, workdir, out, base, head):
+            (workdir / "reviewer-report.json").write_text(rejected)
+            return runner.validate_report(workdir / "reviewer-report.json", base, head, "codex")
+
+        def minimax(brief, workdir, out, base, head):
+            (workdir / "reviewer-report.json").write_text('{"verdict": "something else"}')
+            return False, "no valid report"
+
+        old_lanes, old_argv = runner.LANES, sys.argv
+        runner.LANES = [("codex", codex), ("minimax", minimax)]
+        sys.argv = ["independent_review.py", "--brief", str(brief), "--base", BASE,
+                    "--head", HEAD, "--repo", str(work), "--out", str(out)]
+        printed = io.StringIO()
+        try:
+            with redirect_stdout(printed):
+                rc = runner.main()
+        finally:
+            runner.LANES, sys.argv = old_lanes, old_argv
+        self.assertEqual(rc, 2)
+        kept = root / "ccw-1018f-review-rejected-codex.json"
+        self.assertTrue(kept.is_file(), f"codex's refused report was not kept:\n{printed.getvalue()}")
+        self.assertEqual(kept.read_text(), rejected, "the kept report is not byte-identical")
+        codex_line = next(l for l in printed.getvalue().splitlines()
+                          if l.startswith("[lane] codex unavailable"))
+        self.assertIn(str(kept), codex_line)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -164,6 +164,22 @@ class ShapeTests(unittest.TestCase):
         self.assertRegex(self.board, r"A mandatory\s+seat that abstains, fails or never returns blocks APPROVE BUILD at every tier")
         self.assertRegex(self.board, r"caps\s+at APPROVE EXPERIMENT until that seat returns a valid contract")
 
+    def test_front_door_commands_run_as_written(self):
+        # Core review r9, P1-SPM-FRONT-DOOR-COMMANDS-NOT-EXECUTABLE: bare names were not on PATH.
+        forms = {
+            "donectl": ("python3", "done-harness/scripts/donectl.py"),
+            "skill_shelf.mjs": ("node", "skill-selector/scripts/skill_shelf.mjs"),
+            "engineering_gate.py": ("python3", "engineering-requirements/scripts/engineering_gate.py"),
+        }
+        skills = SPM.parent
+        for name, (interp, rel) in forms.items():
+            self.assertRegex(self.view, r"\s+".join(map(re.escape, f"`{name}` = `{interp} ~/.claude/skills/{rel}`".split(" "))), name)
+            target = skills / rel
+            self.assertTrue(target.is_file(), f"{target} must exist for the documented command")
+            check = [interp, "-m", "py_compile", str(target)] if interp == "python3" else [interp, "--check", str(target)]
+            self.assertEqual(subprocess.run(check, capture_output=True).returncode, 0, f"{rel} must load under {interp}")
+        self.assertNotIn("Run `donectl.py status`", self.view)
+
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.
         for word in ("spm_ledger", "Hygiene", "firing-line.md", "law-and-memory.md", "horizon.md"):

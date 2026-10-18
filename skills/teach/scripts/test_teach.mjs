@@ -84,8 +84,10 @@ test("T2 every reference teach links exists; glossary linked; lessons link asset
   // (core review r7, P0-TEACH-GLOSSARY-TABLE-LINK-FALSE-GREEN).
   // Only the first table of the Teaching workspace section counts (core review r8: an unrelated
   // earlier table with a linked GLOSSARY.md row satisfied the old check).
-  const glossaryRow = tableRows(view, "Teaching workspace").find((r) => r[0] === "`GLOSSARY.md`");
-  assert.ok(glossaryRow, "the workspace table needs a `GLOSSARY.md` row");
+  const glossaryRows = tableRows(view, "Teaching workspace").filter((r) => r[0] === "`GLOSSARY.md`");
+  // Exactly one row: a second, conflicting row must never hide behind the first (core review r9).
+  assert.equal(glossaryRows.length, 1, `the workspace table needs exactly one \`GLOSSARY.md\` row, found ${glossaryRows.length}`);
+  const glossaryRow = glossaryRows[0];
   assert.equal(glossaryRow[2], "[glossary-format.md](references/glossary-format.md)", "GLOSSARY.md's Format cell must link its format reference");
   // Lessons live in lessons/, assets in the workspace root (review finding P1-TEACH-ASSET-PATH).
   assert.match(view.text, /`\.\.\/assets\/lesson\.css`/);
@@ -96,7 +98,13 @@ test("T2 every reference teach links exists; glossary linked; lessons link asset
 test("T3 provenance pins the exact upstream commit and keeps the upstream licence", () => {
   const prov = read(path.join(TEACH, "PROVENANCE.md"));
   assert.match(prov, /mattpocock\/skills/);
-  const sections = mdView(prov).sections;
+  const provView = mdView(prov);
+  const sections = provView.sections;
+  // Every rendered "Pinned commit" label counts, in a list item, paragraph or table (core review r9).
+  const labels = provView.text.match(/Pinned commit/g) ?? [];
+  assert.equal(labels.length, 1, `PROVENANCE.md must show exactly one 'Pinned commit' label, found ${labels.length}`);
+  // The opening section must be Provenance: nothing may be prepended above it (core review r9).
+  assert.equal(sections.find((x) => x.heading)?.heading, "Provenance", "the first rendered heading must be Provenance");
   const pins = sections.flatMap((x) => x.items.filter((i) => /^Pinned commit:/.test(i)).map((i) => [x.heading, i]));
   // Exactly one pin, in the document's opening Provenance section: a second (superseded or decoy)
   // pin must never decide what the test reads (core review r8).

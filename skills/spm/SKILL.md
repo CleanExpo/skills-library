@@ -16,6 +16,10 @@ but a spec never becomes a reason to stall: once the gates pass, the session car
 /goal    build to done     /session-handoff · /resume-from-handoff   continuity
 ```
 
+Commands below are shorthand; run them as: `donectl` = `python3 ~/.claude/skills/done-harness/scripts/donectl.py`,
+`skill_shelf.mjs` = `node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs`, `engineering_gate.py` =
+`python3 ~/.claude/skills/engineering-requirements/scripts/engineering_gate.py`.
+
 ## 0. Size it first (always)
 
 | Request | Lane | Output |
@@ -64,7 +68,7 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
 
 1. **Preflight.** Read the nearest `CLAUDE.md` and what it says to read first (Unite-Group:
    `SOURCE-OF-TRUTH.md` → `NORTH-STAR.md` → `FOUNDER-QUEUE.md`; CARSI: `GOAL.md` → `DECISIONS.md` →
-   `BACKLOG.md`). Run `donectl.py status` and `selftest` (done-harness) — a failing selftest is
+   `BACKLOG.md`). Run `donectl status` and `donectl selftest` — a failing selftest is
    `ENFORCEMENT_UNPROVEN` and goes in §2. An active DRAFT is existing work: continue it when it is
    this request's, otherwise stop and propose a revision that carries its criteria forward; never
    start over it. With no contract at all (run `donectl init` first when the repo has no

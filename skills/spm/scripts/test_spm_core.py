@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Guards for the /spm front door: tiering, the build bar, seat rules and the contract lock.
+
+Each test names the independent-review finding (Codex, 18/10/2026) it prevents from returning.
+Run: python3 skills/spm/scripts/test_spm_core.py
+"""
+import importlib.util
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SPM = HERE.parent
+_spec = importlib.util.spec_from_file_location("tier", HERE / "tier.py")
+tier = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(tier)
+
+
+def rendered(md):
+    """What a reader sees: no HTML comments (closed or unclosed) and no fenced code."""
+    md = re.sub(r"<!--.*?-->", "", md, flags=re.S)
+    md = re.sub(r"<!--.*\Z", "", md, flags=re.S)
+    return re.sub(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*$", "", md, flags=re.S | re.M)
+
+
+class TierTests(unittest.TestCase):
+    AXES = [(f, i, n, x, s) for f in range(3) for i in range(3) for n in range(3) for x in range(3) for s in range(3)]
+
+    def test_every_axis_combination_has_exactly_one_tier(self):
+        # P1-SPM-TIER-GAP: F0 I0 N0 X0 S1 matched no tier.
+        self.assertEqual(len(self.AXES), 243)
+        for axes in self.AXES:
+            self.assertIn(tier.tier(*axes), tier.TIERS)
+        self.assertEqual(tier.tier(0, 0, 0, 0, 1), "T1")
+        self.assertEqual(tier.tier(0, 0, 0, 0, 2), "T3")
+
+    def test_a_pin_never_drops_a_mandatory_seat(self):
+        # P1-SPM-OVERRIDE-DROPS-SECURITY and P1-SPM-TIER-PIN-DROPS-JUDGE.
+        self.assertEqual(tier.effective((0, 0, 0, 0, 2), "T0"), ("T3", "floor-kept"))
+        self.assertEqual(tier.effective((0, 0, 2, 2, 0), "T0"), ("T3", "floor-kept"))
+        for axes in self.AXES:
+            computed = tier.tier(*axes)
+            for pin in tier.TIERS:
+                got, _ = tier.effective(axes, pin)
+                if computed in ("T2", "T3"):
+                    self.assertGreaterEqual(tier.TIERS.index(got), tier.TIERS.index(computed), (axes, pin))
+
+
+class ShapeTests(unittest.TestCase):
+    def setUp(self):
+        self.md = (SPM / "SKILL.md").read_text()
+        self.view = rendered(self.md)
+        self.board = rendered((SPM / "references" / "moa-board.md").read_text())
+        self.lev = rendered((SPM / "references" / "leveling.md").read_text())
+
+    def sizing_rows(self):
+        lines = self.view.split("\n")
+        i = next(n for n, l in enumerate(lines) if l.startswith("## 0. Size it first")) + 1
+        while i < len(lines) and not lines[i].startswith("| "):
+            if lines[i].startswith("#"):
+                return []
+            i += 1
+        rows = []
+        while i < len(lines) and lines[i].startswith("|"):
+            if not re.fullmatch(r"\|(\s*:?-+:?\s*\|)+", lines[i].strip()):
+                rows.append([c.strip() for c in lines[i].split("|")[1:-1]])
+            i += 1
+        return rows
+
+    def test_learn_lane_routes_to_teach(self):
+        learn = [r for r in self.sizing_rows() if r[1] == "**Learn**"]
+        self.assertTrue(learn and "`teach`" in learn[0][2])
+
+    def test_rendered_view_ignores_comments_and_fences(self):
+        # P0 comment / fence / unclosed-comment decoys.
+        self.assertEqual(rendered("a\n<!--\nb"), "a\n")
+        self.assertNotIn("x", rendered("```md\nx\n```\n"))
+
+    def test_build_bar_is_the_judge_hard_line(self):
+        # P1-SPM-APPROVAL-BAR and the sub-100 phrasing escapes.
+        judge = (SPM.parent / "judge" / "SKILL.md").read_text()
+        self.assertIn("100/100 is the only build bar", judge, "positive control")
+        for path in [SPM / "SKILL.md", *sorted((SPM / "references").glob("*.md"))]:
+            text = rendered(path.read_text())
+            self.assertEqual(re.findall(r"\b([1-9]\d?)\s*/\s*100\b", text), [], path.name)
+            self.assertNotRegex(text, r"\b9\d\+?\s*\**\s*APPROVE BUILD", path.name)
+        self.assertIn("APPROVE BUILD only at\n   a real 100/100", self.md)
+
+    def test_a_plan_only_request_stops_at_the_spec(self):
+        # P1-SPM-PLAN-AUTO-BUILD.
+        self.assertIn("only when the request already authorises implementation", self.view)
+        self.assertIn("plan-only", self.view)
+
+    def test_loadout_checks_in_by_name_never_all(self):
+        # P1-SPM-CHECKIN-ALL-REMOVES-OTHER-SESSION-SKILLS.
+        self.assertIn("checkin <name>", self.view)
+        self.assertNotRegex(self.view.replace("Never `--all`", ""), r"checkin --all")
+
+    def test_mandatory_seats_survive_pins_overrides_budget_and_degradation(self):
+        # T1 security/ops seats, project override, cost guard and degraded-bench findings.
+        self.assertRegex(self.board, r"T1 seats \{[^}]*\+ 4 whenever S≥1[^}]*\+ 8 whenever I≥1")
+        self.assertRegex(self.board, r"never remove a mandatory seat:[^.]*2 and 5 at T3")
+        self.assertRegex(self.board, r"degraded\s+bench caps the decision at APPROVE EXPERIMENT")
+        self.assertIn("mandatory seat is ever dropped", self.lev)
+        self.assertIn("never dropping a mandatory seat", self.view)
+
+    def test_core_carries_no_operating_layer(self):
+        # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.
+        for word in ("spm_ledger", "Hygiene", "firing-line.md", "law-and-memory.md", "horizon.md"):
+            self.assertNotIn(word, self.md, word)
+
+    def test_within_size_cap(self):
+        self.assertLessEqual(len(self.md.splitlines()), 200)
+
+    def test_normative_text_matches_the_contract_lock(self):
+        p = subprocess.run([sys.executable, str(HERE / "contract_lock.py"), "--check"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

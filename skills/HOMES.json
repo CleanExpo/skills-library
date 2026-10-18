@@ -323,6 +323,7 @@
     "tao-skills": "pi-dev-ops",
     "tao-tdd-pipeline": "pi-dev-ops",
     "task-completion-gate": "library",
+    "teach": "library",
     "technical-plan": "pi-dev-ops",
     "telegram-draft-for-review": "pi-dev-ops",
     "terminal-orchestrator": "pi-dev-ops",

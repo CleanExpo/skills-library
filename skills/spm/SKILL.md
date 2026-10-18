@@ -27,7 +27,8 @@ but a spec never becomes a reason to stall: once the gates pass, the session car
 | Anything bigger | **Full spec** | 19-section spec + `engineering.md` + Done contract + `/goal` |
 
 Operator pins in `$ARGUMENTS` win without argument: `no board`, `bench=T0..T3`, `micro`, `full`, `learn`.
-A tier pin never drops below the safety floor or a mandatory seat (`scripts/tier.py --pin`).
+A tier pin never drops below the safety floor or a mandatory seat (`scripts/tier.py --pin`), and a
+`micro` pin never shrinks a T2/T3 request: when `tier.py` returns T2 or T3, the full spec is required.
 
 ## 0b. Skill loadout (every lane except Answer)
 
@@ -68,8 +69,8 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
    contract, the Done gate allows only read-only commands and writes under `.claude/done/`, so
    open and lock a Tier-1 **spec-work contract** now (`donectl start "spec: <slug>"`; criteria: the
    spec exists at `.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md` and `engineering_gate.py --spec`
-   on it exits 0; `donectl lock`). It lets the tier script, the shelf and the engineering gate run;
-   step 10 replaces it with the build contract.
+   on it exits 0; `donectl lock`) and note the `work_id` it prints. It lets the tier script, the
+   shelf and the engineering gate run; step 10 replaces it with the build contract.
 2. **Recon, read-only.** `git branch/status/log/diff`, the relevant source, tests, schemas, CI, open
    PRs and tickets. Unobserved state stays `unknown`.
 3. **Search before you build.** By capability, not by the name you'd invent: repo grep, the
@@ -103,7 +104,9 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
    no `/goal`, no "complete".
 10. **Lock the Done contract.** Turn §15's acceptance criteria into the done-harness contract
     before any mutation (`donectl revise` supersedes the spec-work contract); the builder cannot
-    edit what verifies it.
+    edit what verifies it. Revise only when the active contract is the spec-work `work_id` from step
+    1. If another contract was already locked when /spm started, keep it: build under it, and send
+    any new criteria to Phill as a proposed revision that carries every existing criterion forward.
 11. **Assign the crew** (§3 below) in §17, then emit the `/goal` (`references/goal-template.md`) and
     the handoff seed (§18).
 12. **Hand to the build.** At APPROVE BUILD with the engineering gate passing, continue into `/goal`

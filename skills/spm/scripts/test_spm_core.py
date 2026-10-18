@@ -120,6 +120,18 @@ class ShapeTests(unittest.TestCase):
         self.assertLess(self.view.index("spec-work contract** now"), self.view.index("**Convene the bench.**"),
                         "the spec-work contract must be locked before the tier script runs")
 
+    def test_a_micro_pin_never_shrinks_a_t2_or_t3_spec(self):
+        # Core review r4, P1-SPM-MICRO-PIN-CONFLICTS-WITH-T3-FULL-SPEC: micro + production + tenancy
+        # scores T3 and the pin keeps the floor, so the format must follow the tier, not the pin.
+        self.assertEqual(tier.tier(0, 2, 0, 0, 2), "T3")
+        self.assertRegex(self.view, r"a\s+`micro` pin never shrinks a T2/T3 request: when `tier\.py` returns T2 or T3, the full spec is required")
+
+    def test_revise_never_drops_a_contract_spm_did_not_open(self):
+        # Core review r4, P1-SPM-REVISE-CAN-DROP-EXISTING-DONE-CRITERIA.
+        self.assertIn("note the `work_id` it prints", self.view)
+        self.assertRegex(self.view, r"Revise only when the active contract is the spec-work `work_id` from step\s+1\.")
+        self.assertRegex(self.view, r"carries every existing criterion forward")
+
     def test_core_carries_no_operating_layer(self):
         # The firing line, ledger, Hygiene and law/horizon references ship in their own PR.
         for word in ("spm_ledger", "Hygiene", "firing-line.md", "law-and-memory.md", "horizon.md"):

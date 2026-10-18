@@ -30,8 +30,16 @@ function withoutCodeSpans(text) {
   return text.replace(/(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, "");
 }
 
+// An unclosed fence runs to the end of the document, so everything after it is code too (core review r4).
 function rendered(md) {
-  return md.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*$/, "").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[`~]*[ \t]*$/gm, "");
+  return md.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--[\s\S]*$/, "").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?^ {0,3}\1[`~]*[ \t]*$/gm, "").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*(\n[\s\S]*)?$/m, "");
+}
+
+// Links a reader can click: outside comments, fences (closed or not), code spans, and any line
+// indented four spaces or a tab, which CommonMark may render as an indented code block. Dropping
+// every such line fails closed: a real link there is simply not counted (core review r4).
+function visibleLinkText(md) {
+  return withoutCodeSpans(rendered(md).split("\n").filter((l) => !/^( {4,}|\t)/.test(l)).join("\n"));
 }
 
 // Frontmatter parsed by a real YAML parser (PyYAML, installed by CI), so a quoted key, True,
@@ -86,7 +94,7 @@ test("T1 teach SKILL.md: model-invocable so /spm can load it, high effort, withi
 
 test("T2 every reference teach links exists; glossary linked; lessons link assets one folder up", () => {
   const md = read(path.join(TEACH, "SKILL.md"));
-  const links = [...withoutCodeSpans(rendered(md)).matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
+  const links = [...visibleLinkText(md).matchAll(/\]\((?!https?:)([^)#]+)\)/g)].map((m) => m[1]);
   assert.ok(links.length >= 5, `expected links to the format references and assets, got ${links.length}`);
   const missing = links.filter((l) => !fs.existsSync(path.join(TEACH, l)));
   assert.deepEqual(missing, [], `links to files that do not exist: ${missing.join(", ")}`);

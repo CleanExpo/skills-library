@@ -1099,26 +1099,29 @@ def _report_files(workdir: Path, out: Path) -> dict[Path, bytes]:
     return {p: p.read_bytes() for p in (workdir / "reviewer-report.json", out) if p.is_file()}
 
 
-def _keep_rejected(name: str, before: dict[Path, bytes], workdir: Path, out: Path) -> list[Path]:
+def _move_report(path: Path, out: Path, label: str) -> Path:
+    dest, n = out.parent / f"{out.stem}-{label}.json", 1
+    while dest.exists():
+        n += 1
+        dest = out.parent / f"{out.stem}-{label}-{n}.json"
+    dest.write_bytes(path.read_bytes())
+    path.unlink()
+    return dest
+
+
+def _set_aside(workdir: Path, out: Path) -> list[Path]:
+    """Move, byte-identical, any report present before a lane runs to
+    <out stem>-preexisting.json, so every report found after the lane is that lane's own.
+    A leftover left in place is relabelled by the minimax collector (reviewer_agent) and
+    would be kept, or accepted, under a lane that wrote nothing."""
+    return [_move_report(p, out, "preexisting") for p in _report_files(workdir, out)]
+
+
+def _keep_rejected(name: str, workdir: Path, out: Path) -> list[Path]:
     """Move, byte-identical, each report this lane wrote that the runner refused, to
     <out stem>-rejected-<lane>.json next to --out. 18/10/2026: codex wrote FAIL with no
-    blockers on CCW-CRM #325 and #326, the next lane overwrote it, and the cause was lost.
-    A file unchanged since before the lane ran is not this lane's report and is not kept."""
-    kept = []
-    for path, data in _report_files(workdir, out).items():
-        if before.get(path) == data:
-            continue
-        dest, n = out.parent / f"{out.stem}-rejected-{name}.json", 1
-        while dest.exists():
-            n += 1
-            dest = out.parent / f"{out.stem}-rejected-{name}-{n}.json"
-        dest.write_bytes(data)
-        # Cleared once kept: the next lane's collector rewrites any report it finds
-        # (minimax relabels reviewer_agent), so a leftover would be kept again under
-        # the next lane's name although that lane wrote nothing.
-        path.unlink()
-        kept.append(dest)
-    return kept
+    blockers on CCW-CRM #325 and #326, the next lane overwrote it, and the cause was lost."""
+    return [_move_report(p, out, f"rejected-{name}") for p in _report_files(workdir, out)]
 
 
 def main() -> int:
@@ -1193,7 +1196,8 @@ def main() -> int:
     failures = []
     for name, fn in selected:
         print(f"[lane] {name} …", flush=True)
-        before = _report_files(workdir, out)
+        for dest in _set_aside(workdir, out):
+            print(f"[lane] {name}: report present before the lane moved to {dest}", flush=True)
         try:
             ok, why = fn(brief, workdir, out, args.base, args.head)
         except Exception as exc:  # noqa: BLE001 - a crashing lane must not kill the chain
@@ -1202,7 +1206,7 @@ def main() -> int:
             print(f"[lane] {name} PRODUCED A REPORT: {why}")
             print(f"[report] {out}")
             return 0
-        kept = _keep_rejected(name, before, workdir, out)
+        kept = _keep_rejected(name, workdir, out)
         if kept:
             why = f"{why} [rejected report kept: {', '.join(map(str, kept))}]"
         if str(why).startswith(MUTANT_REFUSAL):

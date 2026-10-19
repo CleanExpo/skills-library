@@ -5,7 +5,7 @@ updated: 2026-10-11
 
 # Skills Index — Pure-Doc Router
 
-Always loaded; keep ≤60 lines. Intent → canonical entry point; the entry point dispatches its own sub-skills.
+Read on demand when selecting a workflow; keep routing descriptions concise. Intent → canonical entry point; the entry point dispatches its own sub-skills.
 
 | Intent / trigger phrase | Skill |
 |---|---|

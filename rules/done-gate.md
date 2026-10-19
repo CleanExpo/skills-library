@@ -2,9 +2,19 @@
 
 Before any mutation-capable project work, run the Done status preflight:
 
+Locate the installed Python and donectl.py; run from the target worktree.
+
+macOS/Linux:
+```bash
+python3 "$HOME/.claude/skills/done-harness/scripts/donectl.py" status
 ```
-"C:/Program Files/Python311/python.exe" "%USERPROFILE%/.claude/skills/done-harness/scripts/donectl.py" status
+
+Windows PowerShell:
+```powershell
+py -3 "$env:USERPROFILE/.claude/skills/done-harness/scripts/donectl.py" status
 ```
+
+A missing interpreter/script is ENFORCEMENT_UNPROVEN, never a silent pass. Use the same discovered interpreter/script for selftest.
 
 ## The rule
 

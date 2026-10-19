@@ -90,6 +90,7 @@
     "diagnose": "library",
     "dispatcher-core": "pi-dev-ops",
     "domain-modeling": "library",
+    "done-harness": "library",
     "dream": "library",
     "eeat": "library",
     "email-listener": "pi-dev-ops",

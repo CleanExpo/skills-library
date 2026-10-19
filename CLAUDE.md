@@ -60,7 +60,7 @@ For known-fact lookup, read the Known-fact recall section of skills/context-cock
 Before mutation-capable project work, the Done preflight applies. Absent, draft, stale, conflicted or integrity-invalid contracts permit read-only recon and .claude/done/ writes only. Supporting checks are not Done; claims require the locked criteria and revision-bound independent evidence.
 <!-- END done-gate -->
 
-In a cloud sandbox where rules/ is absent, the Done gate is skills/done-harness/SKILL.md, and credentials come from `room-cli secret` / `room-cli mac run` per the cloud-secrets skill, never by copying keys.
+In a cloud sandbox where rules/ is absent, the Done gate is skills/done-harness/SKILL.md, and credentials come from `room-cli secret` / `room-cli mac run` per Cloudroom's built-in cloud-secrets skill (it exists only in cloud sandboxes, not in this repo), never by copying keys.
 
 
 ## TradeHall visual acceptance — owner requirement, 12/10/2026

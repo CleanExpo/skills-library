@@ -13,9 +13,10 @@ and where its auth lives. It never holds secret values, and none may be added to
 2. On a machine with the full estate, resolve a credential with `~/.claude/bin/find-cred`
    before calling it absent. `INCOMPLETE` is not evidence of absence.
 3. In a Cloudroom cloud sandbox, `bin/find-cred` and the local secret files do not exist.
-   Use `room-cli secret request` (the `cloud-secrets` skill) or run the step on the
-   founder's Mac with `room-cli mac run` (the `cloud-mac` skill). Never copy keys into the
-   sandbox, the transcript or source.
+   Use `room-cli secret request` or run the step on the founder's Mac with
+   `room-cli mac run`. Cloudroom provides the `cloud-secrets` and `cloud-mac` skills
+   that explain both, in cloud sandboxes only; they are not in this repo. Never copy
+   keys into the sandbox, the transcript or source.
 4. Before reproducing or handling a credential, read the `credential-custody` skill.
 
 `connections.md` entries are dated observations. Re-check a status that matters before

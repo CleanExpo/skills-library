@@ -148,6 +148,7 @@
     "launch-project-audit": "pi-dev-ops",
     "launch-review": "pi-dev-ops",
     "leverage-audit": "pi-dev-ops",
+    "library": "library",
     "linear-computer-use": "library",
     "linear-sync": "library",
     "loopy": "machine-local",

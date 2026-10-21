@@ -70,6 +70,41 @@ with tempfile.TemporaryDirectory() as t:
     check("fable in project settings.local.json prints BLOCKED: fable", "BLOCKED: fable" in r.stdout, r.stdout)
     check("model line never claims to see the session override", "UNPROVEN: session override" in r.stdout, r.stdout)
 
+    # A mis-shaped env block must not hide the same file's fable model.
+    envnull = t / "fable-envnull.json"
+    envnull.write_text(json.dumps({"model": "claude-fable-5-1", "env": None}))
+    r, _ = run(dict(base, SPM_SETTINGS=str(envnull)))
+    check("user fable model survives its own null env", "BLOCKED: fable" in r.stdout, r.stdout)
+    own = t / "own"
+    (own / ".claude").mkdir(parents=True)
+    (own / ".claude" / "settings.local.json").write_text(json.dumps({"model": "claude-fable-5-1", "env": "x"}))
+    r, _ = run(base, cwd=own)
+    check("project fable model survives its own string env", "BLOCKED: fable" in r.stdout, r.stdout)
+
+    # A failed git read is UNPROVEN, never a clean tree or "not a git repo".
+    def git(cwd, *a):
+        subprocess.run(["git", "-C", str(cwd), *a], capture_output=True, check=True)
+    corrupt = t / "corrupt"
+    corrupt.mkdir()
+    git(corrupt, "init", "-q")
+    (corrupt / "f").write_text("a\n")
+    git(corrupt, "add", "f")
+    git(corrupt, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "f")
+    (corrupt / "f").write_text("dirty\n")
+    (corrupt / ".git" / "index").write_bytes(b"garbage")
+    r, _ = run(base, cwd=corrupt)
+    out = r.stdout.splitlines()
+    check("corrupt index gives UNPROVEN: target, not a clean-looking target line",
+          "UNPROVEN: target (RuntimeError)" in out and not any(l.startswith("target:") for l in out)
+          and "target" in out[-1], r.stdout)
+    unborn = t / "unborn"
+    unborn.mkdir()
+    git(unborn, "init", "-q")
+    (unborn / "f").write_text("a\n")
+    git(unborn, "add", "f")
+    r, _ = run(base, cwd=unborn)
+    check("unborn HEAD is a repo with staged work", "not a git repo" not in r.stdout and "(unborn) dirty=1" in r.stdout, r.stdout)
+
     # One unreadable or oddly shaped project file must not hide fable held elsewhere.
     for i, body in enumerate(['{"model": "sonnet",}', '{"env": null}', '[]']):
         broken = t / f"broken{i}"

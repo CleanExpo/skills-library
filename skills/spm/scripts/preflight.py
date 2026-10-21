@@ -35,14 +35,14 @@ def remaining():
     return TOTAL_BUDGET - (time.monotonic() - START)
 
 
-def run(argv, cwd=None):
+def run(argv, cwd=None, err=False):
     """Run one probe command under the per-probe and total budgets."""
     budget = min(PROBE_TIMEOUT, remaining())
     if budget <= 0.2:
         raise TimeoutError("budget")
     r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                        stdin=subprocess.DEVNULL, timeout=budget)
-    return r.returncode, r.stdout.strip()
+    return (r.returncode, r.stdout.strip(), r.stderr) if err else (r.returncode, r.stdout.strip())
 
 
 def clean(s):
@@ -101,11 +101,15 @@ def p_model():
             if not f.is_file():
                 continue
             d = json.loads(f.read_text())
-            if not isinstance(d, dict) or not isinstance(d.get("env", {}), dict):
+            if not isinstance(d, dict):
                 raise ValueError("not an object")
-            seen += [d.get("model")] + [d.get("env", {}).get(k) for k in MODEL_ENV]
+            # Claude Code skips a bad entry and keeps the rest, so read every key that is readable.
+            seen.append(d.get("model"))
             if effective is None and d.get("model"):
                 effective = f"{d['model']} ({f.parent.parent.name}/{f.parent.name}/{f.name})"
+            if not isinstance(d.get("env", {}), dict):
+                raise ValueError("env is not an object")
+            seen += [d.get("env", {}).get(k) for k in MODEL_ENV]
         except Exception as e:
             bad.append(f"{f.parent.parent.name}/{f.parent.name}/{f.name} {type(e).__name__}")
     tail = "UNPROVEN: session override (--model, /model) · UNPROVEN: billing"
@@ -119,10 +123,17 @@ def p_model():
 
 
 def git_state(repo, label):
-    rc, top = run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"])
+    # A failed read raises, so probe() records UNPROVEN; only git's own answer means "not a repo".
+    rc, _, err = run(["git", "-C", str(repo), "rev-parse", "--git-dir"], err=True)
     if rc != 0:
-        return f"{label}: not a git repo"
-    _, dirty = run(["git", "-C", str(repo), "status", "--porcelain"])
+        if "not a git repository" in err.lower():
+            return f"{label}: not a git repo"
+        raise RuntimeError("git rev-parse failed")
+    rc, top = run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"])
+    top = top if rc == 0 else "(unborn)"
+    rc, dirty = run(["git", "-C", str(repo), "status", "--porcelain"])
+    if rc != 0:
+        raise RuntimeError("git status failed")
     rc, ab = run(["git", "-C", str(repo), "rev-list", "--left-right", "--count", "HEAD...@{u}"])
     ahead, behind = (ab.split() + ["?", "?"])[:2] if rc == 0 else ("?", "?")
     return top, len(dirty.splitlines()) if dirty else 0, ahead, behind

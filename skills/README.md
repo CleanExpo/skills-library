@@ -1,6 +1,6 @@
 ---
 type: skill-catalog
-updated: 2026-09-24
+updated: 2026-10-21
 ---
 
 # Skills Catalog — Full Inventory
@@ -181,12 +181,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [gauntlet-loop](gauntlet-loop/SKILL.md) — (/gauntlet-loop) Turns a goal into ONE ~150-word paste-ready prompt: offers 2–3 named/fetchable/comparable quality bars, then writes a prompt that makes a fresh session fan out builder+harsh-critic pairs per piece and `/loop` until the critic picks ours in a blind label-stripped A/B. Exit is winning, never a round count. Upstream of the build — sibling of `build-tournament` (which runs the contest itself). Technique by Matt Shumer; packaging by RoboNuggets (CC BY 4.0).
 - [gauntlet-pair](gauntlet-pair/SKILL.md) — Sub-skill of `gauntlet-loop` (no router row; dispatched by it). Emits a MATCHED PAIR of prompts — Claude Desktop (leans on its native leased worktree, no `/loop`) and Claude CLI (`/loop` + `ultracode`) — grinding SEPARATE projects at once. Exit is 100% AAA+: every piece simultaneously at a rung derived from repeated blind wins under fresh-context critics, never a score out of 10. Ships `claim.mjs`, an advisory atomic-mutex project claim so the two surfaces cannot overlap.
 - [tier-orchestrator](tier-orchestrator/SKILL.md) — The orchestrator plans, decomposes briefs, and delegates to lower tiers.
-- [tier-architect](tier-architect/SKILL.md) — Design tier configurations - which models for which roles.
-- [tier-worker](tier-worker/SKILL.md) — Workers execute discrete, well-scoped tasks quickly.
 - [tier-evaluator](tier-evaluator/SKILL.md) — QA agent that grades output against explicit acceptance criteria.
-- [auto-generator](auto-generator/SKILL.md) — Generate tier configs from project briefs automatically.
-- [token-budgeter](token-budgeter/SKILL.md) — Track and enforce token budgets per tier.
-- [context-compressor](context-compressor/SKILL.md) — Compress context at tier boundaries to save tokens.
 - [dispatcher-core](dispatcher-core/SKILL.md) — Cross-tool workflow primitive. Executes a declared sequence of steps that chain Linear, Gmail, Calendar, Margot…
 - [cross-tool-flow](cross-tool-flow/SKILL.md) — Declarative YAML/JSON authoring surface over dispatcher-core.
 - [parallel-delegate](parallel-delegate/SKILL.md) — Split work across multiple Claude subagents running concurrently when a task has independent subtasks.
@@ -204,11 +199,9 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 ## Agent Design & Autonomy
 - [agent-workflow](agent-workflow/SKILL.md) — Use when defining, scoping, promoting, or debugging an agent or ADW — the 5-part agent contract, scoping formula…
 - [agent-expert](agent-expert/SKILL.md) — Act-Learn-Reuse cycle for agent improvement over time.
-- [agentic-layer](agentic-layer/SKILL.md) — Design products with agent-native architecture.
 - [agentic-loop](agentic-loop/SKILL.md) — Infinite self-correcting iteration until completion criteria met.
 - [agentic-review](agentic-review/SKILL.md) — Review agent output for quality, not just correctness.
 - [afk-agent](afk-agent/SKILL.md) — Run agents unattended with stop guards and notifications.
-- [piter-framework](piter-framework/SKILL.md) — 5-pillar AFK agent setup - Prompt, Intent, Trigger, Environment, Review.
 - [autonomy-ladder](autonomy-ladder/SKILL.md) — Capability-tiered autonomy gating for all agent action — maps the DeepMind AGI→ASI continuum (arXiv:2606.12683) onto…
 - [leverage-audit](leverage-audit/SKILL.md) — 12 Leverage Points diagnostic for agent autonomy — with explicit scoring rubrics and ROI guidance.
 - [zte-maturity](zte-maturity/SKILL.md) — Zero Touch Engineering maturity model — 4-level assessment with explicit scoring criteria per dimension.
@@ -218,7 +211,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 
 ## TAO Engine
 - [tao](tao/SKILL.md) — The Tao is the autonomous execution engine that ties self-direction with governance. Orchestrates /nexus (routing), /tao-loop, /tao-judge, and /session-handoff into a single autonomous mission-runner.
-- [tao-skills](tao-skills/SKILL.md) — Master index of all 31 TAO skills.
 - [tao-loop](tao-loop/SKILL.md) — Judge-gated autonomous coding loop runner.
 - [tao-judge](tao-judge/SKILL.md) — Single-scalar termination gate for the TAO judge-gated loop.
 - [tao-boomerang](tao-boomerang/SKILL.md) — Token-efficient one-shot dispatch with summary-only return.
@@ -226,8 +218,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [tao-context-mode](tao-context-mode/SKILL.md) — Summary-index + on-demand expansion. Walks a repo once, summarises every source file (~200B vs raw 5-50KB), and serves…
 - [tao-context-vcc](tao-context-vcc/SKILL.md) — Deterministic, LLM-free conversation compactor for TAO sessions.
 - [tao-codebase-wiki](tao-codebase-wiki/SKILL.md) — Self-updating per-directory WIKI.md files driven by post-merge git history.
-- [claude-max-runtime](claude-max-runtime/SKILL.md) — Execute TAO natively within Claude Max subscription.
-- [pi-integration](pi-integration/SKILL.md) — Bridge TAO to pi-mono runtime for multi-provider support.
 
 ## Process / Planning Gates
 - [proof-discipline](proof-discipline/SKILL.md) — Before marking ANY gate, test or task passing — "verified", "green", "done", "fixed", "shipped". Catches vacuous verification, claims never checked against the live system, silent caps, deployed-vs-source drift. _(was live and routed but missing from this catalog until 2026-08-03)_
@@ -296,7 +286,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [curator-deployment-unknown](curator-deployment-unknown/SKILL.md) — Use when hitting deployment failures in GitHub Actions dependency-review, Vercel rootDirectory config after a monorepo…
 - [curator-security](curator-security/SKILL.md) — Prevents the three recurring security failures distilled from portfolio incidents across dr-nrpg, synthex, ccw-crm, and…
 - [curator-scheduled-tasks](curator-scheduled-tasks/SKILL.md) — Use when authoring, debugging, or reviewing scheduled tasks that run via the Claude Code scheduled-tasks MCP — covers…
-- [mac-mini-external-storage](mac-mini-external-storage/SKILL.md) — Mac Mini only: models, caches, worktrees, TMP, Docker, Ollama, HuggingFace must live on `/Volumes/Storage Unit`, never Macintosh HD.
+- [mac-mini-external-storage](mac-mini-external-storage/SKILL.md) — Mac Mini only: models, caches, worktrees, TMP, Docker, HuggingFace must live on `/Volumes/Storage Unit`, never Macintosh HD.
 - [scheduled-tasks](scheduled-tasks/SKILL.md) — Guidelines for writing reliable scheduled task prompts via the Claude scheduled-tasks MCP.
 - [vercel-prod-debug](vercel-prod-debug/SKILL.md) — Use when a Vercel-hosted app (esp. Next.js App Router) is misbehaving in production — all /api routes 500 while pages…
 - [vercel-env-puller](vercel-env-puller/SKILL.md) — Per-project Vercel env-var manifests (NAMES + targets only — never values).
@@ -313,7 +303,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 ## Engineering Conventions & Runtime
 - [architecture](architecture/SKILL.md) — Architectural conventions and anti-patterns specific to Pi-Dev-Ops — companion model, sandbox isolation, ZTE leverage…
 - [security](security/SKILL.md) — Security patterns and anti-patterns for the Pi-Dev-Ops codebase — path traversal, HMAC webhooks, secrets hygiene…
-- [hooks-system](hooks-system/SKILL.md) — Use when adding lifecycle hooks or safety guardrails to a project — the 6 hook types plus the starter guardrail hookset…
 - [deployment](deployment/SKILL.md) — Deployment constraints and runtime behaviour for Railway (backend) and Vercel (frontend) — proxy config, redirects…
 - [claude](claude/SKILL.md) — Correct patterns for Claude SDK usage, subprocess vs API mode selection, MCP SDK imports, and streaming API call…
 - [claude-runtime](claude-runtime/SKILL.md) — Rules for invoking Claude correctly — subprocess vs SDK mode, stream-json parsing, MCP SDK imports, Railway vs local…
@@ -393,8 +382,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [nexus](nexus/SKILL.md) — Master-orchestrator command. Type /nexus <goal> to have the estate's best minds work a goal end-to-end — frame it…
 - [meta-curator](meta-curator/SKILL.md) — Skill self-authoring agent. Reads .harness/lessons.jsonl (weekly) and merged-PR diffs (daily), proposes new SKILL.md…
 - [agentskills-manifest](agentskills-manifest/SKILL.md) — Export Pi-CEO's skill registry as an agentskills.io-format manifest.
-- [big-three](big-three/SKILL.md) — The foundational framework - Model, Prompt, Context.
-- [closed-loop-prompt](closed-loop-prompt/SKILL.md) — Self-correcting prompts with embedded verification.
 
 ## Self-healing chain (order: prove-the-failure → contain → diagnose → classify → propose-fix → adversarial-review → verify → immunise → incident-memory)
 - [prove-the-failure](prove-the-failure/SKILL.md) — Build a tight, red-capable feedback loop that drives the actual failure path and asserts the exact symptom, before any hypothesis is formed.

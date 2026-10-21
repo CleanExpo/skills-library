@@ -97,6 +97,7 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
 3. **Search before you build.** By capability, not by the name you'd invent: repo grep, the
    2nd Brain (`nexus-recall` / known-fact lookup), `skills/index.md`, CLAUDE.md registries
    (e.g. Unite-Group §AI providers). Quote the search terms in §6.
+   A matching `harness.json` registry is the spec skeleton: `references/harness-registries.md`.
 4. **Look outward — think 15–20 moves ahead.** Scaled to tier: parallel cheap research sub-agents
    on market, competitors, partners, pricing, grants, regulation and risk (`nexus-research` for
    anything one search can't settle). Read the founder context (exit thesis, business pages,

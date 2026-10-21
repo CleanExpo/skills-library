@@ -36,11 +36,10 @@
 
 upstream pi-dev-ops https://github.com/CleanExpo/Pi-Dev-Ops 3fd68952a5616d53c8efaae67ec11de181da0eb1
 
-# ---- vendored: 132 skills, 146 files, 1.6 MB ------------------------------------
+# ---- vendored: 119 skills, 168 files, 0.8 MB ------------------------------------
 vendor skills/afk-agent skills/afk-agent
 vendor skills/agent-expert skills/agent-expert
 vendor skills/agent-workflow skills/agent-workflow
-vendor skills/agentic-layer skills/agentic-layer
 vendor skills/agentic-loop skills/agentic-loop
 vendor skills/agentic-review skills/agentic-review
 vendor skills/agentskills-manifest skills/agentskills-manifest
@@ -48,8 +47,6 @@ vendor skills/analyst skills/analyst
 vendor skills/analyzing-customer-patterns skills/analyzing-customer-patterns
 vendor skills/architecture skills/architecture
 vendor skills/audit-emit skills/audit-emit
-vendor skills/auto-generator skills/auto-generator
-vendor skills/big-three skills/big-three
 vendor skills/boardroom skills/boardroom
 vendor skills/brand-ambassador skills/brand-ambassador
 vendor skills/browser-routing skills/browser-routing
@@ -59,13 +56,10 @@ vendor skills/ceo-mode skills/ceo-mode
 vendor skills/cfo skills/cfo
 vendor skills/claim-verifier skills/claim-verifier
 vendor skills/claude skills/claude
-vendor skills/claude-max-runtime skills/claude-max-runtime
 vendor skills/claude-runtime skills/claude-runtime
-vendor skills/closed-loop-prompt skills/closed-loop-prompt
 vendor skills/cmo-growth skills/cmo-growth
 vendor skills/compound-development-loop skills/compound-development-loop
 vendor skills/connecting-meta-facebook-instagram skills/connecting-meta-facebook-instagram
-vendor skills/context-compressor skills/context-compressor
 vendor skills/cross-tool-flow skills/cross-tool-flow
 vendor skills/cs-tier1 skills/cs-tier1
 vendor skills/cto skills/cto
@@ -86,7 +80,6 @@ vendor skills/forward-planner skills/forward-planner
 vendor skills/geo-optimization skills/geo-optimization
 vendor skills/grill-me skills/grill-me
 vendor skills/growth-sustainability-data skills/growth-sustainability-data
-vendor skills/hooks-system skills/hooks-system
 vendor skills/intent-parser skills/intent-parser
 vendor skills/kill-switch-binding skills/kill-switch-binding
 vendor skills/launch-charter skills/launch-charter
@@ -113,12 +106,10 @@ vendor skills/nexus skills/nexus
 vendor skills/northstar-shipit skills/northstar-shipit
 vendor skills/pi-ceo-docparser skills/pi-ceo-docparser
 vendor skills/pi-dev-linear-contract skills/pi-dev-linear-contract
-vendor skills/pi-integration skills/pi-integration
 vendor skills/pi-seo-health-monitor skills/pi-seo-health-monitor
 vendor skills/pi-seo-remediation skills/pi-seo-remediation
 vendor skills/pi-seo-scanner skills/pi-seo-scanner
 vendor skills/pii-redactor skills/pii-redactor
-vendor skills/piter-framework skills/piter-framework
 vendor skills/product-manager skills/product-manager
 vendor skills/remotion-brand-codify skills/remotion-brand-codify
 vendor skills/remotion-brand-research skills/remotion-brand-research
@@ -150,16 +141,12 @@ vendor skills/tao-context-mode skills/tao-context-mode
 vendor skills/tao-context-vcc skills/tao-context-vcc
 vendor skills/tao-judge skills/tao-judge
 vendor skills/tao-loop skills/tao-loop
-vendor skills/tao-skills skills/tao-skills
 vendor skills/tao-tdd-pipeline skills/tao-tdd-pipeline
 vendor skills/technical-plan skills/technical-plan
 vendor skills/telegram-draft-for-review skills/telegram-draft-for-review
 vendor skills/terminal-orchestrator skills/terminal-orchestrator
-vendor skills/tier-architect skills/tier-architect
 vendor skills/tier-evaluator skills/tier-evaluator
 vendor skills/tier-orchestrator skills/tier-orchestrator
-vendor skills/tier-worker skills/tier-worker
-vendor skills/token-budgeter skills/token-budgeter
 vendor skills/ui-component-builder skills/ui-component-builder
 vendor skills/ui-ux-pro-max skills/ui-ux-pro-max
 vendor skills/unite-group-ci-recovery skills/unite-group-ci-recovery

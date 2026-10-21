@@ -811,19 +811,25 @@ A native result never supplies outside coverage.
 This outside voice gets one dispatch and one bounded wait of five minutes from
 dispatch. Execute the four steps once:
 
-1. Dispatch via the Agent tool with `subagent_type: "Plan"`. Pass only parameters
-   the Agent tool declares; the runtime decides foreground or background.
-   Subagent prompt: same plan review prompt as above. Do not launch a second task.
-   If dispatch fails, take the unavailable path.
+1. A foreground Agent call blocks until the subagent finishes, so no deadline can
+   cut it short. Dispatch only when a background run is assured: background tasks
+   are enabled (the Bash tool declares `run_in_background`), and either the Agent
+   tool declares `run_in_background` (set it to `true`) or the Agent tool's own
+   description says the subagents it starts run in the background. If either
+   condition fails, take the unavailable path without dispatching.
+   Dispatch via the Agent tool with `subagent_type: "Plan"`, passing only
+   parameters the Agent tool declares. Subagent prompt: same plan review prompt
+   as above. Do not launch a second task. If dispatch fails, take the unavailable path.
 2. Take the result once, the way the runtime delivers it.
-   - **Foreground:** the Agent call returns the subagent's result itself. That
-     returned result is the candidate report; Plan is one-shot and may return no
-     agent ID, so none is required here. Go to step 3.
+   - **Returned directly anyway:** if the Agent call nevertheless returns the
+     subagent's final result itself, that result is the candidate report; Plan is
+     one-shot and may return no agent ID, so none is required here. Go to step 3,
+     whose five-minute arrival check still applies.
    - **Background:** the Agent call returns only a started-task acknowledgement.
      Keep the task ID it names; do not guess one. If it names none, follow step 4.
      Immediately start the deadline timer: one Bash call with
-     `run_in_background: true` running `sleep 300`. If Bash does not declare
-     `run_in_background`, there is no bounded wait: follow step 4 now. Then wait,
+     `run_in_background: true` running `sleep 300`. If the timer cannot start,
+     there is no bounded wait: follow step 4 now. Then wait,
      without polling and without reading the running transcript, for the first of
      two completion notifications. If the agent's notification (matching task ID)
      arrives first, take the report it carries; if it gives only an output file

@@ -11,11 +11,12 @@ SCRIPT = HERE / "journal_event.py"
 fails = 0
 
 
-def run(brain, *args, gitleaks=None):
-    env = dict(os.environ, SPM_BRAIN=str(brain))
+def run(brain, *args, gitleaks=None, cwd=None, env_extra=None):
+    env = dict(os.environ, SPM_BRAIN=str(brain), **(env_extra or {}))
     if gitleaks is not None:
         env["SPM_GITLEAKS"] = gitleaks
-    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60)
+    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True, env=env,
+                          cwd=cwd, timeout=60)
 
 
 def check(name, ok, detail=""):
@@ -49,6 +50,19 @@ with tempfile.TemporaryDirectory() as t:
     after2 = files(brain)[0].read_text() if files(brain) else ""
     check("missing scanner refuses with exit 4", r.returncode == 4, f"rc={r.returncode}")
     check("unscanned event writes nothing", after2 == before)
+
+    # The repo /spm runs in must not choose the ruleset: a permissive .gitleaks.toml in the cwd,
+    # and a rule-less GITLEAKS_CONFIG, each still end in a refusal.
+    target = brain / "target"
+    target.mkdir()
+    (target / ".gitleaks.toml").write_text('[extend]\nuseDefault = true\n[allowlist]\nregexes = ["xoxb-"]\n')
+    r = run(brain, "--summary", f"deploy token {fake} used", cwd=target)
+    check("target repo allowlist cannot pass a secret", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
+    empty = brain / "empty.toml"
+    empty.write_text('title = "no rules"\n')
+    r = run(brain, "--summary", f"deploy token {fake} used", env_extra={"GITLEAKS_CONFIG": str(empty)})
+    check("GITLEAKS_CONFIG cannot pass a secret", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
+    check("neither wrote anything", (files(brain)[0].read_text() if files(brain) else "") == before)
 
 print(f"{'PASS' if not fails else 'FAIL'}: journal_event ({fails} failing)")
 sys.exit(1 if fails else 0)

@@ -44,12 +44,17 @@ def run(argv, cwd=None):
     return r.returncode, r.stdout.strip()
 
 
+def clean(s):
+    """One printed line per entry: control characters (newlines included) become spaces."""
+    return "".join(c if c.isprintable() else " " for c in str(s))
+
+
 def probe(name, fn):
     if remaining() <= 0.2:
         lines.append(f"UNPROVEN: {name} (budget)")
         return
     try:
-        lines.append(fn())
+        lines.append(clean(fn()))
     except subprocess.TimeoutExpired:
         lines.append(f"UNPROVEN: {name} (timeout)")
     except TimeoutError:
@@ -74,15 +79,30 @@ def p_cli():
     return f"cli: {out.splitlines()[0] if out else 'rc=' + str(rc)}"
 
 
+MODEL_ENV = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+             "ANTHROPIC_DEFAULT_HAIKU_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL")
+
+
 def p_model():
-    settings = Path(os.environ.get("SPM_SETTINGS", HOME / ".claude/settings.json"))
-    model = json.loads(settings.read_text()).get("model") if settings.is_file() else None
-    env_model = os.environ.get("ANTHROPIC_MODEL")
-    seen = " ".join(str(x) for x in (model, env_model) if x)
-    if "fable" in seen.lower():
+    # Claude Code precedence: project local > project shared > user. Every file is read, so a
+    # fable value anywhere (model key or an env block) blocks; the effective model is the first set.
+    files = [Path.cwd() / ".claude/settings.local.json", Path.cwd() / ".claude/settings.json",
+             Path(os.environ.get("SPM_SETTINGS", HOME / ".claude/settings.json"))]
+    seen, effective = [], None
+    for f in files:
+        if not f.is_file():
+            continue
+        d = json.loads(f.read_text())
+        seen += [d.get("model")] + [d.get("env", {}).get(k) for k in MODEL_ENV]
+        if effective is None and d.get("model"):
+            effective = f"{d['model']} ({f.parent.parent.name}/{f.parent.name}/{f.name})"
+    env = {k: os.environ[k] for k in MODEL_ENV if os.environ.get(k)}
+    seen += list(env.values())
+    tail = "UNPROVEN: session override (--model, /model) · UNPROVEN: billing"
+    if "fable" in " ".join(str(x) for x in seen if x).lower():
         gated.append("fable")
-        return f"BLOCKED: fable (settings={model} env={env_model}) · UNPROVEN: billing"
-    return f"model: settings={model} env={env_model or '-'} · UNPROVEN: billing"
+        return f"BLOCKED: fable (settings={effective} env={env or '-'}) · {tail}"
+    return f"model: settings={effective} env={env or '-'} · {tail}"
 
 
 def git_state(repo, label):
@@ -156,7 +176,7 @@ def p_extra():
 
 
 def main():
-    lines.append(f"SPM PREFLIGHT {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} host={socket.gethostname()} (offline, cached)")
+    lines.append(clean(f"SPM PREFLIGHT {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} host={socket.gethostname()} (offline, cached)"))
     probe("donectl", p_done)
     probe("cli", p_cli)
     probe("model", p_model)
@@ -168,8 +188,8 @@ def main():
     if os.environ.get("SPM_EXTRA_PROBE"):
         probe("extra", p_extra)
     verdict = "CLEAN" if not gated else f"GATED {len(gated)} ({'; '.join(gated)})"
-    lines.append(f"verdict: {verdict} · FIXABLE 0 · took {time.monotonic() - START:.1f}s")
-    print("\n".join(lines[:MAX_LINES]))
+    verdict_line = clean(f"verdict: {verdict} · FIXABLE 0 · took {time.monotonic() - START:.1f}s")
+    print("\n".join(lines[:MAX_LINES - 1] + [verdict_line]))
 
 
 if __name__ == "__main__":

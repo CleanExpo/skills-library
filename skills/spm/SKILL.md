@@ -20,6 +20,14 @@ Commands below are shorthand; run them as: `donectl` = `python3 ~/.claude/skills
 `skill_shelf.mjs` = `node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs`, `engineering_gate.py` =
 `python3 ~/.claude/skills/engineering-requirements/scripts/engineering_gate.py`.
 
+## Preflight snapshot (ran before you read this)
+
+!`python3 "${CLAUDE_SKILL_DIR}/scripts/preflight.py"`
+
+No snapshot above (synced copy, Codex, Cursor)? Run that script yourself first; if it cannot run,
+say `UNPROVEN: preflight` and stay read-only. `BLOCKED: fable` → ask the three questions, then stop.
+`GATED` items never block: put them in the founder batch and carry on.
+
 ## 0. Size it first (always)
 
 | Request | Lane | Output |
@@ -33,6 +41,13 @@ Commands below are shorthand; run them as: `donectl` = `python3 ~/.claude/skills
 Operator pins in `$ARGUMENTS` win without argument: `no board`, `bench=T0..T3`, `micro`, `full`, `learn`.
 A tier pin never drops below the safety floor or a mandatory seat (`scripts/tier.py --pin`), and a
 `micro` pin never shrinks a T2/T3 request: when `tier.py` returns T2 or T3, the full spec is required.
+
+## 0a. Three questions in the first reply — work never waits
+
+Every lane except Answer: the first reply asks A1 Outcome, A2 Reason, A3 Guardrail once, from
+`templates/intake.md`, each with your default, and work starts on those defaults in the same turn.
+Work resting on a default stays reversible and local, tagged with its id; when Phill answers, keep,
+amend or redo only the tagged work. Never ask a fourth round.
 
 ## 0b. Skill loadout (every lane except Answer)
 
@@ -125,6 +140,10 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
     mandate where one exists) — never asked one at a time.
 13. **Check skills back in.** On handoff or Done, check in by name each skill this run checked out
     (section 0b step 5).
+14. **Write back.** End every run with one journal event: `python3
+    "${CLAUDE_SKILL_DIR}/scripts/journal_event.py" --summary "<what changed>" --lane <lane> --tier T<n>
+    --next "<one sentence>"`. Exit 3: the text held a secret, rewrite without it. Exit 4: report
+    `UNPROVEN: journal`. Never write the event by hand.
 
 ## 3. The crew — senior, sub and Pi Durable agents
 

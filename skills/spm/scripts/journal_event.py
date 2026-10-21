@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Append one /spm run event to the 2nd brain journal, after a secret scan.
+
+Usage: journal_event.py --summary TEXT [--lane L] [--tier T] [--next TEXT] [--decision TEXT ...]
+
+The event is scanned with gitleaks (stdin mode) before it touches the vault:
+- scanner finds a secret      -> exit 3, nothing written
+- scanner missing or errors   -> exit 4, nothing written (an unscanned write is refused,
+                                 never treated as clean)
+- clean                       -> one JSON line appended to
+                                 <brain>/2nd Brain/journal/spm/<YYYY-MM>.jsonl, exit 0
+Nothing is committed or pushed here; the brain's own sync owns that.
+
+Test hooks (env): SPM_BRAIN (vault root), SPM_GITLEAKS (scanner path).
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+
+
+def brain_root():
+    if os.environ.get("SPM_BRAIN"):
+        return Path(os.environ["SPM_BRAIN"])
+    for c in (HOME / "2nd-brain", HOME / "2nd Brain"):
+        if (c / "2nd Brain").is_dir():
+            return c
+    sys.exit("UNPROVEN: brain (no vault found at ~/2nd-brain or ~/2nd Brain)")
+
+
+def scanner():
+    p = os.environ.get("SPM_GITLEAKS") or shutil.which("gitleaks") or str(HOME / ".local/bin/gitleaks")
+    return p if Path(p).is_file() and os.access(p, os.X_OK) else None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--summary", required=True)
+    ap.add_argument("--lane", default="")
+    ap.add_argument("--tier", default="")
+    ap.add_argument("--next", default="")
+    ap.add_argument("--decision", action="append", default=[])
+    a = ap.parse_args()
+
+    event = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "host": socket.gethostname(),
+        "cwd": str(Path.cwd()),
+        "lane": a.lane, "tier": a.tier,
+        "summary": a.summary, "decisions": a.decision, "next": a.next,
+    }
+    line = json.dumps(event, ensure_ascii=False)
+
+    gl = scanner()
+    if not gl:
+        print("REFUSED: secret scanner not found; nothing written", file=sys.stderr)
+        return 4
+    try:
+        r = subprocess.run([gl, "stdin", "--no-banner", "--redact", "--exit-code", "3"],
+                           input=line, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"REFUSED: secret scan failed ({type(e).__name__}); nothing written", file=sys.stderr)
+        return 4
+    if r.returncode == 3:
+        print("REFUSED: event holds a secret-shaped value; nothing written", file=sys.stderr)
+        return 3
+    if r.returncode != 0:
+        print(f"REFUSED: secret scan exited {r.returncode}; nothing written", file=sys.stderr)
+        return 4
+
+    out = brain_root() / "2nd Brain" / "journal" / "spm" / f"{event['ts'][:7]}.jsonl"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    print(f"journal: appended to {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

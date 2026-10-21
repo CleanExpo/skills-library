@@ -315,7 +315,7 @@ def _credential_reference(values) -> bool:
 
 GATE_TIER = 3  # tiers >= this require human approval
 
-_HARNESS_INTERNAL = frozenset(("SendMessage", "TaskOutput", "TaskStop", "ListAgents"))
+_HARNESS_INTERNAL = frozenset(("SendMessage", "TaskStop", "ListAgents"))
 
 
 def classify(tool_name: str, tool_input: dict) -> Tuple[int, str]:

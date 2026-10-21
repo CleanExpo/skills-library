@@ -479,37 +479,47 @@ dispatching. Otherwise continue with the same prepared prompt.
 
 **Bounded outside-voice wait — one five-minute wait plus dispatch/cancellation overhead:**
 
-Before dispatch, verify TaskOutput and TaskStop in this session's tool definitions,
-and Plan in Agent's declared subagent types. Do not launch a task to test availability.
-If any capability is missing or undeclared, take the unavailable path below.
+Before dispatch, verify the Agent tool in this session's tool definitions and Plan
+in Agent's declared subagent types. Do not launch a task to test availability.
+If either is missing or undeclared, take the unavailable path below. (TaskOutput was
+removed in Claude Code 2.1.277; do not look for it or call it.)
 Use Plan, which denies native Edit, Write and NotebookEdit tools. Do not set a model
 override; keep the inherited model. This is not a filesystem sandbox: the review-only
 prompt also forbids mutations through other tools. The subagent has fresh context
 but is the same harness; model identity stays unknown unless the runtime reports it.
 A native result never supplies outside coverage.
 
-This is the single bounded-wait exception to foreground dispatch for this outside
-voice. Execute the four steps once:
+This outside voice gets one dispatch and one bounded wait of five minutes from
+dispatch. Execute the four steps once:
 
-1. Dispatch via the Agent tool with `subagent_type: "Plan"` and
-   `run_in_background: true`. Subagent prompt: same plan review prompt as above.
-   Keep the returned `agentId`; do not guess an ID or launch a second task.
+1. Dispatch via the Agent tool with `subagent_type: "Plan"`. Pass only parameters
+   the Agent tool declares; the runtime decides foreground or background.
+   Subagent prompt: same plan review prompt as above.
+   Keep the returned agent ID; do not guess an ID or launch a second task.
    If dispatch fails without an ID, take the unavailable path without guessing one.
-2. Immediately call TaskOutput with that exact ID as `task_id`, `block: true`,
-   and `timeout: 300000`. Make one wait only; do not poll or renew the budget.
-3. Check TaskOutput's outer fields: `<retrieval_status>` must be `success`,
-   `<task_id>` must match, `<task_type>` must be `local_agent`, `<status>`
-   must be `completed`, `<output>` must be nonempty, and there must be no outer
-   `<error>`. Accept findings only if that output is an identifiable complete
+2. Take the result once, the way the runtime delivers it. If the Agent call ran in
+   the foreground, its returned result is the report. If it started in the
+   background, wait for that agent's completion notification, which arrives as an
+   automated event in a later turn, and take the report it carries; if the
+   notification gives only an output file path, Read that file. Do not poll, do not
+   read the running transcript, and do not renew the five-minute budget. A user
+   instruction to continue before the notification arrives ends the wait.
+3. Check the result: it must come from the same agent ID, show the agent completed
+   (not failed, stopped, or cut off by an API error with partial output), arrive
+   within five minutes of dispatch where the runtime reports elapsed time, and be
+   nonempty. Accept findings only if it is an identifiable complete
    final reviewer report. Reject raw or in-progress transcripts; do not extract
    finding fragments from them. Terminal status or warning markers alone do not
    establish report completeness. If any check fails or the report cannot be identified, follow step 4. Otherwise present it under an `OUTSIDE VOICE (Claude subagent):`
    header, then continue to **Integrate reviewer findings**.
-4. On any noncompletion (timeout, error, missing/mismatched result, failed/killed
-   status, raw transcript or empty report), call TaskStop with the same ID as
-   `task_id`. TaskOutput timeout does not stop the agent. Record the stop result;
-   if cancellation fails, say cancellation is unconfirmed. If TaskStop reports the
-   task already completed after the timeout, still give no late-result credit.
+4. On any noncompletion (budget exceeded, wait ended, error, missing/mismatched
+   result, failed/stopped status, partial output, raw transcript or empty report),
+   if the agent may still be running and TaskStop is in this session's tool
+   definitions, call TaskStop with the same ID as `task_id`. Ending the wait does
+   not stop the agent. Record the stop result; if TaskStop is unavailable or
+   cancellation fails, say cancellation is unconfirmed. If TaskStop reports the
+   task already completed, or its report arrives after the budget, still give no
+   late-result credit.
 
 **Unavailable path:** "Outside voice unavailable. Continuing to planning decisions and Approval readiness."
 Do not retry with a general-purpose agent. Report missing outside-voice coverage.

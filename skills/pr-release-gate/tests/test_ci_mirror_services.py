@@ -52,6 +52,15 @@ class BusyHostPortTests(unittest.TestCase):
         self.assertEqual(mirror.remap_ports(url, ctx.port_map), "postgresql://e2e:e2e@localhost:55432/nrpg_e2e")
         self.assertEqual(mirror.remap_ports("localhost:54321", ctx.port_map), "localhost:54321")
 
+    def test_busy_port_rewrites_bare_port_env(self):
+        ctx, _ = self._start(busy=True)
+        env = {"PGHOST": "localhost", "PGPORT": "5432", "DB_PORT": "5433", "RETRIES": "5432"}
+        out = mirror.remap_env(env, ctx.port_map)
+        self.assertEqual(out["PGPORT"], "55432")
+        self.assertEqual(out["DB_PORT"], "5433")
+        self.assertEqual(out["RETRIES"], "5432")
+        self.assertEqual(out["PGHOST"], "localhost")
+
     def test_free_port_is_published_as_written(self):
         ctx, args = self._start(busy=False)
         self.assertIn("5432:5432", args)

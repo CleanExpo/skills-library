@@ -1002,6 +1002,19 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     return "PASS", f"(full output: {full})\n" + "\n".join(tail)
 
 
+def remap_env(env: dict, port_map: dict[int, int]) -> dict:
+    """remap_ports over every value, plus bare `*PORT` values. A job that reaches its service
+    through `PGPORT: 5432` names no `localhost:5432`, so URL rewriting alone left it on the host
+    port; on 22/10/2026 pgtap-pilot reached Homebrew's postgres there ("pilot_shadow" missing)."""
+    out = {}
+    for k, v in env.items():
+        v = remap_ports(v, port_map)
+        if k.upper().endswith("PORT") and v.strip().isdigit() and int(v.strip()) in port_map:
+            v = str(port_map[int(v.strip())])
+        out[k] = v
+    return out
+
+
 def remap_ports(text: str, port_map: dict[int, int]) -> str:
     """Point `localhost:H` / `127.0.0.1:H` at the port a moved service really uses."""
     for wanted, used in port_map.items():
@@ -1156,7 +1169,7 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     except Unrunnable as exc:
         drop_copy(browser_copy)
         return record("*", "FAIL", f"cannot run locally: {exc}")
-    env.update({k: remap_ports(v, ctx.port_map) for k, v in env.items()})
+    env.update(remap_env(env, ctx.port_map))
     ctx.step_groups = []
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)

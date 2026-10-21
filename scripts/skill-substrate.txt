@@ -67,6 +67,5 @@ external ~/vaults          # Obsidian vault parent used by graphify
 external ~/.cache          # OS cache; correct to be machine-local
 external ~/.config         # XDG config; correct to be machine-local
 external ~/.local          # XDG data/bin; correct to be machine-local
-external ~/.ollama         # local model weights, deliberately never synced
 external ~/.plaud          # Plaud recorder sync directory, per machine
 external ~/.claude.json    # the CLI's own config FILE, not a directory; machine-local by design

@@ -1,6 +1,6 @@
 ---
 name: mac-mini-external-storage
-description: Mac Mini only. Use when writing models, caches, worktrees, TMP, Docker data, Ollama, HuggingFace, Codex runtime, or any large artifact on Phills-Mac-mini, or when Macintosh HD / internal Data is full, or when relocating files onto Storage Unit or the Mini Mini 2T SSD. Do not invoke on other machines unless /Volumes/Storage Unit with UUID 26197317-E479-4856-A823-11F9999EC1CD is mounted.
+description: Mac Mini only. Use when writing models, caches, worktrees, TMP, Docker data, HuggingFace, Codex runtime, or any large artifact on Phills-Mac-mini, or when Macintosh HD / internal Data is full, or when relocating files onto Storage Unit or the Mini Mini 2T SSD. Do not invoke on other machines unless /Volumes/Storage Unit with UUID 26197317-E479-4856-A823-11F9999EC1CD is mounted.
 ---
 
 # Mac Mini external storage lock
@@ -21,7 +21,7 @@ Never put node_modules, pnpm stores, TMP or builds on Storage Unit; that is what
 ## Gate
 
 1. Hostname contains `Mac-mini`, **or** `/Volumes/Storage Unit/.migration/VOLUME-UUID` equals `26197317-E479-4856-A823-11F9999EC1CD`.
-2. If this is the Mini and both volumes are missing: **stop**. Do not fall back to `/tmp`, `~/.cache`, or `~/.ollama`.
+2. If this is the Mini and both volumes are missing: **stop**. Do not fall back to `/tmp` or `~/.cache`.
 3. If this is not the Mini and the volumes are missing: skip this skill.
 
 ## Where things go
@@ -30,7 +30,7 @@ Never put node_modules, pnpm stores, TMP or builds on Storage Unit; that is what
 |---|---|
 | Agent TMP, scratch | `/Volumes/Mini Mini 2T Storage/hot/{tmp,scratch}` |
 | npm, pnpm, uv, pip, yarn, Playwright, Next, Turbo, Cargo, Puppeteer | `/Volumes/Mini Mini 2T Storage/hot/caches/<tool>` |
-| Ollama / Docker models | `/Volumes/Mini Mini 2T Storage/hot/AI-Models/{Ollama,Docker}` |
+| Docker models | `/Volumes/Mini Mini 2T Storage/hot/AI-Models/Docker` |
 | HuggingFace / torch | `/Volumes/Mini Mini 2T Storage/hot/caches/{huggingface,torch}` |
 | Repos / worktrees (new) | `/Volumes/Mini Mini 2T Storage/{code,worktrees}` per `ESTATE-LAYOUT.txt` (UNI-2780; moves via estate_manifest only) |
 | Codex worktrees / runtime / sessions, Hermes, Claude projects | still `/Volumes/Storage Unit/Application-Data/` (not yet moved) |
@@ -41,5 +41,3 @@ Source `~/.config/ccw-external-storage.env` before creating files; it resolves h
 Default paths (`~/.npm`, `~/.cache/*`, `~/.docker/models`, `~/.codex/worktrees`, …) must remain **symlinks** onto external storage. If you find a real directory there, copy-verify-swap; never `rm` the only copy. Guard: `com.unite.storage-guard` (`~/.local/bin/unite-storage-guard.sh`). Migration records and done contract: `/Volumes/Mini Mini 2T Storage/.migration` (git repo).
 
 The SSD has ownership ignored (every file appears owned by the logged-in user). If ownership is ever enabled, run `sudo chown -R` over it afterwards.
-
-Do not load `homebrew.mxcl.ollama`. Live server is `com.unite.ollama-serve` with `OLLAMA_MODELS` from the env file.

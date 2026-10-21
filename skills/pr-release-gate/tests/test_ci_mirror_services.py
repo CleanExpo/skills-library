@@ -151,6 +151,32 @@ class FastScratchTests(unittest.TestCase):
              mock.patch.object(mirror.tempfile, "mkdtemp", side_effect=refuse):
             self.assertIsNone(mirror.fast_scratch_root())
 
+    def test_the_mini_runner_uses_its_temp_dir_when_both_volumes_refuse_it(self):
+        # GitHub's runner account on the Mini (22/10/2026): both external volumes are
+        # mounted, neither lets it create a directory. scratch_dir must still work.
+        unit = Path(tempfile.mkdtemp(prefix="fake-unit-"))
+        self.addCleanup(shutil.rmtree, unit, True)
+        (unit / ".migration").mkdir()
+        (unit / ".migration" / "VOLUME-UUID").write_text("x")
+        real_mkdtemp = tempfile.mkdtemp
+        closed = (str(self.vol), str(unit))
+
+        def refuse(*a, **kw):
+            if str(kw.get("dir", "")).startswith(closed):
+                raise PermissionError(1, "Operation not permitted")
+            return real_mkdtemp(*a, **kw)
+
+        self.addCleanup(mirror.discard_scratch)
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
+             mock.patch.object(mirror, "STORAGE_UNIT", unit), \
+             mock.patch.object(mirror.os.path, "ismount", return_value=True), \
+             mock.patch.object(mirror.tempfile, "mkdtemp", side_effect=refuse):
+            self.assertIsNone(mirror.scratch_root({}, hostname="Phills-Mac-mini"))
+            with mock.patch.object(mirror, "is_mac_mini", return_value=True):
+                path = mirror.scratch_dir("ci-mirror-runner-temp-")
+        self.assertTrue(Path(path).is_dir())
+        self.assertFalse(path.startswith(closed))
+
     def test_the_mini_prefers_the_ssd_to_the_storage_unit(self):
         with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
             self.assertEqual(mirror.scratch_root({"TMPDIR": "/Volumes/Storage Unit/ccw-agent/tmp"}),

@@ -116,12 +116,18 @@ def fast_scratch_root() -> str | None:
     if not os.path.ismount(FAST_VOLUME):
         return None
     root = FAST_VOLUME / "hot" / "ci-mirror-tmp"
+    return str(root) if _creatable(root) else None
+
+
+def _creatable(root: Path) -> bool:
+    """True when this user can make (and remove) a directory under root. A real probe,
+    because macOS privacy refusals (EPERM) are invisible to os.access."""
     try:
         root.mkdir(parents=True, exist_ok=True)
         os.rmdir(tempfile.mkdtemp(prefix="ci-mirror-probe-", dir=root))
     except OSError:
-        return None
-    return str(root)
+        return False
+    return True
 SETUP_LINE = re.compile(
     r"^(npm (ci|install)|pnpm (install|i)\b|yarn( install)?$|corepack enable|"
     r"(python3? -m )?pip3? install|npx playwright install|pnpm exec playwright install|"
@@ -151,7 +157,11 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
     if tmp and os.path.isdir(tmp) and os.path.commonpath([unit, os.path.realpath(tmp)]) == unit:
         return os.path.normpath(tmp)
     root = STORAGE_UNIT / "ccw-agent" / "tmp"
-    root.mkdir(parents=True, exist_ok=True)
+    if not _creatable(root):
+        # Mounted but closed to this account: the Mini's GitHub runner (ghrunner) can
+        # create on neither external volume. Its own temp dir is the only place it can
+        # write, so use it rather than fail every job (22/10/2026).
+        return None
     return str(root)
 
 

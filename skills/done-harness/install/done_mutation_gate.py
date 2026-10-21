@@ -20,6 +20,7 @@ Decisions taken here, each fail-closed:
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -32,10 +33,29 @@ def _mesh_scratch(path) -> bool:
 
     The runner's probe (`mesh-preflight-wt-*/wt`) and run worktrees (`mesh-<ID>-<run>`) hold no
     Done contract, so the gate refused every write and the Mini runner stalled. Only the first
-    path component below the temp dir counts: <temp>/meshy-* or <temp>/x/mesh-* stay gated."""
-    root = os.path.realpath(tempfile.gettempdir()) + os.sep
+    path component below the temp dir counts: <temp>/meshy-* or <temp>/x/mesh-* stay gated.
+
+    The hook's own TMPDIR is not enough: ~/.zprofile points it at the SSD while the runner's
+    worktrees sit in the macOS per-user temp dir, so that dir is checked too."""
     p = os.path.realpath(path)
-    return p.startswith(root) and p[len(root):].split(os.sep, 1)[0].startswith("mesh-")
+    if os.sep + "mesh-" not in p:
+        return False  # the common case: no getconf call on every gated tool use
+    for root in _temp_roots():
+        if p.startswith(root) and p[len(root):].split(os.sep, 1)[0].startswith("mesh-"):
+            return True
+    return False
+
+
+def _temp_roots():
+    roots = [tempfile.gettempdir()]
+    try:
+        out = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True,
+                             text=True, timeout=5)
+        if out.returncode == 0 and out.stdout.strip():
+            roots.append(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass  # off macOS or getconf missing: only the TMPDIR root counts (fails closed)
+    return {os.path.realpath(r) + os.sep for r in roots}
 
 
 def _repair_target(payload) -> bool:

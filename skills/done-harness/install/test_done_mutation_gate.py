@@ -17,10 +17,17 @@ def run(cmd, cwd):
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
 
 
-def hook(tool, tool_input, cwd):
+def hook(tool, tool_input, cwd, env=None):
     p = subprocess.run([sys.executable, HOOK], input=json.dumps(
-        {"tool_name": tool, "tool_input": tool_input, "cwd": cwd}), capture_output=True, text=True)
+        {"tool_name": tool, "tool_input": tool_input, "cwd": cwd}), capture_output=True, text=True,
+        env=env)
     return p.returncode
+
+
+def darwin_temp():
+    """The per-user temp dir the runner uses; None off macOS."""
+    p = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
+    return os.path.realpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else None
 
 
 def main():
@@ -71,6 +78,21 @@ def main():
                 ("mesh: a mesh-* folder not directly under the temp dir is still denied",
                  hook("Write", {"file_path": os.path.join(nested_wt, "x.txt")}, nested_wt), 2),
             ]
+            # 21/10 live failure: ~/.zprofile points the hook's TMPDIR at the SSD while the runner's
+            # worktrees sit in the macOS per-user temp dir. The exemption must not depend on TMPDIR.
+            dt = darwin_temp()
+            if dt:
+                d_parent = tempfile.mkdtemp(prefix="mesh-preflight-wt-", dir=dt)
+                made.append(d_parent)
+                d_wt = os.path.join(d_parent, "wt")
+                run(["git", "worktree", "add", "-q", "--detach", d_wt, "HEAD"], repo)
+                other = dict(os.environ, TMPDIR=t, TMP=t, TEMP=t)
+                cases += [
+                    ("mesh: probe write allowed when the hook's TMPDIR points elsewhere",
+                     hook("Write", {"file_path": os.path.join(d_wt, "p.txt")}, d_wt, env=other), 0),
+                    ("mesh: an ordinary repo is still denied when TMPDIR points elsewhere",
+                     hook("Write", {"file_path": product}, repo, env=other), 2),
+                ]
         finally:
             for m in made:
                 shutil.rmtree(m, ignore_errors=True)

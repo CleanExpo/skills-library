@@ -28,6 +28,7 @@ HOME = Path.home()
 START = time.monotonic()
 lines = []
 gated = []
+unproven = []  # probes that could not give a reading; any of these rules out CLEAN
 
 
 def remaining():
@@ -50,17 +51,21 @@ def clean(s):
 
 
 def probe(name, fn):
+    reason = None
     if remaining() <= 0.2:
-        lines.append(f"UNPROVEN: {name} (budget)")
-        return
-    try:
-        lines.append(clean(fn()))
-    except subprocess.TimeoutExpired:
-        lines.append(f"UNPROVEN: {name} (timeout)")
-    except TimeoutError:
-        lines.append(f"UNPROVEN: {name} (budget)")
-    except Exception as e:  # any failure is a labelled unknown, never a crash
-        lines.append(f"UNPROVEN: {name} ({type(e).__name__})")
+        reason = "budget"
+    else:
+        try:
+            lines.append(clean(fn()))
+        except subprocess.TimeoutExpired:
+            reason = "timeout"
+        except TimeoutError:
+            reason = "budget"
+        except Exception as e:  # any failure is a labelled unknown, never a crash
+            reason = type(e).__name__
+    if reason:
+        lines.append(f"UNPROVEN: {name} ({reason})")
+        unproven.append(name)
 
 
 def p_done():
@@ -88,17 +93,25 @@ def p_model():
     # fable value anywhere (model key or an env block) blocks; the effective model is the first set.
     files = [Path.cwd() / ".claude/settings.local.json", Path.cwd() / ".claude/settings.json",
              Path(os.environ.get("SPM_SETTINGS", HOME / ".claude/settings.json"))]
-    seen, effective = [], None
-    for f in files:
-        if not f.is_file():
-            continue
-        d = json.loads(f.read_text())
-        seen += [d.get("model")] + [d.get("env", {}).get(k) for k in MODEL_ENV]
-        if effective is None and d.get("model"):
-            effective = f"{d['model']} ({f.parent.parent.name}/{f.parent.name}/{f.name})"
+    # Each source is read on its own: one unreadable file cannot hide fable in another, or in env.
     env = {k: os.environ[k] for k in MODEL_ENV if os.environ.get(k)}
-    seen += list(env.values())
+    seen, effective, bad = list(env.values()), None, []
+    for f in files:
+        try:
+            if not f.is_file():
+                continue
+            d = json.loads(f.read_text())
+            if not isinstance(d, dict) or not isinstance(d.get("env", {}), dict):
+                raise ValueError("not an object")
+            seen += [d.get("model")] + [d.get("env", {}).get(k) for k in MODEL_ENV]
+            if effective is None and d.get("model"):
+                effective = f"{d['model']} ({f.parent.parent.name}/{f.parent.name}/{f.name})"
+        except Exception as e:
+            bad.append(f"{f.parent.parent.name}/{f.parent.name}/{f.name} {type(e).__name__}")
     tail = "UNPROVEN: session override (--model, /model) · UNPROVEN: billing"
+    if bad:
+        unproven.append("model settings")
+        tail = f"UNPROVEN: model settings ({'; '.join(bad)}) · {tail}"
     if "fable" in " ".join(str(x) for x in seen if x).lower():
         gated.append("fable")
         return f"BLOCKED: fable (settings={effective} env={env or '-'}) · {tail}"
@@ -187,7 +200,9 @@ def main():
     probe("questions", p_questions)
     if os.environ.get("SPM_EXTRA_PROBE"):
         probe("extra", p_extra)
-    verdict = "CLEAN" if not gated else f"GATED {len(gated)} ({'; '.join(gated)})"
+    parts = ([f"GATED {len(gated)} ({'; '.join(gated)})"] if gated else []) + \
+            ([f"UNPROVEN {len(unproven)} ({'; '.join(unproven)})"] if unproven else [])
+    verdict = " · ".join(parts) or "CLEAN"
     verdict_line = clean(f"verdict: {verdict} · FIXABLE 0 · took {time.monotonic() - START:.1f}s")
     print("\n".join(lines[:MAX_LINES - 1] + [verdict_line]))
 

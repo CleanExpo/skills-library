@@ -16,6 +16,7 @@ Test hooks (env): SPM_BRAIN (vault root), SPM_GITLEAKS (scanner path).
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -67,11 +68,14 @@ def main():
     # The ruleset is the library's, never the target repo's: pinned --config, a neutral cwd (no
     # .gitleaks.toml / .gitleaksignore to pick up) and no GITLEAKS_CONFIG* from the caller's env.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_CONFIG")}
+    # The event is one physical line, and gitleaks skips any line carrying its inline allow
+    # marker; event text is model- and user-authored, so the scanned copy has it neutralised.
+    scanned = re.sub(r"gitleaks:allow", "gitleaks-allow", line, flags=re.I)
     try:
         with tempfile.TemporaryDirectory() as neutral:
             r = subprocess.run([gl, "stdin", "--no-banner", "--redact", "--exit-code", "3",
                                 "--config", str(CONFIG)],
-                               input=line, capture_output=True, text=True, timeout=30,
+                               input=scanned, capture_output=True, text=True, timeout=30,
                                cwd=neutral, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"REFUSED: secret scan failed ({type(e).__name__}); nothing written", file=sys.stderr)

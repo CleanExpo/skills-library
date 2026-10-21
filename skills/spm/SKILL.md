@@ -26,7 +26,7 @@ Commands below are shorthand; run them as: `donectl` = `python3 ~/.claude/skills
 
 No snapshot above (synced copy, Codex, Cursor)? Run that script yourself first; if it cannot run,
 say `UNPROVEN: preflight` and stay read-only. `BLOCKED: fable` → ask the three questions, then stop.
-`GATED` items never block: put them in the founder batch and carry on.
+`GATED` and `UNPROVEN` items never block: put them in the founder batch and carry on.
 
 ## 0. Size it first (always)
 

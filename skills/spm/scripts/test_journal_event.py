@@ -64,5 +64,10 @@ with tempfile.TemporaryDirectory() as t:
     check("GITLEAKS_CONFIG cannot pass a secret", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
     check("neither wrote anything", (files(brain)[0].read_text() if files(brain) else "") == before)
 
+    # gitleaks skips a line holding its inline allow marker; any field could carry it.
+    r = run(brain, "--summary", f"deploy token {fake} used", "--next", "document the gitleaks:allow convention")
+    check("an allow marker in another field cannot pass a secret", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
+    check("marker attempt wrote nothing", (files(brain)[0].read_text() if files(brain) else "") == before)
+
 print(f"{'PASS' if not fails else 'FAIL'}: journal_event ({fails} failing)")
 sys.exit(1 if fails else 0)

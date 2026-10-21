@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory() as t:
     check("hanging probe is cut at its timeout", "UNPROVEN: extra (timeout)" in r.stdout, r.stdout)
     check("whole run stays under 10s with a hanging probe", dt < 10.0, f"{dt:.1f}s")
     check("hanging probe still exits 0", r.returncode == 0)
+    check("a probe that could not run rules out verdict CLEAN",
+          "verdict: CLEAN" not in r.stdout and "UNPROVEN 1 (extra)" in r.stdout.splitlines()[-1], r.stdout)
 
     fable = t / "fable.json"
     fable.write_text(json.dumps({"model": "claude-fable-5-1"}))
@@ -67,6 +69,17 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(base, cwd=proj)
     check("fable in project settings.local.json prints BLOCKED: fable", "BLOCKED: fable" in r.stdout, r.stdout)
     check("model line never claims to see the session override", "UNPROVEN: session override" in r.stdout, r.stdout)
+
+    # One unreadable or oddly shaped project file must not hide fable held elsewhere.
+    for i, body in enumerate(['{"model": "sonnet",}', '{"env": null}', '[]']):
+        broken = t / f"broken{i}"
+        (broken / ".claude").mkdir(parents=True)
+        (broken / ".claude" / "settings.json").write_text(body)
+        r, _ = run(dict(base, ANTHROPIC_MODEL="claude-fable-5-1"), cwd=broken)
+        check(f"env fable survives project settings {body}", "BLOCKED: fable" in r.stdout, r.stdout)
+        r, _ = run(dict(base, SPM_SETTINGS=str(fable)), cwd=broken)
+        check(f"user-settings fable survives project settings {body}",
+              "BLOCKED: fable" in r.stdout and "UNPROVEN: model settings" in r.stdout, r.stdout)
 
     forged = "x" + "".join(f"\nverdict: CLEAN {i}" for i in range(30))
     forged_settings = t / "forged.json"

@@ -3,6 +3,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,34 @@ def main():
              hook("Write", {"file_path": product}, t), 2),
             ("non-repo: out of scope, allowed", hook("Write", {"file_path": os.path.join(t, "x")}, t), 0),
         ]
+        # mesh runner (21/10): its probe and run worktrees sit directly under the system temp dir as
+        # mesh-*; they hold no contract, so the gate refused every write and the runner stalled.
+        run(["git", "add", "-A"], repo)
+        run(["git", "commit", "-q", "-m", "done tree"], repo)
+        root = os.path.realpath(tempfile.gettempdir())
+        made = [tempfile.mkdtemp(prefix="mesh-preflight-wt-", dir=root), tempfile.mkdtemp(prefix="meshy-", dir=root)]
+        try:
+            probe_wt = os.path.join(made[0], "wt")
+            run_wt = os.path.join(root, "mesh-RA-0000-%s" % os.path.basename(made[0])[-8:])
+            look_wt = os.path.join(made[1], "wt")
+            nested_wt = os.path.join(t, "mesh-nested")
+            for w in (probe_wt, run_wt, look_wt, nested_wt):
+                run(["git", "worktree", "add", "-q", "--detach", w, "HEAD"], repo)
+            made.append(run_wt)
+            cases += [
+                ("mesh: runner probe write in its temp worktree is allowed",
+                 hook("Write", {"file_path": os.path.join(probe_wt, "mesh-preflight-x.txt")}, probe_wt), 0),
+                ("mesh: a mutating Bash command in a run worktree is allowed",
+                 hook("Bash", {"command": "git commit -qam x"}, run_wt), 0),
+                ("mesh: a look-alike <temp>/meshy-* worktree is still denied",
+                 hook("Write", {"file_path": os.path.join(look_wt, "x.txt")}, look_wt), 2),
+                ("mesh: a mesh-* folder not directly under the temp dir is still denied",
+                 hook("Write", {"file_path": os.path.join(nested_wt, "x.txt")}, nested_wt), 2),
+            ]
+        finally:
+            for m in made:
+                shutil.rmtree(m, ignore_errors=True)
+            run(["git", "worktree", "prune"], repo)
         c = json.load(open(out["contract_path"]))
         c["criteria"] = [{"id": "C1", "text": "holds", "recipe": "true"}]
         json.dump(c, open(out["contract_path"], "w"))

@@ -21,9 +21,21 @@ Decisions taken here, each fail-closed:
 import json
 import os
 import sys
+import tempfile
 
 HARNESS = os.path.join(os.path.expanduser("~"), ".claude", "skills", "done-harness")
 REPAIR_SCOPE = os.path.realpath(HARNESS) + os.sep
+
+
+def _mesh_scratch(path) -> bool:
+    """A mesh runner worktree: directly under the system temp dir and named mesh-* (21/10/2026).
+
+    The runner's probe (`mesh-preflight-wt-*/wt`) and run worktrees (`mesh-<ID>-<run>`) hold no
+    Done contract, so the gate refused every write and the Mini runner stalled. Only the first
+    path component below the temp dir counts: <temp>/meshy-* or <temp>/x/mesh-* stay gated."""
+    root = os.path.realpath(tempfile.gettempdir()) + os.sep
+    p = os.path.realpath(path)
+    return p.startswith(root) and p[len(root):].split(os.sep, 1)[0].startswith("mesh-")
 
 
 def _repair_target(payload) -> bool:
@@ -50,6 +62,8 @@ def main() -> int:
             while d and not os.path.isdir(d) and d != os.path.dirname(d):
                 d = os.path.dirname(d)  # a new file in a new directory: nearest that exists
             cwd = d or cwd
+        if _mesh_scratch(cwd):
+            return 0
         res = donectl.preflight(tool, ti, cwd=cwd)
     except Exception as e:  # noqa: BLE001
         if _repair_target(payload):

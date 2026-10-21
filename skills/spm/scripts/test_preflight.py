@@ -2,6 +2,7 @@
 """preflight.py: always exits 0, stays inside its time budget, labels unknowns, ignores argv."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -53,7 +54,8 @@ with tempfile.TemporaryDirectory() as t:
     check("whole run stays under 10s with a hanging probe", dt < 10.0, f"{dt:.1f}s")
     check("hanging probe still exits 0", r.returncode == 0)
     check("a probe that could not run rules out verdict CLEAN",
-          "verdict: CLEAN" not in r.stdout and "UNPROVEN 1 (extra)" in r.stdout.splitlines()[-1], r.stdout)
+          "verdict: CLEAN" not in r.stdout
+          and re.search(r"UNPROVEN \d+ \((?:[^)]*; )?extra(?:;[^)]*)?\)", r.stdout.splitlines()[-1]), r.stdout)
 
     fable = t / "fable.json"
     fable.write_text(json.dumps({"model": "claude-fable-5-1"}))

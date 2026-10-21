@@ -813,32 +813,40 @@ dispatch. Execute the four steps once:
 
 1. Dispatch via the Agent tool with `subagent_type: "Plan"`. Pass only parameters
    the Agent tool declares; the runtime decides foreground or background.
-   Subagent prompt: same plan review prompt as above.
-   Keep the returned agent ID; do not guess an ID or launch a second task.
-   If dispatch fails without an ID, take the unavailable path without guessing one.
-2. Take the result once, the way the runtime delivers it. If the Agent call ran in
-   the foreground, its returned result is the report. If it started in the
-   background, wait for that agent's completion notification, which arrives as an
-   automated event in a later turn, and take the report it carries; if the
-   notification gives only an output file path, Read that file. Do not poll, do not
-   read the running transcript, and do not renew the five-minute budget. A user
-   instruction to continue before the notification arrives ends the wait.
-3. Check the result: it must come from the same agent ID, show the agent completed
-   (not failed, stopped, or cut off by an API error with partial output), arrive
-   within five minutes of dispatch where the runtime reports elapsed time, and be
+   Subagent prompt: same plan review prompt as above. Do not launch a second task.
+   If dispatch fails, take the unavailable path.
+2. Take the result once, the way the runtime delivers it.
+   - **Foreground:** the Agent call returns the subagent's result itself. That
+     returned result is the candidate report; Plan is one-shot and may return no
+     agent ID, so none is required here. Go to step 3.
+   - **Background:** the Agent call returns only a started-task acknowledgement.
+     Keep the task ID it names; do not guess one. If it names none, follow step 4.
+     Immediately start the deadline timer: one Bash call with
+     `run_in_background: true` running `sleep 300`. If Bash does not declare
+     `run_in_background`, there is no bounded wait: follow step 4 now. Then wait,
+     without polling and without reading the running transcript, for the first of
+     two completion notifications. If the agent's notification (matching task ID)
+     arrives first, take the report it carries; if it gives only an output file
+     path, Read that file; then stop the timer with TaskStop if declared (a late
+     timer notification is ignored). If the timer's notification arrives first,
+     or a user instruction to continue arrives first, the budget is spent: follow
+     step 4. Do not start a second timer or renew the budget.
+3. Check the result: it must show the agent completed (not failed, stopped, or
+   cut off by an API error with partial output), match the kept task ID for a
+   background run, arrive within five minutes of dispatch, and be
    nonempty. Accept findings only if it is an identifiable complete
    final reviewer report. Reject raw or in-progress transcripts; do not extract
    finding fragments from them. Terminal status or warning markers alone do not
    establish report completeness. If any check fails or the report cannot be identified, follow step 4. Otherwise present it under an `OUTSIDE VOICE (Claude subagent):`
    header, then continue to Cross-model tension.
-4. On any noncompletion (budget exceeded, wait ended, error, missing/mismatched
+4. On any noncompletion (budget spent, no timer, error, missing/mismatched
    result, failed/stopped status, partial output, raw transcript or empty report),
-   if the agent may still be running and TaskStop is in this session's tool
-   definitions, call TaskStop with the same ID as `task_id`. Ending the wait does
-   not stop the agent. Record the stop result; if TaskStop is unavailable or
+   if a background agent may still be running and TaskStop is in this session's
+   tool definitions, call TaskStop with its task ID as `task_id`. Ending the wait
+   does not stop the agent. Record the stop result; if TaskStop is unavailable or
    cancellation fails, say cancellation is unconfirmed. If TaskStop reports the
    task already completed, or its report arrives after the budget, still give no
-   late-result credit.
+   late-result credit. Then take the unavailable path.
 
 **Unavailable path:** "Outside voice unavailable. Continuing to planning decisions and Approval readiness."
 Do not retry with a general-purpose agent. Report missing outside-voice coverage.

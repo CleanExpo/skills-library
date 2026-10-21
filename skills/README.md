@@ -1,6 +1,6 @@
 ---
 type: skill-catalog
-updated: 2026-09-24
+updated: 2026-10-21
 ---
 
 # Skills Catalog — Full Inventory
@@ -296,7 +296,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [curator-deployment-unknown](curator-deployment-unknown/SKILL.md) — Use when hitting deployment failures in GitHub Actions dependency-review, Vercel rootDirectory config after a monorepo…
 - [curator-security](curator-security/SKILL.md) — Prevents the three recurring security failures distilled from portfolio incidents across dr-nrpg, synthex, ccw-crm, and…
 - [curator-scheduled-tasks](curator-scheduled-tasks/SKILL.md) — Use when authoring, debugging, or reviewing scheduled tasks that run via the Claude Code scheduled-tasks MCP — covers…
-- [mac-mini-external-storage](mac-mini-external-storage/SKILL.md) — Mac Mini only: models, caches, worktrees, TMP, Docker, Ollama, HuggingFace must live on `/Volumes/Storage Unit`, never Macintosh HD.
+- [mac-mini-external-storage](mac-mini-external-storage/SKILL.md) — Mac Mini only: models, caches, worktrees, TMP, Docker, HuggingFace must live on `/Volumes/Storage Unit`, never Macintosh HD.
 - [scheduled-tasks](scheduled-tasks/SKILL.md) — Guidelines for writing reliable scheduled task prompts via the Claude scheduled-tasks MCP.
 - [vercel-prod-debug](vercel-prod-debug/SKILL.md) — Use when a Vercel-hosted app (esp. Next.js App Router) is misbehaving in production — all /api routes 500 while pages…
 - [vercel-env-puller](vercel-env-puller/SKILL.md) — Per-project Vercel env-var manifests (NAMES + targets only — never values).

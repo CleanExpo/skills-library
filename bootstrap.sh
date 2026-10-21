@@ -104,16 +104,6 @@ if [ -f "$DEST/skills/estate-sync/scripts/repair_prettier_hooks.py" ]; then
     echo "note: prettier-hook-guard skipped (see message above)"
 fi
 
-# Local model keepalive — Ollama.app runs `ollama serve` as a CHILD of the Electron
-# process, so quitting the app kills the model server, and `com.ollama.ollama` is
-# Squirrel (Electron's updater), not a keepalive. `~/Library/LaunchAgents/` is not
-# synced by this repo, so the agent only exists on a machine that installs it here.
-# Self-skips on non-macOS and when Ollama is not installed.
-if [ -f "$DEST/skills/local-model/install/install-local-model.py" ]; then
-  python3 "$DEST/skills/local-model/install/install-local-model.py" || \
-    echo "note: local-model keepalive install skipped (see message above)"
-fi
-
 # Model-switch hooks (Claude Code >= 2.1.251). PreModelSwitch confirms a deliberate
 # move off the Opus family; PostModelSwitch records EVERY change, including the
 # source="auto" fallback and source="resume" cases that PreModelSwitch never sees

@@ -1014,27 +1014,6 @@ def lane_gemini(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
     return validate_report(out, base, head, obj["reviewer_agent"], coverage)
 
 
-def lane_ollama(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
-    model = os.environ.get("PR_GATE_OLLAMA_MODEL", "gpt-oss:120b-cloud")
-    diff_block, diff_note, coverage = _diff_block(workdir, base, head)
-    if not diff_block:
-        return False, diff_note
-    prompt = brief + diff_block + _report_instruction(base, head, f"ollama/{model}")
-    try:
-        d = _http_json("http://127.0.0.1:11434/api/generate",
-                       {"model": model, "prompt": prompt, "stream": False,
-                        "options": {"temperature": 0.1, "num_ctx": 32768}}, {})
-    except Exception as exc:  # noqa: BLE001
-        return False, f"{type(exc).__name__}: {exc}"
-    obj = _extract_json(d.get("response", ""))
-    if obj is None:
-        return False, f"no JSON object in the response: {d.get('response','')[:200]}"
-    obj["reviewer_agent"] = f"ollama/{model}"  # the runner, not the model, names the lane (RA-7876)
-    out.write_text(json.dumps(obj, indent=2))
-    print(f"[diff] {diff_note}", flush=True)
-    return validate_report(out, base, head, obj["reviewer_agent"], coverage)
-
-
 # Order matters: strongest independence and strongest measured competence first.
 # ollama is LAST and is a genuine fallback — it cannot execute mutants, so a PASS
 # from it discharges less than the others. It is better than stopping.
@@ -1047,8 +1026,8 @@ def lane_ollama(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
 #     was a cloud pointer rather than a local model so the lane was not even free,
 #     and the only genuinely local model timed out instead of returning a report.
 #     A lane that cannot finish is not a fallback. Three lanes, not four.
-# lane_ollama() is left defined but unreferenced rather than deleted: removing it
-# is surface this restore does not need to touch.
+# lane_ollama() was deleted on 21/10/2026 (founder ruling: remove Ollama entirely).
+# "ollama" stays in REASONING_ONLY_LANES so an old report naming it is still refused.
 #   CURSOR FIRST 17/09/2026 — the only lane that produced accepted reviews that
 #     month (gemini reports were rejected for lacking mutation evidence; codex was
 #     out of quota). It is a paid subscription, not metered, so the cost law holds.

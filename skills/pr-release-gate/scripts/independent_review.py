@@ -119,8 +119,10 @@ CHECKLIST_VERDICTS = frozenset({"PASS", "N/A"})
 # next lane and, at the end of the chain, to metered OpenRouter.
 MUTANT_REFUSAL = "MUTANT RECORD REFUSED:"
 MUTANT_TEXT_FIELDS = ("file", "planted", "test_command")
-# "ollama" is not a lane any more (deleted 21/10/2026). It stays here only so a stale
-# report whose reviewer names it is still refused; this tuple denies, it never selects.
+# "ollama" is not a lane any more (deleted 21/10/2026). It stays here for one narrow
+# job: a mutation-control PASS carrying a `mutants` record from a reviewer named
+# ollama* is refused. Nothing else about such a report is refused here, and this
+# tuple never selects a lane.
 REASONING_ONLY_LANES = ("gemini", "openrouter", "ollama")
 
 
@@ -1028,8 +1030,9 @@ def lane_gemini(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
 #     A lane that cannot finish is not a fallback. Three lanes, not four.
 #   OLLAMA CODE DELETED 21/10/2026 (founder ruling: remove Ollama entirely). There is
 #     no ollama lane; --lane ollama is refused as unknown. The name stays in
-#     REASONING_ONLY_LANES only so a stale report whose reviewer_agent names it is
-#     still refused as release evidence; that entry denies, it never selects.
+#     REASONING_ONLY_LANES only so an ollama-labelled mutant record is refused when
+#     mutation-control is PASS; it does not refuse the rest of such a report, and
+#     it never selects a lane.
 #   CURSOR FIRST 17/09/2026 — the only lane that produced accepted reviews that
 #     month (gemini reports were rejected for lacking mutation evidence; codex was
 #     out of quota). It is a paid subscription, not metered, so the cost law holds.

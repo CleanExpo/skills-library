@@ -136,6 +136,21 @@ class FastScratchTests(unittest.TestCase):
              mock.patch.object(mirror.os.path, "ismount", return_value=False):
             self.assertIsNone(mirror.fast_scratch_root())
 
+    def test_scratch_falls_back_when_the_ssd_is_not_writable(self):
+        # The Mini's GitHub runner account sees the SSD but gets EPERM creating in it.
+        (self.vol / "hot" / "ci-mirror-tmp").mkdir(parents=True)
+        real_mkdtemp = tempfile.mkdtemp
+
+        def refuse(*a, **kw):
+            if "ci-mirror-tmp" in str(kw.get("dir", "")):
+                raise PermissionError(1, "Operation not permitted")
+            return real_mkdtemp(*a, **kw)
+
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
+             mock.patch.object(mirror.os.path, "ismount", return_value=True), \
+             mock.patch.object(mirror.tempfile, "mkdtemp", side_effect=refuse):
+            self.assertIsNone(mirror.fast_scratch_root())
+
     def test_the_mini_prefers_the_ssd_to_the_storage_unit(self):
         with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
             self.assertEqual(mirror.scratch_root({"TMPDIR": "/Volumes/Storage Unit/ccw-agent/tmp"}),

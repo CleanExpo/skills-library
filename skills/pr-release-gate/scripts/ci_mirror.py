@@ -108,13 +108,17 @@ def is_mac_mini(hostname: str | None = None) -> bool:
 
 
 def fast_scratch_root() -> str | None:
-    """Directory for per-job scratch: the SSD's hot/ci-mirror-tmp when mounted, else None
-    (callers then use the system temp dir, as before)."""
+    """Directory for per-job scratch: the SSD's hot/ci-mirror-tmp when mounted and writable
+    by this user, else None (callers then use the system temp dir, as before). The Mini's
+    GitHub runner account can see the SSD but gets EPERM creating anything in it
+    (22/10/2026). That refusal comes from macOS privacy controls, which os.access does
+    not see, so the probe creates and removes a real directory."""
     if not os.path.ismount(FAST_VOLUME):
         return None
     root = FAST_VOLUME / "hot" / "ci-mirror-tmp"
     try:
         root.mkdir(parents=True, exist_ok=True)
+        os.rmdir(tempfile.mkdtemp(prefix="ci-mirror-probe-", dir=root))
     except OSError:
         return None
     return str(root)

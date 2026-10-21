@@ -119,6 +119,8 @@ CHECKLIST_VERDICTS = frozenset({"PASS", "N/A"})
 # next lane and, at the end of the chain, to metered OpenRouter.
 MUTANT_REFUSAL = "MUTANT RECORD REFUSED:"
 MUTANT_TEXT_FIELDS = ("file", "planted", "test_command")
+# "ollama" is not a lane any more (deleted 21/10/2026). It stays here only so a stale
+# report whose reviewer names it is still refused; this tuple denies, it never selects.
 REASONING_ONLY_LANES = ("gemini", "openrouter", "ollama")
 
 
@@ -1015,8 +1017,6 @@ def lane_gemini(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
 
 
 # Order matters: strongest independence and strongest measured competence first.
-# ollama is LAST and is a genuine fallback — it cannot execute mutants, so a PASS
-# from it discharges less than the others. It is better than stopping.
 # Founder directives, both of which the restored f12 backup predates:
 #   COST LAW 29/08/2026 — free and paid-subscription lanes BEFORE metered ones.
 #     OpenRouter's key is metered and uncapped, so it sits THIRD, behind Gemini's
@@ -1026,8 +1026,10 @@ def lane_gemini(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
 #     was a cloud pointer rather than a local model so the lane was not even free,
 #     and the only genuinely local model timed out instead of returning a report.
 #     A lane that cannot finish is not a fallback. Three lanes, not four.
-# lane_ollama() was deleted on 21/10/2026 (founder ruling: remove Ollama entirely).
-# "ollama" stays in REASONING_ONLY_LANES so an old report naming it is still refused.
+#   OLLAMA CODE DELETED 21/10/2026 (founder ruling: remove Ollama entirely). There is
+#     no ollama lane; --lane ollama is refused as unknown. The name stays in
+#     REASONING_ONLY_LANES only so a stale report whose reviewer_agent names it is
+#     still refused as release evidence; that entry denies, it never selects.
 #   CURSOR FIRST 17/09/2026 — the only lane that produced accepted reviews that
 #     month (gemini reports were rejected for lacking mutation evidence; codex was
 #     out of quota). It is a paid subscription, not metered, so the cost law holds.

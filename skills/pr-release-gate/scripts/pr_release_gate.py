@@ -104,6 +104,8 @@ CHECKLIST_VERDICTS = {"PASS", "N/A"}
 MUTANT_TEXT_FIELDS = ("file", "planted", "test_command")
 # Lanes with no shell (independent_review.py: "You have NO shell, NO repo and NO tools").
 # A mutant record from one of them cannot describe a run that happened.
+# "ollama" is not a lane any more (deleted 21/10/2026). It stays here only so a stale
+# report whose reviewer names it is still refused; this tuple denies, it never selects.
 REASONING_ONLY_LANES = ("gemini", "openrouter", "ollama")
 MIN_FREE_ENV = "PR_RELEASE_GATE_MIN_FREE_GB"
 # Not measured yet: on 02/10/2026 runs died having STARTED at 13 GB free, so the default

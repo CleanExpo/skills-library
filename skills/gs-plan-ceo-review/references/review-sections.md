@@ -477,7 +477,7 @@ Immediately before dispatch, recheck whether reviews are enabled. If the mode is
 dispatching. Otherwise continue with the same prepared prompt.
 
 
-**Bounded outside-voice wait — one five-minute wait plus dispatch/cancellation overhead:**
+**Outside-voice wait — one five-minute wait for a background run (no timer in the foreground), plus dispatch/cancellation overhead:**
 
 Before dispatch, verify the Agent tool in this session's tool definitions and Plan
 in Agent's declared subagent types. Do not launch a task to test availability.
@@ -489,23 +489,24 @@ prompt also forbids mutations through other tools. The subagent has fresh contex
 but is the same harness; model identity stays unknown unless the runtime reports it.
 A native result never supplies outside coverage.
 
-This outside voice gets one dispatch and one bounded wait of five minutes from
-dispatch. Execute the four steps once:
+This outside voice gets one dispatch. A background run gets one bounded wait of
+five minutes from dispatch; a foreground run has no timer (see step 2). Execute
+the four steps once:
 
-1. A foreground Agent call blocks until the subagent finishes, so no deadline can
-   cut it short. Dispatch only when a background run is assured: background tasks
-   are enabled (the Bash tool declares `run_in_background`), and either the Agent
-   tool declares `run_in_background` (set it to `true`) or the Agent tool's own
-   description says the subagents it starts run in the background. If either
-   condition fails, take the unavailable path without dispatching.
-   Dispatch via the Agent tool with `subagent_type: "Plan"`, passing only
-   parameters the Agent tool declares. Subagent prompt: same plan review prompt
-   as above. Do not launch a second task. If dispatch fails, take the unavailable path.
+1. Dispatch via the Agent tool with `subagent_type: "Plan"`, passing only
+   parameters the Agent tool declares. Request a background run where available:
+   if the Agent tool declares `run_in_background`, set it to `true`. The host
+   still decides; it may run the call in the foreground. Subagent prompt: same
+   plan review prompt as above. Do not launch a second task. If the host refuses
+   the call or dispatch fails, take the unavailable path.
 2. Take the result once, the way the runtime delivers it.
-   - **Returned directly anyway:** if the Agent call nevertheless returns the
-     subagent's final result itself, that result is the candidate report; Plan is
-     one-shot and may return no agent ID, so none is required here. Go to step 3,
-     whose five-minute arrival check still applies.
+   - **Foreground:** if the host ran the call in the foreground, the Agent call
+     returns the subagent's final result itself, and that result is the candidate
+     report. There is no timer in this case: a foreground call blocks until the
+     subagent finishes and cannot be cut short, so the five-minute budget does not
+     apply. Say so plainly when presenting the result ("ran in the foreground;
+     no time limit applied"). Plan is one-shot and may return no agent ID, so none
+     is required here. Go to step 3.
    - **Background:** the Agent call returns only a started-task acknowledgement.
      Keep the task ID it names; do not guess one. If it names none, follow step 4.
      Immediately start the deadline timer: one Bash call with
@@ -519,9 +520,9 @@ dispatch. Execute the four steps once:
      or a user instruction to continue arrives first, the budget is spent: follow
      step 4. Do not start a second timer or renew the budget.
 3. Check the result: it must show the agent completed (not failed, stopped, or
-   cut off by an API error with partial output), match the kept task ID for a
-   background run, arrive within five minutes of dispatch, and be
-   nonempty. Accept findings only if it is an identifiable complete
+   cut off by an API error with partial output), and be nonempty. For a background
+   run it must also match the kept task ID and arrive before the timer fires.
+   Accept findings only if it is an identifiable complete
    final reviewer report. Reject raw or in-progress transcripts; do not extract
    finding fragments from them. Terminal status or warning markers alone do not
    establish report completeness. If any check fails or the report cannot be identified, follow step 4. Otherwise present it under an `OUTSIDE VOICE (Claude subagent):`

@@ -149,7 +149,18 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
     fast = fast_scratch_root()  # the SSD wins whenever it is mounted
     if fast:
         return fast
-    if not (STORAGE_UNIT / ".migration" / "VOLUME-UUID").is_file():
+    uuid_file = STORAGE_UNIT / ".migration" / "VOLUME-UUID"
+    try:
+        os.stat(uuid_file)
+    except PermissionError:
+        # Mounted but closed to this account: the Mini's GitHub runner (ghrunner) may not
+        # even look inside the Storage Unit (22/10/2026), let alone create in it. Its own
+        # temp dir is the only place it can write. os.stat, because Path.is_file raises
+        # on EACCES under 3.11 but answers False under 3.14, which would read as absent.
+        return None
+    except OSError:
+        pass
+    if not uuid_file.is_file():
         raise RuntimeError(f"this is the Mac mini but {STORAGE_UNIT} is not mounted; refusing "
                            "to put ci-mirror scratch on the internal disk")
     unit = os.path.realpath(STORAGE_UNIT)
@@ -158,10 +169,7 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
         return os.path.normpath(tmp)
     root = STORAGE_UNIT / "ccw-agent" / "tmp"
     if not _creatable(root):
-        # Mounted but closed to this account: the Mini's GitHub runner (ghrunner) can
-        # create on neither external volume. Its own temp dir is the only place it can
-        # write, so use it rather than fail every job (22/10/2026).
-        return None
+        return None  # closed to this account, as above
     return str(root)
 
 

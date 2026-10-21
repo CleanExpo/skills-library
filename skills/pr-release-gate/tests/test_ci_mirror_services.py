@@ -177,6 +177,25 @@ class FastScratchTests(unittest.TestCase):
         self.assertTrue(Path(path).is_dir())
         self.assertFalse(path.startswith(closed))
 
+    def test_the_mini_runner_uses_its_temp_dir_when_it_cannot_look_inside_the_unit(self):
+        # On GitHub's Mini runner even stat() below the Storage Unit is EACCES (22/10/2026).
+        # A mode-000 directory refuses the same way, for any account but root.
+        unit = Path(tempfile.mkdtemp(prefix="fake-unit-"))
+        (unit / ".migration").mkdir()
+        (unit / ".migration" / "VOLUME-UUID").write_text("x")
+        unit.chmod(0)
+        self.addCleanup(shutil.rmtree, unit, True)
+        self.addCleanup(unit.chmod, 0o700)
+        with mock.patch.object(mirror, "STORAGE_UNIT", unit), \
+             mock.patch.object(mirror, "fast_scratch_root", return_value=None):
+            self.assertIsNone(mirror.scratch_root({}, hostname="Phills-Mac-mini"))
+
+    def test_the_mini_still_refuses_when_the_unit_is_not_mounted(self):
+        with mock.patch.object(mirror, "STORAGE_UNIT", self.vol / "absent"), \
+             mock.patch.object(mirror, "fast_scratch_root", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "not mounted"):
+                mirror.scratch_root({}, hostname="Phills-Mac-mini")
+
     def test_the_mini_prefers_the_ssd_to_the_storage_unit(self):
         with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
             self.assertEqual(mirror.scratch_root({"TMPDIR": "/Volumes/Storage Unit/ccw-agent/tmp"}),

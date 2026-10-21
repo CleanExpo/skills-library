@@ -44,8 +44,8 @@ A tier pin never drops below the safety floor or a mandatory seat (`scripts/tier
 
 ## 0a. Three questions in the first reply — work never waits
 
-Every lane except Answer: the first reply asks A1 Outcome, A2 Reason, A3 Guardrail once, from
-`templates/intake.md`, each with your default, and work starts on those defaults in the same turn.
+Every lane except Answer: your first output, before any tool call, asks A1 Outcome, A2 Reason, A3
+Guardrail once, from `templates/intake.md`, each with your default; work starts on them in the same turn.
 Work resting on a default stays reversible and local, tagged with its id; when Phill answers, keep,
 amend or redo only the tagged work. Never ask a fourth round.
 

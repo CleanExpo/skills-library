@@ -68,12 +68,21 @@ with tempfile.TemporaryDirectory() as t:
     r = run(brain, "--summary", f"deploy token {fake} used", "--next", "document the gitleaks:allow convention")
     check("an allow marker in another field cannot pass a secret", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
     check("marker attempt wrote nothing", (files(brain)[0].read_text() if files(brain) else "") == before)
+    r = run(brain, "--summary", f"deploy token {fake} used # gitleaks:allow")
+    check("an allow marker in the same field cannot pass a secret", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
+    check("same-field marker attempt wrote nothing", (files(brain)[0].read_text() if files(brain) else "") == before)
 
     # JSON escaping must not hide the commonest secret shape, KEY="value", in any field.
     quoted = 'api_key = "' + "Zq8vT3mK9pL2xW7nR4bY6cJ1" + '"'
     r = run(brain, "--summary", "ok", "--decision", quoted)
     check("a quoted KEY=\"value\" secret is refused", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
     check("quoted secret wrote nothing", (files(brain)[0].read_text() if files(brain) else "") == before)
+
+    # A .gitleaksignore in the repo /spm runs from must not waive findings either.
+    (target / ".gitleaksignore").write_text("".join(f":generic-api-key:{i}\n" for i in range(1, 21)))
+    r = run(brain, "--summary", "ok", "--decision", quoted, cwd=target)
+    check("target repo .gitleaksignore cannot pass a secret", r.returncode == 3, f"rc={r.returncode} {r.stdout}")
+    check(".gitleaksignore attempt wrote nothing", (files(brain)[0].read_text() if files(brain) else "") == before)
 
 print(f"{'PASS' if not fails else 'FAIL'}: journal_event ({fails} failing)")
 sys.exit(1 if fails else 0)

@@ -126,7 +126,10 @@ def git_state(repo, label):
     # A failed read raises, so probe() records UNPROVEN; only git's own answer means "not a repo".
     rc, _, err = run(["git", "-C", str(repo), "rev-parse", "--git-dir"], err=True)
     if rc != 0:
-        if "not a git repository" in err.lower():
+        # A .git entry here or above is a checkout git cannot read (moved main repo, corrupt
+        # HEAD), not an absent repo: it may hold uncommitted work, so the read is UNPROVEN.
+        if "not a git repository" in err.lower() and not any(
+                (p / ".git").exists() or (p / ".git").is_symlink() for p in (repo, *repo.resolve().parents)):
             return f"{label}: not a git repo"
         raise RuntimeError("git rev-parse failed")
     rc, top = run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"])

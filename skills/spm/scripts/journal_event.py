@@ -68,9 +68,11 @@ def main():
     # The ruleset is the library's, never the target repo's: pinned --config, a neutral cwd (no
     # .gitleaks.toml / .gitleaksignore to pick up) and no GITLEAKS_CONFIG* from the caller's env.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GITLEAKS_CONFIG")}
-    # The event is one physical line, and gitleaks skips any line carrying its inline allow
-    # marker; event text is model- and user-authored, so the scanned copy has it neutralised.
-    scanned = re.sub(r"gitleaks:allow", "gitleaks-allow", line, flags=re.I)
+    # Scan the written line AND each field as typed: JSON escaping turns KEY="value" into
+    # KEY=\"value\", a shape gitleaks' rules miss. gitleaks also skips any line carrying its
+    # inline allow marker, and event text is model- and user-authored, so it is neutralised.
+    fields = [a.summary, a.next, a.lane, a.tier, *a.decision]
+    scanned = re.sub(r"gitleaks:allow", "gitleaks-allow", "\n".join([line, *fields]), flags=re.I)
     try:
         with tempfile.TemporaryDirectory() as neutral:
             r = subprocess.run([gl, "stdin", "--no-banner", "--redact", "--exit-code", "3",

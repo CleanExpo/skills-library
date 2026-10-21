@@ -105,6 +105,28 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(base, cwd=unborn)
     check("unborn HEAD is a repo with staged work", "not a git repo" not in r.stdout and "(unborn) dirty=1" in r.stdout, r.stdout)
 
+    # A checkout git cannot read is UNPROVEN too, not "not a git repo".
+    main = t / "main"
+    main.mkdir()
+    git(main, "init", "-q")
+    (main / "f").write_text("a\n")
+    git(main, "add", "f")
+    git(main, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "f")
+    git(main, "worktree", "add", "-q", str(t / "wt"), "-b", "wtb")
+    (t / "wt" / "f").write_text("dirty\n")
+    main.rename(t / "main-moved")
+    r, _ = run(base, cwd=t / "wt")
+    check("worktree whose main repo moved is UNPROVEN: target",
+          "UNPROVEN: target" in r.stdout and "not a git repo" not in r.stdout, r.stdout)
+    (corrupt / ".git" / "index").unlink()
+    (corrupt / ".git" / "HEAD").write_text("garbage")
+    r, _ = run(base, cwd=corrupt)
+    check("corrupt HEAD is UNPROVEN: target", "UNPROVEN: target" in r.stdout and "not a git repo" not in r.stdout, r.stdout)
+    plain = t / "plain"
+    plain.mkdir()
+    r, _ = run(base, cwd=plain)
+    check("a plain directory is still 'not a git repo'", "target: not a git repo" in r.stdout, r.stdout)
+
     # One unreadable or oddly shaped project file must not hide fable held elsewhere.
     for i, body in enumerate(['{"model": "sonnet",}', '{"env": null}', '[]']):
         broken = t / f"broken{i}"

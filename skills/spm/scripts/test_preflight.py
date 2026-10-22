@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,8 @@ with tempfile.TemporaryDirectory() as t:
     t = Path(t)
     settings = t / "settings.json"
     settings.write_text(json.dumps({"model": "opus[1m]"}))
-    base = {"SPM_SETTINGS": str(settings), "SPM_QUESTIONS": str(t / "q.jsonl")}
+    base = {"SPM_SETTINGS": str(settings), "SPM_QUESTIONS": str(t / "q.jsonl"),
+            "SPM_BOARD_CACHE": str(t / "board.json"), "SPM_BOARD_OFFLINE": "1", "SPM_BOARD_NO_SPAWN": "1"}
 
     r, dt = run(base)
     out = r.stdout.splitlines()
@@ -177,6 +179,11 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, SPM_DONECTL=str(blank)))
     check("donectl status without its keys rules out CLEAN",
           "UNPROVEN: donectl" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
+    nulls = t / "donectl-nulls.py"
+    nulls.write_text("import json\nprint(json.dumps({'contract_status': None, 'criterion_evidence': None}))\n")
+    r, _ = run(dict(base, SPM_DONECTL=str(nulls)))
+    check("donectl status with null values rules out CLEAN",
+          "UNPROVEN: donectl" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
     rcfail = t / "donectl-rc.py"
     rcfail.write_text("import sys, json\nif sys.argv[1] == 'status':\n"
                       "    print(json.dumps({'contract_status': 'ACTIVE', 'criterion_evidence': 'PROVEN'}))\n"
@@ -193,12 +200,86 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, PATH=f"{fakebin}:{os.environ['PATH']}"))
     check("a failing claude --version rules out CLEAN",
           "UNPROVEN: cli" in r.stdout and "cli" in r.stdout.splitlines()[-1].split("UNPROVEN", 1)[-1], r.stdout)
+    # A git read that fails for any reason other than "no such ref" (rc 1) is not "no upstream"
+    # or "unborn": it is a reading not taken, and must not let the target or library pass.
+    gitbin = t / "gitbin"
+    gitbin.mkdir()
+    # A repo on a named branch with a commit, so both --verify calls are reached however the
+    # suite itself is checked out (CI's pull_request checkout is a detached HEAD).
+    attached = t / "attached"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(attached)], check=True)
+    subprocess.run(["git", "-C", str(attached), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    real_git = shutil.which("git")
+    for ref in ("@{u}", "HEAD"):
+        (gitbin / "git").write_text(f"#!/bin/sh\ncase \"$*\" in *'-q --verify {ref}') exit 128;; esac\n"
+                                    f"exec '{real_git}' \"$@\"\n")
+        (gitbin / "git").chmod(0o755)
+        r, _ = run(dict(base, PATH=f"{gitbin}:{os.environ['PATH']}"), cwd=str(attached))
+        check(f"git --verify {ref} failing with rc 128 is UNPROVEN, not a reading",
+              "UNPROVEN: target" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
     r, _ = run(dict(base, SPM_EXTRA_PROBE=f"{sys.executable} -c 'raise SystemExit(2)'"))
     check("a failing extra probe rules out CLEAN", "UNPROVEN: extra" in r.stdout, r.stdout)
     (t / "q.jsonl").write_text('{"status": "open"}\n{not json\n')
     r, _ = run(base)
     check("an unreadable question line rules out CLEAN",
           "open=1" in r.stdout and "questions" in r.stdout.splitlines()[-1], r.stdout)
+    # The board line: only new findings are gated (cut to 5), known ones are counted, never CLEAN.
+    def stub(name, body):
+        f = t / f"{name}.py"
+        f.write_text("import sys\n" + body)
+        return str(f)
+    newb = stub("board-new", "import json\nprint(json.dumps({'line': 'board: 7 new', 'new': ['n%d' % i for i in range(7)],"
+                             " 'more_new': 2, 'new_unproven': [], 'known': 4, 'known_unproven': 0}))\n")
+    r, _ = run(dict(base, SPM_BOARD=newb))
+    v = r.stdout.splitlines()[-1]
+    check("board new items are gated and cut to 5", "board new: n4" in v and "board new: n5" not in v, v)
+    check("board known count shows as KNOWN, overflow is announced",
+          "KNOWN 4" in v and "2 more new next run" in r.stdout and "CLEAN" not in v, r.stdout)
+    known = stub("board-known", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                                " 'new_unproven': [], 'known': 3, 'known_unproven': 2}))\n")
+    r, _ = run(dict(base, SPM_BOARD=known))
+    v = r.stdout.splitlines()[-1]
+    check("known-only board repeats nothing but still rules out CLEAN",
+          "board new" not in v and "KNOWN 3" in v and "verdict: CLEAN" not in v, v)
+    check("known board gaps stay UNPROVEN in the verdict, as a count", "board: 2 known gaps" in v, v)
+    only = stub("board-only-known", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                                    " 'new_unproven': [], 'known': 3, 'known_unproven': 0}))\n")
+    r, _ = run(dict(base, SPM_BOARD=only))
+    v = r.stdout.splitlines()[-1]
+    check("known board findings alone rule out CLEAN", "KNOWN 3" in v and "verdict: CLEAN" not in v, v)
+    seen_args = t / "args.txt"
+    argv = stub("board-argv", f"open({str(seen_args)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+                              "print('{\"line\": \"board: x\"}')\n")
+    run(dict(base, SPM_BOARD=argv))
+    check("preflight passes the probe its remaining budget", "--budget" in seen_args.read_text(), seen_args.read_text())
+    check("preflight asks the probe to record what it shows (a hand run does not)",
+          "--record" in seen_args.read_text().split(), seen_args.read_text())
+    away = stub("board-elsewhere", "import json\nprint(json.dumps({'line': 'board: md 2 findings', 'new': [], 'more_new': 0,"
+                                   " 'new_unproven': [], 'known': 0, 'known_unproven': 0, 'elsewhere': 2}))\n")
+    r, _ = run(dict(base, SPM_BOARD=away))
+    v = r.stdout.splitlines()[-1]
+    check("md findings left for the Mini rule out CLEAN off the Mini", "KNOWN ELSEWHERE 2" in v and "verdict: CLEAN" not in v, v)
+    for name, body in (("board-bad", "print('not json')\n"), ("board-list", "print('[1]')\n"),
+                       ("board-crash", "sys.exit(3)\n"),
+                       ("board-rc", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                                    " 'new_unproven': [], 'known': 0, 'known_unproven': 0}))\nsys.exit(3)\n"),
+                       # A dict without the reading fields board.py always emits is not a reading.
+                       ("board-empty", "print('{}')\n"),
+                       ("board-line-only", "print('{\"line\": \"board: 0 new\"}')\n"),
+                       ("board-blank-line", "import json\nprint(json.dumps({'line': '', 'new': [], 'more_new': 0,"
+                                            " 'new_unproven': [], 'known': 0, 'known_unproven': 0}))\n"),
+                       # Present but mistyped fields are not a reading either: null, '', false and 0.9
+                       # would otherwise all collapse to "no findings".
+                       *((f"board-bad-{k}-{i}", "import json\nd = {'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                          " 'new_unproven': [], 'known': 0, 'known_unproven': 0}\n"
+                          f"d[{k!r}] = {v!r}\nprint(json.dumps(d))\n")
+                         for k in ("new", "new_unproven", "known", "known_unproven", "more_new", "elsewhere")
+                         for i, v in enumerate((None, "", False, 0.9, -1)))):
+        r, _ = run(dict(base, SPM_BOARD=stub(name, body)))
+        check(f"{name}: UNPROVEN board, exits 0", r.returncode == 0 and "UNPROVEN: board" in r.stdout, r.stdout)
+    r, _ = run(dict(base, SPM_BOARD=str(t / "missing-board.py")))
+    check("missing board.py is UNPROVEN board", "UNPROVEN: board (FileNotFoundError)" in r.stdout, r.stdout)
 
 print(f"{'PASS' if not fails else 'FAIL'}: preflight ({fails} failing)")
 sys.exit(1 if fails else 0)

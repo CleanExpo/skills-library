@@ -10,7 +10,8 @@ Contract (each line is a test in test_preflight.py):
   whole /spm invocation, which is the stall this exists to remove.
 
 - Any reading it could not take (a probe that failed, a selftest that failed, a
-  repo with no upstream to compare, an unreadable queue line) rules out CLEAN.
+  library or brain repo with no upstream to compare (a target repo
+  with no upstream is a normal reading), an unreadable queue line) rules out CLEAN.
   `evidence=UNPROVEN` from donectl is a reading, not a failed read: it says no
   work has been proven yet, which is the normal state before /spm locks a contract.
 - Git runs with GIT_OPTIONAL_LOCKS=0, so the snapshot never rewrites a repo's index.
@@ -93,7 +94,9 @@ def p_done():
 
 def p_cli():
     rc, out = run(["claude", "--version"])
-    return f"cli: {out.splitlines()[0] if out else 'rc=' + str(rc)}"
+    if rc != 0 or not out:
+        raise RuntimeError(f"claude --version rc={rc}")
+    return f"cli: {out.splitlines()[0]}"
 
 
 MODEL_ENV = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -240,6 +243,8 @@ def p_questions():
 
 def p_extra():
     rc, out = run(shlex.split(os.environ["SPM_EXTRA_PROBE"]))
+    if rc != 0:
+        raise RuntimeError(f"rc={rc}")
     return f"extra: rc={rc}"
 
 

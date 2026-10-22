@@ -177,9 +177,24 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, SPM_DONECTL=str(blank)))
     check("donectl status without its keys rules out CLEAN",
           "UNPROVEN: donectl" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
+    rcfail = t / "donectl-rc.py"
+    rcfail.write_text("import sys, json\nif sys.argv[1] == 'status':\n"
+                      "    print(json.dumps({'contract_status': 'ACTIVE', 'criterion_evidence': 'PROVEN'}))\n"
+                      "    sys.exit(2)\n")
+    r, _ = run(dict(base, SPM_DONECTL=str(rcfail)))
+    check("donectl status that exits non-zero rules out CLEAN", "UNPROVEN: donectl" in r.stdout, r.stdout)
     r, _ = run(dict(base, SPM_BRAIN=str(plain)))
     check("a brain that is not a repo says so and rules out CLEAN",
           "brain: not a git repo" in r.stdout and "brain" in r.stdout.splitlines()[-1], r.stdout)
+    fakebin = t / "fakebin"
+    fakebin.mkdir()
+    (fakebin / "claude").write_text("#!/bin/sh\necho 'error: claude broken'\nexit 1\n")
+    (fakebin / "claude").chmod(0o755)
+    r, _ = run(dict(base, PATH=f"{fakebin}:{os.environ['PATH']}"))
+    check("a failing claude --version rules out CLEAN",
+          "UNPROVEN: cli" in r.stdout and "cli" in r.stdout.splitlines()[-1].split("UNPROVEN", 1)[-1], r.stdout)
+    r, _ = run(dict(base, SPM_EXTRA_PROBE=f"{sys.executable} -c 'raise SystemExit(2)'"))
+    check("a failing extra probe rules out CLEAN", "UNPROVEN: extra" in r.stdout, r.stdout)
     (t / "q.jsonl").write_text('{"status": "open"}\n{not json\n')
     r, _ = run(base)
     check("an unreadable question line rules out CLEAN",

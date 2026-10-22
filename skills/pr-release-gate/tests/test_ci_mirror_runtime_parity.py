@@ -197,6 +197,27 @@ class FreshVenvTests(unittest.TestCase):
             self.assertIsNone(shutil.which("leftover-tool", path=env["PATH"]))
             self.assertIn("/usr/bin", env["PATH"].split(":"))
 
+    def test_the_job_venv_is_not_built_from_another_venv(self):
+        # Review of cabcba91: the interpreter was found on a PATH that still held the
+        # worktree's .venv, so the job's venv was built from the worktree's python.
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            other = tmp / ".venv"
+            (other / "bin").mkdir(parents=True)
+            (other / "pyvenv.cfg").write_text("home = /usr/bin\n")
+            os.symlink(sys.executable, other / "bin" / f"python{PIN}")
+            used = []
+            real = mirror.fresh_venv
+            mirror.fresh_venv = lambda need, exe: used.append(exe) or real(need, exe)
+            try:
+                env = {"PATH": f"{other / 'bin'}:{_interpreter_dir(tmp)}:/usr/bin:/bin",
+                       "GITHUB_WORKSPACE": str(tmp)}
+                mirror.check_runtime(_job()["steps"][0], _Ctx(), env)
+            finally:
+                mirror.fresh_venv = real
+            self.assertEqual(len(used), 1)
+            self.assertFalse(used[0].startswith(str(other)), used[0])
+
     def test_without_a_job_venv_a_pip_step_keeps_the_old_rule(self):
         with tempfile.TemporaryDirectory() as t:
             step = {"run": "pip install x"}
@@ -212,6 +233,25 @@ class FreshVenvTests(unittest.TestCase):
             self.assertIn("pins Python 3.99; none installed", note)
             self.assertIsNone(ctx.python_venv)
             self.assertEqual(env["PATH"], "/usr/bin:/bin")
+
+
+class ScratchSweepTests(unittest.TestCase):
+    """Review of cabcba91: a killed run's job venvs were left behind, because the sweep did
+    not know their name. Every scratch prefix must be one the sweep recognises."""
+
+    def test_a_dead_runs_job_venv_is_swept(self):
+        with tempfile.TemporaryDirectory() as t:
+            dead = subprocess.run([sys.executable, "-c", "import os;print(os.getpid())"],
+                                  capture_output=True, text=True).stdout.strip()
+            left = Path(t) / f"ci-mirror-venv-{dead}-abcd1234"
+            (left / f"py{PIN}" / "bin").mkdir(parents=True)
+            os.utime(left, (0, 0))
+            mirror.sweep_stale([t], 0)
+            self.assertFalse(left.exists())
+
+    def test_a_prefix_the_sweep_cannot_read_is_refused(self):
+        with self.assertRaises(ValueError):
+            mirror.scratch_dir("ci-mirror-unknown-")
 
 
 class RunStepsTests(unittest.TestCase):

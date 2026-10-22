@@ -94,7 +94,7 @@ DEFAULT_STALE_HOURS = 6.0
 SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-)?(?:(\d+)-)?[a-z0-9_]{8}")
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-|venv-)?(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 
 
@@ -178,6 +178,11 @@ def scratch_dir(prefix: str, root: str | None = None) -> str:
     tell a live run's dirs from a dead one's, and registered so discard_scratch() removes
     it. Signals are held from the mkdtemp until it is registered, so none can land in
     between and leave a dir that nothing knows to remove."""
+    # A name sweep_stale cannot read is a dir nothing removes after a killed run: the
+    # job venvs reached main-candidate that way (review of cabcba91). Refuse it here.
+    if not SCRATCH_NAME.fullmatch(f"{prefix}{os.getpid()}-abcd1234"):
+        raise ValueError(f"scratch prefix {prefix!r} is not one sweep_stale recognises "
+                         "(SCRATCH_NAME); add it there")
     root = scratch_root() if root is None else root
     held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
     try:
@@ -596,7 +601,7 @@ def fresh_venv(need: str, exe: str) -> Path:
     """A new, empty venv for one job, as a runner gives each job a fresh interpreter. Made
     in a scratch dir, so it is never inside a repository, never reused by another job or
     run, and removed with the rest of the run's scratch."""
-    venv = Path(scratch_dir(f"ci-mirror-venv-py{need}-")) / "venv"
+    venv = Path(scratch_dir("ci-mirror-venv-")) / f"py{need}"
     made = subprocess.run([exe, "-m", "venv", str(venv)], capture_output=True, text=True)
     if made.returncode != 0:
         raise Unrunnable(f"could not create a Python {need} venv with {exe}: "
@@ -726,14 +731,15 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
         need = str(ctx.sub(want["python-version"])).strip().rstrip(".x")
         # A runner gives each job a fresh interpreter that holds only what the job itself
         # installs, so each job gets a new venv of its own.
-        exe = find_python(need, env) if need else None
+        # Every other venv leaves PATH (the worktree's .venv that base_env adds, one the
+        # caller had active): behind the job's own venv it still answered for any tool the
+        # job forgot to install, and the step passed where a runner says "command not
+        # found" (review of 4d2d4a57). The interpreter is found without them too, so the
+        # job's venv is never built from the worktree's (review of cabcba91).
+        kept = [d for d in env["PATH"].split(":") if not (Path(d).parent / "pyvenv.cfg").exists()]
+        exe = find_python(need, {**env, "PATH": ":".join(kept)}) if need else None
         if exe:
             ctx.python_venv = fresh_venv(need, exe)
-            # Every other venv leaves PATH (the worktree's .venv that base_env adds, one the
-            # caller had active): behind the job's own venv it still answered for any tool
-            # the job forgot to install, and the step passed where a runner says
-            # "command not found" (review of 4d2d4a57).
-            kept = [d for d in env["PATH"].split(":") if not (Path(d).parent / "pyvenv.cfg").exists()]
             env["PATH"] = ":".join([str(ctx.python_venv / "bin"), *kept])
             env["VIRTUAL_ENV"] = str(ctx.python_venv)
             return None

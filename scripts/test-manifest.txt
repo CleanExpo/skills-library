@@ -73,6 +73,7 @@ run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py
 run  tests/test_find_cred.py
+run  tests/test_context_entrypoint.py
 
 # ---- skipped, with the reason each was skipped ----------------------------------
 # Third-party runtime dependencies this repo does not vendor or install. Observed

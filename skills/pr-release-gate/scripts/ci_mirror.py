@@ -34,12 +34,14 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import glob
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import traceback
@@ -55,8 +57,10 @@ EXEMPT_FILE = ".github/ci-mirror.exempt.json"
 # owner__repo. Reviewed with this skill, same reason rule as the in-repo file.
 GLOBAL_EXEMPT_DIR = Path(__file__).resolve().parent.parent / "ci-mirror-exempt"
 SETUP_USES = ("actions/checkout", "actions/setup-node", "actions/setup-python", "actions/cache",
-              "actions/upload-artifact", "actions/download-artifact", "pnpm/action-setup",
-              "actions/setup-java", "actions/setup-go", "astral-sh/setup-uv")
+              "pnpm/action-setup", "actions/setup-java", "actions/setup-go", "astral-sh/setup-uv")
+# Emulated through a per-run store (emulate_artifact_step), never skipped: a skipped pair
+# leaves the downloading job without the build it needs (DR-NRPG smoke-tests, 15/10/2026).
+ARTIFACT_USES = ("actions/upload-artifact", "actions/download-artifact")
 SETUP_LINE = re.compile(
     r"^(npm (ci|install)|pnpm (install|i)\b|yarn( install)?$|corepack enable|"
     r"(python3? -m )?pip3? install|npx playwright install|pnpm exec playwright install|"
@@ -72,6 +76,287 @@ UNSPECIFIED_SHELL = ["bash", "-e"]
 
 class Unrunnable(Exception):
     """This step cannot be executed faithfully here."""
+
+
+# Scratch directories (12/10/2026). Each job's empty HOME was a mkdtemp that nothing ever
+# removed: 444 `ci-mirror-home-*` at ~1.1 GB each filled the Mac mini's internal disk, and
+# this gate's own free-space floor then refused the D-028 release three times. Every
+# scratch dir is now registered when made and removed when its job, or the run, ends --
+# by exception, Ctrl-C, SIGTERM or SIGHUP. SIGKILL cannot be caught; sweep_stale() reclaims
+# what one leaves behind the next time a mirror starts.
+STORAGE_UNIT = Path("/Volumes/Storage Unit")
+# The Mini's SSD (hot tier). Release work runs here, never on the USB Storage Unit: Playwright's
+# launch from a browser copy on the Storage Unit exceeded 180 s (15/10/2026).
+FAST_VOLUME = Path("/Volumes/Mini Mini 2T Storage")
+MINI_VOLUME_UUID = "26197317-E479-4856-A823-11F9999EC1CD"
+STALE_HOURS_ENV = "CI_MIRROR_STALE_HOURS"
+DEFAULT_STALE_HOURS = 6.0
+SWEEP_EVERY_S = 3600
+# What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
+# legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-)?(?:(\d+)-)?[a-z0-9_]{8}")
+_scratch: list[str] = []
+
+
+def is_mac_mini(hostname: str | None = None) -> bool:
+    if "Mac-mini" in (socket.gethostname() if hostname is None else hostname):
+        return True
+    try:
+        return (STORAGE_UNIT / ".migration" / "VOLUME-UUID").read_text().strip() == MINI_VOLUME_UUID
+    except OSError:
+        return False
+
+
+def fast_scratch_root() -> str | None:
+    """Directory for per-job scratch: the SSD's hot/ci-mirror-tmp when mounted and writable
+    by this user, else None (callers then use the system temp dir, as before). The Mini's
+    GitHub runner account can see the SSD but gets EPERM creating anything in it
+    (22/10/2026). That refusal comes from macOS privacy controls, which os.access does
+    not see, so the probe creates and removes a real directory."""
+    if not os.path.ismount(FAST_VOLUME):
+        return None
+    root = FAST_VOLUME / "hot" / "ci-mirror-tmp"
+    return str(root) if _creatable(root) else None
+
+
+def _creatable(root: Path) -> bool:
+    """True when this user can make (and remove) a directory under root. A real probe,
+    because macOS privacy refusals (EPERM) are invisible to os.access."""
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        os.rmdir(tempfile.mkdtemp(prefix="ci-mirror-probe-", dir=root))
+    except OSError:
+        return False
+    return True
+SETUP_LINE = re.compile(
+    r"^(npm (ci|install)|pnpm (install|i)\b|yarn( install)?$|corepack enable|"
+    r"(python3? -m )?pip3? install|npx playwright install|pnpm exec playwright install|"
+    r"python3? -m pip install|uv (sync|pip install)|echo\b|set -[a-z]+$|cd\b)")
+EXPR = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+DEFAULT_SHELL = ["bash", "--noprofile", "--norc", "-eo", "pipefail"]
+
+
+def scratch_root(environ: dict | None = None, hostname: str | None = None) -> str | None:
+    """Where scratch dirs go. None means tempfile's default, which honours TMPDIR.
+
+    The Mac mini's internal disk holds macOS and applications only (mac-mini-external-
+    storage skill). There TMPDIR counts only when it is on the Storage Unit: launchd gives
+    every GUI-started process a TMPDIR in /var/folders, which is where 371 of the leaked
+    homes were. A missing volume is a refusal, never a fall back to the internal disk."""
+    environ = os.environ if environ is None else environ
+    if not is_mac_mini(hostname):
+        return None
+    fast = fast_scratch_root()  # the SSD wins whenever it is mounted
+    if fast:
+        return fast
+    uuid_file = STORAGE_UNIT / ".migration" / "VOLUME-UUID"
+    try:
+        os.stat(uuid_file)
+    except PermissionError:
+        # Mounted but closed to this account: the Mini's GitHub runner (ghrunner) may not
+        # even look inside the Storage Unit (22/10/2026), let alone create in it. Its own
+        # temp dir is the only place it can write. os.stat, because Path.is_file raises
+        # on EACCES under 3.11 but answers False under 3.14, which would read as absent.
+        return None
+    except OSError:
+        pass
+    if not uuid_file.is_file():
+        raise RuntimeError(f"this is the Mac mini but {STORAGE_UNIT} is not mounted; refusing "
+                           "to put ci-mirror scratch on the internal disk")
+    unit = os.path.realpath(STORAGE_UNIT)
+    tmp = environ.get("TMPDIR")
+    if tmp and os.path.isdir(tmp) and os.path.commonpath([unit, os.path.realpath(tmp)]) == unit:
+        return os.path.normpath(tmp)
+    root = STORAGE_UNIT / "ccw-agent" / "tmp"
+    if not _creatable(root):
+        return None  # closed to this account, as above
+    return str(root)
+
+
+def scratch_dir(prefix: str, root: str | None = None) -> str:
+    """A mkdtemp under `root`, else scratch_root(), named with this pid so sweep_stale() can
+    tell a live run's dirs from a dead one's, and registered so discard_scratch() removes
+    it. Signals are held from the mkdtemp until it is registered, so none can land in
+    between and leave a dir that nothing knows to remove."""
+    root = scratch_root() if root is None else root
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    try:
+        path = tempfile.mkdtemp(prefix=f"{prefix}{os.getpid()}-", dir=root)
+        _scratch.append(path)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+    return path
+
+
+def _rmtree(path: str) -> None:
+    def retry(func, p, _exc):
+        # A read-only directory (Go's module cache, some npm tarballs) refuses unlink of
+        # its entries until it is writable. Never chmod above `path`, or through a link.
+        try:
+            if p != path:
+                os.chmod(os.path.dirname(p), 0o700)
+            if os.path.isdir(p) and not os.path.islink(p):
+                os.chmod(p, 0o700)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:
+        shutil.rmtree(path, onerror=retry)
+
+
+def discard_scratch(since: int = 0) -> None:
+    """Remove the scratch dirs registered after the first `since`, newest first, by the
+    path recorded when each was made: never by a HOME a step may have changed (review of
+    4915d44). One that survives is reported, not passed over in silence."""
+    while len(_scratch) > since:
+        path = _scratch.pop()
+        if os.path.lexists(path):
+            _rmtree(path)
+        if os.path.lexists(path):
+            print(f"ci_mirror: could not remove scratch dir {path}", file=sys.stderr)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def open_paths() -> set[str] | None:
+    """Every path a process of this user has open or as its cwd, per lsof. None when lsof
+    cannot say: "could not look" is not "nothing is open"."""
+    try:
+        proc = subprocess.run(["lsof", "-nP", "-w", "-Fn", "-u", str(os.getuid())],
+                              capture_output=True, text=True, errors="replace", timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    paths = {ln[1:] for ln in proc.stdout.splitlines() if ln.startswith("n/")}
+    return paths or None
+
+
+def sweep_stale(roots: list[str], hours: float) -> list[str]:
+    """Remove this file's scratch dirs, in `roots`, that a dead run left: older than
+    `hours`, whose recorded pid (when the name carries one) is not alive, and that no
+    process has open or as its cwd. Returns what it removed. When lsof cannot say what
+    is open, nothing is removed."""
+    cutoff = time.time() - hours * 3600
+    stale = []
+    for root in roots:
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            continue
+        for entry in entries:
+            m = SCRATCH_NAME.fullmatch(entry.name)
+            try:
+                if not m or not entry.is_dir(follow_symlinks=False) or \
+                        entry.stat(follow_symlinks=False).st_mtime > cutoff:
+                    continue
+            except OSError:
+                continue
+            if m.group(1) and _pid_alive(int(m.group(1))):
+                continue
+            stale.append(os.path.realpath(entry.path))  # lsof reports resolved paths
+    if not stale:
+        return []
+    held = open_paths()
+    if held is None:
+        print(f"ci_mirror: lsof could not list open files, so {len(stale)} stale scratch "
+              "dir(s) were left in place", file=sys.stderr)
+        return []
+    removed = []
+    for path in stale:
+        if any(h == path or h.startswith(path + os.sep) for h in held):
+            continue
+        _rmtree(path)
+        if not os.path.lexists(path):
+            removed.append(path)
+    return removed
+
+
+def sweep_roots() -> list[str]:
+    """Everywhere this file's scratch dirs have been made: the scratch root, tempfile's
+    default, /tmp (a nested mirror's step env carries no TMPDIR) and, on macOS, the
+    per-user temp dir that GUI-started processes are given."""
+    candidates = [tempfile.gettempdir(), "/tmp", str(STORAGE_UNIT / "ccw-agent" / "tmp")]
+    try:
+        candidates.insert(0, scratch_root())
+    except RuntimeError:
+        pass
+    if sys.platform == "darwin":
+        r = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
+        candidates.append(r.stdout.strip() if r.returncode == 0 else None)
+    seen, roots = set(), []
+    for c in candidates:
+        if c and os.path.isdir(c) and os.path.realpath(c) not in seen:
+            seen.add(os.path.realpath(c))
+            roots.append(c)
+    return roots
+
+
+def sweep_at_start() -> None:
+    """At most hourly, and not in a mirror a step started: its parent swept. Listing the
+    Mini's shared temp dir took 25-55 s under load (12/10/2026), too much for every run."""
+    if os.environ.get("CI_MIRROR_NESTED") == "1":
+        return
+    # 0 disables it, as 0 disables the disk floor; checked before the stamp, so a run
+    # that did not sweep never postpones the next one that would.
+    raw = os.environ.get(STALE_HOURS_ENV)
+    try:
+        hours = DEFAULT_STALE_HOURS if raw is None else float(raw)
+    except ValueError:
+        hours = float("nan")
+    if hours == 0:
+        return
+    if not (hours == hours and 0 < hours < float("inf")):
+        print(f"ci_mirror: {STALE_HOURS_ENV}={raw!r} is not a number of hours > 0 (0 "
+              "disables); no stale scratch dirs swept", file=sys.stderr)
+        return
+    stamp = STATE / ".last-sweep"
+    try:
+        if time.time() - stamp.stat().st_mtime < SWEEP_EVERY_S:
+            return
+    except OSError:
+        pass
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+    except OSError:
+        pass
+    try:
+        removed = sweep_stale(sweep_roots(), hours)
+    except Exception as exc:  # the sweep is housekeeping; it must never be why a run dies
+        print(f"ci_mirror: stale scratch sweep failed: {exc!r}", file=sys.stderr)
+        return
+    if removed:
+        print(f"ci_mirror: swept {len(removed)} stale scratch dir(s) older than {hours:g}h "
+              f"left by dead runs, e.g. {removed[0]}", flush=True)
+
+
+def install_signal_handlers() -> dict:
+    """SIGTERM and SIGHUP end the run the way Ctrl-C does, as KeyboardInterrupt, so every
+    `finally` runs: step groups reaped, scratch removed. By default both kill the process
+    with no cleanup at all. A repeat is swallowed so it cannot cut that cleanup short (by
+    a handler, not SIG_IGN, which a process spawned during cleanup would inherit).
+    Returns the handlers it replaced."""
+    sigs = (signal.SIGTERM, signal.SIGHUP)
+
+    def stop(signum, _frame):
+        for s in sigs:
+            signal.signal(s, lambda *_: None)
+        raise KeyboardInterrupt(f"signal {signum}")
+    return {s: signal.signal(s, stop) for s in sigs}
+
+
+def restore_signal_handlers(old: dict) -> None:
+    for s, handler in old.items():
+        signal.signal(s, handler)
 
 
 def git(root: Path, *args: str) -> str:
@@ -148,7 +433,7 @@ class Ctx:
             "github.event.pull_request.base.ref": base_branch, "runner.os": "macOS",
             "runner.environment": "self-hosted",  # this Mac is one; github-hosted steps skip
             # runner.temp is fresh per run, as each GitHub job's is
-            "runner.temp": tempfile.mkdtemp(prefix="ci-mirror-runner-temp-"),
+            "runner.temp": scratch_dir("ci-mirror-runner-temp-"),
             "github.repository_owner": "CleanExpo",
         }
         slug = repo_slug(root).replace("__", "/")
@@ -162,6 +447,10 @@ class Ctx:
         self.job_failed = False
         # Process groups this job's steps started; reaped when the job ends.
         self.step_groups: list[int] = []
+        # Service host ports moved because this machine already listens on them: {wanted: used}.
+        self.port_map: dict[int, int] = {}
+        # Where upload-artifact puts files for this run's later download-artifact steps.
+        self.artifact_store = Path(scratch_dir("ci-mirror-artifacts-"))
 
     def lookup(self, name: str) -> str:
         if name in self.values:
@@ -194,7 +483,7 @@ class Ctx:
             if not re.fullmatch(r"[\w.-]+", expr):
                 raise Unrunnable(f"expression too complex to mirror: {expr}")
             return self.lookup(expr)
-        return EXPR.sub(one, str(text))
+        return remap_ports(EXPR.sub(one, str(text)), self.port_map)
 
     def condition(self, cond) -> bool:
         """True when GitHub would run it. Unknown conditions run (a false red beats a false green)."""
@@ -339,7 +628,7 @@ NODE_DIRS = [Path.home() / ".nvm" / "versions" / "node", Path.home() / ".local" 
 
 
 def _shim(target: Path, names: tuple[str, ...]) -> Path:
-    shim = Path(tempfile.mkdtemp(prefix="ci-mirror-rt-"))
+    shim = Path(scratch_dir("ci-mirror-rt-"))
     for n in names:
         (shim / n).symlink_to(target)
     return shim
@@ -453,7 +742,7 @@ except subprocess.TimeoutExpired:
 def timeout_shim() -> Path | None:
     if subprocess.run(["which", "timeout"], capture_output=True).returncode == 0:
         return None
-    d = Path(tempfile.mkdtemp(prefix="ci-mirror-timeout-"))
+    d = Path(scratch_dir("ci-mirror-timeout-"))
     (d / "timeout").write_text(TIMEOUT_SHIM)
     (d / "timeout").chmod(0o755)
     return d
@@ -490,6 +779,86 @@ def clone_browsers(src: str, home: str, platform: str) -> str | None:
     return str(dest)
 
 
+def _artifact_args(step: dict, ctx: Ctx) -> dict[str, str]:
+    return {k: ctx.sub(str(v)) for k, v in (step.get("with") or {}).items()}
+
+
+def _artifact_dir(ctx: Ctx, wf_name: str, name: str) -> Path:
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        raise Unrunnable(f"artifact name {name!r} is not usable")
+    return ctx.artifact_store / re.sub(r"[^A-Za-z0-9._-]+", "_", wf_name) / name
+
+
+def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tuple[str, str]:
+    """actions/upload-artifact and download-artifact, on this machine.
+
+    Upload copies the matched files into a per-run store under the artifact `name`, rooted at
+    the path itself when it is one directory, else at the matched files' common parent (as the
+    real action does). Download copies that artifact to `path` (default: the workspace); with
+    no `name` it copies every artifact into path/<name>. A download whose artifact was never
+    uploaded earlier in this workflow run raises Unrunnable: it can never pass silently."""
+    action = str(step["uses"]).split("@")[0]
+    w = _artifact_args(step, ctx)
+    if action == "actions/download-artifact":
+        unsupported = sorted(set(w) & {"pattern", "merge-multiple", "artifact-ids", "run-id",
+                                       "github-token", "repository"})
+        if unsupported:
+            raise Unrunnable(f"download-artifact input(s) {unsupported} are not emulated")
+        dest = (root / w.get("path", ".")).resolve()
+        if root.resolve() not in (dest, *dest.parents):
+            raise Unrunnable(f"download-artifact path {w.get('path')!r} is outside the workspace")
+        run_dir = _artifact_dir(ctx, wf_name, w.get("name") or "x").parent
+        have = sorted(d.name for d in run_dir.iterdir() if d.is_dir()) if run_dir.is_dir() else []
+        wanted = [w["name"]] if w.get("name") else have
+        if not wanted:
+            raise Unrunnable("download-artifact: no artifact has been uploaded earlier in this run")
+        for name in wanted:
+            if name not in have:
+                raise Unrunnable(f"download-artifact: no artifact named {name!r} was uploaded "
+                                 f"earlier in {wf_name}; uploaded so far: {have}")
+            target = dest if w.get("name") else dest / name
+            shutil.copytree(run_dir / name, target, symlinks=True, dirs_exist_ok=True)
+        return "PASS", f"restored {wanted} to {dest}"
+    patterns = [ln.strip() for ln in w.get("path", "").splitlines() if ln.strip()]
+    if not patterns:
+        raise Unrunnable("upload-artifact has no path")
+    if any(pat.startswith("!") for pat in patterns):
+        raise Unrunnable("upload-artifact exclusion patterns are not emulated")
+    matches = []
+    for pat in patterns:
+        full = str(root / pat)
+        matches += [Path(m) for m in sorted(glob.glob(full, recursive=True))] if any(
+            c in pat for c in "*?[") else ([Path(full)] if os.path.lexists(full) else [])
+    files = []
+    for m in matches:
+        if m.is_dir() and not m.is_symlink():
+            files += [Path(d) / n for d, ds, fs in os.walk(m) for n in fs + [x for x in ds if os.path.islink(os.path.join(d, x))]]
+        else:
+            files.append(m)
+    if len(matches) == 1 and len(patterns) == 1 and matches[0].is_dir():
+        base = matches[0]
+    elif files:
+        base = Path(os.path.commonpath([str(f.parent) for f in files]))
+    else:
+        base = root
+    if w.get("include-hidden-files") != "true":
+        files = [f for f in files if not any(part.startswith(".") for part in f.relative_to(base).parts)]
+    if not files:
+        msg = f"upload-artifact {w.get('name', 'artifact')!r}: no files found for {patterns}"
+        policy = w.get("if-no-files-found", "warn")
+        if policy == "error":
+            raise Unrunnable(msg)
+        return ("PASS", msg) if policy == "ignore" else ("WARN-runtime", msg)
+    out = _artifact_dir(ctx, wf_name, w.get("name", "artifact"))
+    if out.exists():
+        raise Unrunnable(f"upload-artifact: an artifact named {out.name!r} was already uploaded in this run")
+    for f in files:
+        dst = out / f.relative_to(base)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, dst, follow_symlinks=False)
+    return "PASS", f"stored {len(files)} file(s) as {out.name!r}"
+
+
 def drop_copy(copy: str | None) -> None:
     """Remove only the browser copy this job made, by the path recorded when it was made.
     A workflow or step may set HOME; cleanup must never follow it (review of 4915d44)."""
@@ -521,7 +890,8 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     # An empty HOME per job, as a runner has. With the real one, a test that read
     # ~/.claude passed here because this Mac's ~/.claude IS the repo, then failed on the
     # Mini runner (25/09/2026: test_find_cred, test_check_memory_index).
-    home = tempfile.mkdtemp(prefix="ci-mirror-home-")
+    # A scratch dir, so it goes when the job does (12/10/2026: 444 had not).
+    home = scratch_dir("ci-mirror-home-")
     env = {"HOME": home, "PATH": path, "TERM": "dumb", "CI": "true",
            "GITHUB_ACTIONS": "true", "GITHUB_WORKSPACE": str(root),
            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": ctx.values["github.sha"],
@@ -654,9 +1024,51 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     return "PASS", f"(full output: {full})\n" + "\n".join(tail)
 
 
+def remap_env(env: dict, port_map: dict[int, int]) -> dict:
+    """remap_ports over every value, plus bare `*PORT` values. A job that reaches its service
+    through `PGPORT: 5432` names no `localhost:5432`, so URL rewriting alone left it on the host
+    port; on 22/10/2026 pgtap-pilot reached Homebrew's postgres there ("pilot_shadow" missing)."""
+    out = {}
+    for k, v in env.items():
+        v = remap_ports(v, port_map)
+        if k.upper().endswith("PORT") and v.strip().isdigit() and int(v.strip()) in port_map:
+            v = str(port_map[int(v.strip())])
+        out[k] = v
+    return out
+
+
+def remap_ports(text: str, port_map: dict[int, int]) -> str:
+    """Point `localhost:H` / `127.0.0.1:H` at the port a moved service really uses."""
+    for wanted, used in port_map.items():
+        text = re.sub(rf"\b(localhost|127\.0\.0\.1):{wanted}\b", rf"\g<1>:{used}", text)
+    return text
+
+
+def loopback_port_free(port: int) -> bool:
+    import socket
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
     """Start each `services:` container with Docker, as the Actions runner does, and wait
-    for its healthcheck. Raises Unrunnable with the reason when Docker cannot do it."""
+    for its healthcheck. Raises Unrunnable with the reason when Docker cannot do it.
+
+    A GitHub runner has nothing on the service's host port; this Mac may. On 15/10/2026
+    Homebrew's postgresql@15 held 127.0.0.1:5432, Docker published 0.0.0.0:5432 beside it,
+    and every `localhost:5432` step reached Homebrew's server (P1010, user denied). So a busy
+    host port is moved to a free one, and ctx.sub rewrites `localhost:<port>` to match."""
     names: list[str] = []
     for sid, svc in (job.get("services") or {}).items():
         name = f"ci-mirror-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{sid}-{os.getpid()}"
@@ -664,6 +1076,10 @@ def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
         for k, v in (svc.get("env") or {}).items():
             args += ["-e", f"{k}={ctx.sub(v)}"]
         for port in svc.get("ports") or []:
+            host, sep, inner = str(port).rpartition(":")
+            if sep and host.isdigit() and not loopback_port_free(int(host)):
+                ctx.port_map[int(host)] = free_port()
+                port = f"{ctx.port_map[int(host)]}:{inner}"
             args += ["-p", str(port)]
         args += shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
         proc = subprocess.run(args, capture_output=True, text=True, timeout=900)
@@ -709,20 +1125,34 @@ def command_files_dir() -> Path:
     redirect to a path with a space ("ambiguous redirect"). tempfile follows the gate
     shell's TMPDIR, and on the Mini that is a volume whose name has spaces: 4 Synthex
     steps failed that way in a run of 117 (17/10/2026, agent-pr-checks.yml,
-    dependency-check.yml). The default temp dir when its path has no whitespace, else /tmp."""
+    dependency-check.yml). The default temp dir when its path has no whitespace, else /tmp.
+    Never the Mini's scratch_root(): both its volumes have a space in their names. Made by
+    scratch_dir, so the job's end removes it and sweep_stale() knows a dead run's."""
     for parent in (tempfile.gettempdir(), "/tmp"):
         if not re.search(r"\s", parent):
-            return Path(tempfile.mkdtemp(prefix="ci-mirror-", dir=parent))
+            return Path(scratch_dir("ci-mirror-job-", root=parent))
     raise RuntimeError("no directory without whitespace for a job's command files: "
                        f"TMPDIR is {tempfile.gettempdir()!r}")
 
 
 def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
             exempts: list[dict], results: list[dict]) -> None:
+    """Run one job. Every scratch dir it made -- its HOME, its GITHUB_* files, runtime
+    shims -- is removed when it ends, however it ends, as GitHub discards a job's machine."""
+    mark = len(_scratch)
+    try:
+        _run_job(wf_name, wf, job_id, job, root, ctx, exempts, results)
+    finally:
+        discard_scratch(mark)
+
+
+def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
+             exempts: list[dict], results: list[dict]) -> None:
     def record(step: str, status: str, detail: str = "", secs: float = 0.0) -> None:
         results.append({"workflow": wf_name, "job": job_id, "step": step, "status": status,
                         "detail": detail, "seconds": round(secs, 1)})
     ctx.job_failed = False
+    ctx.port_map = {}
     whole = exemption_entry(exempts, wf_name, job_id, "*")
     if whole:
         steps = [(st, str(st.get("name") or st.get("uses") or "")) for st in job.get("steps") or []]
@@ -761,6 +1191,7 @@ def run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx
     except Unrunnable as exc:
         drop_copy(browser_copy)
         return record("*", "FAIL", f"cannot run locally: {exc}")
+    env.update(remap_env(env, ctx.port_map))
     ctx.step_groups = []
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)
@@ -838,6 +1269,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
         try:
             if not ctx.condition(step.get("if")):
                 record_step(name, "SKIP-filter", "an earlier step failed" if ctx.job_failed else f"if: {step.get('if')}")
+            elif str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
+                status, detail = emulate_artifact_step(step, wf_name, root, ctx)
+                record_step(name, status, detail, time.time() - start)
             elif step.get("uses"):
                 warn = check_runtime(step, ctx, env)
                 if not is_setup(step):
@@ -885,6 +1319,17 @@ def disk_floor_problem(paths: list[Path]) -> str | None:
 
 
 def main() -> int:
+    install_signal_handlers()
+    try:
+        # Before the disk floor: when stale scratch is what put free space under it, the
+        # floor alone would refuse every run and the space would never come back.
+        sweep_at_start()
+        return _main()
+    finally:
+        discard_scratch()
+
+
+def _main() -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     # Before the lock: a refusal must not first wait out another mirror's run (RA-7876).
     # It writes a report like every other exit, with a verdict of its own, so the gate

@@ -107,7 +107,7 @@ End with: `Handoff complete. Next safe action: <one sentence>.`
 A handoff IS this estate's compaction: the next session gets it instead of the transcript, so
 anything missing here is forgotten. Be complete on these six even at the cost of length, and keep
 everything else short. Adopted 23/09/2026 from Anthropic's compaction-summary guidance — see
-`rules/anthropic-prompting-adoption.md`.
+`skills/context-cockpit/references/anthropic-adoption-20260923.md`.
 
 1. **Difficulties that came up**, and how each was handled or resolved.
 2. **Options raised, tried, or set aside** — including the ones rejected, and why.

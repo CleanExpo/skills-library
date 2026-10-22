@@ -4,7 +4,7 @@ This repo is the canonical Library for all Unite Group machines and agents: skil
 
 ## What lives where
 
-- `skills/index.md` — always-loaded router (≤60 lines): intent → canonical skill.
+- `skills/index.md` — on-demand intent router (concise descriptions): intent → canonical skill.
 - `skills/README.md` — full catalog, grouped by domain. Read on demand.
 - `skills/library/connections.md` — external systems registry: APIs, CLIs, MCP servers, where credentials live (never the credentials themselves). Read on demand.
 - `skills/<name>/SKILL.md` — one skill per dir, frontmatter (`name`, `description`) + body.
@@ -17,7 +17,7 @@ This repo is the canonical Library for all Unite Group machines and agents: skil
 | Claude Code (any machine) | Clone as `~/.claude` (fresh machine) or `git -C ~/.claude pull`. Skills auto-register from `skills/`. |
 | Codex / Cursor / other CLI agents | You are reading the entry point now. Route via `skills/index.md`, then read the matching `SKILL.md` before acting. Do not load more than the one skill you need. |
 | Cloud routines (CCR / scheduled agents) | Clone at startup: `git clone https://$GITHUB_TOKEN@github.com/CleanExpo/skills-library.git ~/.claude-library`, then read `skills/index.md`. Same pattern as composio-cloud-routine. |
-| Hermes / custom agents | Point the system prompt at the cloned repo path; inject only `skills/index.md` and fetch SKILL.md bodies on demand. |
+| Hermes / custom agents | Point the system prompt at the cloned repo path; read the relevant route from `skills/index.md` on demand, then fetch its SKILL.md body. |
 | Any other model | It's Markdown. Read `skills/index.md` first; follow links. |
 
 ## Rules (apply to every agent)

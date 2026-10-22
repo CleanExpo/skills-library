@@ -8,11 +8,10 @@ Two gaps, both found releasing Pi-Dev-Ops fix/mesh-fleet-security-invoker on the
 
 2. Python. A setup-python pin found no `.venv-py<version>` (only ever made by hand), fell
    back to a bare interpreter with none of the job's packages, and the job failed for want
-   of uvicorn. One hand-made venv shared by every job is also wrong: a job could pass on
-   packages another job installed. Each job now gets a cached venv keyed by the pin and by
-   its own pip install steps (the step text and every requirements file they read).
+   of uvicorn. A venv shared between jobs or runs is also wrong: a job could pass on packages
+   another job, or an older head, installed (review of e41a10ad). Each job now gets a new
+   venv, as a runner gives each job a fresh interpreter, and its installs always run.
 """
-import hashlib
 import os
 import signal
 import subprocess
@@ -108,8 +107,7 @@ def _job(*runs: str, pin: str = PIN) -> dict:
 class _Ctx:
     """The parts of mirror.Ctx these functions read."""
 
-    def __init__(self, cache: Path):
-        self.venv_cache = cache
+    def __init__(self):
         self.python_venv = None
 
     def sub(self, text):
@@ -124,108 +122,89 @@ def _interpreter_dir(tmp: Path) -> Path:
     return d
 
 
-class JobFingerprintTests(unittest.TestCase):
-    def test_it_follows_the_contents_of_a_requirements_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "req.lock").write_text("# v1\n")
-            job = _job("pip install --require-hashes -r req.lock")
-            first = mirror.job_python_installs(job, root, _Ctx(root))
-            (root / "req.lock").write_text("# v2\n")
-            self.assertNotEqual(first, mirror.job_python_installs(job, root, _Ctx(root)))
-
-    def test_jobs_installing_different_things_get_different_fingerprints(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            a = mirror.job_python_installs(_job('pip install "ruff==0.15.10"'), root, _Ctx(root))
-            b = mirror.job_python_installs(_job('pip install "pytest>=8"'), root, _Ctx(root))
-            self.assertNotEqual(a, b)
-
-    def test_steps_that_install_nothing_do_not_change_it(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            plain = mirror.job_python_installs(_job('pip install "ruff==0.15.10"'), root, _Ctx(root))
-            more = mirror.job_python_installs(
-                _job('pip install "ruff==0.15.10"', "ruff check ."), root, _Ctx(root))
-            self.assertEqual(plain, more)
-
-    def test_a_requirements_file_that_is_missing_is_named_not_skipped(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            with self.assertRaises(mirror.Unrunnable) as caught:
-                mirror.job_python_installs(_job("pip install -r nope.lock"), root, _Ctx(root))
-            self.assertIn("nope.lock", str(caught.exception))
+def _site_packages(venv: Path) -> Path:
+    return next((venv / "lib").glob("python*/site-packages"))
 
 
-class ManagedVenvTests(unittest.TestCase):
+class FreshVenvTests(unittest.TestCase):
     def _setup(self, tmp: Path, job: dict):
-        ctx = _Ctx(tmp / "cache")
+        ctx = _Ctx()
         env = {"PATH": f"{_interpreter_dir(tmp)}:/usr/bin:/bin", "GITHUB_WORKSPACE": str(tmp)}
-        note = mirror.check_runtime(job["steps"][0], ctx, env, job=job, root=tmp)
+        note = mirror.check_runtime(job["steps"][0], ctx, env)
         return ctx, env, note
 
-    def test_the_pin_gets_a_venv_of_its_own_first_on_path(self):
+    def test_the_pin_gets_a_real_venv_first_on_path_outside_the_repo(self):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
             ctx, env, note = self._setup(tmp, _job('pip install "x==1"'))
             self.assertIsNone(note)
             self.assertIsNotNone(ctx.python_venv)
-            self.assertTrue(str(ctx.python_venv).startswith(str(tmp / "cache")))
+            self.assertFalse(str(ctx.python_venv).startswith(str(tmp)))
             self.assertEqual(env["PATH"].split(":")[0], str(ctx.python_venv / "bin"))
             reports = subprocess.run([str(ctx.python_venv / "bin" / "python"), "-c",
                                       "import sys;print(sys.prefix != sys.base_prefix)"],
                                      capture_output=True, text=True)
             self.assertEqual(reports.stdout.strip(), "True")
 
-    def test_the_jobs_install_runs_until_it_has_succeeded_once(self):
+    def test_a_second_job_never_sees_what_the_first_installed(self):
+        # Review of e41a10ad, finding 2: a shared venv let job B import job A's package.
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
-            job = _job('pip install "x==1"')
-            ctx, _, _ = self._setup(tmp, job)
-            install = job["steps"][1]
-            self.assertTrue(mirror.needs_install(install, job, {}, tmp, ctx))
-            mirror.mark_python_installed(ctx)
-            self.assertFalse(mirror.needs_install(install, job, {}, tmp, ctx))
-
-    def test_a_changed_lockfile_selects_a_different_venv(self):
-        with tempfile.TemporaryDirectory() as t:
-            tmp = Path(t)
-            (tmp / "req.lock").write_text("# v1\n")
-            job = _job("pip install --require-hashes -r req.lock")
-            first, _, _ = self._setup(tmp, job)
-            (tmp / "req.lock").write_text("# v2\n")
+            first, _, _ = self._setup(tmp, _job("pip -q install leftover"))
+            (_site_packages(first.python_venv) / "leftover.py").write_text("")
             os.unlink(tmp / "interp" / f"python{PIN}")
             os.rmdir(tmp / "interp")
-            second, _, _ = self._setup(tmp, job)
+            second, _, _ = self._setup(tmp, _job("echo installs nothing"))
             self.assertNotEqual(first.python_venv, second.python_venv)
+            self.assertFalse((_site_packages(second.python_venv) / "leftover.py").exists())
+
+    def test_every_form_of_python_install_runs_in_a_fresh_venv(self):
+        # Review of e41a10ad, findings 1 and 2: an install the mirror skipped left the job
+        # on whatever an earlier run had installed. In a fresh venv every install runs.
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            forms = ["pip install -r req.txt", "pip -q install x",
+                     "python -m pip --disable-pip-version-check install x",
+                     "python -m pip  install x", "pip install .", "uv pip sync req.txt",
+                     "poetry install"]
+            job = _job(*forms)
+            ctx, _, _ = self._setup(tmp, job)
+            for step in job["steps"][1:]:
+                self.assertTrue(mirror.needs_install(step, job, {}, tmp, ctx), step["run"])
+
+    def test_without_a_job_venv_a_pip_step_keeps_the_old_rule(self):
+        with tempfile.TemporaryDirectory() as t:
+            step = {"run": "pip install x"}
+            self.assertFalse(mirror.needs_install(step, {}, {}, Path(t), _Ctx()))
 
     def test_with_no_interpreter_for_the_pin_it_reports_instead_of_guessing(self):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
             job = _job('pip install "x==1"', pin="3.99")
-            ctx = _Ctx(tmp / "cache")
+            ctx = _Ctx()
             env = {"PATH": "/usr/bin:/bin", "GITHUB_WORKSPACE": str(tmp)}
-            note = mirror.check_runtime(job["steps"][0], ctx, env, job=job, root=tmp)
+            note = mirror.check_runtime(job["steps"][0], ctx, env)
             self.assertIn("pins Python 3.99; none installed", note)
             self.assertIsNone(ctx.python_venv)
             self.assertEqual(env["PATH"], "/usr/bin:/bin")
 
 
 class RunStepsTests(unittest.TestCase):
-    """The wiring: a job's own pip install runs inside its venv, once."""
+    """The wiring: a job's own pip install runs inside its own venv, on every run."""
 
-    def _run(self, root: Path, ctx, job: dict, interp: Path) -> list[tuple[str, str]]:
+    def _run(self, root: Path, job: dict, interp: Path) -> dict:
         files = {k: root / ".gh" / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
         files["GITHUB_ENV"].parent.mkdir(exist_ok=True)
         for f in files.values():
             f.write_text("")
         env = {"PATH": f"{interp}:/usr/bin:/bin", "HOME": str(root), "GITHUB_WORKSPACE": str(root)}
-        seen: list[tuple[str, str]] = []
+        seen: dict = {}
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
         mirror.run_steps("wf", {}, "job", job, root, ctx, [], env, files, 300,
-                         lambda name, status, detail="", secs=0.0: seen.append((name, status)))
+                         lambda name, status, detail="", secs=0.0: seen.__setitem__(name, status))
         return seen
 
-    def test_install_runs_in_the_venv_and_is_skipped_once_it_has_succeeded(self):
+    def test_install_runs_in_the_venv_on_every_run(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)
             subprocess.run(["git", "init", "-q", str(root)], check=True)
@@ -235,16 +214,10 @@ class RunStepsTests(unittest.TestCase):
                        "python -c \"import sys; sys.exit(0 if sys.prefix != sys.base_prefix else 4)\"")
             job["steps"][1]["name"] = "install"
             job["steps"][2]["name"] = "runs in the venv"
-            ctx = mirror.Ctx(root, "b", "h", "br", "main")
-            ctx.venv_cache = root / "cache"
-            first = dict(self._run(root, ctx, job, interp))
-            self.assertEqual(first["install"], "PASS")
-            self.assertEqual(first["runs in the venv"], "PASS")
-            ctx = mirror.Ctx(root, "b", "h", "br", "main")
-            ctx.venv_cache = root / "cache"
-            second = dict(self._run(root, ctx, job, interp))
-            self.assertEqual(second["install"], "SKIP-setup")
-            self.assertEqual(second["runs in the venv"], "PASS")
+            for _ in range(2):
+                seen = self._run(root, job, interp)
+                self.assertEqual(seen["install"], "PASS")
+                self.assertEqual(seen["runs in the venv"], "PASS")
 
 
 if __name__ == "__main__":

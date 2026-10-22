@@ -35,7 +35,6 @@ from __future__ import annotations
 import argparse
 import fcntl
 import glob
-import hashlib
 import json
 import os
 import re
@@ -118,19 +117,6 @@ def fast_scratch_root() -> str | None:
         return None
     root = FAST_VOLUME / "hot" / "ci-mirror-tmp"
     return str(root) if _creatable(root) else None
-
-
-def venv_cache_root() -> Path | None:
-    """Where per-job Python venvs are cached between runs, or None when there is nowhere
-    allowed (the Mac mini with its SSD unmounted: never its internal disk). Outside every
-    repository, so a cached venv can never make a worktree dirty."""
-    if os.path.ismount(FAST_VOLUME):
-        root = FAST_VOLUME / "hot" / "ci-mirror-venvs"
-        if _creatable(root):
-            return root
-    if is_mac_mini():
-        return None
-    return STATE / "venvs"
 
 
 def _creatable(root: Path) -> bool:
@@ -465,8 +451,7 @@ class Ctx:
         self.port_map: dict[int, int] = {}
         # Where upload-artifact puts files for this run's later download-artifact steps.
         self.artifact_store = Path(scratch_dir("ci-mirror-artifacts-"))
-        # Per-job Python venvs (check_runtime), and the one the current job is using.
-        self.venv_cache = venv_cache_root()
+        # The fresh Python venv the current job runs in (check_runtime), if it pins Python.
         self.python_venv: Path | None = None
 
     def lookup(self, name: str) -> str:
@@ -562,11 +547,9 @@ def repo_variables(root: Path) -> dict[str, str]:
 NODE_INSTALL = re.compile(r"\b(npm (ci|install)|pnpm (install|i)\b|yarn( install)?\b)")
 
 
-PIP_INSTALL = re.compile(r"\b(?:pip[\d.]*|uv pip) install\b")
-# Files a pip install reads its pins from. Their bytes key the venv, so a changed lockfile
-# selects a new one instead of reusing a venv built for the old pins.
-PIP_FILE_FLAG = re.compile(r"(?:^|\s)(?:-r|--requirement|-c|--constraint)(?:=|\s+)(\S+)")
-PYTHON_INSTALLED = ".ci-mirror-installed"
+# Any step that installs Python packages. Broad on purpose: a job's venv is fresh, so a
+# missed form leaves a package out and the job fails, as on a runner, never passes on a leftover.
+PYTHON_INSTALL = re.compile(r"\b(?:pip[\d.]*|uv|poetry|pdm|pipenv)\b")
 
 
 def step_dir(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> Path:
@@ -583,35 +566,14 @@ def step_dir(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> Path:
 
 def needs_install(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool:
     """A Node install step is skipped only when its directory already has node_modules;
-    otherwise every later step in that package fails with 'command not found'. A pip
-    install runs until the job's venv (check_runtime) has had every install succeed once."""
+    otherwise every later step in that package fails with 'command not found'. A Python
+    install always runs when the job has its own venv (check_runtime): that venv is new."""
     run = str(step.get("run", ""))
-    venv = getattr(ctx, "python_venv", None)
-    if venv is not None and PIP_INSTALL.search(run):
-        return not (venv / PYTHON_INSTALLED).exists()
+    if getattr(ctx, "python_venv", None) is not None and PYTHON_INSTALL.search(run):
+        return True
     if not NODE_INSTALL.search(run):
         return False
     return not (step_dir(step, job, wf, root, ctx) / "node_modules").is_dir()
-
-
-def job_python_installs(job: dict, root: Path, ctx: "Ctx", wf: dict | None = None) -> str:
-    """A digest of everything this job pip-installs: each install step's text and the bytes
-    of every requirements or constraints file it names. Two jobs share a venv only when
-    they would install exactly the same things, as two fresh runners would."""
-    digest = hashlib.sha256()
-    for step in job.get("steps") or []:
-        run = ctx.sub(str(step.get("run", "")))
-        if not PIP_INSTALL.search(run):
-            continue
-        digest.update(run.encode() + b"\0")
-        where = step_dir(step, job, wf or {}, root, ctx)
-        for name in PIP_FILE_FLAG.findall(run):
-            path = where / name.strip("'\"")
-            try:
-                digest.update(path.read_bytes() + b"\0")
-            except OSError as exc:
-                raise Unrunnable(f"this job installs from {name}, which cannot be read: {exc}")
-    return digest.hexdigest()
 
 
 def find_python(need: str, env: dict) -> str | None:
@@ -630,30 +592,16 @@ def find_python(need: str, env: dict) -> str | None:
     return None
 
 
-def job_venv(need: str, exe: str, job: dict, root: Path, ctx: "Ctx", wf: dict | None) -> Path:
-    """This job's cached venv for the pin, created on first use. Created in place (a venv
-    records its own path, so it cannot be built elsewhere and moved), under a lock so two
-    mirrors never build the same one at once."""
-    cache = Path(ctx.venv_cache)
-    cache.mkdir(parents=True, exist_ok=True)
-    venv = cache / f"py{need}-{job_python_installs(job, root, ctx, wf)[:20]}"
-    with open(f"{venv}.lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not (venv / "bin" / "python").exists():
-            shutil.rmtree(venv, ignore_errors=True)  # a build a dead run left half-made
-            made = subprocess.run([exe, "-m", "venv", str(venv)], capture_output=True, text=True)
-            if made.returncode != 0:
-                shutil.rmtree(venv, ignore_errors=True)
-                raise Unrunnable(f"could not create a Python {need} venv with {exe}: "
-                                 f"{(made.stderr or made.stdout).strip()[-300:]}")
+def fresh_venv(need: str, exe: str) -> Path:
+    """A new, empty venv for one job, as a runner gives each job a fresh interpreter. Made
+    in a scratch dir, so it is never inside a repository, never reused by another job or
+    run, and removed with the rest of the run's scratch."""
+    venv = Path(scratch_dir(f"ci-mirror-venv-py{need}-")) / "venv"
+    made = subprocess.run([exe, "-m", "venv", str(venv)], capture_output=True, text=True)
+    if made.returncode != 0:
+        raise Unrunnable(f"could not create a Python {need} venv with {exe}: "
+                         f"{(made.stderr or made.stdout).strip()[-300:]}")
     return venv
-
-
-def mark_python_installed(ctx: "Ctx") -> None:
-    """Every pip install in the job succeeded into its venv; later runs reuse it."""
-    venv = getattr(ctx, "python_venv", None)
-    if venv is not None:
-        (venv / PYTHON_INSTALLED).touch()
 
 
 def load_exemptions(root: Path) -> list[dict]:
@@ -761,8 +709,7 @@ def _reports(exe: Path, need: str, env: dict) -> bool:
     return got.returncode == 0 and _version_matches(got_v, need)
 
 
-def check_runtime(step: dict, ctx: Ctx, env: dict, job: dict | None = None,
-                  root: Path | None = None, wf: dict | None = None) -> str | None:
+def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
     """Put the pinned runtime first on PATH when installed. Returns a WARN note when it is not:
     the step then runs on the runtime this machine has, and the report says so."""
     uses = str(step.get("uses", "")).split("@")[0]
@@ -778,10 +725,10 @@ def check_runtime(step: dict, ctx: Ctx, env: dict, job: dict | None = None,
     if uses == "actions/setup-python" and want.get("python-version"):
         need = str(ctx.sub(want["python-version"])).strip().rstrip(".x")
         # A runner gives each job a fresh interpreter that holds only what the job itself
-        # installs, so each job gets a venv of its own, keyed by the pin and its installs.
+        # installs, so each job gets a new venv of its own.
         exe = find_python(need, env) if need else None
-        if job is not None and root is not None and getattr(ctx, "venv_cache", None) and exe:
-            ctx.python_venv = job_venv(need, exe, job, root, ctx, wf)
+        if exe:
+            ctx.python_venv = fresh_venv(need, exe)
             env["PATH"] = f"{ctx.python_venv / 'bin'}:{env['PATH']}"
             env["VIRTUAL_ENV"] = str(ctx.python_venv)
             return None
@@ -1360,10 +1307,6 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
     ctx.job_failed = False
     ctx.python_venv = None
-    # The job's venv counts as installed only once every pip install in it has passed.
-    pip_steps = [i for i, s in enumerate(job.get("steps") or [])
-                 if PIP_INSTALL.search(str(s.get("run", "")))]
-    pip_passed: set[int] = set()
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True
@@ -1388,7 +1331,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 status, detail = emulate_artifact_step(step, wf_name, root, ctx)
                 record_step(name, status, detail, time.time() - start)
             elif step.get("uses"):
-                warn = check_runtime(step, ctx, env, job=job, root=root, wf=wf)
+                warn = check_runtime(step, ctx, env)
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
@@ -1397,10 +1340,6 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             else:
                 status, detail = run_step(step, job, wf, root, ctx, env, files, timeout_s)
                 record_step(name, status, detail, time.time() - start)
-                if i in pip_steps and status == "PASS":
-                    pip_passed.add(i)
-                    if pip_passed == set(pip_steps):
-                        mark_python_installed(ctx)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
                     subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"], cwd=root,
                                    capture_output=True, text=True)

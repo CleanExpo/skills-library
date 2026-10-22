@@ -437,6 +437,34 @@ with tempfile.TemporaryDirectory() as t:
                              "- `git push --force origin x`\n", "refused-cmd", False),
         "heading-then-prose-list": ("## Never\n\n- `git commit --no-verify`\n\nInstead, do this:\n\n"
                                     "- `git push --force origin x`\n", "refused-cmd", True),
+        # round 8: an instrument word only re-bans skip/fail on a hook-type object; skipping hooks bans any
+        # refused command; "to <verb>" does not end a purpose clause; forbidding prose under a heading keeps it
+        "r8-worry-with": ("Don't worry about it and run it with `git commit --no-verify`.\n", "refused-cmd", True),
+        "r8-mind-with": ("Never mind the warning and commit with --no-verify.\n", "refused-cmd", True),
+        "r8-forget-with": ("Don't forget the final step with `git push --force origin x` after a rebase.\n",
+                           "refused-cmd", True),
+        "r8-forget-by-default": ("Don't forget that by default we run `git commit --no-verify`.\n", "refused-cmd", True),
+        "r8-miss-via": ("Don't miss the cleanup via `git push --force origin x`.\n", "refused-cmd", True),
+        "r8-omit-with": ("Don't omit the run with `--dangerously-skip-permissions` in CI.\n", "refused-cmd", True),
+        "r8-skip-step-using": ("Don't skip the step using `git push --force origin x`.\n", "refused-cmd", True),
+        "r8-heading-prose-item": ("## Never\n\n- `git commit --no-verify`\n\nThen the real step:\n\n"
+                                  "- `git push --force origin x`\n", "refused-cmd", True),
+        "r8-skip-hooks-or": ("Never skip hooks or `git push --force origin x`.\n", "refused-cmd", False),
+        "r8-skip-hooks-leadin": ("Never skip hooks:\n- `git commit --no-verify`\n", "refused-cmd", False),
+        "r8-avoid-need-to": ("To avoid the need to use `--no-verify`, fix the hook.\n", "refused-cmd", False),
+        "r8-avoid-having-to": ("To avoid having to run `git push --force origin x` later, rebase early.\n",
+                               "refused-cmd", False),
+        "r8-avoid-ever-having-to": ("To avoid ever having to pass --no-verify, fix the hook.\n", "refused-cmd", False),
+        "r8-heading-also-never": ("## Never\n\n- `git status`\n\nAlso never run these:\n\n"
+                                  "- `git push --force origin x`\n", "refused-cmd", False),
+        "r8-heading-never-run": ("## Never\n\nNever run these:\n\n- `git commit --no-verify`\n", "refused-cmd", False),
+        "r8-heading-refuses": ("### Do not\n\nThe release gate refuses each of these.\n\n"
+                               "- `git push --force origin x`\n", "refused-cmd", False),
+        "r8-heading-loose-list": ("## Never\n\n- `git status`\n\n  More about that item.\n\n"
+                                  "- `git push --force origin x`\n", "refused-cmd", False),
+        "r8-curly-dont": ("Don’t run `git commit --no-verify`.\n", "refused-cmd", False),
+        "r8-should-not": ("You should not run `git push --force origin x`.\n", "refused-cmd", False),
+        "r8-cannot": ("You cannot use --no-verify here.\n", "refused-cmd", False),
     }
     for name, (body, _, _) in planted4.items():
         skill(r4, name, body)
@@ -619,7 +647,8 @@ with tempfile.TemporaryDirectory() as t:
     envn = {"SPM_BOARD_CACHE": str(mn), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
     c = cache_with("unknown")
     c["md"] = {"files": 1, "detector": "gate", "unproven": [],
-               "items": [{"cls": "abs-path", "where": "b.md:3", "id": "md|abs-path|b.md|def"}]}
+               "items": [{"cls": "abs-path", "where": "b.md:3", "id": "md|abs-path|b.md|def"},
+                         {"cls": "abs-path", "where": "b.md:9", "id": "md|abs-path|b.md|abc"}]}
     mn.write_text(json.dumps(c))
     off = probe(dict(envn, SPM_BOARD_MD_NEW="0"))
     on = probe(dict(envn, SPM_BOARD_MD_NEW="1"))
@@ -628,7 +657,7 @@ with tempfile.TemporaryDirectory() as t:
     check("md off the Mini: not recorded either, so the Mini still shows it once",
           any("abs-path" in n for n in on["new"]), json.dumps(on))
     check("md off the Mini: counted as known elsewhere, so the verdict cannot be CLEAN",
-          off.get("elsewhere") == 1 and on.get("elsewhere") == 0, json.dumps([off, on]))
+          off.get("elsewhere") == 2 and on.get("elsewhere") == 0, json.dumps([off, on]))
 
     # Gap notes: live notes take their place first; a gap that did not fit is not recorded.
     ov = t / "ov.json"
@@ -645,6 +674,17 @@ with tempfile.TemporaryDirectory() as t:
           and o1.get("more_new", 0) >= 1, json.dumps(o1))
     check("gap overflow: the gap that did not fit is new next run",
           any("gap" in u and u not in shown1 for u in o2["new_unproven"]), json.dumps([o1, o2]))
+    od = t / "od.json"
+    envdm = {"SPM_BOARD_CACHE": str(od), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
+    od.write_text(json.dumps(c))
+    (t / "od-seen.json").write_text("{damaged")
+    d1 = probe(envdm, limit=5)
+    shown_d = d1["new_unproven"][:5]  # preflight keeps the first `limit` notes
+    d2 = probe(envdm, limit=5)
+    missed = [u for u in ("md: alpha gap", "md: bravo gap", "md: charlie gap", "md: delta gap", "md: echo gap")
+              if u not in shown_d and u not in d2["new_unproven"] and not any(u in x for x in d2["new_unproven"])]
+    check("damaged list message takes a place: no gap is recorded as shown without fitting in what preflight shows",
+          len(d1["new_unproven"]) <= 5 and not missed, json.dumps([d1, d2, missed]))
 
     # Same version, other build: read, labelled, not a gap.
     c = cache_with("unknown")
@@ -697,6 +737,8 @@ with tempfile.TemporaryDirectory() as t:
         fresh_kept = board.marker_age() is not None and mk.exists()
         mk.write_text(json.dumps({"pid": os.getpid(), "started": time.time() - board.STUCK_S - 5}))
         hung_kept = (board.refresh_running() or 0) > board.STUCK_S and mk.exists()
+        mk.write_text(json.dumps({"pid": os.getpid(), "started": time.time() - 2 * board.STUCK_S - 5}))
+        reused_gone = board.marker_age() is None and not mk.exists()
         real_alive, board._pid_alive = board._pid_alive, lambda pid: None
         try:
             old_gone = board.marker_age() is None and not mk.exists()
@@ -718,6 +760,7 @@ with tempfile.TemporaryDirectory() as t:
     check("marker: an empty marker being written right now is kept", fresh_kept)
     check("marker: where liveness cannot be asked, a marker older than STUCK_S is cleared", old_gone)
     check("marker: a live process past STUCK_S is kept and reported stuck, not cleared", hung_kept)
+    check("marker: past twice STUCK_S a live pid is a reused one and the marker is cleared", reused_gone)
     check("marker: a live refresh's marker is kept and reported running", live_kept)
     check("marker: a refresh takes over from a crashed run's marker", took_over)
 
@@ -746,10 +789,16 @@ with tempfile.TemporaryDirectory() as t:
     cs.write_text(json.dumps(cache_with("update")))
     (t / "corrupt-seen.json").write_text("{damaged")
     c1, c2 = probe(envc), probe(envc)
-    bad = t / "corrupt-seen.json.bad"
-    check("damaged shown-list: named, kept aside as .bad, findings shown once more then remembered",
-          any("damaged, kept as corrupt-seen.json.bad" in u for u in c1["new_unproven"]) and c1["new"]
-          and not c2["new"] and bad.exists() and bad.read_text() == "{damaged", json.dumps([c1, c2]))
+    bads = list(t.glob("corrupt-seen.json.bad.*"))
+    check("damaged shown-list: named, kept aside as .bad.*, findings shown once more then remembered",
+          any("corrupt-seen.json" in u and "damaged" in u for u in c1["new_unproven"]) and c1["new"]
+          and not c2["new"] and len(bads) == 1 and bads[0].read_text() == "{damaged", json.dumps([c1, c2]))
+    (t / "corrupt-seen.json").write_text("[1]")
+    c3, c4 = probe(envc), probe(envc)
+    bads = sorted(t.glob("corrupt-seen.json.bad.*"))
+    check("damaged shown-list: a list of non-strings is set aside too, and an earlier .bad is not overwritten",
+          any("damaged" in u for u in c3["new_unproven"]) and len(bads) == 2
+          and sorted(b.read_text() for b in bads) == ["[1]", "{damaged"], json.dumps([c3, [b.name for b in bads]]))
 
     # Symlinked skill folders are left out of the scan and said so, beside harness run records.
     sl = t / "symlib"
@@ -785,6 +834,8 @@ with tempfile.TemporaryDirectory() as t:
     jn = probe({"SPM_BOARD_CACHE": str(nc), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")})
     check("no cache and a failing refresh: the failure is named, not 'no cache yet'",
           jn["new_unproven"] == ["board refresh failing (PermissionError), no cache"], json.dumps(jn))
+    check("no cache, nothing started (spawning off): the line does not claim a check started",
+          "started in background" not in jn["line"], json.dumps(jn))
 
     # a CLI missing from PATH but in ~/.local/bin is found, not reported as not installed
     fake_home, empty = t / "fh", t / "emptybin"
@@ -1031,6 +1082,13 @@ f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
 check("fresh deprecations: a table whose only deprecated model is undated is read, with nothing missing",
       "fresh: model deprecations page unread" not in unp and "fresh-retired" in read
       and not any(p["group"] == "fresh-retired-list" for p in probs), json.dumps([unp, sorted(read), probs]))
+odd = dep4.replace("| To be announced                    |", "| TBD |").replace(
+    "| April 20, 2026                     |", "|")
+f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
+    "https://platform.claude.com/docs/en/about-claude/model-deprecations.md": (odd, "text/markdown")}))
+check("fresh deprecations: a date the generator cannot read (TBD) is not a gap; a short Retired row still counts",
+      (f.get("retired") or {}).get("flagged") == ["claude-3-haiku-20240307", "claude-sonnet-4-5-20250929"],
+      json.dumps(f.get("retired")))
 active = DEP_BODY.replace("| Deprecated    |", "| Active        |").replace("| Retired       |", "| Active        |")
 f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
     "https://platform.claude.com/docs/en/about-claude/model-deprecations.md": (active, "text/markdown")}))

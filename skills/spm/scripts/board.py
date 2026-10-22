@@ -98,12 +98,12 @@ RETRY_H = 1  # a reading with a transient gap is retried after this, not trusted
 REFRESH_DEADLINE_S = 240  # a whole refresh, network included; past it nothing is written
 STUCK_S = 600  # a refresh holding the lock longer than this is reported as stuck
 MARK_GRACE_S = 30  # an unreadable marker younger than this may be one being written right now
-GATE_REF = os.environ.get("SPM_BOARD_GATE_REF", "origin/main")  # the reviewed gate the detector must match
+GATE_REF = os.environ.get("SPM_BOARD_GATE_REF", "refs/remotes/origin/main")  # the reviewed gate the detector must match
 UA = {"User-Agent": "spm-board/3"}
 NOT_HERE = "home: canonical clone not on this host"  # structural, not transient: no hourly retry
 # Gaps a retry within the hour cannot close (nothing on the network changes them). Only the
 # others (fetch failures, unread pages, crashes) shorten the next retry to RETRY_H.
-LASTING = (NOT_HERE, "retired-models list missing", "HOMES.json unreadable", "folders unreadable", "files unreadable",
+LASTING = (NOT_HERE, "not found on PATH", "retired-models list missing", "HOMES.json unreadable", "folders unreadable", "files unreadable",
            "no Markdown found", "md: fallback", "home: origin not fetched")
 
 
@@ -307,13 +307,24 @@ def cursor_news(body):
     return {"version": "v" + m.group(1), "sections": subs} if subs else None
 
 
-UNDATED = re.compile(r"\s*(?:to be announced|tba|not sooner than|at (?:the )?earliest|n/a)", re.I)
+def dated(text):
+    """Whether scripts/fetch-retired-models.py can read this retirement date (its parse_date
+    formats). A date it cannot read ("To be announced", "TBD", "Q2 2027", empty) never reaches the
+    list, so a deprecated model with one is not a gap the list could fill."""
+    import datetime as _dt
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%Y-%m-%d"):
+        try:
+            _dt.datetime.strptime(text.strip().replace("Sept ", "Sep "), fmt)
+            return True
+        except ValueError:
+            pass
+    return False
 
 
 def deprecation_rows(body):
     """[(model id, state, retirement date)] from the pipe table whose header names 'API model name'
-    and 'Current state'; the date is '' when the table has no retirement-date column. Empty when no
-    such table."""
+    and 'Current state'; the date is None when the table has no retirement-date column. Empty when
+    no such table."""
     rows, cols = [], None
     for line in body.splitlines() + [""]:
         if not line.lstrip().startswith("|"):
@@ -330,9 +341,9 @@ def deprecation_rows(body):
             continue
         if not cols or all(re.fullmatch(r":?-+:?", c) for c in cells if c):
             continue
-        if len(cells) > max(c for c in cols if c is not None) and cells[cols[0]]:
+        if len(cells) > max(cols[0], cols[1]) and cells[cols[0]]:
             rows.append((cells[cols[0]], cells[cols[1]],
-                         cells[cols[2]] if cols[2] is not None and len(cells) > cols[2] else ""))
+                         None if cols[2] is None else (cells[cols[2]] if len(cells) > cols[2] else "")))
     return rows
 
 
@@ -417,7 +428,7 @@ def check_fresh():
     # A deprecated model whose retirement date is not set yet ("To be announced") still answers,
     # and scripts/fetch-retired-models.py leaves it out on purpose, so it is not a gap in the list.
     marked = [(i, s, r) for i, s, r in rows if s.lower().startswith(("retired", "deprecated"))]
-    flagged = sorted({i for i, s, r in marked if s.lower().startswith("retired") or not UNDATED.match(r)})
+    flagged = sorted({i for i, s, r in marked if s.lower().startswith("retired") or r is None or dated(r)})
     if not marked:
         notes.append("fresh: model deprecations page unread")
     else:
@@ -468,8 +479,9 @@ GITSUB_FALLBACK = re.compile(r"\$\([^)]*\b(?:git|gh)\b")
 SKIP_DIRS = {".trash", "synced", "tests", "test", "fixtures", "node_modules", "examples", "evals",
              ".git", ".venv", "venv", "__pycache__", "dist", "build"}
 # "no" only as a standalone word: the "no" inside a flag (`--no-edit`, `--no-session-persistence`) forbids nothing
-PROHIBITION = re.compile(r"\b(?:never|don't|do not|must not|forbidden|banned|not allowed|"
-                         r"without|avoid|instead of|blocks|denies)\b|(?<![\w-])no(?![\w-])", re.I)
+PROHIBITION = re.compile(r"\b(?:never|don['’]t|do not|must not|should not|shouldn['’]t|cannot|can['’]t|"
+                         r"forbidden|banned|not allowed|without|avoid|instead of|blocks|denies)\b"
+                         r"|(?<![\w-])no(?![\w-])", re.I)
 # these forbid only when they directly govern the match: same clause (no comma between) and at most three
 # words between -- "No `--no-verify`", "without `--force`", "The gate blocks `cat .env`" forbid;
 # "Without an upstream, run ...", "With no upstream yet, run ...", "Because the hook blocks it, run ..." do not
@@ -481,33 +493,34 @@ PAST_DEFECT = re.compile(r"\bhard-?coded\s*[`'\"]?$", re.I)
 # (whole words with their inflections only: "Never mindlessly run X" is still a ban)
 NOT_A_BAN = re.compile(r"\s+(?:skip|forget|omit|miss|hesitate|neglect|fail|worry|mind)(?:s|ped|ping|ting|ed|ing)?\b",
                        re.I)
-# ...except that skipping a hook or check is exactly what the hook-bypass flags do: "NEVER skip hooks
-# (--no-verify, --no-gpg-sign)" forbids the flag, while "Don't forget to pass --no-verify" requires it
+# ...except that skipping a hook or check is what every refused command does, so it is a ban on its own:
+# "NEVER skip hooks (--no-verify)", "Never skip hooks or `git push --force`", "Never skip hooks:"
 SKIP_HOOKS = re.compile(r"\s+(?:skip|bypass|disable)(?:s|ped|ping|d|ed|ing)?\s+(?:(?:the|any|all|your|git|"
                         r"pre-commit|commit|pre-push)\s+)*(?:hooks?|checks?|verifications?|gates?)\b", re.I)
-HOOK_BYPASS = re.compile(r"--no-verify(?![\w-])|--no-gpg-sign(?![\w-])|\bgit(?:\s+-[Cc]\s+\S+)*\s+commit\b")
-# ...and a skip/fail done WITH something names that something as the forbidden means: "Never skip CI by
-# passing --no-verify", "Do not fail open with `git push --force`", "Never skip the gate with any of these:"
-# (not after an infinitive: "Don't hesitate to run it with care" is still no ban)
-INSTRUMENT = re.compile(r"\b(?:with|by|via|using|passing)\b", re.I)
+# ...and a skip/fail done WITH something names that something as the forbidden means, but only when the
+# instrument attaches to skip/fail itself and its object (if any) is a hook/check/gate/CI: "Never skip CI by
+# passing --no-verify", "Do not fail open with `git push --force`". "Don't skip the step using X",
+# "Don't forget the step with X" and "Don't worry and run it with X" stay requirements.
+INSTRUMENT = re.compile(r"(?:\s+(?:the|any|all|your|git|pre-commit|commit|pre-push|open|closed))*"
+                        r"(?:\s+(?:hooks?|checks?|verifications?|gates?|ci|tests?))?\s+(?:with|by|via|using|passing)\b",
+                        re.I)
 
 
-def released_ban(s, pos, end, match_at=None):
+def released_ban(s, pos, end):
     """True when the forbidding word ending at `pos` only negates a requirement or an idiom (NOT_A_BAN), and
-    the text up to `end` does not turn it back into a ban (an instrument, or skipping hooks via their flag)."""
-    if not NOT_A_BAN.match(s, pos):
+    nothing before `end` turns it back into a ban (skipping hooks, or skip/fail with an instrument)."""
+    m = NOT_A_BAN.match(s, pos)
+    if not m or SKIP_HOOKS.match(s, pos):
         return False
-    tail = s[pos:end]
-    m = INSTRUMENT.search(tail)
-    if m and "," not in tail[:m.start()] and not re.search(r"\bto\b", tail[:m.start()], re.I):
-        return False
-    return not (match_at is not None and SKIP_HOOKS.match(s, pos) and HOOK_BYPASS.match(s, match_at))
+    verb = m.group(0).strip().lower()
+    return not (verb.startswith(("skip", "fail")) and INSTRUMENT.match(s[:end], m.end()))
 
 
 # "To avoid conflicts run X": a purpose clause, "avoid" governs the conflicts, not X -- but only when the
 # purpose clause has ended (a comma or a verb) before X: "To avoid `git push --force` mistakes, check the
 # branch" and "In order to avoid --no-verify, fix the hook" forbid
 PURPOSE = re.compile(r"\s*(?:in\s+order\s+)?to\s+", re.I)
+# (a verb right after "to" -- "the need to use", "having to run" -- is still inside the purpose clause)
 PURPOSE_END = re.compile(r",|\b(?:run|use|pass|add|call|execute|invoke|try|prefer|type|then|just)\b", re.I)
 SENTENCE_END = re.compile(r"[.;:!?](?:\s|$)|\s—\s")
 SHELL_FENCES = {"bash", "sh", "zsh", "shell", "console", "shell-session", "terminal"}
@@ -527,9 +540,11 @@ def forbidden_before(line, start):
         clause = frag[frag.rfind(",", 0, w.start()) + 1:w.start()]
         if CONDITIONAL.search(clause):
             continue
-        if released_ban(line, cut + w.end(), start, start):
+        if released_ban(line, cut + w.end(), start):
             continue
-        if w.group(0).lower() == "avoid" and PURPOSE.fullmatch(clause) and PURPOSE_END.search(frag[w.end():]):
+        rest = frag[w.end():]
+        if w.group(0).lower() == "avoid" and PURPOSE.fullmatch(clause) and any(
+                not re.search(r"\bto\s+$", rest[:e.start()], re.I) for e in PURPOSE_END.finditer(rest)):
             continue
         if WEAK_PROHIBITION.fullmatch(w.group(0)):
             between = frag[w.end():]
@@ -546,13 +561,17 @@ PROHIBITION_AFTER = re.compile(r"\b(?:forbidden|refused?|banned|prohibited|block
 CONDITIONAL = re.compile(r"\b(?:if|when|whenever|unless|until|once)\b", re.I)
 # "Never do any of these:" / "Do not:" / "Forbidden:" -- every list item that follows forbids.
 # "refused" is not a lead-in word: "To recover from a refused push:" introduces steps to run.
-LEAD_IN = re.compile(r"\b(?:never|don't|do not|must not|forbidden|banned|prohibited|not allowed)\b", re.I)
+LEAD_IN = re.compile(r"\b(?:never|don['’]t|do not|must not|should not|shouldn['’]t|cannot|can['’]t|"
+                     r"forbidden|banned|prohibited|not allowed)\b", re.I)
+# under a forbidding heading, prose that itself forbids ("Also never run these:", "The release gate refuses
+# each of these.") keeps the items after it forbidden; other prose ("Instead, do this:") ends them
+FORBIDS = re.compile(r"\b(?:refuse[sd]?|rejects?|blocks|forbids|prohibits)\b", re.I)
 # a lead-in that tells the reader to act BEFORE its forbidding phrase ("Run these in order and never skip
 # one:") is not forbidding; action words the phrase governs ("Do not follow these steps:", "Never run or
 # do these:") are part of the prohibition
 IMPERATIVE = re.compile(r"\b(?:run|do|steps?|follow)\b", re.I)
 # a heading made only of a forbidding phrase ("## Never", "### Do not") forbids every list item under it
-FORBID_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(?:never|don't|do not|must not|forbidden|banned|prohibited|"
+FORBID_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(?:never|don['’]t|do not|must not|forbidden|banned|prohibited|"
                             r"not allowed)\s*:?\s*#*\s*$", re.I)
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s")
 LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
@@ -579,12 +598,13 @@ class ForbidLists:
     """Tracks, line by line, whether a list item sits under a forbidding lead-in. A heading lead-in
     ("## Never") holds until the next heading; a colon lead-in ("Never do any of these:") holds for the
     list right after it (blank lines allowed before its first item) and ends at a blank or plain line.
-    Indented continuation lines of an item keep the list going and share the item's status.
+    Indented continuation lines of an item (also after a blank line, as in a loose list) keep the list going
+    and share the item's status. Under a forbidding heading, prose that itself forbids keeps the heading's hold.
     Call step() only for lines outside code fences (a `# comment` in a fence is not a heading); call fence()
     for the line that opens one."""
 
     def __init__(self):
-        self.mode, self.in_item, self.clean = None, False, False
+        self.mode, self.in_item, self.clean, self.item_open = None, False, False, False
 
     def fence(self, line):
         """Whether a code block opening on `line` is forbidden: directly under a forbidding heading (only blank
@@ -601,7 +621,7 @@ class ForbidLists:
     def step(self, line):
         """Returns True when `line` is (part of) a forbidden list item."""
         is_item = bool(LIST_ITEM.match(line))
-        is_cont = (not is_item and self.in_item and line[:1].isspace() and bool(line.strip())
+        is_cont = (not is_item and self.item_open and line[:1].isspace() and bool(line.strip())
                    and not HEADING.match(line))
         part = is_item or is_cont
         # under a forbidding heading, a plain prose line ("Instead, do this:") ends the forbidden list
@@ -610,7 +630,8 @@ class ForbidLists:
             self.mode = "heading" if FORBID_HEADING.match(line) else None
             self.clean = True
         elif self.mode == "heading":
-            self.clean = self.clean and (part or not line.strip())
+            forbids = forbidding_lead_in(line) or (bool(FORBIDS.search(line)) and not CONDITIONAL.search(line))
+            self.clean = (self.clean and (part or not line.strip())) or (not part and forbids)
         elif forbidding_lead_in(line):
             self.mode = "pending"
         elif self.mode == "pending":
@@ -618,6 +639,7 @@ class ForbidLists:
         elif self.mode == "list" and not part:
             self.mode = None
         self.in_item = part
+        self.item_open = part or (self.item_open and not line.strip())
         return forbidden
 
 
@@ -967,8 +989,8 @@ def marker_age():
         if age < MARK_GRACE_S:
             return age
     alive = _pid_alive(pid) if pid is not None else False
-    if alive or (alive is None and age <= STUCK_S):
-        return age  # running, or hung (reported stuck past STUCK_S, never cleared under it)
+    if (alive and age <= 2 * STUCK_S) or (alive is None and age <= STUCK_S):
+        return age  # running, or hung: reported stuck past STUCK_S; past 2x it the pid was reused
     drop_stale_marker(st)
     return None
 
@@ -1055,14 +1077,16 @@ def refresh_running():
 
 
 def spawn_refresh():
+    """True when a background refresh was started now."""
     if os.environ.get("SPM_BOARD_NO_SPAWN") == "1" or refresh_running() is not None:
-        return
+        return False
     try:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "refresh"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
     except OSError:
-        pass
+        return False
 
 
 # ---------- findings ----------
@@ -1120,7 +1144,7 @@ def findings(d):
         parts = []
         for n, t in f.get("tools", {}).items():
             st = t.get("status")
-            if st in ("update", "current", "ahead", "absent", "build-differs"):
+            if st in ("update", "current", "ahead", "build-differs"):
                 read.add(f"fresh-{n}")
             if st == "update":
                 parts.append(f"{n} {t['installed']}→{t['latest']}")
@@ -1130,7 +1154,8 @@ def findings(d):
             elif st in ("current", "ahead"):
                 parts.append(f"{n} {t['installed']} {'ok' if st == 'current' else 'ahead of latest'}")
             elif st == "absent":
-                parts.append(f"{n} not installed")
+                parts.append(f"{n} not found")
+                unproven.append(f"fresh: {n} not found on PATH or in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin")
             elif st == "build-differs":
                 parts.append(f"{n} {t['installed']} (same version, build differs from {t['latest']})")
             else:
@@ -1275,7 +1300,7 @@ def probe_json(limit=5):
     try:
         d = load_cache()
     except (OSError, ValueError):
-        spawn_refresh()
+        started = spawn_refresh()
         note = "board no cache yet"
         try:
             last = json.loads(LAST.read_text())
@@ -1283,7 +1308,8 @@ def probe_json(limit=5):
                 note = f"board refresh failing ({last.get('outcome')}), no cache"
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-        return ({"line": "board: check started in background", "new": [], "more_new": 0,
+        line = "board: check started in background" if started else "board: no cache yet, no check started now"
+        return ({"line": line, "new": [], "more_new": 0,
                  "new_unproven": [note], "known": 0, "known_unproven": 0}, None)
     lines, problems, unproven, read, _ = findings(d)
     now = time.time()
@@ -1306,7 +1332,7 @@ def probe_json(limit=5):
     seen_bad = seen_damaged = False
     try:
         raw = json.loads(SEEN.read_text())
-        if not isinstance(raw, list) or not all(isinstance(k, str) for k in raw):
+        if not seen_shape_ok(raw):
             raise ValueError("shown-list shape")
         prior = set(raw)
     except FileNotFoundError:
@@ -1370,28 +1396,34 @@ def probe_json(limit=5):
     ukeys = {note_key(u): u for u in live_notes + [u for u in unproven if u not in live_notes]}
     fresh_u = [k for k in ukeys if k not in prior]
     known_u = len(ukeys) - len(fresh_u)
-    new_unproven = [ukeys[k] for k in fresh_u[:limit]]
-    more += max(0, len(fresh_u) - limit)
-    seen |= {k for k in ukeys if k in prior} | set(fresh_u[:limit]) | shown
+    room = max(0, limit - (1 if seen_bad or seen_damaged else 0))  # preflight shows `limit` notes in all
+    new_unproven = [ukeys[k] for k in fresh_u[:room]]
+    more += max(0, len(fresh_u) - room)
+    seen |= {k for k in ukeys if k in prior} | set(fresh_u[:room]) | shown
     if seen_bad:
         new_unproven.insert(0, f"board shown-list unreadable ({SEEN})")
     elif seen_damaged:
-        new_unproven.insert(0, f"board shown-list damaged, kept as {SEEN.name}.bad, starting a new one")
+        new_unproven.insert(0, f"board shown-list damaged ({SEEN}): the next recorded run sets it aside "
+                               f"as {SEEN.name}.bad.* and starts a new one")
     return ({"line": f"board ({age_h:.0f}h ago): " + " | ".join(lines), "new": new_texts,
              "more_new": more, "new_unproven": new_unproven, "known": known,
              "known_unproven": known_u, "elsewhere": elsewhere}, None if seen_bad else seen)
 
 
+def seen_shape_ok(raw):
+    return isinstance(raw, list) and all(isinstance(k, str) for k in raw)
+
+
 def save_seen(seen):
     SEEN.parent.mkdir(parents=True, exist_ok=True)
     try:
-        ok = isinstance(json.loads(SEEN.read_text()), list)
+        ok = seen_shape_ok(json.loads(SEEN.read_text()))
     except FileNotFoundError:
         ok = True
     except (OSError, ValueError):
         ok = False
-    if not ok:
-        os.replace(SEEN, SEEN.with_name(SEEN.name + ".bad"))  # kept for a look, never silently lost
+    if not ok:  # kept for a look under its own name, never silently lost or overwritten
+        os.replace(SEEN, SEEN.with_name(f"{SEEN.name}.bad.{int(time.time())}.{os.getpid()}"))
     tmp = SEEN.with_name(f"{SEEN.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(sorted(seen)))
     tmp.replace(SEEN)

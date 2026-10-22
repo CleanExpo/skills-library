@@ -12,7 +12,7 @@
 - [Verification](#verification)
 
 
-Shared marketing capability for every project under `~/Pi-CEO/`. 10 skills authored once in Pi-Dev-Ops, available globally via symlinks, callable from any project (Synthex, Pi-SEO, RestoreAssist, future repos) with that project's own API keys. Composes with the **Remotion Skills Package** for any video deliverable.
+Shared marketing capability for every project under `/Users/phill-mac/Pi-CEO/`. 10 skills authored once in Pi-Dev-Ops, available globally via symlinks, callable from any project (Synthex, Pi-SEO, RestoreAssist, future repos) with that project's own API keys. Composes with the **Remotion Skills Package** for any video deliverable.
 
 ## How to invoke from any project
 

@@ -96,7 +96,7 @@ Then read CLAUDE.md, TODOS.md, and any existing architecture docs.
 **Design doc check** (finds the doc `/gs-office-hours` wrote):
 ```bash
 setopt +o nomatch 2>/dev/null || true  # zsh compat
-_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; { mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; } 2>/dev/null || _GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || : > "$_GS_RP.top"; [ -f "$_GS_RP.top" ] || { echo "GS_TMP_UNWRITABLE: could not write $_GS_RP.top, so nothing was looked up" >&2; exit 1; }
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; { mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; } 2>/dev/null || { [ -n "${TMPDIR:-}" ] && _GS_RP="$TMPDIR/gs-repo.$$"; }; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || : > "$_GS_RP.top" || { echo "GS_TMP_UNWRITABLE: could not write $_GS_RP.top, so nothing was looked up" >&2; exit 1; }
 git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || :
 read -r _REPOTOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"
 _GS_TOP=${_REPOTOP:-$PWD}; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}

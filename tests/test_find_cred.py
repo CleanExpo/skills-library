@@ -21,6 +21,22 @@ fc = importlib.util.module_from_spec(_SPEC)
 _LOADER.exec_module(fc)
 
 
+def test_cli_paths_belong_to_this_machine_not_one_user(tmp_path, monkeypatch):
+    # The Mini's user is phill-mac; a hardcoded /Users/phillmcgurk path hid two stores there.
+    on_path = tmp_path / "path"
+    on_path.mkdir()
+    (on_path / "gh").write_text("#!/bin/sh\n")
+    (on_path / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", str(on_path))
+    assert fc._tool("gh", home=tmp_path) == str(on_path / "gh")
+    home_bin = tmp_path / ".local/bin"
+    home_bin.mkdir(parents=True)
+    (home_bin / "op").write_text("#!/bin/sh\n")
+    (home_bin / "op").chmod(0o755)
+    assert fc._tool("op", home=tmp_path) == str(home_bin / "op")
+    assert fc._tool("no-such-cli", home=tmp_path) == str(home_bin / "no-such-cli")
+
+
 def test_aliases_resolve_to_the_real_vendor():
     assert fc.resolve("grok") == "xai"
     assert fc.resolve("GROK") == "xai"

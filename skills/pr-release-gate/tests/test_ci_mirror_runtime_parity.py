@@ -218,6 +218,24 @@ class FreshVenvTests(unittest.TestCase):
             self.assertEqual(len(used), 1)
             self.assertFalse(used[0].startswith(str(other)), used[0])
 
+    def test_a_pin_found_only_inside_another_venv_warns_and_drops_it(self):
+        # Review of cfbf43a6: the fallback read the unfiltered PATH and ran the job on
+        # the venv silently.
+        with tempfile.TemporaryDirectory() as t:
+            other = Path(t) / ".venv"
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(other)], check=True)
+            if not (other / "bin" / f"python{PIN}").exists():
+                os.symlink(other / "bin" / "python", other / "bin" / f"python{PIN}")
+            linked = Path(t) / "linked-bin"
+            os.symlink(other / "bin", linked)
+            for entry in (other / "bin", linked):
+                ctx = _Ctx()
+                env = {"PATH": f"{entry}:/bin", "GITHUB_WORKSPACE": t}
+                note = mirror.check_runtime(_job()["steps"][0], ctx, env)
+                self.assertIn("none installed", note or "", entry)
+                self.assertIsNone(ctx.python_venv)
+                self.assertEqual(env["PATH"], "/bin", entry)
+
     def test_without_a_job_venv_a_pip_step_keeps_the_old_rule(self):
         with tempfile.TemporaryDirectory() as t:
             step = {"run": "pip install x"}

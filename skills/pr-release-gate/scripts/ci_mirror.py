@@ -588,12 +588,13 @@ def find_python(need: str, env: dict) -> str | None:
     exe = shutil.which(f"python{need}", path=env.get("PATH", ""))
     if exe:
         return exe
-    exe = shutil.which("python3", path=env.get("PATH", ""))
-    if exe:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, env=env)
-        version = (out.stdout or out.stderr).split()[-1] if (out.stdout or out.stderr) else ""
-        if _version_matches(version, need):
-            return exe
+    for name in ("python3", "python"):
+        exe = shutil.which(name, path=env.get("PATH", ""))
+        if exe:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, env=env)
+            version = (out.stdout or out.stderr).split()[-1] if (out.stdout or out.stderr) else ""
+            if _version_matches(version, need):
+                return exe
     return None
 
 
@@ -602,7 +603,9 @@ def fresh_venv(need: str, exe: str) -> Path:
     in a scratch dir, so it is never inside a repository, never reused by another job or
     run, and removed with the rest of the run's scratch."""
     venv = Path(scratch_dir("ci-mirror-venv-")) / f"py{need}"
-    made = subprocess.run([exe, "-m", "venv", str(venv)], capture_output=True, text=True)
+    # TMPDIR inside the scratch dir: ensurepip on 3.9 leaves a cacert.pem in TMPDIR.
+    made = subprocess.run([exe, "-m", "venv", str(venv)], capture_output=True, text=True,
+                          env={**os.environ, "TMPDIR": str(venv.parent)})
     if made.returncode != 0:
         raise Unrunnable(f"could not create a Python {need} venv with {exe}: "
                          f"{(made.stderr or made.stdout).strip()[-300:]}")
@@ -675,13 +678,6 @@ def major(version: str) -> str:
 NODE_DIRS = [Path.home() / ".nvm" / "versions" / "node", Path.home() / ".local" / "share" / "node"]
 
 
-def _shim(target: Path, names: tuple[str, ...]) -> Path:
-    shim = Path(scratch_dir("ci-mirror-rt-"))
-    for n in names:
-        (shim / n).symlink_to(target)
-    return shim
-
-
 def _version_of(binary: str, env: dict) -> subprocess.CompletedProcess:
     """`<binary> --version`, or an empty result when the binary is not on PATH.
 
@@ -730,35 +726,31 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
     if uses == "actions/setup-python" and want.get("python-version"):
         need = str(ctx.sub(want["python-version"])).strip().rstrip(".x")
         # A runner gives each job a fresh interpreter that holds only what the job itself
-        # installs, so each job gets a new venv of its own.
-        # Every other venv leaves PATH (the worktree's .venv that base_env adds, one the
-        # caller had active): behind the job's own venv it still answered for any tool the
-        # job forgot to install, and the step passed where a runner says "command not
-        # found" (review of 4d2d4a57). The interpreter is found without them too, so the
-        # job's venv is never built from the worktree's (review of cabcba91).
-        kept = [d for d in env["PATH"].split(":") if not (Path(d).parent / "pyvenv.cfg").exists()]
-        exe = find_python(need, {**env, "PATH": ":".join(kept)}) if need else None
+        # installs, so each job gets a new venv of its own, and every other venv leaves
+        # PATH first (the worktree's .venv that base_env adds, one the caller had active,
+        # or a symlink to either). Left behind the job's venv, one answered for a tool the
+        # job forgot to install (review of 4d2d4a57); read before the filter, one built the
+        # job's venv (cabcba91) or silently became the job's runtime (cfbf43a6).
+        env["PATH"] = ":".join(d for d in env["PATH"].split(":")
+                               if not (Path(d).resolve().parent / "pyvenv.cfg").exists())
+        exe = find_python(need, env) if need else None
         if exe:
             ctx.python_venv = fresh_venv(need, exe)
-            env["PATH"] = ":".join([str(ctx.python_venv / "bin"), *kept])
+            env["PATH"] = f"{ctx.python_venv / 'bin'}:{env['PATH']}"
             env["VIRTUAL_ENV"] = str(ctx.python_venv)
             return None
-        have = _version_of("python", env)
-        have_v = (have.stdout or have.stderr).split()[-1] if (have.stdout or have.stderr) else ""
-        if need and not _version_matches(have_v, need):
-            # A bare interpreter has none of the job's packages (its install step is
-            # SKIP-setup), so a provisioned `.venv-py<version>` in the repo wins.
-            # Its own interpreter must report the pinned version: a stale or mislabelled
-            # venv would otherwise stand in for the runtime the workflow asked for.
-            pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
-            if all(_reports(pinned_venv / name, need, env) for name in ("python", "python3")):
-                env["PATH"] = f"{pinned_venv}:{env['PATH']}"
-                return None
-            exe = subprocess.run(["which", f"python{need}"], capture_output=True, text=True,
-                                 env=env).stdout.strip()
-            if not exe:
-                return f"workflow pins Python {need}; none installed, ran on {have_v}"
-            env["PATH"] = f"{_shim(Path(exe), ('python', 'python3'))}:{env['PATH']}"
+        if not need:
+            return None
+        # No interpreter for the pin. A provisioned `.venv-py<version>` in the repo is the
+        # older approved stand-in; its own interpreter must report the pinned version, or a
+        # stale or mislabelled venv would stand in for the runtime the workflow asked for.
+        pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
+        if all(_reports(pinned_venv / name, need, env) for name in ("python", "python3")):
+            env["PATH"] = f"{pinned_venv}:{env['PATH']}"
+            return None
+        have = _version_of("python3", env)
+        have_v = (have.stdout or have.stderr).split()[-1] if (have.stdout or have.stderr) else "nothing"
+        return f"workflow pins Python {need}; none installed, ran on {have_v}"
     return None
 
 

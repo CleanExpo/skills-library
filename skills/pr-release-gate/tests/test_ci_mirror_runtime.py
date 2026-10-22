@@ -323,10 +323,14 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
         self.assertIn("environment: missing Playwright browser build", res[0]["detail"])
 
-    def test_a_continued_install_line_does_not_crash(self):
-        res, _, _ = self._run(self.GOOD, steps=[
-            {"name": "pw", "run": "npx playwright install \\\n  --with-deps chromium"}, self.E2E])
-        self.assertTrue(res)  # a job-scoped result, not an exception
+    def test_a_continued_install_line_is_joined_and_installed(self):
+        # review of e8808db1, P0: the old form never reached the install and asserted nothing.
+        # A trailing backslash before the block's newline: without the join, shlex raises
+        # "No escaped character" and the step FAILs.
+        res, cache, _ = self._run(self.GOOD, steps=[
+            {"name": "pw", "run": "npx playwright install chromium \\\n"}, self.E2E])
+        self.assertEqual(self._statuses(res), [("pw", "SKIP-setup"), ("e2e", "PASS")], res)
+        self.assertEqual((cache.parent / "args").read_text().split(), ["install", "chromium"])
 
     def test_a_cli_outside_the_workspace_is_never_run(self):
         # review of b8c1cf40, warning: the confinement check was lexical, so ../ escaped it

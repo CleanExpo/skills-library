@@ -25,7 +25,8 @@ def check(name, ok, detail=""):
 
 
 def run(env_extra, *args):
-    env = dict(os.environ, SPM_BOARD_OFFLINE="1", SPM_BOARD_NO_SPAWN="1", SPM_BOARD_GATE_REF="HEAD", **env_extra)
+    env = dict(os.environ, SPM_BOARD_OFFLINE="1", SPM_BOARD_NO_SPAWN="1", SPM_BOARD_GATE_REF="HEAD", SPM_BOARD_MD_NEW="1")
+    env.update(env_extra)
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
                           env=env, timeout=120)
 
@@ -59,9 +60,9 @@ check("compare: older installed is an update", board.compare("2.1.305", "2.1.308
 check("compare: newer installed is ahead, not update", board.compare("2.1.310", "2.1.308") == "ahead")
 check("compare: numeric, not text (0.99.0 < 0.163.0)", board.compare("0.99.0", "0.163.0") == "update")
 check("compare: dated builds", board.compare("2026.10.19-6bbf2c4", "2026.10.22-aaaa") == "update")
-check("compare: same date, other hash is unknown, not ahead", board.compare("2026.10.22-abc", "2026.10.22-def") == "unknown")
+check("compare: same date, other hash is build-differs, not ahead", board.compare("2026.10.22-abc", "2026.10.22-def") == "build-differs")
 check("forbidding word before the match exempts it", board.forbidden_before("Never use --no-verify", 10))
-check("forbidding word in an earlier sentence does not", not board.forbidden_before("If refused, run it. Then --no-verify", 25))
+check("forbidding word in an earlier sentence does not", not board.forbidden_before("Never mind. Then --no-verify", 17))
 
 with tempfile.TemporaryDirectory() as t:
     t = Path(t)
@@ -319,6 +320,70 @@ with tempfile.TemporaryDirectory() as t:
     check("rules: a library without HOMES.json is unproven ('HOMES.json unreadable')",
           any("HOMES.json unreadable" in u for u in rules_md["unproven"]), json.dumps(rules_md["unproven"]))
 
+    # md rule fixes, round 3: "no"/"without"/"blocks" only forbid when they govern the match, `git commit -n`,
+    # lead-ins whose forbidding phrase governs the action words, source/head need a path, forbidding status
+    # carried into code blocks and fences not read as headings, "hardcoded <path>" history, harness/runs
+    # records, end-loop entries owned elsewhere
+    r3 = t / "rules3"
+    (r3 / "skills").mkdir(parents=True)
+    (r3 / "scripts").mkdir()
+    (r3 / "scripts/retired-models.txt").write_text("claude-2.1-legacy-test\n")
+    (r3 / "skills/pr-release-gate/scripts").mkdir(parents=True)
+    (r3 / "skills/pr-release-gate/scripts/pr_release_gate.py").write_text(GATE_STUB)
+    skill(r3, "pr-release-gate", "the gate\n")
+    (r3 / "skills/HOMES.json").write_text(json.dumps(
+        {"homes": {"elsewhere": "machine-local", "otherrepo": "pi-dev-ops"}, "aliases": {}}))
+    planted3 = {  # skill -> (body, class, flagged?)
+        "without-up": ("Without an upstream, run `git push --force origin x`\n", "refused-cmd", True),
+        "with-no-up": ("With no upstream yet, run `git push --force origin x`\n", "refused-cmd", True),
+        "without-ok": ("Push without `--no-verify` every time.\n", "refused-cmd", False),
+        "commit-n": ("Run `git commit -n -m wip`.\n", "refused-cmd", True),
+        "commit-an": ("Run `git commit -an -m wip`.\n", "refused-cmd", True),
+        "commit-m-ok": ("Run `git commit -m wip`.\n", "refused-cmd", False),
+        "lead-follow": ("Do not follow these steps:\n- `git push --force origin x`\n", "refused-cmd", False),
+        "lead-following": ("Never do any of the following steps:\n- `git commit --no-verify`\n", "refused-cmd", False),
+        "lead-runordo": ("Never run or do these:\n- `git commit --no-verify`\n", "refused-cmd", False),
+        "env-source-prose": ("The source of truth is .env.production on Vercel.\n", "env-read", False),
+        "env-head-prose": ("Then head over to the .env docs.\n", "env-read", False),
+        "env-source-real": ("source ~/.hermes/.env\n", "env-read", True),
+        "fence-never": ("## Never\n\n```bash\ngit push --force origin main\n```\n", "refused-cmd", False),
+        "fence-comment": ("## Never\n\n```bash\n# reset first\ngit status\n```\n\n- `git commit --no-verify`\n",
+                          "refused-cmd", False),
+        "fence-plain": ("## Steps\n\n```bash\ngit push --force origin main\n```\n", "refused-cmd", True),
+        "blocks-because": ("Because the hook blocks it, run `git commit --no-verify`.\n", "refused-cmd", True),
+        "hardcoded": ("Four symlinks carried hardcoded `/Users/phill-mac/x` targets.\n", "abs-path", False),
+        "hardcoded2": ("It shipped with a hard-coded /Users/phillmcgurk/y fallback.\n", "abs-path", False),
+        "abs-real": ("Read `/Users/phill-mac/z` first.\n", "abs-path", True),
+    }
+    for name, (body, _, _) in planted3.items():
+        skill(r3, name, body)
+    skill(r3, "rec", "records\n")
+    (r3 / "skills/rec/harness/runs").mkdir(parents=True)
+    (r3 / "skills/rec/harness/runs/r1.md").write_text("cwd /Users/phill-mac/rec\n")
+    (r3 / "skills/rec/harness/notes.md").write_text("/Users/phill-mac/live-note\n")  # not a record: scanned
+    (r3 / "skills/elsewhere").symlink_to(t / "machine-local-target")
+    (r3 / "skills/otherrepo").mkdir()
+    (r3 / "skills/otherrepo/notes.txt").write_text("owned by pi-dev-ops\n")
+    (r3 / "skills/ghost3").symlink_to(t / "nowhere")
+    git("init", "-q", cwd=r3)
+    git("add", "-A", cwd=r3)
+    git("commit", "-q", "-m", "fixture", cwd=r3)
+    run({"SPM_BOARD_LIBRARY": str(r3), "SPM_BOARD_CACHE": str(t / "rules3.json"),
+         "SPM_BOARD_HOME": str(t / "no-canonical-here")}, "refresh")
+    md3 = json.loads((t / "rules3.json").read_text())["md"]
+    check("rules3: the installed gate's own detector ran", md3["detector"] == "gate", md3["detector"])
+    for name, (_, cls, flagged) in planted3.items():
+        got = [i for i in md3["items"] if i["cls"] == cls and f"skills/{name}/" in i["where"]]
+        check(f"rules3: {cls} {'fires' if flagged else 'is quiet'} on skills/{name}", bool(got) == flagged,
+              json.dumps(got))
+    rec = sorted(i["where"] for i in md3["items"] if "skills/rec/" in i["where"])
+    check("rules3: harness/runs records are counted, not scanned; other harness notes still are",
+          md3.get("skipped_records") == 1 and rec == ["skills/rec/harness/notes.md:1"],
+          json.dumps([md3.get("skipped_records"), rec]))
+    ends = sorted((i["cls"], i["where"]) for i in md3["items"] if i["cls"] in ("dangling-skill", "no-skill-md"))
+    check("rules3: end loop skips machine-local / other-home entries; an unlisted dangling link still fires",
+          ends == [("dangling-skill", "skills/ghost3")], json.dumps(ends))
+
     # an unread section keeps its memory: a version shown once is not new again after a blip
     def cache_with(status):
         tool = {"installed": "1.0.0", "latest": "1.1.0", "status": status} if status == "update" else \
@@ -468,6 +533,85 @@ with tempfile.TemporaryDirectory() as t:
     check("fallback: gate-refused cases found only by the fallback are not shown as new",
           not any("gate-refused" in n for n in jf["new"]), json.dumps(jf))
 
+    check("fallback: suppressed cases are not counted as known (nobody was shown them)",
+          jf.get("known", 0) == 0, json.dumps(jf))
+
+    # Round 5. The real gate's cases are new even while some Markdown folder is unreadable.
+    gr = t / "gr.json"
+    envg = {"SPM_BOARD_CACHE": str(gr), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
+    c = cache_with("unknown")
+    c["md"] = {"files": 1, "detector": "gate", "unproven": ["md: 2 folders unreadable"],
+               "items": [{"cls": "gate-refused", "where": "a.md:1", "id": "md|gate-refused|a.md|abc"}]}
+    gr.write_text(json.dumps(c))
+    jg = probe(envg)
+    check("gate: real gate cases are new while a folder is unreadable",
+          any("gate-refused" in n for n in jg["new"]), json.dumps(jg))
+
+    # Markdown is announced on the Mini only: elsewhere it is neither new nor recorded.
+    mn = t / "mn.json"
+    envn = {"SPM_BOARD_CACHE": str(mn), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
+    c = cache_with("unknown")
+    c["md"] = {"files": 1, "detector": "gate", "unproven": [],
+               "items": [{"cls": "abs-path", "where": "b.md:3", "id": "md|abs-path|b.md|def"}]}
+    mn.write_text(json.dumps(c))
+    off = probe(dict(envn, SPM_BOARD_MD_NEW="0"))
+    on = probe(dict(envn, SPM_BOARD_MD_NEW="1"))
+    check("md off the Mini: not new, not counted known",
+          not any("abs-path" in n for n in off["new"]) and off.get("known", 0) == 0, json.dumps(off))
+    check("md off the Mini: not recorded either, so the Mini still shows it once",
+          any("abs-path" in n for n in on["new"]), json.dumps(on))
+
+    # Gap notes: live notes take their place first; a gap that did not fit is not recorded.
+    ov = t / "ov.json"
+    envo = {"SPM_BOARD_CACHE": str(ov), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
+    c = cache_with("unknown")
+    c["checked_at"] = time.time() - 30 * 3600
+    c["md"]["unproven"] = ["md: alpha gap", "md: bravo gap", "md: charlie gap", "md: delta gap", "md: echo gap"]
+    ov.write_text(json.dumps(c))
+    o1 = probe(envo, limit=5)
+    o2 = probe(envo, limit=5)
+    shown1 = [u for u in o1["new_unproven"] if "gap" in u]
+    check("gap overflow: live note plus new gaps fit in the limit, the rest counted",
+          len(o1["new_unproven"]) <= 5 and any("refreshing" in u for u in o1["new_unproven"])
+          and o1.get("more_new", 0) >= 1, json.dumps(o1))
+    check("gap overflow: the gap that did not fit is new next run",
+          any("gap" in u and u not in shown1 for u in o2["new_unproven"]), json.dumps([o1, o2]))
+
+    # Same version, other build: read, labelled, not a gap.
+    c = cache_with("unknown")
+    c["fresh"]["tools"]["claude"] = {"installed": "2026.10.22-abc", "latest": "2026.10.22-def", "status": "build-differs"}
+    fb2 = board.findings(c)
+    flat = json.dumps(fb2, default=sorted)
+    check("build differs: labelled, read, not an unproven gap",
+          "same version, build differs" in flat and "fresh: claude version" not in flat, flat[:400])
+    check("retry: lasting gaps wait a day, a failed fetch retries within the hour",
+          board.retry_hours(["md: retired-models list missing", board.NOT_HERE]) == board.MAX_AGE_H
+          and board.retry_hours(["md: retired-models list missing", "home: origin fetch failed"]) == board.RETRY_H)
+
+    # flock: only 'would block' means busy; any other error means this filesystem has no flock.
+    import errno as _errno
+
+    class FakeFcntl:
+        LOCK_EX, LOCK_NB = 2, 4
+
+        def __init__(self, err):
+            self.err = err
+
+        def flock(self, fh, op):
+            raise OSError(self.err, "x")
+    real = board.fcntl
+    try:
+        board.fcntl = FakeFcntl(_errno.EWOULDBLOCK)
+        busy = board.try_flock(None)
+        board.fcntl = FakeFcntl(_errno.ENOLCK)
+        nolock = board.try_flock(None)
+        board.fcntl = FakeFcntl(_errno.ENOTSUP)
+        notsup = board.try_flock(None)
+    finally:
+        board.fcntl = real
+    check("flock: EWOULDBLOCK is busy, ENOLCK/ENOTSUP are unsupported",
+          busy == "busy" and nolock == notsup == "unsupported", json.dumps([busy, nolock, notsup]))
+
     last = t / "fail-last.json"
     envl = {"SPM_BOARD_CACHE": str(t / "fail.json"), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
     (t / "fail.json").write_text(json.dumps(cache_with("unknown")))
@@ -521,6 +665,151 @@ with tempfile.TemporaryDirectory() as t:
     old.write_text(json.dumps(o))
     j = probe({"SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_CACHE": str(old), "SPM_BOARD_HOME": str(t / "x")})
     check("48h-old cache is labelled refreshing", any("refreshing" in u for u in j["new_unproven"]), json.dumps(j))
+
+# ---------- fresh: live sources, parsed offline through a stubbed fetch ----------
+CC_LOG_BODY = ("# Changelog\n\n## 2.1.308\n\n- Bug fixes and reliability improvements\n\n"
+               "## 2.1.307\n\n- Added `/claude-api api-version`\n- Fixed a\n- Fixed b\n- Fixed c\n\n"
+               "## 2.1.306\n\n- Added x\n\n## 2.1.305\n\n- cut mid-li")
+RSS_BODY = ('<rss><channel><title>ChatGPT &amp; Codex changelog</title>'
+            '<item><title>GPT-5.5 retirement in Codex</title><content:encoded>&lt;p&gt;no&lt;/p&gt;</content:encoded></item>'
+            '<item><title>Codex CLI Release: 0.163.0</title><content:encoded>&lt;h2&gt;New Features&lt;/h2&gt;\n&lt;ul&gt;\n'
+            '&lt;li&gt;Open &lt;code&gt;/config&lt;/code&gt; to search preferences. (&lt;a href=&quot;x&quot;&gt;#52990&lt;/a&gt;, '
+            '&lt;a href=&quot;y&quot;&gt;#53429&lt;/a&gt;)&lt;/li&gt;\n&lt;li&gt;Steer while responding.&lt;/li&gt;\n'
+            '&lt;li&gt;Leader key.&lt;/li&gt;\n&lt;li&gt;Fourth.&lt;/li&gt;&lt;/ul&gt;</content:encoded></item>'
+            '<item><title>Codex CLI Release: 0.162.1</title><content:encoded>&lt;li&gt;old&lt;/li&gt;</content:encoded></item>'
+            '</channel></rss>')
+CURSOR_LOG_BODY = ("# Cursor CLI changelog\n\nintro\n\n## v2026.10.08\n\n### Auto-review\n\n- **Stricter deletes.** x\n\n"
+                   "### Models\n\n- **Opus on Bedrock.** y\n\n## v2026.09.28\n\n### Old\n\n- old\n")
+DEP_BODY = ("# Model deprecations\n\n| Retirement date | Deprecated model |\n| --- | --- |\n| Nov 30 | `x` |\n\n"
+            "## Model status\n\n| API model name             | Current state | Deprecated |\n"
+            "| :------------------------- | :------------ | :--------- |\n"
+            "| claude-opus-5-5            | Active        | N/A        |\n"
+            "| claude-mythos-preview      | Deprecated    | June 9     |\n"
+            "| claude-opus-4-20250514     | Retired       | April 14   |\n"
+            "| claude-3-haiku-20240307    | Retired       | Feb 19     |\n\n## History\n")
+INSTALL_BODY = 'URL="https://downloads.cursor.com/lab/2026.10.19-6bbf2c4/${OS}/${ARCH}/agent-cli-package.tar.gz"\n'
+
+
+def fresh_sources(**over):
+    s = {board.CC_TAGS if hasattr(board, "CC_TAGS") else "cc-tags": '{"stable":"2.1.308","latest":"2.1.308"}',
+         "https://registry.npmjs.org/-/package/@openai/codex/dist-tags":
+             '{"alpha":"0.164.0-alpha.11","native":"0.1.2505291658","latest":"0.163.0"}',
+         "https://cursor.com/install": INSTALL_BODY,
+         "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md": CC_LOG_BODY,
+         "https://developers.openai.com/codex/changelog/rss.xml": RSS_BODY,
+         "https://cursor.com/docs/cli/changelog.md": CURSOR_LOG_BODY,
+         "https://platform.claude.com/docs/en/about-claude/model-deprecations.md": (DEP_BODY, "text/markdown; charset=utf-8")}
+    s["https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags"] = s.pop(
+        board.CC_TAGS if hasattr(board, "CC_TAGS") else "cc-tags")
+    s.update(over)
+    return s
+
+
+def run_fresh(sources, installed=None, offline=False):
+    """check_fresh() with fetch and installed_cli stubbed; returns (fresh dict, findings tuple, calls)."""
+    calls = []
+
+    def stub(url, timeout=8, limit=400_000, headers=None, want_type=False):
+        calls.append((url, headers, limit))
+        b = sources.get(url, KeyError(url))
+        if isinstance(b, Exception):
+            raise b
+        if isinstance(b, tuple):
+            return b if want_type else b[0]
+        return (b, "text/plain") if want_type else b
+    inst = installed or {"claude": "2.1.300", "codex": "0.163.0", "cursor-agent": "2026.10.19-6bbf2c4"}
+    saved = (board.fetch, board.installed_cli, board.OFFLINE, board.LIBRARY)
+    board.fetch, board.installed_cli, board.OFFLINE = stub, (lambda c: (inst.get(c), True)), offline
+    with tempfile.TemporaryDirectory() as lib:
+        (Path(lib) / "scripts").mkdir()
+        (Path(lib) / "scripts/retired-models.txt").write_text(
+            "# retired\nclaude-opus-4-20250514  retired 2026-06-15\nclaude-3-haiku-20240307 retired\n")
+        board.LIBRARY = Path(lib)
+        try:
+            f = board.check_fresh()
+            fd = board.findings({"home": {"present": True, "read": []}, "fresh": f, "md": {"error": "x"}})
+        except Exception as e:
+            f, fd = {"crash": repr(e)}, ([], [], [], set(), True)
+        finally:
+            board.fetch, board.installed_cli, board.OFFLINE, board.LIBRARY = saved
+    return f, fd, calls
+
+
+f, (lines, probs, unp, read, _), calls = run_fresh(fresh_sources())
+tl = f.get("tools", {})
+fl = next((l for l in lines if l.startswith("fresh:")), "")
+check("fresh happy: three versions read from the dist-tags/install sources",
+      tl.get("claude", {}).get("status") == "update" and tl.get("codex", {}).get("status") == "current"
+      and tl.get("cursor-agent", {}).get("status") == "current", json.dumps(f)[:600])
+check("fresh happy: CC changelog checked against npm, trivial entry skipped for the news",
+      f.get("changelog_ok") is True and f.get("claude_pick") == "2.1.307"
+      and f.get("claude_changelog", [None])[0] == "2.1.308" and len(f.get("claude_entries", [])) == 3,
+      json.dumps(f)[:600])
+check("fresh happy: CC changelog fetched with a byte range",
+      any("CHANGELOG" in u and (h or {}).get("Range") == "bytes=0-32767" for u, h, _ in calls), repr(calls))
+check("fresh happy: codex news is the first CLI release, tags and PR refs stripped",
+      (f.get("codex_news") or {}).get("version") == "0.163.0"
+      and (f.get("codex_news") or {}).get("items") == ["Open /config to search preferences.",
+                                                        "Steer while responding.", "Leader key."],
+      json.dumps(f.get("codex_news")))
+check("fresh happy: cursor news is the first v-dated section and its ### titles",
+      (f.get("cursor_news") or {}).get("version") == "v2026.10.08"
+      and [s["title"] for s in (f.get("cursor_news") or {}).get("sections", [])] == ["Auto-review", "Models"],
+      json.dumps(f.get("cursor_news")))
+check("fresh happy: deprecations table read; only the missing id is a problem",
+      "fresh-retired" in read and [p["keys"] for p in probs if p["group"] == "fresh-retired-list"]
+      == [["fresh-retired|claude-mythos-preview"]], json.dumps([probs, sorted(read)]))
+check("fresh happy: compact news line under 400 chars, nothing unproven",
+      "newest CC 2.1.308 (2.1.307): Added `/claude-api api-version`" in fl and "codex 0.163.0: Open /config" in fl
+      and "cursor v2026.10.08: Auto-review" in fl and len(fl) < 400
+      and not [u for u in unp if u.startswith("fresh")], fl + " | " + json.dumps(unp))
+check("fresh-retired keys have their own scope", board.scope_of("fresh-retired|claude-x") == "fresh-retired")
+
+two = INSTALL_BODY + INSTALL_BODY.replace("6bbf2c4", "1234567")
+for label, src in (("zero matches", "#!/bin/sh\necho no url\n"), ("two distinct builds", two)):
+    f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
+        "https://cursor.com/install": src, "https://cursor.com/docs/cli/changelog.md": "# changelog\n\n## Unreleased\n",
+        "https://developers.openai.com/codex/changelog/rss.xml": "<rss><item><title>Codex app</title></item></rss>"}))
+    c = f.get("tools", {}).get("cursor-agent", {})
+    check(f"fresh {label}: cursor is unproven, never current; empty changelogs are unproven",
+          c.get("status") == "unknown" and c.get("latest") is None and "fresh-cursor-agent" not in read
+          and "fresh: cursor-agent version" in unp and "fresh: cursor changelog" in unp
+          and "fresh: codex changelog" in unp and f.get("codex_news") is None, json.dumps([f, unp])[:600])
+
+f, _fd, _c = run_fresh(fresh_sources(**{"https://registry.npmjs.org/-/package/@openai/codex/dist-tags":
+                                        '{"alpha":"0.164.0-alpha.11","beta":"0.170.0","latest":"0.163.0"}'}),
+                       installed={"claude": "2.1.308", "codex": "0.163.0", "cursor-agent": None})
+f2, (_l, _p, unp2, _r, _x), _c = run_fresh(fresh_sources(**{"https://registry.npmjs.org/-/package/@openai/codex/dist-tags":
+                                                            '{"alpha":"0.164.0-alpha.11"}'}))
+check("fresh codex: alpha/beta tags ignored; no plain latest is unproven",
+      f.get("tools", {}).get("codex", {}).get("latest") == "0.163.0"
+      and f.get("tools", {}).get("codex", {}).get("status") == "current"
+      and f2.get("tools", {}).get("codex", {}).get("status") == "unknown" and "fresh: codex version" in unp2,
+      json.dumps([f.get("tools"), f2.get("tools")]))
+
+f, (lines, _p, unp, _r, _x), _c = run_fresh(fresh_sources(**{
+    "https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags": '{"latest":"2.1.309"}'}))
+check("fresh CC: changelog head != npm latest is unproven and shows no news",
+      f.get("changelog_ok") is False and f.get("claude_changelog") == [] and "fresh: changelog" in unp
+      and "newest CC" not in " ".join(lines), json.dumps([f.get("claude_changelog"), unp]))
+
+no_table = "# Model deprecations\n\n| Model | State |\n| --- | --- |\n| claude-x | Retired |\n"
+for label, page in (("markdown without the table", (no_table, "text/markdown")),
+                    ("HTML page", ("<html>| API model name | Current state |\n| a | Retired |</html>", "text/html")),
+                    ("fetch error", OSError("down"))):
+    f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
+        "https://platform.claude.com/docs/en/about-claude/model-deprecations.md": page}))
+    check(f"fresh deprecations ({label}): unproven, no retired problem, scope not read",
+          "fresh: model deprecations page unread" in unp and "fresh-retired" not in read
+          and not any(p["group"] == "fresh-retired-list" for p in probs) and "crash" not in f,
+          json.dumps([unp, sorted(read)]))
+
+f, (lines, probs, unp, read, _), calls = run_fresh(fresh_sources(), offline=True)
+check("fresh offline: no fetch at all and every new source is unproven",
+      not calls and all(t.get("status") != "current" for t in f.get("tools", {}).values())
+      and {"fresh: changelog", "fresh: codex changelog", "fresh: cursor changelog",
+           "fresh: model deprecations page unread"} <= set(unp) and "fresh-retired" not in read,
+      json.dumps([calls, unp]))
 
 print(f"\n{'PASS' if not fails else 'FAIL'}: test_board.py ({fails} failing)")
 sys.exit(1 if fails else 0)

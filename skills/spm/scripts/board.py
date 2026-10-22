@@ -34,6 +34,9 @@ Env: SPM_BOARD_HOME (canonical clone), SPM_BOARD_CACHE (cache file), SPM_BOARD_L
 SPM_BOARD_NO_SPAWN=1 (probe never starts a refresh; tests), SPM_BOARD_GATE_REF (the reviewed
 gate revision the md detector must match; default origin/main).
 """
+import time as _time
+T0 = _time.monotonic()  # process start: the probe budget is measured from here, imports included
+import errno
 import hashlib
 import json
 import os
@@ -62,6 +65,8 @@ CANON = Path(os.environ.get("SPM_BOARD_HOME", SSD / "code/skills-library"))
 # The location is pinned per machine (not per mount), so the shown-list never switches.
 def _host_names():
     names = [socket.gethostname()]
+    if "SPM_BOARD_CACHE" in os.environ:
+        return " ".join(names).lower()
     try:
         r = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=2)
         names.append(r.stdout.strip())
@@ -71,11 +76,17 @@ def _host_names():
 
 
 ON_MINI = "mac-mini" in _host_names()
+# Markdown findings are the same on every machine (the library is synced), but each machine
+# keeps its own shown-list. So they are announced only on the Mini, the one clean home; other
+# machines count them on the md line and never call them new. Versions and worktrees differ per
+# machine and are announced where they are found.
+MD_NEW_HERE = {"1": True, "0": False}.get(os.environ.get("SPM_BOARD_MD_NEW", ""), ON_MINI)
 _DEFAULT_STATE = SSD / "hot/state/spm" if ON_MINI else HOME / ".local/state/spm"
 CACHE = Path(os.environ.get("SPM_BOARD_CACHE", _DEFAULT_STATE / "board.json"))
 SEEN = CACHE.with_name(CACHE.stem + "-seen.json")
 SEEN_LOCK = CACHE.with_name(CACHE.stem + "-seen.lock")
 LOCK = CACHE.with_name(CACHE.stem + ".lock")
+LOCK_MARK = CACHE.with_name(CACHE.stem + ".refreshing")  # stands in for the lock without flock
 LAST = CACHE.with_name(CACHE.stem + "-last.json")  # outcome of the latest refresh attempt
 # On the Mini the state lives on the SSD; with the SSD unplugged there is nowhere to write.
 SSD_MISSING = ON_MINI and "SPM_BOARD_CACHE" not in os.environ and not SSD.is_dir()
@@ -88,6 +99,10 @@ STUCK_S = 600  # a refresh holding the lock longer than this is reported as stuc
 GATE_REF = os.environ.get("SPM_BOARD_GATE_REF", "origin/main")  # the reviewed gate the detector must match
 UA = {"User-Agent": "spm-board/3"}
 NOT_HERE = "home: canonical clone not on this host"  # structural, not transient: no hourly retry
+# Gaps a retry within the hour cannot close (nothing on the network changes them). Only the
+# others (fetch failures, unread pages, crashes) shorten the next retry to RETRY_H.
+LASTING = (NOT_HERE, "retired-models list missing", "HOMES.json unreadable", "folders unreadable",
+           "no Markdown found", "md: fallback", "home: origin not fetched")
 
 
 def sh(argv, cwd=None, timeout=5):
@@ -99,10 +114,21 @@ def sh(argv, cwd=None, timeout=5):
         return -1, type(e).__name__
 
 
-def fetch(url, timeout=8, limit=400_000):
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read(limit).decode("utf-8", "replace")
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Python before 3.11 does not follow 308; treat it as 307. Redirects stay on https."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            return None
+        return super().redirect_request(req, fp, 307 if code == 308 else code, msg, headers, newurl)
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
+
+def fetch(url, timeout=8, limit=400_000, headers=None, want_type=False):
+    """Plain unauthenticated GET; at most `limit` bytes. want_type: (text, content-type)."""
+    req = urllib.request.Request(url, headers={**UA, **(headers or {})})
+    with urllib.request.build_opener(_Redirect).open(req, timeout=timeout) as r:
+        text = r.read(limit).decode("utf-8", "replace")
+        return (text, r.headers.get("Content-Type", "")) if want_type else text
 
 
 # ---------- 1. home ----------
@@ -127,7 +153,8 @@ def check_home():
             fetched = rc == 0
             if not fetched:
                 out["unproven"].append("home: origin fetch failed")
-        rc, dirty = sh(["git", "-C", str(CANON), "status", "--porcelain", "--untracked-files=no"], timeout=15)
+        rc, dirty = sh(["git", "--no-optional-locks", "-C", str(CANON), "status", "--porcelain", "--untracked-files=no"],
+                       timeout=15)
         rc2, ab = sh(["git", "-C", str(CANON), "rev-list", "--left-right", "--count", "main...origin/main"])
         if rc != 0 or rc2 != 0:
             out["unproven"].append("home: canonical clone unreadable")
@@ -183,7 +210,7 @@ def compare(installed, latest):
         return "current"
     a, b = vkey(installed), vkey(latest)
     if a == b:
-        return "unknown"  # same version, different build hash: cannot tell which is newer
+        return "build-differs"  # same version, different build hash: read, but no order to tell
     return "update" if a < b else "ahead"
 
 
@@ -200,25 +227,147 @@ def installed_cli(cmd):
     return v, v is not None
 
 
+CC_TAGS = "https://registry.npmjs.org/-/package/@anthropic-ai/claude-code/dist-tags"
+CC_LOG = "https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
+CODEX_TAGS = "https://registry.npmjs.org/-/package/@openai/codex/dist-tags"
+CODEX_RSS = "https://developers.openai.com/codex/changelog/rss.xml"
+CURSOR_INSTALL = "https://cursor.com/install"
+CURSOR_LOG = "https://cursor.com/docs/cli/changelog.md"
+DEPRECATIONS = "https://platform.claude.com/docs/en/about-claude/model-deprecations.md"
+TRIVIAL = "bug fixes and reliability improvements"
+SEMVER = re.compile(r"\d+\.\d+\.\d+")
+
+
+def npm_latest(body):
+    """dist-tags 'latest' only; never alpha/beta/native. None when it is not a plain release."""
+    v = json.loads(body).get("latest")
+    return v if isinstance(v, str) and SEMVER.fullmatch(v) else None
+
+
+def cursor_build(body):
+    """The one lab build the install script downloads; None unless exactly one distinct match."""
+    m = set(re.findall(r"downloads\.cursor\.com/lab/(\d{4}\.\d{2}\.\d{2}-[0-9a-f]{7})/", body))
+    return m.pop() if len(m) == 1 else None
+
+
+def cc_entries(body):
+    """Newest 3 complete changelog entries [{version, bullets}]; the last section may be cut by
+    the byte range, so it is always dropped."""
+    secs = re.split(r"^## ", body, flags=re.M)[1:-1]
+    out = []
+    for sec in secs[:3]:
+        head, *rest = sec.splitlines()
+        out.append({"version": head.strip(), "bullets": [b[2:].strip() for b in rest if b.startswith("- ")][:3]})
+    return out
+
+
+def _text(fragment):
+    import html
+    t = re.sub(r"</?(?:code|a|b|i|em|strong|span)\b[^>]*>", "", fragment)  # inline: no gap
+    t = re.sub(r"<[^>]+>", " ", t)
+    return re.sub(r"\s+", " ", html.unescape(t)).strip()
+
+
+def codex_news(body):
+    """First 'Codex CLI Release: x.y.z' item of the RSS: {version, items}. None when absent."""
+    import html
+    for item in re.findall(r"<item>(.*?)</item>", body, flags=re.S):
+        t = re.search(r"<title>(.*?)</title>", item, flags=re.S)
+        m = t and re.fullmatch(r"Codex CLI Release: (\d+\.\d+\.\d+)", html.unescape(t.group(1)).strip())
+        if not m:
+            continue
+        c = re.search(r"<content:encoded>(.*?)</content:encoded>", item, flags=re.S)
+        raw = c.group(1) if c else ""
+        raw = re.sub(r"^\s*<!\[CDATA\[|\]\]>\s*$", "", raw)
+        raw = html.unescape(raw)  # the entity-escaped form; a CDATA body is already HTML
+        lis = re.findall(r"<li[^>]*>(.*?)</li>", raw, flags=re.S)
+        items = [_text(x) for x in lis] if lis else [_text(x) for x in raw.splitlines()]
+        items = [re.sub(r"\s*\(\s*(?:#\d+[,\s]*)+\)$", "", x) for x in items if x]
+        return {"version": m.group(1), "items": items[:3]} if items else None
+    return None
+
+
+def cursor_news(body):
+    """First '## vYYYY.MM.DD' section: {version, sections: [{title, first}]}. None when absent."""
+    m = re.search(r"^## v(\d{4}\.\d{2}\.\d{2})[ \t]*$", body, flags=re.M)
+    if not m:
+        return None
+    nxt = re.search(r"^## ", body[m.end():], flags=re.M)
+    sec = body[m.end():m.end() + nxt.start()] if nxt else body[m.end():]
+    subs = []
+    for part in re.split(r"^### ", sec, flags=re.M)[1:]:
+        title, *rest = part.splitlines()
+        first = next((b[2:].strip() for b in rest if b.startswith("- ")), "")
+        subs.append({"title": title.strip(), "first": first})
+    return {"version": "v" + m.group(1), "sections": subs} if subs else None
+
+
+def deprecation_rows(body):
+    """[(model id, state)] from the pipe table whose header names 'API model name' and
+    'Current state'. Empty when no such table."""
+    rows, cols = [], None
+    for line in body.splitlines() + [""]:
+        if not line.lstrip().startswith("|"):
+            if rows:
+                return rows
+            cols = None
+            continue
+        cells = [c.strip().strip("`").strip() for c in line.strip().strip("|").split("|")]
+        if cols is None:
+            low = [c.lower() for c in cells]
+            cols = (low.index("api model name"), low.index("current state")) \
+                if "api model name" in low and "current state" in low else ()
+            continue
+        if not cols or all(re.fullmatch(r":?-+:?", c) for c in cells if c):
+            continue
+        if len(cells) > max(cols) and cells[cols[0]]:
+            rows.append((cells[cols[0]], cells[cols[1]]))
+    return rows
+
+
 def check_fresh():
-    tools = {}
-    latest_of = {
-        "claude": lambda: json.loads(fetch("https://registry.npmjs.org/@anthropic-ai/claude-code/latest"))["version"],
-        "codex": lambda: json.loads(fetch("https://registry.npmjs.org/@openai/codex/latest"))["version"],
-        "cursor-agent": lambda: ver(re.search(r"lab/([0-9][^/\"'\s]*)", fetch("https://cursor.com/install")).group(1)),
-    }
-    for name, latest in latest_of.items():
+    """Installed vs latest for Claude Code, Codex and Cursor, what changed in each, and whether
+    the library's retired-model list covers what Anthropic retired. Anything not read is noted
+    in 'unproven'; nothing unread is ever 'current'."""
+    srcs = {"claude": (CC_TAGS, {}), "codex": (CODEX_TAGS, {}), "cursor-agent": (CURSOR_INSTALL, {}),
+            "cc_log": (CC_LOG, {"headers": {"Range": "bytes=0-32767"}, "limit": 32768}),
+            "codex_rss": (CODEX_RSS, {"limit": 1_200_000}), "cursor_log": (CURSOR_LOG, {}),
+            "deprecations": (DEPRECATIONS, {"want_type": True})}
+    got = {}
+    if not OFFLINE:
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(len(srcs))
+        futs = {k: pool.submit(fetch, url, **kw) for k, (url, kw) in srcs.items()}
+        for k, fu in futs.items():
+            try:
+                got[k] = fu.result()
+            except Exception as e:
+                got[k] = e
+        pool.shutdown(wait=False)
+
+    def body(k):
+        b = got.get(k)
+        return None if b is None or isinstance(b, Exception) else b
+
+    tools, notes = {}, []
+    parse = {"claude": npm_latest, "codex": npm_latest, "cursor-agent": cursor_build}
+    for name, fn in parse.items():
         t = {}
         t["installed"], ok = installed_cli(name)
         if not ok:
             t["error"] = "installed version unreadable"
+        t["latest"] = None
         if not OFFLINE:
-            try:
-                t["latest"] = latest()
-            except Exception as e:
-                t["latest"], t["error"] = None, f"latest: {type(e).__name__}"
-        else:
-            t["latest"] = None
+            b = got.get(name)
+            if isinstance(b, Exception):
+                t["error"] = f"latest: {type(b).__name__}"
+            else:
+                try:
+                    t["latest"] = fn(b)
+                except Exception as e:
+                    t["error"] = f"latest: {type(e).__name__}"
+                if t["latest"] is None and "error" not in t:
+                    t["error"] = "latest: no match"
         if t.get("installed") and t.get("latest"):
             try:
                 t["status"] = compare(t["installed"], t["latest"])
@@ -229,16 +378,42 @@ def check_fresh():
         else:
             t["status"] = "unknown"
         tools[name] = t
-    news, news_ok = [], not OFFLINE
-    if not OFFLINE:
-        try:
-            log = fetch("https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md", limit=60_000)
-            sec = re.split(r"^## ", log, flags=re.M)[1]
-            head, *body = sec.splitlines()
-            news = [head.strip()] + [b[2:].strip() for b in body if b.startswith("- ")][:5]
-        except Exception:
-            news_ok = False
-    return {"tools": tools, "claude_changelog": news, "changelog_ok": news_ok}
+    news, news_ok, pick, entries = [], False, None, []
+    if body("cc_log") is not None:
+        entries = cc_entries(body("cc_log"))
+        if entries and entries[0]["version"] == tools["claude"]["latest"]:
+            news_ok = True
+            chosen = next((e for e in entries if e["bullets"] and
+                           [b.lower().rstrip(".") for b in e["bullets"]] != [TRIVIAL]), entries[0])
+            pick = chosen["version"]
+            news = [entries[0]["version"]] + chosen["bullets"]
+    cx = cursor = retired = None
+    if body("codex_rss") is not None:
+        cx = codex_news(body("codex_rss"))
+    if not cx:
+        notes.append("fresh: codex changelog")
+    if body("cursor_log") is not None:
+        cursor = cursor_news(body("cursor_log"))
+    if not cursor:
+        notes.append("fresh: cursor changelog")
+    dep = body("deprecations")
+    rows = []
+    if dep is not None:
+        text, ctype = dep
+        if "text/markdown" in (ctype or "").lower() or text.lstrip().startswith("#"):
+            rows = deprecation_rows(text)
+    if not rows:
+        notes.append("fresh: model deprecations page unread")
+    else:
+        flagged = sorted({i for i, s in rows if s.lower() in ("retired", "deprecated")})
+        listed = retired_models()
+        if listed is None:
+            notes.append("fresh: retired-models list missing")
+        retired = {"rows": len(rows), "flagged": flagged, "ok": listed is not None,
+                   "missing": [i for i in flagged if listed is not None and i not in listed]}
+    return {"tools": tools, "claude_changelog": news, "changelog_ok": news_ok, "claude_pick": pick,
+            "claude_entries": entries, "codex_news": cx, "cursor_news": cursor, "retired": retired,
+            "unproven": notes}
 
 
 # ---------- 3. md ----------
@@ -257,13 +432,18 @@ MD_RULES = [
      "machine-absolute path: wrong on every other machine"),
     # force push: same command segment only (stops at ` ; & |), `git -C repo push`, combined flags (-fu),
     # a +refspec that names a ref (not "+1"); --force-with-lease and --no-verify-ssl are not matches
-    ("refused-cmd", re.compile(r"--no-verify(?![\w-])|\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b[^`;&|\n]*?"
+    # `git commit -n` (or combined, -an) is the short form of --no-verify
+    ("refused-cmd", re.compile(r"--no-verify(?![\w-])|\bgit(?:\s+-[Cc]\s+\S+)*\s+commit\b[^`;&|\n]*?"
+                               r"\s-[a-zA-Z]*n[a-zA-Z]*(?![\w-])|\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b[^`;&|\n]*?"
                                r"(?:\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-])|--force(?![\w-])|\s\+[A-Za-z_./][\w/.:-]*)|"
                                r"ssh\s+-o\s[^\n]*mini-ts|PR_RELEASE_GATE_HUMAN_OVERRIDE=|"
                                r"--dangerously-skip-permissions"),
      "tells the agent to run something the gates refuse or the rules forbid"),
     # .env must start a path component (`~/x/.env`, `.env.local`), not sit inside a token like process\.env\.
-    ("env-read", re.compile(r"(?:\b(?:cat|source|head|tail|less|grep)\b[^`;&|\n]*?\s|^\s*\.\s+)[\"']?(?:\S*/)?(?:\.env(?!(?:\.[\w-]+)*\.(?:example|sample|template)(?![\w-]))"
+    # source/head/tail/less read the path right after them (flags allowed): "the source of truth is .env..."
+    # and "head over to the .env docs" are English, not reads
+    ("env-read", re.compile(r"(?:\b(?:cat|grep)\b[^`;&|\n]*?\s|\b(?:source|head|tail|less)(?:\s+-\S+(?:\s+\d+)?)*\s+"
+                            r"|^\s*\.\s+)[\"']?(?:\S*/)?(?:\.env(?!(?:\.[\w-]+)*\.(?:example|sample|template)(?![\w-]))"
                             r"(?:\.[\w-]+)*(?![.\w])|\.zshenv)|"
                                r"railway\s+variables\b|list_variables"),
      "reads a secret store the gates block"),
@@ -273,6 +453,12 @@ SKIP_DIRS = {".trash", "synced", "tests", "test", "fixtures", "node_modules", "e
              ".git", ".venv", "venv", "__pycache__", "dist", "build"}
 PROHIBITION = re.compile(r"\b(?:never|don't|do not|must not|forbidden|banned|not allowed|"
                          r"no|without|avoid|instead of|blocks|denies)\b", re.I)
+# these forbid only when they directly govern the match: same clause (no comma between) and at most three
+# words between -- "No `--no-verify`", "without `--force`", "The gate blocks `cat .env`" forbid;
+# "Without an upstream, run ...", "With no upstream yet, run ...", "Because the hook blocks it, run ..." do not
+WEAK_PROHIBITION = re.compile(r"no|without|instead of|blocks|denies", re.I)
+# a literal path right after "hardcoded" describes a past defect, it is not an instruction to use the path
+PAST_DEFECT = re.compile(r"\bhard-?coded\s*[`'\"]?$", re.I)
 SENTENCE_END = re.compile(r"[.;:!?](?:\s|$)|\s—\s")
 SHELL_FENCES = {"bash", "sh", "zsh", "shell", "console", "shell-session", "terminal"}
 LINK = re.compile(r"\]\((?!https?:|mailto:|#|~|/)([^)\s#]+)")
@@ -289,8 +475,13 @@ def forbidden_before(line, start):
     frag = head[cut:]
     for w in PROHIBITION.finditer(frag):
         clause = frag[frag.rfind(",", 0, w.start()) + 1:w.start()]
-        if not CONDITIONAL.search(clause):
-            return True
+        if CONDITIONAL.search(clause):
+            continue
+        if WEAK_PROHIBITION.fullmatch(w.group(0)):
+            between = frag[w.end():]
+            if "," in between or len(re.findall(r"[\w'-]+", between)) > 3:
+                continue
+        return True
     return False
 
 
@@ -302,10 +493,10 @@ CONDITIONAL = re.compile(r"\b(?:if|when|whenever|unless|until|once)\b", re.I)
 # "Never do any of these:" / "Do not:" / "Forbidden:" -- every list item that follows forbids.
 # "refused" is not a lead-in word: "To recover from a refused push:" introduces steps to run.
 LEAD_IN = re.compile(r"\b(?:never|don't|do not|must not|forbidden|banned|prohibited|not allowed)\b", re.I)
-# a lead-in that also tells the reader to act ("Run these in order and never skip one:") is not forbidding;
-# the forbidding phrase and the verb it governs ("never do", "do not run") are removed before this test
+# a lead-in that tells the reader to act BEFORE its forbidding phrase ("Run these in order and never skip
+# one:") is not forbidding; action words the phrase governs ("Do not follow these steps:", "Never run or
+# do these:") are part of the prohibition
 IMPERATIVE = re.compile(r"\b(?:run|do|steps?|follow)\b", re.I)
-LEAD_IN_VERB = re.compile(LEAD_IN.pattern + r"(?:\s+[\w']+)?", re.I)
 # a heading made only of a forbidding phrase ("## Never", "### Do not") forbids every list item under it
 FORBID_HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(?:never|don't|do not|must not|forbidden|banned|prohibited|"
                             r"not allowed)\s*:?\s*#*\s*$", re.I)
@@ -325,18 +516,25 @@ def forbidden_after(line, end):
 def forbidding_lead_in(line):
     """A line like "Never do any of these:" that introduces a list of forbidden things."""
     s = line.rstrip()
-    return (s.endswith(":") and bool(LEAD_IN.search(s)) and not CONDITIONAL.search(s)
-            and not IMPERATIVE.search(LEAD_IN_VERB.sub(" ", s)))
+    w = LEAD_IN.search(s)
+    return (s.endswith(":") and bool(w) and not CONDITIONAL.search(s)
+            and not IMPERATIVE.search(s[:w.start()]))
 
 
 class ForbidLists:
     """Tracks, line by line, whether a list item sits under a forbidding lead-in. A heading lead-in
     ("## Never") holds until the next heading; a colon lead-in ("Never do any of these:") holds for the
     list right after it (blank lines allowed before its first item) and ends at a blank or plain line.
-    Indented continuation lines of an item keep the list going and share the item's status."""
+    Indented continuation lines of an item keep the list going and share the item's status.
+    Call step() only for lines outside code fences (a `# comment` in a fence is not a heading); a code block
+    opened under a forbidding heading, lead-in or list takes that status (block_forbidden)."""
 
     def __init__(self):
         self.mode, self.in_item = None, False
+
+    def block_forbidden(self):
+        """Whether a code fence opening at this point sits under a forbidding heading / lead-in / list."""
+        return self.mode is not None
 
     def step(self, line):
         """Returns True when `line` is (part of) a forbidden list item."""
@@ -411,7 +609,8 @@ def gate_hits(candidates):
         src = f.read_bytes()
     except OSError:
         return fallback("gate not installed")
-    rc, want = sh(["git", "-C", str(LIBRARY), "rev-parse", "--verify", "-q", f"{GATE_REF}:{rel}"])
+    rc, want = sh(["git", "--no-replace-objects", "-C", str(LIBRARY), "rev-parse", "--verify", "-q",
+                   f"{GATE_REF}:{rel}"])
     have = hashlib.sha1(b"blob %d\0" % len(src) + src).hexdigest()
     if rc != 0 or want != have:
         return fallback(f"installed gate differs from {GATE_REF}")
@@ -430,10 +629,11 @@ def gate_hits(candidates):
 def md_files():
     """(Markdown files to scan, number of folders os.walk could not read, skill folders left out because
     skills/HOMES.json gives them another home repo, Markdown files under a skill's nested library/ that
-    are counted but not scanned, whether HOMES.json was read). An unreadable HOMES.json scans everything."""
+    are counted but not scanned, Markdown files in recorded run outputs (harness/runs/) counted but not
+    scanned, the skill -> home map, whether HOMES.json was read). An unreadable HOMES.json scans everything."""
     root = LIBRARY
     bad_dirs = []
-    skipped_homes = skipped_nested = 0
+    skipped_homes = skipped_nested = skipped_records = 0
     picks = [root / "CLAUDE.md", root / "AGENTS.md"] + sorted((root / "rules").glob("*.md"))
     sk = root / "skills"
     homes, homes_ok = {}, True
@@ -455,10 +655,15 @@ def md_files():
                 if not rel and "library" in dirnames:
                     for _, _, nested in os.walk(Path(dirpath) / "library", onerror=bad_dirs.append):
                         skipped_nested += sum(f.endswith(".md") for f in nested)
+                if Path(dirpath).name == "harness" and "runs" in dirnames:
+                    for _, _, recs in os.walk(Path(dirpath) / "runs", onerror=bad_dirs.append):
+                        skipped_records += sum(f.endswith(".md") for f in recs)
                 dirnames[:] = [n for n in dirnames if n not in SKIP_DIRS and not n.startswith(".")
-                               and not (not rel and n == "library")]
+                               and not (not rel and n == "library")
+                               and not (n == "runs" and Path(dirpath).name == "harness")]
                 picks += [Path(dirpath) / f for f in sorted(filenames) if f.endswith(".md")]
-    return [p for p in picks if p.is_file()], len(bad_dirs), skipped_homes, skipped_nested, homes_ok
+    return ([p for p in picks if p.is_file()], len(bad_dirs), skipped_homes, skipped_nested, skipped_records,
+            homes, homes_ok)
 
 
 def frontmatter(text):
@@ -505,7 +710,7 @@ def check_md():
         unproven.append("md: retired-models list missing")
     rx_retired = re.compile(r"(?<![\w.-])(" + "|".join(sorted(map(re.escape, retired), key=len, reverse=True))
                             + r")(?![\w.-])") if retired else None
-    files, bad_dirs, skipped_homes, skipped_nested, homes_ok = md_files()
+    files, bad_dirs, skipped_homes, skipped_nested, skipped_records, homes, homes_ok = md_files()
     if not homes_ok:
         unproven.append("md: HOMES.json unreadable")
     if bad_dirs:
@@ -523,18 +728,22 @@ def check_md():
         rel = str(p.relative_to(LIBRARY))
         fence, fence_lang = None, ""
         lists = ForbidLists()
+        fence_forbid = False
         for i, line in enumerate(text.splitlines(), 1):
-            in_forbid = lists.step(line)
             m = FENCE.match(line)
             if m:
                 mark = m.group(1)
                 if fence is None:
                     fence, fence_lang = mark, m.group(2).lower()
+                    fence_forbid = lists.block_forbidden()
                 elif mark[0] == fence[0] and len(mark) >= len(fence) and not m.group(2):
                     fence = None
                 continue
+            in_forbid = fence_forbid if fence is not None else lists.step(line)
             for cls, rx, _ in MD_RULES:
-                if any(not prohibited(line, mm.start(), mm.end(), in_forbid) for mm in rx.finditer(line)):
+                if any(not prohibited(line, mm.start(), mm.end(), in_forbid)
+                       and not (cls == "abs-path" and PAST_DEFECT.search(line[:mm.start()]))
+                       for mm in rx.finditer(line)):
                     hit(cls, rel, i, line)
             if fence is not None:
                 code = [(line, 0)] if fence_lang in SHELL_FENCES else []
@@ -573,6 +782,8 @@ def check_md():
     sk = LIBRARY / "skills"
     if sk.is_dir():
         for d in sorted(sk.iterdir()):
+            if homes.get(d.name, "library") != "library":
+                continue  # machine-local or owned by another repo: an expected portability gap here
             if d.is_symlink() and not d.exists():
                 hit("dangling-skill", f"skills/{d.name}", 0, "dangling")
             elif (d.is_dir() and not d.is_symlink() and not d.name.startswith((".", "_"))
@@ -580,13 +791,18 @@ def check_md():
                   and not installer_only(d) and not skill_container(d)):
                 hit("no-skill-md", f"skills/{d.name}", 0, "no SKILL.md")
     return {"files": len(files), "items": items, "detector": detector, "unproven": unproven,
-            "skipped_homes": skipped_homes, "skipped_nested": skipped_nested}
+            "skipped_homes": skipped_homes, "skipped_nested": skipped_nested, "skipped_records": skipped_records}
 
 
 # ---------- cache ----------
 
 class Deadline(BaseException):
     """Raised by the refresh alarm. A BaseException, so no `except Exception` swallows it."""
+
+
+def retry_hours(unproven):
+    """RETRY_H when a gap could close on its own soon (a fetch or page that failed), else a day."""
+    return RETRY_H if any(not any(w in u for w in LASTING) for u in unproven) else MAX_AGE_H
 
 
 def refresh():
@@ -598,8 +814,7 @@ def refresh():
         except Exception as e:
             data[key] = {"error": f"{type(e).__name__}: {e}"}
     _, _, unproven, _, _ = findings(data)
-    transient = [u for u in unproven if u != NOT_HERE]
-    data["retry_at"] = data["checked_at"] + (RETRY_H if transient else MAX_AGE_H) * 3600
+    data["retry_at"] = data["checked_at"] + retry_hours(unproven) * 3600
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     tmp = CACHE.with_name(f"{CACHE.name}.{os.getpid()}.tmp")
     try:
@@ -610,19 +825,45 @@ def refresh():
     return data
 
 
+def try_flock(fh):
+    """'locked', 'busy' (someone else holds it) or 'unsupported' (no flock on this platform
+    or filesystem). Only EWOULDBLOCK/EAGAIN mean busy."""
+    if fcntl is None:
+        return "unsupported"
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return "locked"
+    except OSError as e:
+        return "busy" if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN) else "unsupported"
+
+
+def marker_refresh():
+    """Without flock: an exclusive-create marker file stands in for the lock. A marker older than
+    STUCK_S is left alone and reported as stuck, never silently broken."""
+    try:
+        fd = os.open(LOCK_MARK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    try:
+        os.write(fd, json.dumps({"pid": os.getpid(), "started": time.time()}).encode())
+        os.close(fd)
+        refresh()
+        return True
+    finally:
+        LOCK_MARK.unlink(missing_ok=True)
+
+
 def locked_refresh():
     """Run refresh under an flock held for its whole life; a second refresh exits at once.
     The kernel drops the lock when the process ends, so a crash never leaves it stuck, and a
     whole-run deadline stops a trickling download from holding it for ever (nothing is written)."""
     CACHE.parent.mkdir(parents=True, exist_ok=True)
-    if fcntl is None:
-        refresh()
-        return True
     with open(LOCK, "a+") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
+        got = try_flock(fh)
+        if got == "busy":
             return False
+        if got == "unsupported":
+            return marker_refresh()
         fh.seek(0)
         fh.truncate()
         fh.write(json.dumps({"pid": os.getpid(), "started": time.time()}))
@@ -641,24 +882,26 @@ def locked_refresh():
 
 
 def refresh_running():
-    """None when no refresh holds the lock, else seconds since it started (0 if unknown)."""
-    if fcntl is None or not LOCK.exists():
+    """None when no refresh is running, else seconds since it started (0 if unknown)."""
+    try:
+        return max(0.0, time.time() - float(json.loads(LOCK_MARK.read_text())["started"]))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
+    if not LOCK.exists():
         return None
     try:
         with open(LOCK, "a+") as fh:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(fh, fcntl.LOCK_UN)
-        return None
+            got = try_flock(fh)
+            if got != "busy":
+                return None
     except OSError:
-        try:
-            info = json.loads(LOCK.read_text())
-            try:
-                os.kill(int(info["pid"]), 0)
-            except PermissionError:
-                pass  # alive, owned by someone else
-            return max(0.0, time.time() - float(info["started"]))
-        except (OSError, ValueError, KeyError, TypeError):
-            return 0.0
+        return None
+    try:
+        return max(0.0, time.time() - float(json.loads(LOCK.read_text())["started"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0.0
 
 
 def spawn_refresh():
@@ -723,7 +966,7 @@ def findings(d):
         parts = []
         for n, t in f.get("tools", {}).items():
             st = t.get("status")
-            if st in ("update", "current", "ahead", "absent"):
+            if st in ("update", "current", "ahead", "absent", "build-differs"):
                 read.add(f"fresh-{n}")
             if st == "update":
                 parts.append(f"{n} {t['installed']}→{t['latest']}")
@@ -734,6 +977,8 @@ def findings(d):
                 parts.append(f"{n} {t['installed']} {'ok' if st == 'current' else 'ahead of latest'}")
             elif st == "absent":
                 parts.append(f"{n} not installed")
+            elif st == "build-differs":
+                parts.append(f"{n} {t['installed']} (same version, build differs from {t['latest']})")
             else:
                 parts.append(f"{n} ? (unread)")
                 unproven.append(f"fresh: {n} version")
@@ -741,7 +986,27 @@ def findings(d):
         if not f.get("changelog_ok", True):
             unproven.append("fresh: changelog")
             parts.append("changelog unread")
-        lines.append("fresh: " + " · ".join(parts) + (f" · newest CC {news[0]}: {news[1]}" if len(news) > 1 else ""))
+        unproven += f.get("unproven", [])
+        clip = lambda x: x if len(x) <= 90 else x[:89] + "…"
+        pick = f.get("claude_pick")
+        if len(news) > 1:
+            parts.append(f"newest CC {news[0]}" + (f" ({pick})" if pick and pick != news[0] else "")
+                         + f": {clip(news[1])}")
+        cx, cu = f.get("codex_news") or {}, f.get("cursor_news") or {}
+        if cx.get("items"):
+            parts.append(f"codex {cx['version']}: {clip(cx['items'][0])}")
+        if cu.get("sections"):
+            parts.append(f"cursor {cu['version']}: {clip(cu['sections'][0]['title'])}")
+        r = f.get("retired") or {}
+        if r.get("ok") and r.get("rows"):
+            read.add("fresh-retired")
+        if r.get("ok") and r.get("missing"):
+            miss = r["missing"]
+            problems.append({"group": "fresh-retired-list",
+                             "text": f"retired-models.txt lacks {len(miss)} model IDs Anthropic lists as "
+                                     f"retired/deprecated (e.g. {', '.join(miss[:3])})",
+                             "keys": [f"fresh-retired|{i}" for i in miss], "scope": "fresh-retired"})
+        lines.append("fresh: " + " · ".join(parts))
     m = d.get("md", {})
     if "error" in m:
         unproven.append("md: check crashed")
@@ -800,6 +1065,8 @@ def load_cache():
 def scope_of(key):
     if key.startswith("md|"):
         return MD_SCOPE.get(key.split("|")[1], "md")
+    if key.startswith("fresh-retired|"):
+        return "fresh-retired"
     if key.startswith("fresh-"):
         for n in ("cursor-agent", "claude", "codex"):
             if key.startswith(f"fresh-{n}-"):
@@ -823,7 +1090,9 @@ NO_LOCK = _NoLock()  # no flock on this platform: save without one
 
 def seen_lock():
     """An flock around read-compute-print-save of the shown list, so two /spm runs started
-    together never both show the same new case. Waits up to 1s; None when it could not lock."""
+    together never both show the same new case. Waits up to 1s; None when it could not lock.
+    Without flock (Windows, some filesystems) the list is saved unlocked: a rare double showing
+    beats showing everything every run."""
     if fcntl is None:
         return NO_LOCK
     try:
@@ -832,11 +1101,13 @@ def seen_lock():
     except OSError:
         return None
     for _ in range(20):
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        got = try_flock(fh)
+        if got == "locked":
             return fh
-        except OSError:
-            time.sleep(0.05)
+        if got == "unsupported":
+            fh.close()
+            return NO_LOCK
+        time.sleep(0.05)
     fh.close()
     return None
 
@@ -888,11 +1159,15 @@ def probe_json(limit=5):
             return k in seen
         return any((n := BUCKET.match(s)) and n.group(1) == m.group(1) and int(n.group(2)) >= int(m.group(2))
                    for s in seen)
+    gate_fallback = str(d.get("md", {}).get("detector", "")).startswith("fallback")
     shown, new_texts, more, known = set(), [], 0, 0
     for g in problems:
         fresh_keys = [k for k in g["keys"] if not is_seen(k)]
-        if g["scope"] == "md-gate" and "md-gate" not in read:
-            fresh_keys = []  # the fallback regex is not the gate: report no new cases from it
+        if fresh_keys and (("items" in g and not MD_NEW_HERE)
+                           or (g["scope"] == "md-gate" and gate_fallback)):
+            # Not announced here (md is announced on the Mini only; the fallback regex is not
+            # the gate). Not recorded and not counted as known: nobody was shown these.
+            continue
         if len(fresh_keys) < len(g["keys"]):
             known += 1  # this group has cases the founder has already seen
         if not fresh_keys:
@@ -917,9 +1192,11 @@ def probe_json(limit=5):
     ukeys = {note_key(u): u for u in unproven if not any(w in u for w in live)}
     fresh_u = [k for k in ukeys if k not in prior]
     known_u = len(ukeys) - len(fresh_u)
-    new_unproven = [u for u in unproven if any(w in u for w in live)] + [ukeys[k] for k in fresh_u[:limit]]
-    more += max(0, len(fresh_u) - limit)
-    seen |= {k for k in ukeys if k in prior} | set(fresh_u[:limit]) | shown
+    live_notes = [u for u in unproven if any(w in u for w in live)]
+    room = max(0, limit - len(live_notes))
+    new_unproven = live_notes + [ukeys[k] for k in fresh_u[:room]]
+    more += max(0, len(fresh_u) - room)
+    seen |= {k for k in ukeys if k in prior} | set(fresh_u[:room]) | shown
     return ({"line": f"board ({age_h:.0f}h ago): " + " | ".join(lines), "new": new_texts,
              "more_new": more, "new_unproven": new_unproven, "known": known,
              "known_unproven": known_u}, seen)
@@ -936,7 +1213,6 @@ def probe(limit, budget=None):
     """Print one JSON line, then record what it showed. Never raises; always one line.
     budget: seconds preflight will wait; with under 0.5 s of it left, nothing is recorded,
     so preflight killing the probe can only cause a repeat, never a silent loss."""
-    t0 = time.monotonic()
     lock = seen_lock()
     try:
         try:
@@ -957,7 +1233,7 @@ def probe(limit, budget=None):
                 seen = None
         sys.stdout.write(json.dumps(result) + "\n")
         sys.stdout.flush()
-        if seen is not None and lock is not None and (budget is None or time.monotonic() - t0 < budget - 0.5):
+        if seen is not None and lock is not None and (budget is None or time.monotonic() - T0 < budget - 0.5):
             try:
                 save_seen(seen)
             except OSError:

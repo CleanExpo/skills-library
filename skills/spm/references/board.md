@@ -10,7 +10,7 @@ Markdown from stalling agents.
 | Seat | Check | Looks at | Gated when |
 |---|---|---|---|
 | Librarian | **home** | the canonical clone on the Mini SSD (`/Volumes/Mini Mini 2T Storage/code/skills-library`), this machine's `~/.claude` worktrees | the clone has tracked changes or `main` is behind origin; prunable or detached (leftover review) worktrees exist |
-| Scout | **fresh** | installed Claude Code, Codex and Cursor CLI against npm and Cursor's installer; the newest Claude Code changelog entry | any installed version is behind the latest (shown once per release line, e.g. 2.1, not for every daily patch) |
+| Scout | **fresh** | installed Claude Code, Codex and Cursor CLI against npm dist-tags and Cursor's installer; the newest real Claude Code changelog entry, the Codex release feed and the Cursor CLI changelog; Anthropic's model deprecations page | any installed version is behind the latest (shown once per release line, e.g. 2.1, not for every daily patch; the trade-off is that a later patch on a shown line is not announced); a model Anthropic lists as retired or deprecated is missing from `retired-models.txt` |
 | Gatekeeper | **md** | `CLAUDE.md`, `AGENTS.md`, `rules/` and the Markdown of every skill whose home is this library (`skills/HOMES.json`); skills owned by another repo and nested `library/` collections are counted as skipped, not scanned | any finding below |
 
 Markdown classes the Gatekeeper reports (each has a planted-defect test in `test_board.py`):
@@ -28,7 +28,7 @@ is `UNPROVEN`, never clean or current.
 
 ## New versus known (founder rule, 22/10/2026)
 
-Phill sees each finding once. `probe` returns `new` (not shown before) and a `known` count;
+Phill sees each finding once. Markdown findings are the same on every machine, so they are announced only on the Mini, the one clean home; other machines count them on the md line but never call them new or record them. Versions and worktrees differ per machine and are announced where they are found. `probe` returns `new` (not shown before) and a `known` count;
 only `new` items reach the founder batch. Never re-list known items to him, and never restate
 problems already discussed, planned or not fixable by us. A finding that clears and comes
 back counts as new again. Each case is tracked on its own (file and line), so a new case of a known kind is still new. Counts (commits behind, dirty files) are shown again only when they grow past what was already shown. Gaps are tracked by kind, so a changed number in the same gap is not new. Without file locks (Windows) the shown-list is saved unlocked rather than not at all. A section the Board could not read never forgets what was already shown, and that holds for each Markdown part on its own (the gate detector, the retired-model list). A line with an unread part says `partial` every run; preflight counts known gaps under UNPROVEN, never CLEAN. The full detail stays in the `board` line and in `board.py report`
@@ -38,8 +38,8 @@ for the agent's own work.
 
 - `scripts/board.py refresh` does the live work: version lookups, changelog, the md scan and the home check. It takes about 3 s and caches the result. On the Mini the cache always lives in `hot/state/spm/` on the SSD; with the SSD unplugged the Board says so and takes no reading. Other machines use `~/.local/state/spm/`.
 - **Retries.** A reading with an unproven part is retried after 1 h. A full reading is kept for 24 h.
-- **Locking.** A file lock (`board.lock`) is held for the whole refresh, so only one runs at a time and a crashed run never leaves a stale lock. A refresh past 4 minutes stops and writes nothing; one holding the lock over 10 minutes is reported as stuck. The shown-list has its own lock, so two /spm runs started together never both show the same case.
-- **Gate detector.** The release gate's own detector is used only when the installed file is byte-for-byte the reviewed one on origin/main; those exact bytes run, isolated. Otherwise the regex fallback runs and the md line says partial.
+- **Locking.** A file lock (`board.lock`) is held for the whole refresh, so only one runs at a time and a crashed run never leaves a stale lock. A refresh past 4 minutes stops and writes nothing; one holding the lock over 10 minutes is reported as stuck. Only a 'would block' error means another refresh holds the lock; a filesystem or platform without file locks uses an exclusive marker file instead. A gap that could close by itself (a failed fetch, an unread page) retries within the hour; a lasting one (no canonical clone here, a missing list) waits a day. The shown-list has its own lock, so two /spm runs started together never both show the same case.
+- **Gate detector.** The release gate's own detector is used only when the installed file is byte-for-byte the blob on the local origin/main (read with replace objects off); those exact bytes run, isolated. Otherwise the regex fallback runs and the md line says partial.
 - `scripts/board.py probe --limit 5` is what preflight calls. It is offline, takes under 0.1 s and starts the detached refresh when one is due. Only the findings it returns are marked shown; anything over the limit stays new for the next run.
 - `scripts/board.py report` prints every finding with file:line examples. `summary` prints them readably.
 

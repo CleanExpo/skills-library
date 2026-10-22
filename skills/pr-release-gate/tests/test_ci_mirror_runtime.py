@@ -3,6 +3,7 @@
 The replay SKIPs setup steps, so a bare pinned interpreter has none of the job's
 packages. Pi-Dev-Ops pins 3.12 in ci.yml and 3.11 in smoke_test.yml.
 """
+import os
 import sys
 import tempfile
 import unittest
@@ -247,7 +248,17 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     04/10 and 22/10/2026). The mirror must install that build with the candidate's own
     CLI into the shared cache, or FAIL naming the environment, never the tests."""
 
-    def _run(self, cli_body):
+    INSTALL = {"name": "Install Playwright Chromium", "run": "npx playwright install --with-deps chromium"}
+    E2E = {"name": "e2e", "run": 'test -f "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"'}
+    GOOD = ('echo "$@" > "$PLAYWRIGHT_BROWSERS_PATH/../args"\n'
+            'echo "HOME=$HOME CANARY=${CI_MIRROR_TEST_CANARY:-unset}" > "$PLAYWRIGHT_BROWSERS_PATH/../seen"\n'
+            'mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243"\n'
+            'echo bin > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"\n')
+
+    def setUp(self):
+        self.stub = Path(tempfile.mkdtemp()) / "playwright"
+
+    def _run(self, cli_body, steps=None, install_cli=True):
         import os
         from unittest import mock
         d = tempfile.mkdtemp()
@@ -255,37 +266,90 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         (cache / "chromium-1223").mkdir(parents=True)  # the host has an older build only
         root = _git_repo(d)
         if cli_body is not None:
-            cli = root / "dashboard" / "node_modules" / ".bin" / "playwright"
-            cli.parent.mkdir(parents=True)
-            cli.write_text("#!/bin/sh\n" + cli_body)
-            cli.chmod(0o755)
+            self.stub.write_text("#!/bin/sh\n" + cli_body)
+            self.stub.chmod(0o755)
+            if install_cli:
+                cli = root / "dashboard" / "node_modules" / ".bin" / "playwright"
+                cli.parent.mkdir(parents=True)
+                cli.write_bytes(self.stub.read_bytes())
+                cli.chmod(0o755)
         job = {"runs-on": "ubuntu-latest", "defaults": {"run": {"working-directory": "dashboard"}},
-               "steps": [{"name": "Install Playwright Chromium",
-                          "run": "npx playwright install --with-deps chromium"},
-                         {"name": "e2e", "run": 'test -f "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"'}]}
+               "steps": steps or [self.INSTALL, self.E2E]}
+        (root / "dashboard").mkdir(exist_ok=True)
         results: list = []
         ctx = mirror.Ctx(root, "b", "h", "br", "main")
-        with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(cache)}):
+        with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(cache),
+                                          "CI_MIRROR_TEST_CANARY": "planted-not-a-secret"}):
             mirror.run_job("w.yml", {}, "e2e", job, root, ctx, [], results)
         return results, cache, root
 
+    def _statuses(self, res):
+        return [(r["step"], r["status"]) for r in res]
+
     def test_the_missing_build_is_installed_by_the_candidates_own_cli(self):
-        body = ('echo "$@" > "$PLAYWRIGHT_BROWSERS_PATH/../args"\n'
-                'mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243"\n'
-                'echo bin > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"\n')
-        res, cache, _ = self._run(body)
-        self.assertEqual([r["status"] for r in res if r["step"] == "e2e"], ["PASS"], res)
+        res, cache, _ = self._run(self.GOOD)
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "SKIP-setup"),
+                                               ("e2e", "PASS")], res)
         self.assertTrue((cache / "chromium-1243" / "chrome").is_file())  # shared, persists
         self.assertEqual((cache.parent / "args").read_text().split(), ["install", "chromium"])
 
+    def test_the_cli_gets_the_jobs_isolation_not_the_gates_env(self):
+        # review of b8c1cf40, P1: the CLI saw the real HOME and every gate variable
+        res, cache, _ = self._run(self.GOOD)
+        seen = (cache.parent / "seen").read_text()
+        self.assertIn("CANARY=unset", seen)
+        self.assertNotIn(f"HOME={Path.home()} ", seen)
+
+    def test_a_cli_the_jobs_own_npm_ci_creates_is_used(self):
+        # review of b8c1cf40, P1: a fresh checkout gets node_modules from the job's npm ci
+        res, cache, _ = self._run(self.GOOD, install_cli=False, steps=[
+            {"name": "npm ci (stand-in)",
+             "run": f"mkdir -p node_modules/.bin && cp {self.stub} node_modules/.bin/playwright"},
+            self.INSTALL, self.E2E])
+        self.assertEqual([s for _, s in self._statuses(res)], ["PASS", "SKIP-setup", "PASS"], res)
+
+    def test_install_deps_is_not_a_browser_install(self):
+        # review of b8c1cf40, P1: `install\b` read install-deps as `install -deps`
+        res, cache, _ = self._run('echo "$@" > "$PLAYWRIGHT_BROWSERS_PATH/../args"\nexit 1\n', steps=[
+            {"name": "deps", "run": "npx playwright install-deps chromium"},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("deps", "SKIP-setup"), ("e2e", "PASS")], res)
+        self.assertFalse((cache.parent / "args").exists())
+
+    def test_an_unparseable_install_line_fails_that_job_only(self):
+        # review of b8c1cf40, P1: shlex ValueError crashed the whole mirror
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "pw", "run": 'npx playwright install "chromium'}, self.E2E])
+        self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
+        self.assertIn("environment: missing Playwright browser build", res[0]["detail"])
+
+    def test_a_continued_install_line_does_not_crash(self):
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "pw", "run": "npx playwright install \\\n  --with-deps chromium"}, self.E2E])
+        self.assertTrue(res)  # a job-scoped result, not an exception
+
+    def test_a_cli_outside_the_workspace_is_never_run(self):
+        # review of b8c1cf40, warning: the confinement check was lexical, so ../ escaped it
+        outside = Path(tempfile.mkdtemp())
+        marker = outside / "ran"
+        cli = outside / "node_modules" / ".bin" / "playwright"
+        cli.parent.mkdir(parents=True)
+        cli.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        cli.chmod(0o755)
+        rel = os.path.relpath(outside, tempfile.gettempdir())
+        res, _, _ = self._run(None, steps=[
+            {"name": "pw", "working-directory": f"../{rel}", "run": "npx playwright install chromium"}])
+        self.assertFalse(marker.exists())
+        self.assertEqual(self._statuses(res), [("pw", "FAIL")], res)
+
     def test_a_failed_install_fails_as_the_environment_not_the_tests(self):
         res, _, _ = self._run('echo "download failed: offline" >&2\nexit 1\n')
-        self.assertEqual([r["status"] for r in res], ["FAIL"], res)
-        self.assertEqual(res[0]["step"], "*")
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "FAIL"),
+                                               ("e2e", "SKIP-filter")], res)
         self.assertIn("environment: missing Playwright browser build", res[0]["detail"])
         self.assertIn("offline", res[0]["detail"])
 
     def test_no_repo_local_cli_fails_as_the_environment(self):
         res, _, _ = self._run(None)
-        self.assertEqual([r["status"] for r in res], ["FAIL"], res)
+        self.assertEqual(self._statuses(res)[0], ("Install Playwright Chromium", "FAIL"), res)
         self.assertIn("environment: missing Playwright browser build", res[0]["detail"])

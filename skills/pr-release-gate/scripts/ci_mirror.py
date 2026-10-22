@@ -819,45 +819,96 @@ def job_uses_playwright(job: dict) -> bool:
     return any("playwright" in str(step.get("run") or "") for step in job.get("steps") or [])
 
 
-PLAYWRIGHT_INSTALL = re.compile(r"^\s*(?:npx|pnpm exec) playwright install\b(.*)$")
+PLAYWRIGHT_INSTALL = re.compile(r"^\s*(?:npx|pnpm exec) playwright install(?=\s|$)(.*)$")
+SHELL_OPERATOR = re.compile(r"\s(?:&&|\|\||[;|&#])")
+# What the candidate's CLI gets from the gate's own environment besides PATH, HOME, TMPDIR
+# and the cache path: only what a download needs to reach the network.
+INSTALL_PASSTHROUGH = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy",
+                       "no_proxy", "PLAYWRIGHT_DOWNLOAD_HOST", "NODE_EXTRA_CA_CERTS")
+INSTALL_TIMEOUT_S = 900
 
 
-def install_pinned_browsers(job: dict, wf: dict, root: Path, ctx: Ctx, environ: dict,
-                            home: Path, platform: str) -> str | None:
-    """Run each of the job's skipped `playwright install` lines with the candidate's own
-    repo-local CLI into this machine's shared browser cache. Returns a problem, or None.
+def host_browser_cache(environ: dict, home: Path, platform: str) -> str:
+    return environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
+        home / ("Library/Caches" if platform == "darwin" else ".cache") / "ms-playwright")
+
+
+def install_step_browsers(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx,
+                          job_env: dict) -> str | None:
+    """For a `playwright install` step the replay is skipping, run it with the candidate's
+    own repo-local CLI into this machine's shared browser cache, then refresh the job's
+    copy. Returns a problem, or None.
 
     The cache copy only helps when it holds the build the candidate's pinned Playwright
     needs. Pi-Dev-Ops placecards-e2e pinned 1.63.0 (chromium-1243) while the host had
     1223/1228/1234, and every test died "Executable doesn't exist" (04/10 and 22/10/2026),
-    a FAIL caused by the machine. Playwright's install is idempotent: a build already in
-    the cache is not downloaded again. `--with-deps` is dropped: it installs OS packages."""
-    cache = environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
-        home / ("Library/Caches" if platform == "darwin" else ".cache") / "ms-playwright")
-    for step in job.get("steps") or []:
-        for line in str(step.get("run") or "").splitlines():
-            m = PLAYWRIGHT_INSTALL.match(line)
-            if not m:
-                continue
-            args = [a for a in shlex.split(ctx.sub(m.group(1))) if a != "--with-deps"]
-            cwd = step_dir(step, job, wf, root, ctx)
-            cli = next((p / "node_modules" / ".bin" / "playwright"
-                        for p in [cwd, *cwd.parents] if p.is_relative_to(root)
-                        and (p / "node_modules" / ".bin" / "playwright").exists()), None)
-            what = f"environment: missing Playwright browser build for `playwright install {' '.join(args)}`"
-            if cli is None:
-                return (f"{what}: no repo-local Playwright CLI (node_modules/.bin/playwright) "
-                        f"under {cwd}, so the build the candidate pins cannot be installed")
-            try:
-                proc = subprocess.run([str(cli), "install", *args], cwd=cwd, capture_output=True,
-                                      text=True, timeout=900,
-                                      env={**environ, "PLAYWRIGHT_BROWSERS_PATH": cache})
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                return f"{what}: {cli} could not install into {cache}: {exc}"
-            if proc.returncode != 0:
-                tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-15:])
-                return f"{what}: {cli} exited {proc.returncode} installing into {cache}:\n{tail}"
+    a FAIL caused by the machine. It runs where the skipped step would have, so the job's
+    own `npm ci` has made the CLI (review of b8c1cf40), with the job's empty HOME and an
+    allow-listed environment, never the gate's. Playwright skips a build already cached.
+    `--with-deps` is dropped (OS packages); `install-deps` is not a browser install."""
+    text = re.sub(r"\\\n", " ", str(step.get("run") or ""))
+    cache = host_browser_cache(dict(os.environ), Path.home(), sys.platform)
+    real_root = Path(os.path.realpath(root))
+    installed = False
+    for line in text.splitlines():
+        m = PLAYWRIGHT_INSTALL.match(line)
+        if not m:
+            continue
+        rest = SHELL_OPERATOR.split(ctx.sub(m.group(1)), maxsplit=1)[0]
+        what = f"environment: missing Playwright browser build for `playwright install{rest}`"
+        try:
+            args = [a for a in shlex.split(rest) if a != "--with-deps"]
+        except ValueError as exc:
+            return f"{what}: cannot read the install line: {exc}"
+        cwd = Path(os.path.realpath(step_dir(step, job, wf, root, ctx)))
+        cli = next((p / "node_modules" / ".bin" / "playwright"
+                    for p in [cwd, *cwd.parents] if p.is_relative_to(real_root)
+                    and (p / "node_modules" / ".bin" / "playwright").exists()), None)
+        if cli is None:
+            return (f"{what}: no repo-local Playwright CLI (node_modules/.bin/playwright) "
+                    f"under {cwd} inside the workspace, so the build the candidate pins "
+                    "cannot be installed")
+        env = {"PATH": job_env.get("PATH") or os.environ.get("PATH", "/usr/bin:/bin"),
+               "HOME": getattr(ctx, "job_home", None) or scratch_dir("ci-mirror-home-"),
+               "TMPDIR": job_env.get("TMPDIR") or os.path.realpath("/tmp"),
+               "TERM": "dumb", "CI": "true", "PLAYWRIGHT_BROWSERS_PATH": cache,
+               **{k: os.environ[k] for k in INSTALL_PASSTHROUGH if k in os.environ}}
+        try:
+            proc = subprocess.Popen([str(cli), "install", *args], cwd=cwd, env=env, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        except OSError as exc:
+            return f"{what}: {cli} could not start: {exc}"
+        try:
+            out, _ = proc.communicate(timeout=INSTALL_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            try:  # the whole group, so no downloader is left writing into the shared cache
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            return f"{what}: {cli} did not finish in {INSTALL_TIMEOUT_S} s installing into {cache}"
+        if proc.returncode != 0:
+            tail = "\n".join(out.strip().splitlines()[-15:])
+            return f"{what}: {cli} exited {proc.returncode} installing into {cache}:\n{tail}"
+        installed = True
+    if installed:
+        refresh_browser_copy(ctx, job_env)
     return None
+
+
+def refresh_browser_copy(ctx: Ctx, job_env: dict) -> None:
+    """Re-copy the shared cache into the job's HOME after an install changed it."""
+    old = getattr(ctx, "browser_copy", None)
+    drop_copy(old)
+    browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform)
+    home = getattr(ctx, "job_home", None)
+    ctx.browser_copy = clone_browsers(browsers, home, sys.platform) if browsers and home else None
+    if job_env.get("PLAYWRIGHT_BROWSERS_PATH") in (None, old):
+        if ctx.browser_copy:
+            job_env["PLAYWRIGHT_BROWSERS_PATH"] = ctx.browser_copy
+        else:
+            job_env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
 
 
 def clone_browsers(src: str, home: str, platform: str) -> str | None:
@@ -1277,13 +1328,10 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     try:
         ctx.matrix = first_matrix(job, ctx)
         env = base_env(root, ctx, files)
-        problem = install_pinned_browsers(job, wf, root, ctx, dict(os.environ), Path.home(),
-                                          sys.platform)
-        if problem:
-            return record("*", "FAIL", problem)
+        ctx.job_home = env["HOME"]
         browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform) if job_uses_playwright(job) else None
         copy = clone_browsers(browsers, env["HOME"], sys.platform) if browsers else None
-        browser_copy = copy
+        browser_copy = ctx.browser_copy = copy
         if copy:
             env["PLAYWRIGHT_BROWSERS_PATH"] = copy
         ctx.env = env
@@ -1307,7 +1355,7 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
             record("*", "FAIL", f"could not stop process group(s) {left} that this job's "
                                 "steps started; they are still running")
         stop_services(services)
-        drop_copy(browser_copy)
+        drop_copy(ctx.browser_copy)
 
 
 def _group_alive(pgid: int) -> bool:
@@ -1385,7 +1433,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
             elif is_setup(step) and not needs_install(step, job, wf, root, ctx):
-                record_step(name, "SKIP-setup")
+                problem = install_step_browsers(step, job, wf, root, ctx, env)
+                record_step(name, "FAIL" if problem else "SKIP-setup", problem or "")
             else:
                 status, detail = run_step(step, job, wf, root, ctx, env, files, timeout_s)
                 record_step(name, status, detail, time.time() - start)

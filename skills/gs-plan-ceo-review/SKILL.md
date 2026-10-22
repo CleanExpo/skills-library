@@ -96,12 +96,13 @@ Then read CLAUDE.md, TODOS.md, and any existing architecture docs.
 **Design doc check** (finds the doc `/gs-office-hours` wrote):
 ```bash
 setopt +o nomatch 2>/dev/null || true  # zsh compat
-SLUG=$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/' '-' || echo 'no-branch')
+_GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || : > "$_GS_RP.top"
+git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || echo no-branch > "$_GS_RP.br"
+read -r _REPOTOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"
+_GS_TOP=${_REPOTOP:-$PWD}; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}
 _LOCALDOC=$(ls -t ~/.local/state/gs/projects/$SLUG/*-$BRANCH-design-*.md 2>/dev/null | head -1)
 [ -z "$_LOCALDOC" ] && _LOCALDOC=$(ls -t ~/.local/state/gs/projects/$SLUG/*-design-*.md 2>/dev/null | head -1)
 # Repo-local docs win when at least as fresh: office-hours dual-writes docs/designs/.
-_REPOTOP=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
 _REPODOC=""
 if [ -n "$_REPOTOP" ]; then
   [ -f "$_REPOTOP/DESIGN.md" ] && _REPODOC="$_REPOTOP/DESIGN.md"

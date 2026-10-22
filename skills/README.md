@@ -226,7 +226,8 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [control-scope](control-scope/SKILL.md) — SCOPE path, split out of `control-design` 2026-08-03: what did the instrument look at, and what sentence may I write? Misaimed instruments, fixed sets going stale, canary placement, claim-shape qualifiers. Worked incidents in `references/worked-examples.md`.
 - [control-readout](control-readout/SKILL.md) — READ path counterpart to `control-design`: interpreting a verdict you did not write. A differential ATTRIBUTES, it does not EXONERATE; `skipped` ≠ `passed`; a red baseline hides other red; absent ≠ benign. Fires on "already failing", "pre-existing", "just the environment".
 - [wayfinder](wayfinder/SKILL.md) — (/wayfinder) Chart an effort too big for one agent session as a shared map of decision tickets on the issue tracker; resolve one at a time until the way is clear. Sits upstream of /spm — run it when there's too much fog to spec directly. From mattpocock/skills.
-  - [domain-modeling](domain-modeling/SKILL.md) — Build/sharpen a project's ubiquitous language and record ADRs (formats in `ADR-FORMAT.md` / `CONTEXT-FORMAT.md`). Paired with `grill-me` when charting a map's destination.
+  - [grilling](grilling/SKILL.md) — Interview the user relentlessly, one question at a time, until a shared understanding is reached. Wayfinder's default HITL ticket type; also usable standalone. _(distinct from `grill-me` / `grill-with-docs`)_
+  - [domain-modeling](domain-modeling/SKILL.md) — Build/sharpen a project's ubiquitous language and record ADRs (formats in `ADR-FORMAT.md` / `CONTEXT-FORMAT.md`). Paired with grilling when charting a map's destination.
   - [research](research/SKILL.md) — Spin up a background agent to investigate a question against primary sources and capture findings as a repo Markdown file. Wayfinder's AFK research ticket type.
   - [prototype](prototype/SKILL.md) — Build a throwaway prototype (state model / logic / UI — see `LOGIC.md`, `UI.md`) to answer a design question. Wayfinder's prototype ticket type.
   - [setup-matt-pocock-skills](setup-matt-pocock-skills/SKILL.md) — (/setup-matt-pocock-skills) One-shot per-repo config for these skills: issue tracker (GitHub / GitLab / local-markdown), triage labels, domain-doc layout. Run once before wayfinding a new repo; defaults to a local-markdown tracker under `.scratch/`.
@@ -236,6 +237,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [spm](spm/SKILL.md) — Senior Project Manager command (/spm). Use before implementation to turn a rough task, feature, bug, idea, ticket, PR…
 - [judge](judge/SKILL.md) — Mandatory pre-build challenge gate (/judge).
 - [grill-me](grill-me/SKILL.md) — Run a relentless one-question-at-a-time interview on a sketch or plan until every branch of the decision tree resolves…
+- [grill-with-docs](grill-with-docs/SKILL.md) — Use BEFORE writing a spec or plan when the feature involves domain entities, ambiguous terminology, or new vocabulary…
 - [define-spec](define-spec/SKILL.md) — Spec writer. Converts a raw idea into a structured specification with PITER classification, goals/non-goals…
 - [technical-plan](technical-plan/SKILL.md) — Technical planner. Reads a spec.md and produces a concrete implementation plan: files to change, approach, effort…
 - [forward-planner](forward-planner/SKILL.md) — Research a project and plan 15+ moves ahead before building anything.
@@ -253,6 +255,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [plan](plan/SKILL.md) — Architecture planning with deep reasoning.
 - [implement](implement/SKILL.md) — Full build pipeline.
 - [domain-modeling](domain-modeling/SKILL.md) — Build and sharpen a project's domain model.
+- [grilling](grilling/SKILL.md) — Grill the user relentlessly about a plan, decision, or idea.
 - [brain-scope](brain-scope/SKILL.md) — Scope a task by pulling the latest note from the user's Obsidian "2nd brain" vault, gather related context from the vault, run a client-friendly multiple-choice dialog…
 - [unlazy](unlazy/SKILL.md) — Turn substantial delivery work into a dependency tree with owned files, rolling dispatch, executable gates, and exact completion evidence.
 - [model-router](model-router/SKILL.md) — Use before substantive work when choosing whether to work inline, delegate, fan out, or escalate based on ambiguity, stakes, scope, repetition, privacy, and prior fail…

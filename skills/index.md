@@ -23,7 +23,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "/judge" / pre-build challenge / devil's advocate before approving a build | `judge` |
 | "help me decide" / "Board review" / "go or no-go" · "/pantheon" / "what would the greats say" | `ceo-board` · `pantheon` |
 | "security review" / "review this PR" / "pressure-test" / "adversarial review" | `opus-adversary` |
-| "grill me" / "stress-test this plan" · "ubiquitous language" / "what's the right term" · "/teach" / "teach me" / learn a topic over several sessions | `grill-me` · `domain-modeling` · `teach` |
+| "grill me" / "stress-test this plan" · "ubiquitous language" / "what's the right term" · "/teach" / "teach me" / learn a topic over several sessions | `grill-me` · `grill-with-docs` · `teach` |
 | "/senior-harness" / full-system overhaul / false-green evidence · /goal hook repeats "Condition unsatisfied" | `senior-harness-control` · `goal-circuit-breaker` |
 | "/new-feature" / starting any feature, fix or task — worktree off `origin/main` | `new-feature` |
 | "/session-handoff" / "hand off this session" / before stopping · "/resume-from-handoff" | `session-handoff` · `resume-from-handoff` |
@@ -52,7 +52,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 
 "/capture-intent" / intent.md / brain dump with no accepted intent → `capture-intent` (Stage 1, before any CEO review). Upstream gstack install (`gstack-*`) → `adopt-gstack`; which set survives is Board Q14. gstack: "I have an idea" / "is this worth building" → `gs-office-hours`; plan scope → `gs-plan-ceo-review`; architecture → `gs-plan-eng-review`; "make the decisions for me" → `gs-autoplan`; lock edits to one folder → `gs-freeze`. Long unattended runs follow `shipyard/references/autonomous-run-contract.md`.
 Diagrams ("draw the architecture" / workflow / sequence / data flow / Mermaid) → `archify`. Browser work (automate / UI review / QA a page) → `browser-routing`; headless scripted automation, test generation or PASS/FAIL QA in coding work → `playwright-cli`. Plaud → `plaud-shared` first.
-Retired names: `remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `adversarial-review` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer` · `release-path`, `pr-merge-ci-gate` → `merge-gate` · `council-of-logic` → `judge` · `grilling`, `grill-with-docs` → `grill-me`.
+Retired names: `remotion-orchestrator`, `video-orchestrator` → `video-director` · `codex-adversarial` → `adversarial-review` · `semrush` → `seo` · `remotion-colour-family` → `remotion-designer` · `release-path`, `pr-merge-ci-gate` → `merge-gate` · `council-of-logic` → `judge`.
 
 ## The Library
 

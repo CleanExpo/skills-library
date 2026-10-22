@@ -16,11 +16,13 @@ allowed-tools: Read, Grep, Glob, Bash, WebFetch, Write, Agent
 Every `/seo ...` request starts here — API calls fail without credentials.
 
 ```bash
-cat ~/.claude/skills/seo/.env 2>/dev/null
+~/.claude/skills/seo/scripts/preflight.sh >/dev/null; echo "exit=$?"
 ```
 
-Credentials are configured when `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` are present and
-are not the placeholders `your_login_email_here` / `your_api_password_here`. **If configured**,
+The script checks that `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` are present in
+`~/.claude/skills/seo/.env` and are not the placeholders `your_login_email_here` /
+`your_api_password_here`, without printing them. Do not read the `.env` yourself; the secrets
+gate refuses it. Exit `0` = configured, exit `2` = not configured. **If configured**,
 continue to the requested command silently. **If not configured**, STOP and run the full setup
 wizard (signup links, credential parsing, the `chmod 600` write, and the verification-result
 table) in [`references/setup-wizard.md`](references/setup-wizard.md). Never echo credentials back,

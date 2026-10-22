@@ -6,7 +6,7 @@ The skill is not a label to slap on a PR comment — it's a callable procedure. 
 
 ```
 You are applying the unite-group-ci-recovery skill at
-/Users/phillmcgurk/Pi-CEO/skills/unite-group-ci-recovery/SKILL.md.
+~/.claude/skills/unite-group-ci-recovery/SKILL.md.
 
 Read it end-to-end, then for the failure at <PR URL>:
 1. Use Vercel MCP get_project + list_deployments + get_deployment_build_logs

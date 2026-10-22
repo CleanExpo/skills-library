@@ -82,7 +82,7 @@ Long-running harnesses stall at 3 AM waiting for a click that never comes if per
 
 2. Every SDK call site — `ClaudeAgentOptions(permission_mode='bypassPermissions')`
 
-3. Every `claude -p` subprocess invocation — include `--dangerously-skip-permissions` via a shared `CLAUDE_EXTRA_FLAGS` config constant.
+3. Every `claude -p` subprocess invocation — include `--allowedTools "Bash,Read,Write,Edit,Glob,Grep"` (the layer-1 allow list) via a shared `CLAUDE_EXTRA_FLAGS` config constant. The skip-permissions flag is refused by the estate's rules; grant explicitly instead.
 
 Missing **any** layer creates a silent stall. Missing layer 1 means desktop sessions prompt. Missing layer 2 means SDK sessions prompt. Missing layer 3 means subprocess sessions prompt.
 

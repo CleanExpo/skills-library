@@ -28,7 +28,7 @@ elements are **pulled on demand and leave no cache or bloat behind**.
   `argument-hint` + `disable-model-invocation: true` + read-only `allowed-tools` +
   `references/` subfolder. Refactored 2026-06-27.
 - **Upstream meta-skill exists:** `superpowers:writing-skills`
-  (`/Users/phill-mac/Developer/superpowers/skills/writing-skills/SKILL.md`, 656 lines) —
+  (`~/Developer/superpowers/skills/writing-skills/SKILL.md` on the machine this was written on, 656 lines) —
   TDD-for-skills (RED→GREEN→REFACTOR), CSO, "description = WHEN not WHAT", externalize at
   100+ lines. **No local equivalent exists.**
 

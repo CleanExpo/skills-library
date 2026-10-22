@@ -79,12 +79,11 @@ Required-or-warned env at render time:
 
 Invocation pattern from a project shell:
 ```bash
-cd ~/Pi-CEO/Synthex
-source .env.local                     # project's own keys
 cd ~/Pi-Dev-Ops/remotion-studio
-npx tsx render/render.ts \
+# project's own keys go straight into the render process; nothing prints them
+node --env-file="$HOME/Pi-CEO/Synthex/.env.local" --import tsx render/render.ts \
   --comp=Explainer \
-  --out=$OLDPWD/.remotion-renders/synthex-launch.mp4 \
+  --out="$HOME/Pi-CEO/Synthex/.remotion-renders/synthex-launch.mp4" \
   --jobId=synthex-launch-$(date +%s) \
   --props='{"brand":"synthex","hookSec":8,"ctaSec":8,"storyboard":[...]}'
 ```

@@ -3,7 +3,8 @@
 
 Contract (each line is a test in test_preflight.py):
 - Takes no arguments and reads no user text. argv is ignored.
-- Makes no network calls. Remote state comes from the last cached fetch only.
+- Makes no network calls. Remote state comes from the last cached fetch only. The board
+  probe may start board.py's detached daily refresh; that child, not this run, goes online.
 - Each probe gets at most 3s; the whole run gets 10s. A probe that runs out of
   time or raises prints `UNPROVEN: <probe> (<reason>)`.
 - Prints at most 16 lines and always exits 0. A non-zero exit would abort the
@@ -17,9 +18,9 @@ Contract (each line is a test in test_preflight.py):
 - Git runs with GIT_OPTIONAL_LOCKS=0, so the snapshot never rewrites a repo's index.
 
 Test hooks (env): SPM_DONECTL, SPM_SETTINGS, SPM_BRAIN, SPM_SKILLS_DIR,
-SPM_QUESTIONS, SPM_EXTRA_PROBE (a command run as one more probe). They are kept on
-the real path on purpose: each only redirects a read the user's own environment
-already controls.
+SPM_QUESTIONS, SPM_BOARD (board.py path), SPM_EXTRA_PROBE (a command run as one more
+probe). They are kept on the real path on purpose: each only redirects a read the user's
+own environment already controls.
 """
 import json
 import os
@@ -38,6 +39,8 @@ START = time.monotonic()
 lines = []
 gated = []
 unproven = []  # probes that could not give a reading; any of these rules out CLEAN
+known = []  # counts of findings already shown to the founder: not repeated, but never CLEAN
+elsewhere = []  # Markdown findings announced on the Mini only: not shown here, but never CLEAN
 
 
 def remaining():
@@ -83,7 +86,8 @@ def p_done():
         raise FileNotFoundError(str(donectl))
     rc, out = run([sys.executable, str(donectl), "status"])
     st = json.loads(out)
-    if rc != 0 or not isinstance(st, dict) or not {"contract_status", "criterion_evidence"} <= st.keys():
+    if (rc != 0 or not isinstance(st, dict)
+            or not all(isinstance(st.get(k), str) and st[k] for k in ("contract_status", "criterion_evidence"))):
         raise RuntimeError("donectl status unreadable")
     rc2, _ = run([sys.executable, str(donectl), "selftest"])
     if rc2 != 0:
@@ -152,14 +156,22 @@ def git_state(repo, label):
         top = "(detached)"
     elif rc != 0:
         raise RuntimeError("git symbolic-ref failed")
-    elif run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"])[0] != 0:
-        top = f"{top} (unborn)"
+    else:
+        # rc 1 is git's own "no such ref" (unborn); anything else is a read that failed.
+        rc = run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"])[0]
+        if rc == 1:
+            top = f"{top} (unborn)"
+        elif rc != 0:
+            raise RuntimeError("git rev-parse HEAD failed")
     rc, dirty = run(["git", "-C", str(repo), "status", "--porcelain"])
     if rc != 0:
         raise RuntimeError("git status failed")
     # No upstream is a reading ("-"); an upstream that cannot be compared is a failed read.
-    if run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "@{u}"])[0] != 0:
+    rc = run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "@{u}"])[0]
+    if rc == 1:
         ahead = behind = "-"
+    elif rc != 0:
+        raise RuntimeError("git rev-parse @{u} failed")
     else:
         rc, ab = run(["git", "-C", str(repo), "rev-list", "--left-right", "--count", "HEAD...@{u}"])
         if rc != 0 or len(ab.split()) != 2:
@@ -241,6 +253,53 @@ def p_questions():
     return f"founder questions: open={open_n}"
 
 
+BOARD_KEYS = {"line", "new", "new_unproven", "known", "known_unproven"}
+
+
+def p_board():
+    # The Skills Library Board's cached verdict (clean home, vendor freshness, md hygiene).
+    # board.py probe is offline; when its cache is over 24h old it starts its own detached
+    # refresh, so the network call never happens inside this process or its budget.
+    board = Path(os.environ.get("SPM_BOARD", Path(__file__).resolve().parent / "board.py"))
+    if not board.is_file():
+        raise FileNotFoundError(str(board))
+    # The probe records what it showed only while it has 0.5s of our wait left, so a kill by
+    # our timeout can repeat a finding but never lose one. Too little time: skip, labelled.
+    budget = min(PROBE_TIMEOUT, remaining())
+    if budget < 1.5:
+        raise TimeoutError("budget")
+    rc, out = run([sys.executable, str(board), "probe", "--record", "--limit", "5",
+                   "--budget", f"{budget - 0.2:.2f}"])
+    # The probe always exits 0 by design, so any other code means it crashed or was killed:
+    # whatever it printed first is not a reading, however clean it looks.
+    if rc != 0:
+        raise RuntimeError(f"rc={rc}")
+    d = json.loads(out)
+    # board.py always emits these fields with a non-empty line; anything less is not a reading.
+    if (not isinstance(d, dict) or not BOARD_KEYS <= d.keys()
+            or not isinstance(d["line"], str) or not d["line"].strip()
+            or not all(isinstance(d[k], list) for k in ("new", "new_unproven"))
+            or not all(type(d[k]) is int and d[k] >= 0
+                       for k in ("known", "known_unproven", "more_new", "elsewhere") if k in d)):
+        raise ValueError("probe output")
+    # Only findings the founder has not been shown before are gated; the probe records exactly
+    # the ones it returned as shown, so anything over the limit stays new for the next run.
+    gated.extend(f"board new: {clean(g)}" for g in list(d.get("new") or [])[:5])
+    unproven.extend(f"board: {clean(u)}" for u in list(d.get("new_unproven") or [])[:5])
+    # A gap already shown is not re-listed, but it is still a gap: the verdict counts it as UNPROVEN.
+    ku = int(d.get("known_unproven") or 0)
+    if ku:
+        unproven.append(f"board: {ku} known gaps")
+    n = int(d.get("known") or 0)
+    if n:
+        known.append(n)
+    e = int(d.get("elsewhere") or 0)
+    if e:
+        elsewhere.append(e)
+    more = int(d.get("more_new") or 0)
+    return clean(d["line"]) + (f" · {more} more new next run" if more else "")
+
+
 def p_extra():
     rc, out = run(shlex.split(os.environ["SPM_EXTRA_PROBE"]))
     if rc != 0:
@@ -258,10 +317,13 @@ def main():
     probe("brain", p_brain)
     probe("skills", p_skills)
     probe("questions", p_questions)
+    probe("board", p_board)
     if os.environ.get("SPM_EXTRA_PROBE"):
         probe("extra", p_extra)
     parts = ([f"GATED {len(gated)} ({'; '.join(gated)})"] if gated else []) + \
-            ([f"UNPROVEN {len(unproven)} ({'; '.join(unproven)})"] if unproven else [])
+            ([f"UNPROVEN {len(unproven)} ({'; '.join(unproven)})"] if unproven else []) + \
+            ([f"KNOWN {sum(known)} (shown before, not repeated)"] if known else []) + \
+            ([f"KNOWN ELSEWHERE {sum(elsewhere)} (md cases, announced on the Mini)"] if elsewhere else [])
     verdict = " · ".join(parts) or "CLEAN"
     verdict_line = clean(f"verdict: {verdict} · FIXABLE 0 · took {time.monotonic() - START:.1f}s")
     print("\n".join(lines[:MAX_LINES - 1] + [verdict_line]))

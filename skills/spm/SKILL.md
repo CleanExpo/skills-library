@@ -26,7 +26,7 @@ Commands below are shorthand; run them as: `donectl` = `python3 ~/.claude/skills
 
 No snapshot above (synced copy, Codex, Cursor)? Run that script yourself first; if it cannot run,
 say `UNPROVEN: preflight` and stay read-only. `BLOCKED: fable` → ask the three questions, then stop.
-`GATED` and `UNPROVEN` items never block: put them in the founder batch and carry on.
+`GATED`/`UNPROVEN` never block: founder batch, carry on. `board` line = Skills Library Board, references/board.md.
 
 ## 0. Size it first (always)
 
@@ -35,10 +35,11 @@ say `UNPROVEN: preflight` and stay read-only. `BLOCKED: fable` → ask the three
 | Question with a one-line answer | **Answer** | the answer, with its source |
 | Business / strategy / "should we" | **Decision** | `ceo-board` memo → one recommendation with a yes/no |
 | "Teach me" / learn a topic over several sessions | **Learn** | hand to `teach` in a dedicated teaching workspace (never the working repo) |
+| "Interview me" / North Star / principles / decision rules | **Interview** | `grill-me` in the main session → vault `founder-operating-code.md` (`references/interview.md`) |
 | One component or tightly scoped behaviour | **Micro-spec** | `container · behaviour · UI · kicker · acceptance` (one rule per bullet; acceptance = each check with the command that proves it, which become the Done criteria; >8 bullets ⇒ full spec) |
 | Anything bigger | **Full spec** | 19-section spec + `engineering.md` + Done contract + `/goal` |
 
-Operator pins in `$ARGUMENTS` win without argument: `no board`, `bench=T0..T3`, `micro`, `full`, `learn`.
+Operator pins in `$ARGUMENTS` win without argument: `no board`, `bench=T0..T3`, `micro`, `full`, `learn`, `interview`.
 A tier pin never drops below the safety floor or a mandatory seat (`scripts/tier.py --pin`), and a
 `micro` pin never shrinks a T2/T3 request: when `tier.py` returns T2 or T3, the full spec is required.
 
@@ -78,6 +79,8 @@ where we are · what matters now · what is hard · what needs his decision (max
 recommendation and a yes/no) · what is truly shipped. No SHAs, criterion IDs or review jargon unless
 asked — the detail lives in the spec files. Show something he can see (link, page, screenshot) and
 update the project's owner cockpit if one exists. Rigour runs silently and is reported in one line.
+Two or more open calls go on ONE decision card page (`references/decision-card.md`): keep working on
+the defaults, and read his newest pick back before building on any of them.
 
 ## 2. Workflow
 
@@ -136,19 +139,22 @@ update the project's owner cockpit if one exists. Rigour runs silently and is re
     the handoff seed (§18).
 12. **Hand to the build.** At APPROVE BUILD with the engineering gate passing, continue into `/goal`
     only when the request already authorises implementation ("build", "fix", "ship it"). A plan-only
-    request ("plan this", "spec it") stops at the spec and offers the build. At APPROVE EXPERIMENT, build only the named local experiment.
-    Protected actions are queued for Phill in **one batch** (or routed through a signed standing
-    mandate where one exists) — never asked one at a time.
-13. **Check skills back in.** On handoff or Done, check in by name each skill this run checked out
-    (section 0b step 5).
-14. **Write back.** End every run with one journal event: `python3
-    "${CLAUDE_SKILL_DIR}/scripts/journal_event.py" --summary "<what changed>" --lane <lane> --tier T<n>
-    --next "<one sentence>"`. Exit 3: the text held a secret, rewrite without it. Exit 4: report
-    `UNPROVEN: journal`. Never write the event by hand.
+    request ("plan this", "spec it") stops at the spec and offers the build. At APPROVE EXPERIMENT, build
+    only the named local experiment. Protected actions are queued for Phill in **one batch** (or a signed
+    standing mandate where one exists) — never asked one at a time.
+13. **Post-build review** (`references/post-build-review.md`): `crew-reviewer`, `crew-security` and
+    `eng-performance` read the built diff in parallel; re-run each high finding's proof yourself. A
+    pre-check only: it never replaces the pr-release-gate independent review lane.
+14. **Browser check.** A build touching UI, a route or user-visible web copy ends with one real browser check
+    in the Done contract: `reticle-verify` where the repo has `.reticle.json`, else `playwright-cli`.
+15. **Close** (`references/close.md`): memory (one file per fact, one `MEMORY.md` line), `wiki-ingest` for
+    durable learnings, check in by name each skill this run checked out (0b step 5), one journal event.
 
 ## 3. The crew — senior, sub and Pi Durable agents
 
-Choose the cheapest crew that can be proven right. Main thread coordinates; it does not collect.
+Choose the cheapest crew that can be proven right. Main thread coordinates; it does not collect. The full
+bench, convened to the tier: specialist seats (`references/moa-board.md`), the Board (`ceo-board`), the greats
+(`pantheon`), the `judge`, the engineering bench, domain orchestrators from `skills/index.md`; never role-played.
 
 | Crew | Use for | How | Model |
 |---|---|---|---|
@@ -157,21 +163,22 @@ Choose the cheapest crew that can be proven right. Main thread coordinates; it d
 | **Pi Durable agents** | long-running, resumable, crash-safe jobs that outlive a session: estate audits, batch passes, overnight runs | `@unite/durable-spike` (UNI-2780). **Status today: spike under review, flag `PI_DURABLE_SPIKE=1`, no model calls.** Check it has merged before planning on it; until then mark `UNAVAILABLE` in §17 and use the fallback below | API-credit key only — never Max OAuth in a third-party harness |
 | **Off-Claude lanes** | gates, heavy runs, independent review | gates/CI-mirror on the Mac mini (`fleet-compute`, mini-gate pattern); review via `lane_registry.py` — Codex/Cursor first, fresh-context Claude only as a recorded degradation | — |
 
-Rules: a sub-agent's green is `[UNCONFIRMED]` until re-run on the integrated tree. One opinion
-polled three ways is one opinion. Never a reviewer from the builder's own lane. No polling —
-background the work and wait for its notification. Honour `~/.claude/HARD_STOP` and
-`TAO_MAX_COST_USD`; narrow the bench before breaching it, never dropping a mandatory seat.
+Harnesses (`references/harnesses.md`): repeat job → a piloted `.claude/workflows/` script · new capability →
+`forge` · "beat X" → `gauntlet-loop` · overnight backlog → `shipyard` · stuck `/goal` → `goal-circuit-breaker`.
+
+Rules: a sub-agent's green is `[UNCONFIRMED]` until re-run on the integrated tree. One opinion polled three ways
+is one opinion. Never a reviewer from the builder's own lane. No polling — background the work and wait for its
+notification. Honour `~/.claude/HARD_STOP` and `TAO_MAX_COST_USD`; narrow the bench before breaching either, never dropping a mandatory seat.
 
 ## 4. Unite-Group North Star
 
-For Unite-Group work, read the founder-approved *Built for the Hard Day*
-(`docs/governance/NEXUS-NORTH-STAR.md` in Pi-Dev-Ops, or its Linear initiative document) at its
-current revision and record source + revision in §2; if unavailable, fit is `UNVERIFIED` — never
-an invented score. In §§4, 8, 9, 15 and the `/goal`, name the customer, team, partner or
-truthful-delivery promise served and challenge one hard-day case (bad news, disagreement, weak
-evidence, cash/capacity stress, failed release) with a decision card: impact, evidence and
-unknowns, options, dissent, owner, authority boundary, next check. A purpose lens only — it adds
-no lifecycle or approval, and never scores loyalty, relationships or health.
+For Unite-Group work, read Phill's North Star in vault `Wiki/founder-operating-code.md` (the Interview
+lane builds it); record its status line and date in §2. A missing page or unconfirmed section makes fit
+`UNVERIFIED` — never an invented score. In §§4, 8, 9, 15 and the `/goal`, name the customer, team, partner
+or truthful-delivery promise served and challenge one hard-day case (bad news, disagreement, weak evidence,
+cash/capacity stress, failed release) with a hard-day card: impact, evidence and unknowns, options, dissent,
+owner, authority boundary, next check. A purpose lens only — it adds no lifecycle or approval, and never
+scores loyalty, relationships or health.
 
 ## 5. Evidence and boundaries
 
@@ -185,16 +192,9 @@ no lifecycle or approval, and never scores loyalty, relationships or health.
   permission/hook changes, deletions, production data, rights.
 - Live business facts (prices, accounts, models, quotas) come from a current read, never memory.
 
-## 6. The full bench, convened to the tier
-
-Specialist seats (`references/moa-board.md`) · the Board (`ceo-board`) · the greats on contested
-calls (`pantheon`) · the challenge gate (`judge`) · the engineering bench (`boris` + `eng-*` via
-`engineering-requirements`) · domain orchestrators from the router (`skills/index.md`: marketing,
-video, SEO, research, release). Seats are read-only and convened in parallel; none is role-played.
-
 ## Required output
 
 Full lane: `spec.md` (sections 1–19) **plus** a passing `engineering.md`, a locked Done contract and
 the `/goal`. Close with the five founder answers, then:
 
-`SPM complete · lane <answer|decision|learn|micro|full> · tier T<n> · judge <score> <decision> · engineering gate <PASS|n/a> · loadout <skills> · next: <one sentence>.`
+`SPM complete · lane <answer|decision|learn|interview|micro|full> · tier T<n> · judge <score> <decision> · engineering gate <PASS|n/a> · loadout <skills> · next: <one sentence>.`

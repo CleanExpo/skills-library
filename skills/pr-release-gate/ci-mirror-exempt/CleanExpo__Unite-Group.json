@@ -68,6 +68,13 @@
       "test_gap": true
     },
     {
+      "workflow": "ci.yml",
+      "job": "spine",
+      "step": "Upload test-evidence report",
+      "reason": "Uploads packages/spine/packages/spine/vitest-report.json, which only the spine Test step above writes. That step is a declared test gap on this Mac (the unite-spine Supabase project on port 54322 is a long-lived local stack, not disposable), so the report never exists here. KNOWN GAP: the spine evidence artefact is produced and uploaded on GitHub only.",
+      "test_gap": true
+    },
+    {
       "workflow": "swarm-review.yml",
       "job": "swarm",
       "step": "*",

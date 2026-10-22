@@ -229,6 +229,13 @@ with tempfile.TemporaryDirectory() as t:
                               "print('{\"line\": \"board: x\"}')\n")
     run(dict(base, SPM_BOARD=argv))
     check("preflight passes the probe its remaining budget", "--budget" in seen_args.read_text(), seen_args.read_text())
+    check("preflight asks the probe to record what it shows (a hand run does not)",
+          "--record" in seen_args.read_text().split(), seen_args.read_text())
+    away = stub("board-elsewhere", "import json\nprint(json.dumps({'line': 'board: md 2 findings', 'new': [], 'more_new': 0,"
+                                   " 'new_unproven': [], 'known': 0, 'known_unproven': 0, 'elsewhere': 2}))\n")
+    r, _ = run(dict(base, SPM_BOARD=away))
+    v = r.stdout.splitlines()[-1]
+    check("md findings left for the Mini rule out CLEAN off the Mini", "KNOWN ELSEWHERE 2" in v and "verdict: CLEAN" not in v, v)
     for name, body in (("board-bad", "print('not json')\n"), ("board-list", "print('[1]')\n"),
                        ("board-crash", "sys.exit(3)\n")):
         r, _ = run(dict(base, SPM_BOARD=stub(name, body)))

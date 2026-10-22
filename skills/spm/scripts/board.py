@@ -10,9 +10,10 @@
               model IDs, broken frontmatter.
 
 Usage:
-  board.py probe [--limit N]  one JSON line for preflight.py:
-                     {"line", "new", "more_new", "new_unproven", "known", "known_unproven"}.
-                     Offline, <0.1s. Prints first, then records what it printed.
+  board.py probe [--record] [--limit N]  one JSON line for preflight.py:
+                     {"line", "new", "more_new", "new_unproven", "known", "known_unproven",
+                     "elsewhere"}. Offline, <0.1s. With --record (preflight only) it prints
+                     first, then records what it printed; without it the shown-list is untouched.
                      Starts the detached refresh when the cache is missing, malformed,
                      older than 24h, or a partial reading's retry time has passed.
   board.py refresh   network + file scan; writes the cache. Holds an flock, so only one
@@ -23,7 +24,7 @@ Usage:
 New versus known (founder rule, 22/10/2026): the founder sees each finding once. Every case
 has a stable key (Markdown: class + file + hash of the line text, so it survives edits
 elsewhere in the file). `probe` returns only cases not shown before, at most N groups, and
-records exactly those as shown. A remembered case is forgotten only when its own section
+with --record records exactly those as shown. A remembered case is forgotten only when its own section
 was read cleanly and the case is gone; an unread section keeps its memory, so a network
 blip never makes an old finding look new. A case that clears and later returns is new.
 
@@ -65,7 +66,7 @@ CANON = Path(os.environ.get("SPM_BOARD_HOME", SSD / "code/skills-library"))
 # The location is pinned per machine (not per mount), so the shown-list never switches.
 def _host_names():
     names = [socket.gethostname()]
-    if "SPM_BOARD_CACHE" in os.environ:
+    if "SPM_BOARD_CACHE" in os.environ or "mac-mini" in names[0].lower():
         return " ".join(names).lower()
     try:
         r = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=2)
@@ -96,12 +97,13 @@ MAX_AGE_H = 24
 RETRY_H = 1  # a reading with a transient gap is retried after this, not trusted for a day
 REFRESH_DEADLINE_S = 240  # a whole refresh, network included; past it nothing is written
 STUCK_S = 600  # a refresh holding the lock longer than this is reported as stuck
+MARK_GRACE_S = 30  # an unreadable marker younger than this may be one being written right now
 GATE_REF = os.environ.get("SPM_BOARD_GATE_REF", "origin/main")  # the reviewed gate the detector must match
 UA = {"User-Agent": "spm-board/3"}
 NOT_HERE = "home: canonical clone not on this host"  # structural, not transient: no hourly retry
 # Gaps a retry within the hour cannot close (nothing on the network changes them). Only the
 # others (fetch failures, unread pages, crashes) shorten the next retry to RETRY_H.
-LASTING = (NOT_HERE, "retired-models list missing", "HOMES.json unreadable", "folders unreadable",
+LASTING = (NOT_HERE, "retired-models list missing", "HOMES.json unreadable", "folders unreadable", "files unreadable",
            "no Markdown found", "md: fallback", "home: origin not fetched")
 
 
@@ -149,7 +151,8 @@ def check_home():
         if OFFLINE:
             out["unproven"].append("home: origin not fetched")
         else:
-            rc, _ = sh(["git", "-C", str(CANON), "fetch", "-q", "origin"], timeout=30)
+            rc, _ = sh(["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", str(CANON),
+                        "fetch", "-q", "origin"], timeout=30)
             fetched = rc == 0
             if not fetched:
                 out["unproven"].append("home: origin fetch failed")
@@ -402,10 +405,11 @@ def check_fresh():
         text, ctype = dep
         if "text/markdown" in (ctype or "").lower() or text.lstrip().startswith("#"):
             rows = deprecation_rows(text)
-    if not rows:
+    # "Retired (Oct 2025)" counts; a table with no retired or deprecated model was not read right.
+    flagged = sorted({i for i, s in rows if s.lower().startswith(("retired", "deprecated"))})
+    if not flagged:
         notes.append("fresh: model deprecations page unread")
     else:
-        flagged = sorted({i for i, s in rows if s.lower() in ("retired", "deprecated")})
         listed = retired_models()
         if listed is None:
             notes.append("fresh: retired-models list missing")
@@ -431,11 +435,12 @@ MD_RULES = [
     ("abs-path", re.compile(r"/Users/(?:phill-mac|phillmcgurk)\b|C:\\+Users\\"),
      "machine-absolute path: wrong on every other machine"),
     # force push: same command segment only (stops at ` ; & |), `git -C repo push`, combined flags (-fu),
-    # a +refspec that names a ref (not "+1"); --force-with-lease and --no-verify-ssl are not matches
+    # a +refspec that names a ref (not "+1"); --force-with-lease matches (the release gate refuses it too),
+    # --no-verify-ssl does not
     # `git commit -n` (or combined, -an) is the short form of --no-verify
     ("refused-cmd", re.compile(r"--no-verify(?![\w-])|\bgit(?:\s+-[Cc]\s+\S+)*\s+commit\b[^`;&|\n]*?"
                                r"\s-[a-zA-Z]*n[a-zA-Z]*(?![\w-])|\bgit(?:\s+-[Cc]\s+\S+)*\s+push\b[^`;&|\n]*?"
-                               r"(?:\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-])|--force(?![\w-])|\s\+[A-Za-z_./][\w/.:-]*)|"
+                               r"(?:\s-[a-zA-Z]*f[a-zA-Z]*(?![\w-])|--force(?:-with-lease)?(?![\w-])|\s\+[A-Za-z_./][\w/.:-]*)|"
                                r"ssh\s+-o\s[^\n]*mini-ts|PR_RELEASE_GATE_HUMAN_OVERRIDE=|"
                                r"--dangerously-skip-permissions"),
      "tells the agent to run something the gates refuse or the rules forbid"),
@@ -459,6 +464,11 @@ PROHIBITION = re.compile(r"\b(?:never|don't|do not|must not|forbidden|banned|not
 WEAK_PROHIBITION = re.compile(r"no|without|instead of|blocks|denies", re.I)
 # a literal path right after "hardcoded" describes a past defect, it is not an instruction to use the path
 PAST_DEFECT = re.compile(r"\bhard-?coded\s*[`'\"]?$", re.I)
+# a forbidding word that only negates a requirement or an idiom is no ban: "Don't forget to run", "Never skip
+# these steps:", "Don't hesitate to", "Do not worry, just run", "never mind"
+NOT_A_BAN = re.compile(r"\s+(?:skip|forget|omit|miss|hesitate|neglect|fail|worry|mind)\w*\b", re.I)
+# "To avoid conflicts run X": a purpose clause, "avoid" governs the conflicts, not X
+PURPOSE = re.compile(r"\s*(?:in\s+order\s+)?to\s+", re.I)
 SENTENCE_END = re.compile(r"[.;:!?](?:\s|$)|\s—\s")
 SHELL_FENCES = {"bash", "sh", "zsh", "shell", "console", "shell-session", "terminal"}
 LINK = re.compile(r"\]\((?!https?:|mailto:|#|~|/)([^)\s#]+)")
@@ -475,7 +485,9 @@ def forbidden_before(line, start):
     frag = head[cut:]
     for w in PROHIBITION.finditer(frag):
         clause = frag[frag.rfind(",", 0, w.start()) + 1:w.start()]
-        if CONDITIONAL.search(clause):
+        if CONDITIONAL.search(clause) or NOT_A_BAN.match(frag, w.end()):
+            continue
+        if w.group(0).lower() == "avoid" and PURPOSE.fullmatch(clause):
             continue
         if WEAK_PROHIBITION.fullmatch(w.group(0)):
             between = frag[w.end():]
@@ -516,7 +528,7 @@ def forbidden_after(line, end):
 def forbidding_lead_in(line):
     """A line like "Never do any of these:" that introduces a list of forbidden things."""
     s = line.rstrip()
-    w = LEAD_IN.search(s)
+    w = next((w for w in LEAD_IN.finditer(s) if not NOT_A_BAN.match(s, w.end())), None)
     return (s.endswith(":") and bool(w) and not CONDITIONAL.search(s)
             and not IMPERATIVE.search(s[:w.start()]))
 
@@ -526,15 +538,23 @@ class ForbidLists:
     ("## Never") holds until the next heading; a colon lead-in ("Never do any of these:") holds for the
     list right after it (blank lines allowed before its first item) and ends at a blank or plain line.
     Indented continuation lines of an item keep the list going and share the item's status.
-    Call step() only for lines outside code fences (a `# comment` in a fence is not a heading); a code block
-    opened under a forbidding heading, lead-in or list takes that status (block_forbidden)."""
+    Call step() only for lines outside code fences (a `# comment` in a fence is not a heading); call fence()
+    for the line that opens one."""
 
     def __init__(self):
-        self.mode, self.in_item = None, False
+        self.mode, self.in_item, self.clean = None, False, False
 
-    def block_forbidden(self):
-        """Whether a code fence opening at this point sits under a forbidding heading / lead-in / list."""
-        return self.mode is not None
+    def fence(self, line):
+        """Whether a code block opening on `line` is forbidden: directly under a forbidding heading (only blank
+        lines and forbidden items since it), right after a colon lead-in (blank lines allowed), or indented
+        inside a forbidden item. An unindented fence ends a lead-in's list and is not governed by it."""
+        if self.in_item and line[:1].isspace():
+            return self.mode is not None
+        self.in_item = False
+        if self.mode == "heading":
+            return self.clean
+        forbidden, self.mode = self.mode == "pending", None
+        return forbidden
 
     def step(self, line):
         """Returns True when `line` is (part of) a forbidden list item."""
@@ -545,8 +565,9 @@ class ForbidLists:
         forbidden = self.mode is not None and part
         if HEADING.match(line):
             self.mode = "heading" if FORBID_HEADING.match(line) else None
+            self.clean = True
         elif self.mode == "heading":
-            pass
+            self.clean = self.clean and (part or not line.strip())
         elif forbidding_lead_in(line):
             self.mode = "pending"
         elif self.mode == "pending":
@@ -630,10 +651,11 @@ def md_files():
     """(Markdown files to scan, number of folders os.walk could not read, skill folders left out because
     skills/HOMES.json gives them another home repo, Markdown files under a skill's nested library/ that
     are counted but not scanned, Markdown files in recorded run outputs (harness/runs/) counted but not
-    scanned, the skill -> home map, whether HOMES.json was read). An unreadable HOMES.json scans everything."""
+    scanned, the skill -> home map, whether HOMES.json was read, symlinked skill folders left out).
+    An unreadable HOMES.json scans everything."""
     root = LIBRARY
     bad_dirs = []
-    skipped_homes = skipped_nested = skipped_records = 0
+    skipped_homes = skipped_nested = skipped_records = skipped_links = 0
     picks = [root / "CLAUDE.md", root / "AGENTS.md"] + sorted((root / "rules").glob("*.md"))
     sk = root / "skills"
     homes, homes_ok = {}, True
@@ -645,7 +667,10 @@ def md_files():
         homes, homes_ok = {}, False
     if sk.is_dir():
         for d in sorted(sk.iterdir()):
-            if not d.is_dir() or d.is_symlink() or d.name in SKIP_DIRS or d.name.startswith("."):
+            if not d.is_dir() or d.name in SKIP_DIRS or d.name.startswith("."):
+                continue
+            if d.is_symlink():
+                skipped_links += 1
                 continue
             if homes.get(d.name, "library") != "library":
                 skipped_homes += 1
@@ -663,7 +688,7 @@ def md_files():
                                and not (n == "runs" and Path(dirpath).name == "harness")]
                 picks += [Path(dirpath) / f for f in sorted(filenames) if f.endswith(".md")]
     return ([p for p in picks if p.is_file()], len(bad_dirs), skipped_homes, skipped_nested, skipped_records,
-            homes, homes_ok)
+            homes, homes_ok, skipped_links)
 
 
 def frontmatter(text):
@@ -710,7 +735,7 @@ def check_md():
         unproven.append("md: retired-models list missing")
     rx_retired = re.compile(r"(?<![\w.-])(" + "|".join(sorted(map(re.escape, retired), key=len, reverse=True))
                             + r")(?![\w.-])") if retired else None
-    files, bad_dirs, skipped_homes, skipped_nested, skipped_records, homes, homes_ok = md_files()
+    files, bad_dirs, skipped_homes, skipped_nested, skipped_records, homes, homes_ok, skipped_links = md_files()
     if not homes_ok:
         unproven.append("md: HOMES.json unreadable")
     if bad_dirs:
@@ -735,7 +760,7 @@ def check_md():
                 mark = m.group(1)
                 if fence is None:
                     fence, fence_lang = mark, m.group(2).lower()
-                    fence_forbid = lists.block_forbidden()
+                    fence_forbid = lists.fence(line)
                 elif mark[0] == fence[0] and len(mark) >= len(fence) and not m.group(2):
                     fence = None
                 continue
@@ -791,7 +816,8 @@ def check_md():
                   and not installer_only(d) and not skill_container(d)):
                 hit("no-skill-md", f"skills/{d.name}", 0, "no SKILL.md")
     return {"files": len(files), "items": items, "detector": detector, "unproven": unproven,
-            "skipped_homes": skipped_homes, "skipped_nested": skipped_nested, "skipped_records": skipped_records}
+            "skipped_homes": skipped_homes, "skipped_nested": skipped_nested, "skipped_records": skipped_records,
+            "skipped_links": skipped_links}
 
 
 # ---------- cache ----------
@@ -837,17 +863,92 @@ def try_flock(fh):
         return "busy" if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN) else "unsupported"
 
 
-def marker_refresh():
-    """Without flock: an exclusive-create marker file stands in for the lock. A marker older than
-    STUCK_S is left alone and reported as stuck, never silently broken."""
+def run_with_deadline(fn):
+    """fn() under the whole-run deadline. With SIGALRM a Deadline is raised here; without it
+    (Windows) a timer drops the marker and ends the process, so a trickling download never holds on."""
+    if hasattr(signal, "SIGALRM"):
+        def expire(*_):
+            raise Deadline()
+        old = signal.signal(signal.SIGALRM, expire)
+        signal.alarm(REFRESH_DEADLINE_S)
+        try:
+            return fn()
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+    import threading
+
+    def expire_hard():
+        LOCK_MARK.unlink(missing_ok=True)
+        record_last("deadline")
+        os._exit(1)
+    timer = threading.Timer(REFRESH_DEADLINE_S, expire_hard)
+    timer.daemon = True
+    timer.start()
     try:
-        fd = os.open(LOCK_MARK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
+        return fn()
+    finally:
+        timer.cancel()
+
+
+def _pid_alive(pid):
+    """True/False on POSIX; None on Windows, where os.kill(pid, 0) would end the process."""
+    if os.name == "nt":
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # EPERM: alive, someone else's
+        return True
+    return True
+
+
+def marker_age():
+    """Seconds since the marker refresh started, or None when no refresh holds the marker. A marker
+    left by a crash (its process is gone, it is older than STUCK_S so past any deadline, or it is
+    still unreadable after MARK_GRACE_S) is removed, so the next refresh can start."""
+    try:
+        st = LOCK_MARK.stat()
+        m = json.loads(LOCK_MARK.read_text())
+        pid, age = int(m["pid"]), max(0.0, time.time() - float(m["started"]))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            st = LOCK_MARK.stat()
+        except OSError:
+            return None
+        pid, age = None, max(0.0, time.time() - st.st_mtime)
+        if age < MARK_GRACE_S:
+            return age
+    if pid is not None and age <= STUCK_S and _pid_alive(pid) is not False:
+        return age
+    try:
+        now = LOCK_MARK.stat()
+        if (now.st_ino, now.st_mtime) == (st.st_ino, st.st_mtime):  # not a new refresh's marker
+            LOCK_MARK.unlink()
+    except OSError:
+        pass
+    return None
+
+
+def marker_refresh():
+    """Without flock: an exclusive-create marker file stands in for the lock, and the refresh runs
+    under the same deadline. A marker left by a crashed run is cleared (marker_age), never kept."""
+    for _ in range(2):
+        try:
+            fd = os.open(LOCK_MARK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            if marker_age() is not None:
+                return False
+    else:
         return False
     try:
         os.write(fd, json.dumps({"pid": os.getpid(), "started": time.time()}).encode())
         os.close(fd)
-        refresh()
+        run_with_deadline(refresh)
         return True
     finally:
         LOCK_MARK.unlink(missing_ok=True)
@@ -868,27 +969,15 @@ def locked_refresh():
         fh.truncate()
         fh.write(json.dumps({"pid": os.getpid(), "started": time.time()}))
         fh.flush()
-
-        def expire(*_):
-            raise Deadline()
-        old = signal.signal(signal.SIGALRM, expire)
-        signal.alarm(REFRESH_DEADLINE_S)
-        try:
-            refresh()
-        finally:
-            signal.alarm(0)
-            signal.signal(signal.SIGALRM, old)
+        run_with_deadline(refresh)
         return True
 
 
 def refresh_running():
     """None when no refresh is running, else seconds since it started (0 if unknown)."""
-    try:
-        return max(0.0, time.time() - float(json.loads(LOCK_MARK.read_text())["started"]))
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError, KeyError, TypeError):
-        return 0.0
+    age = marker_age()
+    if age is not None:
+        return age
     if not LOCK.exists():
         return None
     try:
@@ -927,6 +1016,10 @@ def skipped_note(m):
         parts.append(f"{m['skipped_homes']} skills owned by other repos (HOMES.json)")
     if m.get("skipped_nested"):
         parts.append(f"{m['skipped_nested']} files in nested library/ folders")
+    if m.get("skipped_records"):
+        parts.append(f"{m['skipped_records']} harness run records")
+    if m.get("skipped_links"):
+        parts.append(f"{m['skipped_links']} symlinked skill folders")
     return " (skipped: " + ", ".join(parts) + ")" if parts else ""
 
 
@@ -1140,10 +1233,18 @@ def probe_json(limit=5):
         spawn_refresh()
         if age_h > MAX_AGE_H:
             unproven.append(f"board cache {age_h:.0f}h old, refreshing")
+    # Only a missing file is a first run. Anything else unreadable is said, and nothing is saved
+    # over it, so a damaged list never makes every old finding look new for good.
+    seen_bad = False
     try:
-        prior = set(json.loads(SEEN.read_text()))
-    except (OSError, ValueError, TypeError):
+        raw = json.loads(SEEN.read_text())
+        if not isinstance(raw, list) or not all(isinstance(k, str) for k in raw):
+            raise ValueError("shown-list shape")
+        prior = set(raw)
+    except FileNotFoundError:
         prior = set()
+    except (OSError, ValueError, TypeError):
+        prior, seen_bad = set(), True
     current = {k for g in problems for k in g["keys"]}
     groups_now = {BUCKET.match(k).group(1) for k in current if BUCKET.match(k)}
     # Problems: forget a remembered case only when its own scope was read cleanly and it is gone.
@@ -1160,13 +1261,16 @@ def probe_json(limit=5):
         return any((n := BUCKET.match(s)) and n.group(1) == m.group(1) and int(n.group(2)) >= int(m.group(2))
                    for s in seen)
     gate_fallback = str(d.get("md", {}).get("detector", "")).startswith("fallback")
-    shown, new_texts, more, known = set(), [], 0, 0
+    shown, new_texts, more, known, elsewhere = set(), [], 0, 0, 0
     for g in problems:
         fresh_keys = [k for k in g["keys"] if not is_seen(k)]
         if fresh_keys and (("items" in g and not MD_NEW_HERE)
                            or (g["scope"] == "md-gate" and gate_fallback)):
             # Not announced here (md is announced on the Mini only; the fallback regex is not
-            # the gate). Not recorded and not counted as known: nobody was shown these.
+            # the gate). Not recorded and not counted as known: nobody was shown these. Markdown
+            # left for the Mini is counted apart, so the verdict here is never CLEAN.
+            if "items" in g and not MD_NEW_HERE:
+                elsewhere += 1
             continue
         if len(fresh_keys) < len(g["keys"]):
             known += 1  # this group has cases the founder has already seen
@@ -1188,18 +1292,22 @@ def probe_json(limit=5):
         shown.update(fresh_keys)
     # Unproven notes: shown once while they persist; a note that clears and returns is new again.
     # Over the limit they stay unrecorded too, so preflight never drops one it was not shown.
-    live = ("refreshing", "stuck", "failing")  # states of the Board itself: shown every run, first
-    ukeys = {note_key(u): u for u in unproven if not any(w in u for w in live)}
+    # States of the Board itself go first and stay on the board line every run.
+    live = ("refreshing", "stuck", "failing")
+    live_notes = [u for u in unproven if any(w in u for w in live)]
+    if live_notes:
+        lines.append("state: " + "; ".join(live_notes))
+    ukeys = {note_key(u): u for u in live_notes + [u for u in unproven if u not in live_notes]}
     fresh_u = [k for k in ukeys if k not in prior]
     known_u = len(ukeys) - len(fresh_u)
-    live_notes = [u for u in unproven if any(w in u for w in live)]
-    room = max(0, limit - len(live_notes))
-    new_unproven = live_notes + [ukeys[k] for k in fresh_u[:room]]
-    more += max(0, len(fresh_u) - room)
-    seen |= {k for k in ukeys if k in prior} | set(fresh_u[:room]) | shown
+    new_unproven = [ukeys[k] for k in fresh_u[:limit]]
+    more += max(0, len(fresh_u) - limit)
+    seen |= {k for k in ukeys if k in prior} | set(fresh_u[:limit]) | shown
+    if seen_bad:
+        new_unproven.insert(0, "board shown-list unreadable")
     return ({"line": f"board ({age_h:.0f}h ago): " + " | ".join(lines), "new": new_texts,
              "more_new": more, "new_unproven": new_unproven, "known": known,
-             "known_unproven": known_u}, seen)
+             "known_unproven": known_u, "elsewhere": elsewhere}, None if seen_bad else seen)
 
 
 def save_seen(seen):
@@ -1209,17 +1317,20 @@ def save_seen(seen):
     tmp.replace(SEEN)
 
 
-def probe(limit, budget=None):
-    """Print one JSON line, then record what it showed. Never raises; always one line.
+def probe(limit, budget=None, record=False):
+    """Print one JSON line, then (record=True, preflight's --record) record what it showed.
+    Never raises; always one line. A hand run without --record leaves the shown-list alone.
     budget: seconds preflight will wait; with under 0.5 s of it left, nothing is recorded,
     so preflight killing the probe can only cause a repeat, never a silent loss."""
-    lock = seen_lock()
+    lock = seen_lock() if record else NO_LOCK
     try:
         try:
             result, seen = probe_json(limit)
         except Exception as e:
             result, seen = {"line": "", "new": [], "more_new": 0, "new_unproven": [f"board {type(e).__name__}"],
                             "known": 0, "known_unproven": 0}, None
+        if not record:
+            seen = None
         writable = seen is None or lock is not None
         if seen is not None and lock is None:
             # Busy or unlockable: show as usual but record nothing, so nothing is lost.
@@ -1288,8 +1399,8 @@ if __name__ == "__main__":
             ok = locked_refresh()
         except Deadline:
             record_last("deadline")
-            print(f"board: refresh passed its {REFRESH_DEADLINE_S}s deadline, nothing written")
-            sys.exit(1)
+            print(f"board: refresh passed its {REFRESH_DEADLINE_S}s deadline, nothing written", flush=True)
+            os._exit(1)  # a slow download thread would otherwise keep the process alive
         except Exception as e:
             record_last(type(e).__name__)
             raise
@@ -1308,7 +1419,7 @@ if __name__ == "__main__":
         except (ValueError, IndexError):
             budget = None
         try:
-            probe(lim, budget)
+            probe(lim, budget, record="--record" in args)
         except Exception as e:
             print(json.dumps({"line": "", "new": [], "more_new": 0,
                               "new_unproven": [f"board {type(e).__name__}"], "known": 0, "known_unproven": 0}))

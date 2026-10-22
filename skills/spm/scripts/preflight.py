@@ -40,6 +40,7 @@ lines = []
 gated = []
 unproven = []  # probes that could not give a reading; any of these rules out CLEAN
 known = []  # counts of findings already shown to the founder: not repeated, but never CLEAN
+elsewhere = []  # Markdown findings announced on the Mini only: not shown here, but never CLEAN
 
 
 def remaining():
@@ -255,7 +256,8 @@ def p_board():
     budget = min(PROBE_TIMEOUT, remaining())
     if budget < 1.5:
         raise TimeoutError("budget")
-    rc, out = run([sys.executable, str(board), "probe", "--limit", "5", "--budget", f"{budget - 0.2:.2f}"])
+    rc, out = run([sys.executable, str(board), "probe", "--record", "--limit", "5",
+                   "--budget", f"{budget - 0.2:.2f}"])
     d = json.loads(out)
     if not isinstance(d, dict):
         raise ValueError("probe output")
@@ -270,6 +272,9 @@ def p_board():
     n = int(d.get("known") or 0)
     if n:
         known.append(n)
+    e = int(d.get("elsewhere") or 0)
+    if e:
+        elsewhere.append(e)
     more = int(d.get("more_new") or 0)
     return clean(d.get("line") or "board: no reading") + (f" · {more} more new next run" if more else "")
 
@@ -296,7 +301,8 @@ def main():
         probe("extra", p_extra)
     parts = ([f"GATED {len(gated)} ({'; '.join(gated)})"] if gated else []) + \
             ([f"UNPROVEN {len(unproven)} ({'; '.join(unproven)})"] if unproven else []) + \
-            ([f"KNOWN {sum(known)} (shown before, not repeated)"] if known else [])
+            ([f"KNOWN {sum(known)} (shown before, not repeated)"] if known else []) + \
+            ([f"KNOWN ELSEWHERE {sum(elsewhere)} (md findings, announced on the Mini)"] if elsewhere else [])
     verdict = " · ".join(parts) or "CLEAN"
     verdict_line = clean(f"verdict: {verdict} · FIXABLE 0 · took {time.monotonic() - START:.1f}s")
     print("\n".join(lines[:MAX_LINES - 1] + [verdict_line]))

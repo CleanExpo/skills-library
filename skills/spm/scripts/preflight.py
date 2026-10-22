@@ -258,6 +258,10 @@ def p_board():
     # the ones it returned as shown, so anything over the limit stays new for the next run.
     gated.extend(f"board new: {clean(g)}" for g in list(d.get("new") or [])[:5])
     unproven.extend(f"board: {clean(u)}" for u in list(d.get("new_unproven") or [])[:5])
+    # A gap already shown is not re-listed, but it is still a gap: the verdict counts it as UNPROVEN.
+    ku = int(d.get("known_unproven") or 0)
+    if ku:
+        unproven.append(f"board: {ku} known gaps")
     n = int(d.get("known") or 0)
     if n:
         known.append(n)

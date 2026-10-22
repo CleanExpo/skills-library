@@ -213,11 +213,12 @@ with tempfile.TemporaryDirectory() as t:
     check("board known count shows as KNOWN, overflow is announced",
           "KNOWN 4" in v and "2 more new next run" in r.stdout and "CLEAN" not in v, r.stdout)
     known = stub("board-known", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
-                                " 'new_unproven': [], 'known': 3}))\n")
+                                " 'new_unproven': [], 'known': 3, 'known_unproven': 2}))\n")
     r, _ = run(dict(base, SPM_BOARD=known))
     v = r.stdout.splitlines()[-1]
     check("known-only board repeats nothing but still rules out CLEAN",
           "board new" not in v and "KNOWN 3" in v and "verdict: CLEAN" not in v, v)
+    check("known board gaps stay UNPROVEN in the verdict, as a count", "board: 2 known gaps" in v, v)
     for name, body in (("board-bad", "print('not json')\n"), ("board-list", "print('[1]')\n"),
                        ("board-crash", "sys.exit(3)\n")):
         r, _ = run(dict(base, SPM_BOARD=stub(name, body)))

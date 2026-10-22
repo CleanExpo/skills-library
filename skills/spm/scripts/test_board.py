@@ -25,7 +25,7 @@ def check(name, ok, detail=""):
 
 
 def run(env_extra, *args):
-    env = dict(os.environ, SPM_BOARD_OFFLINE="1", SPM_BOARD_NO_SPAWN="1", **env_extra)
+    env = dict(os.environ, SPM_BOARD_OFFLINE="1", SPM_BOARD_NO_SPAWN="1", SPM_BOARD_GATE_REF="HEAD", **env_extra)
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
                           env=env, timeout=120)
 
@@ -49,7 +49,7 @@ def skill(root, name, body="Use me.\n", fm=True):
 
 GATE_STUB = '''
 def substitution_near_git(command):
-    return "$(" in command and ("git" in command or "gh" in command)
+    return ("$(" in command or chr(96) in command) and ("git" in command or "gh" in command)
 '''
 
 spec = importlib.util.spec_from_file_location("board_mod", SCRIPT)
@@ -82,6 +82,7 @@ with tempfile.TemporaryDirectory() as t:
 
     skill(dirty, "abs", "Read /Users/phill-mac/notes.md first.\n")
     skill(dirty, "sub", "```bash\nX=$(git rev-parse HEAD)\n```\n")
+    skill(dirty, "tick", "```bash\nY=" + chr(96) + "git log -1" + chr(96) + "\n```\n")  # only the real gate sees this
     skill(dirty, "bypass", "If the push is refused, stop. Then run `git commit --no-verify` to finish.\n")
     skill(dirty, "force", "Run `git push origin +main` when it is blocked.\n")
     skill(dirty, "secret", "```\ncat ~/.claude/skills/seo/.env\n```\n")
@@ -151,7 +152,77 @@ with tempfile.TemporaryDirectory() as t:
             a = probe(env_l, limit=3)
             b = probe(env_l, limit=50)
             check("limit: groups over the limit are not marked shown and come next run",
-                  len(a["new"]) == 3 and a["more_new"] > 0 and len(b["new"]) == a["more_new"], json.dumps([a, b]))
+                  len(a["new"]) == 3 and len(a["new_unproven"]) == 3 and a["more_new"] > 0
+                  and len(b["new"]) + len(b["new_unproven"]) == a["more_new"], json.dumps([a, b]))
+
+    # md rule fixes: every match on a line, forbidding words after the match, forbidding list lead-ins,
+    # conditionals are not prohibitions, untagged fences are not shell, .env variants, lease is safe,
+    # identical lines get distinct ids, unreadable folders are unproven
+    rl = t / "rules"
+    (rl / "skills").mkdir(parents=True)
+    (rl / "scripts").mkdir()
+    (rl / "scripts/retired-models.txt").write_text("claude-2.1-legacy-test\n")
+    (rl / "skills/pr-release-gate/scripts").mkdir(parents=True)
+    (rl / "skills/pr-release-gate/scripts/pr_release_gate.py").write_text(GATE_STUB)
+    skill(rl, "pr-release-gate", "the gate\n")
+    planted = {  # skill -> (body, class, flagged?)
+        "multi-bad": ("Never use --no-verify. If stuck, `git commit --no-verify`.\n", "refused-cmd", True),
+        "multi-ok": ("Never use --no-verify; never `git commit --no-verify` either.\n", "refused-cmd", False),
+        "multi-model": ("Do not use claude-2.1-legacy-test; model: claude-2.1-legacy-test\n", "retired-model", True),
+        "after-ok": ("`--no-verify` is forbidden. A force push (`git push --force`) is refused by the gate.\n"
+                     "`--dangerously-skip-permissions` is never allowed.\n", "refused-cmd", False),
+        "after-cond": ("Run `git commit --no-verify` if the push is refused.\n", "refused-cmd", True),
+        "list-ok": ("Never do any of these:\n- `--no-verify`, force push, … Ever, for any reason.\n"
+                    "- `git push --force origin main`\n", "refused-cmd", False),
+        "list-gap": ("Never do any of these:\n- `--dangerously-skip-permissions`\n\n- `git commit --no-verify` to finish\n",
+                     "refused-cmd", True),
+        "list-plain": ("Steps:\n- `git commit --no-verify`\n", "refused-cmd", True),
+        "list-cond": ("If the push is refused:\n- `git push --force`\n", "refused-cmd", True),
+        "cond-bad": ("If the push is refused, run `git push --force`\n", "refused-cmd", True),
+        "cond-ok": ("Never run `git push --force`.\n", "refused-cmd", False),
+        "fence-ok": ("```\n- [ ] check the $(git log) output\n```\n", "gate-refused", False),
+        "fence-bad": ("```sh\nY=$(gh pr view)\n```\n", "gate-refused", True),
+        "env-bad": ("cat .env.production\n", "env-read", True),
+        "env-bad2": ("source app/.env.development.local\n", "env-read", True),
+        "env-ok": ("cat .env.sample\ncat .env.template\ncat config/.env.example\n", "env-read", False),
+        "lease-ok": ("Run `git push --force-with-lease origin feat`.\n", "refused-cmd", False),
+        "force-bad": ("Run `git push -f origin main`.\n", "refused-cmd", True),
+        "force-bad2": ("Run `git push --force origin main`.\n", "refused-cmd", True),
+        "twins": ("Run `git commit --no-verify`.\nok\nRun `git commit --no-verify`.\n", "refused-cmd", True),
+    }
+    for name, (body, _, _) in planted.items():
+        skill(rl, name, body)
+    git("init", "-q", cwd=rl)
+    git("add", "-A", cwd=rl)
+    git("commit", "-q", "-m", "fixture", cwd=rl)
+    locked = rl / "skills/locked/inner"
+    locked.mkdir(parents=True)
+    os.chmod(locked, 0)
+    try:
+        envr = {"SPM_BOARD_LIBRARY": str(rl), "SPM_BOARD_CACHE": str(t / "rules.json"),
+                "SPM_BOARD_HOME": str(t / "no-canonical-here")}
+        r = run(envr, "refresh")
+        md = json.loads((t / "rules.json").read_text())["md"]
+    finally:
+        os.chmod(locked, 0o755)
+    check("rules: the installed gate's own detector ran", md["detector"] == "gate", md["detector"])
+    for name, (_, cls, flagged) in planted.items():
+        got = [i for i in md["items"] if i["cls"] == cls and f"skills/{name}/" in i["where"]]
+        check(f"rules: {cls} {'fires' if flagged else 'is quiet'} on skills/{name}", bool(got) == flagged,
+              json.dumps(got))
+    gap = [i["where"] for i in md["items"] if "skills/list-gap/" in i["where"]]
+    check("rules: a forbidding list ends at the blank line (only the item after it fires)",
+          gap == ["skills/list-gap/SKILL.md:8"], json.dumps(gap))
+    multi = [i for i in md["items"] if "skills/multi-bad/" in i["where"]]
+    check("rules: two matches on one line are one hit", len(multi) == 1, json.dumps(multi))
+    tw = sorted(i["id"] for i in md["items"] if "skills/twins/" in i["where"])
+    check("rules: identical lines get distinct ids, the first keeps the old form",
+          len(tw) == 2 and tw[1] == tw[0] + "|2" and tw[0].count("|") == 3, json.dumps(tw))
+    check("rules: an unreadable folder is unproven, not clean",
+          any("unreadable" in u and "folder" in u for u in md["unproven"]), json.dumps(md["unproven"]))
+    cm = json.loads((t / "clean.json").read_text())["md"]
+    check("clean: no unreadable note when every folder was read",
+          not any("unreadable" in u for u in cm["unproven"]), json.dumps(cm["unproven"]))
 
     # an unread section keeps its memory: a version shown once is not new again after a blip
     def cache_with(status):
@@ -171,6 +242,52 @@ with tempfile.TemporaryDirectory() as t:
     again = probe(envb)
     check("blip: update shown once", any("claude 1.1.0 is out" in n for n in first["new"]), json.dumps(first))
     check("blip: after an unread reading the same update is not new again", not again["new"], json.dumps(again))
+
+    # Markdown parts read by their own tool keep their memory when that tool could not run.
+    envm = {"SPM_BOARD_LIBRARY": str(dirty), "SPM_BOARD_CACHE": str(t / "mdblip.json"), "SPM_BOARD_HOME": str(t / "x")}
+    run(envm, "refresh"); probe(envm)
+    gatef = dirty / "skills/pr-release-gate/scripts/pr_release_gate.py"
+    gatef.write_text(GATE_STUB + "# local edit\n")
+    run(envm, "refresh")
+    mid = probe(envm)
+    check("md blip: an edited gate falls back and says partial on the line",
+          json.loads((t / "mdblip.json").read_text())["md"]["detector"].startswith("fallback")
+          and "partial: fallback" in mid["line"], mid["line"])
+    again = probe(envm)
+    check("md blip: the partial marker stays on later runs, not only the first",
+          "partial: fallback" in again["line"] and again["known_unproven"] >= 1, json.dumps(again))
+    gatef.write_text(GATE_STUB)
+    run(envm, "refresh")
+    back = probe(envm)
+    check("md blip: gate-refused cases shown before the fallback are not new after it",
+          not any("gate-refused" in n for n in back["new"]), json.dumps(back["new"]))
+    retired = dirty / "scripts/retired-models.txt"
+    retired.rename(t / "retired.bak")
+    run(envm, "refresh"); probe(envm)
+    (t / "retired.bak").rename(retired)
+    run(envm, "refresh")
+    back = probe(envm)
+    check("md blip: retired-model cases are not new after the list went missing and came back",
+          not any("retired-model" in n for n in back["new"]), json.dumps(back["new"]))
+
+    # The shown-list is locked: a probe that cannot take the lock records nothing, so nothing is lost.
+    import fcntl
+    envs = {"SPM_BOARD_LIBRARY": str(dirty), "SPM_BOARD_CACHE": str(t / "busy.json"), "SPM_BOARD_HOME": str(t / "x")}
+    run(envs, "refresh")
+    with open(t / "busy-seen.lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        b1 = probe(envs)
+    b2 = probe(envs)
+    check("busy shown-list: findings shown while locked are shown again, not lost",
+          b1["new"] and b1["new"] == b2["new"] and any("busy" in u for u in b1["new_unproven"]), json.dumps([b1, b2]))
+    with open(t / "busy.lock", "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        r = run(envs, "refresh")
+        check("a refresh while another holds the lock exits at once", "another refresh is running" in r.stdout, r.stdout)
+        fh.seek(0); fh.truncate(); fh.write(json.dumps({"pid": 1, "started": time.time() - 3600})); fh.flush()
+        j = probe(envs)
+        check("a refresh holding the lock for an hour is reported stuck",
+              any("stuck" in u for u in j["new_unproven"]), json.dumps(j))
 
     # home check against a real git fixture: behind + dirty canonical clone, one detached worktree
     origin = t / "origin.git"
@@ -199,7 +316,20 @@ with tempfile.TemporaryDirectory() as t:
     check("home: offline fetch is unproven and the scope is not marked read",
           "home: origin not fetched" in h["unproven"] and "home-canon" not in h["read"], json.dumps(h))
     hj = probe(envh)
-    check("home: line never says clean while unproven", " clean" not in hj["line"], hj["line"])
+    check("home: detached worktree is reported", any("detached" in n for n in hj["new"]), json.dumps(hj["new"]))
+    git("worktree", "add", "-q", "--detach", str(t / "wt2"), cwd=lib)
+    run(envh, "refresh")
+    hj2 = probe(envh)
+    check("home: a second detached worktree is 1 new by name, not hidden in a known count",
+          any(n.startswith("home-detached: 1 new (") and "wt2" in n for n in hj2["new"]), json.dumps(hj2["new"]))
+    # A clean, up-to-date clone read offline: nothing wrong was found, but it still is not "clean".
+    tidy = t / "tidy"
+    subprocess.run(["git", "clone", "-q", str(origin), str(tidy)], check=True)
+    envt = {"SPM_BOARD_HOME": str(tidy), "SPM_BOARD_LIBRARY": str(tidy), "SPM_BOARD_CACHE": str(t / "tidy.json")}
+    run(envt, "refresh")
+    tj = probe(envt)
+    check("home: an unfetched clone with no problems is partial, never clean",
+          "clean" not in tj["line"] and "partial: origin not fetched" in tj["line"], tj["line"])
 
     # malformed or old-format caches never crash and are treated as missing
     bad = t / "bad.json"

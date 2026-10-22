@@ -9,10 +9,11 @@ harness read instead of each grounding somewhere different. No approved version 
 
 - Vault root `R`, resolved without guessing:
   - `SPM_BRAIN` set: `R=$SPM_BRAIN` (the same variable `scripts/journal_event.py` honours).
-  - Otherwise list `"$HOME"/2nd*/"2nd Brain"/_system/brain.js`. Exactly one match: `R` is the
-    folder two levels above `_system`. More than one: stop with `UNPROVEN: vault ambiguous (<a>,
-    <b>)`, name every match, and write nothing until `SPM_BRAIN` is set. Never take the first match:
-    two checkouts match on the MacBook today. None: `UNPROVEN: vault`.
+  - Otherwise use the same order `journal_event.py` uses, so every /spm write lands in one place:
+    `$HOME/2nd-brain` if it holds `2nd Brain/_system/brain.js`, else `$HOME/2nd Brain`. Both
+    checkouts exist on the MacBook today (same remote); the order, not the first glob match, decides.
+    Any other match and neither of those: `UNPROVEN: vault ambiguous (<matches>)`, write nothing
+    until `SPM_BRAIN` is set. None: `UNPROVEN: vault`.
 - Content folder `C="$R/2nd Brain"`. Page: `$C/Wiki/founder-operating-code.md`. State file:
   `$C/Wiki/founder-operating-code.state.json`. Sketch for grill-me: `$C/Sketches/founder-operating-code.md`.
 

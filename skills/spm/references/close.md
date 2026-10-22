@@ -11,10 +11,9 @@ For each fact a future session would otherwise re-learn the hard way (a founder 
 path that moved, a tool flag that lies):
 
 - Search first: grep the memory folder, and run `node <brain.js> find "<the fact in plain words>"`
-  with the vault's `brain.js`, resolved as `references/interview.md` says (`SPM_BRAIN`, else the
-  single match of `"$HOME"/2nd*/"2nd Brain"/_system/brain.js`). More than one match and no
-  `SPM_BRAIN`: report `UNPROVEN: vault ambiguous (<a>, <b>)`, skip the vault search, and rely
-  on the memory grep. Update the existing file when one covers it; never
+  with the vault's `brain.js`, resolved as `references/interview.md` says (`SPM_BRAIN`, else
+  `~/2nd-brain`, else `~/2nd Brain`). If that gives `UNPROVEN: vault ambiguous`, skip the vault
+  search and rely on the memory grep. Update the existing file when one covers it; never
   write a second file for the same fact.
 - New fact: one file in `~/.claude/projects/-Users-phillmcgurk/memory/<kebab-slug>.md`, with the
   frontmatter the folder already uses (`name`, `description`, `metadata.type`: `feedback` for a

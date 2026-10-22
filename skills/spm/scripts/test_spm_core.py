@@ -192,6 +192,22 @@ class ShapeTests(unittest.TestCase):
         p = subprocess.run([sys.executable, str(HERE / "contract_lock.py"), "--check"], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
+    def test_the_lock_catches_a_changed_an_added_and_a_removed_file(self):
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "spm"
+            shutil.copytree(HERE.parent, root)
+            (root / "SKILL.md").write_text((root / "SKILL.md").read_text() + "\nchanged\n")
+            (root / "references" / "zz-new.md").write_text("new rule\n")
+            sorted((root / "references").glob("*.md"))[0].unlink()
+            p = subprocess.run([sys.executable, str(HERE / "contract_lock.py"), "--root", str(root)],
+                               capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout)
+        for want in ("changed without re-locking: SKILL.md", "new normative file not in the lock: references/zz-new.md",
+                     "locked file removed: references/"):
+            self.assertIn(want, p.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

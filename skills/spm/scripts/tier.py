@@ -56,6 +56,9 @@ def main(argv) -> int:
     pin = None
     if "--pin" in argv:
         k = argv.index("--pin")
+        if k + 1 >= len(argv):
+            print("tier.py: --pin needs a tier", file=sys.stderr)
+            return 2
         pin = argv[k + 1]
         argv = argv[:k] + argv[k + 2:]
     try:

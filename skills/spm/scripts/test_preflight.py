@@ -162,5 +162,20 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, SPM_SKILLS_DIR=str(skills)))
     check("dangling skill link is counted and gated", "dangling=1" in r.stdout and "dangling skills" in r.stdout, r.stdout)
 
+    # A reading that could not be taken rules out CLEAN even when no probe raised.
+    fake = t / "donectl.py"
+    fake.write_text("import sys, json\nif sys.argv[1] == 'selftest': sys.exit(1)\n"
+                    "print(json.dumps({'contract_status': 'ABSENT', 'criterion_evidence': 'UNPROVEN'}))\n")
+    r, _ = run(dict(base, SPM_DONECTL=str(fake)))
+    check("failed donectl selftest rules out CLEAN",
+          "selftest=FAIL" in r.stdout and "done selftest" in r.stdout.splitlines()[-1], r.stdout)
+    r, _ = run(dict(base, SPM_BRAIN=str(unborn)))
+    check("brain with no upstream rules out CLEAN",
+          "brain: ahead=- behind=-" in r.stdout and "brain upstream" in r.stdout.splitlines()[-1], r.stdout)
+    (t / "q.jsonl").write_text('{"status": "open"}\n{not json\n')
+    r, _ = run(base)
+    check("an unreadable question line rules out CLEAN",
+          "open=1" in r.stdout and "questions" in r.stdout.splitlines()[-1], r.stdout)
+
 print(f"{'PASS' if not fails else 'FAIL'}: preflight ({fails} failing)")
 sys.exit(1 if fails else 0)

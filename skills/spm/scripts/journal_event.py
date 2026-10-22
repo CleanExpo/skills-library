@@ -7,6 +7,7 @@ The event is scanned with gitleaks (stdin mode) before it touches the vault:
 - scanner finds a secret      -> exit 3, nothing written
 - scanner missing or errors   -> exit 4, nothing written (an unscanned write is refused,
                                  never treated as clean)
+- no vault found              -> exit 4, nothing written
 - clean                       -> one JSON line appended to
                                  <brain>/2nd Brain/journal/spm/<YYYY-MM>.jsonl, exit 0
 Nothing is committed or pushed here; the brain's own sync owns that.
@@ -35,7 +36,8 @@ def brain_root():
     for c in (HOME / "2nd-brain", HOME / "2nd Brain"):
         if (c / "2nd Brain").is_dir():
             return c
-    sys.exit("UNPROVEN: brain (no vault found at ~/2nd-brain or ~/2nd Brain)")
+    print("UNPROVEN: brain (no vault found at ~/2nd-brain or ~/2nd Brain)", file=sys.stderr)
+    sys.exit(4)
 
 
 def scanner():

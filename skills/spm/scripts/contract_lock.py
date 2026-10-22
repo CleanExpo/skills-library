@@ -20,6 +20,9 @@ from pathlib import Path
 
 SPM = Path(__file__).resolve().parent.parent
 LOCK = Path(__file__).resolve().parent / "contract.lock"
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--root":
+    SPM, LOCK = Path(sys.argv[2]), Path(sys.argv[2]) / "scripts" / "contract.lock"  # test seam
+    sys.argv[1:] = ["--check"]
 
 
 def normative() -> list:
@@ -27,7 +30,8 @@ def normative() -> list:
     ARE rules (thresholds, windows, tiers). Test files are not locked; they change with the rules."""
     scripts = SPM / "scripts"
     return [SPM / "SKILL.md", *sorted((SPM / "references").glob("*.md")),
-            scripts / "tier.py", scripts / "contract_lock.py"]
+            scripts / "tier.py", scripts / "contract_lock.py", scripts / "gitleaks.toml",
+            scripts / "preflight.py", scripts / "journal_event.py"]
 
 
 def digest(p: Path) -> str:

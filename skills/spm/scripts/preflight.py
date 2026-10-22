@@ -9,8 +9,16 @@ Contract (each line is a test in test_preflight.py):
 - Prints at most 16 lines and always exits 0. A non-zero exit would abort the
   whole /spm invocation, which is the stall this exists to remove.
 
+- Any reading it could not take (a probe that failed, a selftest that failed, a
+  repo with no upstream to compare, an unreadable queue line) rules out CLEAN.
+  `evidence=UNPROVEN` from donectl is a reading, not a failed read: it says no
+  work has been proven yet, which is the normal state before /spm locks a contract.
+- Git runs with GIT_OPTIONAL_LOCKS=0, so the snapshot never rewrites a repo's index.
+
 Test hooks (env): SPM_DONECTL, SPM_SETTINGS, SPM_BRAIN, SPM_SKILLS_DIR,
-SPM_QUESTIONS, SPM_EXTRA_PROBE (a command run as one more probe).
+SPM_QUESTIONS, SPM_EXTRA_PROBE (a command run as one more probe). They are kept on
+the real path on purpose: each only redirects a read the user's own environment
+already controls.
 """
 import json
 import os
@@ -40,8 +48,8 @@ def run(argv, cwd=None, err=False):
     budget = min(PROBE_TIMEOUT, remaining())
     if budget <= 0.2:
         raise TimeoutError("budget")
-    r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
-                       stdin=subprocess.DEVNULL, timeout=budget)
+    r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                       timeout=budget, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
     return (r.returncode, r.stdout.strip(), r.stderr) if err else (r.returncode, r.stdout.strip())
 
 
@@ -75,6 +83,8 @@ def p_done():
     rc, out = run([sys.executable, str(donectl), "status"])
     st = json.loads(out)
     rc2, _ = run([sys.executable, str(donectl), "selftest"])
+    if rc2 != 0:
+        unproven.append("done selftest")
     return (f"done: contract={st.get('contract_status')} evidence={st.get('criterion_evidence')} "
             f"selftest={'ok' if rc2 == 0 else 'FAIL (ENFORCEMENT_UNPROVEN)'}")
 
@@ -132,13 +142,24 @@ def git_state(repo, label):
                 (p / ".git").exists() or (p / ".git").is_symlink() for p in (repo, *repo.resolve().parents)):
             return f"{label}: not a git repo"
         raise RuntimeError("git rev-parse failed")
-    rc, top = run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"])
-    top = top if rc == 0 else "(unborn)"
+    rc, top = run(["git", "-C", str(repo), "symbolic-ref", "--short", "-q", "HEAD"])
+    if rc == 1:
+        top = "(detached)"
+    elif rc != 0:
+        raise RuntimeError("git symbolic-ref failed")
+    elif run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"])[0] != 0:
+        top = f"{top} (unborn)"
     rc, dirty = run(["git", "-C", str(repo), "status", "--porcelain"])
     if rc != 0:
         raise RuntimeError("git status failed")
-    rc, ab = run(["git", "-C", str(repo), "rev-list", "--left-right", "--count", "HEAD...@{u}"])
-    ahead, behind = (ab.split() + ["?", "?"])[:2] if rc == 0 else ("?", "?")
+    # No upstream is a reading ("-"); an upstream that cannot be compared is a failed read.
+    if run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "@{u}"])[0] != 0:
+        ahead = behind = "-"
+    else:
+        rc, ab = run(["git", "-C", str(repo), "rev-list", "--left-right", "--count", "HEAD...@{u}"])
+        if rc != 0 or len(ab.split()) != 2:
+            raise RuntimeError("git rev-list failed")
+        ahead, behind = ab.split()
     return top, len(dirty.splitlines()) if dirty else 0, ahead, behind
 
 
@@ -152,7 +173,9 @@ def p_target():
 
 def p_library():
     br, dirty, a, b = git_state(HOME / ".claude", "library")
-    if b not in ("0", "?"):
+    if b == "-":
+        unproven.append("library upstream")
+    elif b != "0":
         gated.append(f"library behind {b}")
     return f"library ~/.claude: {br} dirty={dirty} ahead={a} behind={b} (cached)"
 
@@ -169,9 +192,14 @@ def brain_path():
 def p_brain():
     repo = brain_path()
     br, dirty, a, b = git_state(repo, "brain")
-    fh = repo / ".git" / "FETCH_HEAD"
+    rc, fh = run(["git", "-C", str(repo), "rev-parse", "--git-path", "FETCH_HEAD"])
+    if rc != 0:
+        raise RuntimeError("git rev-parse --git-path failed")
+    fh = Path(fh) if Path(fh).is_absolute() else repo / fh
     age = f"{(time.time() - fh.stat().st_mtime) / 3600:.0f}h" if fh.exists() else "never"
-    if a not in ("0", "?") and b not in ("0", "?"):
+    if b == "-":
+        unproven.append("brain upstream")
+    elif a != "0" and b != "0":
         gated.append("brain diverged")
     return f"brain: ahead={a} behind={b} dirty={dirty} last-fetch={age} ago"
 
@@ -188,12 +216,15 @@ def p_questions():
     q = Path(os.environ.get("SPM_QUESTIONS", HOME / ".local/state/spm/questions.jsonl"))
     if not q.exists():
         return "founder questions: open=0 (no queue yet)"
-    open_n = 0
+    open_n = bad = 0
     for ln in q.read_text().splitlines():
         try:
             open_n += json.loads(ln).get("status") == "open"
-        except ValueError:
-            continue
+        except (ValueError, AttributeError):
+            bad += 1
+    if bad:
+        unproven.append("questions")
+        return f"founder questions: open={open_n} · UNPROVEN: {bad} unreadable line(s)"
     return f"founder questions: open={open_n}"
 
 

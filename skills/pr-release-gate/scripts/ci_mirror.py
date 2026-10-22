@@ -94,7 +94,7 @@ DEFAULT_STALE_HOURS = 6.0
 SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-)?(?:(\d+)-)?[a-z0-9_]{8}")
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-|venv-)?(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 
 
@@ -178,6 +178,11 @@ def scratch_dir(prefix: str, root: str | None = None) -> str:
     tell a live run's dirs from a dead one's, and registered so discard_scratch() removes
     it. Signals are held from the mkdtemp until it is registered, so none can land in
     between and leave a dir that nothing knows to remove."""
+    # A name sweep_stale cannot read is a dir nothing removes after a killed run: the
+    # job venvs reached main-candidate that way (review of cabcba91). Refuse it here.
+    if not SCRATCH_NAME.fullmatch(f"{prefix}{os.getpid()}-abcd1234"):
+        raise ValueError(f"scratch prefix {prefix!r} is not one sweep_stale recognises "
+                         "(SCRATCH_NAME); add it there")
     root = scratch_root() if root is None else root
     held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
     try:
@@ -451,6 +456,8 @@ class Ctx:
         self.port_map: dict[int, int] = {}
         # Where upload-artifact puts files for this run's later download-artifact steps.
         self.artifact_store = Path(scratch_dir("ci-mirror-artifacts-"))
+        # The fresh Python venv the current job runs in (check_runtime), if it pins Python.
+        self.python_venv: Path | None = None
 
     def lookup(self, name: str) -> str:
         if name in self.values:
@@ -545,20 +552,64 @@ def repo_variables(root: Path) -> dict[str, str]:
 NODE_INSTALL = re.compile(r"\b(npm (ci|install)|pnpm (install|i)\b|yarn( install)?\b)")
 
 
-def needs_install(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool:
-    """A Node install step is skipped only when its directory already has node_modules;
-    otherwise every later step in that package fails with 'command not found'."""
-    run = str(step.get("run", ""))
-    if not NODE_INSTALL.search(run):
-        return False
+# Any step that installs Python packages. Broad on purpose: a job's venv is fresh, so a
+# missed form leaves a package out and the job fails, as on a runner, never passes on a leftover.
+PYTHON_INSTALL = re.compile(r"\b(?:pip[\d.]*|uv|poetry|pdm|pipenv)\b")
+
+
+def step_dir(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> Path:
+    """The directory a run step works in: its working-directory default, then any `cd`."""
     wd = step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     target = root / ctx.sub(wd) if wd else root
-    for line in run.splitlines():
+    for line in str(step.get("run", "")).splitlines():
         m = re.match(r"\s*cd\s+(\S+)", line)
         if m:
             target = target / m.group(1)
-    return not (target / "node_modules").is_dir()
+    return target
+
+
+def needs_install(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool:
+    """A Node install step is skipped only when its directory already has node_modules;
+    otherwise every later step in that package fails with 'command not found'. A Python
+    install always runs when the job has its own venv (check_runtime): that venv is new."""
+    run = str(step.get("run", ""))
+    if getattr(ctx, "python_venv", None) is not None and PYTHON_INSTALL.search(run):
+        return True
+    if not NODE_INSTALL.search(run):
+        return False
+    return not (step_dir(step, job, wf, root, ctx) / "node_modules").is_dir()
+
+
+def find_python(need: str, env: dict) -> str | None:
+    """The interpreter a setup-python pin resolves to here: `python<pin>` on PATH, else a
+    `python3` that reports the pin. None when neither exists; installing one is not the
+    mirror's job."""
+    exe = shutil.which(f"python{need}", path=env.get("PATH", ""))
+    if exe:
+        return exe
+    for name in ("python3", "python"):
+        exe = shutil.which(name, path=env.get("PATH", ""))
+        if exe:
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True, env=env)
+            version = (out.stdout or out.stderr).split()[-1] if (out.stdout or out.stderr) else ""
+            if _version_matches(version, need):
+                return exe
+    return None
+
+
+def fresh_venv(need: str, exe: str) -> Path:
+    """A new, empty venv for one job, as a runner gives each job a fresh interpreter. Made
+    in a scratch dir, so it is never inside a repository, never reused by another job or
+    run, and removed with the rest of the run's scratch."""
+    venv = Path(scratch_dir("ci-mirror-venv-")) / f"py{need}"
+    # TMPDIR inside the scratch dir: ensurepip on 3.9 leaves a cacert.pem in TMPDIR.
+    made = subprocess.run([exe, "-m", "venv", str(venv)], capture_output=True, text=True,
+                          env={**os.environ, "TMPDIR": str(venv.parent)})
+    if made.returncode != 0:
+        raise Unrunnable(f"could not create a Python {need} venv with {exe}: "
+                         f"{(made.stderr or made.stdout).strip()[-300:]}")
+    return venv
 
 
 def load_exemptions(root: Path) -> list[dict]:
@@ -627,13 +678,6 @@ def major(version: str) -> str:
 NODE_DIRS = [Path.home() / ".nvm" / "versions" / "node", Path.home() / ".local" / "share" / "node"]
 
 
-def _shim(target: Path, names: tuple[str, ...]) -> Path:
-    shim = Path(scratch_dir("ci-mirror-rt-"))
-    for n in names:
-        (shim / n).symlink_to(target)
-    return shim
-
-
 def _version_of(binary: str, env: dict) -> subprocess.CompletedProcess:
     """`<binary> --version`, or an empty result when the binary is not on PATH.
 
@@ -681,22 +725,32 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
             env["PATH"] = f"{hits[-1] / 'bin'}:{env['PATH']}"
     if uses == "actions/setup-python" and want.get("python-version"):
         need = str(ctx.sub(want["python-version"])).strip().rstrip(".x")
-        have = _version_of("python", env)
-        have_v = (have.stdout or have.stderr).split()[-1] if (have.stdout or have.stderr) else ""
-        if need and not _version_matches(have_v, need):
-            # A bare interpreter has none of the job's packages (its install step is
-            # SKIP-setup), so a provisioned `.venv-py<version>` in the repo wins.
-            # Its own interpreter must report the pinned version: a stale or mislabelled
-            # venv would otherwise stand in for the runtime the workflow asked for.
-            pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
-            if all(_reports(pinned_venv / name, need, env) for name in ("python", "python3")):
-                env["PATH"] = f"{pinned_venv}:{env['PATH']}"
-                return None
-            exe = subprocess.run(["which", f"python{need}"], capture_output=True, text=True,
-                                 env=env).stdout.strip()
-            if not exe:
-                return f"workflow pins Python {need}; none installed, ran on {have_v}"
-            env["PATH"] = f"{_shim(Path(exe), ('python', 'python3'))}:{env['PATH']}"
+        # A runner gives each job a fresh interpreter that holds only what the job itself
+        # installs, so each job gets a new venv of its own, and every other venv leaves
+        # PATH first (the worktree's .venv that base_env adds, one the caller had active,
+        # or a symlink to either). Left behind the job's venv, one answered for a tool the
+        # job forgot to install (review of 4d2d4a57); read before the filter, one built the
+        # job's venv (cabcba91) or silently became the job's runtime (cfbf43a6).
+        env["PATH"] = ":".join(d for d in env["PATH"].split(":")
+                               if not (Path(d).resolve().parent / "pyvenv.cfg").exists())
+        exe = find_python(need, env) if need else None
+        if exe:
+            ctx.python_venv = fresh_venv(need, exe)
+            env["PATH"] = f"{ctx.python_venv / 'bin'}:{env['PATH']}"
+            env["VIRTUAL_ENV"] = str(ctx.python_venv)
+            return None
+        if not need:
+            return None
+        # No interpreter for the pin. A provisioned `.venv-py<version>` in the repo is the
+        # older approved stand-in; its own interpreter must report the pinned version, or a
+        # stale or mislabelled venv would stand in for the runtime the workflow asked for.
+        pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
+        if all(_reports(pinned_venv / name, need, env) for name in ("python", "python3")):
+            env["PATH"] = f"{pinned_venv}:{env['PATH']}"
+            return None
+        have = _version_of("python3", env)
+        have_v = (have.stdout or have.stderr).split()[-1] if (have.stdout or have.stderr) else "nothing"
+        return f"workflow pins Python {need}; none installed, ran on {have_v}"
     return None
 
 
@@ -966,13 +1020,20 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         # its job and Next refused to start smoke-erp's in the same folder).
         # SIGINT/SIGTERM are held from launch until the group is recorded, so an interrupt
         # cannot land in between and leave a group nobody reaps; the child gets the
-        # original mask back before exec.
+        # original mask back before exec. It also gets SIGINT at its default, as a runner
+        # step does: a mirror launched with `nohup ... &` inherits SIGINT ignored, which
+        # survives exec, and a step's own Ctrl-C tests then fail (Pi-Dev-Ops, 22/10/2026).
         held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+
+        def child_signals() -> None:
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
         try:
             child = subprocess.Popen(
                 cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, start_new_session=True,
-                preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, held))
+                text=True, start_new_session=True, preexec_fn=child_signals)
             ctx.step_groups.append(child.pid)
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, held)
@@ -1249,6 +1310,7 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
 
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
     ctx.job_failed = False
+    ctx.python_venv = None
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True

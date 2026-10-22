@@ -21,6 +21,39 @@ fc = importlib.util.module_from_spec(_SPEC)
 _LOADER.exec_module(fc)
 
 
+def _plant(d, name):
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text("#!/bin/sh\n")
+    (d / name).chmod(0o755)
+    return str(d / name)
+
+
+def test_cli_paths_belong_to_this_machine_not_one_user(tmp_path, monkeypatch):
+    # The Mini's user is phill-mac; a hardcoded /Users/phillmcgurk path hid two stores there.
+    # The constants the sweep runs must come from this machine's lookup, not a literal.
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    op = _plant(home / ".local/bin", "op")
+    gh = _plant(home / ".local/bin", "gh")
+    loader = importlib.machinery.SourceFileLoader("find_cred_fresh", _LOADER.path)
+    fresh = importlib.util.module_from_spec(importlib.util.spec_from_loader("find_cred_fresh", loader))
+    loader.exec_module(fresh)
+    assert (fresh.OP, fresh.GH) == (op, gh)
+
+
+def test_cli_lookup_searches_install_dirs_before_path(tmp_path, monkeypatch):
+    home, brew, on_path = tmp_path / "home", tmp_path / "brew", tmp_path / "path"
+    path_gh = _plant(on_path, "gh")
+    monkeypatch.setenv("PATH", str(on_path))
+    # found only on PATH -> PATH
+    assert fc._tool("gh", home=home, system_dirs=(brew,)) == path_gh
+    # an install dir wins over PATH, and is distinguishable from the fallback
+    brew_gh = _plant(brew, "gh")
+    assert fc._tool("gh", home=home, system_dirs=(brew,)) == brew_gh
+    # found nowhere -> the per-user path, which the sweep reports as INCOMPLETE
+    assert fc._tool("op", home=home, system_dirs=(brew,)) == str(home / ".local/bin/op")
+
+
 def test_aliases_resolve_to_the_real_vendor():
     assert fc.resolve("grok") == "xai"
     assert fc.resolve("GROK") == "xai"

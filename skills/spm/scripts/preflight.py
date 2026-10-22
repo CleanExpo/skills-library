@@ -302,7 +302,7 @@ def main():
     parts = ([f"GATED {len(gated)} ({'; '.join(gated)})"] if gated else []) + \
             ([f"UNPROVEN {len(unproven)} ({'; '.join(unproven)})"] if unproven else []) + \
             ([f"KNOWN {sum(known)} (shown before, not repeated)"] if known else []) + \
-            ([f"KNOWN ELSEWHERE {sum(elsewhere)} (md findings, announced on the Mini)"] if elsewhere else [])
+            ([f"KNOWN ELSEWHERE {sum(elsewhere)} (md cases, announced on the Mini)"] if elsewhere else [])
     verdict = " · ".join(parts) or "CLEAN"
     verdict_line = clean(f"verdict: {verdict} · FIXABLE 0 · took {time.monotonic() - START:.1f}s")
     print("\n".join(lines[:MAX_LINES - 1] + [verdict_line]))

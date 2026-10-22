@@ -10,7 +10,7 @@ Markdown from stalling agents.
 | Seat | Check | Looks at | Gated when |
 |---|---|---|---|
 | Librarian | **home** | the canonical clone on the Mini SSD (`/Volumes/Mini Mini 2T Storage/code/skills-library`), this machine's `~/.claude` worktrees | the clone has tracked changes or `main` is behind origin; prunable or detached (leftover review) worktrees exist |
-| Scout | **fresh** | installed Claude Code, Codex and Cursor CLI against npm dist-tags and Cursor's installer; the newest real Claude Code changelog entry, the Codex release feed and the Cursor CLI changelog; Anthropic's model deprecations page | any installed version is behind the latest (shown once per release line, e.g. 2.1, not for every daily patch; the trade-off is that a later patch on a shown line is not announced); a model Anthropic lists as retired or deprecated is missing from `retired-models.txt` |
+| Scout | **fresh** | installed Claude Code, Codex and Cursor CLI against npm dist-tags and Cursor's installer; the newest real Claude Code changelog entry, the Codex release feed and the Cursor CLI changelog; Anthropic's model deprecations page | any installed version is behind the latest (shown once per release line, e.g. 2.1, not for every daily patch; the trade-off is that a later patch on a shown line is not announced); a model Anthropic lists as retired, or deprecated with a set retirement date, is missing from `retired-models.txt` (a deprecated model whose date is "To be announced" still answers and is left out, as the list's generator does) |
 | Gatekeeper | **md** | `CLAUDE.md`, `AGENTS.md`, `rules/` and the Markdown of every skill whose home is this library (`skills/HOMES.json`); skills owned by another repo and nested `library/` collections are counted as skipped, not scanned | any finding below |
 
 Markdown classes the Gatekeeper reports (each has a planted-defect test in `test_board.py`):
@@ -24,8 +24,11 @@ Markdown classes the Gatekeeper reports (each has a planted-defect test in `test
 
 Lines that forbid something ("never …", "do not …") are not counted as instructions to do it.
 A requirement or idiom is not a ban ("don't forget to …", "never skip …", "don't worry, just …",
-"to avoid conflicts run …"). A code block is forbidden only directly under a forbidding heading or
-a "Never run these:" lead-in; after plain prose, or after the lead-in's list has ended, it is checked.
+"to avoid conflicts run …"), unless it names the means ("never skip hooks with/via --no-verify",
+"never skip hooks (--no-verify)", "to avoid `--no-verify`, fix the hook" stay bans). The "no" inside a
+flag such as `--no-edit` forbids nothing. Code blocks and list items are forbidden only directly under
+a forbidding heading or a "Never run these:" lead-in; after plain prose, or after the lead-in's list
+has ended, they are checked.
 `--force-with-lease` counts as a force push, because the release gate refuses it too.
 Anything the Board could not read (offline, fetch failed, no files, gate detector unavailable)
 is `UNPROVEN`, never clean or current.

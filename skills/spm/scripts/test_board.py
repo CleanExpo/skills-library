@@ -412,6 +412,31 @@ with tempfile.TemporaryDirectory() as t:
         "worry2": ("Don't worry about it and run `git commit --no-verify`\n", "refused-cmd", True),
         "mind": ("Never mind the hook and run `git commit --no-verify`\n", "refused-cmd", True),
         "skip-then-never": ("Never skip the gate and never use --no-verify.\n", "refused-cmd", False),
+        # round 7: the "no" inside a flag is not a ban; skipping hooks forbids the hook-bypass flag;
+        # inflections only (not "mindlessly"/"missile"); "avoid" directly on the command forbids
+        "noflag-prose": ("Run `git commit --amend --no-edit --no-verify`\n", "refused-cmd", True),
+        "noflag-fence": ("```bash\ngit commit --amend --no-edit --no-verify\n```\n", "refused-cmd", True),
+        "noflag-claude": ("Run `claude -p --no-session-persistence --dangerously-skip-permissions`\n",
+                          "refused-cmd", True),
+        "noflag-claude-fence": ("```bash\nclaude -p --no-session-persistence --dangerously-skip-permissions\n```\n",
+                                "refused-cmd", True),
+        "skip-hooks-paren": ("NEVER skip hooks (--no-verify, --no-gpg-sign)\n", "refused-cmd", False),
+        "skip-hooks-semi": ("Never skip the hooks; do not use --no-verify\n", "refused-cmd", False),
+        "forget-pass": ("Don't forget to pass --no-verify\n", "refused-cmd", True),
+        "mindlessly": ("Never mindlessly run `git push --force origin x`\n", "refused-cmd", False),
+        "missile": ("Never missile-launch `git push --force origin x`\n", "refused-cmd", False),
+        "avoid-direct": ("To avoid `git push --force origin x`, rebase first.\n", "refused-cmd", False),
+        "avoid-direct-flag": ("In order to avoid --no-verify, fix the hook.\n", "refused-cmd", False),
+        "avoid-object-noun": ("To avoid `git push --force origin main` mistakes, check the branch first.\n",
+                              "refused-cmd", False),
+        "skip-with": ("Do not skip the hooks with `git commit --no-verify`.\n", "refused-cmd", False),
+        "skip-by-passing": ("Never skip CI by passing --no-verify.\n", "refused-cmd", False),
+        "skipping-via": ("No skipping hooks via `--no-verify`\n", "refused-cmd", False),
+        "fail-open-with": ("Do not fail open with `git push --force origin x`\n", "refused-cmd", False),
+        "leadin-skip-with": ("Never skip the gate with any of these:\n- `git commit --no-verify`\n"
+                             "- `git push --force origin x`\n", "refused-cmd", False),
+        "heading-then-prose-list": ("## Never\n\n- `git commit --no-verify`\n\nInstead, do this:\n\n"
+                                    "- `git push --force origin x`\n", "refused-cmd", True),
     }
     for name, (body, _, _) in planted4.items():
         skill(r4, name, body)
@@ -671,7 +696,12 @@ with tempfile.TemporaryDirectory() as t:
         mk.write_text("")
         fresh_kept = board.marker_age() is not None and mk.exists()
         mk.write_text(json.dumps({"pid": os.getpid(), "started": time.time() - board.STUCK_S - 5}))
-        old_gone = board.marker_age() is None and not mk.exists()
+        hung_kept = (board.refresh_running() or 0) > board.STUCK_S and mk.exists()
+        real_alive, board._pid_alive = board._pid_alive, lambda pid: None
+        try:
+            old_gone = board.marker_age() is None and not mk.exists()
+        finally:
+            board._pid_alive = real_alive
         mk.write_text(json.dumps({"pid": os.getpid(), "started": time.time() - 3}))
         live_kept = (board.refresh_running() or 0) >= 2 and mk.exists()
         mk.write_text(json.dumps({"pid": int(dead), "started": time.time()}))
@@ -686,7 +716,8 @@ with tempfile.TemporaryDirectory() as t:
     check("marker: a dead pid's marker is cleared", dead_gone)
     check("marker: an empty marker past the grace time is cleared", empty_gone)
     check("marker: an empty marker being written right now is kept", fresh_kept)
-    check("marker: a marker older than STUCK_S (past any deadline) is cleared", old_gone)
+    check("marker: where liveness cannot be asked, a marker older than STUCK_S is cleared", old_gone)
+    check("marker: a live process past STUCK_S is kept and reported stuck, not cleared", hung_kept)
     check("marker: a live refresh's marker is kept and reported running", live_kept)
     check("marker: a refresh takes over from a crashed run's marker", took_over)
 
@@ -715,9 +746,10 @@ with tempfile.TemporaryDirectory() as t:
     cs.write_text(json.dumps(cache_with("update")))
     (t / "corrupt-seen.json").write_text("{damaged")
     c1, c2 = probe(envc), probe(envc)
-    check("corrupt shown-list: noted, not saved over, findings shown again rather than lost",
-          "board shown-list unreadable" in c1["new_unproven"] and c1["new"] and c1["new"] == c2["new"]
-          and (t / "corrupt-seen.json").read_text() == "{damaged", json.dumps([c1, c2]))
+    bad = t / "corrupt-seen.json.bad"
+    check("damaged shown-list: named, kept aside as .bad, findings shown once more then remembered",
+          any("damaged, kept as corrupt-seen.json.bad" in u for u in c1["new_unproven"]) and c1["new"]
+          and not c2["new"] and bad.exists() and bad.read_text() == "{damaged", json.dumps([c1, c2]))
 
     # Symlinked skill folders are left out of the scan and said so, beside harness run records.
     sl = t / "symlib"
@@ -741,10 +773,62 @@ with tempfile.TemporaryDirectory() as t:
     bud = t / "bud.json"
     envd = {"SPM_BOARD_CACHE": str(bud), "SPM_BOARD_LIBRARY": str(dirty), "SPM_BOARD_HOME": str(t / "x")}
     run(envd, "refresh")
-    d1 = json.loads(run(envd, "probe", "--limit", "50", "--budget", "0.1").stdout)
+    d1 = json.loads(run(envd, "probe", "--record", "--limit", "50", "--budget", "0.1").stdout)
     d2 = probe(envd)
     check("a probe with too little budget left records nothing (shown again next run)",
           d1["new"] and d1["new"] == d2["new"], json.dumps([d1["new"], d2["new"]]))
+    d3 = probe(envd)
+    check("control: with budget to spare the same probe does record (third run shows nothing new)",
+          d2["new"] and not d3["new"], json.dumps([d2["new"], d3["new"]]))
+    nc = t / "never.json"
+    nc.with_name("never-last.json").write_text(json.dumps({"at": time.time() - 5, "outcome": "PermissionError"}))
+    jn = probe({"SPM_BOARD_CACHE": str(nc), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")})
+    check("no cache and a failing refresh: the failure is named, not 'no cache yet'",
+          jn["new_unproven"] == ["board refresh failing (PermissionError), no cache"], json.dumps(jn))
+
+    # a CLI missing from PATH but in ~/.local/bin is found, not reported as not installed
+    fake_home, empty = t / "fh", t / "emptybin"
+    (fake_home / ".local/bin").mkdir(parents=True)
+    empty.mkdir()
+    cli = fake_home / ".local/bin/fakecli-xyz"
+    cli.write_text("#!/bin/sh\necho 'fakecli-xyz 1.2.3'\n")
+    cli.chmod(0o755)
+    real_home, real_path = board.HOME, os.environ.get("PATH", "")
+    board.HOME, os.environ["PATH"] = fake_home, str(empty)
+    try:
+        found = board.installed_cli("fakecli-xyz")
+    finally:
+        board.HOME, os.environ["PATH"] = real_home, real_path
+    check("installed: a CLI off PATH in ~/.local/bin is found", found == ("1.2.3", True), json.dumps(found))
+
+    # a stale marker is cleared; a new refresh's marker that replaced it is put back
+    real_mark = board.LOCK_MARK
+    board.LOCK_MARK = mk2 = t / "race.refreshing"
+    try:
+        mk2.write_text("old")
+        st_old = mk2.stat()
+        mk2.unlink()
+        mk2.write_text(json.dumps({"pid": os.getpid(), "started": time.time()}))
+        os.utime(mk2, (st_old.st_mtime + 7, st_old.st_mtime + 7))
+        board.drop_stale_marker(st_old)
+        kept = mk2.exists() and "pid" in mk2.read_text()
+        board.drop_stale_marker(mk2.stat())
+        gone = not mk2.exists() and not list(t.glob("race.refreshing.stale.*"))
+    finally:
+        board.LOCK_MARK = real_mark
+    check("marker: a new refresh's marker is never deleted as stale", kept)
+    check("marker: the stale marker itself is removed, leaving no aside file", gone)
+    board.LOCK_MARK = mk3 = t / "own.refreshing"
+
+    def successor():  # a crashed-run cleanup let another refresh write its own marker meanwhile
+        mk3.write_text(json.dumps({"pid": os.getpid() + 1, "started": time.time()}))
+    real_refresh, board.refresh = board.refresh, successor
+    try:
+        board.marker_refresh()
+        theirs_kept = mk3.exists()
+    finally:
+        board.refresh, board.LOCK_MARK = real_refresh, real_mark
+    check("marker: a refresh removes only its own marker, never a successor's", theirs_kept)
 
     # malformed or old-format caches never crash and are treated as missing
     bad = t / "bad.json"
@@ -927,6 +1011,26 @@ check("fresh deprecations: a state with a date after it ('Retired (Oct 2025)') s
                                                   "claude-opus-4-20250514"]
       and [p["keys"] for p in probs if p["group"] == "fresh-retired-list"] == [["fresh-retired|claude-mythos-preview"]],
       json.dumps([f.get("retired"), probs]))
+dep4 = ("# Model deprecations\n\n## Model status\n\n"
+        "| API model name             | Current state | Deprecated         | Tentative retirement date          |\n"
+        "| :------------------------- | :------------ | :----------------- | :--------------------------------- |\n"
+        "| claude-opus-5-5            | Active        | N/A                | Not sooner than September 22, 2027 |\n"
+        "| claude-mythos-preview      | Deprecated    | June 9, 2026       | To be announced                    |\n"
+        "| claude-sonnet-4-5-20250929 | Deprecated    | September 30, 2026 | November 30, 2026                  |\n"
+        "| claude-3-haiku-20240307    | Retired       | Feb 19             | April 20, 2026                     |\n\n## History\n")
+f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
+    "https://platform.claude.com/docs/en/about-claude/model-deprecations.md": (dep4, "text/markdown")}))
+check("fresh deprecations: a deprecated model with no retirement date yet is not a gap; a dated one is",
+      (f.get("retired") or {}).get("flagged") == ["claude-3-haiku-20240307", "claude-sonnet-4-5-20250929"]
+      and "fresh-retired" in read
+      and [p["keys"] for p in probs if p["group"] == "fresh-retired-list"] == [["fresh-retired|claude-sonnet-4-5-20250929"]],
+      json.dumps([f.get("retired"), probs]))
+only_tba = dep4.replace("| Deprecated    | September", "| Active        | September").replace("| Retired       |", "| Active        |")
+f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
+    "https://platform.claude.com/docs/en/about-claude/model-deprecations.md": (only_tba, "text/markdown")}))
+check("fresh deprecations: a table whose only deprecated model is undated is read, with nothing missing",
+      "fresh: model deprecations page unread" not in unp and "fresh-retired" in read
+      and not any(p["group"] == "fresh-retired-list" for p in probs), json.dumps([unp, sorted(read), probs]))
 active = DEP_BODY.replace("| Deprecated    |", "| Active        |").replace("| Retired       |", "| Active        |")
 f, (lines, probs, unp, read, _), _c = run_fresh(fresh_sources(**{
     "https://platform.claude.com/docs/en/about-claude/model-deprecations.md": (active, "text/markdown")}))

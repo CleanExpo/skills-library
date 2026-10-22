@@ -152,7 +152,7 @@ def check_home():
             out["unproven"].append("home: origin not fetched")
         else:
             rc, _ = sh(["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", str(CANON),
-                        "fetch", "-q", "origin"], timeout=30)
+                        "fetch", "-q", "--no-prune", "--no-recurse-submodules", "origin"], timeout=30)
             fetched = rc == 0
             if not fetched:
                 out["unproven"].append("home: origin fetch failed")
@@ -219,7 +219,9 @@ def compare(installed, latest):
 
 def installed_cli(cmd):
     """(version, ok). ok=False when the binary exists but would not report a version."""
-    p = shutil.which(cmd)
+    p = shutil.which(cmd) or next(
+        (str(c) for c in (HOME / ".local/bin" / cmd, Path("/opt/homebrew/bin") / cmd, Path("/usr/local/bin") / cmd)
+         if c.is_file() and os.access(c, os.X_OK)), None)  # a PATH without ~/.local/bin is not "not installed"
     if not p:
         return None, True
     v = ver(os.path.realpath(p)) if cmd == "cursor-agent" else None
@@ -305,9 +307,13 @@ def cursor_news(body):
     return {"version": "v" + m.group(1), "sections": subs} if subs else None
 
 
+UNDATED = re.compile(r"\s*(?:to be announced|tba|not sooner than|at (?:the )?earliest|n/a)", re.I)
+
+
 def deprecation_rows(body):
-    """[(model id, state)] from the pipe table whose header names 'API model name' and
-    'Current state'. Empty when no such table."""
+    """[(model id, state, retirement date)] from the pipe table whose header names 'API model name'
+    and 'Current state'; the date is '' when the table has no retirement-date column. Empty when no
+    such table."""
     rows, cols = [], None
     for line in body.splitlines() + [""]:
         if not line.lstrip().startswith("|"):
@@ -318,13 +324,15 @@ def deprecation_rows(body):
         cells = [c.strip().strip("`").strip() for c in line.strip().strip("|").split("|")]
         if cols is None:
             low = [c.lower() for c in cells]
-            cols = (low.index("api model name"), low.index("current state")) \
+            ret = next((n for n, c in enumerate(low) if "retirement" in c), None)
+            cols = (low.index("api model name"), low.index("current state"), ret) \
                 if "api model name" in low and "current state" in low else ()
             continue
         if not cols or all(re.fullmatch(r":?-+:?", c) for c in cells if c):
             continue
-        if len(cells) > max(cols) and cells[cols[0]]:
-            rows.append((cells[cols[0]], cells[cols[1]]))
+        if len(cells) > max(c for c in cols if c is not None) and cells[cols[0]]:
+            rows.append((cells[cols[0]], cells[cols[1]],
+                         cells[cols[2]] if cols[2] is not None and len(cells) > cols[2] else ""))
     return rows
 
 
@@ -406,8 +414,11 @@ def check_fresh():
         if "text/markdown" in (ctype or "").lower() or text.lstrip().startswith("#"):
             rows = deprecation_rows(text)
     # "Retired (Oct 2025)" counts; a table with no retired or deprecated model was not read right.
-    flagged = sorted({i for i, s in rows if s.lower().startswith(("retired", "deprecated"))})
-    if not flagged:
+    # A deprecated model whose retirement date is not set yet ("To be announced") still answers,
+    # and scripts/fetch-retired-models.py leaves it out on purpose, so it is not a gap in the list.
+    marked = [(i, s, r) for i, s, r in rows if s.lower().startswith(("retired", "deprecated"))]
+    flagged = sorted({i for i, s, r in marked if s.lower().startswith("retired") or not UNDATED.match(r)})
+    if not marked:
         notes.append("fresh: model deprecations page unread")
     else:
         listed = retired_models()
@@ -456,8 +467,9 @@ MD_RULES = [
 GITSUB_FALLBACK = re.compile(r"\$\([^)]*\b(?:git|gh)\b")
 SKIP_DIRS = {".trash", "synced", "tests", "test", "fixtures", "node_modules", "examples", "evals",
              ".git", ".venv", "venv", "__pycache__", "dist", "build"}
+# "no" only as a standalone word: the "no" inside a flag (`--no-edit`, `--no-session-persistence`) forbids nothing
 PROHIBITION = re.compile(r"\b(?:never|don't|do not|must not|forbidden|banned|not allowed|"
-                         r"no|without|avoid|instead of|blocks|denies)\b", re.I)
+                         r"without|avoid|instead of|blocks|denies)\b|(?<![\w-])no(?![\w-])", re.I)
 # these forbid only when they directly govern the match: same clause (no comma between) and at most three
 # words between -- "No `--no-verify`", "without `--force`", "The gate blocks `cat .env`" forbid;
 # "Without an upstream, run ...", "With no upstream yet, run ...", "Because the hook blocks it, run ..." do not
@@ -466,9 +478,37 @@ WEAK_PROHIBITION = re.compile(r"no|without|instead of|blocks|denies", re.I)
 PAST_DEFECT = re.compile(r"\bhard-?coded\s*[`'\"]?$", re.I)
 # a forbidding word that only negates a requirement or an idiom is no ban: "Don't forget to run", "Never skip
 # these steps:", "Don't hesitate to", "Do not worry, just run", "never mind"
-NOT_A_BAN = re.compile(r"\s+(?:skip|forget|omit|miss|hesitate|neglect|fail|worry|mind)\w*\b", re.I)
-# "To avoid conflicts run X": a purpose clause, "avoid" governs the conflicts, not X
+# (whole words with their inflections only: "Never mindlessly run X" is still a ban)
+NOT_A_BAN = re.compile(r"\s+(?:skip|forget|omit|miss|hesitate|neglect|fail|worry|mind)(?:s|ped|ping|ting|ed|ing)?\b",
+                       re.I)
+# ...except that skipping a hook or check is exactly what the hook-bypass flags do: "NEVER skip hooks
+# (--no-verify, --no-gpg-sign)" forbids the flag, while "Don't forget to pass --no-verify" requires it
+SKIP_HOOKS = re.compile(r"\s+(?:skip|bypass|disable)(?:s|ped|ping|d|ed|ing)?\s+(?:(?:the|any|all|your|git|"
+                        r"pre-commit|commit|pre-push)\s+)*(?:hooks?|checks?|verifications?|gates?)\b", re.I)
+HOOK_BYPASS = re.compile(r"--no-verify(?![\w-])|--no-gpg-sign(?![\w-])|\bgit(?:\s+-[Cc]\s+\S+)*\s+commit\b")
+# ...and a skip/fail done WITH something names that something as the forbidden means: "Never skip CI by
+# passing --no-verify", "Do not fail open with `git push --force`", "Never skip the gate with any of these:"
+# (not after an infinitive: "Don't hesitate to run it with care" is still no ban)
+INSTRUMENT = re.compile(r"\b(?:with|by|via|using|passing)\b", re.I)
+
+
+def released_ban(s, pos, end, match_at=None):
+    """True when the forbidding word ending at `pos` only negates a requirement or an idiom (NOT_A_BAN), and
+    the text up to `end` does not turn it back into a ban (an instrument, or skipping hooks via their flag)."""
+    if not NOT_A_BAN.match(s, pos):
+        return False
+    tail = s[pos:end]
+    m = INSTRUMENT.search(tail)
+    if m and "," not in tail[:m.start()] and not re.search(r"\bto\b", tail[:m.start()], re.I):
+        return False
+    return not (match_at is not None and SKIP_HOOKS.match(s, pos) and HOOK_BYPASS.match(s, match_at))
+
+
+# "To avoid conflicts run X": a purpose clause, "avoid" governs the conflicts, not X -- but only when the
+# purpose clause has ended (a comma or a verb) before X: "To avoid `git push --force` mistakes, check the
+# branch" and "In order to avoid --no-verify, fix the hook" forbid
 PURPOSE = re.compile(r"\s*(?:in\s+order\s+)?to\s+", re.I)
+PURPOSE_END = re.compile(r",|\b(?:run|use|pass|add|call|execute|invoke|try|prefer|type|then|just)\b", re.I)
 SENTENCE_END = re.compile(r"[.;:!?](?:\s|$)|\s—\s")
 SHELL_FENCES = {"bash", "sh", "zsh", "shell", "console", "shell-session", "terminal"}
 LINK = re.compile(r"\]\((?!https?:|mailto:|#|~|/)([^)\s#]+)")
@@ -485,9 +525,11 @@ def forbidden_before(line, start):
     frag = head[cut:]
     for w in PROHIBITION.finditer(frag):
         clause = frag[frag.rfind(",", 0, w.start()) + 1:w.start()]
-        if CONDITIONAL.search(clause) or NOT_A_BAN.match(frag, w.end()):
+        if CONDITIONAL.search(clause):
             continue
-        if w.group(0).lower() == "avoid" and PURPOSE.fullmatch(clause):
+        if released_ban(line, cut + w.end(), start, start):
+            continue
+        if w.group(0).lower() == "avoid" and PURPOSE.fullmatch(clause) and PURPOSE_END.search(frag[w.end():]):
             continue
         if WEAK_PROHIBITION.fullmatch(w.group(0)):
             between = frag[w.end():]
@@ -528,7 +570,7 @@ def forbidden_after(line, end):
 def forbidding_lead_in(line):
     """A line like "Never do any of these:" that introduces a list of forbidden things."""
     s = line.rstrip()
-    w = next((w for w in LEAD_IN.finditer(s) if not NOT_A_BAN.match(s, w.end())), None)
+    w = next((w for w in LEAD_IN.finditer(s) if not released_ban(s, w.end(), len(s))), None)
     return (s.endswith(":") and bool(w) and not CONDITIONAL.search(s)
             and not IMPERATIVE.search(s[:w.start()]))
 
@@ -562,7 +604,8 @@ class ForbidLists:
         is_cont = (not is_item and self.in_item and line[:1].isspace() and bool(line.strip())
                    and not HEADING.match(line))
         part = is_item or is_cont
-        forbidden = self.mode is not None and part
+        # under a forbidding heading, a plain prose line ("Instead, do this:") ends the forbidden list
+        forbidden = self.mode is not None and part and (self.mode != "heading" or self.clean)
         if HEADING.match(line):
             self.mode = "heading" if FORBID_HEADING.match(line) else None
             self.clean = True
@@ -906,8 +949,9 @@ def _pid_alive(pid):
 
 def marker_age():
     """Seconds since the marker refresh started, or None when no refresh holds the marker. A marker
-    left by a crash (its process is gone, it is older than STUCK_S so past any deadline, or it is
-    still unreadable after MARK_GRACE_S) is removed, so the next refresh can start."""
+    left by a crash (its process is gone; where that cannot be asked, older than STUCK_S and so past
+    any deadline; or still unreadable after MARK_GRACE_S) is removed, so the next refresh can start.
+    A live process past STUCK_S is kept and reported stuck."""
     try:
         st = LOCK_MARK.stat()
         m = json.loads(LOCK_MARK.read_text())
@@ -922,15 +966,28 @@ def marker_age():
         pid, age = None, max(0.0, time.time() - st.st_mtime)
         if age < MARK_GRACE_S:
             return age
-    if pid is not None and age <= STUCK_S and _pid_alive(pid) is not False:
-        return age
+    alive = _pid_alive(pid) if pid is not None else False
+    if alive or (alive is None and age <= STUCK_S):
+        return age  # running, or hung (reported stuck past STUCK_S, never cleared under it)
+    drop_stale_marker(st)
+    return None
+
+
+def drop_stale_marker(st):
+    """Remove the marker described by `st`. It is renamed away first and checked: if a new refresh
+    replaced it in between, that marker is put back (link fails rather than overwrite)."""
+    aside = LOCK_MARK.with_name(f"{LOCK_MARK.name}.stale.{os.getpid()}")
     try:
-        now = LOCK_MARK.stat()
-        if (now.st_ino, now.st_mtime) == (st.st_ino, st.st_mtime):  # not a new refresh's marker
-            LOCK_MARK.unlink()
+        os.rename(LOCK_MARK, aside)
+    except OSError:
+        return
+    try:
+        got = aside.stat()
+        if (got.st_ino, got.st_mtime) != (st.st_ino, st.st_mtime):
+            os.link(aside, LOCK_MARK)
     except OSError:
         pass
-    return None
+    aside.unlink(missing_ok=True)
 
 
 def marker_refresh():
@@ -951,7 +1008,11 @@ def marker_refresh():
         run_with_deadline(refresh)
         return True
     finally:
-        LOCK_MARK.unlink(missing_ok=True)
+        try:  # only our own marker: a crashed-run cleanup may have let another refresh in
+            if json.loads(LOCK_MARK.read_text()).get("pid") == os.getpid():
+                LOCK_MARK.unlink()
+        except (OSError, ValueError, AttributeError):
+            pass
 
 
 def locked_refresh():
@@ -1215,8 +1276,15 @@ def probe_json(limit=5):
         d = load_cache()
     except (OSError, ValueError):
         spawn_refresh()
+        note = "board no cache yet"
+        try:
+            last = json.loads(LAST.read_text())
+            if last.get("outcome") != "ok" and time.time() - float(last.get("at", 0)) < MAX_AGE_H * 3600:
+                note = f"board refresh failing ({last.get('outcome')}), no cache"
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
         return ({"line": "board: check started in background", "new": [], "more_new": 0,
-                 "new_unproven": ["board no cache yet"], "known": 0, "known_unproven": 0}, None)
+                 "new_unproven": [note], "known": 0, "known_unproven": 0}, None)
     lines, problems, unproven, read, _ = findings(d)
     now = time.time()
     age_h = (now - float(d.get("checked_at", 0))) / 3600
@@ -1233,9 +1301,9 @@ def probe_json(limit=5):
         spawn_refresh()
         if age_h > MAX_AGE_H:
             unproven.append(f"board cache {age_h:.0f}h old, refreshing")
-    # Only a missing file is a first run. Anything else unreadable is said, and nothing is saved
-    # over it, so a damaged list never makes every old finding look new for good.
-    seen_bad = False
+    # Only a missing file is a first run. A damaged list is kept aside (*.bad) when the new one is
+    # saved, so it costs one re-show, not one every run; an unreadable one is named and left alone.
+    seen_bad = seen_damaged = False
     try:
         raw = json.loads(SEEN.read_text())
         if not isinstance(raw, list) or not all(isinstance(k, str) for k in raw):
@@ -1243,8 +1311,10 @@ def probe_json(limit=5):
         prior = set(raw)
     except FileNotFoundError:
         prior = set()
-    except (OSError, ValueError, TypeError):
+    except OSError:
         prior, seen_bad = set(), True
+    except (ValueError, TypeError):
+        prior, seen_damaged = set(), True
     current = {k for g in problems for k in g["keys"]}
     groups_now = {BUCKET.match(k).group(1) for k in current if BUCKET.match(k)}
     # Problems: forget a remembered case only when its own scope was read cleanly and it is gone.
@@ -1270,7 +1340,7 @@ def probe_json(limit=5):
             # the gate). Not recorded and not counted as known: nobody was shown these. Markdown
             # left for the Mini is counted apart, so the verdict here is never CLEAN.
             if "items" in g and not MD_NEW_HERE:
-                elsewhere += 1
+                elsewhere += len(fresh_keys)
             continue
         if len(fresh_keys) < len(g["keys"]):
             known += 1  # this group has cases the founder has already seen
@@ -1304,7 +1374,9 @@ def probe_json(limit=5):
     more += max(0, len(fresh_u) - limit)
     seen |= {k for k in ukeys if k in prior} | set(fresh_u[:limit]) | shown
     if seen_bad:
-        new_unproven.insert(0, "board shown-list unreadable")
+        new_unproven.insert(0, f"board shown-list unreadable ({SEEN})")
+    elif seen_damaged:
+        new_unproven.insert(0, f"board shown-list damaged, kept as {SEEN.name}.bad, starting a new one")
     return ({"line": f"board ({age_h:.0f}h ago): " + " | ".join(lines), "new": new_texts,
              "more_new": more, "new_unproven": new_unproven, "known": known,
              "known_unproven": known_u, "elsewhere": elsewhere}, None if seen_bad else seen)
@@ -1312,6 +1384,14 @@ def probe_json(limit=5):
 
 def save_seen(seen):
     SEEN.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        ok = isinstance(json.loads(SEEN.read_text()), list)
+    except FileNotFoundError:
+        ok = True
+    except (OSError, ValueError):
+        ok = False
+    if not ok:
+        os.replace(SEEN, SEEN.with_name(SEEN.name + ".bad"))  # kept for a look, never silently lost
     tmp = SEEN.with_name(f"{SEEN.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(sorted(seen)))
     tmp.replace(SEEN)

@@ -199,12 +199,18 @@ with tempfile.TemporaryDirectory() as t:
     # or "unborn": it is a reading not taken, and must not let the target or library pass.
     gitbin = t / "gitbin"
     gitbin.mkdir()
+    # A repo on a named branch with a commit, so both --verify calls are reached however the
+    # suite itself is checked out (CI's pull_request checkout is a detached HEAD).
+    attached = t / "attached"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(attached)], check=True)
+    subprocess.run(["git", "-C", str(attached), "-c", "user.name=t", "-c", "user.email=t@t",
+                    "commit", "-q", "--allow-empty", "-m", "x"], check=True)
     real_git = shutil.which("git")
     for ref in ("@{u}", "HEAD"):
         (gitbin / "git").write_text(f"#!/bin/sh\ncase \"$*\" in *'-q --verify {ref}') exit 128;; esac\n"
                                     f"exec '{real_git}' \"$@\"\n")
         (gitbin / "git").chmod(0o755)
-        r, _ = run(dict(base, PATH=f"{gitbin}:{os.environ['PATH']}"), cwd=str(SCRIPT.parent))
+        r, _ = run(dict(base, PATH=f"{gitbin}:{os.environ['PATH']}"), cwd=str(attached))
         check(f"git --verify {ref} failing with rc 128 is UNPROVEN, not a reading",
               "UNPROVEN: target" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
     r, _ = run(dict(base, SPM_EXTRA_PROBE=f"{sys.executable} -c 'raise SystemExit(2)'"))
@@ -219,7 +225,7 @@ with tempfile.TemporaryDirectory() as t:
         f.write_text("import sys\n" + body)
         return str(f)
     newb = stub("board-new", "import json\nprint(json.dumps({'line': 'board: 7 new', 'new': ['n%d' % i for i in range(7)],"
-                             " 'more_new': 2, 'new_unproven': [], 'known': 4}))\n")
+                             " 'more_new': 2, 'new_unproven': [], 'known': 4, 'known_unproven': 0}))\n")
     r, _ = run(dict(base, SPM_BOARD=newb))
     v = r.stdout.splitlines()[-1]
     check("board new items are gated and cut to 5", "board new: n4" in v and "board new: n5" not in v, v)
@@ -252,7 +258,12 @@ with tempfile.TemporaryDirectory() as t:
     for name, body in (("board-bad", "print('not json')\n"), ("board-list", "print('[1]')\n"),
                        ("board-crash", "sys.exit(3)\n"),
                        ("board-rc", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
-                                    " 'new_unproven': [], 'known': 0}))\nsys.exit(3)\n")):
+                                    " 'new_unproven': [], 'known': 0, 'known_unproven': 0}))\nsys.exit(3)\n"),
+                       # A dict without the reading fields board.py always emits is not a reading.
+                       ("board-empty", "print('{}')\n"),
+                       ("board-line-only", "print('{\"line\": \"board: 0 new\"}')\n"),
+                       ("board-blank-line", "import json\nprint(json.dumps({'line': '', 'new': [], 'more_new': 0,"
+                                            " 'new_unproven': [], 'known': 0, 'known_unproven': 0}))\n")):
         r, _ = run(dict(base, SPM_BOARD=stub(name, body)))
         check(f"{name}: UNPROVEN board, exits 0", r.returncode == 0 and "UNPROVEN: board" in r.stdout, r.stdout)
     r, _ = run(dict(base, SPM_BOARD=str(t / "missing-board.py")))

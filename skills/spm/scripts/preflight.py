@@ -252,6 +252,9 @@ def p_questions():
     return f"founder questions: open={open_n}"
 
 
+BOARD_KEYS = {"line", "new", "new_unproven", "known", "known_unproven"}
+
+
 def p_board():
     # The Skills Library Board's cached verdict (clean home, vendor freshness, md hygiene).
     # board.py probe is offline; when its cache is over 24h old it starts its own detached
@@ -271,7 +274,9 @@ def p_board():
     if rc != 0:
         raise RuntimeError(f"rc={rc}")
     d = json.loads(out)
-    if not isinstance(d, dict):
+    # board.py always emits these fields with a non-empty line; anything less is not a reading.
+    if (not isinstance(d, dict) or not BOARD_KEYS <= d.keys()
+            or not isinstance(d["line"], str) or not d["line"].strip()):
         raise ValueError("probe output")
     # Only findings the founder has not been shown before are gated; the probe records exactly
     # the ones it returned as shown, so anything over the limit stays new for the next run.
@@ -288,7 +293,7 @@ def p_board():
     if e:
         elsewhere.append(e)
     more = int(d.get("more_new") or 0)
-    return clean(d.get("line") or "board: no reading") + (f" · {more} more new next run" if more else "")
+    return clean(d["line"]) + (f" · {more} more new next run" if more else "")
 
 
 def p_extra():

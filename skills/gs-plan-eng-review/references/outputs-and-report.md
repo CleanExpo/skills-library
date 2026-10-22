@@ -151,8 +151,8 @@ Rules:
 backslashes serialize cleanly — never use hand-rolled `echo` / `printf`.
 
 ```bash
-_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
-git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || echo no-branch > "$_GS_RP.br"
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; { mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; } 2>/dev/null || _GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"; [ -f "$_GS_RP.top" ] || { echo "GS_TMP_UNWRITABLE: could not write $_GS_RP.top, so nothing was looked up" >&2; exit 1; }
+git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || :
 read -r _GS_TOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}; GS_PROJ="$HOME/.local/state/gs/projects/$SLUG"; mkdir -p "$GS_PROJ"
 TASKS_DIR="${HOME}/.local/state/gs/projects/${SLUG:-unknown}"
 mkdir -p "$TASKS_DIR"
@@ -303,8 +303,8 @@ Do NOT replace the section in place; delete it and append the new report at EOF.
 Use this command in finish step 3, after successful Read-back. The required review log follows the write policy.
 
 ```bash
-_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
-git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || echo no-branch > "$_GS_RP.br"
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; { mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; } 2>/dev/null || _GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"; [ -f "$_GS_RP.top" ] || { echo "GS_TMP_UNWRITABLE: could not write $_GS_RP.top, so nothing was looked up" >&2; exit 1; }
+git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || :
 read -r _GS_TOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}; GS_PROJ="$HOME/.local/state/gs/projects/$SLUG"; mkdir -p "$GS_PROJ"
 echo '{"skill":"plan-eng-review","timestamp":"TIMESTAMP","status":"STATUS","unresolved":N,"critical_gaps":N,"issues_found":N,"mode":"MODE","commit":"COMMIT"}' >> "$GS_PROJ/$BRANCH-reviews.jsonl" && echo LOGGED || echo "NOT PERSISTED"
 ```

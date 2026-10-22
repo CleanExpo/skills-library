@@ -73,6 +73,7 @@ run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py
 run  skills/spm/scripts/test_spm_core.py
 run  skills/spm/scripts/test_preflight.py
 run  skills/spm/scripts/test_journal_event.py
+run  skills/spm/scripts/test_board.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py

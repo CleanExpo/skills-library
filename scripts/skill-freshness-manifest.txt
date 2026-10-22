@@ -26,3 +26,10 @@ skills/pr-release-gate/scripts/swarm_tiers.json claude-opus-5  # recorded benchm
 # Vendored from Pi-Dev-Ops: fixed there, then re-vendored (scripts/vendored-skills.txt).
 skills/boardroom/SKILL.md claude-opus-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
 skills/boardroom/SKILL.md claude-sonnet-5  # vendored: change upstream in Pi-Dev-Ops skills/boardroom, then re-vendor
+
+# --- test fixtures --------------------------------------------------------------------------
+# The Skills Library Board's tests feed it a model-deprecations page and a retired list, and
+# assert it flags these IDs. Naming a retired ID is the point of the fixture.
+skills/spm/scripts/test_board.py claude-3-haiku-20240307  # fixture: the Board must flag this retired ID
+skills/spm/scripts/test_board.py claude-opus-4-20250514  # fixture: the Board must flag this retired ID
+skills/spm/scripts/test_board.py claude-sonnet-4-5-20250929  # fixture: the Board must flag this deprecated ID (shuts down 30/11/2026)

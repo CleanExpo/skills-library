@@ -268,7 +268,14 @@ with tempfile.TemporaryDirectory() as t:
                        ("board-empty", "print('{}')\n"),
                        ("board-line-only", "print('{\"line\": \"board: 0 new\"}')\n"),
                        ("board-blank-line", "import json\nprint(json.dumps({'line': '', 'new': [], 'more_new': 0,"
-                                            " 'new_unproven': [], 'known': 0, 'known_unproven': 0}))\n")):
+                                            " 'new_unproven': [], 'known': 0, 'known_unproven': 0}))\n"),
+                       # Present but mistyped fields are not a reading either: null, '', false and 0.9
+                       # would otherwise all collapse to "no findings".
+                       *((f"board-bad-{k}-{i}", "import json\nd = {'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                          " 'new_unproven': [], 'known': 0, 'known_unproven': 0}\n"
+                          f"d[{k!r}] = {v!r}\nprint(json.dumps(d))\n")
+                         for k in ("new", "new_unproven", "known", "known_unproven", "more_new", "elsewhere")
+                         for i, v in enumerate((None, "", False, 0.9, -1)))):
         r, _ = run(dict(base, SPM_BOARD=stub(name, body)))
         check(f"{name}: UNPROVEN board, exits 0", r.returncode == 0 and "UNPROVEN: board" in r.stdout, r.stdout)
     r, _ = run(dict(base, SPM_BOARD=str(t / "missing-board.py")))

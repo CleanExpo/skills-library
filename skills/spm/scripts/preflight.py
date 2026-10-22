@@ -277,7 +277,10 @@ def p_board():
     d = json.loads(out)
     # board.py always emits these fields with a non-empty line; anything less is not a reading.
     if (not isinstance(d, dict) or not BOARD_KEYS <= d.keys()
-            or not isinstance(d["line"], str) or not d["line"].strip()):
+            or not isinstance(d["line"], str) or not d["line"].strip()
+            or not all(isinstance(d[k], list) for k in ("new", "new_unproven"))
+            or not all(type(d[k]) is int and d[k] >= 0
+                       for k in ("known", "known_unproven", "more_new", "elsewhere") if k in d)):
         raise ValueError("probe output")
     # Only findings the founder has not been shown before are gated; the probe records exactly
     # the ones it returned as shown, so anything over the limit stays new for the next run.

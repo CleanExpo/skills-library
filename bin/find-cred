@@ -31,8 +31,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path.home()
-OP = "/Users/phillmcgurk/.local/bin/op"
-GH = "/Users/phillmcgurk/.local/bin/gh"
+
+
+SYSTEM_BIN_DIRS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
+
+
+def _tool(name: str, home: Path = HOME, system_dirs: tuple = SYSTEM_BIN_DIRS) -> str:
+    """Where this machine keeps a CLI. A literal /Users/phillmcgurk path made the Mini
+    (user phill-mac) report 1Password and GitHub secrets as unsearchable on every run,
+    22/10/2026. Fixed install dirs come before PATH so a planted binary early on PATH
+    is not handed the credential sweep. Still not found -> the per-user path, whose
+    FileNotFoundError the sweep reports as INCOMPLETE, never as absence."""
+    for d in (home / ".local/bin", *system_dirs):
+        if os.access(d / name, os.X_OK):
+            return str(d / name)
+    return shutil.which(name) or str(home / ".local/bin" / name)
+
+
+OP = _tool("op")
+GH = _tool("gh")
 PLACEHOLDER = re.compile(
     r"^(your|my|xxx+|changeme|replace|todo|placeholder|<.*>|\.\.\.|sk-xxx|example)", re.I
 )

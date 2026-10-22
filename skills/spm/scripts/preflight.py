@@ -155,14 +155,22 @@ def git_state(repo, label):
         top = "(detached)"
     elif rc != 0:
         raise RuntimeError("git symbolic-ref failed")
-    elif run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"])[0] != 0:
-        top = f"{top} (unborn)"
+    else:
+        # rc 1 is git's own "no such ref" (unborn); anything else is a read that failed.
+        rc = run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"])[0]
+        if rc == 1:
+            top = f"{top} (unborn)"
+        elif rc != 0:
+            raise RuntimeError("git rev-parse HEAD failed")
     rc, dirty = run(["git", "-C", str(repo), "status", "--porcelain"])
     if rc != 0:
         raise RuntimeError("git status failed")
     # No upstream is a reading ("-"); an upstream that cannot be compared is a failed read.
-    if run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "@{u}"])[0] != 0:
+    rc = run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "@{u}"])[0]
+    if rc == 1:
         ahead = behind = "-"
+    elif rc != 0:
+        raise RuntimeError("git rev-parse @{u} failed")
     else:
         rc, ab = run(["git", "-C", str(repo), "rev-list", "--left-right", "--count", "HEAD...@{u}"])
         if rc != 0 or len(ab.split()) != 2:
@@ -258,6 +266,10 @@ def p_board():
         raise TimeoutError("budget")
     rc, out = run([sys.executable, str(board), "probe", "--record", "--limit", "5",
                    "--budget", f"{budget - 0.2:.2f}"])
+    # The probe always exits 0 by design, so any other code means it crashed or was killed:
+    # whatever it printed first is not a reading, however clean it looks.
+    if rc != 0:
+        raise RuntimeError(f"rc={rc}")
     d = json.loads(out)
     if not isinstance(d, dict):
         raise ValueError("probe output")

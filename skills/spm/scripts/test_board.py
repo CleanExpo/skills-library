@@ -666,14 +666,14 @@ with tempfile.TemporaryDirectory() as t:
     c["checked_at"] = time.time() - 30 * 3600
     c["md"]["unproven"] = ["md: alpha gap", "md: bravo gap", "md: charlie gap", "md: delta gap", "md: echo gap"]
     ov.write_text(json.dumps(c))
-    o1 = probe(envo, limit=5)
-    o2 = probe(envo, limit=5)
-    shown1 = [u for u in o1["new_unproven"] if "gap" in u]
+    out1 = probe(envo, limit=5)
+    out2 = probe(envo, limit=5)
+    shown1 = [u for u in out1["new_unproven"] if "gap" in u]
     check("gap overflow: live note plus new gaps fit in the limit, the rest counted",
-          len(o1["new_unproven"]) <= 5 and any("refreshing" in u for u in o1["new_unproven"])
-          and o1.get("more_new", 0) >= 1, json.dumps(o1))
+          len(out1["new_unproven"]) <= 5 and any("refreshing" in u for u in out1["new_unproven"])
+          and out1.get("more_new", 0) >= 1, json.dumps(out1))
     check("gap overflow: the gap that did not fit is new next run",
-          any("gap" in u and u not in shown1 for u in o2["new_unproven"]), json.dumps([o1, o2]))
+          any("gap" in u and u not in shown1 for u in out2["new_unproven"]), json.dumps([out1, out2]))
     od = t / "od.json"
     envdm = {"SPM_BOARD_CACHE": str(od), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
     od.write_text(json.dumps(c))

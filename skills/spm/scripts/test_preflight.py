@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -194,6 +195,18 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, PATH=f"{fakebin}:{os.environ['PATH']}"))
     check("a failing claude --version rules out CLEAN",
           "UNPROVEN: cli" in r.stdout and "cli" in r.stdout.splitlines()[-1].split("UNPROVEN", 1)[-1], r.stdout)
+    # A git read that fails for any reason other than "no such ref" (rc 1) is not "no upstream"
+    # or "unborn": it is a reading not taken, and must not let the target or library pass.
+    gitbin = t / "gitbin"
+    gitbin.mkdir()
+    real_git = shutil.which("git")
+    for ref in ("@{u}", "HEAD"):
+        (gitbin / "git").write_text(f"#!/bin/sh\ncase \"$*\" in *'-q --verify {ref}') exit 128;; esac\n"
+                                    f"exec '{real_git}' \"$@\"\n")
+        (gitbin / "git").chmod(0o755)
+        r, _ = run(dict(base, PATH=f"{gitbin}:{os.environ['PATH']}"), cwd=str(SCRIPT.parent))
+        check(f"git --verify {ref} failing with rc 128 is UNPROVEN, not a reading",
+              "UNPROVEN: target" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
     r, _ = run(dict(base, SPM_EXTRA_PROBE=f"{sys.executable} -c 'raise SystemExit(2)'"))
     check("a failing extra probe rules out CLEAN", "UNPROVEN: extra" in r.stdout, r.stdout)
     (t / "q.jsonl").write_text('{"status": "open"}\n{not json\n')
@@ -237,7 +250,9 @@ with tempfile.TemporaryDirectory() as t:
     v = r.stdout.splitlines()[-1]
     check("md findings left for the Mini rule out CLEAN off the Mini", "KNOWN ELSEWHERE 2" in v and "verdict: CLEAN" not in v, v)
     for name, body in (("board-bad", "print('not json')\n"), ("board-list", "print('[1]')\n"),
-                       ("board-crash", "sys.exit(3)\n")):
+                       ("board-crash", "sys.exit(3)\n"),
+                       ("board-rc", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                                    " 'new_unproven': [], 'known': 0}))\nsys.exit(3)\n")):
         r, _ = run(dict(base, SPM_BOARD=stub(name, body)))
         check(f"{name}: UNPROVEN board, exits 0", r.returncode == 0 and "UNPROVEN: board" in r.stdout, r.stdout)
     r, _ = run(dict(base, SPM_BOARD=str(t / "missing-board.py")))

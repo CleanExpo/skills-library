@@ -18,6 +18,11 @@ sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
 
+def tearDownModule():
+    # every Ctx and job HOME made here is a registered scratch dir (12/10/2026)
+    mirror.discard_scratch()
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -94,7 +99,7 @@ class ReapJobProcessesTests(unittest.TestCase):
             pidfile = root / "child.pid"
             job = {"runs-on": "self-hosted", "steps": [{
                 "name": "start server",
-                "run": f"sleep 300 > /dev/null 2>&1 &\necho $! > {pidfile}",
+                "run": f"sleep 300 > /dev/null 2>&1 &\necho $! > '{pidfile}'",  # TMPDIR may hold a space
             }]}
             ctx = mirror.Ctx(root, "b", "h", "br", "main")
             results: list = []
@@ -123,7 +128,7 @@ class ReapJobProcessesTests(unittest.TestCase):
             pidfile = root / "child.pid"
             job = {"runs-on": "self-hosted", "steps": [{
                 "name": "start server",
-                "run": f"sleep 300 > /dev/null 2>&1 &\necho $! > {pidfile}",
+                "run": f"sleep 300 > /dev/null 2>&1 &\necho $! > '{pidfile}'",  # TMPDIR may hold a space
             }]}
             ctx = mirror.Ctx(root, "b", "h", "br", "main")
             results: list = []

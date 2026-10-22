@@ -69,3 +69,5 @@ external ~/.config         # XDG config; correct to be machine-local
 external ~/.local          # XDG data/bin; correct to be machine-local
 external ~/.plaud          # Plaud recorder sync directory, per machine
 external ~/.claude.json    # the CLI's own config FILE, not a directory; machine-local by design
+external ~/.docker         # Docker Desktop data/models; on the Mini a symlink onto external storage (mac-mini-external-storage)
+external ~/.npm            # npm cache; on the Mini a symlink onto external storage (mac-mini-external-storage)

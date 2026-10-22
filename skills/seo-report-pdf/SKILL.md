@@ -85,7 +85,7 @@ so partial audits still render a valid PDF.
 ## Customization
 
 To change colors/fonts/branding for a client deliverable, edit the constants
-at the top of [scripts/generate_pdf_report.py](../../seo/scripts/generate_pdf_report.py):
+at the top of [scripts/generate_pdf_report.py](../seo/scripts/generate_pdf_report.py):
 
 ```python
 BRAND_PRIMARY = colors.HexColor("#1f4e79")

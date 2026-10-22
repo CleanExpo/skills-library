@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory() as t:
     settings = t / "settings.json"
     settings.write_text(json.dumps({"model": "opus[1m]"}))
     base = {"SPM_SETTINGS": str(settings), "SPM_QUESTIONS": str(t / "q.jsonl"),
-            "SPM_BOARD_CACHE": str(t / "board.json"), "SPM_BOARD_OFFLINE": "1"}
+            "SPM_BOARD_CACHE": str(t / "board.json"), "SPM_BOARD_OFFLINE": "1", "SPM_BOARD_NO_SPAWN": "1"}
 
     r, dt = run(base)
     out = r.stdout.splitlines()
@@ -200,6 +200,30 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(base)
     check("an unreadable question line rules out CLEAN",
           "open=1" in r.stdout and "questions" in r.stdout.splitlines()[-1], r.stdout)
+    # The board line: only new findings are gated (cut to 5), known ones are counted, never CLEAN.
+    def stub(name, body):
+        f = t / f"{name}.py"
+        f.write_text("import sys\n" + body)
+        return str(f)
+    newb = stub("board-new", "import json\nprint(json.dumps({'line': 'board: 7 new', 'new': ['n%d' % i for i in range(7)],"
+                             " 'more_new': 2, 'new_unproven': [], 'known': 4}))\n")
+    r, _ = run(dict(base, SPM_BOARD=newb))
+    v = r.stdout.splitlines()[-1]
+    check("board new items are gated and cut to 5", "board new: n4" in v and "board new: n5" not in v, v)
+    check("board known count shows as KNOWN, overflow is announced",
+          "KNOWN 4" in v and "2 more new next run" in r.stdout and "CLEAN" not in v, r.stdout)
+    known = stub("board-known", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                                " 'new_unproven': [], 'known': 3}))\n")
+    r, _ = run(dict(base, SPM_BOARD=known))
+    v = r.stdout.splitlines()[-1]
+    check("known-only board repeats nothing but still rules out CLEAN",
+          "board new" not in v and "KNOWN 3" in v and "verdict: CLEAN" not in v, v)
+    for name, body in (("board-bad", "print('not json')\n"), ("board-list", "print('[1]')\n"),
+                       ("board-crash", "sys.exit(3)\n")):
+        r, _ = run(dict(base, SPM_BOARD=stub(name, body)))
+        check(f"{name}: UNPROVEN board, exits 0", r.returncode == 0 and "UNPROVEN: board" in r.stdout, r.stdout)
+    r, _ = run(dict(base, SPM_BOARD=str(t / "missing-board.py")))
+    check("missing board.py is UNPROVEN board", "UNPROVEN: board (FileNotFoundError)" in r.stdout, r.stdout)
 
 print(f"{'PASS' if not fails else 'FAIL'}: preflight ({fails} failing)")
 sys.exit(1 if fails else 0)

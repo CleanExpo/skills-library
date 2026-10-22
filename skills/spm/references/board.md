@@ -17,7 +17,7 @@ Markdown classes the Gatekeeper reports (each has a planted-defect test in `test
 
 - `gate-refused`: shell substitution around git or gh in a code block. The release gate's own detector decides, so the check cannot drift from the gate.
 - `refused-cmd`: hook bypasses, force pushes, skipped permissions, ssh spellings the permission rules do not match.
-- `secret-read`: reading or sourcing a `.env`-style file, or a tool that dumps variables.
+- `env-read`: reading or sourcing a `.env`-style file, or a tool that dumps variables.
 - `abs-path`: a path that names one machine's home folder.
 - `dead-link`, `dangling-skill`, `no-skill-md`, `frontmatter`, `oversize`: things that cannot load or route.
 - `retired-model`: a model ID on `scripts/retired-models.txt`.
@@ -31,15 +31,15 @@ is `UNPROVEN`, never clean or current.
 Phill sees each finding once. `probe` returns `new` (not shown before) and a `known` count;
 only `new` items reach the founder batch. Never re-list known items to him, and never restate
 problems already discussed, planned or not fixable by us. A finding that clears and comes
-back counts as new again. The full detail stays in the `board` line and in `board.py report`
+back counts as new again. Each case is tracked on its own (file and line), so a new case of a known kind is still new. A section the Board could not read never forgets what was already shown. The full detail stays in the `board` line and in `board.py report`
 for the agent's own work.
 
 ## How it runs
 
 - `scripts/board.py refresh` does the live work: version lookups, changelog, the md scan and the home check. It takes about 3 s and caches the result. The cache goes to `hot/state/spm/` on the Mini SSD when that drive is mounted, and to `~/.local/state/spm/` otherwise.
 - **Retries.** A reading with an unproven part is retried after 1 h. A full reading is kept for 24 h.
-- **Locking.** An atomic lock lets only one refresh run at a time.
-- `scripts/board.py probe` is what preflight calls. It is offline, takes under 0.1 s and starts the detached refresh when one is due.
+- **Locking.** A file lock (`board.lock`) is held for the whole refresh, so only one runs at a time and a crashed run never leaves a stale lock.
+- `scripts/board.py probe --limit 5` is what preflight calls. It is offline, takes under 0.1 s and starts the detached refresh when one is due. Only the findings it returns are marked shown; anything over the limit stays new for the next run.
 - `scripts/board.py report` prints every finding with file:line examples. `summary` prints them readably.
 
 ## What the Board may do

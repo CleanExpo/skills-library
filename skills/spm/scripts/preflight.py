@@ -39,6 +39,7 @@ START = time.monotonic()
 lines = []
 gated = []
 unproven = []  # probes that could not give a reading; any of these rules out CLEAN
+known = []  # counts of findings already shown to the founder: not repeated, but never CLEAN
 
 
 def remaining():
@@ -249,13 +250,19 @@ def p_board():
     board = Path(os.environ.get("SPM_BOARD", Path(__file__).resolve().parent / "board.py"))
     if not board.is_file():
         raise FileNotFoundError(str(board))
-    rc, out = run([sys.executable, str(board), "probe"])
+    rc, out = run([sys.executable, str(board), "probe", "--limit", "5"])
     d = json.loads(out)
-    # Only findings the founder has not been shown before are gated; known ones are counted.
+    if not isinstance(d, dict):
+        raise ValueError("probe output")
+    # Only findings the founder has not been shown before are gated; the probe records exactly
+    # the ones it returned as shown, so anything over the limit stays new for the next run.
     gated.extend(f"board new: {clean(g)}" for g in list(d.get("new") or [])[:5])
-    unproven.extend(clean(u) for u in list(d.get("unproven") or [])[:5])
-    known = d.get("known") or 0
-    return (d.get("line") or "board: no reading") + (f" · {known} known, not repeated" if known else "")
+    unproven.extend(f"board: {clean(u)}" for u in list(d.get("new_unproven") or [])[:5])
+    n = int(d.get("known") or 0)
+    if n:
+        known.append(n)
+    more = int(d.get("more_new") or 0)
+    return clean(d.get("line") or "board: no reading") + (f" · {more} more new next run" if more else "")
 
 
 def p_extra():
@@ -279,7 +286,8 @@ def main():
     if os.environ.get("SPM_EXTRA_PROBE"):
         probe("extra", p_extra)
     parts = ([f"GATED {len(gated)} ({'; '.join(gated)})"] if gated else []) + \
-            ([f"UNPROVEN {len(unproven)} ({'; '.join(unproven)})"] if unproven else [])
+            ([f"UNPROVEN {len(unproven)} ({'; '.join(unproven)})"] if unproven else []) + \
+            ([f"KNOWN {sum(known)} (shown before, not repeated)"] if known else [])
     verdict = " · ".join(parts) or "CLEAN"
     verdict_line = clean(f"verdict: {verdict} · FIXABLE 0 · took {time.monotonic() - START:.1f}s")
     print("\n".join(lines[:MAX_LINES - 1] + [verdict_line]))

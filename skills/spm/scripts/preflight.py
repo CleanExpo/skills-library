@@ -251,9 +251,11 @@ def p_board():
         raise FileNotFoundError(str(board))
     rc, out = run([sys.executable, str(board), "probe"])
     d = json.loads(out)
-    gated.extend(f"board: {g}" for g in d.get("gated", []))
-    unproven.extend(d.get("unproven", []))
-    return d.get("line") or "board: no reading"
+    # Only findings the founder has not been shown before are gated; known ones are counted.
+    gated.extend(f"board new: {clean(g)}" for g in list(d.get("new") or [])[:5])
+    unproven.extend(clean(u) for u in list(d.get("unproven") or [])[:5])
+    known = d.get("known") or 0
+    return (d.get("line") or "board: no reading") + (f" · {known} known, not repeated" if known else "")
 
 
 def p_extra():

@@ -23,12 +23,24 @@ Markdown classes the Gatekeeper reports (each has a planted-defect test in `test
 - `retired-model`: a model ID on `scripts/retired-models.txt`.
 
 Lines that forbid something ("never …", "do not …") are not counted as instructions to do it.
+Anything the Board could not read (offline, fetch failed, no files, gate detector unavailable)
+is `UNPROVEN`, never clean or current.
+
+## New versus known (founder rule, 22/10/2026)
+
+Phill sees each finding once. `probe` returns `new` (not shown before) and a `known` count;
+only `new` items reach the founder batch. Never re-list known items to him, and never restate
+problems already discussed, planned or not fixable by us. A finding that clears and comes
+back counts as new again. The full detail stays in the `board` line and in `board.py report`
+for the agent's own work.
 
 ## How it runs
 
-- `scripts/board.py refresh` does the live work: version lookups, changelog, the md scan and the home check. It takes about 3 s and writes `~/.local/state/spm/board.json`.
-- `scripts/board.py probe` is what preflight calls. It is offline, takes under 0.1 s and reads the cache. When the cache is more than 24 h old, it starts a detached refresh. So the first /spm of the day shows yesterday's reading marked `UNPROVEN … refreshing`, and the next /spm shows today's.
-- `scripts/board.py report` prints every finding with file:line examples. Use it when a `board` item is gated.
+- `scripts/board.py refresh` does the live work: version lookups, changelog, the md scan and the home check. It takes about 3 s and caches the result. The cache goes to `hot/state/spm/` on the Mini SSD when that drive is mounted, and to `~/.local/state/spm/` otherwise.
+- **Retries.** A reading with an unproven part is retried after 1 h. A full reading is kept for 24 h.
+- **Locking.** An atomic lock lets only one refresh run at a time.
+- `scripts/board.py probe` is what preflight calls. It is offline, takes under 0.1 s and starts the detached refresh when one is due.
+- `scripts/board.py report` prints every finding with file:line examples. `summary` prints them readably.
 
 ## What the Board may do
 

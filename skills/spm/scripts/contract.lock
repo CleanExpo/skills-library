@@ -1,6 +1,6 @@
 {
   "SKILL.md": "5893ab94a36422157a49cc80ef2b679cdfeb3b38b6aa785f9230577982a1ae96",
-  "references/board.md": "2e606f881cf61086df1ab501f2df6990b118d949df3422c6ae4566820f68a3f5",
+  "references/board.md": "e30c6d1379acfd92ec4de71cb09edbe2d9c387a5122cc6a793d57f60e2f79bdb",
   "references/close.md": "cc30888c2895523bc8805f75bff7dc82743908c860c1979390c732efd7d9e870",
   "references/decision-card.md": "40b1413a27ac5e4206219a900ba38515276d7e14493aee78e39e9d07db1614c5",
   "references/goal-template.md": "f99ee0bf51318bb76ee55af41f93c1597ff3eeda5ccda349b6a4e36d1123e588",
@@ -15,6 +15,6 @@
   "scripts/contract_lock.py": "70f6835ee108ea7e45dee00493e71769915e8930ed201bfd066d45f2cc10cd27",
   "scripts/gitleaks.toml": "2412ea90097ded3f11f1e06fd5b8d441bbebc0c1405da6d1bcffae344b80e56a",
   "scripts/journal_event.py": "a42fd61203c972e1c384b962a6b21bc3d90fafc0d582729943526bbc00c1d0a1",
-  "scripts/preflight.py": "b044c5a7f63838212043e04aaf117adcf036bfeae0558c5ff74ae30e760cad39",
+  "scripts/preflight.py": "a04c2cbceecec7d481bac3254342a8a39018f8101393783ffb4c9aa94d468816",
   "scripts/tier.py": "1fbbf31f8ca341b6d6840c5c2303c859749b16abd1750d3d640db310309fdd9c"
 }

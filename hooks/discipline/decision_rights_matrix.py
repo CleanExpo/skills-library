@@ -67,6 +67,9 @@ every remaining thread, or Phill says stop. The safety envelope still binds: mer
 production, spend, secrets and destructive actions stay Phill-only. (Owning a decision
 still does not mean inventing new scope nobody asked for.)
 
+Real work (build, fix, plan, research) goes through /spm, sized by its lane table; a one-line
+answer does not need it.
+
 You ESCALATE to Board (not to Phill directly) for:
   - Strategic substrate changes (e.g. migrate Anthropic primary, drop a portfolio business)
   - Spend decisions above $1k

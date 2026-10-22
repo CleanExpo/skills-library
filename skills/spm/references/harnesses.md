@@ -7,7 +7,7 @@ running it by hand, turn after turn.
 
 | The job | Route | What /spm does |
 |---|---|---|
-| A repeat job (the same multi-agent shape twice, or a fan-out over many items) | Claude Code dynamic workflow | Write `.claude/workflows/<name>.js` from the spec (load the `workflow-authoring` skill first), pilot it on a small slice, read the pilot's output, then save it and run it as `/<name>`. Commit the script with the work so the next run reuses it. |
+| A repeat job (the same multi-agent shape twice, or a fan-out over many items) | Claude Code dynamic workflow | Write `.claude/workflows/<name>.js` from the spec (load `workflow-authoring` first: a Claude Code built-in skill, not in this repo), pilot it on a small slice, read the pilot's output, then save it and run it as `/<name>`. Commit the script with the work so the next run reuses it. |
 | A capability the estate does not have | `forge` | Hand over the gap as a verdict; forge returns a quarantined, evaluated skill. Never write the skill inline. |
 | "Beat X" / make something that exists better | `gauntlet-loop` | Bar mode against a named reference, or prove mode against the current version. |
 | An overnight backlog (several PRs, branches or specs) | `shipyard` | Queue the items; it runs each to merge-ready and writes a morning report. |

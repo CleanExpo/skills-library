@@ -1,6 +1,5 @@
 <title>Decision Card</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Atkinson+Hyperlegible:wght@400;700&family=JetBrains+Mono:wght@500&display=swap">
 <!--
   /spm decision card. /spm edits ONLY the JSON in <script id="card-data"> below; the markup and
   script render it. Rules for the copy: references/decision-card.md. Save writes one row to the
@@ -43,9 +42,9 @@
   --bg:#F2F5F4; --panel:#FFFFFF; --ink:#13201F; --muted:#56635F; --line:#D5DEDB;
   --accent:#0B6E6A; --rec:#A85F00; --rec-soft:#FBEBD3;
   --before:#B9C4C1; --after:#0B6E6A; --ok:#2E7D32; --bad:#B3261E;
-  --display:"Bricolage Grotesque",ui-sans-serif,system-ui,sans-serif;
-  --body:"Atkinson Hyperlegible",ui-sans-serif,system-ui,sans-serif;
-  --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+  --display:ui-rounded,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:ui-monospace,Menlo,Consolas,monospace;
 }
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
   --bg:#0F1716; --panel:#162220; --ink:#E6EEEC; --muted:#9AA9A5; --line:#2A3A37;
@@ -241,7 +240,10 @@ async function loadLast() {
     const snap = await db.collection("picks").orderBy("savedAt", "desc").limit(1).get();
     const d = snap.docs[0]?.data(); if (!d || d.card_id !== (D.card_id || "")) return;
     if (OPTIONS.some(o => o.id === d.pick)) state.pick = d.pick;
-    if (Array.isArray(d.order) && d.order.length === RANK.length) state.order = d.order;
+    // A row is untrusted data: its order must be exactly the RANK ids, each once, or it is ignored.
+    const ids = RANK.map(r => r.id);
+    if (Array.isArray(d.order) && d.order.length === ids.length && new Set(d.order).size === ids.length
+        && d.order.every(x => ids.includes(x))) state.order = d.order;
     state.ticks = Object.fromEntries(TICKS.map(t => [t.id, (d.ticks || []).includes(t.id)]));
     state.notes = d.notes || "";
     renderAll();

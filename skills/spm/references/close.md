@@ -10,9 +10,12 @@ Do these in order. Each is small; none waits on Phill.
 For each fact a future session would otherwise re-learn the hard way (a founder ruling, a trap, a
 path that moved, a tool flag that lies):
 
-- Search first: `node "$(ls "$HOME"/2nd*/"2nd Brain"/_system/brain.js 2>/dev/null | head -1)" find
-  "<the fact in plain words>"` and grep the memory folder. Update the existing file when one
-  covers it; never write a second file for the same fact.
+- Search first: grep the memory folder, and run `node <brain.js> find "<the fact in plain words>"`
+  with the vault's `brain.js`, resolved as `references/interview.md` says (`SPM_BRAIN`, else the
+  single match of `"$HOME"/2nd*/"2nd Brain"/_system/brain.js`). More than one match and no
+  `SPM_BRAIN`: report `UNPROVEN: vault ambiguous (<a>, <b>)`, skip the vault search, and rely
+  on the memory grep. Update the existing file when one covers it; never
+  write a second file for the same fact.
 - New fact: one file in `~/.claude/projects/-Users-phillmcgurk/memory/<kebab-slug>.md`, with the
   frontmatter the folder already uses (`name`, `description`, `metadata.type`: `feedback` for a
   founder rule, `project` for project state, `reference` for where something lives). Body: the

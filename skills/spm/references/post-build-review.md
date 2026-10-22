@@ -1,23 +1,34 @@
-# Post-build review: three readers on the built diff
+# Post-build review: up to three readers on the built diff
 
 The engineering bench (workflow step 9) reviews the SPEC, before any code exists. Nothing reviewed
 the BUILT diff before the release gate. This step does, cheaply, while the builder still holds the
 context to fix what it finds.
 
-**This is a pre-check. It does NOT replace the pr-release-gate independent review.** All three
+**This is a pre-check. It does NOT replace the pr-release-gate independent review.** All the
 readers are Claude, the builder's own family. The release law still needs a non-builder lane
 (`independent_review.py`, lane order from `lane_registry.py --list`) bound to the exact final
 commit. A clean pre-check is never review evidence and never goes in a receipt.
 
-## When
+## When, and how many readers
 
-After the build passes its own Done criteria locally, before the release gate. Every lane that
-changed code or config. Skip only for docs-only changes, and say so in one line.
+Three readers cost three agent runs, so the seat count follows the diff. Measure the diff first,
+excluding lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `uv.lock`, `poetry.lock`,
+`Cargo.lock`), generated files, and vendored paths (`scripts/vendored-skills.txt` here; `vendor/`,
+`node_modules/`, `dist/`, `build/` elsewhere). Those paths are also left out of every reader's diff.
 
-## Dispatch: one message, three agents, in parallel
+| Diff after exclusions | Readers |
+|---|---|
+| docs only | none; say so in one line |
+| T0, or a Micro-spec under about 20 changed lines | `crew-reviewer` only |
+| anything else | `crew-reviewer` + `crew-security`, plus `eng-performance` only when the diff touches its own triggers: queries, loops over collections, pagination, or a request path |
+| over about 3,000 lines | the same readers, one dispatch per group of files so each brief stays readable |
+
+Run after the build passes its own Done criteria locally, before the release gate.
+
+## Dispatch: one message, the selected agents in parallel
 
 Freeze the head first: note `base` and `head` SHAs and do not commit while the readers run.
-Send all three `Agent` calls in ONE message. Each is read-only (their definitions allow only
+Send every selected `Agent` call in ONE message. Each is read-only (their definitions allow only
 Read, Grep, Glob, Bash and WebFetch) and gets the same brief:
 
 | Agent | Question | Looks at |
@@ -30,7 +41,7 @@ Brief (fill the brackets, keep the rest):
 
 ```text
 Read-only review of [repo] at head [head SHA], base [base SHA]. The diff is
-`git diff [base]..[head]`. The spec is [path to spec.md]. Your question: [question from the table].
+`git diff [base]..[head] -- [paths, excluded paths left out]`. The spec is [path to spec.md]. Your question: [question from the table].
 Do not edit, commit or push anything. Return ONLY this JSON:
 {"head": "[head SHA]", "findings": [{"severity": "high|medium|low", "file": "path",
  "line": 0, "failure": "what goes wrong, for whom, when", "proof": "one shell command that,

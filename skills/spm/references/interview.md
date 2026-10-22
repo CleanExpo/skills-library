@@ -7,12 +7,29 @@ harness read instead of each grounding somewhere different. No approved version 
 
 ## Where things live
 
-- Vault: the 2nd Brain checkout that holds `_system/brain.js`, resolved the way `CLAUDE.md` does:
-  `ls "$HOME"/2nd*/"2nd Brain"/_system/brain.js | head -1`, then take its `2nd Brain` folder.
-  Never hardcode a path; two checkouts can match on one machine.
-- Page: `<vault>/Wiki/founder-operating-code.md`.
-- State file: `<vault>/Wiki/founder-operating-code.state.json` (beside the page, so both machines
-  see the same progress once the vault syncs).
+- Vault root `R`, resolved without guessing:
+  - `SPM_BRAIN` set: `R=$SPM_BRAIN` (the same variable `scripts/journal_event.py` honours).
+  - Otherwise list `"$HOME"/2nd*/"2nd Brain"/_system/brain.js`. Exactly one match: `R` is the
+    folder two levels above `_system`. More than one: stop with `UNPROVEN: vault ambiguous (<a>,
+    <b>)`, name every match, and write nothing until `SPM_BRAIN` is set. Never take the first match:
+    two checkouts match on the MacBook today. None: `UNPROVEN: vault`.
+- Content folder `C="$R/2nd Brain"`. Page: `$C/Wiki/founder-operating-code.md`. State file:
+  `$C/Wiki/founder-operating-code.state.json`. Sketch for grill-me: `$C/Sketches/founder-operating-code.md`.
+
+## Secret scan before every vault write
+
+Memory files sometimes name where a credential lives, and a few have quoted one. **Never copy a
+credential value into the page, the state file or the sketch; cite the memory file name instead.**
+Before each write, scan the full new text with the same pinned ruleset `journal_event.py` uses,
+from a neutral directory, with any `gitleaks:allow` marker neutralised first:
+
+```bash
+sed 's/gitleaks:allow/gitleaks-allow/Ig' draft.md | gitleaks stdin --no-banner --redact \
+  --exit-code 3 --config ~/.claude/skills/spm/scripts/gitleaks.toml
+```
+
+Exit 0: write. Exit 3: a secret-shaped value is in the text; write nothing, remove it, re-scan.
+Any other exit, or no `gitleaks` on the machine: `UNPROVEN: secret scan`, write nothing.
 
 ## 1. Pre-fill before the first question (read-only)
 
@@ -48,8 +65,10 @@ own explicit yes on that section). Only `status`, `quotes` and `sources` change.
 
 ## 3. The interview
 
-Run `grill-me` in the main session (never forked: it must talk to Phill). The drafted page is the
-sketch grill-me needs. Its rules hold: one question at a time, each with a recommended answer,
+Run `grill-me` in the main session (never forked: it must talk to Phill). grill-me refuses to
+start without a sketch, so first write the pre-fill as a sketch at `$C/Sketches/founder-operating-code.md`
+(scanned as above): one heading per section, the draft rules, and a `TBD:` line for every open
+question. Invoke grill-me naming that exact file as its sketch. Its rules hold: one question at a time, each with a recommended answer,
 dependency-first, and anything the files can answer is looked up, not asked.
 
 - Ask about `open` sections first, then `drafted` ones ("Here is what I have. Keep, change or

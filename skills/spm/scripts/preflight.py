@@ -86,7 +86,8 @@ def p_done():
         raise FileNotFoundError(str(donectl))
     rc, out = run([sys.executable, str(donectl), "status"])
     st = json.loads(out)
-    if rc != 0 or not isinstance(st, dict) or not {"contract_status", "criterion_evidence"} <= st.keys():
+    if (rc != 0 or not isinstance(st, dict)
+            or not all(isinstance(st.get(k), str) and st[k] for k in ("contract_status", "criterion_evidence"))):
         raise RuntimeError("donectl status unreadable")
     rc2, _ = run([sys.executable, str(donectl), "selftest"])
     if rc2 != 0:

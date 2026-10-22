@@ -179,6 +179,11 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, SPM_DONECTL=str(blank)))
     check("donectl status without its keys rules out CLEAN",
           "UNPROVEN: donectl" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
+    nulls = t / "donectl-nulls.py"
+    nulls.write_text("import json\nprint(json.dumps({'contract_status': None, 'criterion_evidence': None}))\n")
+    r, _ = run(dict(base, SPM_DONECTL=str(nulls)))
+    check("donectl status with null values rules out CLEAN",
+          "UNPROVEN: donectl" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
     rcfail = t / "donectl-rc.py"
     rcfail.write_text("import sys, json\nif sys.argv[1] == 'status':\n"
                       "    print(json.dumps({'contract_status': 'ACTIVE', 'criterion_evidence': 'PROVEN'}))\n"

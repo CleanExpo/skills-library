@@ -40,8 +40,8 @@ Then claim the highest-priority agent-ready ticket:
 3. Otherwise record the identifier, title, team and description — Phase 1 needs all four.
 
 **Why this replaced a shell block (2026-08-10).** The previous Phase 0 scraped
-`LINEAR_API_KEY` out of `~/.hermes/.env`, with a hardcoded `/Users/phill-mac/...`
-fallback that cannot resolve off that one Mac, and it called `os.path.exists`
+`LINEAR_API_KEY` out of `~/.hermes/.env`, with a hardcoded absolute fallback into the
+`phill-mac` account's home folder that cannot resolve off that one Mac, and it called `os.path.exists`
 one line before `import os` — a `NameError` before it ever reached Linear. It
 had been dead code on every machine but one. The connector is OAuth-based:
 nothing has to hold, read or paste a credential, which is the point. See

@@ -29,7 +29,7 @@ This repo is the canonical Library for all Unite Group machines and agents: skil
 
 ## Known portability gaps
 
-Some skills are symlinks into machine-local checkouts (`marketing-*` → Pi-CEO/Pi-Dev-Ops, `browser-harness` → ~/Developer, `cua-driver` → /Applications, `composio-cli` → ~/.agents). On machines without those targets the links dangle and the skill is simply unavailable — degrade gracefully, don't fail. Canonical fix when it matters: vendor the SKILL.md into this repo. Symlink targets must be **relative** (`../../.agents/skills/x`), never a machine-absolute `/Users/<name>/...` literal — an absolute path resolves on exactly one machine and silently dangles on every other. (2026-07-16: four skill symlinks — `supabase`, `supabase-postgres-best-practices`, plus others — carried hardcoded `/Users/phill-mac/...` targets and were dead on this laptop.)
+Some skills are symlinks into machine-local checkouts (`marketing-*` → Pi-CEO/Pi-Dev-Ops, `browser-harness` → ~/Developer, `cua-driver` → /Applications, `composio-cli` → ~/.agents). On machines without those targets the links dangle and the skill is simply unavailable — degrade gracefully, don't fail. Canonical fix when it matters: vendor the SKILL.md into this repo. Symlink targets must be **relative** (`../../.agents/skills/x`), never a machine-absolute `/Users/<name>/...` literal — an absolute path resolves on exactly one machine and silently dangles on every other. (2026-07-16: four skill symlinks — `supabase`, `supabase-postgres-best-practices`, plus others — carried hardcoded absolute targets into the `phill-mac` account's home folder and were dead on this laptop.)
 
 ## Enforcement wiring is NOT synced by this repo — install it, don't assume it (2026-07-16)
 

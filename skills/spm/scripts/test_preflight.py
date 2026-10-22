@@ -105,7 +105,7 @@ with tempfile.TemporaryDirectory() as t:
     (unborn / "f").write_text("a\n")
     git(unborn, "add", "f")
     r, _ = run(base, cwd=unborn)
-    check("unborn HEAD is a repo with staged work", "not a git repo" not in r.stdout and "(unborn) dirty=1" in r.stdout, r.stdout)
+    check("unborn HEAD is a repo with staged work", "target: not a git repo" not in r.stdout and "(unborn) dirty=1" in r.stdout, r.stdout)
 
     # A checkout git cannot read is UNPROVEN too, not "not a git repo".
     main = t / "main"
@@ -119,11 +119,11 @@ with tempfile.TemporaryDirectory() as t:
     main.rename(t / "main-moved")
     r, _ = run(base, cwd=t / "wt")
     check("worktree whose main repo moved is UNPROVEN: target",
-          "UNPROVEN: target" in r.stdout and "not a git repo" not in r.stdout, r.stdout)
+          "UNPROVEN: target" in r.stdout and "target: not a git repo" not in r.stdout, r.stdout)
     (corrupt / ".git" / "index").unlink()
     (corrupt / ".git" / "HEAD").write_text("garbage")
     r, _ = run(base, cwd=corrupt)
-    check("corrupt HEAD is UNPROVEN: target", "UNPROVEN: target" in r.stdout and "not a git repo" not in r.stdout, r.stdout)
+    check("corrupt HEAD is UNPROVEN: target", "UNPROVEN: target" in r.stdout and "target: not a git repo" not in r.stdout, r.stdout)
     plain = t / "plain"
     plain.mkdir()
     r, _ = run(base, cwd=plain)

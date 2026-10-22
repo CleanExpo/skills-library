@@ -133,9 +133,9 @@ The gate checks it this way:
 
 The eight ids and what discharges each are owned by `REVIEW_CHECKLIST` in
 `scripts/pr_release_gate.py`. `coverage` must account for **every** file in the two-dot diff:
-the gate computes the changed set itself with `git diff --name-only $(git merge-base base head) head`
-and rejects a ledger that omits a file or names one from another head. Declaring a file
-not-reviewed is allowed with a reason; the gate prints every such file when it mints the receipt.
+the gate computes the changed set itself: `git merge-base base head` first, then
+`git diff --name-only <merge-base> head` with the commit that printed. It rejects a ledger that omits a file or
+names one from another head. Declaring a file not-reviewed is allowed with a reason; the gate prints every such file when it mints the receipt.
 
 **Why the change (2026-08-13).** Schema 1 defined PASS as clause 2 alone, and its coverage
 field — `reviewed_dimensions` — was validated against a fixed seven-string list, so it was

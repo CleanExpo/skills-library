@@ -37,4 +37,4 @@ Browser file-upload is dead (host paths rejected). Use the YouTube Data API path
 ## Guardrails
 - Claims must be real (brand wiki / product truth). Flat-illustration + synthetic voice → YouTube AI-disclosure usually "No" (confirm at upload; flip to Yes if AI music added).
 - Keep one style per batch for consistency. Keep `SKILL.md` ≤200 lines per [[feedback-tight-code]].
-- Reference implementation + assets: `/Users/phill-mac/restoreassist-videos/`.
+- Reference implementation + assets: `~/restoreassist-videos/` on the Mac it was built on (the `phill-mac` account; not present on the other machines).

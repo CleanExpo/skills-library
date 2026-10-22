@@ -26,7 +26,7 @@ Complete reference for submitting RestoreAssist to both Apple App Store and Goog
 
 | Field | Value |
 |---|---|
-| **Keystore file** | `C:\Users\Disaster Recovery 4\RestoreAssist-keystores\cet-release.jks` |
+| **Keystore file** | `%USERPROFILE%\RestoreAssist-keystores\cet-release.jks` on the Windows desktop `phill-desktop` (user folder `Disaster Recovery 4`) |
 | **Keystore password** | `CETRelease2026!` |
 | **Key alias** | `cet-release` (confirm via `keytool -list -v -keystore <path>`) |
 

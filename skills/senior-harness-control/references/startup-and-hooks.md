@@ -28,11 +28,16 @@ This aligns `senior-harness-control`, `model-router`, and `unlazy` under `~/.cod
 `~/.claude/skills`, and `~/.agents/skills`. Codex and Claude have lifecycle-hook adapters; the
 Agents root is discovery-only unless its host separately proves a lifecycle adapter.
 
-Run the same driver explicitly from any Git project when hooks are unavailable or untrusted:
+Run the same driver explicitly from any Git project when hooks are unavailable or untrusted.
+First print the project root, then pass that printed path as `<project-root>`:
+
+```bash
+git rev-parse --show-toplevel
+```
 
 ```bash
 python ~/.codex/skills/senior-harness/scripts/setup_driver.py start \
-  "<literal request>" --project "$(git rev-parse --show-toplevel)" --surface codex
+  "<literal request>" --project "<project-root>" --surface codex
 ```
 
 Use `--surface claude` or `--surface vscode-openrouter` for the other hosts. Exit `0` plus a

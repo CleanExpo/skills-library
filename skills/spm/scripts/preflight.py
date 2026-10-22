@@ -3,7 +3,8 @@
 
 Contract (each line is a test in test_preflight.py):
 - Takes no arguments and reads no user text. argv is ignored.
-- Makes no network calls. Remote state comes from the last cached fetch only.
+- Makes no network calls. Remote state comes from the last cached fetch only. The board
+  probe may start board.py's detached daily refresh; that child, not this run, goes online.
 - Each probe gets at most 3s; the whole run gets 10s. A probe that runs out of
   time or raises prints `UNPROVEN: <probe> (<reason>)`.
 - Prints at most 16 lines and always exits 0. A non-zero exit would abort the
@@ -17,9 +18,9 @@ Contract (each line is a test in test_preflight.py):
 - Git runs with GIT_OPTIONAL_LOCKS=0, so the snapshot never rewrites a repo's index.
 
 Test hooks (env): SPM_DONECTL, SPM_SETTINGS, SPM_BRAIN, SPM_SKILLS_DIR,
-SPM_QUESTIONS, SPM_EXTRA_PROBE (a command run as one more probe). They are kept on
-the real path on purpose: each only redirects a read the user's own environment
-already controls.
+SPM_QUESTIONS, SPM_BOARD (board.py path), SPM_EXTRA_PROBE (a command run as one more
+probe). They are kept on the real path on purpose: each only redirects a read the user's
+own environment already controls.
 """
 import json
 import os
@@ -241,6 +242,20 @@ def p_questions():
     return f"founder questions: open={open_n}"
 
 
+def p_board():
+    # The Skills Library Board's cached verdict (clean home, vendor freshness, md hygiene).
+    # board.py probe is offline; when its cache is over 24h old it starts its own detached
+    # refresh, so the network call never happens inside this process or its budget.
+    board = Path(os.environ.get("SPM_BOARD", Path(__file__).resolve().parent / "board.py"))
+    if not board.is_file():
+        raise FileNotFoundError(str(board))
+    rc, out = run([sys.executable, str(board), "probe"])
+    d = json.loads(out)
+    gated.extend(f"board: {g}" for g in d.get("gated", []))
+    unproven.extend(d.get("unproven", []))
+    return d.get("line") or "board: no reading"
+
+
 def p_extra():
     rc, out = run(shlex.split(os.environ["SPM_EXTRA_PROBE"]))
     if rc != 0:
@@ -258,6 +273,7 @@ def main():
     probe("brain", p_brain)
     probe("skills", p_skills)
     probe("questions", p_questions)
+    probe("board", p_board)
     if os.environ.get("SPM_EXTRA_PROBE"):
         probe("extra", p_extra)
     parts = ([f"GATED {len(gated)} ({'; '.join(gated)})"] if gated else []) + \

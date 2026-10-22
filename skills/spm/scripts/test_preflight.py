@@ -35,7 +35,8 @@ with tempfile.TemporaryDirectory() as t:
     t = Path(t)
     settings = t / "settings.json"
     settings.write_text(json.dumps({"model": "opus[1m]"}))
-    base = {"SPM_SETTINGS": str(settings), "SPM_QUESTIONS": str(t / "q.jsonl")}
+    base = {"SPM_SETTINGS": str(settings), "SPM_QUESTIONS": str(t / "q.jsonl"),
+            "SPM_BOARD_CACHE": str(t / "board.json"), "SPM_BOARD_OFFLINE": "1"}
 
     r, dt = run(base)
     out = r.stdout.splitlines()

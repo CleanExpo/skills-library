@@ -13,6 +13,7 @@ Two gaps, both found releasing Pi-Dev-Ops fix/mesh-fleet-security-invoker on the
    venv, as a runner gives each job a fresh interpreter, and its installs always run.
 """
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -26,9 +27,15 @@ sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
 PIN = f"{sys.version_info.major}.{sys.version_info.minor}"
-# Exits 1 when it starts with SIGINT ignored, 0 when SIGINT is at its default.
+# Exits 1 when it starts with SIGINT or SIGQUIT ignored (`&` ignores both), 0 at defaults.
 PROBE = (f"{sys.executable} -c \"import signal,sys;"
-         f"sys.exit(1 if signal.getsignal(signal.SIGINT) == signal.SIG_IGN else 0)\"")
+         f"sys.exit(1 if signal.SIG_IGN in (signal.getsignal(signal.SIGINT),"
+         f" signal.getsignal(signal.SIGQUIT)) else 0)\"")
+
+
+def _ignore_int_and_quit():
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGQUIT, signal.SIG_IGN)
 
 
 def tearDownModule():
@@ -36,20 +43,20 @@ def tearDownModule():
 
 
 def _ignoring_sigint(driver: str) -> subprocess.CompletedProcess:
-    """Run `driver` in a Python whose SIGINT is ignored, as `nohup ... &` leaves it."""
+    """Run `driver` in a Python whose SIGINT and SIGQUIT are ignored, as `... &` leaves it."""
     return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(driver)], cwd=str(SCRIPTS),
-        capture_output=True, text=True, timeout=120,
-        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
+        capture_output=True, text=True, timeout=120, preexec_fn=_ignore_int_and_quit)
 
 
 class SigintParityTests(unittest.TestCase):
     def test_the_probe_sees_an_ignored_sigint(self):
         # The control: without this the three tests below could pass on a probe that
         # cannot tell the difference.
-        proc = subprocess.run(PROBE, shell=True,
-                              preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_IGN))
-        self.assertEqual(proc.returncode, 1)
+        for only in (signal.SIGINT, signal.SIGQUIT):
+            proc = subprocess.run(PROBE, shell=True,
+                                  preexec_fn=lambda s=only: signal.signal(s, signal.SIG_IGN))
+            self.assertEqual(proc.returncode, 1, only)
 
     def test_a_mirror_step_starts_with_sigint_at_its_default(self):
         proc = _ignoring_sigint(f"""
@@ -172,6 +179,24 @@ class FreshVenvTests(unittest.TestCase):
             for step in job["steps"][1:]:
                 self.assertTrue(mirror.needs_install(step, job, {}, tmp, ctx), step["run"])
 
+    def test_no_other_venv_answers_for_a_tool_the_job_did_not_install(self):
+        # Review of 4d2d4a57: the worktree's .venv stayed on PATH behind the job's venv,
+        # so a tool the job forgot to install still ran and the step passed.
+        with tempfile.TemporaryDirectory() as t:
+            tmp = Path(t)
+            other = tmp / ".venv"
+            (other / "bin").mkdir(parents=True)
+            (other / "pyvenv.cfg").write_text("home = /usr/bin\n")
+            tool = other / "bin" / "leftover-tool"
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
+            ctx = _Ctx()
+            env = {"PATH": f"{other / 'bin'}:{_interpreter_dir(tmp)}:/usr/bin:/bin",
+                   "GITHUB_WORKSPACE": str(tmp)}
+            mirror.check_runtime(_job()["steps"][0], ctx, env)
+            self.assertIsNone(shutil.which("leftover-tool", path=env["PATH"]))
+            self.assertIn("/usr/bin", env["PATH"].split(":"))
+
     def test_without_a_job_venv_a_pip_step_keeps_the_old_rule(self):
         with tempfile.TemporaryDirectory() as t:
             step = {"run": "pip install x"}
@@ -218,6 +243,26 @@ class RunStepsTests(unittest.TestCase):
                 seen = self._run(root, job, interp)
                 self.assertEqual(seen["install"], "PASS")
                 self.assertEqual(seen["runs in the venv"], "PASS")
+
+    def test_a_job_without_a_pin_does_not_inherit_the_last_jobs_venv(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / "req.txt").write_text("# nothing to install\n")
+            interp = _interpreter_dir(root)
+            files = {k: root / ".gh" / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+            files["GITHUB_ENV"].parent.mkdir(exist_ok=True)
+            for f in files.values():
+                f.write_text("")
+            ctx = mirror.Ctx(root, "b", "h", "br", "main")
+            seen: dict = {}
+            record = lambda name, status, detail="", secs=0.0: seen.__setitem__(name, status)
+            for job in (_job("echo pinned"), {"steps": [{"name": "install",
+                                                          "run": "pip install -r req.txt"}]}):
+                env = {"PATH": f"{interp}:/usr/bin:/bin", "HOME": str(root),
+                       "GITHUB_WORKSPACE": str(root)}
+                mirror.run_steps("wf", {}, "job", job, root, ctx, [], env, files, 300, record)
+            self.assertEqual(seen["install"], "SKIP-setup")
 
 
 if __name__ == "__main__":

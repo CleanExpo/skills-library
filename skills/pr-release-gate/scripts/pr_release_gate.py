@@ -739,6 +739,7 @@ def default_sigint() -> None:
     mini while the same head passed in the foreground (22/10/2026): the gate measured its
     launcher, not the candidate."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGQUIT, signal.SIG_DFL)  # `&` leaves it ignored too
 
 
 def run_tests(root: Path, tests: list[dict]) -> None:

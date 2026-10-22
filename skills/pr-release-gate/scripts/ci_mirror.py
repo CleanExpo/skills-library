@@ -729,7 +729,12 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
         exe = find_python(need, env) if need else None
         if exe:
             ctx.python_venv = fresh_venv(need, exe)
-            env["PATH"] = f"{ctx.python_venv / 'bin'}:{env['PATH']}"
+            # Every other venv leaves PATH (the worktree's .venv that base_env adds, one the
+            # caller had active): behind the job's own venv it still answered for any tool
+            # the job forgot to install, and the step passed where a runner says
+            # "command not found" (review of 4d2d4a57).
+            kept = [d for d in env["PATH"].split(":") if not (Path(d).parent / "pyvenv.cfg").exists()]
+            env["PATH"] = ":".join([str(ctx.python_venv / "bin"), *kept])
             env["VIRTUAL_ENV"] = str(ctx.python_venv)
             return None
         have = _version_of("python", env)
@@ -1024,6 +1029,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
 
         def child_signals() -> None:
             signal.signal(signal.SIGINT, signal.SIG_DFL)
+            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
             signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
         try:

@@ -7,7 +7,7 @@ never edited; a changed plan gets a fresh snapshot.
 
 Shared variables (compute once per shell):
 ```bash
-_GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
 git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || echo no-branch > "$_GS_RP.br"
 read -r _GS_TOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}; GS_PROJ="$HOME/.local/state/gs/projects/$SLUG"; mkdir -p "$GS_PROJ"
 ```

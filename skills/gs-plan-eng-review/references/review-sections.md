@@ -624,7 +624,7 @@ When these test and eval choices are resolved, write the Test Plan Artifact belo
 After resolving the Test review decisions, record the approved test requirements in an artifact for `/qa` and `/qa-only`. List any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
 
 ```bash
-_GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
 git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || echo no-branch > "$_GS_RP.br"
 read -r _GS_TOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}; GS_PROJ="$HOME/.local/state/gs/projects/$SLUG"; mkdir -p "$GS_PROJ"
 TEST_PLAN_USER=$(whoami)
@@ -713,7 +713,7 @@ Run this command before leaving the disabled branch.
 If logging fails, report the persistence failure and retain the disabled opt-out.
 
 ```bash
-_GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
 git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || echo no-branch > "$_GS_RP.br"
 read -r _GS_TOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}; GS_PROJ="$HOME/.local/state/gs/projects/$SLUG"; mkdir -p "$GS_PROJ"
 git rev-parse --short HEAD > "$_GS_RP.c" 2>/dev/null || : > "$_GS_RP.c"; read -r COMMIT < "$_GS_RP.c"; rm -f "$_GS_RP.c"
@@ -884,7 +884,7 @@ Report all findings, dispositions and remaining disagreements after resolving th
 
 **Persist the result:**
 ```bash
-_GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
 git rev-parse --abbrev-ref HEAD > "$_GS_RP.br" 2>/dev/null || echo no-branch > "$_GS_RP.br"
 read -r _GS_TOP < "$_GS_RP.top"; read -r BRANCH < "$_GS_RP.br"; rm -f "$_GS_RP.top" "$_GS_RP.br"; SLUG=${_GS_TOP##*/}; BRANCH=${BRANCH//\//-}; GS_PROJ="$HOME/.local/state/gs/projects/$SLUG"; mkdir -p "$GS_PROJ"
 git rev-parse --short HEAD > "$_GS_RP.c"; read -r COMMIT < "$_GS_RP.c"; rm -f "$_GS_RP.c"

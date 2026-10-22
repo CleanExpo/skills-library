@@ -81,6 +81,7 @@ Invocation pattern from a project shell:
 ```bash
 cd ~/Pi-Dev-Ops/remotion-studio
 # project's own keys go straight into the render process; nothing prints them
+# needs Node 20.6+; --env-file errors if the file is missing and never overrides a variable already set in the shell
 node --env-file="$HOME/Pi-CEO/Synthex/.env.local" --import tsx render/render.ts \
   --comp=Explainer \
   --out="$HOME/Pi-CEO/Synthex/.remotion-renders/synthex-launch.mp4" \

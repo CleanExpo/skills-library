@@ -245,7 +245,7 @@ PAUL GRAHAM ESSAYS:
 1. Log the selected resource URLs to the builder profile (single source of truth).
 Append a resource-tracking entry:
 ```bash
-_GS_RP="${TMPDIR:-/tmp}/gs-repo.$$"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
+_GS_RP="$HOME/.local/state/gs/tmp/repo.$$"; mkdir -p "${_GS_RP%/*}" && chmod 700 "${_GS_RP%/*}"; git rev-parse --show-toplevel > "$_GS_RP.top" 2>/dev/null || pwd > "$_GS_RP.top"
 read -r _GS_TOP < "$_GS_RP.top"; rm -f "$_GS_RP.top"; SLUG=${_GS_TOP##*/}
 jq -nc --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg slug "$SLUG" --argjson urls '["URL1","URL2","URL3"]' \
   '{date:$date, mode:"resources", project_slug:$slug, signal_count:0, signals:[], design_doc:"", assignment:"", resources_shown:$urls, topics:[]}' \

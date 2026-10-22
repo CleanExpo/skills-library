@@ -819,6 +819,47 @@ def job_uses_playwright(job: dict) -> bool:
     return any("playwright" in str(step.get("run") or "") for step in job.get("steps") or [])
 
 
+PLAYWRIGHT_INSTALL = re.compile(r"^\s*(?:npx|pnpm exec) playwright install\b(.*)$")
+
+
+def install_pinned_browsers(job: dict, wf: dict, root: Path, ctx: Ctx, environ: dict,
+                            home: Path, platform: str) -> str | None:
+    """Run each of the job's skipped `playwright install` lines with the candidate's own
+    repo-local CLI into this machine's shared browser cache. Returns a problem, or None.
+
+    The cache copy only helps when it holds the build the candidate's pinned Playwright
+    needs. Pi-Dev-Ops placecards-e2e pinned 1.63.0 (chromium-1243) while the host had
+    1223/1228/1234, and every test died "Executable doesn't exist" (04/10 and 22/10/2026),
+    a FAIL caused by the machine. Playwright's install is idempotent: a build already in
+    the cache is not downloaded again. `--with-deps` is dropped: it installs OS packages."""
+    cache = environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
+        home / ("Library/Caches" if platform == "darwin" else ".cache") / "ms-playwright")
+    for step in job.get("steps") or []:
+        for line in str(step.get("run") or "").splitlines():
+            m = PLAYWRIGHT_INSTALL.match(line)
+            if not m:
+                continue
+            args = [a for a in shlex.split(ctx.sub(m.group(1))) if a != "--with-deps"]
+            cwd = step_dir(step, job, wf, root, ctx)
+            cli = next((p / "node_modules" / ".bin" / "playwright"
+                        for p in [cwd, *cwd.parents] if p.is_relative_to(root)
+                        and (p / "node_modules" / ".bin" / "playwright").exists()), None)
+            what = f"environment: missing Playwright browser build for `playwright install {' '.join(args)}`"
+            if cli is None:
+                return (f"{what}: no repo-local Playwright CLI (node_modules/.bin/playwright) "
+                        f"under {cwd}, so the build the candidate pins cannot be installed")
+            try:
+                proc = subprocess.run([str(cli), "install", *args], cwd=cwd, capture_output=True,
+                                      text=True, timeout=900,
+                                      env={**environ, "PLAYWRIGHT_BROWSERS_PATH": cache})
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return f"{what}: {cli} could not install into {cache}: {exc}"
+            if proc.returncode != 0:
+                tail = "\n".join((proc.stdout + proc.stderr).strip().splitlines()[-15:])
+                return f"{what}: {cli} exited {proc.returncode} installing into {cache}:\n{tail}"
+    return None
+
+
 def clone_browsers(src: str, home: str, platform: str) -> str | None:
     """Copy the browsers INTO the job's empty HOME and return that copy's path, or None.
 
@@ -1236,6 +1277,10 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     try:
         ctx.matrix = first_matrix(job, ctx)
         env = base_env(root, ctx, files)
+        problem = install_pinned_browsers(job, wf, root, ctx, dict(os.environ), Path.home(),
+                                          sys.platform)
+        if problem:
+            return record("*", "FAIL", problem)
         browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform) if job_uses_playwright(job) else None
         copy = clone_browsers(browsers, env["HOME"], sys.platform) if browsers else None
         browser_copy = copy

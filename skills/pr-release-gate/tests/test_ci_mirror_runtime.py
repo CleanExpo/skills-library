@@ -239,3 +239,53 @@ class BrowserCopyJobTests(unittest.TestCase):
             log = Path(step["detail"].split("(full output: ")[1].split(")")[0])
             self.assertIn("line-1\n", log.read_text())
             log.unlink()
+
+
+class PinnedBrowserBuildTests(unittest.TestCase):
+    """The candidate's pinned Playwright needs a browser build the host cache may lack
+    (Pi-Dev-Ops placecards-e2e: 1.63.0 needs chromium-1243, the host had 1223/1228/1234;
+    04/10 and 22/10/2026). The mirror must install that build with the candidate's own
+    CLI into the shared cache, or FAIL naming the environment, never the tests."""
+
+    def _run(self, cli_body):
+        import os
+        from unittest import mock
+        d = tempfile.mkdtemp()
+        cache = Path(tempfile.mkdtemp()) / "ms-playwright"
+        (cache / "chromium-1223").mkdir(parents=True)  # the host has an older build only
+        root = _git_repo(d)
+        if cli_body is not None:
+            cli = root / "dashboard" / "node_modules" / ".bin" / "playwright"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("#!/bin/sh\n" + cli_body)
+            cli.chmod(0o755)
+        job = {"runs-on": "ubuntu-latest", "defaults": {"run": {"working-directory": "dashboard"}},
+               "steps": [{"name": "Install Playwright Chromium",
+                          "run": "npx playwright install --with-deps chromium"},
+                         {"name": "e2e", "run": 'test -f "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"'}]}
+        results: list = []
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(cache)}):
+            mirror.run_job("w.yml", {}, "e2e", job, root, ctx, [], results)
+        return results, cache, root
+
+    def test_the_missing_build_is_installed_by_the_candidates_own_cli(self):
+        body = ('echo "$@" > "$PLAYWRIGHT_BROWSERS_PATH/../args"\n'
+                'mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243"\n'
+                'echo bin > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"\n')
+        res, cache, _ = self._run(body)
+        self.assertEqual([r["status"] for r in res if r["step"] == "e2e"], ["PASS"], res)
+        self.assertTrue((cache / "chromium-1243" / "chrome").is_file())  # shared, persists
+        self.assertEqual((cache.parent / "args").read_text().split(), ["install", "chromium"])
+
+    def test_a_failed_install_fails_as_the_environment_not_the_tests(self):
+        res, _, _ = self._run('echo "download failed: offline" >&2\nexit 1\n')
+        self.assertEqual([r["status"] for r in res], ["FAIL"], res)
+        self.assertEqual(res[0]["step"], "*")
+        self.assertIn("environment: missing Playwright browser build", res[0]["detail"])
+        self.assertIn("offline", res[0]["detail"])
+
+    def test_no_repo_local_cli_fails_as_the_environment(self):
+        res, _, _ = self._run(None)
+        self.assertEqual([r["status"] for r in res], ["FAIL"], res)
+        self.assertIn("environment: missing Playwright browser build", res[0]["detail"])

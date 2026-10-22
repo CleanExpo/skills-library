@@ -271,12 +271,24 @@ class SelfHostedPythonStepTests(unittest.TestCase):
 class NestedLockTests(unittest.TestCase):
     """A mirror run by a step of a running mirror must not wait for its parent's lock."""
 
-    def _help_returns(self, nested):
+    def _run_returns(self, nested):
+        # A real run, not `--help`: since 22/10/2026 `--help` answers before the lock is
+        # touched, so it can no longer tell a run that waits from one that does not.
         import fcntl, os, subprocess, tempfile
         home = Path(tempfile.mkdtemp())
         state = home / ".local" / "state" / "pr-release-gate" / "ci-mirror"
         state.mkdir(parents=True)
         (state / ".last-sweep").touch()  # a run that just swept: this one must not touch real temp dirs
+        repo = home / "repo"
+        (repo / ".github" / "workflows").mkdir(parents=True)
+        (repo / ".github" / "workflows" / "ci.yml").write_text(
+            "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - run: \"true\"\n")
+        for cmd in (["init", "-q", "-b", "main"], ["add", "."],
+                    ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "i"],
+                    ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+            subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+        report = home / "report.json"
         held = open(state / ".mirror.lock", "w")
         fcntl.flock(held, fcntl.LOCK_EX)  # the parent run
         import yaml  # a fake HOME hides user site-packages, so hand the child yaml's path
@@ -287,21 +299,23 @@ class NestedLockTests(unittest.TestCase):
         if nested:
             env["CI_MIRROR_NESTED"] = "1"
         try:
-            r = subprocess.run([sys.executable, str(SCRIPTS / "ci_mirror.py"), "--help"],
+            r = subprocess.run([sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", str(repo),
+                                "--json", str(report)],
                                env=env, capture_output=True, text=True, timeout=15)
         except subprocess.TimeoutExpired:
+            self.assertFalse(report.exists(), "a run that waited must not have run")
             return False
         finally:
             held.close()
-        # a crash before the lock would also "return"; only a real --help counts
-        self.assertIn("usage:", r.stdout, r.stderr[-500:])
+        # a crash before the lock would also "return"; only a run that reached a verdict counts
+        self.assertEqual(json.loads(report.read_text())["verdict"], "PASS", r.stdout[-500:] + r.stderr[-500:])
         return True
 
     def test_a_nested_run_does_not_wait_for_the_parent_lock(self):
-        self.assertTrue(self._help_returns(nested=True))
+        self.assertTrue(self._run_returns(nested=True))
 
     def test_an_unrelated_run_still_waits_for_the_lock(self):
-        self.assertFalse(self._help_returns(nested=False))
+        self.assertFalse(self._run_returns(nested=False))
 
 
 if __name__ == "__main__":

@@ -219,6 +219,16 @@ with tempfile.TemporaryDirectory() as t:
     check("known-only board repeats nothing but still rules out CLEAN",
           "board new" not in v and "KNOWN 3" in v and "verdict: CLEAN" not in v, v)
     check("known board gaps stay UNPROVEN in the verdict, as a count", "board: 2 known gaps" in v, v)
+    only = stub("board-only-known", "import json\nprint(json.dumps({'line': 'board: 0 new', 'new': [], 'more_new': 0,"
+                                    " 'new_unproven': [], 'known': 3, 'known_unproven': 0}))\n")
+    r, _ = run(dict(base, SPM_BOARD=only))
+    v = r.stdout.splitlines()[-1]
+    check("known board findings alone rule out CLEAN", "KNOWN 3" in v and "verdict: CLEAN" not in v, v)
+    seen_args = t / "args.txt"
+    argv = stub("board-argv", f"open({str(seen_args)!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+                              "print('{\"line\": \"board: x\"}')\n")
+    run(dict(base, SPM_BOARD=argv))
+    check("preflight passes the probe its remaining budget", "--budget" in seen_args.read_text(), seen_args.read_text())
     for name, body in (("board-bad", "print('not json')\n"), ("board-list", "print('[1]')\n"),
                        ("board-crash", "sys.exit(3)\n")):
         r, _ = run(dict(base, SPM_BOARD=stub(name, body)))

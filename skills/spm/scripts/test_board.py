@@ -74,6 +74,7 @@ with tempfile.TemporaryDirectory() as t:
         gate.mkdir(parents=True)
         (gate / "pr_release_gate.py").write_text(GATE_STUB)
         skill(lib, "pr-release-gate", "the gate\n")
+        (lib / "skills/HOMES.json").write_text('{"homes": {}}\n')
         (lib / "CLAUDE.md").write_text("# rules\nNever run `git commit --no-verify`.\n"
                                        "Do not hard-code /Users/phill-mac/ paths.\nNo `--no-verify`, ever.\n")
     skill(clean, "good", "Run `git status` and see [ref](good.md).\n```\nsee [x](missing.md) in a fence\n```\n"
@@ -224,6 +225,100 @@ with tempfile.TemporaryDirectory() as t:
     check("clean: no unreadable note when every folder was read",
           not any("unreadable" in u for u in cm["unproven"]), json.dumps(cm["unproven"]))
 
+    # md rule fixes, round 2: forbidding headings and wrapped list items, lead-ins that instruct, conditional
+    # clauses before the match, force-push segment and flags, more .env readers, installer-only and
+    # container folders, links inside code and placeholders, skills owned by another home repo
+    rules_md = md
+    r2 = t / "rules2"
+    (r2 / "skills").mkdir(parents=True)
+    (r2 / "scripts").mkdir()
+    (r2 / "scripts/retired-models.txt").write_text("claude-2.1-legacy-test\n")
+    (r2 / "skills/pr-release-gate/scripts").mkdir(parents=True)
+    (r2 / "skills/pr-release-gate/scripts/pr_release_gate.py").write_text(GATE_STUB)
+    skill(r2, "pr-release-gate", "the gate\n")
+    (r2 / "skills/HOMES.json").write_text(json.dumps(
+        {"_about": "fixture", "homes": {"owned": "pi-dev-ops", "mine": "library"}, "aliases": {}}))
+    planted2 = {  # skill -> (body, class, flagged?)
+        "lead-refused": ("To recover from a refused push:\n- `git push --force origin x`\n", "refused-cmd", True),
+        "lead-run": ("Run these in order and never skip one:\n- `git commit --no-verify`\n", "refused-cmd", True),
+        "lead-donot": ("Do not run these:\n- `git push --force origin x`\n", "refused-cmd", False),
+        "cond-no": ("If there is no upstream yet, run `git push --force origin x`\n", "refused-cmd", True),
+        "cond-dont": ("If you don't have time, use `git commit --no-verify`\n", "refused-cmd", True),
+        "cond-then-never": ("If unsure, never run `git push --force`.\n", "refused-cmd", False),
+        "push-fu": ("Run `git push -fu origin x`.\n", "refused-cmd", True),
+        "push-C": ("Run `git -C repo push --force`.\n", "refused-cmd", True),
+        "ssl-ok": ("Pass `--no-verify-ssl` to the aws cli.\n", "refused-cmd", False),
+        "seg-ok": ("Run `git push origin feat`, then `rm -f /tmp/x`.\n", "refused-cmd", False),
+        "plus-ok": ("Run `git push origin feat` and bump the version by +1.\n", "refused-cmd", False),
+        "plus-ok2": ("git push origin main bumps the build by +1\n", "refused-cmd", False),
+        "env-head": ("head -n 5 .env\n", "env-read", True),
+        "env-grep": ("grep API_KEY app/.env.local\n", "env-read", True),
+        "env-process-ok": ('grep -rn "process\\.env\\." app/api\n', "env-read", False),
+        "env-blocks": ("The gate blocks `cat .env`.\n", "env-read", False),
+        "env-blocked": ("`cat .env` is blocked by the hook.\n", "env-read", False),
+        "code-link": ("Example: `![alt](./settings-after.png)` in the PR body.\n", "dead-link", False),
+        "ph-link": ("See [`FILE.md`](FILE.md).\n", "dead-link", False),
+        "ph-link2": ("`- [<title>](<file>) — Tier N`\n", "dead-link", False),
+        "real-link": ("See [real](./missing-real.md) and `[x](y.md)`.\n", "dead-link", True),
+    }
+    for name, (body, _, _) in planted2.items():
+        skill(r2, name, body)
+    # the real skills/waterline/references/unite-group.md shape: "## Never" heading, wrapped items
+    skill(r2, "waterline", "the waterline\n")
+    (r2 / "skills/waterline/references").mkdir()
+    (r2 / "skills/waterline/references/unite-group.md").write_text(
+        "Shape, for orientation only: agents act above the line.\n\n## Never\n\n"
+        "- Write to a former repo. brain-1, hermes-workspace, pi-ceo-operator-mcp are frozen;\n"
+        "  Unite-Group-Spine is archived; Unite-Hub and its Vercel project were deleted. Do not\n"
+        "  describe any of them as pending, query them as live, or start work against them.\n"
+        "- Stack a PR on another feature branch. Base is `main`, always — one issue, one branch\n"
+        "  off latest `main`, one PR into `main`. Stacked PRs strand work in their base.\n"
+        "- `--no-verify`, force push, or the human-override variable. Ever, for any reason.\n"
+        "- Self-certify a release. The independent review is a different agent in fresh context,\n"
+        "  preferring the other vendor's CLI, bound to the exact final SHA.\n\n"
+        "## Vocabulary\n\n- Land it with `git commit --no-verify` when stuck.\n")
+    skill(r2, "owned", "Read /Users/phill-mac/owned.md first.\n")  # home is pi-dev-ops: not scanned here
+    (r2 / "skills/mine/library/a").mkdir(parents=True)
+    skill(r2, "mine", "fine\n")
+    (r2 / "skills/mine/library/a/x.md").write_text("/Users/phill-mac/nested\n")
+    (r2 / "skills/mine/library/y.md").write_text("/Users/phill-mac/nested\n")
+    (r2 / "skills/installer/install").mkdir(parents=True)
+    (r2 / "skills/installer/install/install.py").write_text("print(1)\n")
+    (r2 / "skills/hooked/hooks").mkdir(parents=True)
+    (r2 / "skills/hooked/hooks/h.py").write_text("print(1)\n")
+    (r2 / "skills/hooked/install").mkdir()
+    (r2 / "skills/hooked/install/i.py").write_text("print(1)\n")
+    (r2 / "skills/box/inner").mkdir(parents=True)
+    (r2 / "skills/box/inner/SKILL.md").write_text("---\nname: inner\ndescription: x\n---\nok\n")
+    (r2 / "skills/hollow").mkdir()
+    (r2 / "skills/hollow/README.md").write_text("no skill here\n")
+    git("init", "-q", cwd=r2)
+    git("add", "-A", cwd=r2)
+    git("commit", "-q", "-m", "fixture", cwd=r2)
+    run({"SPM_BOARD_LIBRARY": str(r2), "SPM_BOARD_CACHE": str(t / "rules2.json"),
+         "SPM_BOARD_HOME": str(t / "no-canonical-here")}, "refresh")
+    md2 = json.loads((t / "rules2.json").read_text())["md"]
+    check("rules2: the installed gate's own detector ran, HOMES.json read",
+          md2["detector"] == "gate" and not any("HOMES" in u for u in md2["unproven"]), json.dumps(md2["unproven"]))
+    for name, (_, cls, flagged) in planted2.items():
+        got = [i for i in md2["items"] if i["cls"] == cls and f"skills/{name}/" in i["where"]]
+        check(f"rules2: {cls} {'fires' if flagged else 'is quiet'} on skills/{name}", bool(got) == flagged,
+              json.dumps(got))
+    wl = [i["where"] for i in md2["items"] if "skills/waterline/" in i["where"]]
+    check("rules2: waterline '## Never' list with wrapped items is quiet; the item under the next heading fires",
+          wl == ["skills/waterline/references/unite-group.md:16"], json.dumps(wl))
+    nsm = sorted(i["where"] for i in md2["items"] if i["cls"] == "no-skill-md")
+    check("rules2: install/hooks-only and skill-container folders are not no-skill-md; a README-only one is",
+          nsm == ["skills/hollow"], json.dumps(nsm))
+    check("rules2: a skill whose home is another repo is left out and counted",
+          md2.get("skipped_homes") == 1 and not any("skills/owned" in i["where"] for i in md2["items"]),
+          json.dumps([md2.get("skipped_homes"), [i for i in md2["items"] if "owned" in i["where"]]]))
+    check("rules2: Markdown under a skill's nested library/ is counted, not scanned",
+          md2.get("skipped_nested") == 2 and not any("/library/" in i["where"] for i in md2["items"]),
+          json.dumps(md2.get("skipped_nested")))
+    check("rules: a library without HOMES.json is unproven ('HOMES.json unreadable')",
+          any("HOMES.json unreadable" in u for u in rules_md["unproven"]), json.dumps(rules_md["unproven"]))
+
     # an unread section keeps its memory: a version shown once is not new again after a blip
     def cache_with(status):
         tool = {"installed": "1.0.0", "latest": "1.1.0", "status": status} if status == "update" else \
@@ -284,7 +379,7 @@ with tempfile.TemporaryDirectory() as t:
         fcntl.flock(fh, fcntl.LOCK_EX)
         r = run(envs, "refresh")
         check("a refresh while another holds the lock exits at once", "another refresh is running" in r.stdout, r.stdout)
-        fh.seek(0); fh.truncate(); fh.write(json.dumps({"pid": 1, "started": time.time() - 3600})); fh.flush()
+        fh.seek(0); fh.truncate(); fh.write(json.dumps({"pid": os.getpid(), "started": time.time() - 3600})); fh.flush()
         j = probe(envs)
         check("a refresh holding the lock for an hour is reported stuck",
               any("stuck" in u for u in j["new_unproven"]), json.dumps(j))
@@ -330,6 +425,67 @@ with tempfile.TemporaryDirectory() as t:
     tj = probe(envt)
     check("home: an unfetched clone with no problems is partial, never clean",
           "clean" not in tj["line"] and "partial: origin not fetched" in tj["line"], tj["line"])
+
+    # Round 4: platform without flock, key stability, fallback, refresh failures, report.
+    envw = {"SPM_BOARD_LIBRARY": str(dirty), "SPM_BOARD_CACHE": str(t / "win.json"), "SPM_BOARD_HOME": str(t / "x"),
+            "SPM_BOARD_NO_FLOCK": "1"}
+    run(envw, "refresh")
+    w1 = probe(envw)
+    w2 = probe(envw)
+    check("no flock (Windows): findings are still recorded and not shown twice",
+          w1["new"] and not w2["new"] and not any("busy" in u for u in w1["new_unproven"]), json.dumps([w1, w2]))
+
+    def home_cache(behind, notes):
+        c = cache_with("unknown")
+        c["home"]["problems"] = [["home-behind", f"canonical main {behind} behind origin",
+                                  [f"home-behind|{board.bucket(behind)}"]]]
+        c["home"]["unproven"] = notes
+        return c
+    kc = t / "keys.json"
+    envk = {"SPM_BOARD_CACHE": str(kc), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
+    seq = []
+    for behind, notes in ((12, ["md: 2 files unreadable"]), (5, ["md: 3 files unreadable"]), (12, ["md: 3 files unreadable"]),
+                          (60, ["md: 3 files unreadable"])):
+        kc.write_text(json.dumps(home_cache(behind, notes)))
+        seq.append(probe(envk))
+    check("bucket: behind 12 is shown once", any("12 behind" in n for n in seq[0]["new"]), json.dumps(seq[0]))
+    check("bucket: falling to 5 and rising back to 12 is not new",
+          not seq[1]["new"] and not seq[2]["new"], json.dumps(seq[1:3]))
+    check("bucket: growing past what was shown (60) is new", any("60 behind" in n for n in seq[3]["new"]), json.dumps(seq[3]))
+    check("unproven note: same gap with a different number is not new",
+          not seq[1]["new_unproven"] and seq[1]["known_unproven"] >= 1, json.dumps(seq[1]))
+    check("versions: a patch release on a shown release line is not new",
+          board.release_line("2.1.308") == board.release_line("2.1.311") == "2.1"
+          and board.release_line("2026.10.22-abc") == "2026.10")
+
+    fb = t / "fb.json"
+    envf = {"SPM_BOARD_CACHE": str(fb), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
+    c = cache_with("unknown")
+    c["md"] = {"files": 1, "detector": "fallback: installed gate differs from HEAD", "unproven": ["md: fallback: x"],
+               "items": [{"cls": "gate-refused", "where": "a.md:1", "id": "md|gate-refused|a.md|abc"}]}
+    fb.write_text(json.dumps(c))
+    jf = probe(envf)
+    check("fallback: gate-refused cases found only by the fallback are not shown as new",
+          not any("gate-refused" in n for n in jf["new"]), json.dumps(jf))
+
+    last = t / "fail-last.json"
+    envl = {"SPM_BOARD_CACHE": str(t / "fail.json"), "SPM_BOARD_LIBRARY": str(clean), "SPM_BOARD_HOME": str(t / "x")}
+    (t / "fail.json").write_text(json.dumps(cache_with("unknown")))
+    last.write_text(json.dumps({"at": time.time() + 5, "outcome": "deadline"}))
+    jl = probe(envl)
+    check("a refresh that failed after the cache was written is reported every run",
+          any("refresh failing (deadline)" in u for u in jl["new_unproven"])
+          and any("refresh failing" in u for u in probe(envl)["new_unproven"]), json.dumps(jl))
+    r = run({"SPM_BOARD_CACHE": str(t / "nothing.json"), "SPM_BOARD_LIBRARY": str(clean)}, "report")
+    check("report with no cache says so instead of crashing", r.returncode == 0 and "no usable cache" in r.stdout,
+          r.stdout + r.stderr[-200:])
+    bud = t / "bud.json"
+    envd = {"SPM_BOARD_CACHE": str(bud), "SPM_BOARD_LIBRARY": str(dirty), "SPM_BOARD_HOME": str(t / "x")}
+    run(envd, "refresh")
+    d1 = json.loads(run(envd, "probe", "--limit", "50", "--budget", "0.1").stdout)
+    d2 = probe(envd)
+    check("a probe with too little budget left records nothing (shown again next run)",
+          d1["new"] and d1["new"] == d2["new"], json.dumps([d1["new"], d2["new"]]))
 
     # malformed or old-format caches never crash and are treated as missing
     bad = t / "bad.json"

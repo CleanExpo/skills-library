@@ -250,7 +250,12 @@ def p_board():
     board = Path(os.environ.get("SPM_BOARD", Path(__file__).resolve().parent / "board.py"))
     if not board.is_file():
         raise FileNotFoundError(str(board))
-    rc, out = run([sys.executable, str(board), "probe", "--limit", "5"])
+    # The probe records what it showed only while it has 0.5s of our wait left, so a kill by
+    # our timeout can repeat a finding but never lose one. Too little time: skip, labelled.
+    budget = min(PROBE_TIMEOUT, remaining())
+    if budget < 1.5:
+        raise TimeoutError("budget")
+    rc, out = run([sys.executable, str(board), "probe", "--limit", "5", "--budget", f"{budget - 0.2:.2f}"])
     d = json.loads(out)
     if not isinstance(d, dict):
         raise ValueError("probe output")

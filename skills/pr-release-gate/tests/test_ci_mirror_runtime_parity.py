@@ -13,6 +13,7 @@ Two gaps, both found releasing Pi-Dev-Ops fix/mesh-fleet-security-invoker on the
    venv, as a runner gives each job a fresh interpreter, and its installs always run.
 """
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -28,7 +29,9 @@ import ci_mirror as mirror  # noqa: E402
 
 PIN = f"{sys.version_info.major}.{sys.version_info.minor}"
 # Exits 1 when it starts with SIGINT or SIGQUIT ignored (`&` ignores both), 0 at defaults.
-PROBE = (f"{sys.executable} -c \"import signal,sys;"
+# Quoted: inside a mirror job the interpreter is the job's venv on the Mac mini's SSD,
+# "/Volumes/Mini Mini 2T Storage/...", and unquoted the shell ran "/Volumes/Mini" (exit 127).
+PROBE = (f"{shlex.quote(sys.executable)} -c \"import signal,sys;"
          f"sys.exit(1 if signal.SIG_IGN in (signal.getsignal(signal.SIGINT),"
          f" signal.getsignal(signal.SIGQUIT)) else 0)\"")
 

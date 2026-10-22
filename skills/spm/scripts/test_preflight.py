@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,9 @@ with tempfile.TemporaryDirectory() as t:
 
     hang = t / "hang.py"
     hang.write_text("import time\ntime.sleep(30)\n")
-    r, dt = run(dict(base, SPM_EXTRA_PROBE=f"{sys.executable} {hang}"))
+    # Quoted: preflight shlex-splits the probe, and on the Mac mini TMPDIR is
+    # "/Volumes/Mini Mini 2T Storage/...", so an unquoted path failed to start, not time out.
+    r, dt = run(dict(base, SPM_EXTRA_PROBE=f"{shlex.quote(sys.executable)} {shlex.quote(str(hang))}"))
     check("hanging probe is cut at its timeout", "UNPROVEN: extra (timeout)" in r.stdout, r.stdout)
     check("whole run stays under 10s with a hanging probe", dt < 10.0, f"{dt:.1f}s")
     check("hanging probe still exits 0", r.returncode == 0)
@@ -193,7 +196,7 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, PATH=f"{fakebin}:{os.environ['PATH']}"))
     check("a failing claude --version rules out CLEAN",
           "UNPROVEN: cli" in r.stdout and "cli" in r.stdout.splitlines()[-1].split("UNPROVEN", 1)[-1], r.stdout)
-    r, _ = run(dict(base, SPM_EXTRA_PROBE=f"{sys.executable} -c 'raise SystemExit(2)'"))
+    r, _ = run(dict(base, SPM_EXTRA_PROBE=f"{shlex.quote(sys.executable)} -c 'raise SystemExit(2)'"))
     check("a failing extra probe rules out CLEAN", "UNPROVEN: extra" in r.stdout, r.stdout)
     (t / "q.jsonl").write_text('{"status": "open"}\n{not json\n')
     r, _ = run(base)

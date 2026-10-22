@@ -1529,12 +1529,20 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             pass  # one already is: the lock is busy either way
         isolate_mirror_home(self)
         env = {k: v for k, v in os.environ.items() if k != "CI_MIRROR_NESTED"}
+        env["PR_RELEASE_GATE_MIN_FREE_GB"] = "0"  # this probes the lock, not the disk
+        # A real run, not `--help`: since 22/10/2026 `--help` answers before the lock is
+        # touched, so it would return here even with the isolation gone.
+        tmp, repo, _base, head = self._repo()
+        self.addCleanup(tmp.cleanup)
+        report = Path(tmp.name + "-report.json")
+        self.addCleanup(report.unlink, missing_ok=True)
         try:
-            r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ci_mirror.py"), "--help"],
-                               env=env, capture_output=True, text=True, timeout=30)
+            r = subprocess.run([sys.executable, str(ROOT / "scripts" / "ci_mirror.py"),
+                                "--repo", str(repo), "--json", str(report)],
+                               env=env, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
             self.fail("the fixture mirror waited for the live mirror's lock")
-        self.assertIn("usage:", r.stdout, r.stderr[-500:])
+        self.assertEqual(json.loads(report.read_text())["head_sha"], head, r.stderr[-500:])
 
     def _repo(self, run: str = "true"):
         tmp = tempfile.TemporaryDirectory()

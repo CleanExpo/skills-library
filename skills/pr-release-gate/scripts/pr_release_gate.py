@@ -1107,22 +1107,22 @@ def run_ci_mirror(root: Path, head: str) -> dict:
     # stderr is passed through as it arrives and kept for the messages below. Captured
     # whole, the mirror's queue position and overlong-holder warnings reached the session
     # only after the wait was over, which on 22/10/2026 was over an hour of silence.
-    proc = subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report)],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     err_lines: list[str] = []
+    with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report)],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as mirror:
 
-    def pump() -> None:
-        for line in proc.stderr:
-            err_lines.append(line)
-            sys.stderr.write(line)
-            sys.stderr.flush()
+        def pump() -> None:
+            for line in mirror.stderr:
+                err_lines.append(line)
+                sys.stderr.write(line)
+                sys.stderr.flush()
 
-    pumping = threading.Thread(target=pump, daemon=True)
-    pumping.start()
-    stdout = proc.stdout.read()
-    proc.wait()
-    pumping.join()
-    proc = subprocess.CompletedProcess(proc.args, proc.returncode, stdout, "".join(err_lines))
+        pumping = threading.Thread(target=pump, daemon=True)
+        pumping.start()
+        stdout = mirror.stdout.read()
+        mirror.wait()
+        pumping.join()
+    proc = subprocess.CompletedProcess(mirror.args, mirror.returncode, stdout, "".join(err_lines))
     sys.stdout.write(proc.stdout[-4000:])
     # "A step failed" and "the mirror crashed" are different facts. Until 2026-09-23 one
     # sentence fused them and asserted the first, naming a report file that a crash never

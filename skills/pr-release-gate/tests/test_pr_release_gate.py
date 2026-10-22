@@ -371,7 +371,9 @@ class InstallClaudeHookTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
         self.installer = load("install_pr_release_gate", ROOT / "scripts" / "install_pr_release_gate.py")
-        self.installer.GATE = base / "gate" / "pr_release_gate.py"  # no space: valid unquoted
+        # No space, so the unquoted form is a valid command. Not under `base`: the Mac
+        # mini's TMPDIR is on "/Volumes/Mini Mini 2T Storage", which made it two commands.
+        self.installer.GATE = Path("/opt/pr-release-gate-test/pr_release_gate.py")
         self.installer.SETTINGS = base / "settings.json"
 
     def tearDown(self):

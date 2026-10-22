@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from urllib.parse import quote
@@ -730,13 +731,24 @@ def clean_test_env() -> dict:
     return {k: v for k, v in os.environ.items() if k not in GIT_REDIRECT_VARS}
 
 
+def default_sigint() -> None:
+    """preexec_fn: start the child with SIGINT at its default, as a GitHub runner does.
+
+    A gate started with `nohup ... &` inherits SIGINT as SIG_IGN, and an ignored signal
+    survives exec. Nine Pi-Dev-Ops tests that send a real Ctrl-C then failed on the Mac
+    mini while the same head passed in the foreground (22/10/2026): the gate measured its
+    launcher, not the candidate."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 def run_tests(root: Path, tests: list[dict]) -> None:
     for test in tests:
         command = str(test.get("command", "")).strip()
         if not command or test.get("exit_code") != 0:
             raise ValueError("receipt contains missing or failed tests")
         print(f"PR release gate: running {command}", flush=True)
-        result = subprocess.run(command, cwd=root, shell=True, env=clean_test_env())
+        result = subprocess.run(command, cwd=root, shell=True, env=clean_test_env(),
+                                preexec_fn=default_sigint)
         if result.returncode:
             raise ValueError(f"verification failed ({result.returncode}): {command}")
 
@@ -990,7 +1002,8 @@ def provision(root: Path) -> None:
     steps = provision_steps(root)
     for cwd, command in steps:
         print(f"PR release gate: provisioning `{command}` in {cwd}", flush=True)
-        result = subprocess.run(command, cwd=cwd, shell=True, env=clean_test_env())
+        result = subprocess.run(command, cwd=cwd, shell=True, env=clean_test_env(),
+                                preexec_fn=default_sigint)
         if result.returncode:
             raise ValueError(f"provisioning failed ({result.returncode}): `{command}` in {cwd}")
     print(f"PR release gate: provisioned {len(steps)} step(s) in {root}", flush=True)

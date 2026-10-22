@@ -1495,7 +1495,8 @@ def _live_holder() -> dict | None:
     return holder
 
 
-def _report_wait(position: int, total: int, waited: float, bound_min: float) -> None:
+def _report_wait(position: int, total: int, waited: float, bound_min: float,
+                 first: dict | None = None) -> None:
     holder = _live_holder()
     if holder:
         running = time.time() - float(holder.get("started", time.time()))
@@ -1503,6 +1504,11 @@ def _report_wait(position: int, total: int, waited: float, bound_min: float) -> 
     else:
         running = 0.0
         held = "holder unrecorded (an older ci_mirror, or the lock is between runs)"
+    # A first-in-line waiter that never takes a free lock (a suspended session keeps its
+    # ticket alive) holds up everyone behind it with no holder to name, so name it.
+    if first:
+        held += (f"; first in line: pid {first.get('pid')} (repo {first.get('repo')}), "
+                 f"waiting {_span(time.time() - float(first.get('since', time.time())))}")
     print(f"ci_mirror: queued for the machine-wide mirror lock: position {position} of {total}; "
           f"{held}; this run has waited {_span(waited)}", file=sys.stderr, flush=True)
     if holder and running > bound_min * 60:
@@ -1561,7 +1567,7 @@ def acquire_mirror_lock(repo: str):
                     pass
             now = time.time()
             if last is None or now - last >= refresh:
-                _report_wait(len(ahead) + 1, total, now - start, bound)
+                _report_wait(len(ahead) + 1, total, now - start, bound, ahead[0] if ahead else None)
                 last = now
             time.sleep(poll)
         if last is not None:

@@ -171,6 +171,8 @@ class FairQueueTests(unittest.TestCase):
         ps.spawn("late", hold=0)
         ps.go("late")
         time.sleep(1.0)  # the window a newer run used to take the lock in
+        # Nobody holds the lock, so the line must name the waiter everyone is behind.
+        self.assertIn(f"first in line: pid {early.pid} (repo /repos/early)", ps.err("late"))
         early.send_signal(signal.SIGCONT)
         _wait_for(lambda: len(ps.order()) == 3, 15, "both waiters to run: " + str(ps.order()))
         self.assertEqual(ps.order(), ["holder", "early", "late"])

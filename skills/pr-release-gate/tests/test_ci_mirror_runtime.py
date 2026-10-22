@@ -127,10 +127,6 @@ class DiskFloorTests(unittest.TestCase):
             holder.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PlaywrightBrowserTests(unittest.TestCase):
     """The replay skips `npx playwright install` and empties HOME, so it must point a
     job at the browsers already on this machine (Pi-Dev-Ops placecards-e2e, 04/10/2026)."""
@@ -357,3 +353,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         res, _, _ = self._run(None)
         self.assertEqual(self._statuses(res)[0], ("Install Playwright Chromium", "FAIL"), res)
         self.assertIn("environment: missing Playwright browser build", res[0]["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()

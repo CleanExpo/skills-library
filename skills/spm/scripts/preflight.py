@@ -82,6 +82,8 @@ def p_done():
         raise FileNotFoundError(str(donectl))
     rc, out = run([sys.executable, str(donectl), "status"])
     st = json.loads(out)
+    if rc != 0 or not isinstance(st, dict) or not {"contract_status", "criterion_evidence"} <= st.keys():
+        raise RuntimeError("donectl status unreadable")
     rc2, _ = run([sys.executable, str(donectl), "selftest"])
     if rc2 != 0:
         unproven.append("done selftest")
@@ -172,7 +174,11 @@ def p_target():
 
 
 def p_library():
-    br, dirty, a, b = git_state(HOME / ".claude", "library")
+    r = git_state(HOME / ".claude", "library")
+    if isinstance(r, str):
+        unproven.append("library")
+        return r
+    br, dirty, a, b = r
     if b == "-":
         unproven.append("library upstream")
     elif b != "0":
@@ -191,7 +197,11 @@ def brain_path():
 
 def p_brain():
     repo = brain_path()
-    br, dirty, a, b = git_state(repo, "brain")
+    r = git_state(repo, "brain")
+    if isinstance(r, str):
+        unproven.append("brain")
+        return r
+    br, dirty, a, b = r
     rc, fh = run(["git", "-C", str(repo), "rev-parse", "--git-path", "FETCH_HEAD"])
     if rc != 0:
         raise RuntimeError("git rev-parse --git-path failed")

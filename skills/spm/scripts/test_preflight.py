@@ -172,6 +172,14 @@ with tempfile.TemporaryDirectory() as t:
     r, _ = run(dict(base, SPM_BRAIN=str(unborn)))
     check("brain with no upstream rules out CLEAN",
           "brain: ahead=- behind=-" in r.stdout and "brain upstream" in r.stdout.splitlines()[-1], r.stdout)
+    blank = t / "donectl-blank.py"
+    blank.write_text("import sys\nprint('{}')\n")
+    r, _ = run(dict(base, SPM_DONECTL=str(blank)))
+    check("donectl status without its keys rules out CLEAN",
+          "UNPROVEN: donectl" in r.stdout and "verdict: CLEAN" not in r.stdout, r.stdout)
+    r, _ = run(dict(base, SPM_BRAIN=str(plain)))
+    check("a brain that is not a repo says so and rules out CLEAN",
+          "brain: not a git repo" in r.stdout and "brain" in r.stdout.splitlines()[-1], r.stdout)
     (t / "q.jsonl").write_text('{"status": "open"}\n{not json\n')
     r, _ = run(base)
     check("an unreadable question line rules out CLEAN",

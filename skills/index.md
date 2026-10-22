@@ -23,11 +23,11 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "/judge" / pre-build challenge / devil's advocate before approving a build | `judge` |
 | "help me decide" / "Board review" / "go or no-go" · "/pantheon" / "what would the greats say" | `ceo-board` · `pantheon` |
 | "security review" / "review this PR" / "pressure-test" / "adversarial review" | `opus-adversary` |
-| "grill me" / "stress-test this plan" · "ubiquitous language" / "what's the right term" | `grill-me` · `grill-with-docs` |
+| "grill me" / "stress-test this plan" · "ubiquitous language" / "what's the right term" · "/teach" / "teach me" / learn a topic over several sessions | `grill-me` · `grill-with-docs` · `teach` |
 | "/senior-harness" / full-system overhaul / false-green evidence · /goal hook repeats "Condition unsatisfied" | `senior-harness-control` · `goal-circuit-breaker` |
 | "/new-feature" / starting any feature, fix or task — worktree off `origin/main` | `new-feature` |
 | "/session-handoff" / "hand off this session" / before stopping · "/resume-from-handoff" | `session-handoff` · `resume-from-handoff` |
-| "/unslop" / before sending any text a person reads (commit, PR body, doc, reply) | `unslop` |
+| "/unslop" / "doesn't sound like AI" / "make it sound human" / before sending any text a person reads (commit, PR body, doc, lesson, reply) | `unslop` |
 | "what do we know about" / "have we decided" · "search the web for" / "look up" / "who is" | `nexus-recall` · `nexus-search` |
 | "research" / "deep dive" / "competitive landscape" · iterative or watched topic: "/deep-loop" | `nexus-research` · `deep-loop` |
 | pasted URL / "read this page" / "scrape" · "enrich this list" / "build me a table of" | `nexus-extract` · `nexus-enrich` |

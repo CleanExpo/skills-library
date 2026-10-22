@@ -367,6 +367,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [storm](storm/SKILL.md) — Use when the user wants a comprehensive, neutral, citation-grounded article, report, briefing, or explainer researched…
 - [deep-loop](deep-loop/SKILL.md) — Operator command `/deep-loop <topic>`: the one-topic research-DEPTH engine. Exa-first freshness (never-silent WebSearch/WebFetch fallback ladder) + honest Mixture-of-Agents rounds (perspective proposers → see-all aggregators → Opus synthesist) inside a loop-until-dry swarm that re-targets each round at the prior round's gap ledger. Inherits nexus G1/G3/G6/G7 by pointer; Executive Read over a fully cited report; watch: composes with built-in /loop, edge-triggered pings.
 - [research](research/SKILL.md) — Investigate a question against high-trust primary sources and capture the findings as a Markdown file in the repo.
+- [teach](teach/SKILL.md) — (/teach, or /spm Learn lane) Teach the user a topic over many sessions: mission first, starting-point diagnostic, cited HTML lessons with a shuffling quiz component, learning records, spaced-review queue. Estate fork of mattpocock `teach`, pinned; changes in PROVENANCE.md.
 - [dream](dream/SKILL.md) — Use to curate machine-local memory from recent session transcripts — invoked as /dream, /dream status, or /dream apply 1,3.
 
 ## B.U.I.L.D. Pipeline

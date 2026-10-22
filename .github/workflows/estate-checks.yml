@@ -239,5 +239,8 @@ jobs:
       - name: Skill shelf loop and every router phrase finds its skill
         run: node --test skills/skill-selector/scripts/test_skill_shelf.mjs skills/skill-selector/scripts/test_router_eval.mjs
 
+      - name: teach skill and the /spm Learn lane and skill loadout it routes through
+        run: node --test skills/teach/scripts/test_teach.mjs
+
       - name: Positive control — prove the suites can fail
         run: python3 skills/enforcement-loop/install/positive_control.py

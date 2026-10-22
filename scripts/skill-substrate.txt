@@ -35,6 +35,8 @@ external ~/Synthex      # CleanExpo/Synthex — packages/brand-config, the brand
 external ~/Pi-CEO       # operator blueprints and the Synthex working copy; no repo located
 external ~/Pi-SEO       # business-charters consumed by remotion-brand-research; no repo located
 external ~/2nd Brain    # the Obsidian vault. Personal knowledge base, not a repo, does not sync
+external ~/2nd-brain    # the same vault under its other checkout name; CLAUDE.md resolves either
+external ~/restoreassist-videos  # brand-video's reference build, on the machine it was made on only
 external ~/.hermes      # hermes job/runtime state, machine-local by design
 external ~/.codex       # Codex CLI credentials and state; machine-local, never syncs
 external ~/.margot      # margot runtime state, machine-local

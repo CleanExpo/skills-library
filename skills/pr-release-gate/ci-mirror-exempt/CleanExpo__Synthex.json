@@ -164,13 +164,6 @@
       "step": "Human-required label present?",
       "reason": "Cannot run locally: expression too complex to mirror: toJson(github.event.pull_request.labels.*.name). Labels exist only on a GitHub PR. KNOWN GAP: only GitHub decides whether the protected-path verifier runs or a human-required label waives it.",
       "test_gap": true
-    },
-    {
-      "workflow": "receipt-verify.yml",
-      "job": "receipt",
-      "step": "step 3",
-      "reason": "Cannot run locally: expression too complex to mirror: github.event.pull_request.head.sha || github.sha. KNOWN GAP: only GitHub runs scripts/release/verify-receipt.mjs against a changed release-receipts/P<n>.json.",
-      "test_gap": true
     }
   ]
 }

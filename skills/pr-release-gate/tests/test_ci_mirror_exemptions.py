@@ -318,5 +318,39 @@ class NestedLockTests(unittest.TestCase):
         self.assertFalse(self._run_returns(nested=False))
 
 
+class OrExpressionTests(unittest.TestCase):
+    """`a || b` between two context names is evaluated, not exempted (review of 1039c340:
+    Synthex receipt-verify.yml was skipped although the mirror held both SHAs)."""
+
+    def ctx(self):
+        import tempfile
+        return mirror.Ctx(Path(tempfile.mkdtemp()), "base1", "head1", "br", "main")
+
+    def test_left_value_wins_when_set(self):
+        c = self.ctx()
+        c.values["github.sha"] = "merge1"
+        self.assertEqual(c.sub("${{ github.event.pull_request.head.sha || github.sha }}"), "head1")
+
+    def test_right_value_used_when_left_is_empty(self):
+        c = self.ctx()
+        c.values["github.event.pull_request.head.sha"] = ""
+        self.assertEqual(c.sub("${{ github.event.pull_request.head.sha || github.sha }}"), "head1")
+
+    def test_unresolvable_right_is_not_needed_when_left_is_set(self):
+        self.assertEqual(self.ctx().sub("${{ github.event.pull_request.base.sha || github.event.before }}"),
+                         "base1")
+
+    def test_unresolvable_right_still_refuses_when_left_is_empty(self):
+        c = self.ctx()
+        c.values["github.event.pull_request.base.sha"] = ""
+        with self.assertRaises(mirror.Unrunnable):
+            c.sub("${{ github.event.pull_request.base.sha || github.event.before }}")
+
+    def test_a_secret_on_either_side_is_still_refused(self):
+        for expr in ("secrets.X || github.sha", "github.sha || secrets.X"):
+            with self.assertRaises(mirror.Unrunnable):
+                self.ctx().sub("${{ %s }}" % expr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -483,6 +483,12 @@ class Ctx:
                     return self.lookup(name) or literal
                 except Unrunnable:
                     return literal
+            # `a || b` between two context names: GitHub takes a when it is non-empty. The
+            # right side is only looked up when needed, so an unresolvable b still refuses
+            # (review of 1039c340: receipt-verify.yml was exempted although both SHAs were here).
+            either = re.fullmatch(r"([\w.-]+)\s*\|\|\s*([\w.-]+)", expr)
+            if either and not re.search(r"\b(secrets|vars)\.", expr):
+                return self.lookup(either.group(1)) or self.lookup(either.group(2))
             if expr.startswith("vars.") and (expr in self.values or "vars.__listed__" in self.values):
                 return self.values.get(expr, "")
             if re.search(r"\b(secrets|vars)\.", expr):

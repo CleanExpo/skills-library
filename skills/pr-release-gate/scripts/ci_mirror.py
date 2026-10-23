@@ -1474,58 +1474,263 @@ def disk_floor_problem(paths: list[Path]) -> str | None:
     return None
 
 
-def main() -> int:
-    install_signal_handlers()
+# The machine-wide lock (22/10/2026). Every release gate on the Mac runs this file and one
+# flock serialises them all. `lsof` that day showed nine processes on it: two `--help`
+# calls blocked 39 min and 1 h 46 min, six runs behind a holder 1 h 16 min into a Synthex
+# suite, and nothing saying so -- Phill noticed before any agent did. The flock stays the
+# only thing that excludes; in front of it sits a queue of ticket files, so the order is
+# explicit and each waiter can say where it stands and who it is waiting for.
+#
+# Each waiter holds an flock on its own ticket for as long as it lives. A ticket whose
+# flock can be taken belongs to a process that is gone, SIGKILL included, and is removed;
+# a pid check would be fooled by pid reuse and would drop a stopped-but-alive waiter.
+# A mirror without this code (an older copy on another branch) still takes the bare flock:
+# it can go ahead of the queue, but it can never run alongside another mirror.
+QUEUE_POLL_ENV, DEFAULT_QUEUE_POLL_S = "CI_MIRROR_QUEUE_POLL_S", 0.5
+QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S = "CI_MIRROR_QUEUE_REFRESH_S", 60.0
+# Past this many minutes, a holder's run and a waiter's own wait are each warned about on
+# every refresh. 330 reports on the Mini, 22/10/2026: p50 6.7 min, p99 52 min, max 85 min,
+# so about 1 run in 100 trips it legitimately. A warning, never a kill: the holder is
+# another session's release, and only that session (or Phill) may stop it.
+WARN_MIN_ENV, DEFAULT_WARN_MIN = "CI_MIRROR_WARN_MIN", 60.0
+_held_lock = None
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
     try:
-        # Before the disk floor: when stale scratch is what put free space under it, the
-        # floor alone would refuse every run and the space would never come back.
-        sweep_at_start()
-        return _main()
-    finally:
-        discard_scratch()
+        value = float(raw)
+    except ValueError:
+        value = float("nan")
+    if value == value and 0 < value < float("inf"):
+        return value
+    print(f"ci_mirror: {name}={raw!r} is not a number > 0; using {default:g}", file=sys.stderr)
+    return default
 
 
-def _main() -> int:
-    STATE.mkdir(parents=True, exist_ok=True)
-    # Before the lock: a refusal must not first wait out another mirror's run (RA-7876).
-    # It writes a report like every other exit, with a verdict of its own, so the gate
-    # never reads it as a failing check or a crash. Only --repo and --json are read here,
-    # and without --help, so argument handling below keeps its place after the lock.
-    early = argparse.ArgumentParser(add_help=False)
-    early.add_argument("--repo", default=".")
-    early.add_argument("--json")
-    pre, _ = early.parse_known_args()
-    problem = disk_floor_problem([Path.home(), Path(pre.repo), STATE])
-    if problem:
-        target = Path(pre.json) if pre.json else STATE / "refused-disk.json"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps({
-            "schema": 1, "root": str(Path(pre.repo).resolve()), "head_sha": "", "base_sha": "",
-            "changed_files": 0, "verdict": "REFUSED-DISK",
-            "results": [{"workflow": "-", "job": "-", "step": "-", "status": "REFUSED-DISK",
-                         "detail": problem, "seconds": 0}]}, indent=2) + "\n")
-        print(f"CI_MIRROR_REFUSED_DISK report={target}\n{problem}", file=sys.stderr)
-        return 2
+def _queue_dir() -> Path:
+    return STATE / "queue"
+
+
+def _holder_file() -> Path:
+    return STATE / ".mirror.holder.json"
+
+
+def _span(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}m{seconds % 60:02d}s"
+
+
+def _join_queue(repo: str):
+    """A ticket numbered after every live ticket, created and flocked under the queue's own
+    short lock so nobody can read it half-written or take it for a dead one."""
+    queue = _queue_dir()
+    queue.mkdir(parents=True, exist_ok=True)
+    with open(STATE / ".queue.lock", "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        seq_file = STATE / ".queue.seq"
+        try:
+            seq = int(seq_file.read_text().strip() or 0)
+        except (OSError, ValueError):
+            seq = 0
+        for p in queue.glob("*.json"):
+            try:
+                seq = max(seq, int(p.name.split("-", 1)[0]))
+            except ValueError:
+                pass
+        seq += 1
+        seq_file.write_text(f"{seq}\n")
+        path = queue / f"{seq:012d}-{os.getpid()}.json"
+        ticket = open(path, "w")
+        fcntl.flock(ticket, fcntl.LOCK_EX)
+        ticket.write(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
+                                 "since": time.time()}))
+        ticket.flush()
+    return path, ticket
+
+
+def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
+    """(live tickets ahead of mine, live tickets in all), removing the tickets of the dead."""
+    ahead, total, passed = [], 0, False
+    with open(STATE / ".queue.lock", "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        for p in sorted(_queue_dir().glob("*.json")):
+            if p == mine:
+                passed, total = True, total + 1
+                continue
+            try:
+                with open(p) as other:
+                    try:
+                        fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        total += 1
+                        if not passed:
+                            try:
+                                ahead.append(json.loads(other.read() or "{}"))
+                            except ValueError:
+                                ahead.append({})
+                        continue
+                    p.unlink(missing_ok=True)  # its owner is gone
+            except FileNotFoundError:
+                continue
+    return ahead, total
+
+
+def _live_holder() -> dict | None:
+    try:
+        holder = json.loads(_holder_file().read_text())
+        os.kill(int(holder["pid"]), 0)
+    except PermissionError:
+        return holder
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return holder
+
+
+def _report_wait(position: int, total: int, waited: float, bound_min: float,
+                 first: dict | None = None) -> None:
+    holder = _live_holder()
+    if holder:
+        running = time.time() - float(holder.get("started", time.time()))
+        held = f"held by pid {holder.get('pid')} (repo {holder.get('repo')}) running {_span(running)}"
+    else:
+        running = 0.0
+        held = "holder unrecorded (an older ci_mirror, or the lock is between runs)"
+    # A first-in-line waiter that never takes a free lock (a suspended session keeps its
+    # ticket alive) holds up everyone behind it with no holder to name, so name it.
+    if first:
+        held += (f"; first in line: pid {first.get('pid')} (repo {first.get('repo')}), "
+                 f"waiting {_span(time.time() - float(first.get('since', time.time())))}")
+    print(f"ci_mirror: queued for the machine-wide mirror lock: position {position} of {total}; "
+          f"{held}; this run has waited {_span(waited)}", file=sys.stderr, flush=True)
+    if holder and running > bound_min * 60:
+        print(f"ci_mirror: WARNING: the mirror holding the lock (pid {holder.get('pid')}, repo "
+              f"{holder.get('repo')}) has been running {_span(running)}, longer than the "
+              f"{bound_min:g}-minute bound ({WARN_MIN_ENV}). It is not killed automatically; "
+              f"check it with: ps -o pid,etime,command -p {holder.get('pid')}",
+              file=sys.stderr, flush=True)
+    if waited > bound_min * 60:
+        print(f"ci_mirror: WARNING: this run has waited {_span(waited)} for the mirror lock, "
+              f"longer than the {bound_min:g}-minute bound ({WARN_MIN_ENV}); it is position "
+              f"{position} of {total}. Nothing is killed automatically.",
+              file=sys.stderr, flush=True)
+
+
+def _record_holder(repo: str) -> None:
+    target = _holder_file()
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
+                               "started": time.time()}))
+    os.replace(tmp, target)
+
+
+def acquire_mirror_lock(repo: str):
+    global _held_lock
     lock = open(STATE / ".mirror.lock", "w")
     # A mirror started by one of this mirror's own steps must not wait for the lock its
     # parent holds: on 24/09/2026 the release gate's tests did exactly that and the suite
-    # step deadlocked until its 900s timeout.
+    # step deadlocked until its 900s timeout. It does not queue either: its parent is the
+    # holder, and a ticket would put it behind runs that are waiting for that parent.
     # The marker only matters when the lock is busy: a stray CI_MIRROR_NESTED=1 in an
     # operator's shell still takes a free lock, so it cannot bypass serialisation.
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        if os.environ.get("CI_MIRROR_NESTED") == "1":
+    if os.environ.get("CI_MIRROR_NESTED") == "1":
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
             print("ci_mirror: nested inside a running mirror; not waiting for its lock", flush=True)
-        else:
-            print("ci_mirror: another mirror run holds the lock; waiting for it to finish", flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _held_lock = lock
+            return lock
+        _record_holder(repo)
+        _held_lock = lock
+        return lock
+    poll = _env_float(QUEUE_POLL_ENV, DEFAULT_QUEUE_POLL_S)
+    refresh = _env_float(QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S)
+    bound = _env_float(WARN_MIN_ENV, DEFAULT_WARN_MIN)
+    path, ticket = _join_queue(repo)
+    try:
+        start, last = time.time(), None
+        while True:
+            ahead, total = _queue_ahead(path)
+            if not ahead:  # first in line: only now may this run take the lock
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    pass
+            now = time.time()
+            if last is None or now - last >= refresh:
+                _report_wait(len(ahead) + 1, total, now - start, bound, ahead[0] if ahead else None)
+                last = now
+            time.sleep(poll)
+        if last is not None:
+            print(f"ci_mirror: took the mirror lock after waiting {_span(time.time() - start)}",
+                  file=sys.stderr, flush=True)
+    finally:
+        path.unlink(missing_ok=True)
+        ticket.close()
+    _record_holder(repo)
+    _held_lock = lock
+    return lock
+
+
+def release_mirror_lock() -> None:
+    """Forget the holder record, then the lock -- in that order, so a record removed here
+    can never be the next holder's."""
+    global _held_lock
+    if _held_lock is None:
+        return
+    try:
+        if json.loads(_holder_file().read_text()).get("pid") == os.getpid():
+            _holder_file().unlink(missing_ok=True)
+    except (OSError, ValueError, AttributeError):
+        pass
+    _held_lock.close()
+    _held_lock = None
+
+
+def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--repo", default=".")
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--json", help="write the machine-readable result here")
     ap.add_argument("--only", action="append", default=[], help="limit to these workflow files")
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    # First of all: `--help` (and a bad argument) must not sweep scratch or wait for the
+    # lock. On 22/10/2026 two `--help` calls had waited 39 min and 1 h 46 min behind it.
+    args = _parser().parse_args()
+    install_signal_handlers()
+    try:
+        # Before the disk floor: when stale scratch is what put free space under it, the
+        # floor alone would refuse every run and the space would never come back.
+        sweep_at_start()
+        return _main(args)
+    finally:
+        discard_scratch()
+        release_mirror_lock()
+
+
+def _main(args) -> int:
+    STATE.mkdir(parents=True, exist_ok=True)
+    # Before the lock: a refusal must not first wait out another mirror's run (RA-7876).
+    # It writes a report like every other exit, with a verdict of its own, so the gate
+    # never reads it as a failing check or a crash.
+    problem = disk_floor_problem([Path.home(), Path(args.repo), STATE])
+    if problem:
+        target = Path(args.json) if args.json else STATE / "refused-disk.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({
+            "schema": 1, "root": str(Path(args.repo).resolve()), "head_sha": "", "base_sha": "",
+            "changed_files": 0, "verdict": "REFUSED-DISK",
+            "results": [{"workflow": "-", "job": "-", "step": "-", "status": "REFUSED-DISK",
+                         "detail": problem, "seconds": 0}]}, indent=2) + "\n")
+        print(f"CI_MIRROR_REFUSED_DISK report={target}\n{problem}", file=sys.stderr)
+        return 2
+    acquire_mirror_lock(args.repo)  # held until main() releases it
     # Resolve the destination BEFORE anything can fail. The caller prints "see <this
     # path>" on a non-zero exit, so the path has to be known even when the run dies on
     # its first git call. See the try/except that wraps the body below.

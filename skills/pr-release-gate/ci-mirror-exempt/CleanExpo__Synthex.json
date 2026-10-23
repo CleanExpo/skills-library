@@ -150,6 +150,20 @@
       "step": "Determine target URL",
       "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally (the step looks up the PR's deployment URL through the GitHub API). Found releasing SYN-1218 at f3fbdd35, 05/10/2026. KNOWN GAP: only GitHub checks it.",
       "test_gap": true
+    },
+    {
+      "workflow": "fleet-ref-pr-guard.yml",
+      "job": "close",
+      "step": "step 1",
+      "reason": "Cannot run locally: cannot resolve ${{ github.token }} locally. The step closes a PR opened from a fleet-unit/* or fleet-ledger branch, and the job's if: never matches a feature branch, so there is nothing to mirror. GitHub runs it on pull_request_target. KNOWN GAP: only GitHub runs it.",
+      "test_gap": true
+    },
+    {
+      "workflow": "protected-paths.yml",
+      "job": "protected-paths",
+      "step": "Human-required label present?",
+      "reason": "Cannot run locally: expression too complex to mirror: toJson(github.event.pull_request.labels.*.name). Labels exist only on a GitHub PR. KNOWN GAP: only GitHub decides whether the protected-path verifier runs or a human-required label waives it.",
+      "test_gap": true
     }
   ]
 }

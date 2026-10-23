@@ -1714,14 +1714,15 @@ def _publication_api(path: str, root: Path) -> object:
     cp = subprocess.run(["gh", "api", path, "--hostname", "github.com"],
                         cwd=root, text=True, capture_output=True)
     if cp.returncode:
-        # GitHub distinguishes an unprotected branch from an inaccessible repository.
-        # A generic 404/403 is not evidence that no required checks exist.
+        # GitHub distinguishes an unprotected branch, and a protected branch with no
+        # required checks, from an inaccessible repository. A generic 404/403 is not
+        # evidence that no required checks exist.
         if path.endswith("/protection/required_status_checks"):
             try:
                 body = json.loads(cp.stdout)
             except (ValueError, TypeError):
                 body = {}
-            if body.get("message") == "Branch not protected":
+            if body.get("message") in ("Branch not protected", "Required status checks not enabled"):
                 return {"contexts": [], "checks": []}
         raise ValueError(f"could not read publication prerequisite {path}: {cp.stderr.strip()[:200]}")
     return json.loads(cp.stdout)

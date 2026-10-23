@@ -370,6 +370,25 @@ class PublishTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     transport._publication_api("repos/Owner/Repo/branches/main/protection/required_status_checks", self.root)
 
+    def test_protected_branch_without_required_checks_reads_as_empty_policy(self):
+        # GitHub's exact 404 body when main is protected but requires no status checks
+        # (observed on CleanExpo/RestoreAssist 23/10/2026). It is as definite as
+        # "Branch not protected"; a generic 404 still refuses (test above).
+        spec = importlib.util.spec_from_file_location("transport_gate", Path(gate.__file__))
+        transport = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(transport)
+        for message in ("Branch not protected", "Required status checks not enabled"):
+            with mock.patch.object(transport.subprocess, "run", return_value=SimpleNamespace(
+                    returncode=1, stdout=json.dumps({"message": message, "status": "404"}), stderr=message)):
+                self.assertEqual(
+                    transport._publication_api("repos/Owner/Repo/branches/main/protection/required_status_checks", self.root),
+                    {"contexts": [], "checks": []})
+        # The same body on any other path is not an exemption.
+        with mock.patch.object(transport.subprocess, "run", return_value=SimpleNamespace(
+                returncode=1, stdout=json.dumps({"message": "Required status checks not enabled"}), stderr="")):
+            with self.assertRaises(ValueError):
+                transport._publication_api("repos/Owner/Repo/branches/main", self.root)
+
     def test_publish_cli_has_no_push_option(self):
         with mock.patch.object(gate.sys, "argv", ["gate", "publish", "--repo-path", str(self.root), "--push"]), \
                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rejected:

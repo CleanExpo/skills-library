@@ -58,3 +58,11 @@ The gate used to decide which repositories it applied to by *inspecting* them â€
 - Exemption **announces on stderr**. Silence is what let #30 survive.
 
 **A marker only exempts where it is pushed.** `~/2nd-brain` carries `6b1ae91` unpushed as of this writing, so that vault is exempt on one machine and fully gated everywhere else. That direction fails safe; the reverse would not. This repo declares nothing and is gated unconditionally.
+
+## Review rounds and Claude allowance (founder rule, 24/10/2026)
+
+- Plans and config: max 2 Codex review rounds. If it still fails after round 2, park the findings in the status file (PAIR-STATUS.md), tell Phill in one line, and keep building.
+- Built code (founder change, 25/10/2026): no 2-round cap and no asking for "round 3". Fix every valid finding and re-review the new head, until PASS. Stop only when the process is going round in circles: a round finds no fewer P1s than the round before, or the same P1 comes back after a fix. Then park in PAIR-STATUS.md and tell Phill in one line. Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
+- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success.
+- Codex reviews the BUILT thing, not repeated plan versions.
+- Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.

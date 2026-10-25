@@ -1,3 +1,16 @@
+<!-- CORE-RULE: 15-20-MOVES-AHEAD (added 2026-10-25 by Phill's instruction) -->
+## CORE OPERATING RULE — think 15 to 20 moves ahead (standing instruction from Phill)
+
+Every task must be approached 15 to 20 moves ahead. This overrides any habit of quick, one-step fixes.
+
+1. **Trace back:** for every decision or problem, find what created it (the root cause, not the symptom).
+2. **Trace forward:** before acting, work out what this change will break or require next, and the step after that.
+3. **Find handoff gaps:** identify where work stops being anyone's job (PRs opened but never published or merged, notes written but never read, tasks queued with no owner) and close the gap or name an owner.
+4. **Prefer permanent fixes:** fix the cause once rather than repeating a workaround. If a workaround is unavoidable, record the permanent fix as a follow-up with an owner.
+
+Shallow, one-step answers are not acceptable unless Phill explicitly asks for "quick only".
+<!-- /CORE-RULE -->
+
 # Unite Group operating contract
 
 Keep the smallest relevant context that preserves the task, business constraints and verification. Current user instructions take precedence over skills and historical guidance. Read the nearest repository instructions and current code before changing it. A named lookup trigger remains required even for a small edit.
@@ -73,3 +86,11 @@ Reproduce one selected reference in actual 3D, compare matched camera captures, 
 ## Synthex scope — founder rule, repeated many times
 
 Synthex is the INTERNAL AI-driven marketing agency for Unite-Group Nexus. It is not a client-facing product, SaaS or public launch. Never frame Synthex work as launch, go-live, payments, billing, pricing or customer readiness, and never add phases or blockers for them. Real blockers are functional and reliability defects in Unite-Group's own marketing operations. If a goal, spec or ledger says otherwise (e.g. "ready for payments", "paying clients"), flag it as wrong framing; do not repeat it.
+
+## Review rounds and Claude allowance (founder rule, 24/10/2026)
+
+- Plans and config: max 2 Codex review rounds. If it still fails after round 2, park the findings in the status file (PAIR-STATUS.md), tell Phill in one line, and keep building.
+- Built code (founder change, 25/10/2026): no 2-round cap and no asking for "round 3". Fix every valid finding and re-review the new head, until PASS. Stop only when the process is going round in circles: a round finds no fewer P1s than the round before, or the same P1 comes back after a fix. Then park in PAIR-STATUS.md and tell Phill in one line. Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
+- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success.
+- Codex reviews the BUILT thing, not repeated plan versions.
+- Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.

@@ -21,6 +21,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -107,15 +108,20 @@ def publisher_id() -> int:
     return me["id"]
 
 
+RECEIPT_DESCRIPTION = re.compile(r"PASS reviewer=\S+ review=[0-9a-f]{12}")
+
+
 def has_receipt(sha: str, actor: int) -> bool:
-    """True only for a success receipt status created by `actor`. Anything else falls
-    through to `publish`, which verifies the exact receipt itself."""
+    """True only for a success receipt status created by `actor` carrying the gate's
+    own description shape. Used ONLY for a PR with no local receipt to verify against;
+    where this machine holds the receipt, `publish` decides (it is idempotent)."""
     statuses = gh_json("api", f"repos/{REPO}/commits/{sha}/statuses?per_page=100")
     if not isinstance(statuses, list):
         raise RuntimeError("unexpected statuses response")
     latest = next((s for s in statuses if s.get("context") == CONTEXT), None)
     return bool(latest and latest.get("state") == "success"
-                and (latest.get("creator") or {}).get("id") == actor)
+                and (latest.get("creator") or {}).get("id") == actor
+                and RECEIPT_DESCRIPTION.fullmatch(str(latest.get("description") or "")))
 
 
 def others_green(pr: dict) -> tuple[bool, datetime | None]:
@@ -173,12 +179,12 @@ def main() -> int:
     stalls = []
     for pr in prs:
         sha = pr["headRefOid"]
-        if has_receipt(sha, actor):
-            continue
         green, last = others_green(pr)
         if not green:
             continue
         holders = heads.get(sha, [])
+        if not holders and has_receipt(sha, actor):
+            continue
         if not holders:
             waited = round((now() - last).total_seconds() / 60) if last else None
             if waited is None or waited >= STALL_MINUTES:

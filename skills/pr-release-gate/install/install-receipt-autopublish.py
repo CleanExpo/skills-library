@@ -22,6 +22,10 @@ HOME = Path.home()
 PLIST = HOME / "Library/LaunchAgents" / f"{LABEL}.plist"
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts/receipt_autopublish.py"
 LOG = HOME / "Library/Logs/receipt-autopublish.log"
+# Ownership proof: a foreign plist cannot carry our marker by accident.
+MARKER_KEY = "X-Installed-By"
+MARKER = "pr-release-gate/install-receipt-autopublish.py"
+SCRIPT_SUFFIX = "skills/pr-release-gate/scripts/receipt_autopublish.py"
 
 
 def is_ours(path: Path) -> bool:
@@ -31,8 +35,9 @@ def is_ours(path: Path) -> bool:
     except Exception:
         return False
     args = data.get("ProgramArguments")
-    return (data.get("Label") == LABEL and isinstance(args, list) and len(args) >= 2
-            and Path(str(args[1])).name == "receipt_autopublish.py")
+    return (data.get("Label") == LABEL and data.get(MARKER_KEY) == MARKER
+            and isinstance(args, list) and len(args) == 2
+            and str(args[1]).endswith(SCRIPT_SUFFIX))
 
 
 def launchctl(*args: str) -> subprocess.CompletedProcess:
@@ -58,6 +63,7 @@ def main() -> int:
     LOG.parent.mkdir(parents=True, exist_ok=True)
     payload = plistlib.dumps({
         "Label": LABEL,
+        MARKER_KEY: MARKER,
         "ProgramArguments": [python, str(SCRIPT)],
         "StartInterval": 120,
         "RunAtLoad": True,
@@ -69,23 +75,29 @@ def main() -> int:
         },
     })
     fd, tmp = tempfile.mkstemp(dir=PLIST.parent, prefix=f".{LABEL}.", suffix=".tmp")
+    failure = None
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
         launchctl("bootout", f"{domain}/{LABEL}")
         os.replace(tmp, PLIST)
-    except Exception:
+        cp = launchctl("bootstrap", domain, str(PLIST))
+        if cp.returncode:
+            failure = f"bootstrap failed: {cp.stderr.strip()}"
+    except BaseException as exc:  # any failure after bootout must put the old job back
+        failure = f"{type(exc).__name__}: {exc}"
+    if failure:
+        print(f"receipt-autopublish: install failed ({failure}); rolling back")
         Path(tmp).unlink(missing_ok=True)
-        raise
-    cp = launchctl("bootstrap", domain, str(PLIST))
-    if cp.returncode:
-        print(f"receipt-autopublish: bootstrap failed: {cp.stderr.strip()}")
-        if previous is not None:
-            PLIST.write_bytes(previous)
-            launchctl("bootstrap", domain, str(PLIST))
-            print("receipt-autopublish: restored the previous plist")
-        else:
+        if previous is None:
             PLIST.unlink(missing_ok=True)
+        else:
+            PLIST.write_bytes(previous)
+            back = launchctl("bootstrap", domain, str(PLIST))
+            if back.returncode:
+                print(f"receipt-autopublish: ROLLBACK FAILED, previous job is not loaded: {back.stderr.strip()}")
+            else:
+                print("receipt-autopublish: restored and reloaded the previous plist")
         return 1
     print(f"receipt-autopublish: loaded {LABEL} (every 120s), log {LOG}")
     return 0

@@ -53,16 +53,57 @@ class OthersGreen(unittest.TestCase):
         self.assertFalse(self.green([OK, {**OK, "name": "bad", "conclusion": "FAILURE"}]))
 
 
-class HasReceipt(unittest.TestCase):
-    def test_foreign_creator_does_not_count(self):
-        status = [{"context": AP.CONTEXT, "state": "success", "creator": {"id": 999}}]
-        with mock.patch.object(AP, "gh_json", return_value=status):
-            self.assertFalse(AP.has_receipt("a" * 40, 1))
+GOOD_DESC = "PASS reviewer=codex review=0123456789ab"
 
-    def test_our_creator_counts(self):
-        status = [{"context": AP.CONTEXT, "state": "success", "creator": {"id": 1}}]
+
+class HasReceipt(unittest.TestCase):
+    def check(self, creator, desc, state="success"):
+        status = [{"context": AP.CONTEXT, "state": state, "creator": {"id": creator}, "description": desc}]
         with mock.patch.object(AP, "gh_json", return_value=status):
-            self.assertTrue(AP.has_receipt("a" * 40, 1))
+            return AP.has_receipt("a" * 40, 1)
+
+    def test_foreign_creator_does_not_count(self):
+        self.assertFalse(self.check(999, GOOD_DESC))
+
+    def test_unrelated_description_does_not_count(self):
+        self.assertFalse(self.check(1, "unrelated success"))
+        self.assertFalse(self.check(1, None))
+
+    def test_our_creator_and_receipt_shape_counts(self):
+        self.assertTrue(self.check(1, GOOD_DESC))
+
+    def test_non_success_does_not_count(self):
+        self.assertFalse(self.check(1, GOOD_DESC, state="pending"))
+
+
+class MainPublishes(unittest.TestCase):
+    """Where this machine holds the receipt, publish runs even if a success status exists."""
+
+    def run_main(self, desc):
+        pr = {"number": 7, "headRefOid": "b" * 40, "headRefName": "x", "isDraft": False,
+              "statusCheckRollup": [OK]}
+        status = [{"context": AP.CONTEXT, "state": "success", "creator": {"id": 1}, "description": desc}]
+
+        def gh(*args):
+            return status if args[0] == "api" and "statuses" in args[1] else {"id": 1}
+        calls = []
+
+        def fake_run(cmd, cwd=None, timeout=120):
+            calls.append(cmd)
+            return mock.Mock(returncode=0, stdout="PR_RELEASE_GATE_PUBLISHED", stderr="")
+        with mock.patch.object(AP, "gh_json", side_effect=gh), \
+                mock.patch.object(AP, "open_prs", return_value=[pr]), \
+                mock.patch.object(AP, "worktrees", return_value={"b" * 40: ["/wt"]}), \
+                mock.patch.object(AP, "run", fake_run), mock.patch.object(AP, "THREAD_REPOS", []), \
+                mock.patch.object(AP, "write_stalls"), mock.patch.object(AP, "STATE_DIR", Path(tempfile.mkdtemp())):
+            AP.main()
+        return [c for c in calls if "publish" in c]
+
+    def test_unrelated_same_actor_status_still_publishes(self):
+        self.assertEqual(len(self.run_main("unrelated success")), 1)
+
+    def test_published_status_with_holder_is_reverified_not_skipped(self):
+        self.assertEqual(len(self.run_main(GOOD_DESC)), 1)
 
 
 class Pagination(unittest.TestCase):
@@ -123,6 +164,30 @@ class Installer(unittest.TestCase):
         rc, _ = self.run_main(rc=5)
         self.assertEqual(rc, 1)
         self.assertEqual(self.inst.PLIST.read_bytes(), before)
+
+    def test_lookalike_plist_without_our_marker_is_refused(self):
+        lookalike = plistlib.dumps({"Label": self.inst.LABEL,
+                                    "ProgramArguments": ["/usr/bin/python3", "/elsewhere/skills/pr-release-gate/scripts/receipt_autopublish.py"]})
+        self.inst.PLIST.write_bytes(lookalike)
+        rc, calls = self.run_main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.inst.PLIST.read_bytes(), lookalike)
+        self.assertEqual(calls, [])
+
+    def test_replace_failure_reloads_the_previous_job(self):
+        self.run_main()
+        before = self.inst.PLIST.read_bytes()
+        calls = []
+
+        def fake(*args):
+            calls.append(args)
+            return mock.Mock(returncode=0, stderr="")
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(self.inst, "launchctl", fake), \
+                mock.patch.object(sys, "argv", ["x"]), mock.patch.object(self.inst.os, "replace", side_effect=OSError("boom")):
+            rc = self.inst.main()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.inst.PLIST.read_bytes(), before)
+        self.assertEqual([c[0] for c in calls], ["bootout", "bootstrap"])
 
     def test_failed_first_install_leaves_no_plist(self):
         rc, _ = self.run_main(rc=5)

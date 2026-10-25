@@ -171,6 +171,17 @@ class Installer(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(self.inst.PLIST.read_bytes(), before)
 
+    def test_uninstall_without_our_plist_stops_nothing(self):
+        calls = []
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(sys, "argv", ["x", "--uninstall"]), \
+                mock.patch.object(self.inst, "launchctl", lambda *a: calls.append(a)):
+            self.assertEqual(self.inst.main(), 0)
+        self.assertEqual(calls, [])
+
+    def test_first_install_does_not_bootout_a_foreign_loaded_job(self):
+        _, calls = self.run_main()
+        self.assertNotIn("bootout", [c[0] for c in calls])
+
     def test_dangling_symlink_at_the_plist_path_is_preserved(self):
         self.inst.PLIST.symlink_to(Path(self.home.name) / "nowhere")
         rc, calls = self.run_main()

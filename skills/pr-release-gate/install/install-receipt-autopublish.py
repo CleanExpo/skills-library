@@ -55,6 +55,9 @@ def main() -> int:
         return 1
     previous = PLIST.read_bytes() if occupied else None
     if "--uninstall" in sys.argv:
+        if not occupied:
+            print("receipt-autopublish: no plist of ours to remove; nothing done")
+            return 0
         launchctl("bootout", f"{domain}/{LABEL}")
         PLIST.unlink(missing_ok=True)
         print(f"receipt-autopublish: removed {PLIST}")
@@ -80,7 +83,8 @@ def main() -> int:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
-        launchctl("bootout", f"{domain}/{LABEL}")
+        if occupied:  # only ever stop a job whose plist we proved is ours
+            launchctl("bootout", f"{domain}/{LABEL}")
         os.replace(tmp, PLIST)
         cp = launchctl("bootstrap", domain, str(PLIST))
         if cp.returncode:

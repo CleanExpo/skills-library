@@ -73,6 +73,14 @@ if [ -f "$DEST/skills/pr-release-gate/scripts/install_pr_release_gate.py" ]; the
     echo "note: pr-release-gate install skipped (see message above)"
 fi
 
+# Receipt auto-publisher (25/10/2026): posts earned nexus/release-receipt statuses once a PR's
+# other checks are green, so a PR never sits BLOCKED because nobody re-ran `publish`.
+# macOS launchd only; the installer skips elsewhere and refuses to touch a plist it did not write.
+if [ -f "$DEST/skills/pr-release-gate/install/install-receipt-autopublish.py" ]; then
+  python3 "$DEST/skills/pr-release-gate/install/install-receipt-autopublish.py" || \
+    echo "note: receipt-autopublish install skipped (see message above)"
+fi
+
 # Keep-working Stop hook (CLAUDE.md section 7, founder-authorised 15/10/2026): when a
 # session tries to end while the Live Desk still lists open work, it is sent back to work.
 # Marker-gated (~/.claude/state/keep-working.on), capped at 3 blocks in a row, fail-open.

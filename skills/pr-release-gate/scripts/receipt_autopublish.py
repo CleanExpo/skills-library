@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Post earned release receipts the moment a PR's other required checks go green.
+
+WHY (founder, 25/10/2026: "find and fix permanently"): `publish` can only post the
+`nexus/release-receipt` status once every other required check on the head is green, so
+it has to be re-run minutes after the push. When the agent that earned the receipt had
+already moved on, or the PR was opened by an automation instead of `pr-create`, nobody
+re-ran it and the PR sat BLOCKED with everything green (#1247: 9 min, #1251).
+
+This closes that hand-off gap and nothing else. It never issues a receipt, reviews,
+pushes, readies or merges. For each open PR it finds a worktree on THIS machine whose
+HEAD is the PR head and that holds a receipt, then calls `pr_release_gate.py publish`,
+which re-runs the full verification itself and refuses anything not earned. PRs that
+are green but have no receipt on this machine are listed in the stall file so an owner
+is named instead of the PR waiting silently.
+
+Run by launchd every 2 minutes (install/install-receipt-autopublish.py).
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = os.environ.get("RECEIPT_AUTOPUBLISH_REPO", "CleanExpo/Unite-Group")
+CONTEXT = "nexus/release-receipt"
+GATE = Path(__file__).with_name("pr_release_gate.py")
+HOME = Path.home()
+# Every place a Unite-Group checkout or worktree lives on the fleet machines.
+ROOT_GLOBS = [
+    str(HOME / "Unite-Group"),
+    str(HOME / "wt-*"),
+    str(HOME / "Unite-Group/.worktrees/*"),
+    "/Volumes/Mini Mini 2T Storage/worktrees/Unite-Group/*",
+    "/Volumes/Storage Unit/worktrees/Unite-Group/*",
+]
+STATE_DIR = HOME / ".claude/state/receipt-autopublish"
+STALL_FILE = Path(os.environ.get(
+    "RECEIPT_AUTOPUBLISH_STALL_FILE",
+    "/Volumes/Mini Mini 2T Storage/session-handoffs/RECEIPT-STALLS.md"))
+STALL_MINUTES = 5
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def log(msg: str) -> None:
+    print(f"{now().strftime('%Y-%m-%dT%H:%M:%SZ')} {msg}", flush=True)
+
+
+def run(cmd: list[str], cwd: str | None = None, timeout: int = 120) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("GIT_") or k in ("GH_HOST", "GH_REPO"))}
+    return subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout)
+
+
+def gh_json(*args: str):
+    cp = run(["gh", *args])
+    if cp.returncode:
+        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {cp.stderr.strip()[:200]}")
+    return json.loads(cp.stdout)
+
+
+def git(wt: str, *args: str) -> str:
+    cp = run(["git", "-C", wt, *args], timeout=30)
+    return cp.stdout.strip() if cp.returncode == 0 else ""
+
+
+def worktrees() -> dict[str, list[str]]:
+    """Map head SHA -> worktrees on this machine that hold a receipt file."""
+    seen: set[str] = set()
+    for pattern in ROOT_GLOBS:
+        for root in glob.glob(pattern):
+            if not os.path.isdir(root) or not git(root, "rev-parse", "--git-dir"):
+                continue
+            listing = git(root, "worktree", "list", "--porcelain")
+            for line in listing.splitlines():
+                if line.startswith("worktree "):
+                    seen.add(line[len("worktree "):])
+    heads: dict[str, list[str]] = {}
+    for wt in sorted(seen):
+        if not os.path.isdir(wt) or REPO.lower() not in git(wt, "config", "--get", "remote.origin.url").lower():
+            continue
+        receipt = git(wt, "rev-parse", "--git-path", "pr-release-gate.json")
+        if not receipt:
+            continue
+        rpath = receipt if os.path.isabs(receipt) else os.path.join(wt, receipt)
+        if not os.path.isfile(rpath):
+            continue
+        head = git(wt, "rev-parse", "HEAD")
+        if head:
+            heads.setdefault(head, []).append(wt)
+    return heads
+
+
+def has_receipt(sha: str) -> bool:
+    statuses = gh_json("api", f"repos/{REPO}/commits/{sha}/statuses?per_page=100")
+    latest = next((s for s in statuses if s.get("context") == CONTEXT), None)
+    return bool(latest and latest.get("state") == "success")
+
+
+def others_green(pr: dict) -> tuple[bool, datetime | None]:
+    """True when no check on the head is pending or failing; returns the last completion."""
+    last = None
+    for c in pr.get("statusCheckRollup") or []:
+        name = c.get("name") or c.get("context")
+        if name == CONTEXT:
+            continue
+        if c.get("__typename") == "StatusContext" or "state" in c and "conclusion" not in c:
+            state = c.get("state")
+            if state in ("PENDING", "EXPECTED"):
+                return False, None
+            if state in ("FAILURE", "ERROR"):
+                return False, None
+            continue
+        if c.get("status") != "COMPLETED":
+            # A job whose every step finished can still read in_progress; publish's own
+            # policy check decides whether it is required, so do not block on it here.
+            continue
+        if c.get("conclusion") not in ("SUCCESS", "SKIPPED", "NEUTRAL"):
+            return False, None
+        done = c.get("completedAt")
+        if done:
+            t = datetime.fromisoformat(done.replace("Z", "+00:00"))
+            last = t if last is None or t > last else last
+    return True, last
+
+
+def main() -> int:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    prs = gh_json("pr", "list", "--repo", REPO, "--state", "open", "--limit", "50",
+                  "--json", "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
+    heads = worktrees()
+    stalls = []
+    for pr in prs:
+        sha = pr["headRefOid"]
+        if has_receipt(sha):
+            continue
+        green, last = others_green(pr)
+        if not green:
+            continue
+        holders = heads.get(sha, [])
+        if not holders:
+            waited = round((now() - last).total_seconds() / 60) if last else None
+            if waited is None or waited >= STALL_MINUTES:
+                stalls.append((pr, waited))
+            continue
+        for wt in holders:
+            cp = run([sys.executable, str(GATE), "publish", "--repo-path", wt], timeout=600)
+            tail = (cp.stdout + cp.stderr).strip().splitlines()[-1:] or [""]
+            log(f"#{pr['number']} {sha[:8]} publish rc={cp.returncode} wt={wt} :: {tail[0][:240]}")
+            if cp.returncode == 0:
+                break
+        else:
+            stalls.append((pr, None))
+    write_stalls(stalls)
+    return 0
+
+
+def write_stalls(stalls: list) -> None:
+    lines = ["# Release receipt stalls (written by receipt_autopublish.py on "
+             f"{os.uname().nodename}, {now().strftime('%Y-%m-%d %H:%M UTC')})", ""]
+    if not stalls:
+        lines.append("None. Every open PR that is green has its receipt, or is still running checks.")
+    for pr, waited in stalls:
+        lines.append(f"- #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: every other check green"
+                     f"{f' for {waited} min' if waited is not None else ''}, but no receipt for this head on this "
+                     "machine. Owner: the lane that built it runs the gate (review, issue, publish) on this exact head.")
+    try:
+        if STALL_FILE.parent.is_dir():
+            STALL_FILE.write_text("\n".join(lines) + "\n")
+    except OSError as exc:
+        log(f"could not write stall file: {exc}")
+    for pr, waited in stalls:
+        log(f"STALL #{pr['number']} {pr['headRefOid'][:8]} green, no local receipt (waited {waited} min)")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:  # launchd keeps running us; a failed pass must be loud, not silent
+        log(f"ERROR {exc}")
+        sys.exit(1)

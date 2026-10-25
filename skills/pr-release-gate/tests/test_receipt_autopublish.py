@@ -117,6 +117,12 @@ class Pagination(unittest.TestCase):
         with mock.patch.object(AP, "gh_json", side_effect=pages):
             self.assertEqual(AP.unresolved_threads("o/r", 1), 1)
 
+    def test_graphql_errors_with_partial_data_raise(self):
+        partial = {**self.page([], False), "errors": [{"message": "rate limit"}]}
+        with mock.patch.object(AP, "gh_json", return_value=partial):
+            with self.assertRaises(RuntimeError):
+                AP.unresolved_threads("o/r", 1)
+
     def test_malformed_response_raises(self):
         with mock.patch.object(AP, "gh_json", return_value={"data": None}):
             with self.assertRaises(RuntimeError):
@@ -164,6 +170,13 @@ class Installer(unittest.TestCase):
         rc, _ = self.run_main(rc=5)
         self.assertEqual(rc, 1)
         self.assertEqual(self.inst.PLIST.read_bytes(), before)
+
+    def test_dangling_symlink_at_the_plist_path_is_preserved(self):
+        self.inst.PLIST.symlink_to(Path(self.home.name) / "nowhere")
+        rc, calls = self.run_main()
+        self.assertEqual(rc, 1)
+        self.assertTrue(self.inst.PLIST.is_symlink())
+        self.assertEqual(calls, [])
 
     def test_lookalike_plist_without_our_marker_is_refused(self):
         lookalike = plistlib.dumps({"Label": self.inst.LABEL,

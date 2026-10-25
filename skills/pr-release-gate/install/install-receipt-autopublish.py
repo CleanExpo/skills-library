@@ -49,10 +49,11 @@ def main() -> int:
         print("receipt-autopublish: launchd install is macOS only; skipped")
         return 0
     domain = f"gui/{os.getuid()}"
-    previous = PLIST.read_bytes() if PLIST.exists() else None
-    if previous is not None and not is_ours(PLIST):
-        print(f"receipt-autopublish: {PLIST} exists and is not ours; refusing to touch it")
+    occupied = os.path.lexists(PLIST)  # a dangling symlink counts as occupied
+    if occupied and (PLIST.is_symlink() or not PLIST.is_file() or not is_ours(PLIST)):
+        print(f"receipt-autopublish: {PLIST} exists and is not ours (or is a symlink); refusing to touch it")
         return 1
+    previous = PLIST.read_bytes() if occupied else None
     if "--uninstall" in sys.argv:
         launchctl("bootout", f"{domain}/{LABEL}")
         PLIST.unlink(missing_ok=True)

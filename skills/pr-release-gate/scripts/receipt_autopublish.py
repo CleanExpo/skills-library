@@ -228,6 +228,8 @@ def unresolved_threads(repo: str, number: int) -> int:
         if cursor:
             args += ["-f", f"c={cursor}"]
         data = gh_json(*args)
+        if not isinstance(data, dict) or data.get("errors"):
+            raise RuntimeError(f"{repo} #{number}: GraphQL returned errors; thread count unknown")
         try:
             threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]
             nodes, info = threads["nodes"], threads["pageInfo"]

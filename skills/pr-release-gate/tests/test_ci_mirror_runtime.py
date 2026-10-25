@@ -3,6 +3,7 @@
 The replay SKIPs setup steps, so a bare pinned interpreter has none of the job's
 packages. Pi-Dev-Ops pins 3.12 in ci.yml and 3.11 in smoke_test.yml.
 """
+import os
 import sys
 import tempfile
 import unittest
@@ -126,10 +127,6 @@ class DiskFloorTests(unittest.TestCase):
             holder.close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PlaywrightBrowserTests(unittest.TestCase):
     """The replay skips `npx playwright install` and empties HOME, so it must point a
     job at the browsers already on this machine (Pi-Dev-Ops placecards-e2e, 04/10/2026)."""
@@ -239,3 +236,542 @@ class BrowserCopyJobTests(unittest.TestCase):
             log = Path(step["detail"].split("(full output: ")[1].split(")")[0])
             self.assertIn("line-1\n", log.read_text())
             log.unlink()
+
+
+class PinnedBrowserBuildTests(unittest.TestCase):
+    """The candidate's pinned Playwright needs a browser build the host cache may lack
+    (Pi-Dev-Ops placecards-e2e: 1.63.0 needs chromium-1243, the host had 1223/1228/1234;
+    04/10 and 22/10/2026). The mirror runs the workflow's install step as written, through
+    the step shell, aimed at the shared cache, then re-copies the cache into the job HOME.
+    A failed re-copy FAILs naming the environment, never the tests.
+
+    `npx` here is a stand-in that runs the nearest node_modules/.bin tool, as npx does for
+    a local package, so no test reaches the network."""
+
+    INSTALL = {"name": "Install Playwright Chromium", "run": "npx playwright install --with-deps chromium"}
+    E2E = {"name": "e2e", "run": 'test -f "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"'}
+    GOOD = ('echo "$@" > "$PLAYWRIGHT_BROWSERS_PATH/../args"\n'
+            'echo "HOME=$HOME CANARY=${CI_MIRROR_TEST_CANARY:-unset}" > "$PLAYWRIGHT_BROWSERS_PATH/../seen"\n'
+            'mkdir -p "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243"\n'
+            'echo bin > "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"\n')
+    NPX = ('#!/bin/sh\ntool=$1; shift; d=$PWD\n'
+           'while [ "$d" != / ]; do\n'
+           '  [ -x "$d/node_modules/.bin/$tool" ] && exec "$d/node_modules/.bin/$tool" "$@"\n'
+           '  d=$(dirname "$d")\ndone\necho "npx: $tool not found" >&2; exit 127\n')
+
+    def setUp(self):
+        self.stub = Path(tempfile.mkdtemp()) / "playwright"
+        self.bin = Path(tempfile.mkdtemp())
+        (self.bin / "npx").write_text(self.NPX)
+        (self.bin / "npx").chmod(0o755)
+
+    def _run(self, cli_body, steps=None, install_cli=True, root=None, job_env=None):
+        from unittest import mock
+        cache = Path(tempfile.mkdtemp()) / "ms-playwright"
+        (cache / "chromium-1223").mkdir(parents=True)  # the host has an older build only
+        root = root or _git_repo(tempfile.mkdtemp())
+        if cli_body is not None:
+            self.stub.write_text("#!/bin/sh\n" + cli_body)
+            self.stub.chmod(0o755)
+            if install_cli:
+                cli = root / "dashboard" / "node_modules" / ".bin" / "playwright"
+                cli.parent.mkdir(parents=True)
+                cli.write_bytes(self.stub.read_bytes())
+                cli.chmod(0o755)
+        job = {"runs-on": "ubuntu-latest", "defaults": {"run": {"working-directory": "dashboard"}},
+               "steps": steps or [self.INSTALL, self.E2E], **({"env": job_env} if job_env else {})}
+        (root / "dashboard").mkdir(exist_ok=True)
+        results: list = []
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(cache),
+                                          "PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                                          "CI_MIRROR_TEST_CANARY": "planted-not-a-secret"}):
+            os.environ.pop("PLAYWRIGHT_DOWNLOAD_HOST", None)
+            mirror.run_job("w.yml", {}, "e2e", job, root, ctx, [], results)
+        return results, cache, root
+
+    def _statuses(self, res):
+        return [(r["step"], r["status"]) for r in res]
+
+    def _interrupt_at_launch(self, signum, install_handlers):
+        """Send `signum` to this process right after the step's process group is launched,
+        before Popen returns to the mirror, and report whether the installer survived."""
+        import signal, subprocess, time
+        from unittest import mock
+        pidfile = Path(tempfile.mkdtemp()) / "pid"
+        real = subprocess.Popen
+
+        def launch_then_signal(cmd, *a, **k):
+            proc = real(cmd, *a, **k)
+            if k.get("start_new_session"):  # the step's own group, not git and the like
+                for _ in range(200):  # let the installer write its pid first
+                    if pidfile.exists() and pidfile.read_text().strip():
+                        break
+                    time.sleep(0.05)
+                os.kill(os.getpid(), signum)
+            return proc
+        old = mirror.install_signal_handlers() if install_handlers else None
+        try:
+            with mock.patch.object(subprocess, "Popen", launch_then_signal):
+                with self.assertRaises(KeyboardInterrupt):
+                    self._run(f'echo $$ > {pidfile}\nsleep 30\n')
+        finally:
+            if old:
+                mirror.restore_signal_handlers(old)
+        return self._survived(int(pidfile.read_text()))
+
+    def _survived(self, pid):
+        import time
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            time.sleep(0.05)
+        try:
+            os.killpg(os.getpgid(pid), 9)
+        except ProcessLookupError:
+            pass
+        return True
+
+    def test_the_missing_build_is_installed_into_the_shared_cache(self):
+        res, cache, _ = self._run(self.GOOD)
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "PASS"),
+                                               ("e2e", "PASS")], res)
+        self.assertTrue((cache / "chromium-1243" / "chrome").is_file())  # shared, persists
+        # exactly as the workflow says: --with-deps is the CLI's to honour, not ours to drop
+        self.assertEqual((cache.parent / "args").read_text().split(),
+                         ["install", "--with-deps", "chromium"])
+
+    def test_the_install_gets_the_jobs_isolation_not_the_gates_env(self):
+        # review of b8c1cf40, P1: the CLI saw the real HOME and every gate variable
+        res, cache, _ = self._run(self.GOOD)
+        seen = (cache.parent / "seen").read_text()
+        self.assertIn("CANARY=unset", seen)
+        self.assertNotIn(f"HOME={Path.home()} ", seen)
+
+    def test_a_cli_the_jobs_own_npm_ci_creates_is_used(self):
+        # review of b8c1cf40, P1: a fresh checkout gets node_modules from the job's npm ci
+        res, cache, _ = self._run(self.GOOD, install_cli=False, steps=[
+            {"name": "npm ci (stand-in)",
+             "run": f"mkdir -p node_modules/.bin && cp {self.stub} node_modules/.bin/playwright"},
+            self.INSTALL, self.E2E])
+        self.assertEqual([s for _, s in self._statuses(res)], ["PASS", "PASS", "PASS"], res)
+
+    def test_install_deps_is_not_a_browser_install(self):
+        # review of b8c1cf40, P1: `install\b` read install-deps as `install -deps`
+        res, cache, _ = self._run('echo "$@" > "$PLAYWRIGHT_BROWSERS_PATH/../args"\nexit 1\n', steps=[
+            {"name": "deps", "run": "npx playwright install-deps chromium"},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("deps", "SKIP-setup"), ("e2e", "PASS")], res)
+        self.assertFalse((cache.parent / "args").exists())
+
+    def test_an_unparseable_install_line_fails_that_job_only(self):
+        # review of b8c1cf40, P1: shlex ValueError crashed the whole mirror; now the shell
+        # rejects it, as it would on the runner
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "pw", "run": 'npx playwright install "chromium'}, self.E2E])
+        self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
+
+    def test_a_continued_install_line_is_joined_and_installed(self):
+        # review of e8808db1, P0: a trailing backslash before the block's newline
+        res, cache, _ = self._run(self.GOOD, steps=[
+            {"name": "pw", "run": "npx playwright install chromium \\\n"}, self.E2E])
+        self.assertEqual(self._statuses(res), [("pw", "PASS"), ("e2e", "PASS")], res)
+        self.assertEqual((cache.parent / "args").read_text().split(), ["install", "chromium"])
+
+    def test_a_failed_install_fails_the_step_not_the_tests(self):
+        res, _, _ = self._run('echo "download failed: offline" >&2\nexit 1\n')
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "FAIL"),
+                                               ("e2e", "SKIP-filter")], res)
+        self.assertIn("offline", res[0]["detail"])
+
+    def test_no_cli_fails_the_step(self):
+        res, _, _ = self._run(None)
+        self.assertEqual(self._statuses(res)[0], ("Install Playwright Chromium", "FAIL"), res)
+        self.assertIn("not found", res[0]["detail"])
+
+    def test_an_interrupt_during_the_install_reaps_its_process_group(self):
+        # Bugbot on PR 116: the install group was never in ctx.step_groups, so a
+        # KeyboardInterrupt left the downloader running against the shared cache
+        from unittest import mock
+        import subprocess, time
+        pidfile = Path(tempfile.mkdtemp()) / "pid"
+        real_popen, real_communicate = subprocess.Popen, subprocess.Popen.communicate
+        steps = set()
+
+        def launch(cmd, *a, **k):
+            proc = real_popen(cmd, *a, **k)
+            if k.get("start_new_session"):
+                steps.add(proc.pid)
+            return proc
+
+        def interrupt(self_, *a, **k):
+            if self_.pid not in steps:
+                return real_communicate(self_, *a, **k)  # git and the like run normally
+            for _ in range(200):  # let the installer write its pid first
+                if pidfile.exists() and pidfile.read_text().strip():
+                    break
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+        with mock.patch.object(subprocess, "Popen", launch), \
+                mock.patch.object(real_popen, "communicate", interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self._run(f'echo $$ > {pidfile}\nsleep 30\n')
+        self.assertFalse(self._survived(int(pidfile.read_text())),
+                         "install process still running after the interrupt")
+
+    def test_r1_interrupt_at_launch_boundary_reaps_the_group(self):
+        # review of 9affe9a9, P1-INSTALL-INTERRUPT-WINDOW: SIGINT landing after Popen and
+        # before the group was recorded left the downloader running. It must stay pending.
+        import signal
+        self.assertFalse(self._interrupt_at_launch(signal.SIGINT, install_handlers=False),
+                         "installer still running after SIGINT at the launch boundary")
+
+    def test_r2_sighup_at_launch_boundary_reaps_the_group(self):
+        # review of 81956f31, P1-SIGHUP-INSTALL-LAUNCH-WINDOW: main() turns SIGHUP into
+        # KeyboardInterrupt, and SIGHUP was not held across launch and registration
+        import signal
+        self.assertFalse(self._interrupt_at_launch(signal.SIGHUP, install_handlers=True),
+                         "installer still running after SIGHUP at the launch boundary")
+
+    def test_r1_a_compound_install_line_is_refused_not_run(self):
+        # review of 9affe9a9, P1-COMPOUND-SETUP-FALSE-PASS: `... && exit 1` was SKIP-setup
+        # and e2e passed. Superseded by round 1 of 3b63c52b: running a compound line sent
+        # whatever rode along on it to the real shell, so it is refused whole; the install
+        # line must stand alone. Either way a failing tail can never come out as a PASS.
+        tail = Path(tempfile.mkdtemp()) / "tail-ran"
+        for run in ("npx playwright install chromium && exit 1",
+                    f"npx playwright install chromium && echo ok > {tail}"):
+            res, cache, _ = self._run(self.GOOD, steps=[{"name": "pw", "run": run}, self.E2E])
+            self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
+            self.assertIn("plain setup commands", res[0]["detail"])
+            self.assertFalse(tail.exists(), "the tail of the install line ran")
+            self.assertFalse((cache.parent / "args").exists(), "the install CLI started")
+
+    def test_r1_a_cli_symlink_runs_as_the_shell_resolves_it(self):
+        # review of 9affe9a9, P1-EXTERNAL-CLI-SYMLINK: the mirror ran a CLI the workspace
+        # check had not vetted and reported SKIP-setup. The step now runs exactly what the
+        # step's shell resolves, as the runner would, and its status is that program's.
+        outside = Path(tempfile.mkdtemp())
+        marker = outside / "ran"
+        target = outside / "playwright"
+        target.write_text(f"#!/bin/sh\ntouch {marker}\n" + self.GOOD)
+        target.chmod(0o755)
+        root = _git_repo(tempfile.mkdtemp())
+        link = root / "dashboard" / "node_modules" / ".bin" / "playwright"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target)
+        res, _, _ = self._run(None, root=root)
+        self.assertTrue(marker.exists())
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "PASS"),
+                                               ("e2e", "PASS")], res)
+        target.write_text(f"#!/bin/sh\ntouch {marker}\nexit 3\n")
+        res, _, _ = self._run(None, root=root)
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "FAIL"),
+                                               ("e2e", "SKIP-filter")], res)
+
+    def test_r2_a_failing_redirection_fails_the_step(self):
+        # review of 81956f31, P1-PLAYWRIGHT-REDIRECTION-FALSE-PASS: bash fails the
+        # redirection before the CLI starts; the mirror passed it as setup
+        absent = Path(tempfile.mkdtemp()) / "absent" / "marker"
+        res, cache, _ = self._run(self.GOOD, steps=[
+            {"name": "pw", "run": f"npx playwright install chromium > {absent}"}, self.E2E])
+        self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
+        self.assertFalse((cache.parent / "args").exists())  # the CLI never started
+
+    def test_r2_the_step_env_reaches_the_install(self):
+        # review of 81956f31, P1-PLAYWRIGHT-STEP-ENV-OMITTED: step.env was dropped, so a
+        # valid install that needs PLAYWRIGHT_DOWNLOAD_HOST failed
+        body = ('[ "$PLAYWRIGHT_DOWNLOAD_HOST" = https://mirror.example ] || '
+                '{ echo missing-host; exit 17; }\n' + self.GOOD)
+        res, cache, _ = self._run(body, steps=[
+            dict(self.INSTALL, env={"PLAYWRIGHT_DOWNLOAD_HOST": "https://mirror.example"}),
+            self.E2E])
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "PASS"),
+                                               ("e2e", "PASS")], res)
+        self.assertTrue((cache / "chromium-1243" / "chrome").is_file())
+
+    def test_a_step_level_browsers_path_wins_over_the_shared_cache(self):
+        # GitHub step precedence: a step's own PLAYWRIGHT_BROWSERS_PATH is where it installs
+        mine = Path(tempfile.mkdtemp()) / "mine"
+        res, cache, _ = self._run(self.GOOD, steps=[
+            dict(self.INSTALL, env={"PLAYWRIGHT_BROWSERS_PATH": str(mine)}),
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res)[0], ("Install Playwright Chromium", "PASS"), res)
+        self.assertTrue((mine / "chromium-1243" / "chrome").is_file())
+        self.assertFalse((cache / "chromium-1243").exists())
+
+    def test_rv_a_compound_setup_line_that_is_not_an_install_runs(self):
+        # review of 9b530f3d, P1: dropping 81956f31's refusal re-opened the round-1 shape
+        # for setup lines that install no browsers: only the start of a line was checked,
+        # so `install-deps && exit 1` was SKIP-setup and the job passed
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "deps", "run": "npx playwright install-deps && exit 1"},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("deps", "FAIL"), ("e2e", "SKIP-filter")], res)
+        absent = Path(tempfile.mkdtemp()) / "absent" / "x"
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "say", "run": f"echo hi > {absent}"}, {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("say", "FAIL"), ("e2e", "SKIP-filter")], res)
+
+    def test_rv_a_plain_setup_step_is_still_skipped(self):
+        # the positive control for the test above: nothing but setup commands still skips
+        res, cache, _ = self._run('echo "$@" > "$PLAYWRIGHT_BROWSERS_PATH/../args"\nexit 1\n', steps=[
+            {"name": "deps", "run": "npx playwright install-deps chromium\necho ready\ncd ."},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("deps", "SKIP-setup"), ("e2e", "PASS")], res)
+        self.assertFalse((cache.parent / "args").exists())
+
+    def test_rv_a_mistyped_install_is_not_skipped(self):
+        # review of 9b530f3d, P3: `installl` matched the setup prefix and was skipped
+        res, _, _ = self._run('[ "$1" = install ] || { echo "unknown command $1"; exit 1; }\n' + self.GOOD,
+                              steps=[{"name": "pw", "run": "npx playwright installl chromium"},
+                                     {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
+
+    def test_rv_a_workflow_browsers_path_is_kept_and_not_recopied(self):
+        # review of 9b530f3d: the guard keeping a workflow's own path was untested, and the
+        # host cache was re-copied (and could FAIL the step) for a job that never reads it
+        from unittest import mock
+        mine = Path(tempfile.mkdtemp()) / "mine"
+        with mock.patch.object(mirror, "refresh_browser_copy") as refresh:
+            res, cache, _ = self._run(self.GOOD, job_env={"PLAYWRIGHT_BROWSERS_PATH": str(mine)})
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "PASS"),
+                                               ("e2e", "PASS")], res)
+        self.assertTrue((mine / "chromium-1243" / "chrome").is_file())
+        self.assertFalse((cache / "chromium-1243").exists())
+        refresh.assert_not_called()
+
+    def test_rv_sigterm_at_launch_boundary_reaps_the_group(self):
+        # review of 9b530f3d: SIGTERM was in the held set but no launch-window test held it
+        import signal
+        self.assertFalse(self._interrupt_at_launch(signal.SIGTERM, install_handlers=True),
+                         "installer still running after SIGTERM at the launch boundary")
+
+    def _stub(self, name, body):
+        (self.bin / name).write_text("#!/bin/sh\n" + body)
+        (self.bin / name).chmod(0o755)
+
+    def test_rr_a_hash_glued_to_a_word_hides_nothing(self):
+        # re-review of 728c302e, P1: shlex starts a comment at `#` inside a word, bash
+        # does not, so `echo ready#&& exit 1` was SKIP-setup while bash exits 1
+        for run in ("echo ready#&& exit 1", "echo hi\x1c#; exit 1",
+                    "echo a#'\necho ';exit 1;'\necho b#'"):
+            res, _, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run},
+                                                   {"name": "e2e", "run": "true"}])
+            self.assertEqual(self._statuses(res), [("s", "FAIL"), ("e2e", "SKIP-filter")], (run, res))
+
+    def test_rr_a_hyphenated_npm_command_is_not_setup(self):
+        # re-review of 728c302e, P1: `npm install-test` runs the tests after installing
+        log = Path(tempfile.mkdtemp()) / "npm.log"
+        self._stub("npm", f'echo "$@" >> {log}\nexit 1\n')
+        res, _, _ = self._run(self.GOOD, steps=[{"name": "it", "run": "npm install-test"},
+                                               {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("it", "FAIL"), ("e2e", "SKIP-filter")], res)
+        self.assertIn("cannot run locally", res[0]["detail"])  # refused, not skipped or run
+        self.assertFalse(log.exists())
+
+    def test_rr_a_cd_into_a_missing_directory_is_not_skipped(self):
+        # re-review of 728c302e, P3: bash fails `cd missing`; skipping it dropped that
+        res, _, _ = self._run(self.GOOD, steps=[{"name": "cd", "run": "cd does-not-exist"},
+                                               {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("cd", "FAIL"), ("e2e", "SKIP-filter")], res)
+
+    def test_rr_expansion_and_split_quotes_are_not_skipped(self):
+        # re-review of 728c302e, P3: these guards survived mutation
+        # each case holds only the construct under test, and must be refused, not skipped
+        d = Path(tempfile.mkdtemp())
+        for run in (f"echo $(touch {d}/a)", f"echo `touch {d}/b`", 'echo "a\necho b"'):
+            res, _, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run}])
+            self.assertEqual(self._statuses(res), [("s", "FAIL")], (run, res))
+            self.assertIn("cannot run locally", res[0]["detail"])
+        self.assertEqual(list(d.iterdir()), [])  # nothing ran on this machine
+
+    def test_rr_a_compound_python_install_never_touches_the_host_interpreter(self):
+        # re-review of 728c302e, P2: with no job venv a compound pip line ran on the host
+        log = Path(tempfile.mkdtemp()) / "pip.log"
+        self._stub("pip", f'echo "$@" >> {log}\n')
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "deps", "run": "pip install --upgrade pip && pip install -r requirements.txt"},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("deps", "FAIL"), ("e2e", "SKIP-filter")], res)
+        self.assertIn("cannot run locally", res[0]["detail"])
+        self.assertFalse(log.exists(), "pip ran against the host")
+
+    def test_rr_a_quoted_version_pin_is_still_plain_setup(self):
+        # positive control: this repo's own `pip install 'PyYAML==6.0.2'` form still skips
+        log = Path(tempfile.mkdtemp()) / "pip.log"
+        self._stub("pip", f'echo "$@" >> {log}\n')
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "deps", "run": "python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' \"pytest>=8\""},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("deps", "SKIP-setup"), ("e2e", "PASS")], res)
+
+    def test_rr_a_step_level_browsers_path_skips_the_recopy(self):
+        # re-review of 728c302e, P3: the step-env clause of the re-copy gate was untested
+        from unittest import mock
+        mine = Path(tempfile.mkdtemp()) / "mine"
+        with mock.patch.object(mirror, "refresh_browser_copy") as refresh:
+            res, _, _ = self._run(self.GOOD, steps=[
+                dict(self.INSTALL, env={"PLAYWRIGHT_BROWSERS_PATH": str(mine)}),
+                {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res)[0], ("Install Playwright Chromium", "PASS"), res)
+        refresh.assert_not_called()
+
+    def test_r4_invalid_set_and_cd_lines_are_not_skipped(self):
+        # review of 597140af, P1: `set -q` (invalid option) and `cd . .` (too many
+        # arguments) fail under bash -e, and were skipped as plain setup
+        for run in ("set -q", "cd . ."):
+            res, _, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run},
+                                                   {"name": "e2e", "run": "true"}])
+            self.assertEqual(self._statuses(res), [("s", "FAIL"), ("e2e", "SKIP-filter")], (run, res))
+
+    def test_r4_common_python_setup_lines_are_still_skipped(self):
+        # review of 597140af, P2: these were SKIP on main and became false FAILs
+        log = Path(tempfile.mkdtemp()) / "pip.log"
+        self._stub("pip", f'echo "$@" >> {log}\n')
+        for run in ('pip install -e ".[dev]"', "pip install -r requirements.txt  # deps",
+                    'cd "."\npip install -r requirements.txt'):
+            res, _, _ = self._run(self.GOOD, steps=[{"name": "deps", "run": run},
+                                                   {"name": "e2e", "run": "true"}])
+            self.assertEqual(self._statuses(res), [("deps", "SKIP-setup"), ("e2e", "PASS")], (run, res))
+        self.assertFalse(log.exists(), "pip ran against the host")
+
+    def test_r4_a_compound_project_installer_is_refused_not_skipped(self):
+        # review of 597140af: `uv sync && uv run pytest` was skipped on main, hiding the
+        # tests. It is refused (not run on this machine, review of 137d94a3) and never skipped.
+        log = Path(tempfile.mkdtemp()) / "uv.log"
+        self._stub("uv", f'echo "$@" >> {log}\n')
+        res, _, _ = self._run(self.GOOD, steps=[{"name": "deps", "run": "uv sync && uv run pytest"}])
+        self.assertEqual(self._statuses(res), [("deps", "FAIL")], res)
+        self.assertIn("cannot run locally", res[0]["detail"])
+        self.assertFalse(log.exists())
+
+    def test_r4_a_setup_step_in_another_shell_is_not_skipped(self):
+        # review of 597140af, P3: `echo hi` under `shell: python` fails on GitHub
+        res, _, _ = self._run(self.GOOD, steps=[{"name": "s", "shell": "python", "run": "echo hi"}])
+        self.assertEqual(self._statuses(res), [("s", "FAIL")], res)
+
+    def test_r5_a_compound_host_global_setup_is_refused_not_run(self):
+        # review of 137d94a3, P1: running a non-plain setup step changed this machine
+        log = Path(tempfile.mkdtemp()) / "calls.log"
+        self._stub("corepack", f'echo corepack "$@" >> {log}\n')
+        self._stub("npm", f'echo npm "$@" >> {log}\n')
+        for run in ("corepack enable && corepack prepare pnpm@9 --activate",
+                    "npm install -g pnpm@9 && pnpm --version"):
+            res, _, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run},
+                                                   {"name": "e2e", "run": "true"}])
+            self.assertEqual(self._statuses(res), [("s", "FAIL"), ("e2e", "SKIP-filter")], (run, res))
+            self.assertIn("cannot run locally", res[0]["detail"])
+        self.assertFalse(log.exists(), "a host-global installer ran")
+
+    def test_r5_python_extras_and_expression_pins_are_plain(self):
+        # review of 137d94a3, P2: main skipped these; they became false FAILs
+        log = Path(tempfile.mkdtemp()) / "pip.log"
+        self._stub("pip", f'echo "$@" >> {log}\n')
+        for run in ("pip install -e .[dev]", "pip install .[test,lint]",
+                    'pip install "pkg==${{ github.sha }}"'):
+            res, _, _ = self._run(self.GOOD, steps=[{"name": "deps", "run": run},
+                                                   {"name": "e2e", "run": "true"}])
+            self.assertEqual(self._statuses(res), [("deps", "SKIP-setup"), ("e2e", "PASS")], (run, res))
+        self.assertFalse(log.exists())
+
+    def test_r5_an_unsearchable_directory_does_not_crash_the_mirror(self):
+        # review of 137d94a3, P1: is_dir() raised PermissionError, which only Unrunnable
+        # was caught for, and the whole mirror died with no result
+        root = _git_repo(tempfile.mkdtemp())
+        locked = root / "dashboard" / "locked"
+        (locked / "sub").mkdir(parents=True)
+        locked.chmod(0)
+        try:
+            res, _, _ = self._run(self.GOOD, root=root, steps=[{"name": "s", "run": "cd locked/sub"}])
+        finally:
+            locked.chmod(0o755)
+        self.assertEqual(len(res), 1, res)
+        self.assertEqual(res[0]["status"], "FAIL", res)
+
+    def test_a_failed_recopy_after_install_fails_as_the_environment(self):
+        # Bugbot on PR 116: refresh dropped the copy, the re-clone failed, the step still
+        # returned success and the e2e steps died as test failures
+        from unittest import mock
+        with mock.patch.object(mirror, "clone_browsers", return_value=None):
+            res, _, _ = self._run(self.GOOD)
+        self.assertEqual(res[0]["step"], "Install Playwright Chromium")
+        self.assertEqual(res[0]["status"], "FAIL", res)
+        self.assertIn("environment: re-copying the Playwright browsers", res[0]["detail"])
+
+    # Round-1 review of 3b63c52b (Codex, 26/10/2026): three P1s, each a way a setup step
+    # reached the real shell, or was skipped, without the allowlist having read all of it.
+
+    def test_r6_p1_1_install_text_in_an_echo_or_comment_is_not_a_browser_install(self):
+        # `echo playwright install; <anything>` matched BROWSER_INSTALL and ran for real
+        marker = Path(tempfile.mkdtemp()) / "ran"
+        for run in (f"echo playwright install; touch {marker}",
+                    f"npm ci # playwright install\ntouch {marker}",
+                    f"echo playwright install && touch {marker}"):
+            res, cache, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run},
+                                                       {"name": "e2e", "run": "true"}])
+            self.assertEqual(self._statuses(res), [("s", "FAIL"), ("e2e", "SKIP-filter")], (run, res))
+            self.assertFalse(marker.exists(), f"ran for real: {run!r}")
+            self.assertFalse((cache.parent / "args").exists())
+
+    def test_r6_p1_1_plain_echo_or_comment_of_the_words_is_skipped_not_run(self):
+        # positive control: with nothing riding along, the words are text, the step is
+        # plain setup, and it is skipped (the CLI never starts)
+        for run in ("echo playwright install", "npm ci # playwright install"):
+            res, cache, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run},
+                                                       {"name": "e2e", "run": "true"}])
+            self.assertEqual(self._statuses(res), [("s", "SKIP-setup"), ("e2e", "PASS")], (run, res))
+            self.assertFalse((cache.parent / "args").exists(), run)
+
+    def test_r6_p1_1_a_compound_real_install_is_refused_not_run(self):
+        marker = Path(tempfile.mkdtemp()) / "ran"
+        res, cache, _ = self._run(self.GOOD, steps=[
+            {"name": "pw", "run": f"npx playwright install chromium && touch {marker}"},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
+        self.assertFalse(marker.exists())
+        self.assertFalse((cache.parent / "args").exists())
+
+    def test_r6_p1_2_install_text_with_no_node_modules_does_not_reach_the_shell(self):
+        # needs_install saw `npm install` inside an echo, found no node_modules, and ran the
+        # whole line through the real shell
+        marker = Path(tempfile.mkdtemp()) / "ran"
+        for run in (f"echo npm install && touch {marker}", f"echo npm ci; touch {marker}"):
+            res, _, root = self._run(self.GOOD, steps=[
+                {"name": "s", "run": run, "working-directory": "."}, {"name": "e2e", "run": "true"}])
+            self.assertFalse((root / "node_modules").exists())
+            self.assertEqual(self._statuses(res), [("s", "FAIL"), ("e2e", "SKIP-filter")], (run, res))
+            self.assertIn("plain setup commands", res[0]["detail"])
+            self.assertFalse(marker.exists(), f"ran for real: {run!r}")
+
+    def test_r6_p1_2_a_plain_install_with_no_node_modules_still_runs(self):
+        # positive control: the install the mirror exists to run is not refused
+        log = Path(tempfile.mkdtemp()) / "npm.log"
+        self._stub("npm", f'echo "$@" >> {log}\n')
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "i", "run": "npm ci --ignore-scripts", "working-directory": "."},
+            {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("i", "PASS"), ("e2e", "PASS")], res)
+        self.assertEqual(log.read_text().strip(), "ci --ignore-scripts")
+
+    def test_r6_p1_3_an_earlier_missing_cd_is_not_hidden_by_a_later_good_one(self):
+        # only the last cd was checked: `cd missing` then `cd /real` ended somewhere that
+        # exists, so the step was skipped while bash fails at the first line
+        real = tempfile.mkdtemp()
+        res, _, _ = self._run(self.GOOD, steps=[
+            {"name": "cd", "run": f"cd does-not-exist\ncd {real}"}, {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("cd", "FAIL"), ("e2e", "SKIP-filter")], res)
+
+    def test_r6_p1_3_a_chain_of_existing_directories_is_still_skipped(self):
+        # positive control
+        root = _git_repo(tempfile.mkdtemp())
+        (root / "dashboard" / "a" / "b").mkdir(parents=True)
+        res, _, _ = self._run(self.GOOD, root=root, steps=[
+            {"name": "cd", "run": "cd a\ncd b"}, {"name": "e2e", "run": "true"}])
+        self.assertEqual(self._statuses(res), [("cd", "SKIP-setup"), ("e2e", "PASS")], res)
+
+
+if __name__ == "__main__":
+    unittest.main()

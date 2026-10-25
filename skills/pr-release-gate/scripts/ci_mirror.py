@@ -534,6 +534,65 @@ def is_setup(step: dict) -> bool:
     return bool(lines) and all(SETUP_LINE.match(ln) for ln in lines)
 
 
+# A skipped setup line must match this whole, so nothing can ride along on it: a setup
+# command ending at a word break, then words of plain characters or simply quoted ones
+# (version pins such as 'PyYAML==6.0.2'). No operator, redirection, `$`, backtick,
+# backslash, glob, brace or `#`, quoted or not. An allowlist, because each tokeniser
+# tried (regex, then shlex) disagreed with bash somewhere (reviews of 9b530f3d, 728c302e).
+_PLAIN_WORD = r"""(?:[\w./@=:,+%~^-]|\[[\w,-]+\]|'[\w./@=:,+%~^<>!*\[\] -]*'|"[\w./@=:,+%~^<>!*\[\] -]*")+"""
+PLAIN_SETUP_LINE = re.compile(
+    r"(?:(?:npm (?:ci|install)|pnpm (?:install|i)|yarn(?: install)?|corepack enable|"
+    r"(?:python3? -m )?pip3? install|uv (?:sync|pip install)|"
+    rf"(?:npx|pnpm exec) playwright install(?:-deps)?|echo)(?:[ \t]+{_PLAIN_WORD})*"
+    rf"|cd[ \t]+{_PLAIN_WORD}|set -[abefhkmnptuvx]+)"  # one cd target; real set options only
+    r"(?:[ \t]+#.*)?[ \t]*",  # a comment, which bash starts only at the start of a word
+    re.ASCII)
+
+
+def plain_setup(step: dict, ctx: "Ctx | None" = None) -> bool:
+    """True when every line is a whole setup command and nothing else, so skipping the
+    step drops nothing. SETUP_LINE checks only how a line starts: `install-deps && exit 1`
+    passed as setup, and a job whose step fails on GitHub came out PASS (review of
+    9b530f3d). Read after `${{ }}` substitution, as bash sees it."""
+    run = str(step.get("run", ""))
+    if ctx is not None:
+        try:
+            run = ctx.sub(run)
+        except Unrunnable:
+            pass  # the raw `${{` then fails the allowlist
+    lines = logical_lines(run)
+    if lines is None:
+        return False
+    for ln in lines:
+        if ln and not ln.startswith("#") and not PLAIN_SETUP_LINE.fullmatch(ln):
+            return False
+    return is_setup(step)
+
+
+def logical_lines(run: str) -> list[str] | None:
+    """The lines bash reads, stripped, with a trailing-backslash continuation joined. None
+    when the text holds a line break bash would not also see, or a continuation that a
+    comment could swallow (bash ends a comment at the newline, a join would not)."""
+    if re.search(r"[^\x20-\x7e\n\t]", run):
+        return None
+    out: list[str] = []
+    pending = ""
+    for raw in run.split("\n"):
+        ln = raw.strip(" \t")
+        if pending:
+            ln = pending + " " + ln
+            pending = ""
+        if ln.endswith("\\"):
+            if "#" in ln or "\\" in ln[:-1]:
+                return None  # a comment may hide the join, or the backslash is not a lone one
+            pending = ln[:-1].rstrip(" \t")
+            continue
+        out.append(ln)
+    if pending:
+        out.append(pending)
+    return out
+
+
 def repo_slug(root: Path) -> str:
     try:
         url = git(root, "remote", "get-url", "origin")
@@ -561,18 +620,37 @@ NODE_INSTALL = re.compile(r"\b(npm (ci|install)|pnpm (install|i)\b|yarn( install
 # Any step that installs Python packages. Broad on purpose: a job's venv is fresh, so a
 # missed form leaves a package out and the job fails, as on a runner, never passes on a leftover.
 PYTHON_INSTALL = re.compile(r"\b(?:pip[\d.]*|uv|poetry|pdm|pipenv)\b")
+# pip itself: with no venv it installs into this machine's Python (uv/poetry/pdm use a
+# project venv).
+HOST_PIP = re.compile(r"\bpip[\d.]*\s+install\b")
 
 
-def step_dir(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> Path:
-    """The directory a run step works in: its working-directory default, then any `cd`."""
+def step_dirs(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> list[Path]:
+    """Every directory a run step works in, in order: its working-directory default, then
+    each `cd`. All of them, because bash fails at the first one that is missing, whatever
+    a later absolute `cd` reaches (review of 3b63c52b: only the last was checked)."""
     wd = step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     target = root / ctx.sub(wd) if wd else root
+    dirs = [target]
     for line in str(step.get("run", "")).splitlines():
         m = re.match(r"\s*cd\s+(\S+)", line)
         if m:
-            target = target / m.group(1)
-    return target
+            target = target / re.sub(r"""^(['"])(.*)\1$""", r"\2", m.group(1))
+            dirs.append(target)
+    return dirs
+
+
+def step_dir(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> Path:
+    """The directory a run step ends up in."""
+    return step_dirs(step, job, wf, root, ctx)[-1]
+
+
+def dir_exists(path: Path) -> bool:
+    try:  # a directory an earlier step made unsearchable raises; it is not usable either
+        return path.is_dir()
+    except OSError:
+        return False
 
 
 def needs_install(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool:
@@ -584,7 +662,7 @@ def needs_install(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bo
         return True
     if not NODE_INSTALL.search(run):
         return False
-    return not (step_dir(step, job, wf, root, ctx) / "node_modules").is_dir()
+    return not dir_exists(step_dir(step, job, wf, root, ctx) / "node_modules")
 
 
 def find_python(need: str, env: dict) -> str | None:
@@ -825,6 +903,60 @@ def job_uses_playwright(job: dict) -> bool:
     return any("playwright" in str(step.get("run") or "") for step in job.get("steps") or [])
 
 
+# A setup step that installs Playwright browsers. Only decides whether the step RUNS rather
+# than being skipped; the step itself goes through run_step exactly as the workflow wrote
+# it. Every attempt to parse the line and replay part of it opened a hole (reviews of
+# 9affe9a9 and 81956f31: a dropped `&& exit 1` tail, a failing redirection, a dropped
+# step env). `install-deps` installs OS packages, not browsers, and stays skipped.
+# It must START a line (as the command, not text after `echo` or `#`), and the whole step
+# must be plain setup, so nothing rides along on a line that goes to the real shell
+# (review of 3b63c52b: `echo playwright install; ...` ran for real).
+BROWSER_INSTALL = re.compile(r"(?:npx|pnpm exec)\s+playwright\s+install(?![\w-])")
+
+
+def installs_browsers(step: dict, ctx: "Ctx | None" = None) -> bool:
+    if step.get("uses") or not is_setup(step) or not plain_setup(step, ctx):
+        return False
+    return any(BROWSER_INSTALL.match(ln) for ln in logical_lines(str(step.get("run") or "")) or [])
+
+
+def host_browser_cache(environ: dict, home: Path, platform: str) -> str:
+    return environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
+        home / ("Library/Caches" if platform == "darwin" else ".cache") / "ms-playwright")
+
+
+def browser_install_env(ctx: Ctx, job_env: dict) -> dict:
+    """Aim a browser-install step at this machine's shared cache, so the build the
+    candidate pins persists across runs (Pi-Dev-Ops placecards-e2e pinned 1.63.0,
+    chromium-1243, the host had 1223/1228/1234; 04/10 and 22/10/2026). Only when the
+    browsers path is the mirror's own copy or unset: a workflow's own value is kept, and a
+    step's own `env:` still wins in run_step."""
+    if job_env.get("PLAYWRIGHT_BROWSERS_PATH") not in (None, getattr(ctx, "browser_copy", None)):
+        return {}
+    return {"PLAYWRIGHT_BROWSERS_PATH": host_browser_cache(dict(os.environ), Path.home(), sys.platform)}
+
+
+def refresh_browser_copy(ctx: Ctx, job_env: dict) -> str | None:
+    """Re-copy the shared cache into the job's HOME after an install changed it. Returns a
+    problem when the re-copy fails: the job would have no browser, and that is the
+    environment's fault, not a test failure. The copy is always <job HOME>/ms-playwright,
+    so the old one must go first; a failure here is reported, never swallowed."""
+    old = getattr(ctx, "browser_copy", None)
+    drop_copy(old)
+    browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform)
+    home = getattr(ctx, "job_home", None)
+    ctx.browser_copy = clone_browsers(browsers, home, sys.platform) if browsers and home else None
+    if job_env.get("PLAYWRIGHT_BROWSERS_PATH") in (None, old):
+        if ctx.browser_copy:
+            job_env["PLAYWRIGHT_BROWSERS_PATH"] = ctx.browser_copy
+        else:
+            job_env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+    if browsers and home and not ctx.browser_copy:
+        return ("environment: re-copying the Playwright browsers into the job HOME failed "
+                "after the install, so the job has no browser")
+    return None
+
+
 def clone_browsers(src: str, home: str, platform: str) -> str | None:
     """Copy the browsers INTO the job's empty HOME and return that copy's path, or None.
 
@@ -996,16 +1128,21 @@ def read_kv_file(path: Path) -> dict[str, str]:
     return out
 
 
+def step_shell(step: dict, job: dict, wf: dict) -> str | None:
+    return step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell") or \
+        ((wf.get("defaults") or {}).get("run") or {}).get("shell")
+
+
 def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dict,
-             files: dict[str, Path], timeout_s: int) -> tuple[str, str]:
+             files: dict[str, Path], timeout_s: int,
+             extra_env: dict | None = None) -> tuple[str, str]:
     step_env = {k: ctx.sub(v) for k, v in (step.get("env") or {}).items()}
-    env = {**job_env, **step_env}
+    env = {**job_env, **(extra_env or {}), **step_env}
     wd = step.get("working-directory") or ((job.get("defaults") or {}).get("run") or {}).get(
         "working-directory") or ((wf.get("defaults") or {}).get("run") or {}).get("working-directory")
     cwd = root / ctx.sub(wd) if wd else root
     script = ctx.sub(step["run"])
-    shell = step.get("shell") or ((job.get("defaults") or {}).get("run") or {}).get("shell") or \
-        ((wf.get("defaults") or {}).get("run") or {}).get("shell")
+    shell = step_shell(step, job, wf)
     pwsh = shell in ("pwsh", "powershell")
     if pwsh:
         # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
@@ -1024,12 +1161,13 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         # reaped when the job ends. On GitHub each job's machine is discarded; here the
         # next job shares this one (CCW-CRM 06/10/2026: security's dev server outlived
         # its job and Next refused to start smoke-erp's in the same folder).
-        # SIGINT/SIGTERM are held from launch until the group is recorded, so an interrupt
-        # cannot land in between and leave a group nobody reaps; the child gets the
-        # original mask back before exec. It also gets SIGINT at its default, as a runner
-        # step does: a mirror launched with `nohup ... &` inherits SIGINT ignored, which
+        # SIGINT/SIGTERM/SIGHUP (all three end the run, install_signal_handlers) are held
+        # from launch until the group is recorded, so an interrupt cannot land in between
+        # and leave a group nobody reaps (review of 81956f31: SIGHUP was not held); the
+        # child gets the original mask back before exec. It also gets SIGINT at its
+        # default, as a runner step does: a mirror launched with `nohup ... &` inherits SIGINT ignored, which
         # survives exec, and a step's own Ctrl-C tests then fail (Pi-Dev-Ops, 22/10/2026).
-        held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM})
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
 
         def child_signals() -> None:
             signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -1242,9 +1380,10 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     try:
         ctx.matrix = first_matrix(job, ctx)
         env = base_env(root, ctx, files)
+        ctx.job_home = env["HOME"]
         browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform) if job_uses_playwright(job) else None
         copy = clone_browsers(browsers, env["HOME"], sys.platform) if browsers else None
-        browser_copy = copy
+        browser_copy = ctx.browser_copy = copy
         if copy:
             env["PLAYWRIGHT_BROWSERS_PATH"] = copy
         ctx.env = env
@@ -1268,7 +1407,7 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
             record("*", "FAIL", f"could not stop process group(s) {left} that this job's "
                                 "steps started; they are still running")
         stop_services(services)
-        drop_copy(browser_copy)
+        drop_copy(ctx.browser_copy)
 
 
 def _group_alive(pgid: int) -> bool:
@@ -1345,10 +1484,42 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
-            elif is_setup(step) and not needs_install(step, job, wf, root, ctx):
+            elif is_setup(step) and not installs_browsers(step, ctx) \
+                    and not needs_install(step, job, wf, root, ctx):
+                # Skipped only when skipping drops nothing. Otherwise refused, never run:
+                # setup runs on this shared machine, not a fresh runner (review of
+                # 137d94a3: `corepack enable && ...`, `npm install -g ... && ...`).
+                if not (plain_setup(step, ctx) and step_shell(step, job, wf) in (None, "bash")
+                        and all(dir_exists(d) for d in step_dirs(step, job, wf, root, ctx))):
+                    raise Unrunnable("this setup step is more than plain setup commands, or runs "
+                                     "in another shell or a missing directory; the mirror "
+                                     "skips setup, and running it could change this machine. "
+                                     "Split it so the setup line stands alone, or exempt it")
                 record_step(name, "SKIP-setup")
             else:
-                status, detail = run_step(step, job, wf, root, ctx, env, files, timeout_s)
+                if is_setup(step) and not installs_browsers(step, ctx) and not plain_setup(step, ctx):
+                    # An install that has to run (no node_modules, or a job venv) still
+                    # runs only as whole plain setup commands. needs_install and
+                    # BROWSER_INSTALL search for words anywhere in the text, so
+                    # `echo npm install && ...` would otherwise reach the real shell
+                    # (review of 3b63c52b).
+                    raise Unrunnable("this setup step is more than plain setup commands, so "
+                                     "running it could do more than install. Split the install "
+                                     "line so it stands alone, or exempt it")
+                if is_setup(step) and ctx.python_venv is None and HOST_PIP.search(str(step["run"])):
+                    raise Unrunnable("this setup step runs pip with no job venv (setup-python), "
+                                     "so it would install into this machine's Python. Split it "
+                                     "or exempt it")
+                shared = browser_install_env(ctx, env) if installs_browsers(step, ctx) else {}
+                status, detail = run_step(step, job, wf, root, ctx, env, files, timeout_s, shared)
+                if shared and "PLAYWRIGHT_BROWSERS_PATH" not in (step.get("env") or {}) \
+                        and status == "PASS":
+                    # the shared cache changed under the job's copy; a failed re-copy is
+                    # the machine's fault, not the tests'. Not when the browsers went to
+                    # a path the workflow or step chose: the job never reads the copy.
+                    problem = refresh_browser_copy(ctx, env)
+                    if problem:
+                        status, detail = "FAIL", problem
                 record_step(name, status, detail, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
                     subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"], cwd=root,

@@ -72,6 +72,15 @@ def git(wt: str, *args: str) -> str:
     return cp.stdout.strip() if cp.returncode == 0 else ""
 
 
+REMOTE_URL = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
+
+
+def same_repo(url: str, repo: str) -> bool:
+    """True only when the remote URL names exactly owner/repo (not a fork or lookalike)."""
+    m = REMOTE_URL.search(url.strip())
+    return bool(m) and f"{m.group(1)}/{m.group(2)}".lower() == repo.lower()
+
+
 def worktrees() -> dict[str, list[str]]:
     """Map head SHA -> worktrees on this machine that hold a receipt file."""
     seen: set[str] = set()
@@ -85,7 +94,7 @@ def worktrees() -> dict[str, list[str]]:
                     seen.add(line[len("worktree "):])
     heads: dict[str, list[str]] = {}
     for wt in sorted(seen):
-        if not os.path.isdir(wt) or REPO.lower() not in git(wt, "config", "--get", "remote.origin.url").lower():
+        if not os.path.isdir(wt) or not same_repo(git(wt, "config", "--get", "remote.origin.url"), REPO):
             continue
         receipt = git(wt, "rev-parse", "--git-path", "pr-release-gate.json")
         if not receipt:
@@ -235,10 +244,16 @@ def unresolved_threads(repo: str, number: int) -> int:
             nodes, info = threads["nodes"], threads["pageInfo"]
         except (KeyError, TypeError) as exc:
             raise RuntimeError(f"{repo} #{number}: malformed reviewThreads response") from exc
+        if (not isinstance(nodes, list) or not isinstance(info, dict)
+                or not isinstance(info.get("hasNextPage"), bool)
+                or any(not isinstance(n, dict) or not isinstance(n.get("isResolved"), bool) for n in nodes)):
+            raise RuntimeError(f"{repo} #{number}: malformed reviewThreads page")
         open_count += sum(1 for n in nodes if not n["isResolved"])
         if not info["hasNextPage"]:
             return open_count
-        cursor = info["endCursor"]
+        cursor = info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor:
+            raise RuntimeError(f"{repo} #{number}: reviewThreads has a next page but no cursor")
     raise RuntimeError(f"{repo} #{number}: reviewThreads pagination did not finish")
 
 

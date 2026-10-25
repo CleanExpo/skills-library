@@ -44,6 +44,14 @@ def launchctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["launchctl", *args], capture_output=True, text=True)
 
 
+def stop_job(domain: str) -> bool:
+    """Unload our job. A bootout that fails while the job is still loaded is a failure;
+    one that fails because nothing was loaded is fine."""
+    if launchctl("bootout", f"{domain}/{LABEL}").returncode == 0:
+        return True
+    return launchctl("print", f"{domain}/{LABEL}").returncode != 0
+
+
 def main() -> int:
     if sys.platform != "darwin":
         print("receipt-autopublish: launchd install is macOS only; skipped")
@@ -58,7 +66,9 @@ def main() -> int:
         if not occupied:
             print("receipt-autopublish: no plist of ours to remove; nothing done")
             return 0
-        launchctl("bootout", f"{domain}/{LABEL}")
+        if not stop_job(domain):
+            print("receipt-autopublish: could not unload the running job; plist kept")
+            return 1
         PLIST.unlink(missing_ok=True)
         print(f"receipt-autopublish: removed {PLIST}")
         return 0
@@ -83,8 +93,10 @@ def main() -> int:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
-        if occupied:  # only ever stop a job whose plist we proved is ours
-            launchctl("bootout", f"{domain}/{LABEL}")
+        if occupied and not stop_job(domain):  # only ever stop a job whose plist we proved is ours
+            Path(tmp).unlink(missing_ok=True)
+            print("receipt-autopublish: could not unload the running job; left as it was")
+            return 1
         os.replace(tmp, PLIST)
         cp = launchctl("bootstrap", domain, str(PLIST))
         if cp.returncode:

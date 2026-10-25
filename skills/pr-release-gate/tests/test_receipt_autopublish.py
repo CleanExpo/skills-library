@@ -106,6 +106,44 @@ class MainPublishes(unittest.TestCase):
         self.assertEqual(len(self.run_main(GOOD_DESC)), 1)
 
 
+class SameRepo(unittest.TestCase):
+    def test_exact_owner_repo_matches_in_every_url_form(self):
+        for url in ("https://github.com/CleanExpo/Unite-Group.git", "https://github.com/cleanexpo/unite-group",
+                    "git@github.com:CleanExpo/Unite-Group.git", "https://x:tok@github.com/CleanExpo/Unite-Group/"):
+            self.assertTrue(AP.same_repo(url, "CleanExpo/Unite-Group"), url)
+
+    def test_fork_or_lookalike_does_not_match(self):
+        for url in ("https://github.com/CleanExpo/Unite-Group-fork.git", "https://github.com/Evil/Unite-Group.git",
+                    "https://github.com/CleanExpo/Unite-Group-Nexus", "", "/tmp/CleanExpo/Unite-Group"):
+            self.assertFalse(AP.same_repo(url, "CleanExpo/Unite-Group"), url)
+
+
+class Worktrees(unittest.TestCase):
+    def holders(self, origin):
+        def fake_git(wt, *args):
+            if args[:2] == ("rev-parse", "--git-dir"):
+                return ".git"
+            if args[:2] == ("worktree", "list"):
+                return "worktree /wt/one"
+            if args[:2] == ("config", "--get"):
+                return origin
+            if args[:2] == ("rev-parse", "--git-path"):
+                return "/wt/one/.git/pr-release-gate.json"
+            if args == ("rev-parse", "HEAD"):
+                return "c" * 40
+            return ""
+        with mock.patch.object(AP, "ROOT_GLOBS", ["/root"]), mock.patch.object(AP.glob, "glob", return_value=["/root"]), \
+                mock.patch.object(AP.os.path, "isdir", return_value=True), \
+                mock.patch.object(AP.os.path, "isfile", return_value=True), mock.patch.object(AP, "git", fake_git):
+            return AP.worktrees()
+
+    def test_exact_origin_is_a_holder(self):
+        self.assertEqual(self.holders("https://github.com/CleanExpo/Unite-Group.git"), {"c" * 40: ["/wt/one"]})
+
+    def test_fork_origin_is_not_a_holder(self):
+        self.assertEqual(self.holders("https://github.com/CleanExpo/Unite-Group-fork.git"), {})
+
+
 class Pagination(unittest.TestCase):
     def page(self, resolved, more, cursor=None):
         return {"data": {"repository": {"pullRequest": {"reviewThreads": {
@@ -120,6 +158,25 @@ class Pagination(unittest.TestCase):
     def test_graphql_errors_with_partial_data_raise(self):
         partial = {**self.page([], False), "errors": [{"message": "rate limit"}]}
         with mock.patch.object(AP, "gh_json", return_value=partial):
+            with self.assertRaises(RuntimeError):
+                AP.unresolved_threads("o/r", 1)
+
+    def test_null_has_next_page_raises(self):
+        bad = self.page([], False)
+        bad["data"]["repository"]["pullRequest"]["reviewThreads"]["pageInfo"]["hasNextPage"] = None
+        with mock.patch.object(AP, "gh_json", return_value=bad):
+            with self.assertRaises(RuntimeError):
+                AP.unresolved_threads("o/r", 1)
+
+    def test_next_page_without_cursor_raises(self):
+        with mock.patch.object(AP, "gh_json", return_value=self.page([True], True, None)):
+            with self.assertRaises(RuntimeError):
+                AP.unresolved_threads("o/r", 1)
+
+    def test_non_boolean_is_resolved_raises(self):
+        bad = self.page([True], False)
+        bad["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"][0]["isResolved"] = "false"
+        with mock.patch.object(AP, "gh_json", return_value=bad):
             with self.assertRaises(RuntimeError):
                 AP.unresolved_threads("o/r", 1)
 
@@ -177,6 +234,27 @@ class Installer(unittest.TestCase):
                 mock.patch.object(self.inst, "launchctl", lambda *a: calls.append(a)):
             self.assertEqual(self.inst.main(), 0)
         self.assertEqual(calls, [])
+
+    def uninstall(self, loaded: bool):
+        self.run_main()
+        calls = []
+
+        def fake(*args):
+            calls.append(args)
+            if args[0] == "bootout":
+                return mock.Mock(returncode=5, stderr="")
+            return mock.Mock(returncode=0 if loaded else 113, stderr="")  # print: 0 = still loaded
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(sys, "argv", ["x", "--uninstall"]), \
+                mock.patch.object(self.inst, "launchctl", fake):
+            return self.inst.main()
+
+    def test_uninstall_keeps_the_plist_when_bootout_fails_and_job_is_still_loaded(self):
+        self.assertEqual(self.uninstall(loaded=True), 1)
+        self.assertTrue(self.inst.PLIST.exists())
+
+    def test_uninstall_removes_the_plist_when_bootout_fails_because_nothing_was_loaded(self):
+        self.assertEqual(self.uninstall(loaded=False), 0)
+        self.assertFalse(self.inst.PLIST.exists())
 
     def test_first_install_does_not_bootout_a_foreign_loaded_job(self):
         _, calls = self.run_main()

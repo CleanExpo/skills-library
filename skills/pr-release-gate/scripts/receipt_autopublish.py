@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+"""Post earned release receipts the moment a PR's other required checks go green.
+
+WHY (founder, 25/10/2026: "find and fix permanently"): `publish` can only post the
+`nexus/release-receipt` status once every other required check on the head is green, so
+it has to be re-run minutes after the push. When the agent that earned the receipt had
+already moved on, or the PR was opened by an automation instead of `pr-create`, nobody
+re-ran it and the PR sat BLOCKED with everything green (#1247: 9 min, #1251).
+
+This closes that hand-off gap and nothing else. It never issues a receipt, reviews,
+pushes, readies or merges. For each open PR it finds a worktree on THIS machine whose
+HEAD is the PR head and that holds a receipt, then calls `pr_release_gate.py publish`,
+which re-runs the full verification itself and refuses anything not earned. PRs that
+are green but have no receipt on this machine are listed in the stall file so an owner
+is named instead of the PR waiting silently.
+
+Run by launchd every 2 minutes (install/install-receipt-autopublish.py).
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+REPO = os.environ.get("RECEIPT_AUTOPUBLISH_REPO", "CleanExpo/Unite-Group")
+CONTEXT = "nexus/release-receipt"
+GATE = Path(__file__).with_name("pr_release_gate.py")
+HOME = Path.home()
+# Every place a Unite-Group checkout or worktree lives on the fleet machines.
+ROOT_GLOBS = [
+    str(HOME / "Unite-Group"),
+    str(HOME / "wt-*"),
+    str(HOME / "Unite-Group/.worktrees/*"),
+    "/Volumes/Mini Mini 2T Storage/worktrees/Unite-Group/*",
+    "/Volumes/Storage Unit/worktrees/Unite-Group/*",
+]
+STATE_DIR = HOME / ".claude/state/receipt-autopublish"
+STALL_FILE = Path(os.environ.get(
+    "RECEIPT_AUTOPUBLISH_STALL_FILE",
+    "/Volumes/Mini Mini 2T Storage/session-handoffs/RECEIPT-STALLS.md"))
+STALL_MINUTES = 5
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def log(msg: str) -> None:
+    print(f"{now().strftime('%Y-%m-%dT%H:%M:%SZ')} {msg}", flush=True)
+
+
+def run(cmd: list[str], cwd: str | None = None, timeout: int = 120) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items()
+           if not (k.startswith("GIT_") or k in ("GH_HOST", "GH_REPO"))}
+    return subprocess.run(cmd, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout)
+
+
+def gh_json(*args: str):
+    cp = run(["gh", *args])
+    if cp.returncode:
+        raise RuntimeError(f"gh {' '.join(args[:3])} failed: {cp.stderr.strip()[:200]}")
+    return json.loads(cp.stdout)
+
+
+def git(wt: str, *args: str) -> str:
+    cp = run(["git", "-C", wt, *args], timeout=30)
+    return cp.stdout.strip() if cp.returncode == 0 else ""
+
+
+REMOTE_URL = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
+
+
+def same_repo(url: str, repo: str) -> bool:
+    """True only when the remote URL names exactly owner/repo (not a fork or lookalike)."""
+    m = REMOTE_URL.search(url.strip())
+    return bool(m) and f"{m.group(1)}/{m.group(2)}".lower() == repo.lower()
+
+
+def worktrees() -> dict[str, list[str]]:
+    """Map head SHA -> worktrees on this machine that hold a receipt file."""
+    seen: set[str] = set()
+    for pattern in ROOT_GLOBS:
+        for root in glob.glob(pattern):
+            if not os.path.isdir(root) or not git(root, "rev-parse", "--git-dir"):
+                continue
+            listing = git(root, "worktree", "list", "--porcelain")
+            for line in listing.splitlines():
+                if line.startswith("worktree "):
+                    seen.add(line[len("worktree "):])
+    heads: dict[str, list[str]] = {}
+    for wt in sorted(seen):
+        if not os.path.isdir(wt) or not same_repo(git(wt, "config", "--get", "remote.origin.url"), REPO):
+            continue
+        receipt = git(wt, "rev-parse", "--git-path", "pr-release-gate.json")
+        if not receipt:
+            continue
+        rpath = receipt if os.path.isabs(receipt) else os.path.join(wt, receipt)
+        if not os.path.isfile(rpath):
+            continue
+        head = git(wt, "rev-parse", "HEAD")
+        if head:
+            heads.setdefault(head, []).append(wt)
+    return heads
+
+
+def publisher_id() -> int:
+    """The account `publish` posts the receipt as. A same-name status from anyone else
+    proves nothing, so it must not make us skip the PR."""
+    me = gh_json("api", "user")
+    if not isinstance(me, dict) or type(me.get("id")) is not int:
+        raise RuntimeError("could not establish the authenticated GitHub account")
+    return me["id"]
+
+
+RECEIPT_DESCRIPTION = re.compile(r"PASS reviewer=\S+ review=[0-9a-f]{12}")
+
+
+def has_receipt(sha: str, actor: int) -> bool:
+    """True only for a success receipt status created by `actor` carrying the gate's
+    own description shape. Used ONLY for a PR with no local receipt to verify against;
+    where this machine holds the receipt, `publish` decides (it is idempotent)."""
+    statuses = gh_json("api", f"repos/{REPO}/commits/{sha}/statuses?per_page=100")
+    if not isinstance(statuses, list):
+        raise RuntimeError("unexpected statuses response")
+    latest = next((s for s in statuses if s.get("context") == CONTEXT), None)
+    return bool(latest and latest.get("state") == "success"
+                and (latest.get("creator") or {}).get("id") == actor
+                and RECEIPT_DESCRIPTION.fullmatch(str(latest.get("description") or "")))
+
+
+def others_green(pr: dict) -> tuple[bool, datetime | None]:
+    """True only when the check data is present and every check on the head (bar our own
+    receipt) has finished successfully. Missing, empty, unknown or still-running data is
+    NOT green: an unavailable check must never read as a pass. Returns the last completion."""
+    rollup = pr.get("statusCheckRollup")
+    if not isinstance(rollup, list) or not rollup:
+        return False, None
+    last = None
+    seen = 0
+    for c in rollup:
+        name = c.get("name") or c.get("context")
+        if name == CONTEXT:
+            continue
+        seen += 1
+        if c.get("__typename") == "StatusContext" or ("state" in c and "conclusion" not in c):
+            if c.get("state") != "SUCCESS":
+                return False, None
+            continue
+        if c.get("status") != "COMPLETED":
+            return False, None
+        if c.get("conclusion") not in ("SUCCESS", "SKIPPED", "NEUTRAL"):
+            return False, None
+        done = c.get("completedAt")
+        if done:
+            try:
+                t = datetime.fromisoformat(done.replace("Z", "+00:00"))
+            except ValueError:
+                return False, None
+            last = t if last is None or t > last else last
+    if seen == 0:
+        return False, None
+    return True, last
+
+
+PR_LIMIT = 500
+
+
+def open_prs(repo: str, fields: str) -> list:
+    """All open PRs. A result as long as the limit may be truncated, so it is an error."""
+    prs = gh_json("pr", "list", "--repo", repo, "--state", "open", "--limit", str(PR_LIMIT), "--json", fields)
+    if not isinstance(prs, list):
+        raise RuntimeError(f"unexpected pr list response for {repo}")
+    if len(prs) >= PR_LIMIT:
+        raise RuntimeError(f"{repo}: {len(prs)} open PRs reaches the scan limit {PR_LIMIT}; list may be incomplete")
+    return prs
+
+
+def main() -> int:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    actor = publisher_id()
+    prs = open_prs(REPO, "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
+    heads = worktrees()
+    stalls = []
+    for pr in prs:
+        sha = pr["headRefOid"]
+        green, last = others_green(pr)
+        if not green:
+            continue
+        holders = heads.get(sha, [])
+        if not holders and has_receipt(sha, actor):
+            continue
+        if not holders:
+            waited = round((now() - last).total_seconds() / 60) if last else None
+            if waited is None or waited >= STALL_MINUTES:
+                stalls.append((pr, waited))
+            continue
+        for wt in holders:
+            cp = run([sys.executable, str(GATE), "publish", "--repo-path", wt], timeout=600)
+            tail = (cp.stdout + cp.stderr).strip().splitlines()[-1:] or [""]
+            log(f"#{pr['number']} {sha[:8]} publish rc={cp.returncode} wt={wt} :: {tail[0][:240]}")
+            if cp.returncode == 0:
+                break
+        else:
+            stalls.append((pr, None))
+    for repo in THREAD_REPOS:
+        for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
+            if pr["isDraft"] or not others_green(pr)[0]:
+                continue
+            open_threads = unresolved_threads(repo, pr["number"])
+            if open_threads:
+                stalls.append(({**pr, "repo": repo, "threads": open_threads}, None))
+    write_stalls(stalls)
+    return 0
+
+
+# Repos whose main requires every review conversation resolved: a green PR with an open
+# thread cannot merge, and nothing else says so (Synthex #1086 sat green overnight).
+THREAD_REPOS = [r for r in os.environ.get(
+    "RECEIPT_AUTOPUBLISH_THREAD_REPOS", "CleanExpo/Unite-Group,CleanExpo/Synthex").split(",") if r]
+
+
+def unresolved_threads(repo: str, number: int) -> int:
+    """Unresolved review threads, following every page. Incomplete data raises."""
+    owner, name = repo.split("/", 1)
+    query = ("query($o:String!,$n:String!,$p:Int!,$c:String){repository(owner:$o,name:$n){pullRequest(number:$p)"
+             "{reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{isResolved}}}}}")
+    cursor = None
+    open_count = 0
+    for _ in range(100):
+        args = ["api", "graphql", "-f", f"query={query}", "-F", f"o={owner}", "-F", f"n={name}",
+                "-F", f"p={number}"]
+        if cursor:
+            args += ["-f", f"c={cursor}"]
+        data = gh_json(*args)
+        if not isinstance(data, dict) or data.get("errors"):
+            raise RuntimeError(f"{repo} #{number}: GraphQL returned errors; thread count unknown")
+        try:
+            threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+            nodes, info = threads["nodes"], threads["pageInfo"]
+        except (KeyError, TypeError) as exc:
+            raise RuntimeError(f"{repo} #{number}: malformed reviewThreads response") from exc
+        if (not isinstance(nodes, list) or not isinstance(info, dict)
+                or not isinstance(info.get("hasNextPage"), bool)
+                or any(not isinstance(n, dict) or not isinstance(n.get("isResolved"), bool) for n in nodes)):
+            raise RuntimeError(f"{repo} #{number}: malformed reviewThreads page")
+        open_count += sum(1 for n in nodes if not n["isResolved"])
+        if not info["hasNextPage"]:
+            return open_count
+        cursor = info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor:
+            raise RuntimeError(f"{repo} #{number}: reviewThreads has a next page but no cursor")
+    raise RuntimeError(f"{repo} #{number}: reviewThreads pagination did not finish")
+
+
+def write_stalls(stalls: list) -> None:
+    lines = ["# Release receipt stalls (written by receipt_autopublish.py on "
+             f"{os.uname().nodename}, {now().strftime('%Y-%m-%d %H:%M UTC')})", ""]
+    if not stalls:
+        lines.append("None. Every open PR that is green has its receipt, or is still running checks.")
+    for pr, waited in stalls:
+        if pr.get("threads"):
+            lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']}: every check green, but "
+                         f"{pr['threads']} review thread(s) unresolved, so it cannot merge. Owner: the lane that "
+                         "built it fixes valid findings (new head, gate) or replies with a reason, then resolves.")
+            continue
+        lines.append(f"- #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: every other check green"
+                     f"{f' for {waited} min' if waited is not None else ''}, but no receipt for this head on this "
+                     "machine. Owner: the lane that built it runs the gate (review, issue, publish) on this exact head.")
+    try:
+        if STALL_FILE.parent.is_dir():
+            STALL_FILE.write_text("\n".join(lines) + "\n")
+    except OSError as exc:
+        log(f"could not write stall file: {exc}")
+    for pr, waited in stalls:
+        if pr.get("threads"):
+            log(f"STALL {pr['repo']} #{pr['number']} green, {pr['threads']} unresolved thread(s)")
+            continue
+        log(f"STALL #{pr['number']} {pr['headRefOid'][:8]} green, no local receipt (waited {waited} min)")
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception as exc:  # launchd keeps running us; a failed pass must be loud, not silent
+        log(f"ERROR {exc}")
+        sys.exit(1)

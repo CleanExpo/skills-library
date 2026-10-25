@@ -186,8 +186,16 @@ def main() -> int:
     prs = open_prs(REPO, "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
     heads = worktrees()
     stalls = []
+    required = gh_json("api", f"repos/{REPO}/branches/main/protection/required_status_checks").get("contexts", [])
     for pr in prs:
         sha = pr["headRefOid"]
+        # A hand-started (workflow_dispatch) run is NOT counted for the PR by GitHub: #1257 and
+        # #1259 (25/10) sat BLOCKED with every dispatch check green. Name it instead of waiting silently.
+        present = {c.get("name") or c.get("context") for c in pr.get("statusCheckRollup") or []}
+        missing = [r for r in required if r != CONTEXT and r not in present]
+        if missing:
+            stalls.append(({**pr, "repo": REPO, "missing": missing}, None))
+            continue
         green, last = others_green(pr)
         if not green:
             continue
@@ -263,6 +271,12 @@ def write_stalls(stalls: list) -> None:
     if not stalls:
         lines.append("None. Every open PR that is green has its receipt, or is still running checks.")
     for pr, waited in stalls:
+        if pr.get("missing"):
+            lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: "
+                         f"{len(pr['missing'])} required check(s) never ran FOR THIS PR (a hand-started run does "
+                         "not count). Owner: the lane that built it rebases the branch onto current main and "
+                         "pushes, so the push run counts; then the gate re-issues the receipt.")
+            continue
         if pr.get("threads"):
             lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']}: every check green, but "
                          f"{pr['threads']} review thread(s) unresolved, so it cannot merge. Owner: the lane that "
@@ -277,6 +291,9 @@ def write_stalls(stalls: list) -> None:
     except OSError as exc:
         log(f"could not write stall file: {exc}")
     for pr, waited in stalls:
+        if pr.get("missing"):
+            log(f"STALL #{pr['number']} {pr['headRefOid'][:8]} required checks never ran for the PR: {len(pr['missing'])}")
+            continue
         if pr.get("threads"):
             log(f"STALL {pr['repo']} #{pr['number']} green, {pr['threads']} unresolved thread(s)")
             continue

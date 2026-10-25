@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Install (idempotently) the launchd agent that runs receipt_autopublish.py every 2 minutes.
 
-macOS only. Re-running rewrites the plist and reloads it. `--uninstall` removes it.
+macOS only. Re-running replaces our own plist and reloads it. `--uninstall` removes it.
 Log: ~/Library/Logs/receipt-autopublish.log
+
+Safety: a file already at the plist path is replaced only if it is ours (same Label and it
+runs receipt_autopublish.py). Anything else is left untouched and the install refuses. The
+new plist is written to a temp file and swapped in atomically; if launchd rejects it, the
+previous plist is restored and reloaded, so a failed install never leaves the job stopped.
 """
 import os
 import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 LABEL = "com.unitegroup.receipt-autopublish"
@@ -18,34 +24,68 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts/receipt_autopublish.p
 LOG = HOME / "Library/Logs/receipt-autopublish.log"
 
 
+def is_ours(path: Path) -> bool:
+    """True when the plist at path is one this installer wrote."""
+    try:
+        data = plistlib.loads(path.read_bytes())
+    except Exception:
+        return False
+    args = data.get("ProgramArguments")
+    return (data.get("Label") == LABEL and isinstance(args, list) and len(args) >= 2
+            and Path(str(args[1])).name == "receipt_autopublish.py")
+
+
+def launchctl(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
+
+
 def main() -> int:
     if sys.platform != "darwin":
         print("receipt-autopublish: launchd install is macOS only; skipped")
         return 0
-    uid = str(os.getuid())
-    subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LABEL}"], capture_output=True)
+    domain = f"gui/{os.getuid()}"
+    previous = PLIST.read_bytes() if PLIST.exists() else None
+    if previous is not None and not is_ours(PLIST):
+        print(f"receipt-autopublish: {PLIST} exists and is not ours; refusing to touch it")
+        return 1
     if "--uninstall" in sys.argv:
+        launchctl("bootout", f"{domain}/{LABEL}")
         PLIST.unlink(missing_ok=True)
         print(f"receipt-autopublish: removed {PLIST}")
         return 0
     python = shutil.which("python3", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin") or "/usr/bin/python3"
     PLIST.parent.mkdir(parents=True, exist_ok=True)
-    with PLIST.open("wb") as fh:
-        plistlib.dump({
-            "Label": LABEL,
-            "ProgramArguments": [python, str(SCRIPT)],
-            "StartInterval": 120,
-            "RunAtLoad": True,
-            "StandardOutPath": str(LOG),
-            "StandardErrorPath": str(LOG),
-            "EnvironmentVariables": {
-                "PATH": f"{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-                "HOME": str(HOME),
-            },
-        }, fh)
-    cp = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(PLIST)], capture_output=True, text=True)
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    payload = plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [python, str(SCRIPT)],
+        "StartInterval": 120,
+        "RunAtLoad": True,
+        "StandardOutPath": str(LOG),
+        "StandardErrorPath": str(LOG),
+        "EnvironmentVariables": {
+            "PATH": f"{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            "HOME": str(HOME),
+        },
+    })
+    fd, tmp = tempfile.mkstemp(dir=PLIST.parent, prefix=f".{LABEL}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+        launchctl("bootout", f"{domain}/{LABEL}")
+        os.replace(tmp, PLIST)
+    except Exception:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    cp = launchctl("bootstrap", domain, str(PLIST))
     if cp.returncode:
         print(f"receipt-autopublish: bootstrap failed: {cp.stderr.strip()}")
+        if previous is not None:
+            PLIST.write_bytes(previous)
+            launchctl("bootstrap", domain, str(PLIST))
+            print("receipt-autopublish: restored the previous plist")
+        else:
+            PLIST.unlink(missing_ok=True)
         return 1
     print(f"receipt-autopublish: loaded {LABEL} (every 120s), log {LOG}")
     return 0

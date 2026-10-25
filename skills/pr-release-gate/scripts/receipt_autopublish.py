@@ -98,48 +98,82 @@ def worktrees() -> dict[str, list[str]]:
     return heads
 
 
-def has_receipt(sha: str) -> bool:
+def publisher_id() -> int:
+    """The account `publish` posts the receipt as. A same-name status from anyone else
+    proves nothing, so it must not make us skip the PR."""
+    me = gh_json("api", "user")
+    if not isinstance(me, dict) or type(me.get("id")) is not int:
+        raise RuntimeError("could not establish the authenticated GitHub account")
+    return me["id"]
+
+
+def has_receipt(sha: str, actor: int) -> bool:
+    """True only for a success receipt status created by `actor`. Anything else falls
+    through to `publish`, which verifies the exact receipt itself."""
     statuses = gh_json("api", f"repos/{REPO}/commits/{sha}/statuses?per_page=100")
+    if not isinstance(statuses, list):
+        raise RuntimeError("unexpected statuses response")
     latest = next((s for s in statuses if s.get("context") == CONTEXT), None)
-    return bool(latest and latest.get("state") == "success")
+    return bool(latest and latest.get("state") == "success"
+                and (latest.get("creator") or {}).get("id") == actor)
 
 
 def others_green(pr: dict) -> tuple[bool, datetime | None]:
-    """True when no check on the head is pending or failing; returns the last completion."""
+    """True only when the check data is present and every check on the head (bar our own
+    receipt) has finished successfully. Missing, empty, unknown or still-running data is
+    NOT green: an unavailable check must never read as a pass. Returns the last completion."""
+    rollup = pr.get("statusCheckRollup")
+    if not isinstance(rollup, list) or not rollup:
+        return False, None
     last = None
-    for c in pr.get("statusCheckRollup") or []:
+    seen = 0
+    for c in rollup:
         name = c.get("name") or c.get("context")
         if name == CONTEXT:
             continue
-        if c.get("__typename") == "StatusContext" or "state" in c and "conclusion" not in c:
-            state = c.get("state")
-            if state in ("PENDING", "EXPECTED"):
-                return False, None
-            if state in ("FAILURE", "ERROR"):
+        seen += 1
+        if c.get("__typename") == "StatusContext" or ("state" in c and "conclusion" not in c):
+            if c.get("state") != "SUCCESS":
                 return False, None
             continue
         if c.get("status") != "COMPLETED":
-            # A job whose every step finished can still read in_progress; publish's own
-            # policy check decides whether it is required, so do not block on it here.
-            continue
+            return False, None
         if c.get("conclusion") not in ("SUCCESS", "SKIPPED", "NEUTRAL"):
             return False, None
         done = c.get("completedAt")
         if done:
-            t = datetime.fromisoformat(done.replace("Z", "+00:00"))
+            try:
+                t = datetime.fromisoformat(done.replace("Z", "+00:00"))
+            except ValueError:
+                return False, None
             last = t if last is None or t > last else last
+    if seen == 0:
+        return False, None
     return True, last
+
+
+PR_LIMIT = 500
+
+
+def open_prs(repo: str, fields: str) -> list:
+    """All open PRs. A result as long as the limit may be truncated, so it is an error."""
+    prs = gh_json("pr", "list", "--repo", repo, "--state", "open", "--limit", str(PR_LIMIT), "--json", fields)
+    if not isinstance(prs, list):
+        raise RuntimeError(f"unexpected pr list response for {repo}")
+    if len(prs) >= PR_LIMIT:
+        raise RuntimeError(f"{repo}: {len(prs)} open PRs reaches the scan limit {PR_LIMIT}; list may be incomplete")
+    return prs
 
 
 def main() -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    prs = gh_json("pr", "list", "--repo", REPO, "--state", "open", "--limit", "50",
-                  "--json", "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
+    actor = publisher_id()
+    prs = open_prs(REPO, "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
     heads = worktrees()
     stalls = []
     for pr in prs:
         sha = pr["headRefOid"]
-        if has_receipt(sha):
+        if has_receipt(sha, actor):
             continue
         green, last = others_green(pr)
         if not green:
@@ -159,8 +193,7 @@ def main() -> int:
         else:
             stalls.append((pr, None))
     for repo in THREAD_REPOS:
-        for pr in gh_json("pr", "list", "--repo", repo, "--state", "open", "--limit", "50",
-                          "--json", "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
+        for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
             if pr["isDraft"] or not others_green(pr)[0]:
                 continue
             open_threads = unresolved_threads(repo, pr["number"])
@@ -177,13 +210,28 @@ THREAD_REPOS = [r for r in os.environ.get(
 
 
 def unresolved_threads(repo: str, number: int) -> int:
+    """Unresolved review threads, following every page. Incomplete data raises."""
     owner, name = repo.split("/", 1)
-    query = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p)"
-             "{reviewThreads(first:100){nodes{isResolved}}}}}")
-    data = gh_json("api", "graphql", "-f", f"query={query}", "-F", f"o={owner}", "-F", f"n={name}",
-                   "-F", f"p={number}")
-    nodes = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
-    return sum(1 for n in nodes if not n["isResolved"])
+    query = ("query($o:String!,$n:String!,$p:Int!,$c:String){repository(owner:$o,name:$n){pullRequest(number:$p)"
+             "{reviewThreads(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{isResolved}}}}}")
+    cursor = None
+    open_count = 0
+    for _ in range(100):
+        args = ["api", "graphql", "-f", f"query={query}", "-F", f"o={owner}", "-F", f"n={name}",
+                "-F", f"p={number}"]
+        if cursor:
+            args += ["-f", f"c={cursor}"]
+        data = gh_json(*args)
+        try:
+            threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]
+            nodes, info = threads["nodes"], threads["pageInfo"]
+        except (KeyError, TypeError) as exc:
+            raise RuntimeError(f"{repo} #{number}: malformed reviewThreads response") from exc
+        open_count += sum(1 for n in nodes if not n["isResolved"])
+        if not info["hasNextPage"]:
+            return open_count
+        cursor = info["endCursor"]
+    raise RuntimeError(f"{repo} #{number}: reviewThreads pagination did not finish")
 
 
 def write_stalls(stalls: list) -> None:

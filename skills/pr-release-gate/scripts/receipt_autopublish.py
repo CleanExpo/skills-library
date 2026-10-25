@@ -158,8 +158,32 @@ def main() -> int:
                 break
         else:
             stalls.append((pr, None))
+    for repo in THREAD_REPOS:
+        for pr in gh_json("pr", "list", "--repo", repo, "--state", "open", "--limit", "50",
+                          "--json", "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
+            if pr["isDraft"] or not others_green(pr)[0]:
+                continue
+            open_threads = unresolved_threads(repo, pr["number"])
+            if open_threads:
+                stalls.append(({**pr, "repo": repo, "threads": open_threads}, None))
     write_stalls(stalls)
     return 0
+
+
+# Repos whose main requires every review conversation resolved: a green PR with an open
+# thread cannot merge, and nothing else says so (Synthex #1086 sat green overnight).
+THREAD_REPOS = [r for r in os.environ.get(
+    "RECEIPT_AUTOPUBLISH_THREAD_REPOS", "CleanExpo/Unite-Group,CleanExpo/Synthex").split(",") if r]
+
+
+def unresolved_threads(repo: str, number: int) -> int:
+    owner, name = repo.split("/", 1)
+    query = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p)"
+             "{reviewThreads(first:100){nodes{isResolved}}}}}")
+    data = gh_json("api", "graphql", "-f", f"query={query}", "-F", f"o={owner}", "-F", f"n={name}",
+                   "-F", f"p={number}")
+    nodes = data["data"]["repository"]["pullRequest"]["reviewThreads"]["nodes"]
+    return sum(1 for n in nodes if not n["isResolved"])
 
 
 def write_stalls(stalls: list) -> None:
@@ -168,6 +192,11 @@ def write_stalls(stalls: list) -> None:
     if not stalls:
         lines.append("None. Every open PR that is green has its receipt, or is still running checks.")
     for pr, waited in stalls:
+        if pr.get("threads"):
+            lines.append(f"- {pr['repo']} #{pr['number']} {pr['headRefName']}: every check green, but "
+                         f"{pr['threads']} review thread(s) unresolved, so it cannot merge. Owner: the lane that "
+                         "built it fixes valid findings (new head, gate) or replies with a reason, then resolves.")
+            continue
         lines.append(f"- #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: every other check green"
                      f"{f' for {waited} min' if waited is not None else ''}, but no receipt for this head on this "
                      "machine. Owner: the lane that built it runs the gate (review, issue, publish) on this exact head.")
@@ -177,6 +206,9 @@ def write_stalls(stalls: list) -> None:
     except OSError as exc:
         log(f"could not write stall file: {exc}")
     for pr, waited in stalls:
+        if pr.get("threads"):
+            log(f"STALL {pr['repo']} #{pr['number']} green, {pr['threads']} unresolved thread(s)")
+            continue
         log(f"STALL #{pr['number']} {pr['headRefOid'][:8]} green, no local receipt (waited {waited} min)")
 
 

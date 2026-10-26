@@ -82,7 +82,15 @@ def revert_counts(since):
             return None
         if r.returncode != 0:
             return None
-        for pr in json.loads(r.stdout or "[]"):
+        try:
+            prs = json.loads(r.stdout or "[]")
+        except ValueError:
+            return None   # unreadable output is UNKNOWN, never zero reverts
+        if not isinstance(prs, list) or len(prs) >= 200:
+            return None   # a full page may hide more: the count would be a silent undercount
+        for pr in prs:
+            if not isinstance(pr, dict) or not isinstance(pr.get("mergedAt"), str):
+                return None
             if not pr.get("title", "").startswith("Revert"):
                 continue
             ts = datetime.datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")).timestamp()

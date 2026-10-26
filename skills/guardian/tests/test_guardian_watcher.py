@@ -222,6 +222,23 @@ def test_partially_unparsable_pr_list_does_not_close_open_rows(tmp):
     assert r["W-PR-LIST-Unite-Group"]["check_state"] == "UNKNOWN", r
 
 
+def test_a_list_that_reaches_the_limit_does_not_close_open_rows(tmp):
+    # review 26/10: gh pr list returns at most --limit rows (30 by default). A full page is not
+    # proof that a missing PR closed, so it must not sweep.
+    PAGES.clear()
+    _open_fail_4242(tmp)
+    prs = {"CleanExpo/Unite-Group": [{"number": n, "headRefOid": "d" * 40} for n in (1, 2, 3)]}
+    m = load(tmp, GH_STUB_PRS=json.dumps(prs))
+    m.PR_LIMIT = 3
+    m.main()
+    r = rows(tmp)
+    row = r["W-PR-Unite-Group-4242"]
+    assert row["status"] == "open" and row["check_state"] == "FAIL", row
+    assert r["W-PR-LIST-Unite-Group"]["check_state"] == "UNKNOWN", r
+    log = open(os.path.join(tmp, "gh.log")).read()
+    assert "--limit 3" in log, log
+
+
 def test_mixed_good_and_unparsable_entries_do_not_sweep(tmp):
     PAGES.clear()
     _open_fail_4242(tmp)

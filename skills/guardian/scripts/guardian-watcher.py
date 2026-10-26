@@ -21,6 +21,7 @@ STATE = os.environ.get("GUARDIAN_STATE", os.path.expanduser("~/.local/state/guar
 HTTP_TIMEOUT = float(os.environ.get("GUARDIAN_HTTP_TIMEOUT", "20"))
 GH_TIMEOUT = float(os.environ.get("GUARDIAN_GH_TIMEOUT", "60"))
 ESCALATE_AFTER = datetime.timedelta(minutes=30)
+PR_LIMIT = 500   # gh pr list returns at most --limit rows (default 30); a full page never proves a PR closed
 TS = "%Y-%m-%dT%H:%M%z"
 NOW = datetime.datetime.now().astimezone().strftime(TS)
 OK, FAIL, UNKNOWN = "OK", "FAIL", "UNKNOWN"
@@ -83,12 +84,16 @@ def _failing_checks(rollup):
 
 def _repo(out, repo):
     short = repo.split("/")[-1]
-    prs, why = cli_json("pr", "list", "--repo", repo, "--state", "open", "--json", "number,headRefOid")
+    prs, why = cli_json("pr", "list", "--repo", repo, "--state", "open", "--limit", str(PR_LIMIT),
+                        "--json", "number,headRefOid")
     if not isinstance(prs, list):
         out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} open PR list could not be fetched: {why or 'unexpected output'}")
         return
     out[f"W-PR-LIST-{short}"] = (OK, "")
     live, complete = set(), True
+    if len(prs) >= PR_LIMIT:   # a full page may hide more open PRs: never proof that a missing one closed
+        complete = False
+        out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} open PR list hit the {PR_LIMIT} limit; closed-PR sweep skipped")
     for pr in prs:
         n = pr.get("number") if isinstance(pr, dict) else None
         if not isinstance(n, int) or isinstance(n, bool):

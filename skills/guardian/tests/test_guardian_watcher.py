@@ -184,8 +184,8 @@ def test_pr_list_comes_from_gh_not_hard_coded_numbers(tmp):
     PAGES.clear()
     prs = {"CleanExpo/Unite-Group": [{"number": 4242, "headRefOid": "a" * 40}],
            "CleanExpo/Synthex": [{"number": 7, "headRefOid": "b" * 40}]}
-    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE"}]},
-            "CleanExpo/Synthex#7": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "ok", "conclusion": "SUCCESS"}]}}
+    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]},
+            "CleanExpo/Synthex#7": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "ok", "conclusion": "SUCCESS", "status": "COMPLETED"}]}}
     mod = load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view))
     mod.main()
     r = rows(tmp)
@@ -199,7 +199,7 @@ def test_pr_list_comes_from_gh_not_hard_coded_numbers(tmp):
 def test_closed_pr_row_is_marked_done_when_list_succeeds(tmp):
     PAGES.clear()
     prs = {"CleanExpo/Unite-Group": [{"number": 4242, "headRefOid": "a" * 40}]}
-    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE"}]}}
+    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]}}
     load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view)).main()
     load(tmp, GH_STUB_PRS="{}").main()
     assert [j["status"] for j in rows(tmp).values() if "4242" in j["id"]] == ["done"]
@@ -207,7 +207,7 @@ def test_closed_pr_row_is_marked_done_when_list_succeeds(tmp):
 
 def _open_fail_4242(tmp):
     prs = {"CleanExpo/Unite-Group": [{"number": 4242, "headRefOid": "a" * 40}]}
-    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE"}]}}
+    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]}}
     load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view)).main()
     assert [j["check_state"] for j in rows(tmp).values() if "4242" in j["id"]] == ["FAIL"]
 
@@ -281,7 +281,7 @@ def _one_pr_views(tmp, rollup_a, **over):
     prs = {"CleanExpo/Unite-Group": [{"number": 11, "headRefOid": "a" * 40}],
            "CleanExpo/Synthex": [{"number": 7, "headRefOid": "b" * 40}]}
     view = {"CleanExpo/Unite-Group#11": {"state": "OPEN", "statusCheckRollup": rollup_a},
-            "CleanExpo/Synthex#7": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE"}]}}
+            "CleanExpo/Synthex#7": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]}}
     return load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view), **over)
 
 
@@ -315,7 +315,15 @@ def test_rollup_entry_missing_keys_is_unknown(tmp):
                 # review r5: no type tag, or a tag that does not match the fields, is unreadable
                 [{"name": "x", "conclusion": "SUCCESS"}],
                 [{"__typename": "StatusContext", "name": "x", "conclusion": "SUCCESS"}],
-                [{"__typename": "Thing", "context": "ci", "state": "SUCCESS"}]):
+                [{"__typename": "Thing", "context": "ci", "state": "SUCCESS"}],
+                # review r6: a completed run with no conclusion, a running one with a conclusion, an
+                # unknown status, and a row carrying the other type's fields
+                [{"__typename": "CheckRun", "name": "x", "status": "COMPLETED", "conclusion": None}],
+                [{"__typename": "CheckRun", "name": "x", "status": "IN_PROGRESS", "conclusion": "SUCCESS"}],
+                [{"__typename": "CheckRun", "name": "x", "status": "DONE", "conclusion": "SUCCESS"}],
+                [{"__typename": "CheckRun", "name": "x", "status": "COMPLETED", "conclusion": "SUCCESS",
+                  "context": "Vercel", "state": "FAILURE"}],
+                [{"__typename": "StatusContext", "context": "Vercel", "state": "SUCCESS", "conclusion": "FAILURE"}]):
         PAGES.clear()
         d = tempfile.mkdtemp(prefix="guardian-test-", dir=tmp)
         _one_pr_views(d, bad).main()
@@ -326,7 +334,7 @@ def test_a_hybrid_failing_status_row_never_closes_a_fail(tmp):
     # review r5: a StatusContext whose state is FAILURE but which also carries a passing CheckRun
     # name/conclusion read as a pass and closed an open FAIL row.
     PAGES.clear()
-    _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE"}]).main()
+    _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]).main()
     first = rows(tmp)["W-PR-Unite-Group-11"]
     assert first["check_state"] == "FAIL" and first["status"] != "done", first
     PAGES.clear()
@@ -334,6 +342,13 @@ def test_a_hybrid_failing_status_row_never_closes_a_fail(tmp):
                          "name": "unit", "conclusion": "SUCCESS"}]).main()
     row = rows(tmp)["W-PR-Unite-Group-11"]
     assert row["check_state"] == "FAIL" and row["status"] != "done", row
+    for bad in ({"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": None},
+                {"__typename": "CheckRun", "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS",
+                 "context": "Vercel", "state": "FAILURE"}):
+        PAGES.clear()
+        _one_pr_views(tmp, [bad]).main()
+        row = rows(tmp)["W-PR-Unite-Group-11"]
+        assert row["status"] != "done" and row["check_state"] != "OK", (bad, row)
 
 
 def test_a_failing_status_context_is_a_fail(tmp):
@@ -360,7 +375,7 @@ def test_passing_and_in_progress_checks_are_ok(tmp):
 def test_missing_head_ref_oid_is_handled(tmp):
     PAGES.clear()
     prs = {"CleanExpo/Unite-Group": [{"number": 11}]}
-    view = {"CleanExpo/Unite-Group#11": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "u", "conclusion": "FAILURE"}]}}
+    view = {"CleanExpo/Unite-Group#11": {"state": "OPEN", "statusCheckRollup": [{"__typename": "CheckRun", "name": "u", "conclusion": "FAILURE", "status": "COMPLETED"}]}}
     load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view)).main()
     assert rows(tmp)["W-PR-Unite-Group-11"]["check_state"] == "FAIL"
     assert open(os.path.join(tmp, "hb")).read().strip()

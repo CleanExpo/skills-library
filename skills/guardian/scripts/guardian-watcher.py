@@ -22,9 +22,9 @@ HTTP_TIMEOUT = float(os.environ.get("GUARDIAN_HTTP_TIMEOUT", "20"))
 GH_TIMEOUT = float(os.environ.get("GUARDIAN_GH_TIMEOUT", "60"))
 ESCALATE_AFTER = datetime.timedelta(minutes=30)
 PR_LIMIT = 500   # gh pr list returns at most --limit rows (default 30); a full page never proves a PR closed
-CHECK_CONCLUSIONS = {None, "", "SUCCESS", "NEUTRAL", "SKIPPED", "STALE", "FAILURE", "TIMED_OUT", "CANCELLED",
-                     "ACTION_REQUIRED", "STARTUP_FAILURE"}
 CHECK_FAILED = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+CHECK_FINAL = {"SUCCESS", "NEUTRAL", "SKIPPED", "STALE"} | CHECK_FAILED   # a COMPLETED run has one of these
+CHECK_RUNNING = {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED"}   # ... and these have none yet
 STATUS_STATES = {"SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR"}
 STATUS_FAILED = {"FAILURE", "ERROR"}
 TS = "%Y-%m-%dT%H:%M%z"
@@ -91,12 +91,16 @@ def _failing_checks(rollup):
         # progress); a commit status (Vercel, CodeRabbit, nexus/release-receipt) has context + state.
         # The type decides which fields are read (review r5: an untyped row carrying both a failing
         # state and a passing conclusion read as a pass). Anything else proves nothing.
+        # Review r6: a COMPLETED run must carry a final conclusion (a null one proves nothing), a
+        # running one must carry none, and a row holding the other type's fields is unreadable.
         kind = c.get("__typename")
-        if (kind == "CheckRun" and isinstance(c.get("name"), str) and "conclusion" in c
-                and c["conclusion"] in CHECK_CONCLUSIONS):
+        if (kind == "CheckRun" and isinstance(c.get("name"), str) and "context" not in c and "state" not in c
+                and ((c.get("status") == "COMPLETED" and c.get("conclusion") in CHECK_FINAL)
+                     or (c.get("status") in CHECK_RUNNING and c.get("conclusion") in (None, "")))):
             if c["conclusion"] in CHECK_FAILED:
                 bad.append(c["name"])
-        elif kind == "StatusContext" and isinstance(c.get("context"), str) and c.get("state") in STATUS_STATES:
+        elif (kind == "StatusContext" and isinstance(c.get("context"), str) and c.get("state") in STATUS_STATES
+                and not {"name", "conclusion", "status"} & set(c)):
             if c["state"] in STATUS_FAILED:
                 bad.append(c["context"])
         else:

@@ -305,7 +305,7 @@ def test_a_torn_quarantine_line_does_not_swallow_the_next_lesson(tmp):
 
 def quarantine(tmp):
     out = []
-    for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl")):
+    for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"), encoding="utf-8", errors="replace"):
         try: out.append(json.loads(l))
         except ValueError: pass
     return out
@@ -320,6 +320,37 @@ def test_a_torn_staging_line_does_not_swallow_the_next_ingest(tmp):
     compact(tmp)
     q = [r["lesson"] for r in quarantine(tmp)]
     assert q == ["the lesson after a torn staging write"], q
+
+
+def test_a_torn_multibyte_quarantine_line_does_not_stop_compact_list_or_approve(tmp):
+    # review r6: a crash halfway through a two-byte character left bytes no strict decode accepts; every later
+    # compact, list and approve exited 1 on them, so staging was never read again
+    ops = setup(tmp)
+    open(os.path.join(ops, "lessons-quarantine.jsonl"), "wb").write(b'{"id": "torn", "lesson": "caf\xc3')
+    hook(tmp, "end", {"last_assistant_message": "LESSON: the lesson after a torn multibyte write"})
+    for _ in range(2):
+        r = compact(tmp)
+        assert r.returncode == 0, r.stderr
+    q = quarantine(tmp)
+    assert [r["lesson"] for r in q] == ["the lesson after a torn multibyte write"], q
+    r = compact(tmp, "list")
+    assert r.returncode == 0 and "the lesson after a torn multibyte write" in r.stdout, r.stderr
+    rc, out, err = approve_tty(tmp, q[0]["id"])
+    assert rc == 0, err
+    assert "the lesson after a torn multibyte write" in sk(tmp)
+
+
+def test_a_torn_multibyte_line_on_ingest_does_not_refuse_the_whole_delivery(tmp):
+    # review r6, same family: the Mini decoded its input strictly, so one torn line refused every lesson with it
+    ops = setup(tmp)
+    lesson = json.dumps({"v": 2, "lesson": "the lesson after a torn multibyte spool line", "read_external": [], "cid": "cd" * 8})
+    r = subprocess.run([sys.executable, HOOK, "ingest", "--tool", "claude", "--machine", "Test"],
+                       input=b'{"v": 2, "lesson": "caf\xc3\n' + lesson.encode() + b"\n", capture_output=True, timeout=30,
+                       env=env(tmp, PYTHONIOENCODING="utf-8:strict"))
+    assert r.returncode == 0, r.stderr
+    compact(tmp)
+    q = quarantine(tmp)
+    assert [(r["lesson"], r["source"]) for r in q] == [("the lesson after a torn multibyte spool line", "assistant")], q
 
 
 def test_a_torn_spool_line_does_not_turn_the_next_lesson_into_bare_text(tmp):

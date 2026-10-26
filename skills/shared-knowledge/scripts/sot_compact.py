@@ -21,10 +21,15 @@ def norm(s): return re.sub(r"[^a-z0-9 ]", "", s.lower()).strip()
 def mounted():
     parts = OPS.split("/")
     return os.path.isdir(OPS) and (not OPS.startswith("/Volumes/") or os.path.ismount("/".join(parts[:3])))
+def read_lines(path):
+    """Review r6: a crash halfway through a multi-byte character leaves bytes a strict decode refuses, and every
+    later compact, list and approve died on them. Undecodable bytes become U+FFFD; the torn line then fails
+    json.loads and is skipped like any other fragment, and the rows around it are read as before."""
+    return open(path, encoding="utf-8", errors="replace")
 def rows(path):
     if not os.path.isfile(path): return []
     out = []
-    for l in open(path, encoding="utf-8"):
+    for l in read_lines(path):
         try: r = json.loads(l)
         except ValueError: continue
         if isinstance(r, dict) and isinstance(r.get("lesson"), str): out.append(r)
@@ -32,7 +37,7 @@ def rows(path):
 def rows_any(path):
     if not os.path.isfile(path): return []
     out = []
-    for l in open(path, encoding="utf-8"):
+    for l in read_lines(path):
         try: r = json.loads(l)
         except ValueError: continue
         if isinstance(r, dict): out.append(r)

@@ -198,7 +198,8 @@ def main():
     if mode == "ingest":
         # Review r3: the sender drops its spool on rc 0, so a staging write that failed must not exit 0.
         # Only the start/end hooks fail open; ingest answers the sender truthfully.
-        try: ingest([l for l in sys.stdin.read().splitlines() if l.strip()])
+        # Review r6: decode per byte, not strictly, so one torn multi-byte line cannot refuse the whole delivery.
+        try: ingest([l for l in sys.stdin.buffer.read().decode("utf-8", "replace").splitlines() if l.strip()])
         except Exception as e:
             try: log("ingest-failed %r" % e)
             except Exception: pass

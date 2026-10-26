@@ -27,6 +27,7 @@ CHECK_FINAL = {"SUCCESS", "NEUTRAL", "SKIPPED", "STALE"} | CHECK_FAILED   # a CO
 CHECK_RUNNING = {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED"}   # ... and these have none yet
 STATUS_STATES = {"SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR"}
 STATUS_FAILED = {"FAILURE", "ERROR"}
+STATUS_RUNNING = {"PENDING", "EXPECTED"}
 TS = "%Y-%m-%dT%H:%M%z"
 NOW = datetime.datetime.now().astimezone().strftime(TS)
 OK, FAIL, UNKNOWN = "OK", "FAIL", "UNKNOWN"
@@ -111,6 +112,11 @@ def _failing_checks(rollup):
             return [], f"statusCheckRollup entry not a readable check: {str(c)[:80]}"
     return bad, ""
 
+def _still_running(rollup):
+    """True when a validated rollup has a check that has not finished. Call only after _failing_checks read it."""
+    return any(c.get("status") in CHECK_RUNNING if c.get("__typename") == "CheckRun" else c.get("state") in STATUS_RUNNING
+               for c in rollup or [])
+
 def _repo(out, repo):
     short = repo.split("/")[-1]
     prs, why = cli_json("pr", "list", "--repo", repo, "--state", "open", "--limit", str(PR_LIMIT),
@@ -140,6 +146,8 @@ def _repo(out, repo):
         if why:
             out[jid] = (UNKNOWN, f"{repo}#{n} ({sha}) checks could not be read: {why}")
             continue
+        if not bad and _still_running(d["statusCheckRollup"]):
+            continue   # review r10: unfinished checks prove nothing, so the row (an open FAIL included) is left as it is
         out[jid] = (FAIL, f"{repo}#{n} ({sha}) open with failing checks: {', '.join(map(str, bad[:5]))}") if bad else (OK, "")
     if complete:   # only a fully parsed list proves a missing PR is closed
         out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs

@@ -406,15 +406,35 @@ def test_a_failing_status_context_is_a_fail(tmp):
     assert r["W-PR-Unite-Group-11"]["check_state"] == "FAIL" and "Vercel" in r["W-PR-Unite-Group-11"]["title"], r
 
 
-def test_passing_and_in_progress_checks_are_ok(tmp):
+def test_passing_checks_are_ok(tmp):
     PAGES.clear()
     _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED"},
-                        {"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "IN_PROGRESS"},
-                        {"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS"},
-                        {"__typename": "StatusContext", "context": "nexus/release-receipt", "state": "PENDING"}]).main()
+                        {"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS"}]).main()
     r = rows(tmp)
     assert "W-PR-Unite-Group-11" not in r or r["W-PR-Unite-Group-11"]["check_state"] == "OK", r
     assert r["W-PR-Synthex-7"]["check_state"] == "FAIL", r
+
+
+def test_unfinished_checks_never_close_an_open_fail(tmp):
+    # review 26/10 r10: a running check (CheckRun IN_PROGRESS with no conclusion, or a PENDING
+    # status) read as OK and closed the open FAIL row before anything had passed.
+    passing = {"__typename": "CheckRun", "name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED"}
+    for running in ({"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "IN_PROGRESS"},
+                    {"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "QUEUED"},
+                    {"__typename": "StatusContext", "context": "nexus/release-receipt", "state": "PENDING"},
+                    {"__typename": "StatusContext", "context": "nexus/release-receipt", "state": "EXPECTED"}):
+        PAGES.clear()
+        _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]).main()
+        assert rows(tmp)["W-PR-Unite-Group-11"]["check_state"] == "FAIL"
+        _one_pr_views(tmp, [passing, running]).main()
+        row = rows(tmp)["W-PR-Unite-Group-11"]
+        assert row["status"] == "open" and row["check_state"] == "FAIL", (running, row)
+        _one_pr_views(tmp, [passing]).main()
+        assert rows(tmp)["W-PR-Unite-Group-11"]["status"] == "done", running
+    # a running check next to a completed failure is still a FAIL
+    _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"},
+                        {"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "IN_PROGRESS"}]).main()
+    assert rows(tmp)["W-PR-Unite-Group-11"]["check_state"] == "FAIL"
 
 
 def test_missing_head_ref_oid_is_handled(tmp):

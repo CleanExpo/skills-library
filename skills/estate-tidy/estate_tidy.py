@@ -18,7 +18,9 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
+import types
 from pathlib import Path
 
 SSD = "/Volumes/Mini Mini 2T Storage"
@@ -1284,22 +1286,31 @@ def board_step(R):
 
 
 def propagate_alerts(R, extra_reports=()):
-    """Write LOST and STALLED lines from every tidy-*.json (and this run) to the top of NEEDS-PHILL.md."""
+    """Write LOST and STALLED lines from every tidy-*.json (and this run) to the top of NEEDS-PHILL.md,
+    and remove the ones a machine's latest report no longer carries.
+
+    26/10/2026: four false LOST lines (Mini paths checked on the MacBook) stayed on Phill's list
+    after the 18:20 MacBook report came back clean, because lines were only ever added. A line
+    is removed only when that machine's current report was read; an unreadable report clears
+    nothing, and STALLED lines (no machine named) clear only when every report was read."""
     if R.machine != "mini":
         return []
-    items = []
+    items, seen, all_read = [], set(), True
     for f in sorted(Path(MINI_SYSTEMS).glob("tidy-*.json")):
         if f.name.endswith("-dryrun.json") or (extra_reports and f.name == "tidy-%s.json" % R.machine):
             continue  # dry runs raise nothing; this machine's previous report is superseded by this run
         try:
             j = json.loads(f.read_text())
         except (OSError, ValueError):
+            all_read = False
             continue
+        seen.add(j.get("machine"))
         for l in j.get("lost", []):
             items.append("LOST (estate-tidy, %s): %s" % (j.get("machine"), l))
         for s in j.get("stalled", []):
             items.append("STALLED (estate-tidy): %s" % s)
     for rep in extra_reports:
+        seen.add(rep.get("machine"))
         for l in rep.get("lost", []):
             items.append("LOST (estate-tidy, %s): %s" % (rep.get("machine"), l))
         for s in rep.get("stalled", []):
@@ -1309,10 +1320,18 @@ def propagate_alerts(R, extra_reports=()):
     except OSError as e:
         R.err("NEEDS-PHILL.md", e)
         return []
+    current = set(items)
+    lines, cleared = [], []
+    for l in text.splitlines(True):
+        m = re.match(r"- (LOST \(estate-tidy, ([^)]+)\): .*|STALLED \(estate-tidy\): .*)$", l.rstrip("\n"))
+        if m and m.group(1) not in current and (m.group(2) in seen if m.group(2) else all_read):
+            cleared.append(m.group(1)[:160])
+            continue
+        lines.append(l)
+    R.report["alerts_cleared"] = cleared
     new = [i for i in dict.fromkeys(items) if i not in text]
-    if new and not R.dry:
+    if (new or cleared) and not R.dry:
         backup(R, NEEDS_MINI)
-        lines = text.splitlines(True)
         head = 1 if lines and lines[0].startswith("#") else 0
         lines[head:head] = ["- %s\n" % i for i in new]
         atomic_write(NEEDS_MINI, "".join(lines))
@@ -1564,6 +1583,25 @@ def selftest():
     check("fleet garbage is unproven", fleet_state(0, "Traceback ...")["state"] == "UNPROVEN")
     check("fleet exit mismatch is unproven", fleet_state(0, dj)["state"] == "UNPROVEN")
     check("fleet crash code is unproven", fleet_state(124, "timeout after 300s")["state"] == "UNPROVEN")
+    global MINI_SYSTEMS, NEEDS_MINI
+    saved = (MINI_SYSTEMS, NEEDS_MINI)
+    with tempfile.TemporaryDirectory() as d:
+        MINI_SYSTEMS, NEEDS_MINI = d, d + "/NEEDS-PHILL.md"
+        Path(NEEDS_MINI).write_text("# Needs Phill\n- LOST (estate-tidy, macbook): old row\n"
+                                    "- LOST (estate-tidy, pc): pc row\n- LOST (estate-tidy, macbook): still lost\n"
+                                    "- STALLED (estate-tidy): old stall\n- a note Phill wrote\n")
+        Path(d, "tidy-macbook.json").write_text(json.dumps({"machine": "macbook", "lost": ["still lost"]}))
+        Path(d, "tidy-pc.json").write_text("{ torn")
+        fake = types.SimpleNamespace(machine="mini", dry=False, report={}, err=lambda *a: None)
+        propagate_alerts(fake, [{"machine": "mini", "lost": ["new row"], "stalled": []}])
+        out = Path(NEEDS_MINI).read_text()
+        check("cleared alert removed", "old row" not in out and fake.report["alerts_cleared"])
+        check("current alert kept once", out.count("still lost") == 1)
+        check("unreadable report clears nothing", "pc row" in out)
+        check("stall kept while a report is unreadable", "old stall" in out)
+        check("new alert raised", "- LOST (estate-tidy, mini): new row" in out)
+        check("non-alert lines untouched", "a note Phill wrote" in out and out.startswith("# Needs Phill\n"))
+    MINI_SYSTEMS, NEEDS_MINI = saved
     print(json.dumps({"selftest": "FAIL" if fails else "PASS", "failed": fails}))
     return 1 if fails else 0
 

@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Jev/TypeSafe spend watcher (Guardian 2026-10-26). No model, no paid API.
+Sums today's spend from the Pi-Dev-Ops Jev ledgers. Alerts once per day per threshold
+(80% and 100% of cap) via the Hermes home Telegram bot and a W-TYPESAFE-CAP job in ops/jobs.json.
+Ledger day = UTC date (that's how the ledgers key spend).
+A ledger that is missing, unreadable, corrupt or lacks the expected column is NOT $0: the day is UNKNOWN,
+the total is a lower bound, and W-TYPESAFE-CAP-UNKNOWN names the failing ledger(s).
+An alert level is recorded as sent only when Telegram confirmed delivery; two failed runs in a row raise W-ALERT-DELIVERY.
+Env overrides for testing: JEV_WATCH_LEDGERS (colon list), JEV_WATCH_OPS, JEV_WATCH_STATE, JEV_WATCH_DRY=1,
+JEV_WATCH_CAP, JEV_WATCH_SQLITE_TIMEOUT (seconds). Tests also replace telegram() with a fake returning (ok, detail)."""
+import json, math, os, sqlite3, sys, datetime, tempfile, urllib.request, urllib.parse
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobs_lock
+REPO = os.path.expanduser("~/relint/pdo")
+CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
+LEDGERS = os.environ.get("JEV_WATCH_LEDGERS", ":".join([
+    f"{REPO}/.harness/skill-router-ledger.sqlite", f"{REPO}/.harness/jev-shadow-ledger.sqlite",
+    f"{REPO}/.harness/jev-spend.json"])).split(":")
+OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
+STATE = os.environ.get("JEV_WATCH_STATE", os.path.expanduser("~/.local/state/jev-cap-watcher.json"))
+DRY = os.environ.get("JEV_WATCH_DRY") == "1"
+SQLITE_TIMEOUT = float(os.environ.get("JEV_WATCH_SQLITE_TIMEOUT", "5"))
+MAX_AMOUNT = 1e6   # dollars per ledger entry
+DAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+NOW = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M%z")
+
+def _amount(v):
+    """A ledger amount must be a real, finite, non-negative number. NaN, inf, a bool or a string
+    would poison the total (and be written to state as NaN), so the ledger is UNKNOWN instead."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        raise ValueError(f"spend value {v!r} is not a finite non-negative number")
+    if v > MAX_AMOUNT:   # no real call costs this; also makes overflow of the sum impossible
+        raise ValueError(f"spend value {v!r} is above the plausible ceiling ${MAX_AMOUNT:,.0f}")
+    return float(v)
+
+def spent_today():
+    """Returns (total_of_readable_ledgers, [(path, reason)] for every ledger that could not be read)."""
+    total, bad = 0.0, []
+    for p in LEDGERS:
+        if not p:
+            continue
+        if not os.path.exists(p):
+            bad.append((p, "missing")); continue
+        try:
+            if p.endswith(".json"):
+                d = json.load(open(p))
+                if not isinstance(d, dict):
+                    raise ValueError("top level is not an object")
+                total += _amount(d.get(DAY, 0.0))
+            else:
+                db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
+                try:
+                    # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
+                    rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?", (DAY,)).fetchall()
+                    total += sum(_amount(r[0]) for r in rows)   # a NULL/NULL row is not $0: _amount refuses None
+                finally:
+                    db.close()
+        except Exception as e:
+            bad.append((p, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}".strip()))
+    return total, bad
+
+def telegram(text):
+    """Returns (delivered, detail). Only (True, ...) may be recorded as sent."""
+    if DRY:
+        return False, "dry-run, not sent"   # never a delivery: must not be recorded as sent
+    env = {}
+    try:
+        for line in open(os.path.expanduser("~/.hermes/.env")):
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1); env[k] = v.strip().strip('"').strip("'")
+    except Exception:
+        return False, "no hermes env"
+    tok, chat = env.get("TELEGRAM_BOT_TOKEN"), env.get("TELEGRAM_HOME_CHANNEL") or env.get("TELEGRAM_ALERT_CHAT_ID")
+    if not tok or not chat:
+        return False, "telegram not configured"
+    try:
+        data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+        r = urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data=data, timeout=20)
+        body = r.read()
+    except Exception as e:
+        return False, f"send failed: {type(e).__name__}"
+    try:
+        reply = json.loads(body)
+    except ValueError:
+        return False, "unparsable response"
+    # Telegram answers HTTP 200 with {"ok": false, ...} for some rejections; only ok is True is delivery
+    if isinstance(reply, dict) and reply.get("ok") is True:
+        return True, "sent"
+    return False, str(reply.get("description") or "not ok")[:80] if isinstance(reply, dict) else "unparsable response"
+
+def upsert(d, jid, title, blocker, priority, status="open"):
+    j = next((x for x in d["jobs"] if x["id"] == jid), None)
+    if j is None:
+        d["jobs"].append({"id": jid, "title": title, "owner": "Guardian Jev watcher", "priority": priority,
+                          "created": NOW, "updated": NOW, "status": status, "blocker": blocker})
+    else:
+        j.update({"title": title, "updated": NOW, "status": status, "blocker": blocker, "priority": priority})
+    d["updated"] = NOW
+
+def close_row(d, jid):
+    j = next((x for x in d["jobs"] if x["id"] == jid), None)
+    if j is not None and j["status"] != "done":
+        j.update({"status": "done", "updated": NOW, "blocker": ""}); d["updated"] = NOW
+        return True
+    return False
+
+def save_state(st):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STATE))
+    with os.fdopen(fd, "w") as f:
+        json.dump(st, f, allow_nan=False)   # NaN/inf in state is a bug, never a value
+    os.replace(tmp, STATE)
+
+def main():
+    spent, bad = spent_today()
+    try:
+        st = json.load(open(STATE)) if os.path.exists(STATE) else {}
+    except Exception:
+        st = {}
+    tg_fail = int(st.get("tg_fail", 0))
+    if st.get("day") != DAY:
+        st = {"day": DAY, "sent": []}
+    rowops, attempted, failed = [], False, False
+    for level in (80, 100):
+        if spent >= CAP * level / 100 and level not in st["sent"]:
+            text = (f"TypeSafe spend today is ${spent:.2f}" + (" or more (some ledgers unreadable)" if bad else "")
+                    + f" — {level}% of your ${CAP:.0f} daily cap."
+                    + (" New TypeSafe calls stop until the daily reset (10am Brisbane)." if level >= 100 else ""))
+            ok, detail = telegram(text)
+            if ok:
+                attempted = True
+                st["sent"].append(level)
+            elif not DRY:      # a dry run is not an attempt: it neither records sent nor counts as a delivery failure
+                attempted = True
+                failed = True
+            msg = (f"TypeSafe (Jev) spend ${spent:.2f}{'+' if bad else ''} today (UTC day {DAY}) reached {level}% of ${CAP:.0f}/day cap. "
+                   f"Telegram: {detail}{'' if ok else ' (not delivered, will retry)'}")
+            rowops.append(lambda d, l=level, m=msg: upsert(d, "W-TYPESAFE-CAP", f"ALERT: {m}", m, "P1" if l >= 100 else "P2"))
+            print(NOW, level, f"{spent:.2f}", ok, detail)
+    if attempted:
+        tg_fail = tg_fail + 1 if failed else 0
+    if tg_fail >= 2:
+        m = f"Telegram alert delivery has failed {tg_fail} runs in a row; cap alerts are NOT reaching Phill. Check ~/.hermes/.env and network."
+        rowops.append(lambda d: upsert(d, "W-ALERT-DELIVERY", f"ALERT: {m}", m, "P1"))
+    elif attempted and not failed:
+        rowops.append(lambda d: close_row(d, "W-ALERT-DELIVERY"))
+    if bad:
+        m = (f"Jev spend for UTC day {DAY} is UNKNOWN: lower bound ${spent:.2f} from readable ledgers; unreadable: "
+             + "; ".join(f"{p} ({r})" for p, r in bad))
+        rowops.append(lambda d: upsert(d, "W-TYPESAFE-CAP-UNKNOWN", f"ALERT: {m}", m, "P2"))
+        print(NOW, "UNKNOWN", f"lower bound {spent:.2f}", [p for p, _ in bad])
+    else:
+        rowops.append(lambda d: close_row(d, "W-TYPESAFE-CAP-UNKNOWN"))
+
+    def _run(d):
+        before = json.dumps(d, sort_keys=True)
+        for op in rowops:
+            op(d)
+        return json.dumps(d, sort_keys=True) != before
+    jobs_lock.update_jobs(os.path.join(OPS, "jobs.json"), _run)
+    st["tg_fail"] = tg_fail
+    st["last_spent"] = round(spent, 4); st["last_run"] = NOW
+    st["unknown"] = [p for p, _ in bad]
+    save_state(st)
+
+if __name__ == "__main__":
+    main()

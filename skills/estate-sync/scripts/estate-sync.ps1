@@ -116,7 +116,14 @@ $neverSync = @(
   'skills/engineering-requirements/scripts/',
   'skills/supabase-write-gate/scripts/',
   'skills/enforcement-loop/install/',
-  'skills/estate-sync/scripts/'
+  'skills/estate-sync/scripts/',
+  # Kept identical to NEVER_SYNC in estate-sync.sh; test_estate_sync t28 compares them.
+  'hooks/',
+  'agents/',
+  'skills/done-harness/install/',
+  'skills/engineering-requirements/harness/',
+  'skills/spm/scripts/contract.lock',
+  'scripts/retired-models.txt'
 )
 function IsNeverSync($p) {
   foreach ($n in $neverSync) {

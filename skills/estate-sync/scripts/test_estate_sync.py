@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import re
 import shutil
 import unittest
 import subprocess
@@ -779,6 +780,44 @@ def t26_a_stale_receipt_authorises_nothing(tmp: Path) -> None:
         "and the gate cannot be used at all")
 
 
+PROTECTED = ("hooks/PreToolUse/x.py", "agents/bench/eng-x.md", "skills/done-harness/install/x.py",
+             "skills/engineering-requirements/harness/defects.json", "skills/spm/scripts/contract.lock",
+             "scripts/retired-models.txt")
+
+
+def t27_fleet_enforcement_and_agent_prompts_cannot_be_receipted(tmp: Path) -> None:
+    """Spec 2026-10-26 specialist-board §12: hooks, agent prompts, the write gate's installer
+    and the eval harness reach every machine, so a receipt must never let this timer push them.
+
+    One path at a time, so a list that protects only some of them cannot pass on the others.
+    """
+    _require_gate()
+    for rel in PROTECTED:
+        repo, _ = _make_estate(tmp / rel.replace("/", "_"))
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# planted\n")
+        written = _write_receipt_via_script(repo, rel)
+        assert written.returncode != 0, f"T27: {rel} was receipted. out={written.stdout}"
+        assert "never-sync" in written.stdout, f"T27: {rel} was refused without saying why. out={written.stdout}"
+        assert not (repo / ".estate-sync-receipt").exists(), f"T27: a receipt was written for {rel}"
+
+
+def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
+    """The two platforms must protect the same paths: a Windows gap is a fleet gap."""
+    del tmp
+    sh = SCRIPT.read_text()
+    block = sh[sh.index("NEVER_SYNC=("):sh.index(")", sh.index("NEVER_SYNC=("))]
+    bash_list = re.findall(r'^\s*"([^"]+)"', block, re.M)
+    ps = POWERSHELL_SCRIPT.read_text()
+    block = ps[ps.index("$neverSync = @("):ps.index(")", ps.index("$neverSync = @("))]
+    ps_list = re.findall(r"^\s*'([^']+)'", block, re.M)
+    assert bash_list == ps_list, f"T28: the lists differ. bash={bash_list} ps1={ps_list}"
+    for rel in PROTECTED:
+        assert any(rel == n or (n.endswith("/") and rel.startswith(n)) for n in ps_list), (
+            f"T28: PowerShell does not protect {rel}")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -802,7 +841,9 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t23_the_receipt_writer_produces_a_receipt_the_gate_accepts,
          t24_the_receipt_writer_fails_closed_on_a_partial_request,
          t25_the_receipt_writer_refuses_a_path_that_is_not_a_file,
-         t26_a_stale_receipt_authorises_nothing)
+         t26_a_stale_receipt_authorises_nothing,
+         t27_fleet_enforcement_and_agent_prompts_cannot_be_receipted,
+         t28_powershell_never_sync_list_matches_bash)
 
 
 

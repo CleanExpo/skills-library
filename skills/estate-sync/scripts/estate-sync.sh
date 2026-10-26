@@ -71,6 +71,14 @@ NEVER_SYNC=(
   "skills/supabase-write-gate/scripts/"
   "skills/enforcement-loop/install/"
   "skills/estate-sync/scripts/"
+  # Enforcement that installs itself on every machine, and the agent prompts every session runs:
+  # a change to any of these reaches the whole fleet, so it ships through a reviewed PR, never this timer.
+  "hooks/"
+  "agents/"
+  "skills/done-harness/install/"
+  "skills/engineering-requirements/harness/"
+  "skills/spm/scripts/contract.lock"
+  "scripts/retired-models.txt"
 )
 is_never_sync() {
   local p="$1" n

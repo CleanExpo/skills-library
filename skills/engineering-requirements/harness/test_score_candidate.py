@@ -305,6 +305,19 @@ def test_a_cached_decision_is_not_reused_for_a_different_run_count(tmp):
     assert e.run(BETTER, "--runs", "2", "--control-runs", "1") == 0 and len(e.calls) > n and len(e.decisions()) == 2
 
 
+def test_a_changed_bench_file_is_not_answered_by_a_cached_decision(tmp):
+    # review r4: the bench files are inlined into every call, so a decision made with the old METHOD.md is not the
+    # answer for the new one
+    e = Env(tmp)
+    e.inc = e.write("inc.md", SEAT + "Read `~/.claude/agents/bench/METHOD.md` first.\n")
+    cand = seat(["d1", "d2", "d3", "d4"], "better\nRead `~/.claude/agents/bench/METHOD.md` first.\n")
+    e.write("METHOD.md", "METHOD v1\n")
+    assert e.run(cand) == 0; n = len(e.calls)
+    e.write("METHOD.md", "METHOD v2\n")
+    assert e.run(cand) == 0 and len(e.calls) > n and len(e.decisions()) == 2
+    assert all("METHOD v2" in c for c in e.calls[n:])
+
+
 def test_reverted_tombstone_blocks_the_candidate(tmp):
     e = Env(tmp)
     cand = seat(["d1", "d2", "d3", "d4"], "better")
@@ -360,9 +373,12 @@ def test_incumbent_runs_are_reused_and_aa_gets_fresh_runs(tmp):
 
 def test_cli_wiring_through_the_stub_executable(tmp):
     e = Env(tmp)
-    stub = e.write("stub.py", "#!%s\nimport json,sys\nd=json.load(sys.stdin)\nhits=d['seat'].partition('HITS:')[2].split()[0:4] if 'Also check:' not in d['seat'] else ['d1','d2','d3','d4']\n"
+    # The lane runs BOARD_STUB_LANE directly. A "#!<sys.executable>" line breaks when that path has a space (the CI
+    # mirror's venv lives under "/Volumes/Mini Mini 2T Storage"), so a /bin/sh wrapper quotes the interpreter instead.
+    body = e.write("stub_body.py", "import json,sys\nd=json.load(sys.stdin)\nhits=d['seat'].partition('HITS:')[2].split()[0:4] if 'Also check:' not in d['seat'] else ['d1','d2','d3','d4']\n"
                    "hits=[h for h in hits if h.startswith('d')] if 'removed' not in d['seat'] else []\n"
-                   "print(json.dumps({'text':(' '.join('term-'+h for h in hits) or 'nothing').ljust(200,'.'),'serving_model_id':'m'}))\n" % sys.executable)
+                   "print(json.dumps({'text':(' '.join('term-'+h for h in hits) or 'nothing').ljust(200,'.'),'serving_model_id':'m'}))\n")
+    stub = e.write("stub.sh", "#!/bin/sh\nexec %s %s\n" % (shlex.quote(sys.executable), shlex.quote(body)))
     q = e.write("q.py", "#!%s\nimport json,time\nprint(json.dumps({'used_pct':40,'ts':time.time()}))\n" % sys.executable)
     os.chmod(stub, 0o755)
     cand = e.write("cand.md", BETTER)

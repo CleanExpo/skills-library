@@ -144,6 +144,8 @@ def main():
             sp_wt = os.path.join(spaced, "mesh-RA-0001-space")
             run(["git", "worktree", "add", "-q", "--detach", sp_wt, "HEAD"], repo)
             sp_env = dict(os.environ, TMPDIR=spaced, TMP=spaced, TEMP=spaced)
+            sp_gitdir = run(["git", "rev-parse", "--path-format=absolute", "--git-dir"], sp_wt).stdout.strip()
+            git_env = dict(os.environ, GIT_DIR=sp_gitdir, GIT_WORK_TREE=sp_wt)
             cases += [
                 ("mesh: a run worktree under a temp root with a space is allowed",
                  hook("Bash", {"command": "git commit -qam x"}, sp_wt, env=sp_env), 0),
@@ -151,6 +153,8 @@ def main():
                  hook("Bash", {"command": "touch product.txt"}, fake), 2),
                 ("mesh: a fresh git init named mesh-* is still denied (Write)",
                  hook("Write", {"file_path": os.path.join(fake, "product.txt")}, fake), 2),
+                ("mesh: an inherited GIT_DIR naming a real worktree does not exempt a fresh git init",
+                 hook("Write", {"file_path": os.path.join(fake, "product.txt")}, fake, env=git_env), 2),
                 ("mesh: a plain non-repo mesh-* folder stays out of scope",
                  hook("Write", {"file_path": os.path.join(plain, "x.txt")}, plain), 0),
             ]

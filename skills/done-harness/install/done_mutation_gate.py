@@ -63,9 +63,12 @@ def _linked_worktree(path) -> bool:
     `git worktree add`, so a mesh-* folder counts only when it is a LINKED worktree (its git dir
     differs from the common dir). A fresh `git init` there stays gated; any git failure fails closed."""
     try:
+        # an inherited GIT_DIR / GIT_WORK_TREE would make git answer for a different repository
+        # (review 26/10), so the probe sees only the folder itself
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         r = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute",
                             "--git-dir", "--git-common-dir"],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=5, env=env)
     except Exception:  # noqa: BLE001
         return False
     dirs = r.stdout.splitlines()  # never split(): runner temp roots such as /Volumes/Storage Unit hold spaces

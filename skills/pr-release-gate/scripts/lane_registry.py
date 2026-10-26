@@ -78,7 +78,7 @@ LANES: list[dict] = [
         "transport": "cli",
         "capabilities": [SHELL, MUTATION, CORROBORATION],
         "cost_class": "owned_subscription",
-        "enabled": True,
+        "enabled": False,  # founder 26/10/2026: subscription accounts only, never API keys ("We are using Accounts not API calls")
         "credential": {"kind": "secret", "env": "MINIMAX_API_KEY"},
         "usage_policy": {},
         "note": "MiniMax-M3 on the founder's Token Plan, driven through the Claude Code CLI "
@@ -111,7 +111,7 @@ LANES: list[dict] = [
         "transport": "http",
         "capabilities": [CORROBORATION],
         "cost_class": "free",
-        "enabled": True,
+        "enabled": False,  # founder 26/10/2026: subscription accounts only, never API keys ("We are using Accounts not API calls")
         "credential": {"kind": "secret", "env": "GEMINI_API_KEY"},
         "usage_policy": {},
         "note": "No shell. Cannot discharge mutation-control, by construction.",
@@ -121,7 +121,7 @@ LANES: list[dict] = [
         "transport": "http",
         "capabilities": [CORROBORATION],
         "cost_class": "metered",
-        "enabled": True,
+        "enabled": False,  # founder 26/10/2026: subscription accounts only, never API keys ("We are using Accounts not API calls")
         "credential": {"kind": "secret", "env": "OPENROUTER_API_KEY"},
         "usage_policy": {"free_models_only": True},
         "note": "Uncapped metered key; reached deliberately and last. Free-model harness "

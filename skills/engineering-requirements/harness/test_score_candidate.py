@@ -88,7 +88,8 @@ def test_tie_goes_to_the_incumbent(tmp):
 
 
 def test_controls_mode_runs_only_the_controls(tmp):
-    e = Env(tmp); assert e.run(BETTER, "--controls") == 0 and e.decisions() == [] and len(e.calls) == 30
+    # incumbent 5 (shared by all three controls) + A/A fresh 5 + planted-better 5 + planted-worse 5
+    e = Env(tmp); assert e.run(BETTER, "--controls") == 0 and e.decisions() == [] and len(e.calls) == 20
 
 
 def test_controls_that_cannot_keep_report_unproven_not_kill(tmp):
@@ -331,6 +332,16 @@ def test_quota_reader_takes_the_highest_fresh_reading_and_fails_closed(tmp):
     assert run().returncode == 1, "a stale payload's window was used"
     os.remove(shared); os.remove(session)
     assert run().returncode == 1, "no payload at all read as a number"
+
+
+def test_incumbent_runs_are_reused_and_aa_gets_fresh_runs(tmp):
+    # founder 26/10/2026: 200 Claude calls, incumbent runs reused across comparisons, controls at 3 runs.
+    # One input, --runs 5 --control-runs 3: incumbent 5 + A/A 3 + better 3 + worse 3 + candidate 5 = 19 calls (40 without reuse)
+    e = Env(tmp)
+    e.run(BETTER, "--control-runs", "3")
+    inc_calls = [c for c in e.calls if c == SEAT]
+    assert len(e.calls) == 19, len(e.calls)
+    assert len(inc_calls) == 8, "A/A must call the incumbent afresh (5 reused runs + 3 new), got %d" % len(inc_calls)
 
 
 def test_cli_wiring_through_the_stub_executable(tmp):

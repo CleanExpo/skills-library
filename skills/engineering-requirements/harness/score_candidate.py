@@ -173,8 +173,9 @@ class Runner:
         self.guard = Guard([ops, scratch])
         self.scratch = scratch
         self.baseline = self.last_pct = None
-        self.calls = self.completed = self.planned = 0
+        self.calls = self.completed = self.planned = self.reused = 0
         self.failed, self.serving = [], set()
+        self.memo = {}   # (prompt sha, model, input, run) -> (text, serving id): one call per cell, shared by comparisons
 
     def precall(self):
         if not os.path.isdir(self.ops) or os.path.exists(os.path.join(self.ops, "BOARD-LOOP.off")):
@@ -215,19 +216,27 @@ def valid(text):
     return bool(text and text.strip()) and not text.rstrip().endswith(TRUNC)
 
 
-def run_matrix(rn, arms, groups, inputs, n):
+def run_matrix(rn, arms, groups, inputs, n, shift=None):
+    """shift moves an arm onto other run numbers: the A/A control compares the incumbent with FRESH incumbent
+    runs, not with its own reused outputs (founder 26/10/2026: incumbent runs are reused across comparisons)."""
     out = {a: {g: [None] * n for g in groups} for a in arms}
     ids = {a: set() for a in arms}
     rn.planned += len(arms) * len(groups) * n
     for r in range(n):
         for g in groups:
             for a, (txt, model) in arms.items():
-                try:
-                    text, sid = rn.call(txt, model, inputs[g])
-                except LaneError as e:
-                    rn.failed.append([a, g, r, e.kind])
-                    continue
-                rn.completed += 1
+                key = (sha(txt), model, g, r + (shift or {}).get(a, 0))
+                if key in rn.memo:
+                    text, sid = rn.memo[key]
+                    rn.reused += 1
+                else:
+                    try:
+                        text, sid = rn.call(txt, model, inputs[g])
+                    except LaneError as e:
+                        rn.failed.append([a, g, r, e.kind])
+                        continue
+                    rn.memo[key] = (text, sid)
+                    rn.completed += 1
                 out[a][g][r] = text
                 ids[a].add(sid)
                 rn.serving.add(sid)
@@ -272,9 +281,9 @@ def evaluate(out, scored, n, rule):
             "median_len": [per["inc"]["median_len"], per["cand"]["median_len"]]}
 
 
-def compare(rn, inc, cand, scored, inputs, n, rule):
+def compare(rn, inc, cand, scored, inputs, n, rule, shift=None):
     groups = sorted({g for _, g in scored})
-    out = run_matrix(rn, {"inc": inc, "cand": cand}, groups, inputs, n)
+    out = run_matrix(rn, {"inc": inc, "cand": cand}, groups, inputs, n, shift)
     return evaluate(out, scored, n, rule)
 
 
@@ -285,11 +294,14 @@ def planted(inc_text, scored):
     return better, worse
 
 
+AA_SHIFT = 10000   # A/A candidate runs use run numbers no comparison reaches
+
+
 def run_controls(rn, inc, scored, inputs, n, rule):
     better, worse = planted(inc[0], scored)
     res = {}
     for name, arm in (("aa", inc), ("better", (better, inc[1])), ("worse", (worse, inc[1]))):
-        res[name] = compare(rn, inc, arm, scored, inputs, n, rule)["verdict"]
+        res[name] = compare(rn, inc, arm, scored, inputs, n, rule, {"cand": AA_SHIFT} if name == "aa" else None)["verdict"]
     if res["aa"] != "REJECT" or res["worse"] != "REJECT":
         raise Stop("controls_failed", "NO DECISION: scorer controls failed %s" % res)
     if res["better"] != "KEEP":
@@ -377,6 +389,7 @@ def main(argv=None, call_model=None, quota_read=None):
     ap.add_argument("--incumbent"); ap.add_argument("--candidate"); ap.add_argument("--cases")
     ap.add_argument("--rule", default=os.path.join(HERE, "rule.json"))
     ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--control-runs", type=int, help="runs per arm for the A/A and planted controls (default: --runs)")
     ap.add_argument("--ops", default=DEFAULT_OPS)
     ap.add_argument("--lane", choices=("claude", "codex", "stub"), default="claude")
     ap.add_argument("--controls", action="store_true", help="run only the A/A, planted-better, planted-worse controls")
@@ -436,7 +449,7 @@ def main(argv=None, call_model=None, quota_read=None):
         if not a.controls:
             check_contaminated(inc_text, cand_text, scored)
         inc, cand = (inc_text, fi.get("model", "")), (cand_text, fc.get("model", ""))
-        controls = run_controls(rn, inc, scored, inputs, a.runs, rule)
+        controls = run_controls(rn, inc, scored, inputs, a.control_runs or a.runs, rule)
         if a.controls:
             print("controls pass: %s" % controls)
             state["decision"] = {"controls": controls}

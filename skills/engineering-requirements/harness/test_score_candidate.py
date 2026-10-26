@@ -318,6 +318,34 @@ def test_a_changed_bench_file_is_not_answered_by_a_cached_decision(tmp):
     assert all("METHOD v2" in c for c in e.calls[n:])
 
 
+# review r6: a cached KEEP was returned with BOARD-LOOP.off present, with the quota unreadable, and from a
+# hand-written decision file that held only verdict=KEEP (no matrix, no controls, 0 model calls)
+def test_a_cached_keep_is_not_served_while_the_board_is_off(tmp):
+    e = Env(tmp); assert e.run(BETTER) == 0; n = len(e.calls)
+    open(os.path.join(e.ops, "BOARD-LOOP.off"), "w").close()
+    assert e.run(BETTER) == sc.NODEC and len(e.calls) == n and e.last_status() == "stopped:kill_switch"
+
+
+def test_a_cached_keep_is_not_served_with_the_quota_unreadable(tmp):
+    e = Env(tmp); assert e.run(BETTER) == 0; n = len(e.calls)
+
+    def no_quota():
+        raise RuntimeError("no quota source")
+    assert e.run(BETTER, quota=no_quota) == sc.NODEC and len(e.calls) == n and e.last_status() == "skipped:quota_unknown"
+
+
+def test_a_hand_written_decision_file_is_not_served(tmp):
+    e = Env(tmp); assert e.run(BETTER) == 0; n = len(e.calls)
+    (name,) = e.decisions()
+    p = os.path.join(e.ops, "decisions", name)
+    real = json.load(open(p))
+    json.dump({"exit_code": 0, "verdict": "KEEP", "seat": real["seat"], "key": real["key"]}, open(p, "w"))
+    assert e.run(BETTER) == sc.NODEC and len(e.calls) == n and e.last_status() == "no_decision:bad_cache"
+    real["failed_cells"] = ["inc|model|fixture|0"]   # a matrix with a failed cell is not a decision either
+    json.dump(real, open(p, "w"))
+    assert e.run(BETTER) == sc.NODEC and len(e.calls) == n and e.last_status() == "no_decision:bad_cache"
+
+
 def test_reverted_tombstone_blocks_the_candidate(tmp):
     e = Env(tmp)
     cand = seat(["d1", "d2", "d3", "d4"], "better")

@@ -12,6 +12,10 @@ Checks, all fail-closed:
   - the diff touches the member file, exactly one file under docs/board-evidence/, and nothing else;
   - compare-and-swap: sha256(base:member) == prompt_sha_old and sha256(head:member) == prompt_sha_new.
 Exit 0 = PASS, 1 = FAIL, 2 = could not check (bad input, unresolvable ref, git error).
+
+This checks the branch against a decision; it does not prove who wrote the decision. Out of scope (founder
+26/10/2026): a same-user process that hand-writes a KEEP decision file. Closing that needs a separate OS user
+owning ops/board/decisions. A KEEP branch still reaches a human merge.
 """
 import argparse, fnmatch, hashlib, json, re, subprocess, sys
 

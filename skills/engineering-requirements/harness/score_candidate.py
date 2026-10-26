@@ -382,6 +382,20 @@ def report(ops):
     return 0
 
 
+def cached_ok(d, key, old, new):
+    """A cached decision is reused only when it carries the complete scored matrix this run would have written.
+    Out of scope (founder 26/10/2026): a same-user process that forges a complete-looking decision file. Closing
+    that needs a separate OS user owning ops/board/decisions; any KEEP still reaches a human merge."""
+    if not isinstance(d, dict) or d.get("key") != key or d.get("prompt_sha_old") != old or d.get("prompt_sha_new") != new:
+        return False
+    if (d.get("verdict"), d.get("exit_code")) not in (("KEEP", KEEP), ("REJECT", REJECT)):
+        return False
+    # completed_runs counts model calls, not cells (reused cells are not recalled), so completeness is no failed cell
+    planned, done = d.get("planned_runs"), d.get("completed_runs")
+    return (isinstance(planned, int) and planned > 0 and isinstance(done, int) and done > 0 and d.get("failed_cells") == []
+            and isinstance(d.get("controls"), dict) and bool(d.get("controls")) and bool(d.get("serving_model_ids")))
+
+
 # ---------------------------------------------------------------- main
 
 def main(argv=None, call_model=None, quota_read=None):
@@ -447,9 +461,16 @@ def main(argv=None, call_model=None, quota_read=None):
             raise Stop("tombstoned", "NO DECISION: candidate %s was REVERTED" % new[:12])
         dpath = os.path.join(ops, "decisions", key + ".json")
         if os.path.exists(dpath):
+            rn.precall()  # review r6: the kill switch and the quota gate apply to a cached answer too (no call is made)
+            try:
+                cached = json.load(open(dpath))
+            except ValueError:
+                cached = None
+            if not cached_ok(cached, key, old, new):
+                raise Stop("no_decision:bad_cache", "decision file is not a complete scored matrix: %s" % dpath)
             print("decision already recorded (not re-run): %s" % dpath)
-            state["decision"] = json.load(open(dpath))
-            return state["decision"].get("exit_code", NODEC)
+            state["decision"] = cached
+            return cached["exit_code"]
         if not a.controls:
             check_contaminated(inc_text, cand_text, scored)
         inc, cand = (inc_text, fi.get("model", "")), (cand_text, fc.get("model", ""))

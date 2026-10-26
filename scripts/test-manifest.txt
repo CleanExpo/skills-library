@@ -53,6 +53,10 @@ run  skills/estate-sync/scripts/test_strip_autogit_hooks.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/forge/tests/test_evidence_gate.py
+run  skills/guardian/tests/test_guardian_watcher.py
+skip skills/guardian/tests/test_install_guardian.py     # macOS only: installs launchd jobs into ~/Library; run by the Done contract on the Mini
+run  skills/guardian/tests/test_jev_cap_watcher.py
+run  skills/guardian/tests/test_jobs_lock.py
 run  skills/gs-freeze/bin/test_check_freeze.py
 run  skills/forge/tests/test_scan.py
 run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py

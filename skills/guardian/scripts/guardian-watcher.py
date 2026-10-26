@@ -25,9 +25,10 @@ PR_LIMIT = 500   # gh pr list returns at most --limit rows (default 30); a full 
 CHECK_FAILED = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
 CHECK_FINAL = {"SUCCESS", "NEUTRAL", "SKIPPED", "STALE"} | CHECK_FAILED   # a COMPLETED run has one of these
 CHECK_RUNNING = {"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED"}   # ... and these have none yet
+CHECK_PASSED = {"SUCCESS", "NEUTRAL", "SKIPPED"}   # the only conclusions that count towards OK
 STATUS_STATES = {"SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR"}
 STATUS_FAILED = {"FAILURE", "ERROR"}
-STATUS_RUNNING = {"PENDING", "EXPECTED"}
+STATUS_PASSED = {"SUCCESS"}
 TS = "%Y-%m-%dT%H:%M%z"
 NOW = datetime.datetime.now().astimezone().strftime(TS)
 OK, FAIL, UNKNOWN = "OK", "FAIL", "UNKNOWN"
@@ -112,10 +113,12 @@ def _failing_checks(rollup):
             return [], f"statusCheckRollup entry not a readable check: {str(c)[:80]}"
     return bad, ""
 
-def _still_running(rollup):
-    """True when a validated rollup has a check that has not finished. Call only after _failing_checks read it."""
-    return any(c.get("status") in CHECK_RUNNING if c.get("__typename") == "CheckRun" else c.get("state") in STATUS_RUNNING
-               for c in rollup or [])
+def _all_passed(rollup):
+    """True only when every check in a validated rollup positively passed. Call only after _failing_checks read it.
+    Review r12: STALE (a run GitHub gave up on) is final but proves nothing; so is anything still running.
+    OK needs a pass on every check, not merely the absence of a failure."""
+    return all(c.get("status") == "COMPLETED" and c.get("conclusion") in CHECK_PASSED if c.get("__typename") == "CheckRun"
+               else c.get("state") in STATUS_PASSED for c in rollup)
 
 def _repo(out, repo):
     short = repo.split("/")[-1]
@@ -146,8 +149,8 @@ def _repo(out, repo):
         if why:
             out[jid] = (UNKNOWN, f"{repo}#{n} ({sha}) checks could not be read: {why}")
             continue
-        if not bad and (not d["statusCheckRollup"] or _still_running(d["statusCheckRollup"])):
-            continue   # review r10/r11: no checks reported yet, or unfinished ones, prove nothing: the row (an open FAIL included) is left as it is
+        if not bad and (not d["statusCheckRollup"] or not _all_passed(d["statusCheckRollup"])):
+            continue   # review r10/r11/r12: no checks yet, unfinished or stale ones prove nothing: the row (an open FAIL included) is left as it is
         out[jid] = (FAIL, f"{repo}#{n} ({sha}) open with failing checks: {', '.join(map(str, bad[:5]))}") if bad else (OK, "")
     if complete:   # only a fully parsed list proves a missing PR is closed
         out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs

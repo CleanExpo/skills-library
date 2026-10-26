@@ -422,7 +422,9 @@ def test_unfinished_checks_never_close_an_open_fail(tmp):
     for running in ({"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "IN_PROGRESS"},
                     {"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "QUEUED"},
                     {"__typename": "StatusContext", "context": "nexus/release-receipt", "state": "PENDING"},
-                    {"__typename": "StatusContext", "context": "nexus/release-receipt", "state": "EXPECTED"}):
+                    {"__typename": "StatusContext", "context": "nexus/release-receipt", "state": "EXPECTED"},
+                    # review 26/10 r12: STALE is a final conclusion but not a pass
+                    {"__typename": "CheckRun", "name": "e2e", "conclusion": "STALE", "status": "COMPLETED"}):
         PAGES.clear()
         _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]).main()
         assert rows(tmp)["W-PR-Unite-Group-11"]["check_state"] == "FAIL"

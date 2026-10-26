@@ -176,6 +176,7 @@ class Runner:
         self.calls = self.completed = self.planned = self.reused = 0
         self.failed, self.serving = [], set()
         self.controls_detail = {}
+        self.answers = None   # ops/answers/<run_id>.jsonl: every real call's answer, so a failed control can be read
         self.memo = {}   # (prompt sha, model, input, run) -> (text, serving id): one call per cell, shared by comparisons
 
     def precall(self):
@@ -242,6 +243,9 @@ def run_matrix(rn, arms, groups, inputs, n, shift=None):
                         continue
                     rn.memo[key] = (text, sid)
                     rn.completed += 1
+                    if rn.answers:
+                        rn.guard.append(rn.answers, json.dumps({"arm": a, "prompt_sha": key[0], "model": model, "input": g,
+                                                                "run": key[3], "serving": sid, "text": text}))
                 out[a][g][r] = text
                 ids[a].add(sid)
                 rn.serving.add(sid)
@@ -464,6 +468,8 @@ def main(argv=None, call_model=None, quota_read=None):
         row = {"run_id": state["run_id"], "cases_sha": cases_sha, "prompt_sha_old": old, "prompt_sha_new": new}
         rn.guard.append(runs_path, json.dumps(dict(row, event="start", ts=now(), status="started")))
         state["started"], state["row"] = True, row
+        rn.answers = os.path.join(ops, "answers", state["run_id"] + ".jsonl")
+        os.makedirs(rn.guard.check(os.path.dirname(rn.answers)), exist_ok=True)
         # review r3: the tombstone comes before the cache, or a reverted KEEP is served again from its decision file
         if any(r.get("event") == "REVERTED" and r.get("prompt_sha_new") == new for r in read_runs(ops)):
             raise Stop("tombstoned", "NO DECISION: candidate %s was REVERTED" % new[:12])
@@ -523,7 +529,7 @@ def main(argv=None, call_model=None, quota_read=None):
                 experiment_used=None if rn.baseline is None else rn.last_pct - rn.baseline,
                 serving_model_id=",".join(sorted(rn.serving)), decision=dec.get("verdict"),
                 planned_runs=rn.planned, completed_runs=rn.completed, failed_cells=rn.failed, calls=rn.calls,
-                controls=rn.controls_detail or None)))
+                controls=rn.controls_detail or None, answers=rn.answers)))
         if rn is not None:
             shutil.rmtree(rn.scratch, ignore_errors=True) if state.get("status") is None else None
 

@@ -103,6 +103,19 @@ def test_controls_that_cannot_keep_report_unproven_not_kill(tmp):
     assert ctl["better"]["verdict"] == "REJECT" and ctl["better"]["delta"] == 0, ctl
 
 
+def test_every_model_answer_is_saved_with_its_cell(tmp):
+    # 27/10 diagnostic: planted-better scored below the incumbent and the 40 answers were gone, so whether the seat
+    # named the mechanism in words the matcher missed could not be read. Every real call's answer is kept.
+    e = Env(tmp); assert e.run(BETTER) == 0
+    end = [r for r in e.rows() if r["event"] == "end"][-1]
+    path = end["answers"]
+    assert path == os.path.join(e.ops, "answers", end["run_id"] + ".jsonl"), path
+    lines = [json.loads(l) for l in open(path)]
+    assert len(lines) == len(e.calls), (len(lines), len(e.calls))   # one per real call; reused cells are not re-saved
+    assert all({"arm", "prompt_sha", "model", "input", "run", "serving", "text"} <= set(x) for x in lines), lines[0]
+    assert {x["arm"] for x in lines} == {"inc", "cand"} and all(x["text"] for x in lines)
+
+
 def test_a_broken_scorer_that_keeps_aa_fails_the_controls(tmp):
     e = Env(tmp)
     rule = e.write("rule.json", json.dumps({"hit_threshold": 3, "keep_margin": -1, "length_cap": 1.25}))  # AA delta 0 > -x

@@ -8,7 +8,26 @@ Never blocks: any error -> exit 0 with empty/neutral output, and the error is lo
 
 26/10/2026 (specialist-board spec AC-14): the old end mode regex-scanned the whole transcript tail, so a
 'LESSON:' inside a fetched page, file or subagent report was staged and injected into every session."""
-import json, os, re, sys, time, subprocess, socket, hashlib, fcntl
+import json, os, re, sys, time, subprocess, socket, hashlib
+try:
+    import fcntl
+except ImportError:   # the PC runs Windows; importing fcntl there crashed every PC session start and stop (26/10/2026)
+    fcntl = None
+    import msvcrt
+
+
+def lock(f):
+    """Exclusive lock on an open lock file, held until it is closed. Blocks, like flock, on both systems."""
+    if fcntl is not None:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return
+    f.seek(0)
+    while True:
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            time.sleep(0.05)
 OPS = os.environ.get("SOT_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STAGE = OPS + "/lessons-staging.jsonl"
 LOG = OPS + "/.sot-hook.log"
@@ -137,7 +156,7 @@ def append_lines(path, lines):
         f.flush(); os.fsync(f.fileno())
 def ingest_records(rows):
     with open(LOCK, "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+        lock(lk)
         append_lines(STAGE, [json.dumps(r) for r in rows])
     log("ingest %d" % len(rows))
 def ingest(lines):
@@ -176,7 +195,7 @@ def ship(new):
     One local lock serialises ends. A crash anywhere re-sends at worst, and the Mini dedupes by cid. Returns the ssh rc."""
     os.makedirs(STATE, exist_ok=True)
     with open(SPOOL + ".lock", "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+        lock(lk)
         # Review r5: a crash between the truncate below and its SENT write leaves an empty spool with a stale
         # offset, and the next lesson was then read from that offset, cut in half. An empty spool has sent nothing.
         if (os.path.getsize(SPOOL) if os.path.isfile(SPOOL) else 0) == 0 and cursor(SENT):

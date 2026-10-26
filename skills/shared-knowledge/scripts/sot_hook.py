@@ -8,14 +8,15 @@ Never blocks: any error -> exit 0 with empty/neutral output, and the error is lo
 
 26/10/2026 (specialist-board spec AC-14): the old end mode regex-scanned the whole transcript tail, so a
 'LESSON:' inside a fetched page, file or subagent report was staged and injected into every session."""
-import json, os, re, sys, time, subprocess, socket, hashlib, fcntl, glob
+import json, os, re, sys, time, subprocess, socket, hashlib, fcntl
 OPS = os.environ.get("SOT_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STAGE = OPS + "/lessons-staging.jsonl"
 LOG = OPS + "/.sot-hook.log"
 LOCK = OPS + "/.sot-compact.lock"   # shared with sot_compact.py: no append lands between its rename and read
 STATE = os.environ.get("SOT_STATE", os.path.expanduser("~/.local/state"))
 LOCAL_LOG = STATE + "/sot-hook.log"  # off the Mini the ops log does not exist; failures must still land somewhere
-SPOOL = STATE + "/sot-spool.jsonl"   # lessons the Mini did not take, retried at the next end
+SPOOL = STATE + "/sot-spool.jsonl"   # off the Mini: append-only; lessons the Mini has not taken yet
+SENT = SPOOL + ".sent"               # byte offset of the spool already delivered (written only after delivery)
 REMOTE = "python3 ~/.local/bin/sot_hook.py"
 # Tools whose output is outside content. A lesson written in a turn that used one is marked so Phill sees it.
 EXTERNAL = ("WebFetch", "WebSearch", "Agent", "Task")
@@ -115,9 +116,11 @@ def read_external(payload):
         return used
     except Exception:
         return ["unknown"]
-def record(lesson, source, external):
+def record(lesson, source, external, cid=None):
     ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    rid = hashlib.sha256(("%s|%s|%s|%s" % (ts, MACHINE, TOOL, lesson)).encode()).hexdigest()[:16]
+    # a sender's cid makes a re-sent line (crash after delivery, before its cursor moved) the same row, so it is deduped
+    key = "cid|" + cid if isinstance(cid, str) and re.fullmatch(r"[0-9a-f]{16}", cid) else "%s|%s|%s|%s" % (ts, MACHINE, TOOL, lesson)
+    rid = hashlib.sha256(key.encode()).hexdigest()[:16]
     return {"id": rid, "ts": ts, "machine": MACHINE, "tool": TOOL, "lesson": lesson, "source": source,
             "read_external": external, "status": "quarantined"}
 def ingest_records(rows):
@@ -135,23 +138,43 @@ def ingest(lines):
         except ValueError: o = None
         if isinstance(o, dict) and o.get("v") == 2 and isinstance(o.get("lesson"), str):
             ext = o.get("read_external") if isinstance(o.get("read_external"), list) else ["unknown"]
-            rows.append(record(o["lesson"][:300], "assistant", [str(x)[:60] for x in ext][:10]))
+            rows.append(record(o["lesson"][:300], "assistant", [str(x)[:60] for x in ext][:10], o.get("cid")))
         else:
             rows.append(record(l.strip()[:300], "unverified", ["unknown"]))
     ingest_records(rows)
-def alive(pid):
-    try: os.kill(pid, 0)
-    except ProcessLookupError: return False
-    except OSError: return True
-    return True
-def ship(lines):
-    """Send v2 lines to the Mini; anything it does not take goes to the local spool. Returns the ssh rc."""
-    rc, _ = ssh("%s ingest --tool %s --machine %s" % (REMOTE, TOOL, MACHINE), "\n".join(lines))
-    if rc != 0:
-        os.makedirs(STATE, exist_ok=True)
-        with open(SPOOL, "a") as f:
-            for l in lines: f.write(l + "\n")
-    return rc
+def cursor(path):
+    try: return max(0, int(open(path).read().strip()))
+    except (OSError, ValueError): return 0
+def set_cursor(path, n):
+    with open(path + ".tmp", "w") as f: f.write(str(n))
+    os.replace(path + ".tmp", path)
+def complete_lines(path, start):
+    """(lines, end offset) of the whole lines after start; a line still being written is left for next time."""
+    if not os.path.isfile(path): return [], 0
+    if start > os.path.getsize(path): start = 0   # the file was shrunk after a full delivery: begin again
+    with open(path, "rb") as f:
+        f.seek(start); chunk = f.read()
+    end = chunk.rfind(b"\n") + 1
+    return [l for l in chunk[:end].decode("utf-8", "replace").splitlines() if l.strip()], start + end
+def ship(new):
+    """Off the Mini. Lessons are appended to the spool and never moved; SENT moves only after the Mini took them.
+    One local lock serialises ends. A crash anywhere re-sends at worst, and the Mini dedupes by cid. Returns the ssh rc."""
+    os.makedirs(STATE, exist_ok=True)
+    with open(SPOOL + ".lock", "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if new:
+            with open(SPOOL, "a") as f:
+                for l in new: f.write(l + "\n")
+                f.flush(); os.fsync(f.fileno())
+        lines, end = complete_lines(SPOOL, cursor(SENT))
+        if not lines: return ""
+        rc, _ = ssh("%s ingest --tool %s --machine %s" % (REMOTE, TOOL, MACHINE), "\n".join(lines))
+        if rc == 0:
+            if end == os.path.getsize(SPOOL):   # all delivered: shrink in place (a crash before SENT resets reads from 0)
+                with open(SPOOL, "r+b") as f: f.truncate(0)
+                end = 0
+            set_cursor(SENT, end)
+        return rc
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "ctx": print(context()); log("ctx-served"); return
@@ -172,20 +195,9 @@ def main():
         if local():
             if ls: ingest_records([record(s, "assistant", ext) for s in ls])
         else:
-            lines = [json.dumps({"v": 2, "lesson": s, "read_external": ext}) for s in ls]
-            # A sleeping Mini delays lessons, it does not lose them. The spool is renamed to a claim, not deleted,
-            # until ship() has sent it or re-spooled it; a claim whose process died before that is adopted here.
-            claims = []
-            if os.path.isfile(SPOOL):
-                try: os.rename(SPOOL, "%s.claim-%d" % (SPOOL, os.getpid()))
-                except OSError: pass
-            for c in sorted(glob.glob(SPOOL + ".claim-*")):
-                pid = c.rsplit("-", 1)[-1]
-                if pid.isdigit() and (int(pid) == os.getpid() or not alive(int(pid))): claims.append(c)
-            held = [l for c in claims for l in open(c).read().splitlines() if l.strip()]
-            lines = held + lines
-            if lines: rc = ship(lines)
-            for c in claims: os.remove(c)   # sent, or appended back to SPOOL by ship()
+            lines = [json.dumps({"v": 2, "lesson": l, "read_external": ext,
+                                 "cid": hashlib.sha256(("%s|%s|%s|%s" % (time.time(), MACHINE, TOOL, l)).encode()).hexdigest()[:16]}) for l in ls]
+            if lines or os.path.isfile(SPOOL): rc = ship(lines)   # a sleeping Mini delays lessons, it does not lose them
         log("end found=%s harvested=%d ssh_rc=%s" % (found, len(ls), rc))
         if TOOL == "cursor": print("{}")
 if __name__ == "__main__":

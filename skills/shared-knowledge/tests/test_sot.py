@@ -151,13 +151,19 @@ def test_nothing_reaches_shared_knowledge_without_an_approval(tmp):
     compact(tmp)
     assert "lesson one" not in sk(tmp), sk(tmp)
     q = [json.loads(l) for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"))]
-    assert len(q) == 2 and not os.path.exists(os.path.join(tmp, "ops", "lessons-staging.jsonl")), q
+    st = os.path.join(tmp, "ops", "lessons-staging.jsonl")   # staging is never moved; the cursor records how far it was read
+    assert len(q) == 2 and open(os.path.join(tmp, "ops", ".lessons-staging.cursor")).read() == str(os.path.getsize(st)), q
     one = [r["id"] for r in q if "lesson one" in r["lesson"]]
     rc, out, err = approve_tty(tmp, *one)
     assert rc == 0 and "promoted 1" in out, (rc, out, err)
     assert "lesson one is long enough" in sk(tmp) and "left waiting" not in sk(tmp), sk(tmp)
-    left = [json.loads(l)["lesson"] for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"))]
-    assert left == ["lesson left waiting is long enough"], left
+    left = [json.loads(l) for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"))]
+    assert [r["lesson"] for r in left if r["status"] == "quarantined"] == ["lesson left waiting is long enough"], left
+    assert compact(tmp, "list").stdout.count("long enough") == 1   # the approved one is no longer listed
+    os.remove(os.path.join(tmp, "ops", ".lessons-staging.cursor"))   # a crash makes compact re-read all of staging
+    compact(tmp)
+    again = [json.loads(l) for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"))]
+    assert [r["lesson"] for r in again if r["status"] == "quarantined"] == ["lesson left waiting is long enough"], again
 
 
 def test_a_forged_founder_approval_event_promotes_nothing(tmp):
@@ -219,23 +225,56 @@ def test_off_the_mini_failures_are_logged_and_spooled_then_retried(tmp):
     open(os.path.join(tmp, "bin", "ssh"), "w").write("#!/bin/sh\ncat >> %s\nexit 0\n" % shlex.quote(os.path.join(tmp, "ssh-sent.txt")))
     hook(tmp, "end", {"last_assistant_message": "LESSON: a second lesson after it wakes"}, **off)
     sent = open(os.path.join(tmp, "ssh-sent.txt")).read()
-    assert "mini sleeps" in sent and "after it wakes" in sent and not os.path.exists(spool), sent
+    assert "mini sleeps" in sent and "after it wakes" in sent and os.path.getsize(spool) == 0, sent
 
 
-def test_a_spool_claimed_by_a_process_that_died_is_still_sent(tmp):
-    # review r1 P1: the old end deleted the spool before ship() ran, so a crash in between lost the lessons
+def test_a_resend_after_a_crash_is_deduped_on_the_mini(tmp):
+    # a crash after the Mini took the lines but before SENT moved re-sends them; the cid makes them the same row
     setup(tmp)
     off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}
-    os.makedirs(os.path.join(tmp, "state"), exist_ok=True)
-    dead = subprocess.Popen([sys.executable, "-c", "pass"]); dead.wait()
+    hook(tmp, "end", {"last_assistant_message": "LESSON: a lesson sent twice by a crash"}, **off)
+    first = open(os.path.join(tmp, "ssh-sent.txt")).read()
     spool = os.path.join(tmp, "state", "sot-spool.jsonl")
-    open("%s.claim-%d" % (spool, dead.pid), "w").write(json.dumps({"v": 2, "lesson": "held by a crashed end", "read_external": []}) + "\n")
-    live = "%s.claim-%d" % (spool, os.getpid())   # another end still sending: not ours to take
-    open(live, "w").write(json.dumps({"v": 2, "lesson": "held by a live end", "read_external": []}) + "\n")
-    hook(tmp, "end", {"last_assistant_message": "LESSON: a lesson after the crash"}, **off)
+    open(spool, "w").write(first if first.endswith("\n") else first + "\n")   # as if the crash came before SENT and the shrink
+    os.remove(spool + ".sent")
+    hook(tmp, "end", {"last_assistant_message": "LESSON: the next lesson after the crash"}, **off)
     sent = open(os.path.join(tmp, "ssh-sent.txt")).read()
-    assert "crashed end" in sent and "after the crash" in sent and "live end" not in sent, sent
-    assert not os.path.exists("%s.claim-%d" % (spool, dead.pid)) and os.path.exists(live)
+    assert sent.count("sent twice by a crash") == 2, sent
+    hook(tmp, "ingest", first.replace("}{", "}\n{") + "\n")
+    time.sleep(1.1)   # a later delivery: without the cid, the Mini's own timestamp would make it a new row
+    hook(tmp, "ingest", sent[len(first):].replace("}{", "}\n{") + "\n")
+    compact(tmp)
+    q = [json.loads(l)["lesson"] for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"))]
+    assert q.count("a lesson sent twice by a crash") == 1 and "the next lesson after the crash" in q, q
+
+
+def test_a_compact_crash_before_its_cursor_moves_loses_and_duplicates_nothing(tmp):
+    ops = setup(tmp)
+    for i in range(2):
+        hook(tmp, "end", {"last_assistant_message": "LESSON: staged lesson number %d here" % i})
+    compact(tmp)
+    os.remove(os.path.join(ops, ".lessons-staging.cursor"))   # the quarantine append landed, the cursor did not
+    hook(tmp, "end", {"last_assistant_message": "LESSON: staged lesson number 2 here"})
+    compact(tmp)
+    q = [json.loads(l)["lesson"] for l in open(os.path.join(ops, "lessons-quarantine.jsonl"))]
+    assert sorted(q) == ["staged lesson number %d here" % i for i in range(3)], q
+
+
+def test_an_old_writer_holding_staging_open_is_still_read(tmp):
+    # review r2: the old compact renamed staging, so a writer holding it open appended to an archived file
+    ops = setup(tmp)
+    st = open(os.path.join(ops, "lessons-staging.jsonl"), "a")
+    st.write(json.dumps({"ts": "t1", "machine": "Old", "tool": "claude", "lesson": "old writer first lesson"}) + "\n"); st.flush()
+    compact(tmp)
+    st.write(json.dumps({"ts": "t2", "machine": "Old", "tool": "claude", "lesson": "old writer second lesson"}) + "\n")
+    st.write('{"ts": "t3", "lesson": "half a li'); st.flush()   # a line still being written waits
+    compact(tmp)
+    q = [json.loads(l)["lesson"] for l in open(os.path.join(ops, "lessons-quarantine.jsonl"))]
+    assert q == ["old writer first lesson", "old writer second lesson"], q
+    st.write('ne written late"}\n'); st.close()
+    compact(tmp)
+    q = [json.loads(l)["lesson"] for l in open(os.path.join(ops, "lessons-quarantine.jsonl"))]
+    assert q[-1] == "half a line written late", q
 
 
 def test_a_spool_survives_until_ship_has_run(tmp):
@@ -245,7 +284,7 @@ def test_a_spool_survives_until_ship_has_run(tmp):
     hook(tmp, "end", {"last_assistant_message": "LESSON: second lesson while the mini sleeps"}, **off)
     held = open(os.path.join(tmp, "state", "sot-spool.jsonl")).read()
     assert "first lesson" in held and "second lesson" in held, held
-    assert not [f for f in os.listdir(os.path.join(tmp, "state")) if ".claim-" in f]
+    assert not os.path.exists(os.path.join(tmp, "state", "sot-spool.jsonl.sent")), "nothing was delivered"
 
 
 def test_a_ghost_ops_folder_on_an_unmounted_volume_is_not_written(tmp):

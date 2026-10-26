@@ -89,10 +89,17 @@ def identity(cwd=None):
         out["status"] = "NOT_A_GIT_REPO"
         return out
 
+    # git answers these RELATIVE to the directory it ran in (".git" at the top level), and
+    # every consumer realpath()s them - which resolves against the PROCESS cwd, not `cwd`.
+    # A caller judging another directory (a hook checking the repo a Write targets) got a
+    # key for a path that does not exist and read a LOCKED contract as ABSENT (20/10/2026).
+    # Anchor them to the directory git actually ran in.
+    def _anchored(v):
+        return v if os.path.isabs(v) else os.path.normpath(os.path.join(cwd, v))
     rc, v = git(["rev-parse", "--git-common-dir"], cwd)
-    out["git_common_dir"] = v if rc == 0 else None
+    out["git_common_dir"] = _anchored(v) if rc == 0 else None
     rc, v = git(["rev-parse", "--git-dir"], cwd)
-    out["git_dir"] = v if rc == 0 else None
+    out["git_dir"] = _anchored(v) if rc == 0 else None
     out["is_worktree"] = bool(
         out["git_dir"] and out["git_common_dir"] and
         os.path.realpath(out["git_dir"]) != os.path.realpath(out["git_common_dir"])
@@ -551,7 +558,7 @@ def preflight(tool_name: str, payload: dict, cwd=None):
     res = {"schema": SCHEMA, "observed_at_utc": utc(), "tool": tool_name,
            "decision": "DENY", "reason": None, "state": st["contract_status"]}
 
-    mutating = tool_name in ("Write", "Edit", "NotebookEdit", "Bash", "PowerShell")
+    mutating = tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell")
     if not mutating:
         res.update(decision="ALLOW", reason="tool is not mutation-capable")
         return res
@@ -568,7 +575,10 @@ def preflight(tool_name: str, payload: dict, cwd=None):
             return res
 
     # Writes needed to build the contract itself are always permitted.
-    target = payload.get("file_path") or payload.get("notebook_path") or ""
+    # Only a write tool's OWN path field names a target: a Bash payload can carry a forged file_path.
+    target = ""
+    if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        target = payload.get("notebook_path" if tool_name == "NotebookEdit" else "file_path") or ""
     if target:
         # Writes that BUILD the contract are always permitted - otherwise the loop
         # could never escape ABSENT. But the permission must be anchored to THIS

@@ -336,6 +336,21 @@ def test_a_torn_spool_line_does_not_turn_the_next_lesson_into_bare_text(tmp):
     assert [(r["lesson"], r["source"]) for r in q] == [("the lesson after a torn spool write", "assistant")], q
 
 
+def test_a_stale_sent_offset_after_a_truncate_crash_cannot_cut_the_next_lesson(tmp):
+    # review r5: the spool was truncated, then the crash came before SENT went back to 0
+    ops = setup(tmp)
+    open(os.path.join(tmp, "bin", "ssh"), "w").write("#!/bin/sh\nSOT_OPS=%s exec %s %s ingest --tool claude --machine Test\n"
+                                                    % (shlex.quote(ops), shlex.quote(sys.executable), shlex.quote(HOOK)))
+    os.makedirs(os.path.join(tmp, "state"), exist_ok=True)
+    open(os.path.join(tmp, "state", "sot-spool.jsonl"), "w").close()
+    open(os.path.join(tmp, "state", "sot-spool.jsonl.sent"), "w").write("71")
+    off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}
+    hook(tmp, "end", {"last_assistant_message": "LESSON: the whole lesson after a truncate crash"}, **off)
+    compact(tmp)
+    q = quarantine(tmp)
+    assert [(r["lesson"], r["source"]) for r in q] == [("the whole lesson after a truncate crash", "assistant")], q
+
+
 def test_a_spool_survives_until_ship_has_run(tmp):
     setup(tmp, ssh_rc=255)
     off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}

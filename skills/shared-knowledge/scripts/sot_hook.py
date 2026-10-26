@@ -177,6 +177,10 @@ def ship(new):
     os.makedirs(STATE, exist_ok=True)
     with open(SPOOL + ".lock", "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
+        # Review r5: a crash between the truncate below and its SENT write leaves an empty spool with a stale
+        # offset, and the next lesson was then read from that offset, cut in half. An empty spool has sent nothing.
+        if (os.path.getsize(SPOOL) if os.path.isfile(SPOOL) else 0) == 0 and cursor(SENT):
+            set_cursor(SENT, 0)
         if new:
             append_lines(SPOOL, new)
         lines, end = complete_lines(SPOOL, cursor(SENT))

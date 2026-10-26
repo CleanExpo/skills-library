@@ -44,7 +44,7 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 
 | What | Where | Notes |
 |---|---|---|
-| Anthropic API | `ANTHROPIC_API_KEY`, `_3` | `_1`/`_2`/Railway-prod out of credit, `_4` invalid; 1Password has none |
+| Anthropic API | **RETIRED from all routing (founder, 26/10/2026: accounts only, never API keys).** Was `ANTHROPIC_API_KEY`, `_3` | `_1`/`_2`/Railway-prod out of credit, `_4` invalid; 1Password has none |
 | Stripe (Unite Group) | `~/.hermes/.env` | resolve programmatically, never paste |
 | DataForSEO | wired inside `seo*` skills | all SEO data |
 | OpenRouter | **RETIRED from all routing (founder, 26/10/2026: accounts only, never API keys)**. Historical row kept for credential custody only | ⚠️ LIVE key is in `D:/Synthex/.env.local` ONLY — the copies in `%LOCALAPPDATA%\hermes\.env`, `~/.claude/secrets/openrouter.key` and `D:/Synthex/.env` are REVOKED and 401. Verify with `GET /api/v1/credits`; a bare 401 discriminates nothing (no-auth returns 401 too). Per 06-11 mandate default to Max plans for primary work |

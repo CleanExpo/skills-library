@@ -38,6 +38,7 @@ run  hooks/phone/test_tier_classifier.py
 run  hooks/test_stop_autonomous_continue.py
 run  hooks/test_stop_verify_git.py
 run  scripts/test_check_memory_index.py
+run  scripts/test_members_index.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/done-harness/install/test_done_mutation_gate.py
 run  skills/done-harness/install/test_kill_switch.py

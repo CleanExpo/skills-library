@@ -406,16 +406,23 @@ if [ -n "$AHEAD" ]; then
   fi
   # Review 26/10/2026: the receipt and staging checks see only this cycle, so a never-sync path
   # committed by an earlier sync commit was still pushed. Apply the list to the whole payload.
-  PAYLOAD=$(git diff --name-only --no-renames origin/main..HEAD 2>>"$LOG") || {
-    log "FAIL: could not list the push payload; push skipped"; exit 1 }
+  # Review r2: the final-tree diff hid a path added then deleted inside the outgoing commits (it is
+  # still in the published history), and git quotes unusual names, which then never matched the
+  # list. So list every path every outgoing commit touches, merges included, NUL-separated.
+  PAYLOAD_TMP=$(mktemp) || { log "FAIL: could not create a scratch file for the payload list; push skipped"; exit 1 }
+  if ! git log -m --no-renames --name-only -z --format= origin/main..HEAD > "$PAYLOAD_TMP" 2>>"$LOG"; then
+    rm -f "$PAYLOAD_TMP"; log "FAIL: could not list the push payload; push skipped"; exit 1
+  fi
   BLOCKED=0
-  for pf in ${(f)PAYLOAD}; do
+  while IFS= read -r -d '' pf; do
+    pf=${pf#$'\n'}
     [ -z "$pf" ] && continue
     if is_never_sync "$pf"; then
       log "REFUSED: $pf is in the push payload (never-sync path - this timer must not publish it)"
       BLOCKED=1
     fi
-  done
+  done < "$PAYLOAD_TMP"
+  rm -f "$PAYLOAD_TMP"
   if [ "$BLOCKED" -eq 1 ]; then
     log "REFUSED: push blocked - never-sync path(s) in commits ahead of origin/main; reconcile by hand"
     exit 1
@@ -426,7 +433,8 @@ if [ -n "$AHEAD" ]; then
   # three cycles ago is still unpublished until this push and still catchable here.
   DIFF_TMP=$(mktemp) || { log "FAIL: could not create a scratch file for the secret scan; push skipped"; exit 1 }
   ADDED_TMP=$(mktemp) || { rm -f "$DIFF_TMP"; log "FAIL: could not create a scratch file for the secret scan; push skipped"; exit 1 }
-  if ! git diff origin/main..HEAD > "$DIFF_TMP" 2>>"$LOG"; then
+  # every outgoing commit's patch, not the final tree: a secret added then removed is still published
+  if ! git log -m -p --no-renames --format= origin/main..HEAD > "$DIFF_TMP" 2>>"$LOG"; then
     rm -f "$DIFF_TMP" "$ADDED_TMP"
     log "FAIL: could not diff the push payload for secrets; push skipped"
     exit 1

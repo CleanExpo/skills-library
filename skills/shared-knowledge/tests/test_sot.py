@@ -277,6 +277,32 @@ def test_an_old_writer_holding_staging_open_is_still_read(tmp):
     assert q[-1] == "half a line written late", q
 
 
+def test_a_failed_remote_ingest_keeps_the_spool(tmp):
+    # review r3: ingest on the Mini failed to write staging but exited 0, so the sender dropped its only copy
+    setup(tmp)
+    missing = os.path.join(tmp, "mini-ops-gone")
+    open(os.path.join(tmp, "bin", "ssh"), "w").write("#!/bin/sh\nSOT_OPS=%s exec %s %s ingest --tool claude --machine Test\n"
+                                                    % (shlex.quote(missing), shlex.quote(sys.executable), shlex.quote(HOOK)))
+    off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}
+    hook(tmp, "end", {"last_assistant_message": "LESSON: a lesson the mini could not store"}, **off)
+    spool = os.path.join(tmp, "state", "sot-spool.jsonl")
+    assert not os.path.exists(missing + "/lessons-staging.jsonl"), "the stub Mini was meant to fail"
+    assert "could not store" in open(spool).read(), "the spool was dropped although the Mini stored nothing"
+    assert not os.path.exists(spool + ".sent"), "SENT moved for a delivery the Mini refused"
+    assert "ssh_rc=1" in open(os.path.join(tmp, "state", "sot-hook.log")).read()
+
+
+def test_a_torn_quarantine_line_does_not_swallow_the_next_lesson(tmp):
+    # review r3: a crash mid-append left a fragment; the next row fused onto it and the cursor moved past it
+    ops = setup(tmp)
+    open(os.path.join(ops, "lessons-quarantine.jsonl"), "w").write('{"id": "torn", "lesson": "half a ro')
+    hook(tmp, "end", {"last_assistant_message": "LESSON: the lesson after a torn append"})
+    compact(tmp); compact(tmp)
+    q = [r["lesson"] for r in (json.loads(l) for l in open(os.path.join(ops, "lessons-quarantine.jsonl")) if l.strip().endswith("}"))]
+    assert q == ["the lesson after a torn append"], q
+    assert "pending 1" in compact(tmp).stdout
+
+
 def test_a_spool_survives_until_ship_has_run(tmp):
     setup(tmp, ssh_rc=255)
     off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}

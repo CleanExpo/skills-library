@@ -128,6 +128,7 @@ def ingest_records(rows):
         fcntl.flock(lk, fcntl.LOCK_EX)
         with open(STAGE, "a") as f:
             for r in rows: f.write(json.dumps(r) + "\n")
+            f.flush(); os.fsync(f.fileno())
     log("ingest %d" % len(rows))
 def ingest(lines):
     """Mini side. The quarantine is stamped HERE, whatever the sender says: an old harvester sends bare text
@@ -178,7 +179,15 @@ def ship(new):
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "ctx": print(context()); log("ctx-served"); return
-    if mode == "ingest": ingest([l for l in sys.stdin.read().splitlines() if l.strip()]); return
+    if mode == "ingest":
+        # Review r3: the sender drops its spool on rc 0, so a staging write that failed must not exit 0.
+        # Only the start/end hooks fail open; ingest answers the sender truthfully.
+        try: ingest([l for l in sys.stdin.read().splitlines() if l.strip()])
+        except Exception as e:
+            try: log("ingest-failed %r" % e)
+            except Exception: pass
+            sys.exit(1)
+        return
     raw = sys.stdin.read() if not sys.stdin.isatty() else ""
     if mode == "start":
         ctx = context() if local() else ssh("%s ctx --tool %s --machine %s" % (REMOTE, TOOL, MACHINE))[1]

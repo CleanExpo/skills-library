@@ -73,7 +73,12 @@ def compact():
         r.setdefault("id", hashlib.sha256(("%s|%s|%s|%s" % (r.get("ts"), r.get("machine"), r.get("tool"), r["lesson"])).encode()).hexdigest()[:16])
         if r["id"] not in known: new.append(r); known.add(r["id"])
     if new:
+        # Review r3: a crash mid-append leaves a fragment with no newline; appending onto it would fuse the next
+        # row into one unreadable line. Close the fragment off first (its lesson is still unread in staging,
+        # so this run re-adds it). CUR still moves only after the fsync below.
+        torn = os.path.isfile(Q) and os.path.getsize(Q) > 0 and open(Q, "rb").read()[-1:] != b"\n"
         with open(Q, "a", encoding="utf-8") as f:
+            if torn: f.write("\n")
             for r in new: f.write(json.dumps(r) + "\n")
             f.flush(); os.fsync(f.fileno())
     if end:

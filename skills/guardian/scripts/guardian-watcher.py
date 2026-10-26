@@ -22,6 +22,11 @@ HTTP_TIMEOUT = float(os.environ.get("GUARDIAN_HTTP_TIMEOUT", "20"))
 GH_TIMEOUT = float(os.environ.get("GUARDIAN_GH_TIMEOUT", "60"))
 ESCALATE_AFTER = datetime.timedelta(minutes=30)
 PR_LIMIT = 500   # gh pr list returns at most --limit rows (default 30); a full page never proves a PR closed
+CHECK_CONCLUSIONS = {None, "", "SUCCESS", "NEUTRAL", "SKIPPED", "STALE", "FAILURE", "TIMED_OUT", "CANCELLED",
+                     "ACTION_REQUIRED", "STARTUP_FAILURE"}
+CHECK_FAILED = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+STATUS_STATES = {"SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR"}
+STATUS_FAILED = {"FAILURE", "ERROR"}
 TS = "%Y-%m-%dT%H:%M%z"
 NOW = datetime.datetime.now().astimezone().strftime(TS)
 OK, FAIL, UNKNOWN = "OK", "FAIL", "UNKNOWN"
@@ -80,7 +85,19 @@ def _failing_checks(rollup):
         return [], ""
     if not isinstance(rollup, list) or not all(isinstance(c, dict) for c in rollup):
         return [], f"statusCheckRollup is not a list of objects: {str(rollup)[:80]}"
-    return [c.get("name") for c in rollup if c.get("conclusion") in ("FAILURE", "TIMED_OUT", "CANCELLED")], ""
+    bad = []
+    for c in rollup:
+        # A check run has name + conclusion (None while in progress); a commit status (Vercel,
+        # CodeRabbit, nexus/release-receipt) has context + state. Anything else proves nothing.
+        if isinstance(c.get("name"), str) and "conclusion" in c and c["conclusion"] in CHECK_CONCLUSIONS:
+            if c["conclusion"] in CHECK_FAILED:
+                bad.append(c["name"])
+        elif isinstance(c.get("context"), str) and c.get("state") in STATUS_STATES:
+            if c["state"] in STATUS_FAILED:
+                bad.append(c["context"])
+        else:
+            return [], f"statusCheckRollup entry not a readable check: {str(c)[:80]}"
+    return bad, ""
 
 def _repo(out, repo):
     short = repo.split("/")[-1]

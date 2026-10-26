@@ -20,6 +20,7 @@ OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STATE = os.environ.get("JEV_WATCH_STATE", os.path.expanduser("~/.local/state/jev-cap-watcher.json"))
 DRY = os.environ.get("JEV_WATCH_DRY") == "1"
 SQLITE_TIMEOUT = float(os.environ.get("JEV_WATCH_SQLITE_TIMEOUT", "5"))
+MAX_AMOUNT = 1e6   # dollars per ledger entry
 DAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 NOW = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M%z")
 
@@ -28,6 +29,8 @@ def _amount(v):
     would poison the total (and be written to state as NaN), so the ledger is UNKNOWN instead."""
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
         raise ValueError(f"spend value {v!r} is not a finite non-negative number")
+    if v > MAX_AMOUNT:   # no real call costs this; also makes overflow of the sum impossible
+        raise ValueError(f"spend value {v!r} is above the plausible ceiling ${MAX_AMOUNT:,.0f}")
     return float(v)
 
 def spent_today():
@@ -49,7 +52,7 @@ def spent_today():
                 try:
                     # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
                     rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?", (DAY,)).fetchall()
-                    total += sum(_amount(r[0]) for r in rows if r[0] is not None)
+                    total += sum(_amount(r[0]) for r in rows)   # a NULL/NULL row is not $0: _amount refuses None
                 finally:
                     db.close()
         except Exception as e:
@@ -106,7 +109,7 @@ def save_state(st):
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STATE))
     with os.fdopen(fd, "w") as f:
-        json.dump(st, f)
+        json.dump(st, f, allow_nan=False)   # NaN/inf in state is a bug, never a value
     os.replace(tmp, STATE)
 
 def main():

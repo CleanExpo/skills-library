@@ -143,10 +143,33 @@ def test_sqlite_rows_are_checked_one_by_one(tmp):
         db = sqlite3.connect(p)
         db.execute("INSERT INTO calls VALUES (?,?,?)", (mod_day(), -20.0, -20.0))
         db.commit(); db.close()
-    for i, make in enumerate((text_row, offsetting)):
+    def null_row(p):
+        # review r4: a row with no amount at all was skipped, reading the ledger as a known $0.
+        sqlite_ledger(p, mod_day(), 1.0)
+        db = sqlite3.connect(p)
+        db.execute("INSERT INTO calls VALUES (?,?,?)", (mod_day(), None, None))
+        db.commit(); db.close()
+
+    def huge_row(p):
+        sqlite_ledger(p, mod_day(), 1e308)
+    for i, make in enumerate((text_row, offsetting, null_row, huge_row)):
         sub = os.path.join(tmp, "rows%d" % i)
         os.makedirs(sub)
         run_with_bad(sub, make)
+
+
+def test_overflowing_ledgers_never_persist_infinity(tmp):
+    # review r4: two 1e308 values each passed the finite check and summed to inf, written to
+    # state as Infinity. Implausible amounts make the ledger UNKNOWN; state stays valid JSON.
+    a, b = os.path.join(tmp, "a.json"), os.path.join(tmp, "b.json")
+    mod = load(tmp, [a, b])
+    json.dump({mod.DAY: 1e308}, open(a, "w"))
+    json.dump({mod.DAY: 1e308}, open(b, "w"))
+    mod.telegram = fake_sender([])
+    mod.main()
+    raw = open(os.path.join(tmp, "state", "s.json")).read()
+    assert "Infinity" not in raw and "NaN" not in raw, raw
+    assert "W-TYPESAFE-CAP-UNKNOWN" in rows(tmp), rows(tmp)
 
 
 def mod_day():

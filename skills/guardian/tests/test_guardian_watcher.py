@@ -307,9 +307,33 @@ def test_rollup_dict_or_non_list_is_unknown(tmp):
         _assert_malformed_isolated(d)
 
 
-def test_rollup_entry_missing_keys_is_handled(tmp):
+def test_rollup_entry_missing_keys_is_unknown(tmp):
+    # review 26/10 r4: an entry with no recognisable check fields used to read as "no failures",
+    # which could close an existing FAIL row. A check we cannot read proves nothing.
+    for bad in ([{}], [{"name": "x"}], [{"conclusion": "SUCCESS"}], [{"name": "x", "conclusion": "WEIRD"}],
+                [{"context": "ci"}], [{"context": "ci", "state": "MAYBE"}]):
+        PAGES.clear()
+        d = tempfile.mkdtemp(prefix="guardian-test-", dir=tmp)
+        _one_pr_views(d, bad).main()
+        _assert_malformed_isolated(d)
+
+
+def test_a_failing_status_context_is_a_fail(tmp):
+    # gh reports commit statuses (Vercel, CodeRabbit, nexus/release-receipt) as StatusContext with
+    # `context` and `state`, not `name` and `conclusion`. A failed one must raise the PR row.
     PAGES.clear()
-    _one_pr_views(tmp, [{}, {"name": "x"}, {"conclusion": "SUCCESS"}]).main()
+    _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED"},
+                        {"__typename": "StatusContext", "context": "Vercel", "state": "FAILURE"}]).main()
+    r = rows(tmp)
+    assert r["W-PR-Unite-Group-11"]["check_state"] == "FAIL" and "Vercel" in r["W-PR-Unite-Group-11"]["title"], r
+
+
+def test_passing_and_in_progress_checks_are_ok(tmp):
+    PAGES.clear()
+    _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "SUCCESS", "status": "COMPLETED"},
+                        {"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "IN_PROGRESS"},
+                        {"__typename": "StatusContext", "context": "CodeRabbit", "state": "SUCCESS"},
+                        {"__typename": "StatusContext", "context": "nexus/release-receipt", "state": "PENDING"}]).main()
     r = rows(tmp)
     assert "W-PR-Unite-Group-11" not in r or r["W-PR-Unite-Group-11"]["check_state"] == "OK", r
     assert r["W-PR-Synthex-7"]["check_state"] == "FAIL", r

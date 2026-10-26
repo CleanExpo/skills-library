@@ -51,6 +51,17 @@ COST_ORDER = {"owned_subscription": 0, "free": 1, "prepaid": 2, "metered": 3}
 
 LANES: list[dict] = [
     {
+        "id": "codex",
+        "transport": "cli",
+        "capabilities": [SHELL, MUTATION, CORROBORATION],
+        "cost_class": "owned_subscription",
+        "enabled": True,
+        "credential": {"kind": "binary", "bin": "codex"},
+        "usage_policy": {},
+        "note": "ChatGPT subscription, never API credits. Exits 0 on quota exhaustion, so "
+                "it is judged on the report file and never on its exit code.",
+    },
+    {
         "id": "cursor",
         "transport": "cli",
         "capabilities": [SHELL, MUTATION, CORROBORATION],
@@ -63,22 +74,11 @@ LANES: list[dict] = [
                 "it must not lapse before a replacement is proven.",
     },
     {
-        "id": "codex",
-        "transport": "cli",
-        "capabilities": [SHELL, MUTATION, CORROBORATION],
-        "cost_class": "owned_subscription",
-        "enabled": True,
-        "credential": {"kind": "binary", "bin": "codex"},
-        "usage_policy": {},
-        "note": "ChatGPT subscription, never API credits. Exits 0 on quota exhaustion, so "
-                "it is judged on the report file and never on its exit code.",
-    },
-    {
         "id": "minimax",
         "transport": "cli",
         "capabilities": [SHELL, MUTATION, CORROBORATION],
         "cost_class": "owned_subscription",
-        "enabled": True,
+        "enabled": False,  # founder 26/10/2026: subscription accounts only, never API keys ("We are using Accounts not API calls")
         "credential": {"kind": "secret", "env": "MINIMAX_API_KEY"},
         "usage_policy": {},
         "note": "MiniMax-M3 on the founder's Token Plan, driven through the Claude Code CLI "
@@ -111,7 +111,7 @@ LANES: list[dict] = [
         "transport": "http",
         "capabilities": [CORROBORATION],
         "cost_class": "free",
-        "enabled": True,
+        "enabled": False,  # founder 26/10/2026: subscription accounts only, never API keys ("We are using Accounts not API calls")
         "credential": {"kind": "secret", "env": "GEMINI_API_KEY"},
         "usage_policy": {},
         "note": "No shell. Cannot discharge mutation-control, by construction.",
@@ -121,7 +121,7 @@ LANES: list[dict] = [
         "transport": "http",
         "capabilities": [CORROBORATION],
         "cost_class": "metered",
-        "enabled": True,
+        "enabled": False,  # founder 26/10/2026: subscription accounts only, never API keys ("We are using Accounts not API calls")
         "credential": {"kind": "secret", "env": "OPENROUTER_API_KEY"},
         "usage_policy": {"free_models_only": True},
         "note": "Uncapped metered key; reached deliberately and last. Free-model harness "
@@ -178,8 +178,9 @@ def _self_test(require_refusal_control: bool) -> int:
           "a shell-less lane claiming mutation would defeat the guard")
 
     order = [l["id"] for l in ordered()]
-    check(order.index("openrouter") == len(order) - 1,
-          "metered OpenRouter is ordered last", f"order={order}")
+    check(all(l["credential"].get("kind") != "secret" for l in ordered()),
+          "no routed lane authenticates with an API key (founder, 26/10/2026)", f"order={order}")
+    check(order[:1] == ["codex"], "Codex (ChatGPT Pro login) is tried first", f"order={order}")
 
     if require_refusal_control:
         # The guard has to be watched REFUSING, not merely allowing. A guard only ever

@@ -54,26 +54,29 @@ because implementation stopped.
    a PR link only after that, never while checks are pending.
 
 4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
-   agent or its subagents. **Codex is one option, not the requirement.** Pick in this order:
+   agent or its subagents. **Subscription accounts only, never API keys** (founder,
+   26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
-   1. **OpenRouter swarm** — `scripts/swarm_review.py`, three finders proposing and a filter
-      adjudicating. Non-Anthropic, so it gives real model diversity, and it is **$0.00**.
-      Measured on `swarm_bench_corpus.json` (142 models, four real defects):
-      `nemotron-3.5-lightning:free` scored **4/4** and was the fastest in the field,
-      outscoring `claude-opus-5` (2/4), `openai/gpt-5` (3/4) and `grok-4.6` (2/4). Frontier
-      badge did not predict defect detection. **Chunk the diff** — see the caveat below.
-   2. **A second Max-plan CLI** — a different vendor's subscription reviewer, no metered spend.
-   3. **Codex** — only when 1 and 2 are unavailable or have disagreed. It is metered, so it is
-      the expensive option, not the default one.
+   1. **Codex on the ChatGPT Pro login**: `independent_review.py --lane codex`. A
+      subscription, not metered. Judge it on the report file: a live `exp` in
+      `~/.codex/auth.json` does not prove the login works (26/10/2026: exp valid, run 401).
+      Re-login (`codex login`) is founder-only.
+   2. **Cursor on its plan**: `agent -p`, when routed in `lane_registry.py`.
+   3. **A fresh Claude Max session**: a separate headless `claude -p` process on the Max
+      login (no `ANTHROPIC_API_KEY` in its environment), cwd the review worktree, brief on
+      stdin, sharing nothing with the builder. It is single-vendor, so the PR body must say
+      "cross-vendor pass ran single-vendor fresh-context" and name why 1 and 2 were refused.
 
-   Codex being unavailable is **not** a reason to stop. It was treated as one on 2026-08-18,
-   which blocked a release for a day while the free swarm sat unused in this very directory.
+   Never reach for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an
+   OpenAI or Anthropic API key) to fill the slot, and never probe for one. `swarm_review.py`
+   and those lanes are retired from routing; `lane_registry.py` holds them disabled.
+   One lane being unavailable is **not** a reason to stop: take the next one above.
 
    **Two rules for any reviewer, from measured failures:**
-   - **Chunk under the context budget and check coverage.** `swarm_review.py` silently
-     truncated a 283,638-char diff to 90,000 — 30 of 87 files reviewed, the security file not
-     among them, `0 findings` reported. Fixed to warn, but always compare files-reviewed
-     against `git diff --name-only`.
+   - **Chunk under the context budget and check coverage.** A reviewer once silently
+     truncated a 283,638-char diff to 90,000: 30 of 87 files reviewed, the security file not
+     among them, `0 findings` reported. Always compare files-reviewed against
+     `git diff --name-only`.
    - **Prove the reviewer can fail before quoting its pass.** Plant a real defect in the same
      content type and confirm it fires. Four such controls (TypeScript, `.mjs`, markdown,
      Python) took minutes and are what makes a clean verdict evidence rather than silence.

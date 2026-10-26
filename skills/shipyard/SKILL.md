@@ -15,7 +15,7 @@ The founder merges. Everything before the merge is this skill's job.
 | `~/.local/state/shipyard/queue.json` | the work items, in order |
 | `~/.local/state/shipyard/repos/<repo>.json` | per-repo `node`, `gates`, `ci_parity`, `review_lane`, `pr_base`, `notes` |
 | `~/.local/state/shipyard/logs/` | every gate log, named `<item>-<command>.log` |
-| `~/.claude/skills/pr-release-gate/scripts/independent_review.py` | review lanes: cursor, codex, gemini, openrouter (in that order) |
+| `~/.claude/skills/pr-release-gate/scripts/independent_review.py` | review lanes: subscription accounts only (codex, cursor, then a fresh Claude Max session); API-key lanes disabled 26/10/2026 |
 | `~/.claude/skills/pr-release-gate/scripts/rereview.sh` | provision + direct Cursor review in a worktree |
 
 Queue item: `{id, repo, kind: finish-pr|finish-branch|build-spec, ref, status, max_review_rounds (default 3), rounds, note, parked_reason}`.

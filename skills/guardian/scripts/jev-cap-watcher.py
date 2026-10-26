@@ -8,7 +8,7 @@ the total is a lower bound, and W-TYPESAFE-CAP-UNKNOWN names the failing ledger(
 An alert level is recorded as sent only when Telegram confirmed delivery; two failed runs in a row raise W-ALERT-DELIVERY.
 Env overrides for testing: JEV_WATCH_LEDGERS (colon list), JEV_WATCH_OPS, JEV_WATCH_STATE, JEV_WATCH_DRY=1,
 JEV_WATCH_CAP, JEV_WATCH_SQLITE_TIMEOUT (seconds). Tests also replace telegram() with a fake returning (ok, detail)."""
-import json, os, sqlite3, sys, datetime, tempfile, urllib.request, urllib.parse
+import json, math, os, sqlite3, sys, datetime, tempfile, urllib.request, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jobs_lock
 REPO = os.path.expanduser("~/relint/pdo")
@@ -23,6 +23,13 @@ SQLITE_TIMEOUT = float(os.environ.get("JEV_WATCH_SQLITE_TIMEOUT", "5"))
 DAY = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 NOW = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M%z")
 
+def _amount(v):
+    """A ledger amount must be a real, finite, non-negative number. NaN, inf, a bool or a string
+    would poison the total (and be written to state as NaN), so the ledger is UNKNOWN instead."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+        raise ValueError(f"spend value {v!r} is not a finite non-negative number")
+    return float(v)
+
 def spent_today():
     """Returns (total_of_readable_ledgers, [(path, reason)] for every ledger that could not be read)."""
     total, bad = 0.0, []
@@ -36,11 +43,11 @@ def spent_today():
                 d = json.load(open(p))
                 if not isinstance(d, dict):
                     raise ValueError("top level is not an object")
-                total += float(d.get(DAY, 0.0))
+                total += _amount(d.get(DAY, 0.0))
             else:
                 db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
                 try:
-                    total += db.execute("SELECT COALESCE(SUM(COALESCE(actual_usd, reserved_usd)),0) FROM calls WHERE day=?", (DAY,)).fetchone()[0]
+                    total += _amount(db.execute("SELECT COALESCE(SUM(COALESCE(actual_usd, reserved_usd)),0) FROM calls WHERE day=?", (DAY,)).fetchone()[0])
                 finally:
                     db.close()
         except Exception as e:

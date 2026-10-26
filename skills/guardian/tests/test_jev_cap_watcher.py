@@ -108,6 +108,32 @@ def test_non_json_ledger_is_unknown(tmp):
     assert bad in msg and "lower bound" in msg and "$5.00" in msg, msg
 
 
+def test_non_finite_or_negative_spend_is_unknown(tmp):
+    # review 26/10: float("NaN") parsed, poisoned the total and was written to state as NaN.
+    for raw in ('"NaN"', "NaN", '"inf"', "-1", "true", '"5x"'):
+        sub = os.path.join(tmp, "case%d" % abs(hash(raw)))
+        os.makedirs(sub)
+        bad = os.path.join(sub, "bad.json")
+        good = os.path.join(sub, "good.sqlite")
+        mod = load(sub, [good, bad])
+        sqlite_ledger(good, mod.DAY, 5.0)
+        open(bad, "w").write('{"%s": %s}' % (mod.DAY, raw))
+        mod.telegram = fake_sender([])
+        mod.main()
+        msg = rows(sub)["W-TYPESAFE-CAP-UNKNOWN"]["blocker"]
+        assert bad in msg and "$5.00" in msg, (raw, msg)
+        assert state(sub)["last_spent"] == 5.0, (raw, state(sub))
+
+
+def test_negative_sqlite_spend_is_unknown(tmp):
+    run_with_bad(tmp, lambda p: sqlite_ledger(p, mod_day(), -3.0))
+
+
+def mod_day():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
 def test_locked_sqlite_is_unknown(tmp):
     def lock(p):
         sqlite_ledger(p, "2000-01-01", 1.0)

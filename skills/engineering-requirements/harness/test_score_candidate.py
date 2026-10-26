@@ -8,7 +8,7 @@ import score_candidate as sc  # noqa: E402
 SEAT = "---\nname: eng-x\nmodel: opus\n---\n# eng-x\nHITS: d1\n"
 DEFECTS = [dict(id="d%d" % i, title="t", expected_seat="eng-x", mechanism="mech d%d" % i, must_include=["term-d%d" % i],
                 held_out=True) for i in (1, 2, 3, 4)]
-DEFECTS += [dict(id="o1", title="t", expected_seat="eng-y", mechanism="m", must_include=["term-o1"], held_out=True),
+DEFECTS += [dict(id="y1", title="t", expected_seat="eng-y", mechanism="m", must_include=["term-y1"], held_out=True),
             dict(id="t1", title="t", expected_seat="eng-x", mechanism="m", must_include=["term-t1"], held_out=False)]
 
 

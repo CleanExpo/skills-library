@@ -194,6 +194,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [cloud-node](cloud-node/SKILL.md) — How an ephemeral managed Claude Code container (claude.ai/code, the mobile and web app, a GitHub Action) joins the estate as a first-class node instead of working blind.
 - [estate-mailbox](estate-mailbox/SKILL.md) — The async channel between fleet nodes.
 - [estate-sync](estate-sync/SKILL.md) — Use when fleet machines have stale/diverged skills or config ("update didn't reach the other computer"), when setting up a new machine, or when the estate-sync log sho…
+- [shared-knowledge](shared-knowledge/SKILL.md) — Use when changing, installing or debugging the fleet's session-start context and LESSON harvest (sot_hook.py, sot_compact.py), or when approving lessons into SHARED-KNOWLEDGE.
 - [genesis-orchestrator](genesis-orchestrator/SKILL.md) — Autonomous project orchestration protocol for Next.js full-stack builds.
 
 ## Agent Design & Autonomy

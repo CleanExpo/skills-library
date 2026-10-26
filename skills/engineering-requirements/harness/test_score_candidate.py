@@ -291,6 +291,20 @@ def test_existing_decision_is_reported_not_rerun(tmp):
     assert e.run(BETTER) == 0 and len(e.calls) == n and len(e.decisions()) == 1
 
 
+def test_a_kept_then_reverted_candidate_is_not_served_its_cached_keep(tmp):
+    # review r3: the cached decision was returned before the tombstone was read, so a reverted KEEP stayed promotable
+    e = Env(tmp); assert e.run(BETTER) == 0; n = len(e.calls)
+    with open(os.path.join(e.ops, "runs.jsonl"), "a") as f:
+        f.write(json.dumps({"event": "REVERTED", "prompt_sha_old": sc.sha(SEAT), "prompt_sha_new": sc.sha(BETTER)}) + "\n")
+    assert e.run(BETTER) == sc.NODEC and len(e.calls) == n and e.last_status() == "tombstoned"
+
+
+def test_a_cached_decision_is_not_reused_for_a_different_run_count(tmp):
+    # review r3: a one-run KEEP was returned for a five-run request, so no five-run matrix was ever collected
+    e = Env(tmp); assert e.run(BETTER, "--runs", "1", "--control-runs", "1") == 0; n = len(e.calls)
+    assert e.run(BETTER, "--runs", "2", "--control-runs", "1") == 0 and len(e.calls) > n and len(e.decisions()) == 2
+
+
 def test_reverted_tombstone_blocks_the_candidate(tmp):
     e = Env(tmp)
     cand = seat(["d1", "d2", "d3", "d4"], "better")

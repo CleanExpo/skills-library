@@ -425,7 +425,9 @@ def main(argv=None, call_model=None, quota_read=None):
         if a.expect_cases_sha and a.expect_cases_sha != cases_sha:
             raise Stop("no_decision:cases_changed", "cases sha %s != frozen %s" % (cases_sha, a.expect_cases_sha))
         old, new = sha(inc_text), sha(cand_text)
-        key = sha("|".join([old, new, cases_sha, rule_sha]))
+        # review r3: a decision is only the answer to the run it came from; a one-run KEEP must not answer a five-run request
+        ctl_runs = a.control_runs or a.runs
+        key = sha("|".join([old, new, cases_sha, rule_sha, a.lane, str(a.runs), str(ctl_runs)]))
         ops = check_ops(ops)
         scratch = tempfile.mkdtemp(prefix="score-candidate-")
         rn = state["rn"] = Runner(ops, scratch, a.lane, call_model, quota_read, a.cap_pct, a.skip_above, a.max_calls)
@@ -439,17 +441,18 @@ def main(argv=None, call_model=None, quota_read=None):
         row = {"run_id": state["run_id"], "cases_sha": cases_sha, "prompt_sha_old": old, "prompt_sha_new": new}
         rn.guard.append(runs_path, json.dumps(dict(row, event="start", ts=now(), status="started")))
         state["started"], state["row"] = True, row
+        # review r3: the tombstone comes before the cache, or a reverted KEEP is served again from its decision file
+        if any(r.get("event") == "REVERTED" and r.get("prompt_sha_new") == new for r in read_runs(ops)):
+            raise Stop("tombstoned", "NO DECISION: candidate %s was REVERTED" % new[:12])
         dpath = os.path.join(ops, "decisions", key + ".json")
         if os.path.exists(dpath):
             print("decision already recorded (not re-run): %s" % dpath)
             state["decision"] = json.load(open(dpath))
             return state["decision"].get("exit_code", NODEC)
-        if any(r.get("event") == "REVERTED" and r.get("prompt_sha_new") == new for r in read_runs(ops)):
-            raise Stop("tombstoned", "NO DECISION: candidate %s was REVERTED" % new[:12])
         if not a.controls:
             check_contaminated(inc_text, cand_text, scored)
         inc, cand = (inc_text, fi.get("model", "")), (cand_text, fc.get("model", ""))
-        controls = run_controls(rn, inc, scored, inputs, a.control_runs or a.runs, rule)
+        controls = run_controls(rn, inc, scored, inputs, ctl_runs, rule)
         if a.controls:
             print("controls pass: %s" % controls)
             state["decision"] = {"controls": controls}
@@ -457,7 +460,7 @@ def main(argv=None, call_model=None, quota_read=None):
         res = compare(rn, inc, cand, scored, inputs, a.runs, rule)
         code = KEEP if res["verdict"] == "KEEP" else REJECT
         dec = dict(res, exit_code=code, key=key, seat=seat, controls=controls, prompt_sha_old=old, prompt_sha_new=new,
-                   cases_sha=cases_sha, rule_sha=rule_sha, runs=a.runs, planned_runs=rn.planned,
+                   cases_sha=cases_sha, rule_sha=rule_sha, lane=a.lane, runs=a.runs, control_runs=ctl_runs, planned_runs=rn.planned,
                    completed_runs=rn.completed, failed_cells=rn.failed, serving_model_ids=sorted(rn.serving),
                    off_lane="PENDING_HUMAN", off_lane_cases=pending, ts=now())
         os.makedirs(rn.guard.check(os.path.dirname(dpath)), exist_ok=True)

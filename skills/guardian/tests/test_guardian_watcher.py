@@ -259,6 +259,100 @@ def test_missing_gh_binary_is_unknown(tmp):
     assert unk and all(j["check_state"] == "UNKNOWN" for j in unk), rows(tmp)
 
 
+def _one_pr_views(tmp, rollup_a, **over):
+    """Unite-Group#11 gets `rollup_a`; Synthex#7 is a valid failing PR that must still be evaluated."""
+    prs = {"CleanExpo/Unite-Group": [{"number": 11, "headRefOid": "a" * 40}],
+           "CleanExpo/Synthex": [{"number": 7, "headRefOid": "b" * 40}]}
+    view = {"CleanExpo/Unite-Group#11": {"state": "OPEN", "statusCheckRollup": rollup_a},
+            "CleanExpo/Synthex#7": {"state": "OPEN", "statusCheckRollup": [{"name": "unit", "conclusion": "FAILURE"}]}}
+    return load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view), **over)
+
+
+def _assert_malformed_isolated(tmp):
+    r = rows(tmp)
+    assert r["W-PR-Unite-Group-11"]["check_state"] == "UNKNOWN", r
+    assert "statusCheckRollup" in r["W-PR-Unite-Group-11"]["blocker"], r["W-PR-Unite-Group-11"]
+    assert r["W-PR-Synthex-7"]["check_state"] == "FAIL", r
+    assert open(os.path.join(tmp, "hb")).read().strip()
+
+
+def test_malformed_rollup_entry_is_unknown_and_run_continues(tmp):
+    PAGES.clear()
+    _one_pr_views(tmp, ["malformed"]).main()
+    _assert_malformed_isolated(tmp)
+
+
+def test_rollup_dict_or_non_list_is_unknown(tmp):
+    for bad in ({"name": "x", "conclusion": "FAILURE"}, "text", 5):
+        PAGES.clear()
+        d = tempfile.mkdtemp(prefix="guardian-test-", dir=tmp)
+        _one_pr_views(d, bad).main()
+        _assert_malformed_isolated(d)
+
+
+def test_rollup_entry_missing_keys_is_handled(tmp):
+    PAGES.clear()
+    _one_pr_views(tmp, [{}, {"name": "x"}, {"conclusion": "SUCCESS"}]).main()
+    r = rows(tmp)
+    assert "W-PR-Unite-Group-11" not in r or r["W-PR-Unite-Group-11"]["check_state"] == "OK", r
+    assert r["W-PR-Synthex-7"]["check_state"] == "FAIL", r
+
+
+def test_missing_head_ref_oid_is_handled(tmp):
+    PAGES.clear()
+    prs = {"CleanExpo/Unite-Group": [{"number": 11}]}
+    view = {"CleanExpo/Unite-Group#11": {"state": "OPEN", "statusCheckRollup": [{"name": "u", "conclusion": "FAILURE"}]}}
+    load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view)).main()
+    assert rows(tmp)["W-PR-Unite-Group-11"]["check_state"] == "FAIL"
+    assert open(os.path.join(tmp, "hb")).read().strip()
+
+
+def test_raising_repo_family_does_not_close_open_rows(tmp):
+    PAGES.clear()
+    _open_fail_4242(tmp)
+    mod = load(tmp, GH_STUB_PRS=json.dumps({"CleanExpo/Unite-Group": [{"number": 9}]}))
+    real = mod.cli_json
+    def boom(*a):
+        if a[:2] == ("pr", "view"):
+            raise RuntimeError("kaboom")
+        return real(*a)
+    mod.cli_json = boom
+    mod.main()
+    assert rows(tmp)["W-PR-Unite-Group-4242"]["status"] == "open", rows(tmp)
+
+
+def test_a_raising_check_family_is_unknown_and_the_rest_completes(tmp):
+    PAGES.clear()
+    mod = _one_pr_views(tmp, [])
+    real = mod.cli_json
+    def boom(*a):
+        if "CleanExpo/Unite-Group" in a:
+            raise RuntimeError("kaboom")
+        return real(*a)
+    mod.cli_json = boom
+    mod.main()
+    r = rows(tmp)
+    assert r["W-PR-LIST-Unite-Group"]["check_state"] == "UNKNOWN" and "kaboom" in r["W-PR-LIST-Unite-Group"]["blocker"], r
+    assert r["W-PR-Synthex-7"]["check_state"] == "FAIL", r
+    assert open(os.path.join(tmp, "hb")).read().strip()
+
+
+def test_a_raising_site_family_is_unknown_and_the_rest_completes(tmp):
+    PAGES.clear()
+    mod = _one_pr_views(tmp, [])
+    real = mod.get
+    def boom(url):
+        if url.endswith("/ug/grow"):
+            raise RuntimeError("kaboom")
+        return real(url)
+    mod.get = boom
+    mod.main()
+    r = rows(tmp)
+    assert r["W-SITE-GROW"]["check_state"] == "UNKNOWN" and "kaboom" in r["W-SITE-GROW"]["blocker"], r
+    assert r["W-PR-Synthex-7"]["check_state"] == "FAIL", r
+    assert open(os.path.join(tmp, "hb")).read().strip()
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     env, failed = dict(os.environ), 0

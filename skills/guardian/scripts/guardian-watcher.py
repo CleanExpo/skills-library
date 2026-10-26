@@ -59,47 +59,76 @@ def cli_json(*args):
     except ValueError:
         return None, f"gh output not JSON: {out.strip()[:80]!r}"
 
+def _site(out, key, base):
+    url = base + "/" if key in ("W-SITE-UG", "W-SITE-SYNTHEX") else base
+    s, body = get(url)
+    if s == 0:
+        out[key] = (UNKNOWN, f"{url} could not be checked: {body}")
+    elif not 200 <= s < 300:
+        out[key] = (FAIL, f"{url} returned HTTP {s}")
+    else:
+        out[key] = (OK, "")
+        if key in ("W-SITE-GROW", "W-SITE-CARDS"):
+            ok = "buy.stripe.com" in body
+            msg = f"{url} (HTTP {s}) has no live Stripe buy link" + (" yet (STRIPE_PAYMENT_LINK_* not set)" if key == "W-SITE-GROW" else "")
+            out["W-STRIPE-GROW-LINKS" if key == "W-SITE-GROW" else "W-STRIPE-CARD-LINKS"] = (OK, "") if ok else (FAIL, msg)
+
+def _failing_checks(rollup):
+    """(names of failed checks, reason). reason != "" means the rollup was malformed and nothing may be concluded."""
+    if rollup is None:
+        return [], ""
+    if not isinstance(rollup, list) or not all(isinstance(c, dict) for c in rollup):
+        return [], f"statusCheckRollup is not a list of objects: {str(rollup)[:80]}"
+    return [c.get("name") for c in rollup if c.get("conclusion") in ("FAILURE", "TIMED_OUT", "CANCELLED")], ""
+
+def _repo(out, repo):
+    short = repo.split("/")[-1]
+    prs, why = cli_json("pr", "list", "--repo", repo, "--state", "open", "--json", "number,headRefOid")
+    if not isinstance(prs, list):
+        out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} open PR list could not be fetched: {why or 'unexpected output'}")
+        return
+    out[f"W-PR-LIST-{short}"] = (OK, "")
+    live, complete = set(), True
+    for pr in prs:
+        n = pr.get("number") if isinstance(pr, dict) else None
+        if not isinstance(n, int) or isinstance(n, bool):
+            complete = False   # a partial read must never close rows: no sweep below
+            out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} PR list entry unparsable: {str(pr)[:80]}")
+            continue
+        jid = f"W-PR-{short}-{n}"
+        live.add(jid)
+        sha = str(pr.get("headRefOid") or "")[:8]
+        d, why = cli_json("pr", "view", str(n), "--repo", repo, "--json", "state,statusCheckRollup")
+        if not isinstance(d, dict) or "statusCheckRollup" not in d:
+            out[jid] = (UNKNOWN, f"{repo}#{n} ({sha}) checks could not be read: {why or 'unexpected output'}")
+            continue
+        bad, why = _failing_checks(d["statusCheckRollup"])
+        if why:
+            out[jid] = (UNKNOWN, f"{repo}#{n} ({sha}) checks could not be read: {why}")
+            continue
+        out[jid] = (FAIL, f"{repo}#{n} ({sha}) open with failing checks: {', '.join(map(str, bad[:5]))}") if bad else (OK, "")
+    if complete:   # only a fully parsed list proves a missing PR is closed
+        out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs
+
 def checks():
-    """{row id: (state, message)}. A row absent from the result is left alone this run."""
+    """{row id: (state, message)}. A row absent from the result is left alone this run.
+    Each check family (one site, one repo) is isolated: an unexpected exception makes that family UNKNOWN, never aborts the run."""
     out = {}
     for key, base in (("W-SITE-UG", UG), ("W-SITE-GROW", UG + "/grow"), ("W-SITE-CARDS", UG + "/cards"), ("W-SITE-SYNTHEX", SX)):
-        url = base + "/" if key in ("W-SITE-UG", "W-SITE-SYNTHEX") else base
-        s, body = get(url)
-        if s == 0:
-            out[key] = (UNKNOWN, f"{url} could not be checked: {body}")
-        elif not 200 <= s < 300:
-            out[key] = (FAIL, f"{url} returned HTTP {s}")
-        else:
-            out[key] = (OK, "")
-            if key in ("W-SITE-GROW", "W-SITE-CARDS"):
-                ok = "buy.stripe.com" in body
-                msg = f"{url} (HTTP {s}) has no live Stripe buy link" + (" yet (STRIPE_PAYMENT_LINK_* not set)" if key == "W-SITE-GROW" else "")
-                out["W-STRIPE-GROW-LINKS" if key == "W-SITE-GROW" else "W-STRIPE-CARD-LINKS"] = (OK, "") if ok else (FAIL, msg)
+        try:
+            _site(out, key, base)
+        except Exception as e:
+            reason = f"{type(e).__name__}: {e}"
+            for k in (key, {"W-SITE-GROW": "W-STRIPE-GROW-LINKS", "W-SITE-CARDS": "W-STRIPE-CARD-LINKS"}.get(key)):
+                if k:
+                    out[k] = (UNKNOWN, f"{base} check raised unexpectedly: {reason}")
     for repo in REPOS:
         short = repo.split("/")[-1]
-        prs, why = cli_json("pr", "list", "--repo", repo, "--state", "open", "--json", "number,headRefOid")
-        if not isinstance(prs, list):
-            out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} open PR list could not be fetched: {why or 'unexpected output'}")
-            continue
-        out[f"W-PR-LIST-{short}"] = (OK, "")
-        live, complete = set(), True
-        for pr in prs:
-            n = pr.get("number") if isinstance(pr, dict) else None
-            if not isinstance(n, int) or isinstance(n, bool):
-                complete = False   # a partial read must never close rows: no sweep below
-                out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} PR list entry unparsable: {str(pr)[:80]}")
-                continue
-            jid = f"W-PR-{short}-{n}"
-            live.add(jid)
-            sha = str(pr.get("headRefOid") or "")[:8]
-            d, why = cli_json("pr", "view", str(n), "--repo", repo, "--json", "state,statusCheckRollup")
-            if not isinstance(d, dict) or "statusCheckRollup" not in d:
-                out[jid] = (UNKNOWN, f"{repo}#{n} ({sha}) checks could not be read: {why or 'unexpected output'}")
-                continue
-            bad = [c.get("name") for c in (d["statusCheckRollup"] or []) if c.get("conclusion") in ("FAILURE", "TIMED_OUT", "CANCELLED")]
-            out[jid] = (FAIL, f"{repo}#{n} ({sha}) open with failing checks: {', '.join(map(str, bad[:5]))}") if bad else (OK, "")
-        if complete:   # only a fully parsed list proves a missing PR is closed
-            out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs
+        try:
+            _repo(out, repo)
+        except Exception as e:
+            out.pop(CLOSED + f"W-PR-{short}-", None)   # a partial read must never close rows
+            out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} PR checks raised unexpectedly: {type(e).__name__}: {e}")
     return out
 
 def load_lkg():

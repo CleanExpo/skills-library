@@ -204,6 +204,68 @@ def test_dry_run_without_hermes_env_is_still_not_a_delivery_failure(tmp):
     assert state(tmp)["sent"] == [] and "W-ALERT-DELIVERY" not in rows(tmp), (state(tmp), rows(tmp))
 
 
+class _Resp:
+    def __init__(self, body):
+        self.body = body
+        self.status = 200
+
+    def read(self, *a):
+        return self.body
+
+
+def _with_urlopen(mod, body):
+    import urllib.request
+    real = urllib.request.urlopen
+    urllib.request.urlopen = lambda *a, **k: _Resp(body)
+    return real
+
+
+def _real_telegram_run(tmp, body):
+    """Run the REAL telegram() through main() against an HTTP 200 carrying `body`; return (state, mod)."""
+    import urllib.request
+    led = os.path.join(tmp, "l.json")
+    mod = load(tmp, [led])
+    json.dump({mod.DAY: 17.0}, open(led, "w"))
+    _hermes_env(tmp)
+    real = _with_urlopen(mod, body)
+    try:
+        mod.main()
+    finally:
+        urllib.request.urlopen = real
+    return mod
+
+
+def test_telegram_ok_false_body_is_not_sent_and_is_retried(tmp):
+    import urllib.request
+    mod = _real_telegram_run(tmp, b'{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}')
+    assert state(tmp)["sent"] == [], state(tmp)
+    assert "chat not found" in rows(tmp)["W-TYPESAFE-CAP"]["blocker"], rows(tmp)
+    real = _with_urlopen(mod, b'{"ok":true,"result":{}}')
+    try:
+        mod.main()
+    finally:
+        urllib.request.urlopen = real
+    assert state(tmp)["sent"] == [80], state(tmp)
+
+
+def test_telegram_non_json_body_is_not_sent(tmp):
+    mod = _real_telegram_run(tmp, b"<html>gateway</html>")
+    assert state(tmp)["sent"] == [], state(tmp)
+    assert "unparsable response" in rows(tmp)["W-TYPESAFE-CAP"]["blocker"], rows(tmp)
+
+
+def test_telegram_ok_must_be_literally_true(tmp):
+    for body in (b'{"ok":"true"}', b'{"ok":1}', b'[]', b'{}'):
+        d = tempfile.mkdtemp(prefix="jevcap-test-", dir=tmp)
+        _real_telegram_run(d, body)
+        assert state(d)["sent"] == [], (body, state(d))
+
+
+def test_telegram_ok_true_is_sent(tmp):
+    _real_telegram_run(tmp, b'{"ok":true,"result":{"message_id":1}}')
+    assert state(tmp)["sent"] == [80], state(tmp)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     env, failed = dict(os.environ), 0

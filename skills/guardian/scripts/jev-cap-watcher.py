@@ -64,10 +64,18 @@ def telegram(text):
         return False, "telegram not configured"
     try:
         data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
-        urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data=data, timeout=20)
-        return True, "sent"
+        r = urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data=data, timeout=20)
+        body = r.read()
     except Exception as e:
         return False, f"send failed: {type(e).__name__}"
+    try:
+        reply = json.loads(body)
+    except ValueError:
+        return False, "unparsable response"
+    # Telegram answers HTTP 200 with {"ok": false, ...} for some rejections; only ok is True is delivery
+    if isinstance(reply, dict) and reply.get("ok") is True:
+        return True, "sent"
+    return False, str(reply.get("description") or "not ok")[:80] if isinstance(reply, dict) else "unparsable response"
 
 def upsert(d, jid, title, blocker, priority, status="open"):
     j = next((x for x in d["jobs"] if x["id"] == jid), None)

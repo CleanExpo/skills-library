@@ -87,12 +87,16 @@ def _failing_checks(rollup):
         return [], f"statusCheckRollup is not a list of objects: {str(rollup)[:80]}"
     bad = []
     for c in rollup:
-        # A check run has name + conclusion (None while in progress); a commit status (Vercel,
-        # CodeRabbit, nexus/release-receipt) has context + state. Anything else proves nothing.
-        if isinstance(c.get("name"), str) and "conclusion" in c and c["conclusion"] in CHECK_CONCLUSIONS:
+        # gh tags each entry with its type. A check run has name + conclusion (None while in
+        # progress); a commit status (Vercel, CodeRabbit, nexus/release-receipt) has context + state.
+        # The type decides which fields are read (review r5: an untyped row carrying both a failing
+        # state and a passing conclusion read as a pass). Anything else proves nothing.
+        kind = c.get("__typename")
+        if (kind == "CheckRun" and isinstance(c.get("name"), str) and "conclusion" in c
+                and c["conclusion"] in CHECK_CONCLUSIONS):
             if c["conclusion"] in CHECK_FAILED:
                 bad.append(c["name"])
-        elif isinstance(c.get("context"), str) and c.get("state") in STATUS_STATES:
+        elif kind == "StatusContext" and isinstance(c.get("context"), str) and c.get("state") in STATUS_STATES:
             if c["state"] in STATUS_FAILED:
                 bad.append(c["context"])
         else:

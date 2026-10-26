@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for guardian-watcher.py. Offline: a local http.server on 127.0.0.1, a stub gh script, a temp ops dir,
 HOME is a temp dir. Run: python3 test_guardian_watcher.py"""
-import datetime, http.server, importlib.util, json, os, shutil, socket, sys, tempfile, threading, traceback
+import datetime, http.server, importlib.util, json, os, shlex, shutil, socket, sys, tempfile, threading, traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
@@ -11,8 +11,7 @@ _n = [0]
 PAGES = {}   # path -> (status, body); anything absent is 200 with a stripe link
 SRV = []
 
-GH_STUB = """#!%s
-import json, os, sys, time
+GH_STUB = """import json, os, sys, time
 a = sys.argv[1:]
 log = os.environ.get("GH_STUB_LOG")
 if log:
@@ -68,7 +67,11 @@ def load(tmp, **over):
         json.dump({"jobs": [], "updated": ""}, open(os.path.join(ops, "jobs.json"), "w"))
     stub = os.path.join(tmp, "gh-stub")
     if not os.path.exists(stub):
-        open(stub, "w").write(GH_STUB % sys.executable); os.chmod(stub, 0o755)
+        # A shell wrapper, not a `#!<python>` line: a shebang cannot hold a path with a space, and the
+        # CI mirror's venv lives under "/Volumes/Mini Mini 2T Storage" (every stub call failed there).
+        open(stub + ".py", "w").write(GH_STUB)
+        open(stub, "w").write('#!/bin/sh\nexec %s %s "$@"\n' % (shlex.quote(sys.executable), shlex.quote(stub + ".py")))
+        os.chmod(stub, 0o755)
     env = {"HOME": os.path.join(tmp, "home"), "GUARDIAN_OPS": ops, "GUARDIAN_GH": stub,
            "GUARDIAN_HEARTBEAT": os.path.join(tmp, "hb"), "GUARDIAN_STATE": os.path.join(tmp, "gstate.json"),
            "GUARDIAN_HTTP_TIMEOUT": "2", "GUARDIAN_GH_TIMEOUT": "5",

@@ -1,6 +1,6 @@
 ---
 name: guardian
-description: The Mini's site, PR and Jev-spend watchers (guardian-watcher, jev-cap-watcher, shared jobs_lock), versioned here with their installer.
+description: Use when changing, installing or debugging the Mini's site, PR and Jev-spend watchers (guardian-watcher, jev-cap-watcher, shared jobs_lock) or their installer.
 ---
 
 # Guardian watchers

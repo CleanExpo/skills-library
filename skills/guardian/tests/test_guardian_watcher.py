@@ -250,6 +250,20 @@ def test_mixed_good_and_unparsable_entries_do_not_sweep(tmp):
     assert rows(tmp)["W-PR-Unite-Group-4242"]["status"] == "open"
 
 
+def test_a_non_positive_or_repeated_pr_number_does_not_close_open_rows(tmp):
+    # review 26/10 r8: number 0 or -1 passed the int check, so a list holding only that entry
+    # swept and closed the open FAIL row for 4242. A PR number is a positive int, listed once.
+    for bad in ([{"number": 0, "headRefOid": "e" * 40}], [{"number": -1, "headRefOid": "e" * 40}],
+                [{"number": 9, "headRefOid": "e" * 40}, {"number": 9, "headRefOid": "e" * 40}]):
+        PAGES.clear()
+        _open_fail_4242(tmp)
+        load(tmp, GH_STUB_PRS=json.dumps({"CleanExpo/Unite-Group": bad})).main()
+        r = rows(tmp)
+        row = r["W-PR-Unite-Group-4242"]
+        assert row["status"] == "open" and row["check_state"] == "FAIL", (bad, row)
+        assert r["W-PR-LIST-Unite-Group"]["check_state"] == "UNKNOWN", (bad, r)
+
+
 def test_gh_exit_1_is_unknown_with_stderr_line(tmp):
     PAGES.clear()
     load(tmp, GH_STUB_MODE="exit1").main()

@@ -121,7 +121,7 @@ def _repo(out, repo):
         out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} open PR list hit the {PR_LIMIT} limit; closed-PR sweep skipped")
     for pr in prs:
         n = pr.get("number") if isinstance(pr, dict) else None
-        if not isinstance(n, int) or isinstance(n, bool):
+        if not isinstance(n, int) or isinstance(n, bool) or n < 1 or f"W-PR-{short}-{n}" in live:
             complete = False   # a partial read must never close rows: no sweep below
             out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} PR list entry unparsable: {str(pr)[:80]}")
             continue

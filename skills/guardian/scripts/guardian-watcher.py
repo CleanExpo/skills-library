@@ -82,11 +82,11 @@ def checks():
             out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} open PR list could not be fetched: {why or 'unexpected output'}")
             continue
         out[f"W-PR-LIST-{short}"] = (OK, "")
-        live = set()
+        live, complete = set(), True
         for pr in prs:
-            try:
-                n = int(pr["number"])
-            except (KeyError, TypeError, ValueError):
+            n = pr.get("number") if isinstance(pr, dict) else None
+            if not isinstance(n, int) or isinstance(n, bool):
+                complete = False   # a partial read must never close rows: no sweep below
                 out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} PR list entry unparsable: {str(pr)[:80]}")
                 continue
             jid = f"W-PR-{short}-{n}"
@@ -98,7 +98,8 @@ def checks():
                 continue
             bad = [c.get("name") for c in (d["statusCheckRollup"] or []) if c.get("conclusion") in ("FAILURE", "TIMED_OUT", "CANCELLED")]
             out[jid] = (FAIL, f"{repo}#{n} ({sha}) open with failing checks: {', '.join(map(str, bad[:5]))}") if bad else (OK, "")
-        out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs
+        if complete:   # only a fully parsed list proves a missing PR is closed
+            out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs
     return out
 
 def load_lkg():

@@ -205,6 +205,31 @@ def test_closed_pr_row_is_marked_done_when_list_succeeds(tmp):
     assert [j["status"] for j in rows(tmp).values() if "4242" in j["id"]] == ["done"]
 
 
+def _open_fail_4242(tmp):
+    prs = {"CleanExpo/Unite-Group": [{"number": 4242, "headRefOid": "a" * 40}]}
+    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"name": "unit", "conclusion": "FAILURE"}]}}
+    load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view)).main()
+    assert [j["check_state"] for j in rows(tmp).values() if "4242" in j["id"]] == ["FAIL"]
+
+
+def test_partially_unparsable_pr_list_does_not_close_open_rows(tmp):
+    PAGES.clear()
+    _open_fail_4242(tmp)
+    load(tmp, GH_STUB_PRS=json.dumps({"CleanExpo/Unite-Group": [{"number": "unparseable"}]})).main()
+    r = rows(tmp)
+    row = r["W-PR-Unite-Group-4242"]
+    assert row["status"] == "open" and row["check_state"] == "FAIL", row
+    assert r["W-PR-LIST-Unite-Group"]["check_state"] == "UNKNOWN", r
+
+
+def test_mixed_good_and_unparsable_entries_do_not_sweep(tmp):
+    PAGES.clear()
+    _open_fail_4242(tmp)
+    prs = {"CleanExpo/Unite-Group": [{"number": 9, "headRefOid": "c" * 40}, "garbage", {"number": True}]}
+    load(tmp, GH_STUB_PRS=json.dumps(prs)).main()
+    assert rows(tmp)["W-PR-Unite-Group-4242"]["status"] == "open"
+
+
 def test_gh_exit_1_is_unknown_with_stderr_line(tmp):
     PAGES.clear()
     load(tmp, GH_STUB_MODE="exit1").main()

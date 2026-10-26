@@ -49,6 +49,8 @@ def spent_today():
 
 def telegram(text):
     """Returns (delivered, detail). Only (True, ...) may be recorded as sent."""
+    if DRY:
+        return False, "dry-run, not sent"   # never a delivery: must not be recorded as sent
     env = {}
     try:
         for line in open(os.path.expanduser("~/.hermes/.env")):
@@ -60,8 +62,6 @@ def telegram(text):
     tok, chat = env.get("TELEGRAM_BOT_TOKEN"), env.get("TELEGRAM_HOME_CHANNEL") or env.get("TELEGRAM_ALERT_CHAT_ID")
     if not tok or not chat:
         return False, "telegram not configured"
-    if DRY:
-        return True, "dry-run (would send)"
     try:
         data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
         urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data=data, timeout=20)
@@ -108,10 +108,11 @@ def main():
                     + f" — {level}% of your ${CAP:.0f} daily cap."
                     + (" New TypeSafe calls stop until the daily reset (10am Brisbane)." if level >= 100 else ""))
             ok, detail = telegram(text)
-            attempted = True
             if ok:
+                attempted = True
                 st["sent"].append(level)
-            else:
+            elif not DRY:      # a dry run is not an attempt: it neither records sent nor counts as a delivery failure
+                attempted = True
                 failed = True
             msg = (f"TypeSafe (Jev) spend ${spent:.2f}{'+' if bad else ''} today (UTC day {DAY}) reached {level}% of ${CAP:.0f}/day cap. "
                    f"Telegram: {detail}{'' if ok else ' (not delivered, will retry)'}")

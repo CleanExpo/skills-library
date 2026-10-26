@@ -32,6 +32,76 @@ def test_install_is_idempotent_and_backs_up_a_differing_file(tmp):
     assert not os.path.exists(os.path.join(tmp, "Library"))   # launchd untouched
 
 
+def test_symlinked_destination_is_refused_and_outside_file_untouched(tmp):
+    bin_ = os.path.join(tmp, ".local", "bin"); os.makedirs(bin_)
+    outside = os.path.join(tmp, "elsewhere.py")
+    open(outside, "w").write("precious\n")
+    os.symlink(outside, os.path.join(bin_, "guardian-watcher.py"))
+    rc, out = run(tmp)
+    assert rc != 0 and "refus" in out.lower() and "guardian-watcher.py" in out, (rc, out)
+    assert open(outside).read() == "precious\n"
+    assert os.path.islink(os.path.join(bin_, "guardian-watcher.py"))
+    assert not [n for n in os.listdir(bin_) if ".bak-" in n]
+
+
+def test_symlinked_destination_is_refused_in_dry_run_too(tmp):
+    bin_ = os.path.join(tmp, ".local", "bin"); os.makedirs(bin_)
+    outside = os.path.join(tmp, "elsewhere.py"); open(outside, "w").write("precious\n")
+    os.symlink(outside, os.path.join(bin_, "jobs_lock.py"))
+    rc, out = run(tmp, "--dry-run")
+    assert rc != 0 and "refus" in out.lower(), (rc, out)
+
+
+def test_dangling_symlink_destination_is_refused(tmp):
+    other = os.path.join(tmp, "other"); os.makedirs(other)
+    os.makedirs(os.path.join(tmp, ".local"))
+    bin_ = os.path.join(tmp, ".local", "bin"); os.makedirs(bin_)
+    inside_link = os.path.join(bin_, "jev-cap-watcher.py")
+    os.symlink(os.path.join(other, "x.py"), inside_link)   # dangling link: still a link
+    rc, out = run(tmp)
+    assert rc != 0 and not os.path.exists(os.path.join(other, "x.py")), (rc, out)
+
+
+def snapshot(root):
+    out = []
+    for d, ds, fs in os.walk(root):
+        out += [os.path.join(d, n) for n in ds + fs]
+    return sorted(out)
+
+
+def _linked_case(tmp, link_local, dry):
+    outside = os.path.join(tmp, "outside"); os.makedirs(outside)
+    keep = os.path.join(outside, "keep.txt"); open(keep, "w").write("precious\n")
+    home = os.path.join(tmp, "home"); os.makedirs(home)
+    if link_local:
+        os.symlink(outside, os.path.join(home, ".local"))
+    else:
+        os.makedirs(os.path.join(home, ".local"))
+        os.symlink(outside, os.path.join(home, ".local", "bin"))
+    before_out, before_home = snapshot(outside), snapshot(home)
+    rc, out = run(home, *(("--dry-run",) if dry else ()))
+    assert rc == 1 and "REFUSED" in out, (rc, out)
+    assert open(keep).read() == "precious\n"
+    assert snapshot(outside) == before_out, snapshot(outside)
+    assert snapshot(home) == before_home, snapshot(home)
+
+
+def test_symlinked_bin_dir_is_refused_and_nothing_written(tmp):
+    _linked_case(tmp, link_local=False, dry=False)
+
+
+def test_symlinked_dot_local_is_refused_and_nothing_written(tmp):
+    _linked_case(tmp, link_local=True, dry=False)
+
+
+def test_symlinked_bin_dir_is_refused_in_dry_run(tmp):
+    _linked_case(tmp, link_local=False, dry=True)
+
+
+def test_symlinked_dot_local_is_refused_in_dry_run(tmp):
+    _linked_case(tmp, link_local=True, dry=True)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

@@ -172,6 +172,38 @@ def test_both_levels_are_tracked_separately_on_partial_failure(tmp):
     assert state(tmp)["sent"] == [80], state(tmp)
 
 
+def _hermes_env(tmp):
+    d = os.path.join(tmp, "home", ".hermes"); os.makedirs(d, exist_ok=True)
+    open(os.path.join(d, ".env"), "w").write("TELEGRAM_BOT_TOKEN=dummy-test\nTELEGRAM_HOME_CHANNEL=1\n")
+
+
+def test_dry_run_is_not_delivery_and_does_not_poison_a_later_live_run(tmp):
+    led = os.path.join(tmp, "l.json")
+    mod = load(tmp, [led])
+    json.dump({mod.DAY: 21.0}, open(led, "w"))
+    _hermes_env(tmp)
+    mod.DRY = True                      # real telegram(), reaching its dry-run branch
+    ok, detail = mod.telegram("x")
+    assert ok is False and detail == "dry-run, not sent", (ok, detail)
+    mod.main(); mod.main(); mod.main()
+    assert state(tmp)["sent"] == [], state(tmp)
+    assert "W-ALERT-DELIVERY" not in rows(tmp), rows(tmp)
+    mod.DRY = False
+    mod.telegram = fake_sender([])
+    mod.main()
+    assert state(tmp)["sent"] == [80, 100], state(tmp)
+    assert len(mod.telegram.calls) == 2
+
+
+def test_dry_run_without_hermes_env_is_still_not_a_delivery_failure(tmp):
+    led = os.path.join(tmp, "l.json")
+    mod = load(tmp, [led])
+    json.dump({mod.DAY: 21.0}, open(led, "w"))
+    mod.DRY = True
+    mod.main(); mod.main(); mod.main()
+    assert state(tmp)["sent"] == [] and "W-ALERT-DELIVERY" not in rows(tmp), (state(tmp), rows(tmp))
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     env, failed = dict(os.environ), 0

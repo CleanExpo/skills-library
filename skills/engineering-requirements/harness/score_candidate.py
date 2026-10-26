@@ -99,22 +99,43 @@ def check_ops(ops):
 
 # ---------------------------------------------------------------- lane (the one place a model is called)
 
+REF = re.compile(r"~/\.claude/agents/bench/([A-Z]+\.md)")
+
+
+def refs_block(seat_texts, ref_dir):
+    """The bench files any seat tells the model to read, from ref_dir, as one block appended to EVERY call (arms
+    and controls alike, so a control that strips the seat body still runs in the same setting). The claude lane
+    has no tools, so a seat left to read them alone answered without them (probe 26/10/2026)."""
+    out = ""
+    for name in sorted(set(n for t in seat_texts for n in REF.findall(t))):
+        try:
+            body = open(os.path.join(ref_dir, name), encoding="utf-8").read()
+        except OSError as e:
+            raise Stop("no_decision:bad_seat", "seat names %s but it cannot be read: %s" % (name, e))
+        out += "\n\n---\nThe file ~/.claude/agents/bench/%s, provided inline (you have no tools):\n\n%s" % (name, body)
+    return out
+
+
 def shell_lane(lane, model, seat_text, input_text, cwd):
-    """Return (text, serving_model_id). claude/codex flags are UNVERIFIED (never run by tests)."""
+    """Return (text, serving_model_id). The claude flags were checked by three real calls on 26/10/2026; the codex
+    flags are UNVERIFIED. Tests never run either."""
     if lane == "stub":
         exe = os.environ.get("BOARD_STUB_LANE")
         if not exe:
             raise LaneError("other", "BOARD_STUB_LANE not set")
         cmd, payload = [exe], json.dumps({"model": model, "seat": seat_text, "input": input_text})
     elif lane == "claude":
-        cmd = ["claude", "-p", "--model", model, "--output-format", "json", "--append-system-prompt", seat_text]
+        # No tools, no MCP, no user settings (hooks, plugins, memory): with them the seat read real files on this
+        # machine instead of the case. --bare would be cleaner but takes API keys only; this lane is the subscription.
+        cmd = ["claude", "-p", "--model", model, "--output-format", "json", "--tools", "", "--strict-mcp-config",
+               "--setting-sources", "project", "--no-session-persistence", "--system-prompt", seat_text]
         payload = input_text
     elif lane == "codex":
         cmd, payload = ["codex", "exec", "--skip-git-repo-check", "-m", model, "-"], seat_text + "\n\n" + input_text
     else:
         raise LaneError("other", "unknown lane %s" % lane)
     try:
-        r = subprocess.run(cmd, input=payload, capture_output=True, text=True, cwd=cwd, timeout=900)
+        r = subprocess.run(cmd, input=payload, capture_output=True, text=True, cwd=cwd, timeout=420)   # a normal call took 48s
     except (subprocess.TimeoutExpired, OSError) as e:
         raise LaneError("transport", str(e))
     blob = (r.stdout + r.stderr).lower()
@@ -363,7 +384,7 @@ def main(argv=None, call_model=None, quota_read=None):
     ap.add_argument("--expect-cases-sha")
     ap.add_argument("--cap-pct", type=float, default=float(os.environ.get("BOARD_CODEX_CAP_PCT", "10")))
     ap.add_argument("--skip-above", type=float, default=float(os.environ.get("BOARD_SKIP_ABOVE_PCT", "60")))
-    ap.add_argument("--max-calls", type=int, default=int(os.environ.get("BOARD_CLAUDE_CALLS_MAX", "100")))
+    ap.add_argument("--max-calls", type=int, default=int(os.environ.get("BOARD_CLAUDE_CALLS_MAX", "200")))   # founder 26/10/2026
     a = ap.parse_args(argv)
     call_model, quota_read = call_model or shell_lane, quota_read or default_quota
     ops = os.path.abspath(a.ops)
@@ -382,6 +403,8 @@ def main(argv=None, call_model=None, quota_read=None):
         except OSError as e:
             raise Stop("no_decision:bad_seat", "cannot read seat file: %s" % e)
         fi, fc = frontmatter(inc_text), frontmatter(cand_text)
+        refs, lane_call = refs_block((inc_text, cand_text), os.path.dirname(os.path.abspath(a.incumbent))), call_model
+        call_model = lambda lane, model, seat_text, inp, cwd: lane_call(lane, model, seat_text + refs, inp, cwd)  # noqa: E731
         seat = fi.get("name") or os.path.basename(a.incumbent)[:-3]
         if (fc.get("name") or seat) != seat:
             raise Stop("no_decision:seat_mismatch", "candidate is seat %s, incumbent is %s" % (fc.get("name"), seat))

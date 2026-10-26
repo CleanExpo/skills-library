@@ -297,6 +297,36 @@ def test_reverted_tombstone_blocks_the_candidate(tmp):
     assert e.run(cand) == 2 and e.calls == [] and e.decisions() == [] and e.last_status() == "tombstoned"
 
 
+def test_bench_files_the_seat_names_are_inlined_for_every_call(tmp):
+    e = Env(tmp)
+    e.inc = e.write("inc.md", SEAT + "Read `~/.claude/agents/bench/METHOD.md` first.\n")
+    e.write("METHOD.md", "METHOD-BODY-MARKER\n")
+    e.run(seat(["d1"], "Read `~/.claude/agents/bench/METHOD.md` first.\n"))
+    assert e.calls and all("METHOD-BODY-MARKER" in c for c in e.calls), "a call went out without the bench file"
+
+
+def test_a_bench_file_the_seat_names_but_is_missing_is_no_decision(tmp):
+    e = Env(tmp)
+    e.inc = e.write("inc.md", SEAT + "Read `~/.claude/agents/bench/CONTRACT.md` first.\n")
+    assert e.run(SEAT) == sc.NODEC
+    assert not e.calls, "a call went out without the bench file"
+
+
+def test_quota_reader_takes_the_higher_window_and_fails_closed(tmp):
+    q = os.path.join(HERE, "quota_statusline.py")
+    f = os.path.join(tmp, "rl.json")
+    run = lambda: subprocess.run([sys.executable, q], capture_output=True, text=True, timeout=30,  # noqa: E731
+                                 env=dict(os.environ, BOARD_RATELIMITS_FILE=f))
+    json.dump({"rate_limits": {"five_hour": {"used_percentage": 6}, "seven_day": {"used_percentage": 24}}}, open(f, "w"))
+    r = run()
+    assert r.returncode == 0 and json.loads(r.stdout)["used_pct"] == 24.0, r
+    assert abs(json.loads(r.stdout)["ts"] - os.stat(f).st_mtime) < 1, "ts is not the file's age"
+    json.dump({"rate_limits": {"five_hour": {"used_percentage": 6}}}, open(f, "w"))
+    assert run().returncode == 1, "a missing window read as a number"
+    os.remove(f)
+    assert run().returncode == 1, "a missing file read as a number"
+
+
 def test_cli_wiring_through_the_stub_executable(tmp):
     e = Env(tmp)
     stub = e.write("stub.py", "#!%s\nimport json,sys\nd=json.load(sys.stdin)\nhits=d['seat'].partition('HITS:')[2].split()[0:4] if 'Also check:' not in d['seat'] else ['d1','d2','d3','d4']\n"

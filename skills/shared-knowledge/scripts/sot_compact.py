@@ -4,9 +4,13 @@ SHARED-KNOWLEDGE.md (AUTO LESSONS block), dedupe, cap 40. Grok Bot 2026-10-26.
 
 26/10/2026 (specialist-board spec AC-14): every staged lesson used to reach SHARED-KNOWLEDGE, which every
 session on every machine reads at start. Now a lesson stays in lessons-quarantine.jsonl until an approval
-event for its id exists, and only Phill writes those, from his own Terminal:
+Phill approves it from his own Terminal:
     sot_compact.py list            pending lessons, each with its id, source and outside-content marker
-    sot_compact.py approve <id>    approve one (refused without a terminal: agents cannot approve)"""
+    sot_compact.py approve <id>    approve and merge (refused without a terminal: agents cannot approve)
+The unattended launchd compact never promotes and never reads lessons-approvals.jsonl, which is an audit
+log only: an event any same-user process can append must not be what the background job acts on (review
+r1 P1). Residual: a same-user process can still write SHARED-KNOWLEDGE.md itself; closing that needs an OS
+user boundary, which is founder-gated."""
 import json, os, re, sys, time, fcntl, hashlib
 OPS = os.environ.get("SOT_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 SK, ST = OPS + "/SHARED-KNOWLEDGE.md", OPS + "/lessons-staging.jsonl"
@@ -24,8 +28,6 @@ def rows(path):
         except ValueError: continue
         if isinstance(r, dict) and isinstance(r.get("lesson"), str): out.append(r)
     return out
-def approved_ids():
-    return {e.get("id") for e in rows_any(APPROVALS) if e.get("status") == "approved" and e.get("by") == "founder"}
 def rows_any(path):
     if not os.path.isfile(path): return []
     out = []
@@ -56,7 +58,11 @@ def compact():
             r.setdefault("source", "unverified"); r.setdefault("read_external", ["unknown"])
             r.setdefault("id", hashlib.sha256(("%s|%s|%s|%s" % (r.get("ts"), r.get("machine"), r.get("tool"), r["lesson"])).encode()).hexdigest()[:16])
             if r["id"] not in known: q.append(r); known.add(r["id"])
-    ok = approved_ids()
+    write_rows(Q, q)
+    lk.close()
+    print("pending", len(q))
+def merge(q, ok):
+    """Write the lessons whose id is in ok into the AUTO LESSONS block; return the rest of q. Caller holds the lock."""
     promote = [r for r in q if r.get("id") in ok]
     if promote:
         sk = open(SK, encoding="utf-8").read()
@@ -72,9 +78,8 @@ def compact():
             if k and k not in seen: seen.add(k); add.append("- [%s %s/%s] %s" % (str(r.get("ts", ""))[:10], r.get("machine"), r.get("tool"), r["lesson"]))
         lines = (add[::-1] + old)[:CAP]
         open(SK + ".tmp", "w", encoding="utf-8").write(pre + A + "\n" + "\n".join(lines) + "\n" + Z + post); os.replace(SK + ".tmp", SK)
-    write_rows(Q, [r for r in q if r.get("id") not in ok])
-    lk.close()
-    print("promoted", len(promote), "pending", len(q) - len(promote))
+    print("promoted", len(promote))
+    return [r for r in q if r.get("id") not in ok]
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "list":
@@ -86,16 +91,17 @@ def main():
     if mode == "approve":
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             print("refused: approve only from Phill's own Terminal (no terminal attached)", file=sys.stderr); raise SystemExit(2)
+        if not mounted(): print("refused: ops folder not mounted: %s" % OPS, file=sys.stderr); raise SystemExit(2)
         ids = sys.argv[2:]
-        pending = {r.get("id") for r in rows(Q)}
-        missing = [i for i in ids if i not in pending]
-        if not ids or missing:
-            print("refused: unknown id(s): %s" % (" ".join(missing) or "none given"), file=sys.stderr); raise SystemExit(2)
         lk = locked()
-        with open(APPROVALS, "a") as f:
+        q = rows(Q)
+        missing = [i for i in ids if i not in {r.get("id") for r in q}]
+        if not ids or missing:
+            lk.close(); print("refused: unknown id(s): %s" % (" ".join(missing) or "none given"), file=sys.stderr); raise SystemExit(2)
+        write_rows(Q, merge(q, set(ids)))
+        with open(APPROVALS, "a") as f:   # audit log only; nothing reads it to decide
             for i in ids: f.write(json.dumps({"id": i, "status": "approved", "by": "founder", "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z")}) + "\n")
         lk.close()
-        print("approved %d; they reach SHARED-KNOWLEDGE at the next compact" % len(ids))
         return
     compact()
 if __name__ == "__main__":

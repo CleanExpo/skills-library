@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sot_hook.py / sot_compact.py: a LESSON reaches SHARED-KNOWLEDGE only from the session's own final message,
 only after Phill approves it, and every failure leaves a trace. Plain script, stdlib only, any python3."""
-import fcntl, json, os, shlex, shutil, subprocess, sys, tempfile, threading, time, traceback
+import fcntl, json, os, pty, shlex, shutil, subprocess, sys, tempfile, threading, time, traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
 HOOK, COMPACT = os.path.join(SCRIPTS, "sot_hook.py"), os.path.join(SCRIPTS, "sot_compact.py")
@@ -60,8 +60,23 @@ def tool_result(t):
 
 
 def approve_event(tmp, rid):
-    with open(os.path.join(tmp, "ops", "lessons-approvals.jsonl"), "a") as f:   # what Phill's `approve` writes
+    with open(os.path.join(tmp, "ops", "lessons-approvals.jsonl"), "a") as f:   # a forged event: any same-user process can append this
         f.write(json.dumps({"id": rid, "status": "approved", "by": "founder"}) + "\n")
+
+
+def approve_tty(tmp, *ids):
+    """Run `approve` the way Phill does, on a real terminal (a pty)."""
+    master, slave = pty.openpty()
+    try:
+        r = subprocess.run([sys.executable, COMPACT, "approve", *ids], stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                           text=True, timeout=30, env=env(tmp))
+        out = b""
+        os.set_blocking(master, False)
+        try: out = os.read(master, 65536)
+        except OSError: pass
+        return r.returncode, out.decode("utf-8", "replace"), r.stderr
+    finally:
+        os.close(slave); os.close(master)
 
 
 def sk(tmp):
@@ -132,25 +147,29 @@ def test_a_bare_line_ingested_on_the_mini_is_quarantined_unverified(tmp):
 def test_nothing_reaches_shared_knowledge_without_an_approval(tmp):
     setup(tmp)
     hook(tmp, "end", {"last_assistant_message": "LESSON: lesson one is long enough"})
+    hook(tmp, "end", {"last_assistant_message": "LESSON: lesson left waiting is long enough"})
     compact(tmp)
     assert "lesson one" not in sk(tmp), sk(tmp)
     q = [json.loads(l) for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"))]
-    assert len(q) == 1 and not os.path.exists(os.path.join(tmp, "ops", "lessons-staging.jsonl")), q
-    approve_event(tmp, q[0]["id"])
-    out = compact(tmp).stdout
-    assert "lesson one is long enough" in sk(tmp) and "promoted 1" in out, (out, sk(tmp))
-    assert open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl")).read() == ""
+    assert len(q) == 2 and not os.path.exists(os.path.join(tmp, "ops", "lessons-staging.jsonl")), q
+    one = [r["id"] for r in q if "lesson one" in r["lesson"]]
+    rc, out, err = approve_tty(tmp, *one)
+    assert rc == 0 and "promoted 1" in out, (rc, out, err)
+    assert "lesson one is long enough" in sk(tmp) and "left waiting" not in sk(tmp), sk(tmp)
+    left = [json.loads(l)["lesson"] for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl"))]
+    assert left == ["lesson left waiting is long enough"], left
 
 
-def test_an_approval_not_by_the_founder_promotes_nothing(tmp):
+def test_a_forged_founder_approval_event_promotes_nothing(tmp):
+    # review r1 P1: a same-user writer appended {id, approved, by: founder} and the next compact promoted it
     setup(tmp)
     hook(tmp, "end", {"last_assistant_message": "LESSON: lesson two is long enough"})
     compact(tmp)
     rid = json.loads(open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl")).readline())["id"]
-    with open(os.path.join(tmp, "ops", "lessons-approvals.jsonl"), "a") as f:
-        f.write(json.dumps({"id": rid, "status": "approved", "by": "agent"}) + "\n")
-    compact(tmp)
-    assert "lesson two" not in sk(tmp)
+    approve_event(tmp, rid)
+    out = compact(tmp).stdout
+    assert "lesson two" not in sk(tmp) and "promoted" not in out, (out, sk(tmp))
+    assert json.loads(open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl")).readline())["id"] == rid
 
 
 def test_an_old_writer_row_with_no_status_is_never_promoted(tmp):
@@ -169,7 +188,7 @@ def test_approve_is_refused_without_a_terminal(tmp):
     rid = json.loads(open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl")).readline())["id"]
     r = compact(tmp, "approve", rid, stdin=subprocess.DEVNULL)
     assert r.returncode == 2 and "refused" in r.stderr, (r.returncode, r.stderr)
-    assert not os.path.exists(os.path.join(tmp, "ops", "lessons-approvals.jsonl"))
+    assert not os.path.exists(os.path.join(tmp, "ops", "lessons-approvals.jsonl")) and "lesson three" not in sk(tmp)
 
 
 def test_an_ingest_during_compact_loses_no_line(tmp):
@@ -201,6 +220,32 @@ def test_off_the_mini_failures_are_logged_and_spooled_then_retried(tmp):
     hook(tmp, "end", {"last_assistant_message": "LESSON: a second lesson after it wakes"}, **off)
     sent = open(os.path.join(tmp, "ssh-sent.txt")).read()
     assert "mini sleeps" in sent and "after it wakes" in sent and not os.path.exists(spool), sent
+
+
+def test_a_spool_claimed_by_a_process_that_died_is_still_sent(tmp):
+    # review r1 P1: the old end deleted the spool before ship() ran, so a crash in between lost the lessons
+    setup(tmp)
+    off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}
+    os.makedirs(os.path.join(tmp, "state"), exist_ok=True)
+    dead = subprocess.Popen([sys.executable, "-c", "pass"]); dead.wait()
+    spool = os.path.join(tmp, "state", "sot-spool.jsonl")
+    open("%s.claim-%d" % (spool, dead.pid), "w").write(json.dumps({"v": 2, "lesson": "held by a crashed end", "read_external": []}) + "\n")
+    live = "%s.claim-%d" % (spool, os.getpid())   # another end still sending: not ours to take
+    open(live, "w").write(json.dumps({"v": 2, "lesson": "held by a live end", "read_external": []}) + "\n")
+    hook(tmp, "end", {"last_assistant_message": "LESSON: a lesson after the crash"}, **off)
+    sent = open(os.path.join(tmp, "ssh-sent.txt")).read()
+    assert "crashed end" in sent and "after the crash" in sent and "live end" not in sent, sent
+    assert not os.path.exists("%s.claim-%d" % (spool, dead.pid)) and os.path.exists(live)
+
+
+def test_a_spool_survives_until_ship_has_run(tmp):
+    setup(tmp, ssh_rc=255)
+    off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}
+    hook(tmp, "end", {"last_assistant_message": "LESSON: first lesson while the mini sleeps"}, **off)
+    hook(tmp, "end", {"last_assistant_message": "LESSON: second lesson while the mini sleeps"}, **off)
+    held = open(os.path.join(tmp, "state", "sot-spool.jsonl")).read()
+    assert "first lesson" in held and "second lesson" in held, held
+    assert not [f for f in os.listdir(os.path.join(tmp, "state")) if ".claim-" in f]
 
 
 def test_a_ghost_ops_folder_on_an_unmounted_volume_is_not_written(tmp):

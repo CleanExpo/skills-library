@@ -8,7 +8,7 @@ Never blocks: any error -> exit 0 with empty/neutral output, and the error is lo
 
 26/10/2026 (specialist-board spec AC-14): the old end mode regex-scanned the whole transcript tail, so a
 'LESSON:' inside a fetched page, file or subagent report was staged and injected into every session."""
-import json, os, re, sys, time, subprocess, socket, hashlib, fcntl
+import json, os, re, sys, time, subprocess, socket, hashlib, fcntl, glob
 OPS = os.environ.get("SOT_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STAGE = OPS + "/lessons-staging.jsonl"
 LOG = OPS + "/.sot-hook.log"
@@ -139,6 +139,11 @@ def ingest(lines):
         else:
             rows.append(record(l.strip()[:300], "unverified", ["unknown"]))
     ingest_records(rows)
+def alive(pid):
+    try: os.kill(pid, 0)
+    except ProcessLookupError: return False
+    except OSError: return True
+    return True
 def ship(lines):
     """Send v2 lines to the Mini; anything it does not take goes to the local spool. Returns the ssh rc."""
     rc, _ = ssh("%s ingest --tool %s --machine %s" % (REMOTE, TOOL, MACHINE), "\n".join(lines))
@@ -168,11 +173,19 @@ def main():
             if ls: ingest_records([record(s, "assistant", ext) for s in ls])
         else:
             lines = [json.dumps({"v": 2, "lesson": s, "read_external": ext}) for s in ls]
-            if os.path.isfile(SPOOL):   # a sleeping Mini delays lessons, it does not lose them
-                held = [l for l in open(SPOOL).read().splitlines() if l.strip()]
-                os.remove(SPOOL)
-                lines = held + lines
+            # A sleeping Mini delays lessons, it does not lose them. The spool is renamed to a claim, not deleted,
+            # until ship() has sent it or re-spooled it; a claim whose process died before that is adopted here.
+            claims = []
+            if os.path.isfile(SPOOL):
+                try: os.rename(SPOOL, "%s.claim-%d" % (SPOOL, os.getpid()))
+                except OSError: pass
+            for c in sorted(glob.glob(SPOOL + ".claim-*")):
+                pid = c.rsplit("-", 1)[-1]
+                if pid.isdigit() and (int(pid) == os.getpid() or not alive(int(pid))): claims.append(c)
+            held = [l for c in claims for l in open(c).read().splitlines() if l.strip()]
+            lines = held + lines
             if lines: rc = ship(lines)
+            for c in claims: os.remove(c)   # sent, or appended back to SPOOL by ship()
         log("end found=%s harvested=%d ssh_rc=%s" % (found, len(ls), rc))
         if TOOL == "cursor": print("{}")
 if __name__ == "__main__":

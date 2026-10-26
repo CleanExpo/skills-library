@@ -67,9 +67,15 @@ def keep_commit(repo, extra=(), evidence=("docs/board-evidence/2026-10-26-eng-co
     git(repo, "add", "-A", "-f"); git(repo, "commit", "-q", "-m", "keep", "--allow-empty")
 
 
-def run(repo, *args, old=sha(OLD), new=sha(NEW)):
+def decision(repo, old=sha(OLD), new=sha(NEW), seat="eng-concurrency", verdict="KEEP"):
+    p = os.path.join(os.path.dirname(repo), "decision.json")
+    json.dump({"seat": seat, "verdict": verdict, "prompt_sha_old": old, "prompt_sha_new": new}, open(p, "w"))
+    return p
+
+
+def run(repo, *args, **dec):
     r = subprocess.run([sys.executable, SCRIPT, "--repo", repo, "--base", "main", "--head", "keep",
-                        "--old-sha", old, "--new-sha", new] + list(args), capture_output=True, text=True, timeout=60)
+                        "--decision", decision(repo, **dec)] + list(args), capture_output=True, text=True, timeout=60)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -159,15 +165,10 @@ def test_a_rename_out_of_a_protected_path_is_seen(tmp):
 
 def test_the_shas_come_from_the_decision_file(tmp):
     repo = repo_with_base(tmp); keep_commit(repo)
-    dec = os.path.join(tmp, "decision.json")
-    json.dump({"prompt_sha_old": sha(OLD), "prompt_sha_new": sha(NEW)}, open(dec, "w"))
-    r = subprocess.run([sys.executable, SCRIPT, "--repo", repo, "--base", "main", "--head", "keep", "--decision", dec],
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, r.stdout + r.stderr
-    json.dump({"prompt_sha_old": sha(OLD), "prompt_sha_new": sha(OLD)}, open(dec, "w"))
-    r = subprocess.run([sys.executable, SCRIPT, "--repo", repo, "--base", "main", "--head", "keep", "--decision", dec],
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode == 1 and "CAS head" in r.stdout, r.stdout
+    rc, out = run(repo)
+    assert rc == 0, out
+    rc, out = run(repo, new=sha(OLD))
+    assert rc == 1 and "CAS head" in out, out
 
 
 def test_bad_input_cannot_check(tmp):
@@ -175,10 +176,40 @@ def test_bad_input_cannot_check(tmp):
     rc, out = run(repo, old="not-a-sha")
     assert rc == 2 and "CANNOT CHECK" in out, out
     r = subprocess.run([sys.executable, SCRIPT, "--repo", repo, "--base", "no-such-ref", "--head", "keep",
-                        "--old-sha", sha(OLD), "--new-sha", sha(NEW)], capture_output=True, text=True, timeout=60)
+                        "--decision", decision(repo)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 2 and "CANNOT CHECK" in r.stdout, r.stdout
-    rc, out = run(repo, "--member", "hooks/x.md")
-    assert rc == 2, out
+    r = subprocess.run([sys.executable, SCRIPT, "--repo", repo, "--base", "main", "--head", "keep"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2, r.stdout + r.stderr  # no decision, nothing to check against
+
+
+# review r5b: the caller could name another bench seat as the member and supply that seat's hashes, so a change
+# to agents/bench/eng-security.md passed as a KEEP. The seat is now fixed and the hashes come only from a KEEP
+# decision for that seat.
+def test_the_caller_cannot_name_another_seat(tmp):
+    repo = repo_with_base(tmp)
+    sec_old, sec_new = b"---\nname: eng-security\n---\nold\n", b"---\nname: eng-security\n---\nnew\n"
+    git(repo, "checkout", "-q", "main"); write(repo, "agents/bench/eng-security.md", sec_old)
+    git(repo, "add", "-A"); git(repo, "commit", "-q", "-m", "security seat")
+    git(repo, "checkout", "-q", "-B", "keep")
+    write(repo, "agents/bench/eng-security.md", sec_new)
+    keep_commit(repo, member=None)
+    rc, out = run(repo, "--member", "agents/bench/eng-security.md", old=sha(sec_old), new=sha(sec_new), seat="eng-security")
+    assert rc == 2 and "PASS" not in out, out  # --member is no longer an option
+    rc, out = run(repo, old=sha(sec_old), new=sha(sec_new))
+    assert rc == 1 and "OUTSIDE agents/bench/eng-security.md" in out and "MEMBER" in out, out
+
+
+def test_a_decision_for_another_seat_cannot_check(tmp):
+    repo = repo_with_base(tmp); keep_commit(repo)
+    rc, out = run(repo, seat="eng-security")
+    assert rc == 2 and "CANNOT CHECK" in out and "seat" in out, out
+
+
+def test_a_decision_that_is_not_a_keep_cannot_check(tmp):
+    repo = repo_with_base(tmp); keep_commit(repo)
+    rc, out = run(repo, verdict="REJECT")
+    assert rc == 2 and "CANNOT CHECK" in out and "KEEP" in out, out
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

@@ -4,10 +4,10 @@
 (Specialist Board spec 2026-10-26, section 9 step 5 and section 12; AC-5, AC-12.) Run before the push and again
 before the PR is opened; paste the output in the PR body. Any FAIL voids the decision.
 
-  board_pr_check.py (--decision ops/board/decisions/<key>.json | --old-sha HEX --new-sha HEX)
-                    [--repo DIR] [--base origin/main] [--head HEAD] [--member agents/bench/eng-concurrency.md]
+  board_pr_check.py --decision ops/board/decisions/<key>.json [--repo DIR] [--base origin/main] [--head HEAD]
 
 Checks, all fail-closed:
+  - the decision is a KEEP for eng-concurrency, the only seat phase 1 may change (fixed, not a caller option);
   - no changed path matches the protected-path manifest (this file is on it, so the loop cannot edit its checker);
   - the diff touches the member file, exactly one file under docs/board-evidence/, and nothing else;
   - compare-and-swap: sha256(base:member) == prompt_sha_old and sha256(head:member) == prompt_sha_new.
@@ -15,7 +15,8 @@ Exit 0 = PASS, 1 = FAIL, 2 = could not check (bad input, unresolvable ref, git e
 """
 import argparse, fnmatch, hashlib, json, re, subprocess, sys
 
-MEMBER = "agents/bench/eng-concurrency.md"
+SEAT = "eng-concurrency"  # the one seat phase 1 may change; not a caller option (review r5b)
+MEMBER = "agents/bench/%s.md" % SEAT
 EVIDENCE_DIR = "docs/board-evidence/"
 # Spec section 12. fnmatch's * also matches "/", so "hooks/*" covers the whole tree.
 MANIFEST = (
@@ -65,16 +66,19 @@ def blob_sha(repo, commit, path):
 
 
 def load_shas(a):
-    if a.decision:
-        if a.old_sha or a.new_sha:
-            raise CannotCheck("give --decision or --old-sha/--new-sha, not both")
-        try:
-            d = json.load(open(a.decision))
-        except (OSError, ValueError) as e:
-            raise CannotCheck("decision file unusable (%s): %s" % (a.decision, e))
-        old, new = d.get("prompt_sha_old"), d.get("prompt_sha_new")
-    else:
-        old, new = a.old_sha, a.new_sha
+    # review r5b: the seat and both hashes come only from a KEEP decision for the fixed seat; a caller-supplied
+    # member or hash let a change to another bench seat pass as this one's KEEP
+    try:
+        d = json.load(open(a.decision))
+    except (OSError, ValueError) as e:
+        raise CannotCheck("decision file unusable (%s): %s" % (a.decision, e))
+    if not isinstance(d, dict):
+        raise CannotCheck("decision file is not an object: %s" % a.decision)
+    if d.get("seat") != SEAT:
+        raise CannotCheck("decision is for seat %r, not %s" % (d.get("seat"), SEAT))
+    if d.get("verdict") != "KEEP":
+        raise CannotCheck("decision verdict is %r, not KEEP" % d.get("verdict"))
+    old, new = d.get("prompt_sha_old"), d.get("prompt_sha_new")
     for name, v in (("prompt_sha_old", old), ("prompt_sha_new", new)):
         if not isinstance(v, str) or not HEX64.match(v):
             raise CannotCheck("%s is not a 64-char lowercase sha256: %r" % (name, v))
@@ -84,8 +88,6 @@ def load_shas(a):
 def check(a):
     """Returns the list of FAIL lines (empty = PASS). Raises CannotCheck."""
     old, new = load_shas(a)
-    if protected(a.member) or not (a.member.startswith("agents/bench/") and a.member.endswith(".md")):
-        raise CannotCheck("member must be an agents/bench/*.md file outside the manifest: %s" % a.member)
     base, head = resolve(a.repo, a.base), resolve(a.repo, a.head)
     raw = git(a.repo, "diff", "--name-only", "-z", "--no-renames", base, head, "--")
     changed = [p for p in raw.decode("utf-8", "surrogateescape").split("\0") if p]
@@ -94,21 +96,21 @@ def check(a):
         hit = protected(p)
         if hit:
             fails.append("PROTECTED %s (matches %s)" % (p, ", ".join(hit)))
-        elif p == a.member:
+        elif p == MEMBER:
             continue
         elif p.startswith(EVIDENCE_DIR):
             evidence.append(p)
         else:
-            fails.append("OUTSIDE %s (only %s and one %s file may change)" % (p, a.member, EVIDENCE_DIR))
-    if a.member not in changed:
-        fails.append("MEMBER %s is not changed" % a.member)
+            fails.append("OUTSIDE %s (only %s and one %s file may change)" % (p, MEMBER, EVIDENCE_DIR))
+    if MEMBER not in changed:
+        fails.append("MEMBER %s is not changed" % MEMBER)
     if len(evidence) != 1:
         fails.append("EVIDENCE expected exactly 1 file under %s, found %d" % (EVIDENCE_DIR, len(evidence)))
-    got_old, got_new = blob_sha(a.repo, base, a.member), blob_sha(a.repo, head, a.member)
+    got_old, got_new = blob_sha(a.repo, base, MEMBER), blob_sha(a.repo, head, MEMBER)
     if got_old != old:
-        fails.append("CAS base %s:%s sha256 %s != prompt_sha_old %s" % (a.base, a.member, got_old, old))
+        fails.append("CAS base %s:%s sha256 %s != prompt_sha_old %s" % (a.base, MEMBER, got_old, old))
     if got_new != new:
-        fails.append("CAS head %s:%s sha256 %s != prompt_sha_new %s" % (a.head, a.member, got_new, new))
+        fails.append("CAS head %s:%s sha256 %s != prompt_sha_new %s" % (a.head, MEMBER, got_new, new))
     print("base %s  head %s  changed %d path(s)" % (base, head, len(changed)))
     return fails
 
@@ -118,10 +120,7 @@ def main(argv=None):
     ap.add_argument("--repo", default=".")
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--head", default="HEAD")
-    ap.add_argument("--member", default=MEMBER)
-    ap.add_argument("--decision")
-    ap.add_argument("--old-sha")
-    ap.add_argument("--new-sha")
+    ap.add_argument("--decision", required=True)
     a = ap.parse_args(argv)
     try:
         fails = check(a)

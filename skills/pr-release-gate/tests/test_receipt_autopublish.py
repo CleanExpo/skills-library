@@ -297,5 +297,35 @@ class Installer(unittest.TestCase):
         self.assertFalse(self.inst.PLIST.exists())
 
 
+class MainNamesChecksThatNeverRan(unittest.TestCase):
+    """A required check absent from the PR's rollup (a hand-started run does not count) is a named stall."""
+
+    def run_main(self, required):
+        pr = {"number": 9, "headRefOid": "c" * 40, "headRefName": "y", "isDraft": False,
+              "statusCheckRollup": [OK]}
+
+        def gh(*args):
+            return {"contexts": required} if "required_status_checks" in args[1] else {"id": 1}
+        stalls = []
+        with mock.patch.object(AP, "gh_json", side_effect=gh), \
+                mock.patch.object(AP, "open_prs", return_value=[pr]), \
+                mock.patch.object(AP, "worktrees", return_value={"c" * 40: ["/wt"]}), \
+                mock.patch.object(AP, "run") as run, mock.patch.object(AP, "THREAD_REPOS", []), \
+                mock.patch.object(AP, "write_stalls", side_effect=stalls.append), \
+                mock.patch.object(AP, "STATE_DIR", Path(tempfile.mkdtemp())):
+            AP.main()
+        return stalls, run
+
+    def test_missing_required_check_is_a_stall_and_never_publishes(self):
+        stalls, run = self.run_main(["ci", "web-tests"])
+        self.assertEqual(len(stalls[0]), 1)
+        self.assertEqual(stalls[0][0][0]["missing"], ["web-tests"])
+        run.assert_not_called()
+
+    def test_all_required_present_is_not_a_missing_stall(self):
+        stalls, _ = self.run_main(["ci"])
+        self.assertFalse(any(pr.get("missing") for pr, _ in stalls[0]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import os
+import re
 import shutil
 import unittest
 import subprocess
@@ -779,6 +780,199 @@ def t26_a_stale_receipt_authorises_nothing(tmp: Path) -> None:
         "and the gate cannot be used at all")
 
 
+PROTECTED = ("hooks/PreToolUse/x.py", "agents/bench/eng-x.md", "skills/done-harness/install/x.py",
+             "skills/engineering-requirements/harness/defects.json", "skills/spm/scripts/contract.lock",
+             "scripts/retired-models.txt")
+
+
+def t27_fleet_enforcement_and_agent_prompts_cannot_be_receipted(tmp: Path) -> None:
+    """Spec 2026-10-26 specialist-board §12: hooks, agent prompts, the write gate's installer
+    and the eval harness reach every machine, so a receipt must never let this timer push them.
+
+    One path at a time, so a list that protects only some of them cannot pass on the others.
+    """
+    _require_gate()
+    for rel in PROTECTED:
+        repo, _ = _make_estate(tmp / rel.replace("/", "_"))
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# planted\n")
+        written = _write_receipt_via_script(repo, rel)
+        assert written.returncode != 0, f"T27: {rel} was receipted. out={written.stdout}"
+        assert "never-sync" in written.stdout, f"T27: {rel} was refused without saying why. out={written.stdout}"
+        assert not (repo / ".estate-sync-receipt").exists(), f"T27: a receipt was written for {rel}"
+
+
+def t29_a_protected_path_already_in_a_sync_commit_is_not_pushed(tmp: Path) -> None:
+    """Review 26/10/2026: the receipt and staging checks see only this cycle. A sync-shaped commit
+    made earlier (an older script, a hand commit with the sync subject) carrying a hook was still
+    pushed, because the push step scanned the payload for secrets only."""
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    origin_head_before = _git(origin, "rev-parse", "main")
+    hook = repo / "hooks" / "PreToolUse" / "x.py"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("# planted\n")
+    _git(repo, "add", "-f", "hooks/PreToolUse/x.py")
+    _git(repo, "commit", "-qm", "chore(sync): test auto-sync 26/10/2026 [receipted: 1 file(s)]")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(origin, "rev-parse", "main") == origin_head_before, "T29: a committed hook was pushed"
+    assert "hooks/PreToolUse/x.py is in the push payload" in log, f"T29: the refusal was silent. log={log[-400:]}"
+    assert result.returncode != 0, "T29: a blocked push reported green"
+
+    # Positive control: an ordinary receipted skill edit still publishes, so the payload check is not
+    # a blanket refusal.
+    repo2, origin2 = _make_estate(tmp / "control")
+    (repo2 / "skills" / "demo" / "NEW.md").write_text("# new skill\n")
+    _receipt(repo2, "skills/demo/NEW.md")
+    _run_sync(repo2)
+    assert "skills/demo/NEW.md" in _pushed_files(origin2), "T29 control: an ordinary edit was refused"
+
+    # Windows carries the same payload check, before its push. Review r2: an order check alone passed
+    # with the range emptied (HEAD..HEAD), so the exact listing command is pinned too. Its behaviour
+    # runs in t33 wherever pwsh exists.
+    ps = POWERSHELL_SCRIPT.read_text()
+    listing = ps.find("git log -m --no-renames --name-only -z --format= origin/main..HEAD")
+    check = ps.find("is in the push payload")
+    push = ps.find("git push origin main")
+    assert 0 <= listing < check < push, (
+        "T29: PowerShell does not list every outgoing commit's paths and check them before pushing")
+    assert '-split "`0"' in ps, "T29: PowerShell does not split the payload list on NUL"
+
+
+def _sync_commit(repo: Path, msg_tag: str) -> None:
+    _git(repo, "commit", "-qm", f"chore(sync): test auto-sync 26/10/2026 [receipted: {msg_tag}]")
+
+
+def t30_a_protected_path_added_then_deleted_is_not_pushed(tmp: Path) -> None:
+    """Review r2: a hook added in one sync-shaped commit and deleted in the next left the final tree
+    clean, so the old final-tree diff passed, but the hook was in the history the push published."""
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    before = _git(origin, "rev-parse", "main")
+    hook = repo / "hooks" / "PreToolUse" / "transient.py"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("# planted\n")
+    _git(repo, "add", "-f", "hooks/PreToolUse/transient.py")
+    _sync_commit(repo, "1 file(s)")
+    _git(repo, "rm", "-q", "hooks/PreToolUse/transient.py")
+    _sync_commit(repo, "1 file(s)")
+    result = _run_sync_result(repo)
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(origin, "rev-parse", "main") == before, "T30: a hook that lives only in outgoing history was pushed"
+    assert "hooks/PreToolUse/transient.py is in the push payload" in log, f"T30: refusal silent. log={log[-400:]}"
+    assert result.returncode != 0, "T30: a blocked push reported green"
+
+
+def t31_a_non_ascii_protected_name_is_not_pushed(tmp: Path) -> None:
+    """Review r2: git printed hooks/\\303\\251.py in quotes, and the quoted form never matched hooks/."""
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    before = _git(origin, "rev-parse", "main")
+    hook = repo / "hooks" / "\u00e9.py"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("# planted\n")
+    _git(repo, "add", "-f", "--", "hooks/\u00e9.py")
+    _sync_commit(repo, "1 file(s)")
+    result = _run_sync_result(repo)
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(origin, "rev-parse", "main") == before, "T31: a non-ASCII hook name was pushed"
+    assert "is in the push payload" in log, f"T31: refusal silent. log={log[-400:]}"
+    assert result.returncode != 0, "T31: a blocked push reported green"
+
+
+def t32_a_secret_added_then_removed_is_not_pushed(tmp: Path) -> None:
+    """Review r2: the secret scan read the final-tree diff too, so a credential committed and then
+    removed in a later sync commit was published in history. AWS's published example key only."""
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    before = _git(origin, "rev-parse", "main")
+    notes = repo / "skills" / "demo" / "notes.md"
+    notes.write_text("aws_access_key_id = AKIA" + "IOSFODNN7EXAMPLE\n")
+    _git(repo, "add", "skills/demo/notes.md")
+    _sync_commit(repo, "1 file(s)")
+    notes.write_text("cleaned\n")
+    _git(repo, "add", "skills/demo/notes.md")
+    _sync_commit(repo, "1 file(s)")
+    result = _run_sync_result(repo)
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(origin, "rev-parse", "main") == before, "T32: a secret in outgoing history was pushed"
+    assert "SECRET-SCAN" in log, f"T32: the scan did not fire. log={log[-400:]}"
+    assert "AKIA" + "IOSFODNN7EXAMPLE" not in log, "T32: the scanner logged the secret"
+    assert result.returncode != 0, "T32: a blocked push reported green"
+
+
+def _run_ps1_result(repo: Path) -> subprocess.CompletedProcess[str]:
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        raise unittest.SkipTest(
+            "pwsh is not installed here, so estate-sync.ps1's payload check was NOT executed. "
+            "This is not a pass: the Windows half is proven only by t29's pinned command text.")
+    env = os.environ.copy()
+    env.update({"HOME": str(repo.parent), "USERPROFILE": str(repo.parent), "ESTATE_SYNC_REPO": str(repo),
+                "ESTATE_SYNC_QUIET_SECS": "0", "ESTATE_SYNC_HOLD_MAX_SECS": "3600",
+                "ESTATE_SYNC_RECEIPT_MAX_SECS": "3600"})
+    return subprocess.run([pwsh, "-NoProfile", "-File", str(POWERSHELL_SCRIPT)],
+                          capture_output=True, text=True, timeout=180, env=env)
+
+
+def t33_powershell_payload_check_runs_where_pwsh_exists(tmp: Path) -> None:
+    """The ps1 payload check, executed: added-then-deleted, non-ASCII and earlier-commit hooks are refused,
+    and an ordinary receipted edit still publishes. SKIPPED (not passed) on a host without pwsh."""
+    for name, rel, delete in (("earlier", "hooks/PreToolUse/x.py", False),
+                              ("transient", "hooks/PreToolUse/transient.py", True),
+                              ("non-ascii", "hooks/\u00e9.py", False)):
+        repo, origin = _make_estate(tmp / name)
+        before = _git(origin, "rev-parse", "main")
+        f = repo / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("# planted\n")
+        _git(repo, "add", "-f", "--", rel)
+        _sync_commit(repo, "1 file(s)")
+        if delete:
+            _git(repo, "rm", "-q", "--", rel)
+            _sync_commit(repo, "1 file(s)")
+        result = _run_ps1_result(repo)
+        assert _git(origin, "rev-parse", "main") == before, f"T33 {name}: PowerShell pushed {rel}"
+        assert result.returncode != 0, f"T33 {name}: PowerShell reported a blocked push green"
+    # a secret committed then removed is still in the history PowerShell would publish
+    repo, origin = _make_estate(tmp / "secret")
+    before = _git(origin, "rev-parse", "main")
+    notes = repo / "skills" / "demo" / "notes.md"
+    notes.write_text("aws_access_key_id = AKIA" + "IOSFODNN7EXAMPLE\n")
+    _git(repo, "add", "skills/demo/notes.md")
+    _sync_commit(repo, "1 file(s)")
+    notes.write_text("cleaned\n")
+    _git(repo, "add", "skills/demo/notes.md")
+    _sync_commit(repo, "1 file(s)")
+    result = _run_ps1_result(repo)
+    assert _git(origin, "rev-parse", "main") == before, "T33 secret: PowerShell pushed a secret in outgoing history"
+    assert result.returncode != 0, "T33 secret: PowerShell reported a blocked push green"
+    repo, origin = _make_estate(tmp / "control")
+    (repo / "skills" / "demo" / "NEW.md").write_text("# new skill\n")
+    _receipt(repo, "skills/demo/NEW.md")
+    _run_ps1_result(repo)
+    assert "skills/demo/NEW.md" in _pushed_files(origin), "T33 control: PowerShell refused an ordinary edit"
+
+
+def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
+    """The two platforms must protect the same paths: a Windows gap is a fleet gap."""
+    del tmp
+    sh = SCRIPT.read_text()
+    block = sh[sh.index("NEVER_SYNC=("):sh.index(")", sh.index("NEVER_SYNC=("))]
+    bash_list = re.findall(r'^\s*"([^"]+)"', block, re.M)
+    ps = POWERSHELL_SCRIPT.read_text()
+    block = ps[ps.index("$neverSync = @("):ps.index(")", ps.index("$neverSync = @("))]
+    ps_list = re.findall(r"^\s*'([^']+)'", block, re.M)
+    assert bash_list == ps_list, f"T28: the lists differ. bash={bash_list} ps1={ps_list}"
+    for rel in PROTECTED:
+        assert any(rel == n or (n.endswith("/") and rel.startswith(n)) for n in ps_list), (
+            f"T28: PowerShell does not protect {rel}")
+
+
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
@@ -802,7 +996,14 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t23_the_receipt_writer_produces_a_receipt_the_gate_accepts,
          t24_the_receipt_writer_fails_closed_on_a_partial_request,
          t25_the_receipt_writer_refuses_a_path_that_is_not_a_file,
-         t26_a_stale_receipt_authorises_nothing)
+         t26_a_stale_receipt_authorises_nothing,
+         t27_fleet_enforcement_and_agent_prompts_cannot_be_receipted,
+         t28_powershell_never_sync_list_matches_bash,
+         t29_a_protected_path_already_in_a_sync_commit_is_not_pushed,
+         t30_a_protected_path_added_then_deleted_is_not_pushed,
+         t31_a_non_ascii_protected_name_is_not_pushed,
+         t32_a_secret_added_then_removed_is_not_pushed,
+         t33_powershell_payload_check_runs_where_pwsh_exists)
 
 
 

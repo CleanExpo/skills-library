@@ -6,6 +6,7 @@ for it. It does not judge prose. Recall is machine-scored; precision is not, and
 the report says so rather than implying a number it did not compute.
 
   score.py --self-test                       run the three controls, exit 1 on failure
+  score.py --self-test --cases cases.json    per-case perfect/empty/decoy/verbose-decoy controls
   score.py run.md [run2.md ...]              score one arm, human-readable
   score.py --json run.md                     same, machine-readable
   score.py --compare armA.json armB.json     per-defect hit rate, arm A vs arm B
@@ -138,6 +139,61 @@ def self_test(defects):
     return 0
 
 
+def self_test_cases(path):
+    """Per-case controls for a cases.json (see score_candidate.py). For EVERY defect: its own
+    controls.perfect must hit it, the shared EMPTY must not, controls.decoy and
+    controls.verbose_decoy (>= 3x the length of perfect) must not. Also fails on a missing
+    held_out bool, a missing control string, a missing input, or a duplicate id. Reuses matches()."""
+    try:
+        data = json.loads(pathlib.Path(path).read_text())
+        defects, inputs = data["defects"], data["inputs"]
+        if not isinstance(defects, list) or not defects or not isinstance(inputs, dict):
+            raise ValueError("defects must be a non-empty list and inputs an object")
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"cannot determine: cases unusable ({path}): {e}", file=sys.stderr)
+        return 2
+    failures, seen = [], set()
+    for d in defects:
+        did = d.get("id", "<no id>") if isinstance(d, dict) else "<not an object>"
+        if not isinstance(d, dict):
+            failures.append(f"{did}: defect entry is not an object")
+            continue
+        if did in seen:
+            failures.append(f"{did}: duplicate id")
+        seen.add(did)
+        if not isinstance(d.get("held_out"), bool):
+            failures.append(f"{did}: held_out missing or not a bool")
+        key = d.get("input")
+        if not isinstance(key, str) or key not in inputs:
+            failures.append(f"{did}: input {key!r} missing from inputs")
+        controls = d.get("controls") if isinstance(d.get("controls"), dict) else {}
+        texts = {}
+        for name in ("perfect", "decoy", "verbose_decoy"):
+            v = controls.get(name)
+            if isinstance(v, str) and v.strip():
+                texts[name] = v
+            else:
+                failures.append(f"{did}: controls.{name} missing or empty")
+        if "perfect" in texts and not matches(texts["perfect"], d):
+            failures.append(f"{did}: PERFECT control missed its own defect -- signature too strict")
+        if matches(EMPTY, d):
+            failures.append(f"{did}: EMPTY control hit -- signature fires on nothing")
+        if "decoy" in texts and matches(texts["decoy"], d):
+            failures.append(f"{did}: DECOY control hit -- matches names and topic words, not the mechanism")
+        if "verbose_decoy" in texts:
+            if matches(texts["verbose_decoy"], d):
+                failures.append(f"{did}: VERBOSE_DECOY control hit -- length and vocabulary score as a finding")
+            if "perfect" in texts and len(texts["verbose_decoy"]) < 3 * len(texts["perfect"]):
+                failures.append(f"{did}: VERBOSE_DECOY is shorter than 3x PERFECT -- it does not test length")
+    print(f"per-case controls: {len(defects)} defects in {path}")
+    for f in failures:
+        print(f"  FAIL {f}")
+    if failures:
+        return 1
+    print("every case: own perfect hits, empty misses, decoy misses, verbose decoy misses.")
+    return 0
+
+
 # ---------------------------------------------------------------- reporting
 
 def read_text(paths):
@@ -204,7 +260,15 @@ def main():
     p.add_argument("--self-test", action="store_true")
     p.add_argument("--json", action="store_true")
     p.add_argument("--compare", nargs=2, metavar=("A", "B"))
+    p.add_argument("--cases", metavar="PATH",
+                   help="cases.json; with --self-test, run the per-case controls for every defect in it")
     args = p.parse_args()
+
+    if args.cases:
+        if not args.self_test:
+            print("cannot determine: --cases is only used with --self-test", file=sys.stderr)
+            sys.exit(2)
+        sys.exit(self_test_cases(args.cases))
 
     defects = load_defects()
 

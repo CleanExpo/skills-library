@@ -83,7 +83,10 @@ def repair_cases(t):
 def main():
     failed = 0
     with tempfile.TemporaryDirectory() as t:
-        repo = os.path.join(t, "repo")
+        # the source repo sits under a path with a space so every git-dir the mesh probe reads
+        # holds one, wherever the temp root is (review r4: a space only in the worktree path
+        # never reached the probe output, so a split() regression passed off the Mini)
+        repo = os.path.join(t, "src repo")
         os.makedirs(repo)
         for c in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.email", "t@t"],
                   ["git", "config", "user.name", "t"]):
@@ -151,6 +154,9 @@ def main():
             run(["git", "worktree", "add", "-q", "--detach", sp_wt, "HEAD"], repo)
             sp_env = dict(os.environ, TMPDIR=spaced, TMP=spaced, TEMP=spaced)
             sp_gitdir = run(["git", "rev-parse", "--path-format=absolute", "--git-dir"], sp_wt).stdout.strip()
+            probe = run(["git", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+                        sp_wt).stdout.splitlines()
+            assert len(probe) == 2 and all(" " in d for d in probe), probe  # the fixture must exercise it
             git_env = dict(os.environ, GIT_DIR=sp_gitdir, GIT_WORK_TREE=sp_wt)
             # review r2: copy only a real linked worktree's .git pointer into a fresh mesh-* folder
             copied = tempfile.mkdtemp(prefix="mesh-forged-", dir=root)

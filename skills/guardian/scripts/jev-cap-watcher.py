@@ -47,7 +47,9 @@ def spent_today():
             else:
                 db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
                 try:
-                    total += _amount(db.execute("SELECT COALESCE(SUM(COALESCE(actual_usd, reserved_usd)),0) FROM calls WHERE day=?", (DAY,)).fetchone()[0])
+                    # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
+                    rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?", (DAY,)).fetchall()
+                    total += sum(_amount(r[0]) for r in rows if r[0] is not None)
                 finally:
                     db.close()
         except Exception as e:

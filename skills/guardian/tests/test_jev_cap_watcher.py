@@ -129,6 +129,26 @@ def test_negative_sqlite_spend_is_unknown(tmp):
     run_with_bad(tmp, lambda p: sqlite_ledger(p, mod_day(), -3.0))
 
 
+def test_sqlite_rows_are_checked_one_by_one(tmp):
+    # review 26/10 r3: SUM() coerced text to 0 and let +20/-20 cancel, so a bad ledger read
+    # as a known $0. Each row must be a finite non-negative number.
+    def text_row(p):
+        sqlite_ledger(p, mod_day(), 1.0)
+        db = sqlite3.connect(p)
+        db.execute("INSERT INTO calls VALUES (?,?,?)", (mod_day(), "bogus", None))
+        db.commit(); db.close()
+
+    def offsetting(p):
+        sqlite_ledger(p, mod_day(), 20.0)
+        db = sqlite3.connect(p)
+        db.execute("INSERT INTO calls VALUES (?,?,?)", (mod_day(), -20.0, -20.0))
+        db.commit(); db.close()
+    for i, make in enumerate((text_row, offsetting)):
+        sub = os.path.join(tmp, "rows%d" % i)
+        os.makedirs(sub)
+        run_with_bad(sub, make)
+
+
 def mod_day():
     import datetime
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()

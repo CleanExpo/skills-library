@@ -39,6 +39,9 @@ ROOT_GLOBS = [
     "/Volumes/Mini Mini 2T Storage/worktrees/Unite-Group/*",
     "/Volumes/Storage Unit/worktrees/Unite-Group/*",
 ]
+# Other repos whose main requires the receipt. skills-library (#131 sat green with no receipt on 26/10/2026)
+# lives at ~/.claude; `git worktree list` there names every worktree of it on this machine.
+EXTRA_REPOS = {"CleanExpo/skills-library": [str(HOME / ".claude")]}
 STATE_DIR = HOME / ".claude/state/receipt-autopublish"
 STALL_FILE = Path(os.environ.get(
     "RECEIPT_AUTOPUBLISH_STALL_FILE",
@@ -81,10 +84,18 @@ def same_repo(url: str, repo: str) -> bool:
     return bool(m) and f"{m.group(1)}/{m.group(2)}".lower() == repo.lower()
 
 
-def worktrees() -> dict[str, list[str]]:
+def repos() -> list[tuple[str, list[str]]]:
+    """(repo, root globs) to scan. RECEIPT_AUTOPUBLISH_REPO set means that one repo only, as before."""
+    if "RECEIPT_AUTOPUBLISH_REPO" in os.environ:
+        return [(REPO, ROOT_GLOBS)]
+    return [(REPO, ROOT_GLOBS)] + [(r, g) for r, g in EXTRA_REPOS.items() if r != REPO]
+
+
+def worktrees(repo: str | None = None, globs: list[str] | None = None) -> dict[str, list[str]]:
     """Map head SHA -> worktrees on this machine that hold a receipt file."""
+    repo = repo or REPO
     seen: set[str] = set()
-    for pattern in ROOT_GLOBS:
+    for pattern in ROOT_GLOBS if globs is None else globs:
         for root in glob.glob(pattern):
             if not os.path.isdir(root) or not git(root, "rev-parse", "--git-dir"):
                 continue
@@ -94,7 +105,7 @@ def worktrees() -> dict[str, list[str]]:
                     seen.add(line[len("worktree "):])
     heads: dict[str, list[str]] = {}
     for wt in sorted(seen):
-        if not os.path.isdir(wt) or not same_repo(git(wt, "config", "--get", "remote.origin.url"), REPO):
+        if not os.path.isdir(wt) or not same_repo(git(wt, "config", "--get", "remote.origin.url"), repo):
             continue
         receipt = git(wt, "rev-parse", "--git-path", "pr-release-gate.json")
         if not receipt:
@@ -120,11 +131,11 @@ def publisher_id() -> int:
 RECEIPT_DESCRIPTION = re.compile(r"PASS reviewer=\S+ review=[0-9a-f]{12}")
 
 
-def has_receipt(sha: str, actor: int) -> bool:
+def has_receipt(sha: str, actor: int, repo: str | None = None) -> bool:
     """True only for a success receipt status created by `actor` carrying the gate's
     own description shape. Used ONLY for a PR with no local receipt to verify against;
     where this machine holds the receipt, `publish` decides (it is idempotent)."""
-    statuses = gh_json("api", f"repos/{REPO}/commits/{sha}/statuses?per_page=100")
+    statuses = gh_json("api", f"repos/{repo or REPO}/commits/{sha}/statuses?per_page=100")
     if not isinstance(statuses, list):
         raise RuntimeError("unexpected statuses response")
     latest = next((s for s in statuses if s.get("context") == CONTEXT), None)
@@ -183,24 +194,44 @@ def open_prs(repo: str, fields: str) -> list:
 def main() -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     actor = publisher_id()
-    prs = open_prs(REPO, "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
-    heads = worktrees()
-    stalls = []
-    required = gh_json("api", f"repos/{REPO}/branches/main/protection/required_status_checks").get("contexts", [])
+    stalls: list = []
+    failed = []
+    for repo, globs in repos():
+        try:   # one repo failing (API error, protection unreadable) must not stop the others
+            publish_repo(repo, globs, actor, stalls)
+        except Exception as exc:  # one repo's failure is logged and makes this pass exit 1
+            failed.append(repo)
+            log(f"ERROR {repo}: {exc}")
+    for repo in THREAD_REPOS:
+        for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
+            if pr["isDraft"] or not others_green(pr)[0]:
+                continue
+            open_threads = unresolved_threads(repo, pr["number"])
+            if open_threads:
+                stalls.append(({**pr, "repo": repo, "threads": open_threads}, None))
+    write_stalls(stalls)
+    return 1 if failed else 0
+
+
+def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
+    prs = open_prs(repo, "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
+    heads = worktrees(repo, globs)
+    required = gh_json("api", f"repos/{repo}/branches/main/protection/required_status_checks").get("contexts", [])
     for pr in prs:
+        pr = {**pr, "repo": repo}
         sha = pr["headRefOid"]
         # A hand-started (workflow_dispatch) run is NOT counted for the PR by GitHub: #1257 and
         # #1259 (25/10) sat BLOCKED with every dispatch check green. Name it instead of waiting silently.
         present = {c.get("name") or c.get("context") for c in pr.get("statusCheckRollup") or []}
         missing = [r for r in required if r != CONTEXT and r not in present]
         if missing:
-            stalls.append(({**pr, "repo": REPO, "missing": missing}, None))
+            stalls.append(({**pr, "missing": missing}, None))
             continue
         green, last = others_green(pr)
         if not green:
             continue
         holders = heads.get(sha, [])
-        if not holders and has_receipt(sha, actor):
+        if not holders and has_receipt(sha, actor, repo):
             continue
         if not holders:
             waited = round((now() - last).total_seconds() / 60) if last else None
@@ -210,20 +241,11 @@ def main() -> int:
         for wt in holders:
             cp = run([sys.executable, str(GATE), "publish", "--repo-path", wt], timeout=600)
             tail = (cp.stdout + cp.stderr).strip().splitlines()[-1:] or [""]
-            log(f"#{pr['number']} {sha[:8]} publish rc={cp.returncode} wt={wt} :: {tail[0][:240]}")
+            log(f"{pr.get('repo', REPO)} #{pr['number']} {sha[:8]} publish rc={cp.returncode} wt={wt} :: {tail[0][:240]}")
             if cp.returncode == 0:
                 break
         else:
             stalls.append((pr, None))
-    for repo in THREAD_REPOS:
-        for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
-            if pr["isDraft"] or not others_green(pr)[0]:
-                continue
-            open_threads = unresolved_threads(repo, pr["number"])
-            if open_threads:
-                stalls.append(({**pr, "repo": repo, "threads": open_threads}, None))
-    write_stalls(stalls)
-    return 0
 
 
 # Repos whose main requires every review conversation resolved: a green PR with an open
@@ -282,7 +304,7 @@ def write_stalls(stalls: list) -> None:
                          f"{pr['threads']} review thread(s) unresolved, so it cannot merge. Owner: the lane that "
                          "built it fixes valid findings (new head, gate) or replies with a reason, then resolves.")
             continue
-        lines.append(f"- #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: every other check green"
+        lines.append(f"- {pr.get('repo', REPO)} #{pr['number']} {pr['headRefName']} head {pr['headRefOid'][:12]}: every other check green"
                      f"{f' for {waited} min' if waited is not None else ''}, but no receipt for this head on this "
                      "machine. Owner: the lane that built it runs the gate (review, issue, publish) on this exact head.")
     try:
@@ -292,12 +314,12 @@ def write_stalls(stalls: list) -> None:
         log(f"could not write stall file: {exc}")
     for pr, waited in stalls:
         if pr.get("missing"):
-            log(f"STALL #{pr['number']} {pr['headRefOid'][:8]} required checks never ran for the PR: {len(pr['missing'])}")
+            log(f"STALL {pr.get('repo', REPO)} #{pr['number']} {pr['headRefOid'][:8]} required checks never ran for the PR: {len(pr['missing'])}")
             continue
         if pr.get("threads"):
             log(f"STALL {pr['repo']} #{pr['number']} green, {pr['threads']} unresolved thread(s)")
             continue
-        log(f"STALL #{pr['number']} {pr['headRefOid'][:8]} green, no local receipt (waited {waited} min)")
+        log(f"STALL {pr.get('repo', REPO)} #{pr['number']} {pr['headRefOid'][:8]} green, no local receipt (waited {waited} min)")
 
 
 if __name__ == "__main__":

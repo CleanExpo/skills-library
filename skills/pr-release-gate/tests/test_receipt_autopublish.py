@@ -95,6 +95,7 @@ class MainPublishes(unittest.TestCase):
                 mock.patch.object(AP, "open_prs", return_value=[pr]), \
                 mock.patch.object(AP, "worktrees", return_value={"b" * 40: ["/wt"]}), \
                 mock.patch.object(AP, "run", fake_run), mock.patch.object(AP, "THREAD_REPOS", []), \
+                mock.patch.object(AP, "repos", return_value=[(AP.REPO, AP.ROOT_GLOBS)]), \
                 mock.patch.object(AP, "write_stalls"), mock.patch.object(AP, "STATE_DIR", Path(tempfile.mkdtemp())):
             AP.main()
         return [c for c in calls if "publish" in c]
@@ -311,6 +312,7 @@ class MainNamesChecksThatNeverRan(unittest.TestCase):
                 mock.patch.object(AP, "open_prs", return_value=[pr]), \
                 mock.patch.object(AP, "worktrees", return_value={"c" * 40: ["/wt"]}), \
                 mock.patch.object(AP, "run") as run, mock.patch.object(AP, "THREAD_REPOS", []), \
+                mock.patch.object(AP, "repos", return_value=[(AP.REPO, AP.ROOT_GLOBS)]), \
                 mock.patch.object(AP, "write_stalls", side_effect=stalls.append), \
                 mock.patch.object(AP, "STATE_DIR", Path(tempfile.mkdtemp())):
             AP.main()
@@ -325,6 +327,75 @@ class MainNamesChecksThatNeverRan(unittest.TestCase):
     def test_all_required_present_is_not_a_missing_stall(self):
         stalls, _ = self.run_main(["ci"])
         self.assertFalse(any(pr.get("missing") for pr, _ in stalls[0]))
+
+
+class MultiRepo(unittest.TestCase):
+    """skills-library PRs are published too: #131 sat green with no receipt on 26/10/2026 because only
+    Unite-Group was scanned. One repo failing must not stop the other, and must not exit 0."""
+
+    SHA = "d" * 40
+
+    def test_default_list_is_unite_group_then_skills_library(self):
+        env = {k: v for k, v in os.environ.items() if k != "RECEIPT_AUTOPUBLISH_REPO"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            listed = AP.repos()
+        self.assertEqual([r for r, _ in listed], ["CleanExpo/Unite-Group", "CleanExpo/skills-library"])
+        self.assertEqual(dict(listed)["CleanExpo/skills-library"], [str(Path.home() / ".claude")])
+
+    def test_an_explicit_repo_scans_only_that_repo(self):
+        with mock.patch.dict(os.environ, {"RECEIPT_AUTOPUBLISH_REPO": "CleanExpo/Unite-Group"}):
+            self.assertEqual([r for r, _ in AP.repos()], [AP.REPO])
+
+    def run_main(self, fail_unite_group=False, holder=True):
+        pr = {"number": 135, "headRefOid": self.SHA, "headRefName": "z", "isDraft": False, "statusCheckRollup": [OK]}
+        urls, calls = [], []
+
+        def gh(*args):
+            urls.append(args[1] if len(args) > 1 else "")
+            if "statuses" in args[1]:
+                return []
+            if "required_status_checks" in args[1]:
+                return {"contexts": ["ci", AP.CONTEXT]}
+            return {"id": 1}
+
+        def prs(repo, fields):
+            if repo == "CleanExpo/Unite-Group":
+                if fail_unite_group:
+                    raise RuntimeError("unite-group listing failed")
+                return []
+            return [pr]
+
+        def wts(repo=None, globs=None):
+            return {self.SHA: ["/sk-wt"]} if holder and repo == "CleanExpo/skills-library" else {}
+
+        def fake_run(cmd, cwd=None, timeout=120):
+            calls.append(cmd)
+            return mock.Mock(returncode=0, stdout="PR_RELEASE_GATE_PUBLISHED", stderr="")
+        with mock.patch.object(AP, "repos", return_value=[("CleanExpo/Unite-Group", ["/ug"]),
+                                                          ("CleanExpo/skills-library", ["/sk"])]), \
+                mock.patch.object(AP, "gh_json", side_effect=gh), mock.patch.object(AP, "open_prs", side_effect=prs), \
+                mock.patch.object(AP, "worktrees", side_effect=wts), mock.patch.object(AP, "run", fake_run), \
+                mock.patch.object(AP, "THREAD_REPOS", []), mock.patch.object(AP, "write_stalls"), \
+                mock.patch.object(AP, "STATE_DIR", Path(tempfile.mkdtemp())):
+            rc = AP.main()
+        return rc, urls, [c for c in calls if "publish" in c]
+
+    def test_a_skills_library_pr_is_published_from_its_worktree(self):
+        rc, urls, pubs = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(pubs), 1)
+        self.assertIn("/sk-wt", pubs[0])
+        self.assertIn("repos/CleanExpo/skills-library/branches/main/protection/required_status_checks", urls)
+
+    def test_one_repo_failing_still_publishes_the_other_and_exits_1(self):
+        rc, _, pubs = self.run_main(fail_unite_group=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(len(pubs), 1)
+
+    def test_the_receipt_lookup_asks_the_prs_own_repo(self):
+        _, urls, pubs = self.run_main(holder=False)
+        self.assertEqual(pubs, [])
+        self.assertIn(f"repos/CleanExpo/skills-library/commits/{self.SHA}/statuses?per_page=100", urls)
 
 
 if __name__ == "__main__":

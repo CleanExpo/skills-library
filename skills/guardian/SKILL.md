@@ -1,0 +1,27 @@
+---
+name: guardian
+description: The Mini's site, PR and Jev-spend watchers (guardian-watcher, jev-cap-watcher, shared jobs_lock), versioned here with their installer.
+---
+
+# Guardian watchers
+
+No model, no paid API, stdlib Python (runs under `/usr/bin/python3`, the interpreter launchd uses). Both write W-* rows into `/Volumes/Mini Mini 2T Storage/ops/jobs.json` only through `scripts/jobs_lock.py`, which takes the same `fcntl.flock` on `jobs.json.lock` that `pc-board.py` takes.
+
+| Watcher | Cadence | Checks | Writes |
+|---|---|---|---|
+| `guardian-watcher.py` | launchd, every 900 s | unite-group.in `/`, `/grow`, `/cards`, synthex.social; Stripe buy links on `/grow` and `/cards`; every open PR of CleanExpo/Unite-Group and CleanExpo/Synthex (list from the GitHub CLI, then each PR's checks) | rows `W-SITE-*`, `W-STRIPE-*`, `W-PR-LIST-<repo>`, `W-PR-<repo>-<n>`; heartbeat `ops/.watcher-last-run`; last-good times in `~/.local/state/guardian-watcher.json` |
+| `jev-cap-watcher.py` | launchd, every 600 s | today's (UTC) Jev/TypeSafe spend from the Pi-Dev-Ops ledgers against the $20 cap (80% and 100%) | rows `W-TYPESAFE-CAP`, `W-TYPESAFE-CAP-UNKNOWN`, `W-ALERT-DELIVERY`; state `~/.local/state/jev-cap-watcher.json` |
+
+## Three states, never two
+
+- **OK**: the check ran and the answer is right. A recovered row is marked done.
+- **FAIL**: the check ran and the answer is wrong (HTTP 4xx/5xx, missing buy link, failing PR check).
+- **UNKNOWN**: the check could not run (DNS/TLS/connection/timeout, GitHub CLI missing/non-zero/timeout/unparsable output, a Jev ledger missing/corrupt/locked/missing its column). UNKNOWN never resets a FAIL row to done. In guardian, UNKNOWN older than 30 minutes escalates the row to `check could not run: <reason>`. In jev, spend becomes a lower bound and `W-TYPESAFE-CAP-UNKNOWN` names the failing ledger.
+
+A Jev alert level is recorded as sent only when Telegram confirmed delivery; two failed runs in a row raise `W-ALERT-DELIVERY`.
+
+## Install and test
+
+- `python3 install/install_guardian.py [--dry-run]` copies the scripts and `jobs_lock.py` to `~/.local/bin`, saving any differing file as `<name>.bak-<YYYYMMDD-HHMMSS>`. It never touches launchd; `launchd/*.plist` are reference copies of the loaded agents.
+- Tests (offline, temp dirs, stub CLI, local HTTP server): `python3 tests/test_jobs_lock.py`, `test_jev_cap_watcher.py`, `test_guardian_watcher.py`, `test_install_guardian.py`. Each prints `N/M passed` and exits 1 on any failure.
+- Env seams for tests: `JEV_WATCH_*` and `GUARDIAN_*` (see each script's docstring).

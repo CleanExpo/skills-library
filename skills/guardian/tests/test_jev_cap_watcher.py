@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Tests for jev-cap-watcher.py. Offline: ledgers are temp files, telegram is substituted, HOME is a temp dir.
+Run: python3 test_jev_cap_watcher.py"""
+import importlib.util, json, os, shutil, sqlite3, sys, tempfile, traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, SCRIPTS)
+sys.dont_write_bytecode = True
+_n = [0]
+
+
+def load(tmp, ledgers, cap="20"):
+    ops = os.path.join(tmp, "ops")
+    os.makedirs(ops, exist_ok=True)
+    if not os.path.exists(os.path.join(ops, "jobs.json")):
+        json.dump({"jobs": [], "updated": ""}, open(os.path.join(ops, "jobs.json"), "w"))
+    os.environ.update({"HOME": os.path.join(tmp, "home"), "JEV_WATCH_LEDGERS": ":".join(ledgers),
+                       "JEV_WATCH_OPS": ops, "JEV_WATCH_STATE": os.path.join(tmp, "state", "s.json"),
+                       "JEV_WATCH_CAP": cap, "JEV_WATCH_SQLITE_TIMEOUT": "0.2"})
+    os.environ.pop("JEV_WATCH_DRY", None)
+    _n[0] += 1
+    spec = importlib.util.spec_from_file_location("jev_cap_%d" % _n[0], os.path.join(SCRIPTS, "jev-cap-watcher.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.OPS == ops
+    return mod
+
+
+def sqlite_ledger(path, day, usd, col="actual_usd"):
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE calls (day TEXT, %s REAL, reserved_usd REAL)" % col)
+    db.execute("INSERT INTO calls VALUES (?,?,?)", (day, usd, usd))
+    db.commit(); db.close()
+
+
+def rows(tmp):
+    return {j["id"]: j for j in json.load(open(os.path.join(tmp, "ops", "jobs.json")))["jobs"]}
+
+
+def state(tmp):
+    return json.load(open(os.path.join(tmp, "state", "s.json")))
+
+
+def fake_sender(results):
+    calls = []
+
+    def send(text):
+        calls.append(text)
+        return results.pop(0) if results else (True, "sent")
+    send.calls = calls
+    return send
+
+
+def good_plus(tmp, bad_path, usd=5.0):
+    good = os.path.join(tmp, "good.sqlite")
+    return good, [good, bad_path]
+
+
+def run_with_bad(tmp, make_bad, expect_in_reason=None):
+    bad = os.path.join(tmp, "bad.ledger")
+    good = os.path.join(tmp, "good.sqlite")
+    mod = load(tmp, [good, bad])
+    sqlite_ledger(good, mod.DAY, 5.0)
+    holder = make_bad(bad)
+    mod.telegram = fake_sender([])
+    try:
+        mod.main()
+    finally:
+        if holder:
+            holder()
+    r = rows(tmp)
+    assert "W-TYPESAFE-CAP-UNKNOWN" in r, sorted(r)
+    msg = r["W-TYPESAFE-CAP-UNKNOWN"]["blocker"]
+    assert "lower bound" in msg and "$5.00" in msg and bad in msg, msg
+    assert r["W-TYPESAFE-CAP-UNKNOWN"]["status"] == "open"
+    assert "W-TYPESAFE-CAP" not in r  # $5 of $20: no cap alert; unknown is its own row
+    return mod
+
+
+def test_healthy_ledgers_sum_and_raise_nothing(tmp):
+    a, b = os.path.join(tmp, "a.sqlite"), os.path.join(tmp, "b.json")
+    mod = load(tmp, [a, b])
+    sqlite_ledger(a, mod.DAY, 5.0)
+    json.dump({mod.DAY: 3.0}, open(b, "w"))
+    mod.telegram = fake_sender([])
+    mod.main()
+    assert state(tmp)["last_spent"] == 8.0 and rows(tmp) == {}
+
+
+def test_missing_ledger_is_unknown_not_zero(tmp):
+    run_with_bad(tmp, lambda p: None)
+
+
+def test_corrupt_sqlite_is_unknown(tmp):
+    run_with_bad(tmp, lambda p: open(p, "wb").write(b"this is not a sqlite database at all" * 40) and None)
+
+
+def test_non_json_ledger_is_unknown(tmp):
+    bad = os.path.join(tmp, "bad.json")
+    good = os.path.join(tmp, "good.sqlite")
+    mod = load(tmp, [good, bad])
+    sqlite_ledger(good, mod.DAY, 5.0)
+    open(bad, "w").write("<<not json>>")
+    mod.telegram = fake_sender([])
+    mod.main()
+    msg = rows(tmp)["W-TYPESAFE-CAP-UNKNOWN"]["blocker"]
+    assert bad in msg and "lower bound" in msg and "$5.00" in msg, msg
+
+
+def test_locked_sqlite_is_unknown(tmp):
+    def lock(p):
+        sqlite_ledger(p, "2000-01-01", 1.0)
+        c = sqlite3.connect(p, isolation_level=None)
+        c.execute("BEGIN EXCLUSIVE")
+        return c.close
+    run_with_bad(tmp, lock)
+
+
+def test_renamed_column_is_unknown(tmp):
+    run_with_bad(tmp, lambda p: sqlite_ledger(p, "2000-01-01", 1.0, col="spend_usd"))
+
+
+def test_lower_bound_still_fires_cap_alert_and_unknown_clears_when_fixed(tmp):
+    good, missing = os.path.join(tmp, "good.sqlite"), os.path.join(tmp, "later.json")
+    mod = load(tmp, [good, missing])
+    sqlite_ledger(good, mod.DAY, 25.0)
+    mod.telegram = fake_sender([])
+    mod.main()
+    r = rows(tmp)
+    assert r["W-TYPESAFE-CAP"]["status"] == "open" and r["W-TYPESAFE-CAP-UNKNOWN"]["status"] == "open"
+    json.dump({mod.DAY: 1.0}, open(missing, "w"))
+    mod.main()
+    assert rows(tmp)["W-TYPESAFE-CAP-UNKNOWN"]["status"] == "done"
+
+
+def test_failed_telegram_is_not_recorded_as_sent_and_is_retried(tmp):
+    led = os.path.join(tmp, "l.json")
+    mod = load(tmp, [led])
+    json.dump({mod.DAY: 17.0}, open(led, "w"))
+    mod.telegram = fake_sender([(False, "send failed: URLError")])
+    mod.main()
+    assert state(tmp)["sent"] == [], state(tmp)
+    assert rows(tmp)["W-TYPESAFE-CAP"]["status"] == "open"  # the board row is still raised
+    mod.telegram = fake_sender([(True, "sent")])
+    mod.main()
+    assert state(tmp)["sent"] == [80], state(tmp)
+    assert len(mod.telegram.calls) == 1
+
+
+def test_two_consecutive_delivery_failures_raise_w_alert_delivery(tmp):
+    led = os.path.join(tmp, "l.json")
+    mod = load(tmp, [led])
+    json.dump({mod.DAY: 17.0}, open(led, "w"))
+    mod.telegram = fake_sender([(False, "no hermes env")] * 5)
+    mod.main()
+    assert "W-ALERT-DELIVERY" not in rows(tmp)
+    mod.main()
+    assert rows(tmp)["W-ALERT-DELIVERY"]["status"] == "open"
+    mod.telegram = fake_sender([(True, "sent")])
+    mod.main()
+    assert rows(tmp)["W-ALERT-DELIVERY"]["status"] == "done"
+    assert state(tmp)["sent"] == [80]
+
+
+def test_both_levels_are_tracked_separately_on_partial_failure(tmp):
+    led = os.path.join(tmp, "l.json")
+    mod = load(tmp, [led])
+    json.dump({mod.DAY: 25.0}, open(led, "w"))
+    mod.telegram = fake_sender([(True, "sent"), (False, "send failed")])
+    mod.main()
+    assert state(tmp)["sent"] == [80], state(tmp)
+
+
+def main():
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    env, failed = dict(os.environ), 0
+    for name, fn in tests:
+        tmp = tempfile.mkdtemp(prefix="jevcap-test-")
+        try:
+            fn(tmp)
+            print("PASS " + name)
+        except BaseException:  # noqa: BLE001
+            failed += 1
+            print("FAIL %s\n%s" % (name, traceback.format_exc()))
+        finally:
+            os.environ.clear(); os.environ.update(env)
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("%d/%d passed" % (len(tests) - failed, len(tests)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

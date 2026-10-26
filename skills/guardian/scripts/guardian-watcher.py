@@ -1,78 +1,172 @@
 #!/usr/bin/env python3
 """Guardian watcher (2026-10-26). No AI model, no paid APIs, read-only checks.
-Checks the live sites, the /grow + /cards buy links, and open PRs (via gh, if signed in).
-Writes one job per failing check into ops/jobs.json (ids W-*), and marks it done when it recovers.
-Only touches its own W-* entries."""
-import json, os, subprocess, urllib.request, datetime, tempfile
-OPS = "/Volumes/Mini Mini 2T Storage/ops"
-NOW = datetime.datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M%z")
-GH = "/opt/homebrew/bin/gh"
+Checks the live sites, the /grow + /cards buy links, and every open PR of the watched repos (via the GitHub CLI).
+Each check has THREE states: OK, FAIL (a real answer that is wrong) or UNKNOWN (the check could not run:
+DNS/TLS/connection/timeout, CLI missing/failing/timing out/unparsable). UNKNOWN never resets a FAIL row to done,
+and after 30 minutes it escalates to "check could not run: <reason>" (different from "site down").
+Writes one job per non-OK check into ops/jobs.json (ids W-*) under the shared jobs_lock, done when it recovers.
+Rows carry check_state, last_known_good_at and unknown_since. Only touches its own W-* entries.
+Env seams (tests): GUARDIAN_OPS, GUARDIAN_UG_BASE, GUARDIAN_SYNTHEX_BASE, GUARDIAN_GH, GUARDIAN_REPOS (comma list),
+GUARDIAN_HEARTBEAT, GUARDIAN_STATE, GUARDIAN_HTTP_TIMEOUT, GUARDIAN_GH_TIMEOUT."""
+import json, os, subprocess, sys, urllib.request, urllib.error, datetime, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobs_lock
+OPS = os.environ.get("GUARDIAN_OPS", "/Volumes/Mini Mini 2T Storage/ops")
+GH = os.environ.get("GUARDIAN_GH", "/opt/homebrew/bin/gh")
+UG = os.environ.get("GUARDIAN_UG_BASE", "https://unite-group.in").rstrip("/")
+SX = os.environ.get("GUARDIAN_SYNTHEX_BASE", "https://synthex.social").rstrip("/")
+REPOS = [r for r in os.environ.get("GUARDIAN_REPOS", "CleanExpo/Unite-Group,CleanExpo/Synthex").split(",") if r]
+HEARTBEAT = os.environ.get("GUARDIAN_HEARTBEAT", os.path.join(OPS, ".watcher-last-run"))
+STATE = os.environ.get("GUARDIAN_STATE", os.path.expanduser("~/.local/state/guardian-watcher.json"))
+HTTP_TIMEOUT = float(os.environ.get("GUARDIAN_HTTP_TIMEOUT", "20"))
+GH_TIMEOUT = float(os.environ.get("GUARDIAN_GH_TIMEOUT", "60"))
+ESCALATE_AFTER = datetime.timedelta(minutes=30)
+TS = "%Y-%m-%dT%H:%M%z"
+NOW = datetime.datetime.now().astimezone().strftime(TS)
+OK, FAIL, UNKNOWN = "OK", "FAIL", "UNKNOWN"
+CLOSED = "_closed_prefix_"
 
 def get(url):
+    """(status, body). status 0 = no HTTP answer at all (DNS/TLS/connect/timeout); body is then the reason."""
     try:
-        r = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "guardian-watcher"}), timeout=20)
+        r = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "guardian-watcher"}), timeout=HTTP_TIMEOUT)
         return r.status, r.read(400000).decode("utf-8", "ignore")
     except urllib.error.HTTPError as e:
         return e.code, ""
     except Exception as e:
-        return 0, str(e)
+        reason = getattr(e, "reason", None) or e
+        return 0, f"{type(e).__name__}: {reason}"
+
+def cli(*args):
+    """(ok, stdout, reason). reason = first line of stderr / timeout / spawn error."""
+    try:
+        r = subprocess.run([GH, *args], capture_output=True, text=True, timeout=GH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return False, "", f"gh timed out after {GH_TIMEOUT:g}s"
+    except Exception as e:
+        return False, "", f"gh could not run: {type(e).__name__}: {e}"
+    if r.returncode != 0:
+        line = next((l.strip() for l in r.stderr.splitlines() if l.strip()), "")
+        return False, "", f"gh exit {r.returncode}: {line}" if line else f"gh exit {r.returncode}"
+    return True, r.stdout, ""
+
+def cli_json(*args):
+    ok, out, why = cli(*args)
+    if not ok:
+        return None, why
+    try:
+        return json.loads(out), ""
+    except ValueError:
+        return None, f"gh output not JSON: {out.strip()[:80]!r}"
 
 def checks():
+    """{row id: (state, message)}. A row absent from the result is left alone this run."""
     out = {}
-    for key, url in [("W-SITE-UG", "https://unite-group.in/"), ("W-SITE-GROW", "https://unite-group.in/grow"),
-                     ("W-SITE-CARDS", "https://unite-group.in/cards"), ("W-SITE-SYNTHEX", "https://synthex.social/")]:
+    for key, base in (("W-SITE-UG", UG), ("W-SITE-GROW", UG + "/grow"), ("W-SITE-CARDS", UG + "/cards"), ("W-SITE-SYNTHEX", SX)):
+        url = base + "/" if key in ("W-SITE-UG", "W-SITE-SYNTHEX") else base
         s, body = get(url)
-        out[key] = (s == 200, f"{url} returned HTTP {s}" if s != 200 else "")
-        if key == "W-SITE-GROW" and s == 200:
-            ok = "buy.stripe.com" in body
-            out["W-STRIPE-GROW-LINKS"] = (ok, "" if ok else "/grow has no live Stripe buy links yet (STRIPE_PAYMENT_LINK_* not set)")
-        if key == "W-SITE-CARDS" and s == 200:
-            ok = "buy.stripe.com" in body
-            out["W-STRIPE-CARD-LINKS"] = (ok, "" if ok else "/cards page shows no Stripe buy link")
-    if os.path.exists(GH):
-        for repo, pr in [("CleanExpo/Unite-Group", "1271"), ("CleanExpo/Synthex", "1086")]:
+        if s == 0:
+            out[key] = (UNKNOWN, f"{url} could not be checked: {body}")
+        elif not 200 <= s < 300:
+            out[key] = (FAIL, f"{url} returned HTTP {s}")
+        else:
+            out[key] = (OK, "")
+            if key in ("W-SITE-GROW", "W-SITE-CARDS"):
+                ok = "buy.stripe.com" in body
+                msg = f"{url} (HTTP {s}) has no live Stripe buy link" + (" yet (STRIPE_PAYMENT_LINK_* not set)" if key == "W-SITE-GROW" else "")
+                out["W-STRIPE-GROW-LINKS" if key == "W-SITE-GROW" else "W-STRIPE-CARD-LINKS"] = (OK, "") if ok else (FAIL, msg)
+    for repo in REPOS:
+        short = repo.split("/")[-1]
+        prs, why = cli_json("pr", "list", "--repo", repo, "--state", "open", "--json", "number,headRefOid")
+        if not isinstance(prs, list):
+            out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} open PR list could not be fetched: {why or 'unexpected output'}")
+            continue
+        out[f"W-PR-LIST-{short}"] = (OK, "")
+        live = set()
+        for pr in prs:
             try:
-                r = subprocess.run([GH, "pr", "view", pr, "-R", repo, "--json", "state,statusCheckRollup"],
-                                   capture_output=True, text=True, timeout=60)
-                if r.returncode != 0:
-                    continue
-                d = json.loads(r.stdout)
-                if d["state"] != "OPEN":
-                    out[f"W-PR-{pr}"] = (True, "")
-                    continue
-                bad = [c.get("name") for c in d["statusCheckRollup"] if c.get("conclusion") in ("FAILURE", "TIMED_OUT", "CANCELLED")]
-                out[f"W-PR-{pr}"] = (not bad, f"{repo}#{pr} open with failing checks: {', '.join(bad[:5])}" if bad else "")
-            except Exception:
-                pass
+                n = int(pr["number"])
+            except (KeyError, TypeError, ValueError):
+                out[f"W-PR-LIST-{short}"] = (UNKNOWN, f"{repo} PR list entry unparsable: {str(pr)[:80]}")
+                continue
+            jid = f"W-PR-{short}-{n}"
+            live.add(jid)
+            sha = str(pr.get("headRefOid") or "")[:8]
+            d, why = cli_json("pr", "view", str(n), "--repo", repo, "--json", "state,statusCheckRollup")
+            if not isinstance(d, dict) or "statusCheckRollup" not in d:
+                out[jid] = (UNKNOWN, f"{repo}#{n} ({sha}) checks could not be read: {why or 'unexpected output'}")
+                continue
+            bad = [c.get("name") for c in (d["statusCheckRollup"] or []) if c.get("conclusion") in ("FAILURE", "TIMED_OUT", "CANCELLED")]
+            out[jid] = (FAIL, f"{repo}#{n} ({sha}) open with failing checks: {', '.join(map(str, bad[:5]))}") if bad else (OK, "")
+        out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs
     return out
 
-def main():
-    path = os.path.join(OPS, "jobs.json")
-    with open(path) as f:
-        d = json.load(f)
-    jobs = {j["id"]: j for j in d["jobs"]}
+def load_lkg():
+    try:
+        return json.load(open(STATE))
+    except Exception:
+        return {}
+
+def apply(d, results, lkg):
     changed = False
-    for jid, (ok, msg) in checks().items():
+    now = datetime.datetime.now().astimezone()
+    jobs = {j["id"]: j for j in d["jobs"]}
+    expanded = {}
+    for jid, (state, msg) in results.items():
+        if jid.startswith(CLOSED):
+            pre = jid[len(CLOSED):]
+            for k, j in jobs.items():
+                if k.startswith(pre) and k not in msg and j.get("status") != "done":
+                    expanded[k] = (OK, "")
+        else:
+            expanded[jid] = (state, msg)
+    for jid, (state, msg) in expanded.items():
         j = jobs.get(jid)
-        if not ok:
-            if j is None or j["status"] == "done":
-                new = {"id": jid, "title": f"ALERT: {msg}", "owner": "Guardian watcher", "priority": "P1",
-                       "created": NOW, "updated": NOW, "status": "open", "blocker": msg}
-                if j is None:
-                    d["jobs"].append(new)
-                else:
-                    j.update({k: new[k] for k in ("title", "updated", "status", "blocker")})
+        if state == OK:
+            lkg[jid] = NOW
+            if j is not None and (j["status"] != "done" or j.get("check_state") not in (None, OK) or j.get("unknown_since")):
+                j.update({"status": "done", "updated": NOW, "blocker": "", "check_state": OK, "last_known_good_at": NOW, "unknown_since": None})
                 changed = True
-        elif j is not None and j["status"] != "done":
-            j.update({"status": "done", "updated": NOW, "blocker": ""})
+        elif state == FAIL:
+            new = {"title": f"ALERT: {msg}", "updated": NOW, "status": "open", "blocker": msg, "check_state": FAIL,
+                   "priority": "P1", "unknown_since": None, "last_known_good_at": lkg.get(jid)}
+            if j is None:
+                d["jobs"].append({"id": jid, "owner": "Guardian watcher", "created": NOW, **new}); changed = True
+            elif j["status"] == "done" or j.get("blocker") != msg or j.get("check_state") != FAIL:
+                j.update(new); changed = True
+        else:  # UNKNOWN
+            if j is not None and j["status"] != "done" and j.get("check_state") == FAIL:
+                if not j.get("unknown_since"):
+                    j["unknown_since"] = NOW; changed = True   # the FAIL row stays exactly as it was
+                continue
+            was_unknown = j is not None and j["status"] != "done" and j.get("check_state") == UNKNOWN
+            since = (j.get("unknown_since") if was_unknown else None) or NOW
+            try:
+                old = now - datetime.datetime.strptime(since, TS) >= ESCALATE_AFTER
+            except ValueError:
+                old = False
+            text = f"check could not run: {msg} (unknown since {since})" if old else f"check inconclusive since {since}: {msg}"
+            new = {"title": f"ALERT: {text}", "updated": NOW, "status": "open", "blocker": text, "check_state": UNKNOWN,
+                   "priority": "P1" if old else "P3", "unknown_since": since, "last_known_good_at": lkg.get(jid)}
+            if j is None:
+                d["jobs"].append({"id": jid, "owner": "Guardian watcher", "created": NOW, **new})
+            else:
+                j.update(new)
             changed = True
     if changed:
         d["updated"] = NOW
-        fd, tmp = tempfile.mkstemp(dir=OPS)
-        with os.fdopen(fd, "w") as f:
-            json.dump(d, f, indent=1)
-        os.replace(tmp, path)
-    with open(os.path.join(OPS, ".watcher-last-run"), "w") as f:
+    return changed
+
+def main():
+    results = checks()      # network first, outside the jobs.json lock
+    lkg = load_lkg()
+    jobs_lock.update_jobs(os.path.join(OPS, "jobs.json"), lambda d: apply(d, results, lkg))
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(STATE))
+    with os.fdopen(fd, "w") as f:
+        json.dump(lkg, f)
+    os.replace(tmp, STATE)
+    with open(HEARTBEAT, "w") as f:
         f.write(NOW + "\n")
 
 if __name__ == "__main__":

@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Tests for guardian-watcher.py. Offline: a local http.server on 127.0.0.1, a stub gh script, a temp ops dir,
+HOME is a temp dir. Run: python3 test_guardian_watcher.py"""
+import datetime, http.server, importlib.util, json, os, shutil, socket, sys, tempfile, threading, traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.join(os.path.dirname(HERE), "scripts")
+sys.path.insert(0, SCRIPTS)
+sys.dont_write_bytecode = True
+_n = [0]
+PAGES = {}   # path -> (status, body); anything absent is 200 with a stripe link
+SRV = []
+
+GH_STUB = """#!%s
+import json, os, sys, time
+a = sys.argv[1:]
+log = os.environ.get("GH_STUB_LOG")
+if log:
+    open(log, "a").write(" ".join(a) + "\\n")
+mode = os.environ.get("GH_STUB_MODE", "ok")
+if mode == "exit1":
+    sys.stderr.write("gh: authentication required\\nrun gh auth login\\n"); sys.exit(1)
+if mode == "hang":
+    time.sleep(30)
+if mode == "garbage":
+    print("<html>not json</html>"); sys.exit(0)
+repo = a[a.index("--repo") + 1] if "--repo" in a else a[a.index("-R") + 1]
+if a[:2] == ["pr", "list"]:
+    print(json.dumps(json.loads(os.environ.get("GH_STUB_PRS", "{}")).get(repo, [])))
+elif a[:2] == ["pr", "view"]:
+    print(json.dumps(json.loads(os.environ.get("GH_STUB_VIEW", "{}")).get(repo + "#" + a[2], {"state": "OPEN", "statusCheckRollup": []})))
+else:
+    sys.exit(2)
+"""
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        s, body = PAGES.get(self.path, (200, "<a href='https://buy.stripe.com/x'>buy</a>"))
+        self.send_response(s); self.end_headers(); self.wfile.write(body.encode())
+
+    def log_message(self, *a):
+        pass
+
+
+def server():
+    if not SRV:
+        s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        SRV.append(s)
+    return "http://127.0.0.1:%d" % SRV[0].server_address[1]
+
+
+def dead_port():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
+    return "http://127.0.0.1:%d" % p
+
+
+def silent_server():
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(5)
+    return s, "http://127.0.0.1:%d" % s.getsockname()[1]
+
+
+def load(tmp, **over):
+    ops = os.path.join(tmp, "ops")
+    os.makedirs(ops, exist_ok=True)
+    if not os.path.exists(os.path.join(ops, "jobs.json")):
+        json.dump({"jobs": [], "updated": ""}, open(os.path.join(ops, "jobs.json"), "w"))
+    stub = os.path.join(tmp, "gh-stub")
+    if not os.path.exists(stub):
+        open(stub, "w").write(GH_STUB % sys.executable); os.chmod(stub, 0o755)
+    env = {"HOME": os.path.join(tmp, "home"), "GUARDIAN_OPS": ops, "GUARDIAN_GH": stub,
+           "GUARDIAN_HEARTBEAT": os.path.join(tmp, "hb"), "GUARDIAN_STATE": os.path.join(tmp, "gstate.json"),
+           "GUARDIAN_HTTP_TIMEOUT": "2", "GUARDIAN_GH_TIMEOUT": "5",
+           "GUARDIAN_UG_BASE": server() + "/ug", "GUARDIAN_SYNTHEX_BASE": server() + "/sx",
+           "GUARDIAN_REPOS": "CleanExpo/Unite-Group,CleanExpo/Synthex", "GH_STUB_MODE": "ok",
+           "GH_STUB_LOG": os.path.join(tmp, "gh.log")}
+    env.update({k: str(v) for k, v in over.items()})
+    os.environ.update(env)
+    _n[0] += 1
+    spec = importlib.util.spec_from_file_location("guardian_%d" % _n[0], os.path.join(SCRIPTS, "guardian-watcher.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.OPS == ops, "env seam GUARDIAN_OPS not honoured - refusing to run against the real board"
+    return mod
+
+
+def rows(tmp):
+    return {j["id"]: j for j in json.load(open(os.path.join(tmp, "ops", "jobs.json")))["jobs"]}
+
+
+def test_all_ok_raises_nothing_and_writes_heartbeat(tmp):
+    PAGES.clear()
+    mod = load(tmp)
+    mod.main()
+    assert rows(tmp) == {}
+    assert open(os.path.join(tmp, "hb")).read().strip()
+
+
+def test_http_500_is_fail(tmp):
+    PAGES.clear(); PAGES["/ug/"] = (500, "boom")
+    mod = load(tmp)
+    mod.main()
+    r = rows(tmp)["W-SITE-UG"]
+    assert r["status"] == "open" and r["check_state"] == "FAIL", r
+    assert "/ug/" in r["blocker"] and "HTTP 500" in r["blocker"], r["blocker"]
+
+
+def test_missing_expected_content_is_fail(tmp):
+    PAGES.clear(); PAGES["/ug/grow"] = (200, "no links here")
+    mod = load(tmp)
+    mod.main()
+    assert rows(tmp)["W-STRIPE-GROW-LINKS"]["check_state"] == "FAIL"
+
+
+def test_connection_refused_is_unknown_not_site_down(tmp):
+    PAGES.clear()
+    mod = load(tmp, GUARDIAN_UG_BASE=dead_port())
+    mod.main()
+    r = rows(tmp)["W-SITE-UG"]
+    assert r["check_state"] == "UNKNOWN" and r["unknown_since"], r
+    assert "HTTP" not in r["blocker"] and "refused" in r["blocker"].lower(), r["blocker"]
+
+
+def test_timeout_is_unknown(tmp):
+    PAGES.clear()
+    s, base = silent_server()
+    try:
+        mod = load(tmp, GUARDIAN_UG_BASE=base, GUARDIAN_HTTP_TIMEOUT="1")
+        mod.main()
+    finally:
+        s.close()
+    r = rows(tmp)["W-SITE-UG"]
+    assert r["check_state"] == "UNKNOWN" and base in r["blocker"], r
+
+
+def test_unknown_after_fail_keeps_the_fail_row(tmp):
+    PAGES.clear(); PAGES["/ug/"] = (500, "boom")
+    load(tmp).main()
+    before = rows(tmp)["W-SITE-UG"]
+    assert before["check_state"] == "FAIL"
+    load(tmp, GUARDIAN_UG_BASE=dead_port()).main()
+    after = rows(tmp)["W-SITE-UG"]
+    assert after["status"] == "open" and after["check_state"] == "FAIL", after
+    assert "HTTP 500" in after["blocker"], after["blocker"]
+
+
+def test_recovery_resets_a_fail_row_to_done(tmp):
+    PAGES.clear(); PAGES["/ug/"] = (500, "boom")
+    load(tmp).main()
+    PAGES.clear()
+    load(tmp).main()
+    r = rows(tmp)["W-SITE-UG"]
+    assert r["status"] == "done" and r["last_known_good_at"], r
+
+
+def test_unknown_older_than_30_minutes_escalates_message(tmp):
+    PAGES.clear()
+    dead = dead_port()
+    load(tmp, GUARDIAN_UG_BASE=dead).main()
+    fresh = rows(tmp)["W-SITE-UG"]
+    assert not fresh["blocker"].startswith("check could not run"), fresh["blocker"]
+    path = os.path.join(tmp, "ops", "jobs.json")
+    d = json.load(open(path))
+    old = (datetime.datetime.now().astimezone() - datetime.timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M%z")
+    for j in d["jobs"]:
+        if j["id"] == "W-SITE-UG":
+            j["unknown_since"] = old
+    json.dump(d, open(path, "w"))
+    load(tmp, GUARDIAN_UG_BASE=dead).main()
+    r = rows(tmp)["W-SITE-UG"]
+    assert r["blocker"].startswith("check could not run:") and dead in r["blocker"], r["blocker"]
+    assert r["unknown_since"] == old and r["priority"] == "P1", r
+
+
+def test_unknown_row_remembers_last_known_good(tmp):
+    PAGES.clear()
+    load(tmp).main()
+    load(tmp, GUARDIAN_UG_BASE=dead_port()).main()
+    assert rows(tmp)["W-SITE-UG"]["last_known_good_at"], rows(tmp)["W-SITE-UG"]
+
+
+def test_pr_list_comes_from_gh_not_hard_coded_numbers(tmp):
+    PAGES.clear()
+    prs = {"CleanExpo/Unite-Group": [{"number": 4242, "headRefOid": "a" * 40}],
+           "CleanExpo/Synthex": [{"number": 7, "headRefOid": "b" * 40}]}
+    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"name": "unit", "conclusion": "FAILURE"}]},
+            "CleanExpo/Synthex#7": {"state": "OPEN", "statusCheckRollup": [{"name": "ok", "conclusion": "SUCCESS"}]}}
+    mod = load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view))
+    mod.main()
+    r = rows(tmp)
+    bad = [j for j in r.values() if "4242" in j["id"]]
+    assert len(bad) == 1 and bad[0]["check_state"] == "FAIL" and "unit" in bad[0]["blocker"], r
+    assert not [j for j in r.values() if j["id"].endswith("-7")], r
+    log = open(os.path.join(tmp, "gh.log")).read()
+    assert "1271" not in log and "1086" not in log and "4242" in log, log
+
+
+def test_closed_pr_row_is_marked_done_when_list_succeeds(tmp):
+    PAGES.clear()
+    prs = {"CleanExpo/Unite-Group": [{"number": 4242, "headRefOid": "a" * 40}]}
+    view = {"CleanExpo/Unite-Group#4242": {"state": "OPEN", "statusCheckRollup": [{"name": "unit", "conclusion": "FAILURE"}]}}
+    load(tmp, GH_STUB_PRS=json.dumps(prs), GH_STUB_VIEW=json.dumps(view)).main()
+    load(tmp, GH_STUB_PRS="{}").main()
+    assert [j["status"] for j in rows(tmp).values() if "4242" in j["id"]] == ["done"]
+
+
+def test_gh_exit_1_is_unknown_with_stderr_line(tmp):
+    PAGES.clear()
+    load(tmp, GH_STUB_MODE="exit1").main()
+    unk = [j for j in rows(tmp).values() if j["id"].startswith("W-PR")]
+    assert unk and all(j["check_state"] == "UNKNOWN" for j in unk), rows(tmp)
+    assert all("authentication required" in j["blocker"] and "run gh auth login" not in j["blocker"] for j in unk)
+
+
+def test_gh_timeout_is_unknown(tmp):
+    PAGES.clear()
+    load(tmp, GH_STUB_MODE="hang", GUARDIAN_GH_TIMEOUT="1").main()
+    unk = [j for j in rows(tmp).values() if j["id"].startswith("W-PR")]
+    assert unk and all(j["check_state"] == "UNKNOWN" and "timed out" in j["blocker"] for j in unk), rows(tmp)
+
+
+def test_gh_unparsable_output_is_unknown(tmp):
+    PAGES.clear()
+    load(tmp, GH_STUB_MODE="garbage").main()
+    unk = [j for j in rows(tmp).values() if j["id"].startswith("W-PR")]
+    assert unk and all(j["check_state"] == "UNKNOWN" for j in unk), rows(tmp)
+
+
+def test_missing_gh_binary_is_unknown(tmp):
+    PAGES.clear()
+    load(tmp, GUARDIAN_GH=os.path.join(tmp, "no-such-gh")).main()
+    unk = [j for j in rows(tmp).values() if j["id"].startswith("W-PR")]
+    assert unk and all(j["check_state"] == "UNKNOWN" for j in unk), rows(tmp)
+
+
+def main():
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    env, failed = dict(os.environ), 0
+    for name, fn in tests:
+        tmp = tempfile.mkdtemp(prefix="guardian-test-")
+        try:
+            fn(tmp)
+            print("PASS " + name)
+        except BaseException:  # noqa: BLE001
+            failed += 1
+            print("FAIL %s\n%s" % (name, traceback.format_exc()))
+        finally:
+            os.environ.clear(); os.environ.update(env)
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("%d/%d passed" % (len(tests) - failed, len(tests)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

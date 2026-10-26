@@ -70,9 +70,12 @@ class Guard:
             raise Stop("refused:path_outside_allowed_roots", "refusing to write %s" % p)
         return rp
 
-    def append(self, p, line):
-        fd = os.open(self.check(p), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    def append(self, p, line, private=False):
+        mode = 0o600 if private else 0o644
+        fd = os.open(self.check(p), os.O_WRONLY | os.O_APPEND | os.O_CREAT, mode)
         try:
+            if private:
+                os.fchmod(fd, mode)  # the open mode only applies to a file it creates
             os.write(fd, (line + "\n").encode("utf-8"))
         finally:
             os.close(fd)
@@ -245,7 +248,7 @@ def run_matrix(rn, arms, groups, inputs, n, shift=None):
                     rn.completed += 1
                     if rn.answers:
                         rn.guard.append(rn.answers, json.dumps({"arm": a, "prompt_sha": key[0], "model": model, "input": g,
-                                                                "run": key[3], "serving": sid, "text": text}))
+                                                                "run": key[3], "serving": sid, "text": text}), private=True)
                 out[a][g][r] = text
                 ids[a].add(sid)
                 rn.serving.add(sid)
@@ -469,7 +472,10 @@ def main(argv=None, call_model=None, quota_read=None):
         rn.guard.append(runs_path, json.dumps(dict(row, event="start", ts=now(), status="started")))
         state["started"], state["row"] = True, row
         rn.answers = os.path.join(ops, "answers", state["run_id"] + ".jsonl")
-        os.makedirs(rn.guard.check(os.path.dirname(rn.answers)), exist_ok=True)
+        # review P1 on 315ca118: full model answers are owner-only, and a directory an older run left wider is narrowed
+        adir = rn.guard.check(os.path.dirname(rn.answers))
+        os.makedirs(adir, mode=0o700, exist_ok=True)
+        os.chmod(adir, 0o700)
         # review r3: the tombstone comes before the cache, or a reverted KEEP is served again from its decision file
         if any(r.get("event") == "REVERTED" and r.get("prompt_sha_new") == new for r in read_runs(ops)):
             raise Stop("tombstoned", "NO DECISION: candidate %s was REVERTED" % new[:12])

@@ -116,6 +116,21 @@ def test_every_model_answer_is_saved_with_its_cell(tmp):
     assert {x["arm"] for x in lines} == {"inc", "cand"} and all(x["text"] for x in lines)
 
 
+def test_saved_answers_are_private_to_the_owner(tmp):
+    # review P1 on 315ca118: answers were saved 0644 in a 0755 directory, readable by any local user
+    e = Env(tmp)
+    adir = os.path.join(e.ops, "answers")
+    os.makedirs(adir, exist_ok=True); os.chmod(adir, 0o755)   # a directory an earlier run left wide
+    old = os.umask(0o022)
+    try:
+        assert e.run(BETTER) == 0
+    finally:
+        os.umask(old)
+    path = [r for r in e.rows() if r["event"] == "end"][-1]["answers"]
+    assert os.stat(adir).st_mode & 0o777 == 0o700, oct(os.stat(adir).st_mode)
+    assert os.stat(path).st_mode & 0o777 == 0o600, oct(os.stat(path).st_mode)
+
+
 def test_a_broken_scorer_that_keeps_aa_fails_the_controls(tmp):
     e = Env(tmp)
     rule = e.write("rule.json", json.dumps({"hit_threshold": 3, "keep_margin": -1, "length_cap": 1.25}))  # AA delta 0 > -x

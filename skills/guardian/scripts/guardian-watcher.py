@@ -67,6 +67,7 @@ def cli_json(*args):
 
 def _site(out, key, base):
     url = base + "/" if key in ("W-SITE-UG", "W-SITE-SYNTHEX") else base
+    stripe = {"W-SITE-GROW": "W-STRIPE-GROW-LINKS", "W-SITE-CARDS": "W-STRIPE-CARD-LINKS"}.get(key)
     s, body = get(url)
     if s == 0:
         out[key] = (UNKNOWN, f"{url} could not be checked: {body}")
@@ -74,10 +75,13 @@ def _site(out, key, base):
         out[key] = (FAIL, f"{url} returned HTTP {s}")
     else:
         out[key] = (OK, "")
-        if key in ("W-SITE-GROW", "W-SITE-CARDS"):
+        if stripe:
             ok = "buy.stripe.com" in body
             msg = f"{url} (HTTP {s}) has no live Stripe buy link" + (" yet (STRIPE_PAYMENT_LINK_* not set)" if key == "W-SITE-GROW" else "")
-            out["W-STRIPE-GROW-LINKS" if key == "W-SITE-GROW" else "W-STRIPE-CARD-LINKS"] = (OK, "") if ok else (FAIL, msg)
+            out[stripe] = (OK, "") if ok else (FAIL, msg)
+        return
+    if stripe:   # an unread page proves nothing about its buy links: never leave a stale OK standing
+        out[stripe] = (UNKNOWN, f"{url} could not be read, so its Stripe buy links are unknown: {out[key][1]}")
 
 def _failing_checks(rollup):
     """(names of failed checks, reason). reason != "" means the rollup was malformed and nothing may be concluded."""

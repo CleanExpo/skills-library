@@ -116,6 +116,34 @@ def test_missing_expected_content_is_fail(tmp):
     assert rows(tmp)["W-STRIPE-GROW-LINKS"]["check_state"] == "FAIL"
 
 
+def test_an_unreadable_page_makes_its_stripe_row_unknown_not_a_stale_ok(tmp):
+    # review 26/10 r9: a timeout or non-2xx on /grow or /cards emitted no W-STRIPE row, so a
+    # done/OK row stayed OK while nobody could see the page. Seed OK, then each unreadable case.
+    for stripe, path in (("W-STRIPE-GROW-LINKS", "/ug/grow"), ("W-STRIPE-CARD-LINKS", "/ug/cards")):
+        for unreadable in ({"page": (503, "")}, {"dead": True}):
+            PAGES.clear(); PAGES[path] = (200, "no links here")
+            load(tmp).main()
+            PAGES.clear()
+            load(tmp).main()
+            assert rows(tmp)[stripe]["status"] == "done", rows(tmp)[stripe]
+            if "page" in unreadable:
+                PAGES[path] = unreadable["page"]
+                load(tmp).main()
+            else:
+                load(tmp, GUARDIAN_UG_BASE=dead_port()).main()
+            row = rows(tmp)[stripe]
+            assert row["check_state"] == "UNKNOWN", (stripe, unreadable, row)
+
+
+def test_an_unreadable_page_keeps_an_open_stripe_fail(tmp):
+    PAGES.clear(); PAGES["/ug/grow"] = (200, "no links here")
+    load(tmp).main()
+    PAGES["/ug/grow"] = (503, "")
+    load(tmp).main()
+    row = rows(tmp)["W-STRIPE-GROW-LINKS"]
+    assert row["status"] == "open" and row["check_state"] == "FAIL", row
+
+
 def test_connection_refused_is_unknown_not_site_down(tmp):
     PAGES.clear()
     mod = load(tmp, GUARDIAN_UG_BASE=dead_port())

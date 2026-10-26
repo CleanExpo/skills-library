@@ -96,6 +96,11 @@ def test_controls_that_cannot_keep_report_unproven_not_kill(tmp):
     e = Env(tmp)
     flat = lambda lane, m, s, i, c: ("term-d1 found", "model-1")   # blind to the prompt: planted-better cannot win
     assert e.run(BETTER, call_model=flat) == 2 and e.last_status() == "unproven:underpowered" and e.decisions() == []
+    # the 26/10 counted run stopped here and kept only the verdicts, so the cause could not be named: keep the numbers
+    ctl = [r for r in e.rows() if r["event"] == "end"][-1]["controls"]
+    assert set(ctl) == {"aa", "better", "worse"}, ctl
+    assert all({"verdict", "delta", "spread", "inc_mean", "cand_mean"} <= set(v) for v in ctl.values()), ctl
+    assert ctl["better"]["verdict"] == "REJECT" and ctl["better"]["delta"] == 0, ctl
 
 
 def test_a_broken_scorer_that_keeps_aa_fails_the_controls(tmp):
@@ -147,6 +152,11 @@ def test_unreadable_quota_skips_the_run(tmp):
     def bad(): raise RuntimeError("no quota")
     assert e.run(BETTER, quota=bad) == 2 and e.calls == [] and e.last_status() == "skipped:quota_unknown"
     assert e.run(BETTER, quota=lambda: (50.0, time.time() - 99999)) == 2 and e.calls == []   # stale reading
+    # UNI-3037 (review r7 P2): NaN, infinity, out-of-range and a reading with no timestamp are unknown, not 0%
+    for bad_reading in ((float("nan"), time.time()), (float("inf"), time.time()), (150.0, time.time()), (-1.0, time.time()),
+                        (50.0, None)):
+        assert e.run(BETTER, quota=lambda r=bad_reading: r) == 2 and e.calls == [], bad_reading
+        assert e.last_status() == "skipped:quota_unknown", (bad_reading, e.last_status())
 
 
 def test_quota_jump_mid_run_stops_before_the_next_call(tmp):
@@ -387,6 +397,12 @@ def test_quota_reader_takes_the_highest_fresh_reading_and_fails_closed(tmp):
     assert run().returncode == 1, "a stale payload's window was used"
     os.remove(shared); os.remove(session)
     assert run().returncode == 1, "no payload at all read as a number"
+    # UNI-3037: a NaN or out-of-range used_percentage is no reading, so the window stays missing and the reader fails closed
+    for bad in ("NaN", "inf", 150, -1):
+        json.dump(lim(five_hour=bad, seven_day=bad), open(session, "w"))
+        r = run()
+        assert r.returncode == 1, (bad, r.stdout)
+    os.remove(session)
 
 
 def test_incumbent_runs_are_reused_and_aa_gets_fresh_runs(tmp):

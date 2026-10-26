@@ -10,8 +10,14 @@ import tempfile
 
 HERE_DIR = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "done_mutation_gate.py")
-DONECTL = os.path.join(os.path.expanduser("~"), ".claude", "skills", "done-harness",
-                       "scripts", "donectl.py")
+# The hook loads donectl from ~/.claude/skills/done-harness. Point HOME at a throwaway home whose
+# done-harness IS this checkout, so the run tests this branch (not the installed copy) and works
+# on a CI runner that has no ~/.claude at all (the kill switch also lands in this home's state).
+_HOME = tempfile.mkdtemp(prefix="gate-home-")
+os.makedirs(os.path.join(_HOME, ".claude", "skills"))
+os.symlink(os.path.dirname(HERE_DIR), os.path.join(_HOME, ".claude", "skills", "done-harness"))
+os.environ["HOME"] = _HOME
+DONECTL = os.path.join(_HOME, ".claude", "skills", "done-harness", "scripts", "donectl.py")
 
 
 def run(cmd, cwd):

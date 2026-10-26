@@ -89,10 +89,17 @@ def identity(cwd=None):
         out["status"] = "NOT_A_GIT_REPO"
         return out
 
+    # git answers these RELATIVE to the directory it ran in (".git" at the top level), and
+    # every consumer realpath()s them - which resolves against the PROCESS cwd, not `cwd`.
+    # A caller judging another directory (a hook checking the repo a Write targets) got a
+    # key for a path that does not exist and read a LOCKED contract as ABSENT (20/10/2026).
+    # Anchor them to the directory git actually ran in.
+    def _anchored(v):
+        return v if os.path.isabs(v) else os.path.normpath(os.path.join(cwd, v))
     rc, v = git(["rev-parse", "--git-common-dir"], cwd)
-    out["git_common_dir"] = v if rc == 0 else None
+    out["git_common_dir"] = _anchored(v) if rc == 0 else None
     rc, v = git(["rev-parse", "--git-dir"], cwd)
-    out["git_dir"] = v if rc == 0 else None
+    out["git_dir"] = _anchored(v) if rc == 0 else None
     out["is_worktree"] = bool(
         out["git_dir"] and out["git_common_dir"] and
         os.path.realpath(out["git_dir"]) != os.path.realpath(out["git_common_dir"])

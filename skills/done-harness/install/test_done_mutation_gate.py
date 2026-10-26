@@ -163,6 +163,27 @@ def main():
             made.append(copied)
             shutil.copy(os.path.join(sp_wt, ".git"), os.path.join(copied, ".git"))
             os.makedirs(os.path.join(copied, ".claude", "done"))
+            # review r5: a back-reference naming any other file in the fake folder is not a registration
+            sib = tempfile.mkdtemp(prefix="mesh-sibling-", dir=root)
+            made.append(sib)
+            shutil.copy(os.path.join(sp_wt, ".git"), os.path.join(sib, ".git"))
+            os.makedirs(os.path.join(sib, ".claude", "done"))
+            back_file = os.path.join(sp_gitdir, "gitdir")
+            real_back = open(back_file).read()
+            os.makedirs(os.path.join(sp_wt, "src"), exist_ok=True)
+            cases += [
+                ("mesh: a write in a folder below a real run worktree's root is allowed",
+                 hook("Write", {"file_path": os.path.join(sp_wt, "src", "nested.txt")},
+                      os.path.join(sp_wt, "src"), env=sp_env), 0),
+            ]
+            with open(back_file, "w") as f:
+                f.write(os.path.join(sib, "not.git") + "\n")
+            try:
+                cases.append(("mesh: a back-reference naming a sibling file of a copied pointer is denied",
+                              hook("Bash", {"command": "touch product.txt"}, sib), 2))
+            finally:
+                with open(back_file, "w") as f:
+                    f.write(real_back)
             cases += [
                 ("mesh: a real run worktree stays allowed when the hook inherits another repo's GIT_DIR",
                  hook("Bash", {"command": "git commit -qam x"}, sp_wt,

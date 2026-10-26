@@ -1,0 +1,7 @@
+{
+  "hit_threshold": 3,
+  "keep_margin": 2,
+  "length_cap": 1.25,
+  "spread": "population std of incumbent per-run own-lane recall, floor 1/n_cases",
+  "ties": "incumbent wins"
+}

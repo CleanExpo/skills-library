@@ -303,6 +303,39 @@ def test_a_torn_quarantine_line_does_not_swallow_the_next_lesson(tmp):
     assert "pending 1" in compact(tmp).stdout
 
 
+def quarantine(tmp):
+    out = []
+    for l in open(os.path.join(tmp, "ops", "lessons-quarantine.jsonl")):
+        try: out.append(json.loads(l))
+        except ValueError: pass
+    return out
+
+
+def test_a_torn_staging_line_does_not_swallow_the_next_ingest(tmp):
+    # review r4: a crash mid-append left staging without a final newline; the next ingest fused onto it
+    ops = setup(tmp)
+    open(os.path.join(ops, "lessons-staging.jsonl"), "w").write('{"ts": "t0", "lesson": "half a ro')
+    lesson = json.dumps({"v": 2, "lesson": "the lesson after a torn staging write", "read_external": [], "cid": "ab" * 8})
+    assert hook(tmp, "ingest", lesson + "\n").returncode == 0
+    compact(tmp)
+    q = [r["lesson"] for r in quarantine(tmp)]
+    assert q == ["the lesson after a torn staging write"], q
+
+
+def test_a_torn_spool_line_does_not_turn_the_next_lesson_into_bare_text(tmp):
+    # review r4: the sender's spool tail fused with the next lesson; the Mini stored the fusion as unverified text
+    ops = setup(tmp)
+    open(os.path.join(tmp, "bin", "ssh"), "w").write("#!/bin/sh\nSOT_OPS=%s exec %s %s ingest --tool claude --machine Test\n"
+                                                    % (shlex.quote(ops), shlex.quote(sys.executable), shlex.quote(HOOK)))
+    os.makedirs(os.path.join(tmp, "state"), exist_ok=True)
+    open(os.path.join(tmp, "state", "sot-spool.jsonl"), "w").write('{"v": 2, "lesson": "a lesson whose write was cut sh')
+    off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}
+    hook(tmp, "end", {"last_assistant_message": "LESSON: the lesson after a torn spool write"}, **off)
+    compact(tmp)
+    q = quarantine(tmp)
+    assert [(r["lesson"], r["source"]) for r in q] == [("the lesson after a torn spool write", "assistant")], q
+
+
 def test_a_spool_survives_until_ship_has_run(tmp):
     setup(tmp, ssh_rc=255)
     off = {"SOT_OPS": os.path.join(tmp, "not-mounted")}

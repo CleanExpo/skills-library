@@ -43,6 +43,20 @@ def write_rows(path, rs):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         for r in rs: f.write(json.dumps(r) + "\n")
     os.replace(path + ".tmp", path)
+# Same as sot_hook.append_lines: the two scripts are installed separately (compact on the Mini only), so each
+# carries its own copy rather than importing the other.
+def append_lines(path, lines):
+    """Append whole lines and fsync. A crash mid-append leaves a last line with no newline; appending onto it
+    would fuse the next line into one unreadable line, so close it off first (review r3/r4: staging, spool
+    and quarantine all append, so all three use this). Caller holds the file's lock."""
+    torn = False
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        with open(path, "rb") as f:
+            f.seek(-1, os.SEEK_END); torn = f.read(1) != b"\n"
+    with open(path, "a", encoding="utf-8") as f:
+        if torn: f.write("\n")
+        for l in lines: f.write(l + "\n")
+        f.flush(); os.fsync(f.fileno())
 def cursor():
     try: return max(0, int(open(CUR).read().strip()))
     except (OSError, ValueError): return 0
@@ -73,14 +87,7 @@ def compact():
         r.setdefault("id", hashlib.sha256(("%s|%s|%s|%s" % (r.get("ts"), r.get("machine"), r.get("tool"), r["lesson"])).encode()).hexdigest()[:16])
         if r["id"] not in known: new.append(r); known.add(r["id"])
     if new:
-        # Review r3: a crash mid-append leaves a fragment with no newline; appending onto it would fuse the next
-        # row into one unreadable line. Close the fragment off first (its lesson is still unread in staging,
-        # so this run re-adds it). CUR still moves only after the fsync below.
-        torn = os.path.isfile(Q) and os.path.getsize(Q) > 0 and open(Q, "rb").read()[-1:] != b"\n"
-        with open(Q, "a", encoding="utf-8") as f:
-            if torn: f.write("\n")
-            for r in new: f.write(json.dumps(r) + "\n")
-            f.flush(); os.fsync(f.fileno())
+        append_lines(Q, [json.dumps(r) for r in new])   # a torn fragment's lesson is still unread in staging; CUR moves after
     if end:
         with open(CUR + ".tmp", "w") as f: f.write(str(start + end))
         os.replace(CUR + ".tmp", CUR)

@@ -123,12 +123,22 @@ def record(lesson, source, external, cid=None):
     rid = hashlib.sha256(key.encode()).hexdigest()[:16]
     return {"id": rid, "ts": ts, "machine": MACHINE, "tool": TOOL, "lesson": lesson, "source": source,
             "read_external": external, "status": "quarantined"}
+def append_lines(path, lines):
+    """Append whole lines and fsync. A crash mid-append leaves a last line with no newline; appending onto it
+    would fuse the next line into one unreadable line, so close it off first (review r3/r4: staging, spool
+    and quarantine all append, so all three use this). Caller holds the file's lock."""
+    torn = False
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        with open(path, "rb") as f:
+            f.seek(-1, os.SEEK_END); torn = f.read(1) != b"\n"
+    with open(path, "a", encoding="utf-8") as f:
+        if torn: f.write("\n")
+        for l in lines: f.write(l + "\n")
+        f.flush(); os.fsync(f.fileno())
 def ingest_records(rows):
     with open(LOCK, "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        with open(STAGE, "a") as f:
-            for r in rows: f.write(json.dumps(r) + "\n")
-            f.flush(); os.fsync(f.fileno())
+        append_lines(STAGE, [json.dumps(r) for r in rows])
     log("ingest %d" % len(rows))
 def ingest(lines):
     """Mini side. The quarantine is stamped HERE, whatever the sender says: an old harvester sends bare text
@@ -140,6 +150,10 @@ def ingest(lines):
         if isinstance(o, dict) and o.get("v") == 2 and isinstance(o.get("lesson"), str):
             ext = o.get("read_external") if isinstance(o.get("read_external"), list) else ["unknown"]
             rows.append(record(o["lesson"][:300], "assistant", [str(x)[:60] for x in ext][:10], o.get("cid")))
+        elif o is None and l.lstrip().startswith("{"):
+            # review r4: a torn spool line is broken JSON, not an old harvester's bare text; storing it as a
+            # lesson would turn a fragment into an 'unverified' row. Its writer crashed before finishing it.
+            log("ingest dropped a torn line (%d bytes)" % len(l))
         else:
             rows.append(record(l.strip()[:300], "unverified", ["unknown"]))
     ingest_records(rows)
@@ -164,9 +178,7 @@ def ship(new):
     with open(SPOOL + ".lock", "a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         if new:
-            with open(SPOOL, "a") as f:
-                for l in new: f.write(l + "\n")
-                f.flush(); os.fsync(f.fileno())
+            append_lines(SPOOL, new)
         lines, end = complete_lines(SPOOL, cursor(SENT))
         if not lines: return ""
         rc, _ = ssh("%s ingest --tool %s --machine %s" % (REMOTE, TOOL, MACHINE), "\n".join(lines))

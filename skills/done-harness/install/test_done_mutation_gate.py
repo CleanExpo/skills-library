@@ -152,6 +152,9 @@ def main():
             shutil.copy(os.path.join(sp_wt, ".git"), os.path.join(copied, ".git"))
             os.makedirs(os.path.join(copied, ".claude", "done"))
             cases += [
+                ("mesh: a real run worktree stays allowed when the hook inherits another repo's GIT_DIR",
+                 hook("Bash", {"command": "git commit -qam x"}, sp_wt,
+                      env=dict(sp_env, GIT_DIR=os.path.join(repo, ".git"), GIT_WORK_TREE=repo)), 0),
                 ("mesh: a copied linked-worktree .git pointer is still denied",
                  hook("Bash", {"command": "touch product.txt"}, copied), 2),
                 ("mesh: a run worktree under a temp root with a space is allowed",

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+HERE_DIR = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "done_mutation_gate.py")
 DONECTL = os.path.join(os.path.expanduser("~"), ".claude", "skills", "done-harness",
                        "scripts", "donectl.py")
@@ -24,10 +25,53 @@ def hook(tool, tool_input, cwd, env=None):
     return p.returncode
 
 
+def preflight_rc(tool, tool_input, cwd):
+    """2 if THIS checkout's donectl.preflight denies, else 0 (the hook loads the installed copy)."""
+    code = ("import sys,json; sys.path.insert(0, %r); import donectl; "
+            "r = donectl.preflight(%r, json.loads(%r), cwd=%r); sys.exit(2 if r['decision'] != 'ALLOW' else 0)"
+            % (os.path.join(os.path.dirname(HERE_DIR), "scripts"), tool, json.dumps(tool_input), cwd))
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).returncode
+
+
 def darwin_temp():
     """The per-user temp dir the runner uses; None off macOS."""
     p = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
     return os.path.realpath(p.stdout.strip()) if p.returncode == 0 and p.stdout.strip() else None
+
+
+def repair_cases(t):
+    """donectl.preflight RAISES (broken gate). Only a Write-family tool whose own path field really
+    resolves inside the done-harness folder may pass; a forged extra file_path must not."""
+    home = os.path.join(t, "repair-home")
+    harness = os.path.join(home, ".claude", "skills", "done-harness")
+    os.makedirs(os.path.join(harness, "scripts"))
+    with open(os.path.join(harness, "scripts", "donectl.py"), "w") as f:
+        f.write("def preflight(*a, **k):\n    raise RuntimeError('boom')\n")
+    outside = os.path.join(t, "repair-outside")
+    os.makedirs(outside)
+    link = os.path.join(harness, "escape")
+    os.symlink(outside, link)
+    inside = os.path.join(harness, "scripts", "x.py")
+    env = dict(os.environ, HOME=home, PYTHONDONTWRITEBYTECODE="1")
+    marker = os.path.join(outside, "marker")
+    return [
+        ("repair: forged Bash payload (extra file_path in harness) is denied",
+         hook("Bash", {"command": "touch " + marker, "file_path": inside}, t, env=env), 2),
+        ("repair: Bash without file_path is denied",
+         hook("Bash", {"command": "touch " + marker}, t, env=env), 2),
+        ("repair: Write inside the harness is still allowed",
+         hook("Write", {"file_path": inside}, t, env=env), 0),
+        ("repair: Edit inside the harness is still allowed",
+         hook("Edit", {"file_path": inside}, t, env=env), 0),
+        ("repair: NotebookEdit notebook_path inside the harness is allowed",
+         hook("NotebookEdit", {"notebook_path": inside}, t, env=env), 0),
+        ("repair: Write through a harness symlink to outside is denied",
+         hook("Write", {"file_path": os.path.join(link, "evil.py")}, t, env=env), 2),
+        ("repair: Write outside the harness is denied",
+         hook("Write", {"file_path": marker}, t, env=env), 2),
+        ("repair: Write whose notebook_path is in the harness but file_path is outside is denied",
+         hook("Write", {"file_path": marker, "notebook_path": inside}, t, env=env), 2),
+    ]
 
 
 def main():
@@ -49,10 +93,16 @@ def main():
             ("DRAFT: Write inside .claude/done is allowed",
              hook("Write", {"file_path": out["contract_path"]}, repo), 0),
             ("DRAFT: a mutating Bash command is denied", hook("Bash", {"command": "rm a.txt"}, repo), 2),
+            ("DRAFT: Bash carrying a forged file_path inside .claude/done is still denied",
+             preflight_rc("Bash", {"command": "rm a.txt", "file_path": out["contract_path"]}, repo), 2),
+            ("DRAFT: a MultiEdit to a product file is denied",
+             preflight_rc("MultiEdit", {"file_path": product}, repo), 2),
             ("DRAFT: a read-only Bash command is allowed", hook("Bash", {"command": "ls"}, repo), 0),
             ("DRAFT: judged by the TARGET repo, not the session cwd",
              hook("Write", {"file_path": product}, t), 2),
             ("non-repo: out of scope, allowed", hook("Write", {"file_path": os.path.join(t, "x")}, t), 0),
+            ("DRAFT: Bash with a forged file_path in a non-repo dir is still judged by cwd",
+             hook("Bash", {"command": "rm a.txt", "file_path": os.path.join(t, "x")}, repo), 2),
         ]
         # mesh runner (21/10): its probe and run worktrees sit directly under the system temp dir as
         # mesh-*; they hold no contract, so the gate refused every write and the runner stalled.
@@ -77,6 +127,32 @@ def main():
                  hook("Write", {"file_path": os.path.join(look_wt, "x.txt")}, look_wt), 2),
                 ("mesh: a mesh-* folder not directly under the temp dir is still denied",
                  hook("Write", {"file_path": os.path.join(nested_wt, "x.txt")}, nested_wt), 2),
+            ]
+            # review 26/10: a name alone is forgeable. A fresh `git init` named <temp>/mesh-* with a
+            # .claude/done tree and no lock is not a runner worktree (the runner only ever uses
+            # `git worktree add`), so it must stay gated.
+            fake = tempfile.mkdtemp(prefix="mesh-fake-review-", dir=root)
+            made.append(fake)
+            run(["git", "init", "-q"], fake)
+            os.makedirs(os.path.join(fake, ".claude", "done"))
+            plain = tempfile.mkdtemp(prefix="mesh-plain-", dir=root)
+            made.append(plain)
+            # the live runner's temp root is on "/Volumes/Storage Unit": a space in the path must not
+            # break the linked-worktree check.
+            spaced = os.path.join(t, "with space")
+            os.makedirs(spaced)
+            sp_wt = os.path.join(spaced, "mesh-RA-0001-space")
+            run(["git", "worktree", "add", "-q", "--detach", sp_wt, "HEAD"], repo)
+            sp_env = dict(os.environ, TMPDIR=spaced, TMP=spaced, TEMP=spaced)
+            cases += [
+                ("mesh: a run worktree under a temp root with a space is allowed",
+                 hook("Bash", {"command": "git commit -qam x"}, sp_wt, env=sp_env), 0),
+                ("mesh: a fresh git init named mesh-* is still denied (Bash)",
+                 hook("Bash", {"command": "touch product.txt"}, fake), 2),
+                ("mesh: a fresh git init named mesh-* is still denied (Write)",
+                 hook("Write", {"file_path": os.path.join(fake, "product.txt")}, fake), 2),
+                ("mesh: a plain non-repo mesh-* folder stays out of scope",
+                 hook("Write", {"file_path": os.path.join(plain, "x.txt")}, plain), 0),
             ]
             # 21/10 live failure: ~/.zprofile points the hook's TMPDIR at the SSD while the runner's
             # worktrees sit in the macOS per-user temp dir. The exemption must not depend on TMPDIR.
@@ -103,6 +179,7 @@ def main():
         run([sys.executable, DONECTL, "lock"], repo)
         cases.append(("LOCKED: Write to a product file is allowed",
                       hook("Write", {"file_path": product}, repo), 0))
+        cases += repair_cases(t)
         bad = subprocess.run([sys.executable, HOOK], input="not json", capture_output=True, text=True)
         cases.append(("unreadable payload fails closed", bad.returncode, 2))
         for name, got, want in cases:

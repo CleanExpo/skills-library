@@ -54,8 +54,24 @@ def _mesh_scratch(path) -> bool:
         return False  # the common case: no getconf call on every gated tool use
     for root in _temp_roots():
         if p.startswith(root) and p[len(root):].split(os.sep, 1)[0].startswith("mesh-"):
-            return True
+            return _linked_worktree(p)
     return False
+
+
+def _linked_worktree(path) -> bool:
+    """The name alone is forgeable (review 26/10): the runner only ever makes these with
+    `git worktree add`, so a mesh-* folder counts only when it is a LINKED worktree (its git dir
+    differs from the common dir). A fresh `git init` there stays gated; any git failure fails closed."""
+    try:
+        r = subprocess.run(["git", "-C", path, "rev-parse", "--path-format=absolute",
+                            "--git-dir", "--git-common-dir"],
+                           capture_output=True, text=True, timeout=5)
+    except Exception:  # noqa: BLE001
+        return False
+    dirs = r.stdout.splitlines()  # never split(): runner temp roots such as /Volumes/Storage Unit hold spaces
+    if r.returncode != 0 or len(dirs) != 2:
+        return False
+    return os.path.realpath(dirs[0]) != os.path.realpath(dirs[1])
 
 
 def _temp_roots():
@@ -92,11 +108,23 @@ def _audit_allow(tool, cwd):
         pass
 
 
+WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+
+
+def _tool_path(tool, ti):
+    """The path a tool really writes: its OWN field only. Any other tool's file_path is untrusted
+    noise (a Bash payload can carry one), so it names no target."""
+    if tool not in WRITE_TOOLS or not isinstance(ti, dict):
+        return None
+    target = ti.get("notebook_path" if tool == "NotebookEdit" else "file_path")
+    return target if isinstance(target, str) and target else None
+
+
 def _touches_kill_switch(tool, ti, cwd) -> bool:
     if tool == "Bash":
         return KILL_NAME in (ti.get("command") or "")
-    target = ti.get("file_path") or ti.get("notebook_path")
-    if tool in ("Write", "Edit", "NotebookEdit") and target:
+    target = _tool_path(tool, ti)
+    if target:
         if not os.path.isabs(target):
             target = os.path.join(cwd, target)
         return os.path.realpath(target) == os.path.realpath(os.path.join(_state_dir(), KILL_NAME))
@@ -104,9 +132,15 @@ def _touches_kill_switch(tool, ti, cwd) -> bool:
 
 
 def _repair_target(payload) -> bool:
-    ti = (payload or {}).get("tool_input") or {}
-    target = ti.get("file_path") or ti.get("notebook_path") or ""
-    return bool(target) and os.path.realpath(target).startswith(REPAIR_SCOPE)
+    """Repair exemption: only a Write-family tool whose own path field resolves (symlinks
+    followed) inside the harness. Bash and every other tool are denied when the gate is broken."""
+    p = payload if isinstance(payload, dict) else {}
+    target = _tool_path(p.get("tool_name"), p.get("tool_input") or {})
+    if not target:
+        return False
+    if not os.path.isabs(target):
+        target = os.path.join(p.get("cwd") or os.getcwd(), target)
+    return os.path.realpath(target).startswith(REPAIR_SCOPE)
 
 
 def main() -> int:
@@ -131,7 +165,7 @@ def main() -> int:
         tool = payload.get("tool_name", "")
         ti = payload.get("tool_input") or {}
         cwd = payload.get("cwd") or os.getcwd()
-        target = ti.get("file_path") or ti.get("notebook_path")
+        target = _tool_path(tool, ti)
         if target:
             if not os.path.isabs(target):
                 target = os.path.join(cwd, target)

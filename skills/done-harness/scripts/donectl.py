@@ -551,7 +551,7 @@ def preflight(tool_name: str, payload: dict, cwd=None):
     res = {"schema": SCHEMA, "observed_at_utc": utc(), "tool": tool_name,
            "decision": "DENY", "reason": None, "state": st["contract_status"]}
 
-    mutating = tool_name in ("Write", "Edit", "NotebookEdit", "Bash", "PowerShell")
+    mutating = tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "PowerShell")
     if not mutating:
         res.update(decision="ALLOW", reason="tool is not mutation-capable")
         return res
@@ -568,7 +568,10 @@ def preflight(tool_name: str, payload: dict, cwd=None):
             return res
 
     # Writes needed to build the contract itself are always permitted.
-    target = payload.get("file_path") or payload.get("notebook_path") or ""
+    # Only a write tool's OWN path field names a target: a Bash payload can carry a forged file_path.
+    target = ""
+    if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        target = payload.get("notebook_path" if tool_name == "NotebookEdit" else "file_path") or ""
     if target:
         # Writes that BUILD the contract are always permitted - otherwise the loop
         # could never escape ABSENT. But the permission must be anchored to THIS

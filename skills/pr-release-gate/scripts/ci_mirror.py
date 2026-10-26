@@ -20,6 +20,8 @@ Each step ends as exactly one of:
     SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally)
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
+    SKIP-trigger             a workflow GitHub runs on `push` of this branch but not on
+                             pull_request: NOT mirrored, named and counted (push_unmirrored)
     WARN-runtime             the pinned Node/Python is not installed here; later steps ran on
                              the local version, and the report names both
 
@@ -410,6 +412,34 @@ def pr_trigger(wf: dict) -> dict | None:
         if key in on:
             return on[key] or {}
     return None
+
+
+def push_trigger(wf: dict) -> dict | None:
+    """The workflow's `push` trigger, or None. Reads `on:` the same way pr_trigger does."""
+    on = wf.get("on", wf.get(True))
+    if isinstance(on, str):
+        on = {on: None}
+    if isinstance(on, list):
+        on = {k: None for k in on}
+    if not isinstance(on, dict) or "push" not in on:
+        return None
+    return on["push"] or {}
+
+
+def push_applies(trig: dict, changed: list[str], branch: str) -> bool:
+    """True when GitHub would run this push workflow for a push of `branch` changing `changed`."""
+    if trig.get("branches") and not filter_matches(list(trig["branches"]), [branch]):
+        return False
+    if trig.get("branches-ignore") and filter_matches(list(trig["branches-ignore"]), [branch]):
+        return False
+    if (trig.get("tags") or trig.get("tags-ignore")) and not trig.get("branches"):
+        return False  # a tags-only push trigger never fires for a branch push
+    if trig.get("paths") and not filter_matches(list(trig["paths"]), changed):
+        return False
+    ignore = trig.get("paths-ignore")
+    if ignore and changed and all(filter_matches(list(ignore), [c]) for c in changed):
+        return False
+    return True
 
 
 def workflow_applies(trig: dict, changed: list[str], base_branch: str) -> str | None:
@@ -1902,6 +1932,16 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         wf = yaml.safe_load(path.read_text()) or {}
         trig = pr_trigger(wf)
         if trig is None:
+            # 26/10/2026, Unite-Group #1278: ci.yml (20 jobs, one of them the commit-message
+            # guard) runs on `push` only. This loop skipped it without a line, the mirror said
+            # PASS on 3 steps, and GitHub failed the branch. A push workflow is still not run
+            # here, but it is named and counted so nobody reads the PASS as covering it.
+            push = push_trigger(wf)
+            if push is not None and push_applies(push, changed, branch):
+                results.append({"workflow": path.name, "job": "*", "step": "*",
+                                "status": "SKIP-trigger", "seconds": 0,
+                                "detail": "runs on push, not pull_request: NOT mirrored. "
+                                          "GitHub runs its jobs on every push of this branch."})
             continue
         why_not = workflow_applies(trig, changed, base_branch)
         if why_not:
@@ -1919,13 +1959,16 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         (root / rel).unlink(missing_ok=True)
         print(f"cleaned   {rel} (written by a mirrored step)")
     fails = [r for r in results if r["status"] == "FAIL"]
-    verdict = "PASS" if not fails and results else "FAIL"
-    if not results:
+    # A report holding only SKIP-trigger rows mirrored nothing; it must not read as PASS.
+    mirrored = [r for r in results if r["status"] != "SKIP-trigger"]
+    verdict = "PASS" if not fails and mirrored else "FAIL"
+    if not mirrored:
         fails.append({"workflow": "-", "job": "-", "step": "-", "status": "FAIL",
                       "detail": "no pull_request workflows found: nothing was mirrored"})
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
               "changed_files": len(changed), "verdict": verdict, "results": results,
-              "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results)}
+              "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results),
+              "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results)}
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
     # this, a --json under a fresh directory raised FileNotFoundError after every step had
@@ -1939,7 +1982,7 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     for r in fails:
         print(f"\n--- FAIL {r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
     print(f"\nCI_MIRROR_{verdict} head={head} steps={len(results)} fails={len(fails)} "
-          f"test_gaps={report['test_gaps']} report={out}")
+          f"test_gaps={report['test_gaps']} push_unmirrored={report['push_unmirrored']} report={out}")
     return 0 if verdict == "PASS" else 1
 
 

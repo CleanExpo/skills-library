@@ -51,7 +51,10 @@ because implementation stopped.
    in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
    `issue` runs it and binds the PASS into the receipt, `verify` refuses a receipt without it,
    and `gh pr ready` is refused until GitHub's own checks on the head are all green. Phill gets
-   a PR link only after that, never while checks are pending.
+   a PR link only after that, never while checks are pending. A workflow that runs on `push`
+   but not `pull_request` is NOT mirrored: it appears as `SKIP-trigger` and in
+   `push_unmirrored=N` on the summary line (Unite-Group's whole `ci.yml`, 26/10/2026). When N
+   is above 0, the PASS does not cover those jobs; read GitHub's checks before calling it green.
 
 4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
    agent or its subagents. **Subscription accounts only, never API keys** (founder,

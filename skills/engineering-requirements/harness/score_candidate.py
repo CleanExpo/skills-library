@@ -13,7 +13,7 @@ cases.json: {"inputs": {"<key>": "<text the seat reviews>"}, "defects": [defects
 "held_out": true|false and optional "input": "<key>" (default "fixture")]}. Only held-out defects whose
 expected_seat is the seat's own name are scored; held-out off-lane defects are listed as PENDING_HUMAN.
 """
-import argparse, fcntl, hashlib, json, os, re, shlex, shutil, statistics, subprocess, sys, tempfile, time, uuid
+import argparse, fcntl, hashlib, json, math, os, re, shlex, shutil, statistics, subprocess, sys, tempfile, time, uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -175,6 +175,7 @@ class Runner:
         self.baseline = self.last_pct = None
         self.calls = self.completed = self.planned = self.reused = 0
         self.failed, self.serving = [], set()
+        self.controls_detail = {}
         self.memo = {}   # (prompt sha, model, input, run) -> (text, serving id): one call per cell, shared by comparisons
 
     def precall(self):
@@ -185,10 +186,14 @@ class Runner:
         try:
             pct, ts = self.quota_read()
             pct = float(pct)
+            ts = None if ts is None else float(ts)
         except Exception as e:
             raise Stop("skipped:quota_unknown", "quota unreadable: %s" % e)
-        if ts is not None and time.time() - float(ts) > QUOTA_MAX_AGE:
-            raise Stop("skipped:quota_unknown", "quota reading is stale")
+        # UNI-3037: NaN, infinity, out of range or no timestamp is an unknown reading, never a number to compare
+        if not math.isfinite(pct) or not 0 <= pct <= 100:
+            raise Stop("skipped:quota_unknown", "quota reading is not a percentage: %r" % pct)
+        if ts is None or not math.isfinite(ts) or time.time() - ts > QUOTA_MAX_AGE:
+            raise Stop("skipped:quota_unknown", "quota reading is stale or has no timestamp")
         if self.baseline is None:
             self.baseline = pct
         self.last_pct = pct
@@ -301,7 +306,10 @@ def run_controls(rn, inc, scored, inputs, n, rule):
     better, worse = planted(inc[0], scored)
     res = {}
     for name, arm in (("aa", inc), ("better", (better, inc[1])), ("worse", (worse, inc[1]))):
-        res[name] = compare(rn, inc, arm, scored, inputs, n, rule, {"cand": AA_SHIFT} if name == "aa" else None)["verdict"]
+        r = compare(rn, inc, arm, scored, inputs, n, rule, {"cand": AA_SHIFT} if name == "aa" else None)
+        res[name] = r["verdict"]
+        # kept for the end row: an UNPROVEN run must say whether it hit a ceiling, noise or strict signatures
+        rn.controls_detail[name] = {k: r[k] for k in ("verdict", "delta", "spread", "inc_mean", "cand_mean")}
     if res["aa"] != "REJECT" or res["worse"] != "REJECT":
         raise Stop("controls_failed", "NO DECISION: scorer controls failed %s" % res)
     if res["better"] != "KEEP":
@@ -514,7 +522,8 @@ def main(argv=None, call_model=None, quota_read=None):
                 quota_before=rn.baseline, quota_after=rn.last_pct,
                 experiment_used=None if rn.baseline is None else rn.last_pct - rn.baseline,
                 serving_model_id=",".join(sorted(rn.serving)), decision=dec.get("verdict"),
-                planned_runs=rn.planned, completed_runs=rn.completed, failed_cells=rn.failed, calls=rn.calls)))
+                planned_runs=rn.planned, completed_runs=rn.completed, failed_cells=rn.failed, calls=rn.calls,
+                controls=rn.controls_detail or None)))
         if rn is not None:
             shutil.rmtree(rn.scratch, ignore_errors=True) if state.get("status") is None else None
 

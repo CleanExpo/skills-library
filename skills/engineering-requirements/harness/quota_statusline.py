@@ -11,6 +11,7 @@ payload reports, or no fresh payload at all, exits 1: an unreadable quota is unk
 """
 import glob
 import json
+import math
 import os
 import sys
 import time
@@ -36,6 +37,8 @@ def main() -> int:
             try:
                 v = float(limits[w]["used_percentage"])
             except (KeyError, TypeError, ValueError):
+                continue
+            if not math.isfinite(v) or not 0 <= v <= 100:   # UNI-3037: NaN or out of range is no reading
                 continue
             seen[w] = max(seen.get(w, v), v)
             newest = max(newest, ts)

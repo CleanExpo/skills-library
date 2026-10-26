@@ -1,30 +1,49 @@
 #!/usr/bin/env python3
 """BOARD_QUOTA_CMD source: the Claude Max limits Claude Code hands its status line.
 
-statusline.py copies the `rate_limits` it receives on stdin into
-~/.claude/.statusline-cache/ratelimits.json. Prints {"used_pct", "ts"} where used_pct is the
-higher of the five-hour and seven-day windows and ts is the file's mtime, so the scorer's
-600-second rule refuses a snapshot no live session has refreshed. Any missing piece exits 1:
-an unreadable quota is unknown, never zero.
+statusline.py writes the `rate_limits` it receives to ~/.claude/.statusline-cache/ratelimits.json and
+the whole payload to last-input-<session>.json. Every open session writes the shared file, last writer
+wins, and some sessions send only seven_day (observed 26/10/2026), so one file flips between a full
+and a partial reading. This reads every payload refreshed in the last 600 seconds and takes, per
+window, the highest figure any of them reports: a mix-up can only stop the run early, never let it
+overspend. Prints {"used_pct", "ts"}: the higher window, and the newest file used. A window no fresh
+payload reports, or no fresh payload at all, exits 1: an unreadable quota is unknown, never zero.
 """
+import glob
 import json
 import os
 import sys
+import time
 
-PATH = os.environ.get("BOARD_RATELIMITS_FILE",
-                      os.path.expanduser("~/.claude/.statusline-cache/ratelimits.json"))
+DIR = os.environ.get("BOARD_RATELIMITS_DIR", os.path.expanduser("~/.claude/.statusline-cache"))
+MAX_AGE = 600
 
 
 def main() -> int:
-    try:
-        ts = os.stat(PATH).st_mtime
-        with open(PATH) as f:
-            limits = json.load(f)["rate_limits"]
-        used = max(float(limits[w]["used_percentage"]) for w in ("five_hour", "seven_day"))
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        print("quota unknown: %s: %s" % (PATH, e), file=sys.stderr)
+    now, seen, newest = time.time(), {}, 0.0
+    for p in [os.path.join(DIR, "ratelimits.json")] + glob.glob(os.path.join(DIR, "last-input-*.json")):
+        try:
+            ts = os.stat(p).st_mtime
+            if now - ts > MAX_AGE:
+                continue
+            with open(p) as f:
+                limits = json.load(f).get("rate_limits")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(limits, dict):
+            continue
+        for w in ("five_hour", "seven_day"):
+            try:
+                v = float(limits[w]["used_percentage"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            seen[w] = max(seen.get(w, v), v)
+            newest = max(newest, ts)
+    missing = [w for w in ("five_hour", "seven_day") if w not in seen]
+    if missing:
+        print("quota unknown: no payload in %s newer than %ds reports %s" % (DIR, MAX_AGE, ",".join(missing)), file=sys.stderr)
         return 1
-    print(json.dumps({"used_pct": used, "ts": ts}))
+    print(json.dumps({"used_pct": max(seen.values()), "ts": newest}))
     return 0
 
 

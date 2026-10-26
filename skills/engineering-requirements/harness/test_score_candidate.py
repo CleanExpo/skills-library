@@ -312,19 +312,25 @@ def test_a_bench_file_the_seat_names_but_is_missing_is_no_decision(tmp):
     assert not e.calls, "a call went out without the bench file"
 
 
-def test_quota_reader_takes_the_higher_window_and_fails_closed(tmp):
+def test_quota_reader_takes_the_highest_fresh_reading_and_fails_closed(tmp):
+    # 26/10/2026: sessions share ratelimits.json and some send only seven_day, so one file flips between a full
+    # and a partial reading; every fresh payload counts and the highest figure per window wins
     q = os.path.join(HERE, "quota_statusline.py")
-    f = os.path.join(tmp, "rl.json")
     run = lambda: subprocess.run([sys.executable, q], capture_output=True, text=True, timeout=30,  # noqa: E731
-                                 env=dict(os.environ, BOARD_RATELIMITS_FILE=f))
-    json.dump({"rate_limits": {"five_hour": {"used_percentage": 6}, "seven_day": {"used_percentage": 24}}}, open(f, "w"))
+                                 env=dict(os.environ, BOARD_RATELIMITS_DIR=tmp))
+    lim = lambda **w: {"rate_limits": {k: {"used_percentage": v} for k, v in w.items()}}  # noqa: E731
+    shared, session = os.path.join(tmp, "ratelimits.json"), os.path.join(tmp, "last-input-abc12345.json")
+    json.dump(lim(seven_day=24), open(shared, "w"))
+    assert run().returncode == 1, "a payload with no five_hour window read as a number"
+    json.dump(lim(five_hour=6, seven_day=20), open(session, "w"))
     r = run()
     assert r.returncode == 0 and json.loads(r.stdout)["used_pct"] == 24.0, r
-    assert abs(json.loads(r.stdout)["ts"] - os.stat(f).st_mtime) < 1, "ts is not the file's age"
-    json.dump({"rate_limits": {"five_hour": {"used_percentage": 6}}}, open(f, "w"))
-    assert run().returncode == 1, "a missing window read as a number"
-    os.remove(f)
-    assert run().returncode == 1, "a missing file read as a number"
+    assert abs(json.loads(r.stdout)["ts"] - max(os.stat(shared).st_mtime, os.stat(session).st_mtime)) < 1
+    old = time.time() - 3600
+    os.utime(session, (old, old))
+    assert run().returncode == 1, "a stale payload's window was used"
+    os.remove(shared); os.remove(session)
+    assert run().returncode == 1, "no payload at all read as a number"
 
 
 def test_cli_wiring_through_the_stub_executable(tmp):

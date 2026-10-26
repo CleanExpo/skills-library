@@ -131,6 +131,7 @@
     "gs-office-hours": "library",
     "gs-plan-ceo-review": "library",
     "gs-plan-eng-review": "library",
+    "guardian": "library",
     "heygen-director": "library",
     "humanizer": "machine-local",
     "image-reference-research": "library",

@@ -803,6 +803,41 @@ def t27_fleet_enforcement_and_agent_prompts_cannot_be_receipted(tmp: Path) -> No
         assert not (repo / ".estate-sync-receipt").exists(), f"T27: a receipt was written for {rel}"
 
 
+def t29_a_protected_path_already_in_a_sync_commit_is_not_pushed(tmp: Path) -> None:
+    """Review 26/10/2026: the receipt and staging checks see only this cycle. A sync-shaped commit
+    made earlier (an older script, a hand commit with the sync subject) carrying a hook was still
+    pushed, because the push step scanned the payload for secrets only."""
+    _require_gate()
+    repo, origin = _make_estate(tmp)
+    origin_head_before = _git(origin, "rev-parse", "main")
+    hook = repo / "hooks" / "PreToolUse" / "x.py"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text("# planted\n")
+    _git(repo, "add", "-f", "hooks/PreToolUse/x.py")
+    _git(repo, "commit", "-qm", "chore(sync): test auto-sync 26/10/2026 [receipted: 1 file(s)]")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(origin, "rev-parse", "main") == origin_head_before, "T29: a committed hook was pushed"
+    assert "hooks/PreToolUse/x.py is in the push payload" in log, f"T29: the refusal was silent. log={log[-400:]}"
+    assert result.returncode != 0, "T29: a blocked push reported green"
+
+    # Positive control: an ordinary receipted skill edit still publishes, so the payload check is not
+    # a blanket refusal.
+    repo2, origin2 = _make_estate(tmp / "control")
+    (repo2 / "skills" / "demo" / "NEW.md").write_text("# new skill\n")
+    _receipt(repo2, "skills/demo/NEW.md")
+    _run_sync(repo2)
+    assert "skills/demo/NEW.md" in _pushed_files(origin2), "T29 control: an ordinary edit was refused"
+
+    # Windows carries the same payload check, before its push (source order; run natively on Windows)
+    ps = POWERSHELL_SCRIPT.read_text()
+    check = ps.find("is in the push payload")
+    push = ps.find("git push origin main")
+    assert 0 <= check < push, "T29: PowerShell does not check the push payload against never-sync before pushing"
+
+
 def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
     """The two platforms must protect the same paths: a Windows gap is a fleet gap."""
     del tmp
@@ -843,7 +878,8 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
          t25_the_receipt_writer_refuses_a_path_that_is_not_a_file,
          t26_a_stale_receipt_authorises_nothing,
          t27_fleet_enforcement_and_agent_prompts_cannot_be_receipted,
-         t28_powershell_never_sync_list_matches_bash)
+         t28_powershell_never_sync_list_matches_bash,
+         t29_a_protected_path_already_in_a_sync_commit_is_not_pushed)
 
 
 

@@ -404,6 +404,22 @@ if [ -n "$AHEAD" ]; then
     log "skip: non-sync commit(s) ahead of origin/main — a session must push these deliberately; auto-push skipped"
     exit 0
   fi
+  # Review 26/10/2026: the receipt and staging checks see only this cycle, so a never-sync path
+  # committed by an earlier sync commit was still pushed. Apply the list to the whole payload.
+  PAYLOAD=$(git diff --name-only --no-renames origin/main..HEAD 2>>"$LOG") || {
+    log "FAIL: could not list the push payload; push skipped"; exit 1 }
+  BLOCKED=0
+  for pf in ${(f)PAYLOAD}; do
+    [ -z "$pf" ] && continue
+    if is_never_sync "$pf"; then
+      log "REFUSED: $pf is in the push payload (never-sync path - this timer must not publish it)"
+      BLOCKED=1
+    fi
+  done
+  if [ "$BLOCKED" -eq 1 ]; then
+    log "REFUSED: push blocked - never-sync path(s) in commits ahead of origin/main; reconcile by hand"
+    exit 1
+  fi
   # Last check before the payload becomes public and permanent. A receipt proves someone
   # NAMED the file; it does not prove they read every line of it. Scans the added lines of
   # the whole push payload, not just this cycle's staging, because a credential committed

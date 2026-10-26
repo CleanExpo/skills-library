@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 """PreToolUse hook: consult `donectl preflight` before any mutation-capable tool call.
 
-PROPOSAL (20/10/2026, harness weakness #2) - NOT INSTALLED. donectl has always computed a
-DENY for a Write while the contract is DRAFT, but nothing on this machine ever asked it:
-`donectl doctor` reports hook_wired=false. This is the missing caller.
+INSTALLED on the Mini since 20/10/2026 (harness weakness #2). donectl has always computed a
+DENY for a Write while the contract is DRAFT; this hook is the caller that asks it.
 
-Registering it changes behaviour in every repository that holds a .claude/done tree, so it
-needs the founder's explicit go (CLAUDE.md: installing a forcing hook is founder-gated).
-Registration, when approved, is one PreToolUse entry:
+Registration is one PreToolUse entry (installing a forcing hook is founder-gated):
     matcher: "Write|Edit|NotebookEdit|Bash"
     command: /opt/homebrew/bin/python3 ~/.claude/skills/done-harness/install/done_mutation_gate.py
+
+Kill switch: if ~/.claude/state/proof-loop.disabled exists the gate is OFF - every call is
+allowed, one JSON line is appended to ~/.claude/state/proof-loop-audit.jsonl and one stderr line
+says so. Creating that file is Phill's act, from Terminal. While the switch is off, an agent's
+Write/Edit/NotebookEdit to that path, or any Bash command naming "proof-loop.disabled", is
+denied before donectl is consulted, so the gate cannot be disabled by the agent it constrains.
+RESIDUAL (recorded, not solved): the Bash check is a plain substring match. A command that
+builds the name at run time (quotes split inside it, a variable, printf) is not caught, and an
+agent with arbitrary Bash can do anything the user can. So this stops the obvious and the
+accidental, not a determined bypass. Detection covers the rest: every allowed call while the
+switch is on writes an audit line, and the Proof Loop deadman reports a present switch as an
+alert (spec Wiki/ops/false-positive-controls-2026-10-26, Stage 1).
 
 Decisions taken here, each fail-closed:
 - A Write/Edit is judged against the repository that holds the TARGET file, not the session
@@ -23,6 +32,9 @@ import os
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
+
+KILL_NAME = "proof-loop.disabled"
 
 HARNESS = os.path.join(os.path.expanduser("~"), ".claude", "skills", "done-harness")
 REPAIR_SCOPE = os.path.realpath(HARNESS) + os.sep
@@ -58,6 +70,39 @@ def _temp_roots():
     return {os.path.realpath(r) + os.sep for r in roots}
 
 
+def _state_dir():
+    return os.path.join(os.path.expanduser("~"), ".claude", "state")  # call time: tests change HOME
+
+
+def _kill_switch_on() -> bool:
+    KILL_SWITCH = os.path.join(_state_dir(), KILL_NAME)
+    return os.path.exists(KILL_SWITCH)
+
+
+def _audit_allow(tool, cwd):
+    """Append one audit line; a failed write must never block."""
+    try:
+        d = _state_dir()
+        os.makedirs(d, exist_ok=True)
+        rec = {"ts": datetime.now(timezone.utc).isoformat(), "tool": tool, "cwd": cwd,
+               "decision": "ALLOW", "reason": "kill switch present"}
+        with open(os.path.join(d, "proof-loop-audit.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def _touches_kill_switch(tool, ti, cwd) -> bool:
+    if tool == "Bash":
+        return KILL_NAME in (ti.get("command") or "")
+    target = ti.get("file_path") or ti.get("notebook_path")
+    if tool in ("Write", "Edit", "NotebookEdit") and target:
+        if not os.path.isabs(target):
+            target = os.path.join(cwd, target)
+        return os.path.realpath(target) == os.path.realpath(os.path.join(_state_dir(), KILL_NAME))
+    return False
+
+
 def _repair_target(payload) -> bool:
     ti = (payload or {}).get("tool_input") or {}
     target = ti.get("file_path") or ti.get("notebook_path") or ""
@@ -68,6 +113,18 @@ def main() -> int:
     payload = None
     try:
         payload = json.load(sys.stdin)
+        k_tool = payload.get("tool_name", "")
+        k_ti = payload.get("tool_input") or {}
+        k_cwd = payload.get("cwd") or os.getcwd()
+        if _kill_switch_on():
+            _audit_allow(k_tool, k_cwd)
+            sys.stderr.write("Done gate DISABLED by kill switch ~/.claude/state/proof-loop.disabled "
+                             "(audit logged)\n")
+            return 0
+        if _touches_kill_switch(k_tool, k_ti, k_cwd):
+            sys.stderr.write("Done gate BLOCKED: the proof-loop kill switch is created by Phill "
+                             "from Terminal, not by an agent\n")
+            return 2
         sys.path.insert(0, os.path.join(HARNESS, "scripts"))
         import donectl  # noqa: E402
 

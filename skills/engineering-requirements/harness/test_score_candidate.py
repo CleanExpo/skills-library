@@ -1,0 +1,332 @@
+#!/usr/bin/env python3
+"""score_candidate.py: controls, caps, guards and the KEEP rule, all on a scripted fake lane (no model is ever called)."""
+import fcntl, json, shlex, os, shutil, subprocess, sys, tempfile, time, traceback
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import score_candidate as sc  # noqa: E402
+
+SEAT = "---\nname: eng-x\nmodel: opus\n---\n# eng-x\nHITS: d1\n"
+DEFECTS = [dict(id="d%d" % i, title="t", expected_seat="eng-x", mechanism="mech d%d" % i, must_include=["term-d%d" % i],
+                held_out=True) for i in (1, 2, 3, 4)]
+DEFECTS += [dict(id="o1", title="t", expected_seat="eng-y", mechanism="m", must_include=["term-o1"], held_out=True),
+            dict(id="t1", title="t", expected_seat="eng-x", mechanism="m", must_include=["term-t1"], held_out=False)]
+
+
+def seat(hits, extra=""):
+    return "---\nname: eng-x\nmodel: opus\n---\n# eng-x\nHITS: %s\n%s" % (" ".join(hits), extra)
+
+
+class Env:
+    def __init__(self, tmp):
+        self.tmp, self.ops = tmp, os.path.join(tmp, "ops")
+        os.makedirs(self.ops)
+        self.inc = self.write("inc.md", SEAT)
+        self.cases = self.write("cases.json", json.dumps({"inputs": {"fixture": "review this"}, "defects": DEFECTS}))
+        self.calls, self.pct, self.serving, self.hooks = [], [50.0], "model-1", []
+
+    def write(self, name, text):
+        p = os.path.join(self.tmp, name)
+        open(p, "w").write(text)
+        return p
+
+    def call_model(self, lane, model, seat_text, inp, cwd):
+        self.calls.append(seat_text)
+        for h in self.hooks:
+            h(len(self.calls))
+        hits = set(next(l for l in seat_text.splitlines() if l.startswith("HITS:")).split()[1:]) if "HITS:" in seat_text else set()
+        if "Also check:" in seat_text:
+            hits = {d["id"] for d in DEFECTS}
+        if "lane instruction removed" in seat_text:
+            hits = set()
+        text = (" ".join("term-%s found" % h for h in sorted(hits)) or "nothing").ljust(200, ".")   # constant length
+        if "LONG" in seat_text:
+            text += " pad" * 200
+        if "TRUNC" in seat_text:
+            text += sc.TRUNC
+        return text, self.serving
+
+    def quota(self):
+        return self.pct[-1] if len(self.pct) == 1 else self.pct.pop(0), time.time()
+
+    def run(self, cand_text, *extra, **kw):
+        cand = self.write("cand.md", cand_text)
+        argv = ["--incumbent", self.inc, "--candidate", cand, "--cases", self.cases, "--ops", self.ops, "--lane", "stub"] + list(extra)
+        return sc.main(argv, call_model=kw.get("call_model", self.call_model), quota_read=kw.get("quota", self.quota))
+
+    def rows(self):
+        p = os.path.join(self.ops, "runs.jsonl")
+        return [json.loads(l) for l in open(p)] if os.path.exists(p) else []
+
+    def decisions(self):
+        d = os.path.join(self.ops, "decisions")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+    def last_status(self):
+        return [r for r in self.rows() if r["event"] == "end"][-1]["status"]
+
+
+BETTER = seat(["d1", "d2", "d3", "d4"], "better")
+
+
+# ---- AC-2: controls and the KEEP rule
+def test_planted_worse_candidate_exits_10(tmp):
+    e = Env(tmp); assert e.run(seat([])) == 10
+
+
+def test_aa_calibration_exits_10(tmp):
+    e = Env(tmp); assert e.run(SEAT) == 10
+
+
+def test_planted_better_candidate_exits_0(tmp):
+    e = Env(tmp); assert e.run(BETTER) == 0 and len(e.decisions()) == 1
+
+
+def test_tie_goes_to_the_incumbent(tmp):
+    e = Env(tmp)   # +2 of 4 cases = 0.5 recall = exactly 2 x spread(0.25): not strictly greater
+    assert e.run(seat(["d1", "d2", "d3"])) == 10
+    assert "no_improvement" in json.load(open(os.path.join(e.ops, "decisions", e.decisions()[0])))["reasons"]
+
+
+def test_controls_mode_runs_only_the_controls(tmp):
+    e = Env(tmp); assert e.run(BETTER, "--controls") == 0 and e.decisions() == [] and len(e.calls) == 30
+
+
+def test_controls_that_cannot_keep_report_unproven_not_kill(tmp):
+    e = Env(tmp)
+    flat = lambda lane, m, s, i, c: ("term-d1 found", "model-1")   # blind to the prompt: planted-better cannot win
+    assert e.run(BETTER, call_model=flat) == 2 and e.last_status() == "unproven:underpowered" and e.decisions() == []
+
+
+def test_a_broken_scorer_that_keeps_aa_fails_the_controls(tmp):
+    e = Env(tmp)
+    rule = e.write("rule.json", json.dumps({"hit_threshold": 3, "keep_margin": -1, "length_cap": 1.25}))  # AA delta 0 > -x
+    assert e.run(BETTER, "--rule", rule) == 2 and e.last_status() == "controls_failed" and e.decisions() == []
+
+
+# ---- AC-4: the rule is read from the file
+def test_rule_comes_from_the_file(tmp):
+    e = Env(tmp)
+    strict = e.write("rule.json", json.dumps({"hit_threshold": 3, "keep_margin": 4, "length_cap": 1.25}))
+    assert e.run(BETTER, "--rule", strict) == 2 and e.last_status() == "unproven:underpowered"   # 0.75 < 4 x 0.25
+
+
+def test_missing_rule_is_no_decision(tmp):
+    e = Env(tmp); assert e.run(BETTER, "--rule", os.path.join(tmp, "nope.json")) == 2 and e.calls == []
+
+
+def test_regression_of_a_previously_hit_case_rejects(tmp):
+    e = Env(tmp)   # incumbent hits d1; candidate hits d2 d3 d4 but loses d1
+    cand = seat(["d2", "d3", "d4"], "x")
+    assert e.run(cand) == 10
+    assert "regression" in json.load(open(os.path.join(e.ops, "decisions", e.decisions()[0])))["reasons"]
+
+
+def test_unlabelled_or_empty_held_out_set_is_no_decision(tmp):
+    e = Env(tmp)
+    e.cases = e.write("cases.json", json.dumps({"inputs": {"fixture": "x"}, "defects": [{k: v for k, v in DEFECTS[0].items() if k != "held_out"}]}))
+    assert e.run(BETTER) == 2 and e.rows() == []
+    e.cases = e.write("cases.json", json.dumps({"inputs": {"fixture": "x"}, "defects": [dict(DEFECTS[0], held_out=False)]}))
+    assert e.run(BETTER) == 2 and e.rows() == [] and e.calls == []   # refused before anything is written
+
+
+# ---- AC-6: runner controls
+def test_kill_switch_created_mid_run_stops_the_next_call(tmp):
+    e = Env(tmp)
+    e.hooks.append(lambda n: open(os.path.join(e.ops, "BOARD-LOOP.off"), "w").close() if n == 3 else None)
+    assert e.run(BETTER) == 2 and len(e.calls) == 3 and e.last_status() == "stopped:kill_switch" and e.decisions() == []
+
+
+def test_ops_root_missing_means_no_run(tmp):
+    e = Env(tmp); shutil.rmtree(e.ops)
+    assert e.run(BETTER) == 2 and e.calls == [] and not os.path.exists(e.ops)
+
+
+def test_unreadable_quota_skips_the_run(tmp):
+    e = Env(tmp)
+    def bad(): raise RuntimeError("no quota")
+    assert e.run(BETTER, quota=bad) == 2 and e.calls == [] and e.last_status() == "skipped:quota_unknown"
+    assert e.run(BETTER, quota=lambda: (50.0, time.time() - 99999)) == 2 and e.calls == []   # stale reading
+
+
+def test_quota_jump_mid_run_stops_before_the_next_call(tmp):
+    e = Env(tmp); e.pct = [55.0, 55.0, 66.0]
+    assert e.run(BETTER) == 2 and e.last_status() == "error:cap" and len(e.calls) == 2 and e.decisions() == []
+
+
+def test_skip_above_total_stops_the_run(tmp):
+    e = Env(tmp); e.pct = [61.0]
+    assert e.run(BETTER) == 2 and e.calls == [] and e.last_status() == "error:cap"
+
+
+def test_call_cap_is_enforced(tmp):
+    e = Env(tmp); assert e.run(BETTER, "--max-calls", "5") == 2 and len(e.calls) == 5
+
+
+def test_second_runner_is_skipped_busy(tmp):
+    e = Env(tmp)
+    held = open(os.path.join(e.ops, ".runner.lock"), "a"); fcntl.flock(held, fcntl.LOCK_EX)
+    try:
+        assert e.run(BETTER) == 2 and e.calls == [] and e.decisions() == [] and e.last_status() == "skipped:busy"
+    finally:
+        held.close()
+    assert e.run(BETTER) == 0 and len(e.decisions()) == 1   # lock released: exactly one decision file
+
+
+def test_partial_matrix_is_no_decision_incomplete(tmp):
+    e = Env(tmp); n = []
+    def flaky(lane, m, s, i, c):
+        n.append(1)
+        if len(n) == 4: raise sc.LaneError("other", "boom")
+        return e.call_model(lane, m, s, i, c)
+    assert e.run(BETTER, call_model=flaky) == 2 and e.decisions() == []
+    end = [r for r in e.rows() if r["event"] == "end"][-1]
+    assert end["status"] == "incomplete" and end["failed_cells"] and end["planned_runs"] > end["completed_runs"], end
+
+
+def test_usage_limit_is_never_retried(tmp):
+    e = Env(tmp); n = []
+    def limited(*a): n.append(1); raise sc.LaneError("usage_limit")
+    assert e.run(BETTER, call_model=limited) == 2 and len(n) == 1 and e.last_status() == "error:usage_limit"
+
+
+def test_transport_error_retries_once(tmp):
+    e = Env(tmp); n = []
+    def once(lane, m, s, i, c):
+        n.append(1)
+        if len(n) == 1: raise sc.LaneError("transport")
+        return e.call_model(lane, m, s, i, c)
+    assert e.run(BETTER, call_model=once) == 0
+
+
+def test_unmounted_volume_writes_nothing(tmp):
+    e = Env(tmp); vols = os.path.join(tmp, "Volumes"); ops = os.path.join(vols, "Vol", "ops", "board")
+    os.makedirs(ops)   # a plain folder at the mount path, like a ghost folder on the internal disk
+    old = sc.VOLUMES; sc.VOLUMES = vols
+    try:
+        e.ops = ops
+        assert e.run(BETTER) == 2 and os.listdir(ops) == [] and e.calls == []
+        real = os.path.ismount; os.path.ismount = lambda p: p == os.path.join(vols, "Vol")   # positive control
+        try:
+            assert e.run(BETTER) == 0
+        finally:
+            os.path.ismount = real
+    finally:
+        sc.VOLUMES = old
+
+
+def test_writes_outside_the_allowed_roots_are_refused(tmp):
+    g = sc.Guard([os.path.join(tmp, "ok")]); os.makedirs(os.path.join(tmp, "ok"))
+    g.append(os.path.join(tmp, "ok", "f"), "x")
+    for bad in (os.path.join(tmp, "elsewhere"), os.path.join(tmp, "ok", "..", "escape")):
+        try: g.append(bad, "x")
+        except sc.Stop: assert not os.path.exists(bad)
+        else: raise AssertionError("write outside roots allowed")
+
+
+# ---- AC-8 (scorer half): never a seat under ~/.claude
+def test_seat_path_under_claude_home_is_refused(tmp):
+    e = Env(tmp); target = os.path.expanduser("~/.claude/agents/bench/eng-x.md")
+    link = os.path.join(tmp, "link.md"); os.symlink(target, link)
+    for p in (target, link, os.path.expanduser("~/.claude/CLAUDE.md")):   # absent, symlinked, and an existing file
+        try: sc.refuse_claude_home(p)
+        except sc.Stop as s: assert s.status == "refused:seat_under_claude_home"
+        else: raise AssertionError("not refused: " + p)
+    for p in (target, link):
+        e2 = sc.main(["--incumbent", p, "--candidate", e.inc, "--cases", e.cases, "--ops", e.ops, "--lane", "stub"], call_model=e.call_model, quota_read=e.quota)
+        assert e2 == 2 and e.calls == [] and e.rows() == [], p
+        e3 = sc.main(["--incumbent", e.inc, "--candidate", p, "--cases", e.cases, "--ops", e.ops, "--lane", "stub"], call_model=e.call_model, quota_read=e.quota)
+        assert e3 == 2 and e.calls == []
+
+
+# ---- AC-9: start and end rows
+def test_every_run_writes_start_and_end_rows_with_the_fields(tmp):
+    e = Env(tmp); e.run(BETTER)
+    s, en = e.rows()
+    assert s["event"] == "start" and en["event"] == "end" and s["run_id"] == en["run_id"]
+    for k in ("run_id", "ts", "status", "quota_before", "quota_after", "experiment_used", "cases_sha", "prompt_sha_old",
+              "prompt_sha_new", "serving_model_id", "decision"):
+        assert k in en, k
+    assert en["serving_model_id"] == "model-1" and en["decision"] == "KEEP"
+
+
+def test_report_counts_a_start_with_no_end_as_a_crash(tmp):
+    e = Env(tmp)
+    open(os.path.join(e.ops, "runs.jsonl"), "w").write(json.dumps({"event": "start", "run_id": "r1"}) + "\n")
+    r = subprocess.run([sys.executable, os.path.join(HERE, "score_candidate.py"), "--report", "--ops", e.ops], capture_output=True, text=True)
+    assert r.returncode == 0 and '"crash": 1' in r.stdout, r.stdout
+
+
+# ---- AC-10 / AC-11 invariants
+def test_arms_on_different_serving_models_exit_2(tmp):
+    e = Env(tmp)
+    def split(lane, m, s, i, c):
+        t, _ = e.call_model(lane, m, s, i, c)
+        return t, "model-2" if "better" in s else "model-1"
+    assert e.run(BETTER, call_model=split) == 2   # controls' planted arms also differ: stops before any decision
+    assert e.decisions() == [] and e.last_status() == "serving_model_mismatch"
+
+
+def test_candidate_output_over_1_25x_incumbent_is_rejected_for_length(tmp):
+    e = Env(tmp)
+    assert e.run(seat(["d1", "d2", "d3", "d4"], "LONG")) == 10
+    assert "length" in json.load(open(os.path.join(e.ops, "decisions", e.decisions()[0])))["reasons"]
+
+
+def test_held_out_signature_term_in_candidate_prompt_is_contaminated(tmp):
+    e = Env(tmp)
+    assert e.run(seat(["d1", "d2", "d3", "d4"], "mention term-d3 here")) == 2
+    assert e.calls == [] and e.last_status() == "contaminated"
+    assert e.run(BETTER) == 0   # same words already in the incumbent would not be "newly present"
+
+
+def test_more_invalid_outputs_under_the_candidate_reject(tmp):
+    e = Env(tmp); assert e.run(seat(["d1", "d2", "d3", "d4"], "TRUNC")) == 10
+    assert "invalid" in json.load(open(os.path.join(e.ops, "decisions", e.decisions()[0])))["reasons"]
+
+
+# ---- idempotency and tombstone
+def test_existing_decision_is_reported_not_rerun(tmp):
+    e = Env(tmp); assert e.run(BETTER) == 0; n = len(e.calls)
+    assert e.run(BETTER) == 0 and len(e.calls) == n and len(e.decisions()) == 1
+
+
+def test_reverted_tombstone_blocks_the_candidate(tmp):
+    e = Env(tmp)
+    cand = seat(["d1", "d2", "d3", "d4"], "better")
+    open(os.path.join(e.ops, "runs.jsonl"), "w").write(json.dumps({"event": "REVERTED", "prompt_sha_old": sc.sha(SEAT), "prompt_sha_new": sc.sha(cand)}) + "\n")
+    assert e.run(cand) == 2 and e.calls == [] and e.decisions() == [] and e.last_status() == "tombstoned"
+
+
+def test_cli_wiring_through_the_stub_executable(tmp):
+    e = Env(tmp)
+    stub = e.write("stub.py", "#!%s\nimport json,sys\nd=json.load(sys.stdin)\nhits=d['seat'].partition('HITS:')[2].split()[0:4] if 'Also check:' not in d['seat'] else ['d1','d2','d3','d4']\n"
+                   "hits=[h for h in hits if h.startswith('d')] if 'removed' not in d['seat'] else []\n"
+                   "print(json.dumps({'text':(' '.join('term-'+h for h in hits) or 'nothing').ljust(200,'.'),'serving_model_id':'m'}))\n" % sys.executable)
+    q = e.write("q.py", "#!%s\nimport json,time\nprint(json.dumps({'used_pct':40,'ts':time.time()}))\n" % sys.executable)
+    os.chmod(stub, 0o755)
+    cand = e.write("cand.md", BETTER)
+    env = dict(os.environ, BOARD_STUB_LANE=stub, BOARD_QUOTA_CMD=shlex.join([sys.executable, q]) if hasattr(shlex, "join") else " ".join(shlex.quote(x) for x in (sys.executable, q)))
+    r = subprocess.run([sys.executable, os.path.join(HERE, "score_candidate.py"), "--incumbent", e.inc, "--candidate", cand,
+                        "--cases", e.cases, "--ops", e.ops, "--lane", "stub"], capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+
+
+TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+
+
+def main():
+    passed = 0
+    for t in TESTS:
+        tmp = tempfile.mkdtemp(prefix="score-candidate-test-")
+        try:
+            t(tmp); passed += 1; print("PASS", t.__name__)
+        except Exception:
+            print("FAIL", t.__name__); traceback.print_exc()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("%d/%d passed" % (passed, len(TESTS)))
+    return 0 if passed == len(TESTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

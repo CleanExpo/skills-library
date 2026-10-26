@@ -431,6 +431,15 @@ def test_unfinished_checks_never_close_an_open_fail(tmp):
         assert row["status"] == "open" and row["check_state"] == "FAIL", (running, row)
         _one_pr_views(tmp, [passing]).main()
         assert rows(tmp)["W-PR-Unite-Group-11"]["status"] == "done", running
+    # review 26/10 r11: a PR with no checks reported (statusCheckRollup null or empty) proves nothing either
+    for nothing in (None, []):
+        PAGES.clear()
+        _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"}]).main()
+        _one_pr_views(tmp, nothing).main()
+        row = rows(tmp)["W-PR-Unite-Group-11"]
+        assert row["status"] == "open" and row["check_state"] == "FAIL", (nothing, row)
+        _one_pr_views(tmp, [passing]).main()
+        assert rows(tmp)["W-PR-Unite-Group-11"]["status"] == "done", nothing
     # a running check next to a completed failure is still a FAIL
     _one_pr_views(tmp, [{"__typename": "CheckRun", "name": "unit", "conclusion": "FAILURE", "status": "COMPLETED"},
                         {"__typename": "CheckRun", "name": "e2e", "conclusion": None, "status": "IN_PROGRESS"}]).main()

@@ -146,8 +146,8 @@ def _repo(out, repo):
         if why:
             out[jid] = (UNKNOWN, f"{repo}#{n} ({sha}) checks could not be read: {why}")
             continue
-        if not bad and _still_running(d["statusCheckRollup"]):
-            continue   # review r10: unfinished checks prove nothing, so the row (an open FAIL included) is left as it is
+        if not bad and (not d["statusCheckRollup"] or _still_running(d["statusCheckRollup"])):
+            continue   # review r10/r11: no checks reported yet, or unfinished ones, prove nothing: the row (an open FAIL included) is left as it is
         out[jid] = (FAIL, f"{repo}#{n} ({sha}) open with failing checks: {', '.join(map(str, bad[:5]))}") if bad else (OK, "")
     if complete:   # only a fully parsed list proves a missing PR is closed
         out[CLOSED + f"W-PR-{short}-"] = (OK, live)  # rows under this prefix that are not in `live` are closed PRs

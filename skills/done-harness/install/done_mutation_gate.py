@@ -74,7 +74,16 @@ def _linked_worktree(path) -> bool:
     dirs = r.stdout.splitlines()  # never split(): runner temp roots such as /Volumes/Storage Unit hold spaces
     if r.returncode != 0 or len(dirs) != 2:
         return False
-    return os.path.realpath(dirs[0]) != os.path.realpath(dirs[1])
+    if os.path.realpath(dirs[0]) == os.path.realpath(dirs[1]):
+        return False
+    # a copied .git pointer also yields two different dirs (review 26/10 r2): the source repo must
+    # have registered THIS folder, i.e. <git-dir>/gitdir names <path>/.git
+    try:
+        with open(os.path.join(dirs[0], "gitdir")) as f:
+            back = f.read().strip()
+    except OSError:
+        return False
+    return os.path.realpath(os.path.dirname(back)) == os.path.realpath(path)
 
 
 def _temp_roots():

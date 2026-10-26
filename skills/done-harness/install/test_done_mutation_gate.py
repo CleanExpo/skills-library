@@ -146,7 +146,14 @@ def main():
             sp_env = dict(os.environ, TMPDIR=spaced, TMP=spaced, TEMP=spaced)
             sp_gitdir = run(["git", "rev-parse", "--path-format=absolute", "--git-dir"], sp_wt).stdout.strip()
             git_env = dict(os.environ, GIT_DIR=sp_gitdir, GIT_WORK_TREE=sp_wt)
+            # review r2: copy only a real linked worktree's .git pointer into a fresh mesh-* folder
+            copied = tempfile.mkdtemp(prefix="mesh-forged-", dir=root)
+            made.append(copied)
+            shutil.copy(os.path.join(sp_wt, ".git"), os.path.join(copied, ".git"))
+            os.makedirs(os.path.join(copied, ".claude", "done"))
             cases += [
+                ("mesh: a copied linked-worktree .git pointer is still denied",
+                 hook("Bash", {"command": "touch product.txt"}, copied), 2),
                 ("mesh: a run worktree under a temp root with a space is allowed",
                  hook("Bash", {"command": "git commit -qam x"}, sp_wt, env=sp_env), 0),
                 ("mesh: a fresh git init named mesh-* is still denied (Bash)",

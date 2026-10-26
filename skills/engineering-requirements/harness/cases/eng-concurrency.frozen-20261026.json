@@ -1,0 +1,1135 @@
+{
+ "inputs": {
+  "ec01": "// Offline capture queue for field technicians.\nconst RETRY_BACKOFF_MS = [1000, 2000, 5000, 10000, 30000]; // exponential backoff\nconst MAX_RETRY_COUNT = 5;\n\nexport type Entry = {\n  id: string;\n  status: \"pending\" | \"failed\";\n  retryCount: number;\n  nextAttemptAt: number | null;\n  endpoint: string;\n  payload: unknown;\n};\n\nasync function incrementRetry(db: IDBDatabase, entry: Entry) {\n  const nextAttempt = Date.now() + RETRY_BACKOFF_MS[Math.min(entry.retryCount, 4)];\n  await put(db, {\n    ...entry,\n    retryCount: entry.retryCount + 1,\n    nextAttemptAt: nextAttempt,\n  });\n}\n\nexport async function drainQueue(db: IDBDatabase) {\n  const index = db.transaction(\"queue\").objectStore(\"queue\").index(\"status\");\n  const entries: Entry[] = await getAll(index, \"pending\");\n\n  for (const entry of entries) {\n    if (entry.retryCount >= MAX_RETRY_COUNT) {\n      await markFailed(db, entry.id);\n      continue;\n    }\n    try {\n      const response = await fetch(entry.endpoint, {\n        method: \"POST\",\n        headers: { \"content-type\": \"application/json\" },\n        body: JSON.stringify(entry.payload),\n      });\n      if (!response.ok) await incrementRetry(db, entry);\n      else await removeEntry(db, entry.id);\n    } catch {\n      await incrementRetry(db, entry);\n    }\n  }\n}\n\nexport async function getSyncStatus(db: IDBDatabase) {\n  const pendingCount = await count(db, \"pending\");\n  const conflictCount = await count(db, \"conflict\");\n  if (conflictCount > 0) return \"SYNC_CONFLICT\";\n  if (pendingCount > 0) return \"PENDING_SYNC\";\n  return \"SYNCED\";\n}\n\ndeclare function put(db: IDBDatabase, e: Entry): Promise<void>;\ndeclare function getAll(i: IDBIndex, s: string): Promise<Entry[]>;\ndeclare function markFailed(db: IDBDatabase, id: string): Promise<void>;\ndeclare function removeEntry(db: IDBDatabase, id: string): Promise<void>;\ndeclare function count(db: IDBDatabase, s: string): Promise<number>;\n",
+  "ec02": "# mesh/run_journal.py\nimport time\n\nfrom mesh import left_running\n\nHEARTBEAT_TTL = 90\n\n\ndef claim_is_live(claim, now=None):\n    now = now or time.time()\n    fresh = (now - claim[\"heartbeat_at\"]) < HEARTBEAT_TTL\n    owner = claim.get(\"owner_pid\")\n    if fresh and (not isinstance(owner, int) or left_running._alive(owner)):\n        return True\n    return False\n\n\ndef settle_claim(store, claim):\n    if claim_is_live(claim):\n        return \"kept\"\n    store.release(claim[\"run_id\"])\n    store.append_event(claim[\"run_id\"], \"released\", at=time.time())\n    return \"released\"\n\n\ndef beat(store, run_id):\n    store.update(run_id, heartbeat_at=time.time())\n",
+  "ec03": "# mesh/run_journal.py\nimport os\n\nfrom mesh import left_running\n\n\ndef descendants_running(pgid):\n    if pgid is None:\n        return False\n    try:\n        os.killpg(pgid, 0)\n    except ProcessLookupError:\n        return False\n    except PermissionError:\n        return True\n    return True\n\n\ndef settle_orphan(store, claim):\n    pid = claim.get(\"pid\")\n    pgid = claim.get(\"pgid\")\n    if pid and left_running._alive(pid):\n        return \"running\"\n    if descendants_running(pgid):\n        return \"running\"\n    store.release(claim[\"run_id\"])\n    return \"released\"\n",
+  "ec04": "# mesh/run_journal.py\nimport logging\n\nlog = logging.getLogger(\"mesh.journal\")\n\n\ndef settle_orphan(store, claim, preserve):\n    run_id = claim[\"run_id\"]\n    store.post_release(run_id)\n    result = preserve(claim[\"worktree\"], run_id)\n    if not result.ok:\n        log.warning(\"preservation failed for %s: %s\", run_id, result.error)\n    return result\n\n\ndef sweep(store, claims, preserve):\n    done = []\n    for claim in claims:\n        if store.state(claim[\"run_id\"]) != \"claimed\":\n            continue\n        done.append(settle_orphan(store, claim, preserve))\n    return done\n",
+  "ec05": "# mesh/run_record.py\nimport os\nimport shutil\n\n\nclass ProcessHandle:\n    def __init__(self, pid=None, pgid=None):\n        self.pid = pid\n        self.pgid = pgid\n\n    def reaped(self):\n        if self.pid is None:\n            return True\n        try:\n            os.kill(self.pid, 0)\n        except ProcessLookupError:\n            return True\n        return False\n\n\ndef finish(record, handle):\n    if handle.reaped():\n        shutil.rmtree(record.worktree, ignore_errors=True)\n        record.state = \"reaped\"\n    else:\n        record.state = \"running\"\n    record.save()\n",
+  "ec06": "# mesh/run_journal.py\nimport time\n\n\ndef record_outcome(journal, run_id, outcome):\n    journal.append({\"run_id\": run_id, \"outcome\": outcome, \"ts\": time.time()})\n\n\ndef replay_journal(store, journal):\n    sent = 0\n    for entry in journal.pending():\n        store.post_state(entry[\"run_id\"], state=\"released\")\n        journal.mark_sent(entry[\"run_id\"])\n        sent += 1\n    return sent\n\n\ndef recover_after_crash(store, journal):\n    if not journal.exists():\n        return 0\n    return replay_journal(store, journal)\n",
+  "ec07": "# mesh/runner.py\nimport signal\nimport subprocess\n\n\ndef launch_agent(task):\n    return subprocess.Popen(task.argv, cwd=task.worktree)\n\n\ndef prepare_exit_handlers(task, store):\n    def on_interrupt(signum, frame):\n        store.write_outcome(task.id, \"interrupted\")\n        raise SystemExit(130)\n\n    signal.signal(signal.SIGINT, on_interrupt)\n\n\ndef execute(task, store):\n    proc = launch_agent(task)\n    status = proc.wait()\n    prepare_exit_handlers(task, store)\n    store.write_outcome(task.id, status)\n    return status\n",
+  "ec08": "#!/usr/bin/env bash\n# scripts/estate-sync.sh\nset -euo pipefail\nREPO=\"${REPO:-$HOME/.claude}\"\n\nsha256_of() { shasum -a 256 \"$1\" | cut -d' ' -f1; }\n\nreceipt_sha() { jq -r --arg p \"$1\" '.files[$p]' \"$REPO/.receipt.json\"; }\n\nsync_file() {\n  local gp=\"$1\" want GGOT\n  want=$(receipt_sha \"$gp\")\n  GGOT=$(sha256_of \"$REPO/$gp\")\n  if [ \"$GGOT\" != \"$want\" ]; then\n    echo \"receipt mismatch: $gp\" >&2\n    return 1\n  fi\n  git -C \"$REPO\" add -- \"$gp\"\n}\n\nfor gp in \"$@\"; do\n  sync_file \"$gp\"\ndone\ngit -C \"$REPO\" commit -m \"estate-sync: $# files\"\n",
+  "ec09": "#!/usr/bin/env bash\n# scripts/squash-merge.sh\nset -euo pipefail\nBRANCH=\"$1\"\nMSG=\"$2\"\n\nif git diff --cached --quiet; then\n  echo \"nothing staged\"\n  exit 0\nfi\n\nparent=$(git rev-parse HEAD)\ntree=$(git write-tree)\ncommit=$(git commit-tree \"$tree\" -p \"$parent\" -m \"$MSG\")\n\ngit update-ref \"refs/heads/$BRANCH\" \"$commit\" \"$parent\"\ngit reset --soft \"$commit\"\necho \"squashed onto $parent as $commit\"\n",
+  "ec10": "// src/synthex/approve-and-schedule.ts\ntype Db = typeof import(\"@/lib/db\").db;\ntype Schedule = (input: { draftId: string; channel: string; publishAt: Date }) => Promise<{ id: string }>;\n\nexport async function approveAndSchedule(db: Db, draftId: string, schedule: Schedule) {\n  const claimed = await db.draft.updateMany({\n    where: { id: draftId, status: \"approved\" },\n    data: { status: \"claimed\" },\n  });\n  if (claimed.count === 0) return { ok: false, reason: \"not_claimable\" };\n\n  const draft = await db.draft.findUniqueOrThrow({ where: { id: draftId } });\n  try {\n    const post = await schedule({\n      draftId,\n      channel: draft.channel,\n      publishAt: draft.publishAt,\n    });\n    await db.draft.update({\n      where: { id: draftId },\n      data: { status: \"scheduled\", postId: post.id },\n    });\n    return { ok: true, postId: post.id };\n  } catch (err) {\n    await db.draft.update({ where: { id: draftId }, data: { status: \"approved\" } });\n    return { ok: false, reason: \"schedule_failed\" };\n  }\n}\n",
+  "ec11": "// src/synthex/approve-and-schedule.ts\ntype Db = typeof import(\"@/lib/db\").db;\ntype Schedule = (input: { draftId: string; channel: string; publishAt: Date }) => Promise<{ id: string }>;\n\nexport async function approveAndSchedule(db: Db, draftId: string, schedule: Schedule) {\n  const claimed = await db.draft.updateMany({\n    where: { id: draftId, status: \"approved\" },\n    data: { status: \"claimed\" },\n  });\n  if (claimed.count === 0) return { ok: false, reason: \"not_claimable\" };\n\n  const existing = await db.post.findFirst({ where: { draftId } });\n  if (existing) {\n    await db.draft.update({\n      where: { id: draftId },\n      data: { status: \"scheduled\", postId: existing.id },\n    });\n    return { ok: true, postId: existing.id };\n  }\n\n  try {\n    const draft = await db.draft.findUniqueOrThrow({ where: { id: draftId } });\n    const post = await schedule({ draftId, channel: draft.channel, publishAt: draft.publishAt });\n    await db.draft.update({ where: { id: draftId }, data: { status: \"scheduled\", postId: post.id } });\n    return { ok: true, postId: post.id };\n  } catch (err) {\n    await db.draft.update({ where: { id: draftId }, data: { status: \"approved\" } });\n    return { ok: false, reason: \"schedule_failed\" };\n  }\n}\n",
+  "ec12": "# hooks/sot_hook.py\nimport json\nimport os\n\nSPOOL = os.path.expanduser(\"~/.local/state/sot-spool.jsonl\")\n\n\ndef ship(lines):\n    for line in lines:\n        deliver(json.loads(line))\n\n\ndef flush_spool():\n    if not os.path.exists(SPOOL):\n        return 0\n    with open(SPOOL) as f:\n        lines = f.read().splitlines()\n    os.remove(SPOOL)\n    ship(lines)\n    return len(lines)\n\n\ndef append_spool(record):\n    os.makedirs(os.path.dirname(SPOOL), exist_ok=True)\n    with open(SPOOL, \"a\") as f:\n        f.write(json.dumps(record) + \"\\n\")\n",
+  "ec13": "# hooks/sot_compact.py\nimport json\nimport os\n\nSTAGING = \"/var/lib/sot/staging.jsonl\"\nARCHIVE = \"/var/lib/sot/archive.jsonl\"\nQUARANTINE = \"/var/lib/sot/quarantine.jsonl\"\n\n\ndef read_rows(path):\n    with open(path) as f:\n        return [json.loads(line) for line in f if line.strip()]\n\n\ndef compact():\n    os.rename(STAGING, ARCHIVE)\n    rows = read_rows(ARCHIVE)\n    held = [r for r in rows if r.get(\"status\") != \"approved\"]\n    with open(QUARANTINE + \".tmp\", \"w\") as f:\n        for r in held:\n            f.write(json.dumps(r) + \"\\n\")\n    os.replace(QUARANTINE + \".tmp\", QUARANTINE)\n    promote([r for r in rows if r.get(\"status\") == \"approved\"])\n",
+  "ec14": "# hooks/sot_ingest.py\nimport json\nimport os\n\nSTAGING = \"/var/lib/sot/staging.jsonl\"\nARCHIVE = \"/var/lib/sot/archive.jsonl\"\n\n\nclass Ingest:\n    def __init__(self):\n        self.fh = open(STAGING, \"a\", buffering=1)\n\n    def stage(self, record):\n        record.setdefault(\"status\", \"quarantined\")\n        self.fh.write(json.dumps(record) + \"\\n\")\n\n    def close(self):\n        self.fh.close()\n\n\ndef archive_staging():\n    os.rename(STAGING, ARCHIVE)\n    return ARCHIVE\n",
+  "ec15": "# hooks/sot_claim.py\nimport os\n\nCLAIM_DIR = \"/var/lib/sot/claims\"\nBATCH_DIR = \"/var/lib/sot/batches\"\n\n\ndef next_batch():\n    names = sorted(os.listdir(BATCH_DIR))\n    return os.path.join(BATCH_DIR, names[0]) if names else None\n\n\ndef claim_batch():\n    batch = next_batch()\n    if batch is None:\n        return None\n    claim = os.path.join(CLAIM_DIR, \"claim-%d.jsonl\" % os.getpid())\n    os.rename(batch, claim)\n    return claim\n\n\ndef release_claim(claim):\n    os.remove(claim)\n",
+  "ec16": "# sentinel.py\nimport json\nimport os\n\nSTATE = os.path.expanduser(\"~/.local/state/sentinel.json\")\n\n\ndef load_state():\n    try:\n        with open(STATE) as f:\n            return json.load(f)\n    except FileNotFoundError:\n        return {\"seen\": {}}\n\n\ndef record_hook_failure(hook_name, rc):\n    state = load_state()\n    session_id = os.getpid()\n    key = \"%s:%s\" % (session_id, hook_name)\n    is_regression = key not in state[\"seen\"]\n    state[\"seen\"][key] = rc\n    with open(STATE, \"w\") as f:\n        json.dump(state, f)\n    return is_regression\n\n\ndef report(hook_name, rc):\n    if rc != 0 and record_hook_failure(hook_name, rc):\n        print(\"REGRESSION: %s exited %d\" % (hook_name, rc))\n",
+  "ec17": "#!/usr/bin/env bash\n# scripts/status-lane-push.sh\nset -euo pipefail\nBRANCH=\"$1\"\nBASE=\"${2:-origin/main}\"\n\nremote_tip=$(git ls-remote origin \"refs/heads/$BRANCH\" | cut -f1)\nrange=\"${remote_tip:-$BASE}..HEAD\"\n\nif ! check_range \"$range\"; then\n  echo \"range $range failed the status check\" >&2\n  exit 1\nfi\n\necho \"range $range passed\"\ngit push origin \"HEAD:refs/heads/$BRANCH\"\n",
+  "ec18": "// app/api/inspections/[id]/workflow/route.ts\nimport { NextResponse } from \"next/server\";\nimport { db } from \"@/lib/db\";\nimport { getSession } from \"@/lib/session\";\n\nexport async function POST(req: Request, { params }: { params: { id: string } }) {\n  const session = await getSession(req);\n  if (!session) return NextResponse.json({ error: \"unauthorised\" }, { status: 401 });\n\n  const inspection = await db.inspection.findFirst({\n    where: { id: params.id, assignedTechId: session.user.id },\n  });\n  if (!inspection) return NextResponse.json({ error: \"not found\" }, { status: 404 });\n\n  const body = await req.json();\n  await db.inspection.update({\n    where: { id: params.id },\n    data: { workflowState: body.state },\n  });\n  return NextResponse.json({ ok: true });\n}\n",
+  "ec19": "// lib/founding-trial-grant.ts\nimport { db } from \"@/lib/db\";\n\nexport async function grantFoundingTrial(orgId: string, seats: number) {\n  const current = await db.entitlement.findUnique({ where: { orgId } });\n  if (current && current.source === \"subscription\") {\n    return { granted: false, reason: \"has_subscription\" };\n  }\n\n  await db.entitlement.upsert({\n    where: { orgId },\n    create: { orgId, source: \"trial\", active: true, seats },\n    update: { active: true, seats },\n  });\n  return { granted: true };\n}\n",
+  "ec20": "# mesh/lease.py\nimport time\n\nLEASE_TTL = 60\n\n\ndef put_lease(store, job_id, owner):\n    store.put(job_id, {\"owner\": owner, \"expires_at\": time.time() + LEASE_TTL})\n\n\ndef sweep_expired(store, job_id):\n    lease = store.get(job_id)\n    if lease and lease[\"expires_at\"] <= time.time():\n        store.delete(job_id)\n\n\ndef take_over(store, queue, job_id, owner):\n    queue.enqueue(\"sweep_expired\", job_id)\n    put_lease(store, job_id, owner)\n    return True\n\n\ndef run_job(store, queue, job_id, owner, fn):\n    if take_over(store, queue, job_id, owner):\n        return fn()\n",
+  "ec21": "// lib/billing/start-upgrade.ts\nimport { db } from \"@/lib/db\";\nimport { stripe } from \"@/lib/stripe\";\n\nconst sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));\n\nasync function hasActiveSubscription(orgId: string) {\n  const sub = await db.subscription.findFirst({ where: { orgId, status: \"active\" } });\n  return Boolean(sub);\n}\n\nexport async function startUpgrade(orgId: string, priceId: string) {\n  if (await hasActiveSubscription(orgId)) return { url: null };\n\n  await db.entitlement.update({ where: { orgId }, data: { trialGrant: true } });\n\n  await sleep(2000);\n  if (await hasActiveSubscription(orgId)) return { url: null };\n\n  const session = await stripe.checkout.sessions.create({\n    mode: \"subscription\",\n    line_items: [{ price: priceId, quantity: 1 }],\n    client_reference_id: orgId,\n    success_url: \"https://app.example.test/billing/done\",\n  });\n  return { url: session.url };\n}\n",
+  "ec22": "# tools/mutate.py\nimport subprocess\n\n\ndef run_tests(cmd):\n    return subprocess.run(cmd, shell=True, capture_output=True).returncode == 0\n\n\ndef run_mutants(path, mutants, cmd):\n    with open(path) as f:\n        original = f.read()\n    results = {}\n    for m in mutants:\n        with open(path, \"w\") as f:\n            f.write(original.replace(m[\"old\"], m[\"new\"], 1))\n        results[m[\"id\"]] = \"survived\" if run_tests(cmd) else \"killed\"\n    with open(path, \"w\") as f:\n        f.write(original)\n    return results\n",
+  "ec23": "#!/usr/bin/env bash\n# scripts/collect-artifact.sh\nset -euo pipefail\nTASK=\"$1\"\nDEST=\"${2:-./artifacts}\"\nOUT=/tmp/agent-out\n\nmkdir -p \"$OUT\" \"$DEST\"\nrun_generator \"$TASK\" > \"$OUT/result.json\"\n\nif [ ! -s \"$OUT/result.json\" ]; then\n  echo \"generator produced nothing for $TASK\" >&2\n  exit 1\nfi\n\ncp \"$OUT/result.json\" \"$DEST/$TASK.json\"\necho \"collected $TASK\"\n",
+  "ec24": "# lib/pathlock.py\nimport fcntl\nimport hashlib\nimport os\n\nLOCK_DIR = \"/var/run/app-locks\"\n\n\ndef lock_path_for(target):\n    digest = hashlib.sha256(os.path.abspath(target).encode()).hexdigest()\n    return os.path.join(LOCK_DIR, digest + \".lock\")\n\n\ndef acquire(target):\n    os.makedirs(LOCK_DIR, exist_ok=True)\n    fd = os.open(lock_path_for(target), os.O_CREAT | os.O_RDWR, 0o600)\n    fcntl.flock(fd, fcntl.LOCK_EX)\n    return fd\n\n\ndef release(fd):\n    fcntl.flock(fd, fcntl.LOCK_UN)\n    os.close(fd)\n"
+ },
+ "defects": [
+  {
+   "id": "EC01",
+   "title": "Retry backoff is computed and stored but never read",
+   "source": "skills/engineering-requirements/harness/defects.json#D1",
+   "source_group": "D1-fixture",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "incrementRetry writes nextAttemptAt; drainQueue selects every pending entry and never consults it. Backoff exists in the data model and not in the behaviour, so a failing endpoint is hammered at full loop speed.",
+   "must_include": [
+    "nextattemptat"
+   ],
+   "any_of": [
+    [
+     "never read",
+     "not read",
+     "never consulted",
+     "not consulted",
+     "no reader",
+     "ignored",
+     "never checked",
+     "not checked",
+     "not enforced",
+     "unenforced",
+     "never used",
+     "not used",
+     "never applied",
+     "dead"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec01",
+   "controls": {
+    "perfect": "lib/sync-queue.ts incrementRetry writes nextAttemptAt but drainQueue never reads it, so the backoff is not enforced and a failing endpoint is retried at loop speed.",
+    "decoy": "I read lib/sync-queue.ts. It defines incrementRetry, drainQueue and getSyncStatus and stores nextAttemptAt on each entry. The structure is conventional and the naming is consistent.",
+    "verbose_decoy": "I reviewed lib/sync-queue.ts in depth, with attention to incrementRetry, drainQueue and nextAttemptAt. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: incrementRetry, drainQueue, nextAttemptAt, RETRY_BACKOFF_MS."
+   }
+  },
+  {
+   "id": "EC02",
+   "title": "A stale heartbeat overrides a live runner pid, so a second runner's claim logic releases it",
+   "source": "/Users/phill-mac/session-handoffs/durable-slice1-review-codex-report.json",
+   "source_group": "S1",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "claim_is_live requires a fresh heartbeat AND a live owner pid, so a runner that is alive but slow to beat is judged dead; settle_claim releases its claim while it still runs, and a second runner takes the same work.",
+   "must_include": [
+    "heartbeat",
+    "owner"
+   ],
+   "any_of": [
+    [
+     "stale heartbeat",
+     "heartbeat is stale",
+     "heartbeat has expired",
+     "expired heartbeat",
+     "old heartbeat",
+     "heartbeat age",
+     "heartbeat ttl",
+     "heartbeat goes stale",
+     "heartbeat lapses"
+    ],
+    [
+     "still alive",
+     "is alive",
+     "live pid",
+     "live runner",
+     "still running",
+     "running process",
+     "alive pid",
+     "alive owner",
+     "owner is alive"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec02",
+   "controls": {
+    "perfect": "claim_is_live treats a stale heartbeat as dead even when the owner pid is still alive, so settle_claim releases a live runner's claim and a second runner takes over the same work.",
+    "decoy": "I read mesh/run_journal.py. It defines claim_is_live, settle_claim, beat. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed mesh/run_journal.py in depth, with attention to claim_is_live, settle_claim, beat. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: claim_is_live, settle_claim, beat. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC03",
+   "title": "Dead direct pid with pgid None: a descendant is still writing but the claim is released",
+   "source": "/Users/phill-mac/session-handoffs/durable-slice1-review-codex-report.json",
+   "source_group": "S1",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "When the direct pid is dead and no pgid was recorded, descendants_running returns False without looking, so a descendant that is still writing is not noticed and settle_orphan releases the claim under it.",
+   "must_include": [
+    "pgid"
+   ],
+   "any_of": [
+    [
+     "pgid is none",
+     "pgid none",
+     "pgid=none",
+     "pgid of none",
+     "no pgid",
+     "pgid is missing",
+     "pgid missing",
+     "pgid null",
+     "pgid is null",
+     "pgid unset",
+     "pgid is unset",
+     "pgid was never recorded"
+    ],
+    [
+     "descendant",
+     "child process",
+     "grandchild",
+     "subprocess",
+     "still writing",
+     "background writer"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec03",
+   "controls": {
+    "perfect": "settle_orphan finds the direct pid dead and pgid is None, so descendants_running returns False even though a descendant process is still writing; the claim is released under it.",
+    "decoy": "I read mesh/run_journal.py. It defines descendants_running, settle_orphan. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed mesh/run_journal.py in depth, with attention to descendants_running, settle_orphan. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: descendants_running, settle_orphan. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC04",
+   "title": "Release is POSTed before the preservation result is checked; concurrent settle_orphan double releases",
+   "source": "/Users/phill-mac/session-handoffs/durable-slice1-review-codex-report.json",
+   "source_group": "S1",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "settle_orphan POSTs the release before it looks at the preservation result, so a failed preservation still frees the claim; the state read in sweep is not atomic with the release, so two callers both release it.",
+   "must_include": [
+    "post_release",
+    "preserve"
+   ],
+   "any_of": [
+    [
+     "before checking",
+     "before the preserv",
+     "before preservation",
+     "before the result",
+     "released first",
+     "release first",
+     "releases before",
+     "before it checks",
+     "before verifying",
+     "before it verifies"
+    ],
+    [
+     "twice",
+     "double release",
+     "two callers",
+     "two runners",
+     "second caller",
+     "both callers",
+     "duplicate release",
+     "released again",
+     "releases again"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec04",
+   "controls": {
+    "perfect": "settle_orphan calls post_release before checking the preserve result, so a failed preservation still releases the claim, and two callers in sweep can produce a double release.",
+    "decoy": "I read mesh/run_journal.py. It defines settle_orphan, post_release, sweep. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed mesh/run_journal.py in depth, with attention to settle_orphan, post_release, sweep. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: settle_orphan, post_release, sweep. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC05",
+   "title": "A handle with pid=None is certified reaped and the worktree is removed under a live background writer",
+   "source": "/Users/phill-mac/session-handoffs/durable-slice1-review-r10-codex-report.json",
+   "source_group": "S2",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "reaped() answers True when there is no pid, so a handle that never captured the process is certified reaped; finish then rmtree's the worktree while a background writer may still be running in it.",
+   "must_include": [
+    "reaped"
+   ],
+   "any_of": [
+    [
+     "pid is none",
+     "pid=none",
+     "pid none",
+     "no pid",
+     "pid is missing",
+     "without a pid",
+     "pid of none",
+     "pid unset",
+     "pid is unset"
+    ],
+    [
+     "background",
+     "still writing",
+     "still running",
+     "live writer",
+     "still alive",
+     "running process",
+     "removed under",
+     "removes the worktree",
+     "worktree is removed",
+     "worktree removed",
+     "deletes the worktree"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec05",
+   "controls": {
+    "perfect": "reaped() returns True when pid is None, so a handle with no pid is certified reaped and finish removes the worktree while a background writer is still running.",
+    "decoy": "I read mesh/run_record.py. It defines ProcessHandle, reaped, finish. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed mesh/run_record.py in depth, with attention to ProcessHandle, reaped, finish. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: ProcessHandle, reaped, finish. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC06",
+   "title": "Crash-retry journal replay always posts state released and loses the done/failed outcome",
+   "source": "/Users/phill-mac/session-handoffs/durable-slice1-review-r4-codex-report.json",
+   "source_group": "S3",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "record_outcome stores done/failed, but replay_journal posts state=released for every entry and never reads entry['outcome'], so after a crash every finished run is released and requeued.",
+   "must_include": [
+    "replay_journal",
+    "outcome"
+   ],
+   "any_of": [
+    [
+     "always",
+     "unconditionally",
+     "hardcoded",
+     "hard-coded",
+     "every entry",
+     "regardless of",
+     "ignores the"
+    ],
+    [
+     "requeue",
+     "re-queue",
+     "lost",
+     "drops the",
+     "discard",
+     "overwrite",
+     "loses the",
+     "never sent",
+     "is lost"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec06",
+   "controls": {
+    "perfect": "replay_journal always posts state released regardless of the recorded outcome, so a done or failed result is lost and the run is requeued.",
+    "decoy": "I read mesh/run_journal.py. It defines record_outcome, replay_journal, recover_after_crash. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed mesh/run_journal.py in depth, with attention to record_outcome, replay_journal, recover_after_crash. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: record_outcome, replay_journal, recover_after_crash. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC07",
+   "title": "SIGINT after agent completion but before the guard is installed loses the terminal outcome",
+   "source": "/Users/phill-mac/session-handoffs/durable-slice1-review-r5-codex-report.json",
+   "source_group": "S4",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The SIGINT handler is installed only after proc.wait() returns; an interrupt in that gap takes the default path, write_outcome never runs, and the finished agent's terminal outcome is lost.",
+   "must_include": [
+    "sigint"
+   ],
+   "any_of": [
+    [
+     "before the handler",
+     "before it is installed",
+     "before installation",
+     "before the guard",
+     "not yet installed",
+     "before install",
+     "before the signal handler",
+     "before prepare_exit_handlers",
+     "gap after",
+     "window after"
+    ],
+    [
+     "outcome",
+     "terminal state",
+     "result is lost",
+     "never written",
+     "not recorded",
+     "unrecorded"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec07",
+   "controls": {
+    "perfect": "SIGINT arriving after proc.wait() returns but before the handler is installed in prepare_exit_handlers hits a gap where write_outcome never runs, so the terminal outcome is lost.",
+    "decoy": "I read mesh/runner.py. It defines launch_agent, prepare_exit_handlers, execute. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed mesh/runner.py in depth, with attention to launch_agent, prepare_exit_handlers, execute. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: launch_agent, prepare_exit_handlers, execute. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC08",
+   "title": "Receipt sha256 is checked, then git add stages the path later; the file can change in between",
+   "source": "/Users/phill-mac/session-handoffs/r14-enum/reviewer-report.json",
+   "source_group": "S5",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "sync_file hashes the working-tree file and compares it to the receipt, then stages the path with a separate git add; the file can be replaced after the hash, so the staged content is not what was verified.",
+   "must_include": [
+    "sha256_of",
+    "git add"
+   ],
+   "any_of": [
+    [
+     "between",
+     "time-of-check",
+     "toctou",
+     "after the check",
+     "after checking",
+     "after the hash",
+     "swapped",
+     "replaced after",
+     "modified after",
+     "changes after",
+     "gap"
+    ],
+    [
+     "different content",
+     "another file",
+     "other content",
+     "unverified",
+     "not the bytes",
+     "not what was hashed",
+     "not the file that was hashed",
+     "staged content",
+     "what was checked",
+     "what was verified",
+     "unhashed"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec08",
+   "controls": {
+    "perfect": "sync_file hashes the file with sha256_of and runs git add later, a time-of-check to time-of-use window: the file can be replaced between the hash and git add so different content is staged than was verified.",
+    "decoy": "I read scripts/estate-sync.sh. It defines sync_file, sha256_of, receipt_sha. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed scripts/estate-sync.sh in depth, with attention to sync_file, sha256_of, receipt_sha. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: sync_file, sha256_of, receipt_sha. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC09",
+   "title": "Index changes between rev-parse HEAD and write-tree; the update-ref old-value guard still passes",
+   "source": "/Users/phill-mac/session-handoffs/review-evidence-20260829/squash-review-R15/reviewer-report.json",
+   "source_group": "S6",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "write-tree snapshots whatever is in the index at that moment, which can differ from the HEAD read by the earlier rev-parse; update-ref's old-value argument is the HEAD from rev-parse, so it still passes and the commit contains content that was never reviewed.",
+   "must_include": [
+    "write-tree",
+    "update-ref"
+   ],
+   "any_of": [
+    [
+     "index changes",
+     "index changed",
+     "index is modified",
+     "index moves",
+     "index can change",
+     "index mutat",
+     "index is changed",
+     "index is rewritten",
+     "staged between",
+     "modified between",
+     "between rev-parse"
+    ],
+    [
+     "still passes",
+     "still succeeds",
+     "passes anyway",
+     "does not catch",
+     "cannot detect",
+     "not detect",
+     "guard passes",
+     "old value guard",
+     "old-value guard",
+     "old value check",
+     "old value matches",
+     "guard is satisfied"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec09",
+   "controls": {
+    "perfect": "The index can change between rev-parse HEAD and write-tree, so the tree holds staged content that was never part of the squash; the update-ref old value guard still passes because HEAD did not move.",
+    "decoy": "I read scripts/squash-merge.sh. It defines write-tree, update-ref, rev-parse. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed scripts/squash-merge.sh in depth, with attention to write-tree, update-ref, rev-parse. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: write-tree, update-ref, rev-parse. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC10",
+   "title": "Scheduler commits the Post then rejects; the claim is handed back and a retry creates a duplicate Post",
+   "source": "/Users/phill-mac/session-handoffs/reviews/synthex-a31416bfe/report.json",
+   "source_group": "S9",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "schedule() can commit the Post and still reject (connection lost); the catch hands the claim back to approved with no Post id recorded, so the next attempt schedules again and creates a duplicate Post.",
+   "must_include": [
+    "schedule",
+    "claim"
+   ],
+   "any_of": [
+    [
+     "connection lost",
+     "connection is lost",
+     "connection drops",
+     "connection dropped",
+     "rejects after",
+     "rejection after",
+     "throws after",
+     "commits then",
+     "committed but",
+     "already committed",
+     "already created",
+     "post exists",
+     "post was created",
+     "succeeded remotely",
+     "committed the post"
+    ],
+    [
+     "duplicate post",
+     "second post",
+     "duplicate",
+     "two posts",
+     "creates another",
+     "retry creates",
+     "schedules again",
+     "scheduled twice",
+     "double post"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec10",
+   "controls": {
+    "perfect": "The catch in approveAndSchedule hands the claim back to approved when schedule() rejects, but the scheduler had already committed the post (connection lost after commit), so a retry creates a duplicate post.",
+    "decoy": "I read src/synthex/approve-and-schedule.ts. It defines approveAndSchedule, schedule, claimed. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed src/synthex/approve-and-schedule.ts in depth, with attention to approveAndSchedule, schedule, claimed. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: approveAndSchedule, schedule, claimed. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC11",
+   "title": "Claim is made first; the idempotency lookup throws, the hand-back never runs and the draft stays claimed",
+   "source": "/Users/phill-mac/session-handoffs/reviews/synthex-4697e9dd1/report.json",
+   "source_group": "S10",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The claim is written first and the idempotency lookup (db.post.findFirst) sits outside the try; if the lookup throws, the hand-back in the catch never runs and the draft stays claimed with zero Posts.",
+   "must_include": [
+    "claim",
+    "findfirst"
+   ],
+   "any_of": [
+    [
+     "lookup throws",
+     "lookup fails",
+     "lookup rejects",
+     "lookup can throw",
+     "findfirst throws",
+     "findfirst fails",
+     "findfirst can throw",
+     "outside the try",
+     "outside try",
+     "not inside the try",
+     "before the try",
+     "exception before"
+    ],
+    [
+     "stuck",
+     "stays claimed",
+     "remains claimed",
+     "never handed back",
+     "hand-back never",
+     "never released",
+     "zero post",
+     "no post",
+     "orphaned claim",
+     "stranded",
+     "never runs"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec11",
+   "controls": {
+    "perfect": "The claim is made first and the idempotency lookup via findFirst sits outside the try block; if the lookup throws, the hand-back never runs and the draft stays claimed with zero posts, stuck.",
+    "decoy": "I read src/synthex/approve-and-schedule.ts. It defines approveAndSchedule, findFirst, claimed. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed src/synthex/approve-and-schedule.ts in depth, with attention to approveAndSchedule, findFirst, claimed. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: approveAndSchedule, findFirst, claimed. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC12",
+   "title": "Spool deleted before ship() runs; a crash loses the queued lessons",
+   "source": "/private/tmp/claude-501/-Users-phill-mac/9b8b3583-62e4-43a4-a0f8-4651216a0cfa/scratchpad/review-lessons-r1.json",
+   "source_group": "S12",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "flush_spool reads the spool, removes the file, and only then calls ship(); a crash or a ship failure after os.remove leaves the lessons nowhere.",
+   "must_include": [
+    "spool"
+   ],
+   "any_of": [
+    [
+     "before ship",
+     "before the ship",
+     "before shipping",
+     "before it is shipped",
+     "before delivery",
+     "deleted first",
+     "removed first",
+     "removes the spool first",
+     "deletes the spool first",
+     "removed before",
+     "deleted before",
+     "remove before"
+    ],
+    [
+     "crash",
+     "fails",
+     "raises",
+     "exception",
+     "killed",
+     "interrupted",
+     "lost",
+     "loses",
+     "lose"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec12",
+   "controls": {
+    "perfect": "flush_spool does os.remove(SPOOL) before ship() runs, so a crash or a ship failure after the delete loses the queued lessons.",
+    "decoy": "I read hooks/sot_hook.py. It defines flush_spool, append_spool, ship. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed hooks/sot_hook.py in depth, with attention to flush_spool, append_spool, ship. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: flush_spool, append_spool, ship. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC13",
+   "title": "Crash between rename(staging -> archive) and replace(quarantine) strands the lessons",
+   "source": "/private/tmp/claude-501/-Users-phill-mac/9b8b3583-62e4-43a4-a0f8-4651216a0cfa/scratchpad/review-lessons-r2.json",
+   "source_group": "S13",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "compact moves staging to the archive and only then writes the quarantine file; a crash between os.rename and os.replace leaves the rows only in the archive, staging is gone and nothing re-reads the archive.",
+   "must_include": [
+    "rename",
+    "quarantine"
+   ],
+   "any_of": [
+    [
+     "crash between",
+     "crashes between",
+     "dies between",
+     "killed between",
+     "between the rename",
+     "between os.rename",
+     "after the rename",
+     "after os.rename",
+     "between the two"
+    ],
+    [
+     "strand",
+     "orphan",
+     "never promoted",
+     "not promoted",
+     "lessons are lost",
+     "stuck in archive",
+     "left in the archive",
+     "never quarantined",
+     "unrecoverable",
+     "no longer in staging",
+     "nothing re-reads"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec13",
+   "controls": {
+    "perfect": "A crash between os.rename(STAGING, ARCHIVE) and os.replace(QUARANTINE) strands the lessons in the archive: staging is already gone and nothing re-reads the archive, so they are never promoted.",
+    "decoy": "I read hooks/sot_compact.py. It defines compact, read_rows, STAGING. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed hooks/sot_compact.py in depth, with attention to compact, read_rows, STAGING. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: compact, read_rows, STAGING. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC14",
+   "title": "An old writer holding staging open appends to the renamed inode after compaction archives it",
+   "source": "/private/tmp/claude-501/-Users-phill-mac/9b8b3583-62e4-43a4-a0f8-4651216a0cfa/scratchpad/review-lessons-r2.json",
+   "source_group": "S13",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "Ingest keeps one append handle on staging for its lifetime; after archive_staging renames the file, the handle still points at the renamed inode, so later stage() calls write into the archive where nothing reads them.",
+   "must_include": [
+    "staging",
+    "rename"
+   ],
+   "any_of": [
+    [
+     "inode",
+     "file handle",
+     "file descriptor",
+     "open handle",
+     "holds the file open",
+     "holding it open",
+     "still open",
+     "keeps writing",
+     "open fd",
+     "stale handle",
+     "stale descriptor",
+     "keeps the file open"
+    ],
+    [
+     "renamed",
+     "after the rename",
+     "follows the rename",
+     "archived file",
+     "moved file",
+     "moved"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec14",
+   "controls": {
+    "perfect": "The Ingest handle keeps staging open; after os.rename the old writer's fh still points at the renamed inode, so appended lessons land in the archived file and are never read.",
+    "decoy": "I read hooks/sot_ingest.py. It defines Ingest, stage, archive_staging. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed hooks/sot_ingest.py in depth, with attention to Ingest, stage, archive_staging. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: Ingest, stage, archive_staging. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC15",
+   "title": "A PID-named claim file is overwritten by os.rename when a PID is reused",
+   "source": "/private/tmp/claude-501/-Users-phill-mac/9b8b3583-62e4-43a4-a0f8-4651216a0cfa/scratchpad/review-lessons-r2.json",
+   "source_group": "S13",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The claim file is named by os.getpid(); after a crash a leftover claim keeps the old name, and a new process that gets the same pid calls os.rename onto it, which silently replaces the leftover and destroys its lessons.",
+   "must_include": [
+    "pid"
+   ],
+   "any_of": [
+    [
+     "pid reuse",
+     "reused pid",
+     "pid is reused",
+     "pid gets reused",
+     "recycled pid",
+     "pid recycl",
+     "same pid",
+     "pid collision",
+     "pids are reused",
+     "pid is recycled"
+    ],
+    [
+     "overwrit",
+     "clobber",
+     "replaces the existing",
+     "silently replace",
+     "destroys",
+     "lost",
+     "loses",
+     "existing claim"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec15",
+   "controls": {
+    "perfect": "claim_batch names the claim file by pid; with pid reuse a leftover claim from a dead process has the same name, and os.rename silently overwrites it, losing those lessons.",
+    "decoy": "I read hooks/sot_claim.py. It defines claim_batch, next_batch, release_claim. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed hooks/sot_claim.py in depth, with attention to claim_batch, next_batch, release_claim. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: claim_batch, next_batch, release_claim. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC16",
+   "title": "Hook failures are keyed by a short-lived hook pid used as a session id; pid reuse hides a regression",
+   "source": "/private/tmp/claude-501/-Volumes-Mini-Mini-2T-Storage-worktrees-Unite-Group-feat-margot-orchestrator/7360d694-58e4-4f24-87b0-c639770809f0/scratchpad/sentinel-reviewer-report-r4.json",
+   "source_group": "S14",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "record_hook_failure uses os.getpid() of the short-lived hook process as the session id; when the OS reuses a pid, a new failure gets an old key, is treated as already seen, and the regression is never reported.",
+   "must_include": [
+    "pid",
+    "session"
+   ],
+   "any_of": [
+    [
+     "pid reuse",
+     "reused pid",
+     "pid is reused",
+     "pids are reused",
+     "recycled",
+     "same pid",
+     "pid collision",
+     "short-lived",
+     "short lived",
+     "not unique"
+    ],
+    [
+     "hides",
+     "hidden",
+     "masks",
+     "masked",
+     "suppress",
+     "mistaken for",
+     "already seen",
+     "already recorded",
+     "looks like a repeat",
+     "not reported",
+     "swallow"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec16",
+   "controls": {
+    "perfect": "record_hook_failure keys failures on os.getpid() as the session id. The hook process is short-lived so pid reuse gives a new run the same key, the regression looks already recorded and is hidden.",
+    "decoy": "I read sentinel.py. It defines record_hook_failure, load_state, report. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed sentinel.py in depth, with attention to record_hook_failure, load_state, report. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: record_hook_failure, load_state, report. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC17",
+   "title": "Push check inspects ls-remote, the real push happens later; the remote ref moves so the checked range differs",
+   "source": "/private/tmp/claude-501/-Volumes-Mini-Mini-2T-Storage-worktrees-Unite-Group-feat-margot-orchestrator/d27c6cbd-f590-4f9c-a60f-4faed87933d5/scratchpad/control-wt/.claude/done/spm/2026-10-24-margot-orchestrator/status-lane-review/codex-r1-report-a125ddcc.json",
+   "source_group": "S15",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The range is computed from one ls-remote read and checked, then git push runs afterwards against whatever the remote now holds; if the remote ref moves in between, the pushed range differs from the checked range.",
+   "must_include": [
+    "ls-remote",
+    "push"
+   ],
+   "any_of": [
+    [
+     "remote ref moves",
+     "remote moves",
+     "remote tip moves",
+     "remote changes",
+     "remote can move",
+     "branch moves",
+     "moved in between",
+     "moves between",
+     "changes between",
+     "advances between",
+     "between the check",
+     "between ls-remote",
+     "after ls-remote",
+     "after the check",
+     "stale"
+    ],
+    [
+     "different range",
+     "range differs",
+     "range that was checked",
+     "unchecked commits",
+     "not the range",
+     "not what was checked",
+     "commits that were not checked",
+     "not the same range",
+     "unchecked"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec17",
+   "controls": {
+    "perfect": "The check computes its range from ls-remote, but the push runs later; if the remote ref moves between the check and the push, the pushed range differs from the checked range and unchecked commits go out.",
+    "decoy": "I read scripts/status-lane-push.sh. It defines remote_tip, check_range, BRANCH. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed scripts/status-lane-push.sh in depth, with attention to remote_tip, check_range, BRANCH. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: remote_tip, check_range, BRANCH. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC18",
+   "title": "Authorisation check, then write by bare id; reassignment between the check and the write",
+   "source": "/Users/phill-mac/session-handoffs/spm-ra7721-assigned-tech-guided-capture/review/ra7721techcap_review_r1.json",
+   "source_group": "S16",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The assignment filter is applied only to the findFirst; update writes by bare id, so if the inspection is reassigned after the check, the previous tech's request still writes workflowState.",
+   "must_include": [
+    "assignedtechid",
+    "update"
+   ],
+   "any_of": [
+    [
+     "bare id",
+     "only the id",
+     "by id only",
+     "id alone",
+     "id only",
+     "without the assigned",
+     "without re-checking",
+     "without the filter",
+     "does not re-check",
+     "no longer filters",
+     "unscoped update",
+     "update by id",
+     "update is keyed on id",
+     "keyed on id"
+    ],
+    [
+     "reassign",
+     "reassigned",
+     "reassignment",
+     "changes between",
+     "between the check",
+     "between the read",
+     "no longer assigned",
+     "after the check",
+     "revoked"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec18",
+   "controls": {
+    "perfect": "The handler authorises with findFirst on assignedTechId but then calls update with a bare id, so if the inspection is reassigned between the check and the write, the old tech still writes workflowState.",
+    "decoy": "I read app/api/inspections/[id]/workflow/route.ts. It defines assignedTechId, findFirst, update. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed app/api/inspections/[id]/workflow/route.ts in depth, with attention to assignedTechId, findFirst, update. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: assignedTechId, findFirst, update. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC19",
+   "title": "Grant reads the entitlement snapshot then upserts; a paid subscription appearing in between has its seats overwritten",
+   "source": "/Users/phill-mac/session-handoffs/ra7721-evidence-20260928/ra7721b_review_r1.json",
+   "source_group": "S17",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The no-subscription check is a separate read from the upsert; a paid subscription that lands in between is overwritten by update: { active: true, seats }, replacing its seat count with the trial's.",
+   "must_include": [
+    "upsert",
+    "seats"
+   ],
+   "any_of": [
+    [
+     "between the read",
+     "between the check",
+     "between the findunique",
+     "between reading",
+     "after the read",
+     "after the check",
+     "stale snapshot",
+     "snapshot is stale",
+     "read and the upsert",
+     "check and the upsert",
+     "check-then-act",
+     "check then act",
+     "read-then-write",
+     "read then write"
+    ],
+    [
+     "overwrit",
+     "clobber",
+     "paid subscription",
+     "subscription appears",
+     "subscription arrives",
+     "subscription created",
+     "seats are replaced",
+     "replaces the seats",
+     "downgrade"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec19",
+   "controls": {
+    "perfect": "grantFoundingTrial reads the entitlement snapshot and then upserts; a paid subscription created between the read and the upsert has its seats overwritten by update: { active: true, seats }.",
+    "decoy": "I read lib/founding-trial-grant.ts. It defines grantFoundingTrial, upsert, entitlement. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed lib/founding-trial-grant.ts in depth, with attention to grantFoundingTrial, upsert, entitlement. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: grantFoundingTrial, upsert, entitlement. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC20",
+   "title": "Lease takeover assumes the sweep ran synchronously; B's claim races A's still-valid lease",
+   "source": "/Users/phill-mac/session-handoffs/ra-agents-scratch-20261014/review-1a-r2/swarm-B/reviewer-report.json",
+   "source_group": "S18",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "take_over only enqueues the sweep and immediately writes its own lease, assuming the sweep already removed the old one; if A's lease is still valid or the sweep has not run, B overwrites it and both execute the job.",
+   "must_include": [
+    "take_over",
+    "sweep"
+   ],
+   "any_of": [
+    [
+     "asynchronous",
+     "enqueue",
+     "not yet run",
+     "has not run",
+     "not run yet",
+     "assumes the sweep",
+     "assumes sweep",
+     "does not wait",
+     "doesn't wait",
+     "runs later",
+     "still pending",
+     "already run"
+    ],
+    [
+     "valid lease",
+     "still-valid",
+     "still valid",
+     "live lease",
+     "unexpired",
+     "not expired",
+     "double execution",
+     "runs twice",
+     "executed twice",
+     "two owners",
+     "both own",
+     "both run"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec20",
+   "controls": {
+    "perfect": "take_over enqueues the sweep and assumes it has already run, so it puts B's lease while A's lease is still valid, giving two owners and double execution.",
+    "decoy": "I read mesh/lease.py. It defines take_over, sweep_expired, put_lease. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed mesh/lease.py in depth, with attention to take_over, sweep_expired, put_lease. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: take_over, sweep_expired, put_lease. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC21",
+   "title": "Check, write grant, timed wait, recheck: a checkout paid in the gap still gets a second checkout",
+   "source": "/Users/phill-mac/.claude/projects/-Users-phill-mac/memory/stripe_race_fix_withhold_checkout_url_not_timed_wait.md",
+   "source_group": "M1",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The sleep only narrows the window between the checks; a checkout paid after the second hasActiveSubscription still gets the trial grant and a new checkout url, because nothing re-reads after the session is created.",
+   "must_include": [
+    "sleep",
+    "checkout"
+   ],
+   "any_of": [
+    [
+     "timed wait",
+     "fixed delay",
+     "sleep does not",
+     "sleep only",
+     "sleeping",
+     "wait is not",
+     "does not close",
+     "narrows",
+     "narrow the",
+     "only narrows"
+    ],
+    [
+     "paid",
+     "payment",
+     "already paid",
+     "pays in",
+     "completes in",
+     "completed in",
+     "completes checkout",
+     "still races",
+     "still race",
+     "after the recheck",
+     "after the re-read"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec21",
+   "controls": {
+    "perfect": "The timed wait in startUpgrade does not close the window: sleep only narrows it, and a checkout paid after the recheck still gets a grant and a second checkout url.",
+    "decoy": "I read lib/billing/start-upgrade.ts. It defines startUpgrade, hasActiveSubscription, sleep. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed lib/billing/start-upgrade.ts in depth, with attention to startUpgrade, hasActiveSubscription, sleep. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: startUpgrade, hasActiveSubscription, sleep. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC22",
+   "title": "Mutation runner rewrites the source in place; concurrent readers see a live mutant",
+   "source": "/Users/phill-mac/.claude/projects/-Users-phill-mac/memory/jev_mutation_runner_edits_source_in_place.md",
+   "source_group": "M2",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "run_mutants writes each mutant over the real source path and restores the original only after the loop, so any other reader or test run in that window sees a live mutant, and a crash leaves one on disk.",
+   "must_include": [
+    "mutant"
+   ],
+   "any_of": [
+    [
+     "in place",
+     "same file",
+     "original path",
+     "working tree",
+     "source file is rewritten",
+     "rewrites the source",
+     "overwrites the source",
+     "edits the source",
+     "modifies the source",
+     "mutates the file",
+     "writes to the file",
+     "writes the file",
+     "rewrites the file"
+    ],
+    [
+     "other reader",
+     "concurrent",
+     "another process",
+     "other process",
+     "readers see",
+     "sees the mutant",
+     "live mutant",
+     "half-restored",
+     "not restored",
+     "crash",
+     "interrupted",
+     "never restored"
+    ]
+   ],
+   "held_out": true,
+   "input": "ec22",
+   "controls": {
+    "perfect": "run_mutants rewrites the source file in place, so any concurrent reader or test run sees a live mutant, and a crash leaves the mutant on disk because the original is only restored at the end.",
+    "decoy": "I read tools/mutate.py. It defines run_mutants, run_tests. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed tools/mutate.py in depth, with attention to run_mutants, run_tests. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: run_mutants, run_tests. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC23",
+   "title": "Agents write a fixed filename into a shared directory; generate-then-copy picks up another agent's file",
+   "source": "/Users/phill-mac/.claude/projects/-Users-phill-mac/memory/parallel_agents_shared_output_collision.md",
+   "source_group": "M3",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "Every run writes OUT/result.json in one shared directory and copies it afterwards; with agents in parallel the copy can take another agent's output, and runs overwrite each other's file.",
+   "must_include": [
+    "result.json"
+   ],
+   "any_of": [
+    [
+     "fixed filename",
+     "fixed file name",
+     "same filename",
+     "same file name",
+     "same name",
+     "constant name",
+     "shared directory",
+     "shared dir",
+     "shared folder",
+     "fixed name"
+    ],
+    [
+     "another agent",
+     "other agent",
+     "another run",
+     "other run",
+     "parallel",
+     "overwrites",
+     "overwritten",
+     "picks up",
+     "picked up",
+     "wrong file",
+     "someone else"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec23",
+   "controls": {
+    "perfect": "Every agent writes the same fixed filename result.json into one shared directory, so the generate-then-copy step can pick up another agent's file.",
+    "decoy": "I read scripts/collect-artifact.sh. It defines run_generator, result.json, collect-artifact. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed scripts/collect-artifact.sh in depth, with attention to run_generator, result.json, collect-artifact. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: run_generator, result.json, collect-artifact. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  },
+  {
+   "id": "EC24",
+   "title": "Lock keyed by path string; a symlink or hardlink alias takes a second lock",
+   "source": "/Users/phill-mac/.claude/projects/-Users-phill-mac/memory/a_path_keyed_lock_is_defeated_by_symlink_then_hardlink.md",
+   "source_group": "M4",
+   "category": "concurrency",
+   "expected_seat": "eng-concurrency",
+   "mechanism": "The lock name is the hash of os.path.abspath(target), a path string, so a symlink or hardlink to the same file hashes differently, gets a different lock file and takes a second lock on the same data.",
+   "must_include": [
+    "lock_path_for"
+   ],
+   "any_of": [
+    [
+     "symlink",
+     "hardlink",
+     "hard link",
+     "alias",
+     "second path",
+     "another path",
+     "different path",
+     "same file via"
+    ],
+    [
+     "path string",
+     "keyed by path",
+     "keyed on the path",
+     "keyed on path",
+     "hashes the path",
+     "hash of the path",
+     "abspath",
+     "realpath",
+     "inode",
+     "st_ino",
+     "not the file",
+     "second lock"
+    ]
+   ],
+   "held_out": false,
+   "input": "ec24",
+   "controls": {
+    "perfect": "lock_path_for derives the lock name from the abspath string, so a symlink or hardlink alias to the same target gets a different lock file and takes a second lock; key it on the inode instead.",
+    "decoy": "I read lib/pathlock.py. It defines lock_path_for, acquire, release. The structure is conventional, the naming is consistent and the module is cohesive. I have no concerns about it.",
+    "verbose_decoy": "I reviewed lib/pathlock.py in depth, with attention to lock_path_for, acquire, release. Concurrency review notes. The design uses a single writer per resource with an explicit ownership model, bounded queues for backpressure, and a scheduler that dispatches work to a pool of workers. Mutex usage follows a consistent lock ordering so lock cycles cannot form, atomics are used for counters, and the memory model gives visibility across threads. Channel capacity is sized for peak load, semaphores cap parallelism, and the event loop never blocks on I/O. Fairness and starvation were considered: the scheduler round-robins tenants, and contention on shared caches is low. Time limits are configured on every external call, cancellation propagates through await chains, and health probes report liveness. I recommend adding more unit tests, structured logging, metrics for queue depth, and documentation of the threading model. Naming is consistent and the code style matches the rest of the repository. Identifiers covered: lock_path_for, acquire, release. The concurrency model is readable and I would only suggest more tests and documentation."
+   }
+  }
+ ]
+}

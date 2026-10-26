@@ -41,6 +41,7 @@ run  scripts/test_check_memory_index.py
 run  scripts/test_members_index.py
 run  skills/engineering-requirements/harness/test_score_candidate.py
 run  skills/engineering-requirements/harness/test_score_cases.py
+run  skills/engineering-requirements/harness/test_case_set.py
 run  scripts/test_board_pr_check.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/done-harness/install/test_done_mutation_gate.py

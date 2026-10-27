@@ -123,11 +123,13 @@ def context():
     return ("SOURCE OF TRUTH (%s/%s). Board: %s/jobs.json. Learnings: %s/SHARED-KNOWLEDGE.md.\n"
             "Rule: read board first, claim a job (status doing + claimed_by) before work, hand off by writing result + a line 'LESSON: <text>' in your final message "
             "(a lesson is held until Phill approves it).\n"
-            "Board for %s: %s. Claimed here: %s. Pull, don't carry: `%s board` lists them, `%s show <id>` prints one card "
+            "Board for %s: %s. Pull, don't carry: `%s board` lists them, `%s show <id>` prints one card "
             "(off the Mini: `ssh %s %s show <id>`). Update the card, not the transcript.\n"
-            "%s--- SHARED-KNOWLEDGE founder rules (rest of the file: read on demand) ---\n%s%s"
-            % (MACHINE, TOOL, OPS, OPS, me(), counts, ", ".join(claimed) or "none", pull, pull, MINI, pull,
-               grok_notes(), FENCE, founder_head(sk)))
+            # Claimed ids are agent-written, so they sit after FENCE with the rest of the advisory data.
+            "%s%sJob ids claimed here (agent-written): %s\n"
+            "--- SHARED-KNOWLEDGE founder rules (rest of the file: read on demand) ---\n%s"
+            % (MACHINE, TOOL, OPS, OPS, me(), counts, pull, pull, MINI, pull,
+               grok_notes(), FENCE, ", ".join(claimed) or "none", founder_head(sk)))
 def emit(ctx):
     if TOOL == "cursor": print(json.dumps({"additional_context": ctx}))
     else: print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))

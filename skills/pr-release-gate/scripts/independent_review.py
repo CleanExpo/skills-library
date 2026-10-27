@@ -463,6 +463,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     cmd.append("-")
     before = _untracked(workdir)
     start = _head_state(workdir)
+    started = datetime.now().timestamp()
     try:
         proc = subprocess.run(
             cmd,
@@ -492,17 +493,55 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
         if candidate.is_file() and not rejected:
             rejected = why
     if rejected:
-        # A report exists but fails the contract. Say so: the quota guess below matches
-        # the word "quota" anywhere in the output, including the brief codex echoes back
-        # (28/09/2026: a FAIL-with-no-blockers report was logged as "quota exhausted").
+        # A report exists but fails the contract (28/09/2026: a FAIL-with-no-blockers report
+        # was logged as "quota exhausted").
         return False, f"report written but rejected: {rejected}"
-    if "usage limit" in blob.lower() or "quota" in blob.lower():
-        reset = ""
-        m = re.search(r"try again at ([^\n\.]+)", blob)
-        if m:
-            reset = f" (resets {m.group(1).strip()})"
-        return False, f"quota exhausted{reset} — note it EXITED {proc.returncode} with no report"
-    return False, f"no valid report (exit {proc.returncode}): {blob.strip()[-200:]}"
+    # Quota comes from Codex's own rate-limit record, never from words in its output.
+    # 27/10/2026: a review of a change about quota readers echoed "quota" back and was
+    # logged as "quota exhausted" at 10% weekly use; the real cause, a pre-tool hook timing
+    # out under load, sat unread in Codex's last message and a session chased the wrong fault.
+    limit = _codex_limit_reached(started)
+    if limit:
+        return False, f"quota exhausted ({limit}) — note it EXITED {proc.returncode} with no report"
+    return False, f"no valid report (exit {proc.returncode}): {blob.strip()[-300:]}"
+
+
+def _codex_limit_reached(since: float) -> str | None:
+    """The limit Codex itself recorded as reached in a session written since `since`, or None.
+
+    Reads the last `rate_limits` in the newest rollout file. None also covers "no record
+    found": that is not evidence of quota, and the caller then reports the run's own output.
+    """
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        rollouts = [p for p in (home / "sessions").glob("*/*/*/rollout-*.jsonl")
+                    if p.stat().st_mtime >= since]
+    except OSError:
+        return None
+    for path in sorted(rollouts, key=lambda p: p.stat().st_mtime, reverse=True)[:1]:
+        last = None
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if '"rate_limits"' in line:
+                        last = line
+        except OSError:
+            return None
+        if not last:
+            return None
+        try:
+            limits = json.loads(last).get("payload", {}).get("rate_limits") or {}
+        except ValueError:
+            return None
+        reached = limits.get("rate_limit_reached_type")
+        primary = limits.get("primary") or {}
+        used = primary.get("used_percent") if isinstance(primary.get("used_percent"), (int, float)) else 0
+        if reached or used >= 100:
+            reset = primary.get("resets_at")
+            when = (datetime.fromtimestamp(reset, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    if isinstance(reset, (int, float)) else "unknown")
+            return f"{reached or 'primary'} {used}% used, resets {when}"
+    return None
 
 
 # ── lane: MiniMax-M3 driven through the Claude Code CLI ─────────────────────

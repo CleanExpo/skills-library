@@ -56,6 +56,49 @@ class RunFactsTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(why.startswith("report written but rejected:"), why)
 
+    def _codex_without_report(self, reached, used):
+        """A codex that writes no report, says "quota" in its output (as a brief about quota
+        readers does), and records the given rate limits in its own session file."""
+        import json
+        root = Path(tempfile.mkdtemp())
+        work, home = root / "work", root / "codex-home"
+        work.mkdir()
+        day = home / "sessions" / "2026" / "10" / "27"
+        day.mkdir(parents=True)
+        record = json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
+            "primary": {"used_percent": used, "window_minutes": 10080, "resets_at": 1793599756},
+            "rate_limit_reached_type": reached}}})
+        fake = root / "fake-codex"
+        fake.write_text("#!/bin/sh\ncat > /dev/null\n"
+                        f"echo '{record}' > '{day}/rollout-2026-10-27T08-06-41-x.jsonl'\n"
+                        'echo "reviewing quota_statusline.py"\n'
+                        'echo "The pre-tool scope check timed out; no report written."\nexit 0\n')
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        old, old_home = runner.which, os.environ.get("CODEX_HOME")
+        runner.which = lambda name: str(fake)
+        os.environ["CODEX_HOME"] = str(home)
+        try:
+            return runner.lane_codex("review", work, root / "out.json", BASE, HEAD)
+        finally:
+            runner.which = old
+            if old_home is None:
+                os.environ.pop("CODEX_HOME", None)
+            else:
+                os.environ["CODEX_HOME"] = old_home
+
+    def test_the_word_quota_in_codex_output_is_not_quota_exhaustion(self):
+        """27/10/2026: a review of a quota reader was logged as "quota exhausted" at 10% weekly
+        use; the real cause (a hook timing out) was in codex's last message, unread."""
+        ok, why = self._codex_without_report(reached=None, used=10.0)
+        self.assertFalse(ok)
+        self.assertNotIn("quota exhausted", why)
+        self.assertIn("pre-tool scope check timed out", why)
+
+    def test_a_limit_codex_recorded_as_reached_is_quota_exhaustion(self):
+        ok, why = self._codex_without_report(reached="primary", used=100.0)
+        self.assertFalse(ok)
+        self.assertTrue(why.startswith("quota exhausted (primary 100.0% used, resets 2026-11-"), why)
+
     def test_each_shell_lane_ends_with_the_runs_own_facts(self):
         for lane in ("cursor", "codex", "minimax"):
             if lane == "minimax":

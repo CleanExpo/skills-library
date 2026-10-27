@@ -115,7 +115,9 @@ def show(jid):
 def context():
     sk = open(OPS + "/SHARED-KNOWLEDGE.md", encoding="utf-8").read().splitlines()
     rows = my_jobs(json.load(open(OPS + "/jobs.json")))
-    claimed = [j.get("id") for j in rows if j.get("status") == "doing" and j.get("claimed_by") == me()]
+    # A job id is agent-written and this line sits before FENCE: keep only id characters, never text or newlines.
+    claimed = [re.sub(r"[^A-Za-z0-9._-]", "", str(j.get("id")))[:40] for j in rows
+               if j.get("status") == "doing" and j.get("claimed_by") == me()]
     counts = ", ".join("%d %s" % (sum(j.get("status") == s for j in rows), s) for s in ("open", "todo", "doing"))
     pull = "python3 ~/.local/bin/sot_hook.py"
     return ("SOURCE OF TRUTH (%s/%s). Board: %s/jobs.json. Learnings: %s/SHARED-KNOWLEDGE.md.\n"

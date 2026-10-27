@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,12 +57,18 @@ def isolate_mirror_home(test: unittest.TestCase) -> Path:
 
     ci_mirror.py keeps its one-at-a-time lock under HOME. With the real HOME, a fixture
     mirror waited for every live mirror on the machine, so a pre-push run of this suite
-    sat 15 min behind a real release (16/10/2026)."""
+    sat 15 min behind a real release (16/10/2026).
+
+    An empty HOME also has no sweep stamp, so every fixture mirror ran the hourly stale
+    sweep over the machine's real temp dirs: on the Mini, listing the Storage Unit's
+    shared temp dir took over 60 s and the lock test timed out (27/10/2026). Sweeping is
+    the live mirror's job, never a fixture's."""
     import yaml  # an empty HOME hides user site-packages, so hand the child yaml's path
     home = tempfile.TemporaryDirectory()
     test.addCleanup(home.cleanup)
     yaml_dir = str(Path(yaml.__file__).resolve().parent.parent)
-    patch = {"HOME": home.name,
+    patch = {"CI_MIRROR_STALE_HOURS": "0",
+             "HOME": home.name,
              "PYTHONPATH": os.pathsep.join(p for p in (yaml_dir, os.environ.get("PYTHONPATH")) if p)}
     old = {k: os.environ.get(k) for k in patch}
     os.environ.update(patch)
@@ -1545,6 +1552,30 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         except subprocess.TimeoutExpired:
             self.fail("the fixture mirror waited for the live mirror's lock")
         self.assertEqual(json.loads(report.read_text())["head_sha"], head, r.stderr[-500:])
+
+    def test_fixture_mirror_never_sweeps_the_machines_temp_dirs(self):
+        # A scratch dir a dead run left a week ago, in the temp root the child will use:
+        # a mirror that sweeps removes it.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        planted = Path(temp.name) / "ci-mirror-planted0"
+        planted.mkdir()
+        week_ago = time.time() - 7 * 24 * 3600
+        os.utime(planted, (week_ago, week_ago))
+        env = {k: v for k, v in os.environ.items() if k != "CI_MIRROR_NESTED"}
+        env["PR_RELEASE_GATE_MIN_FREE_GB"] = "0"
+        env["TMPDIR"] = temp.name
+        tmp, repo, _base, _head = self._repo()
+        self.addCleanup(tmp.cleanup)
+        report = Path(tmp.name + "-report.json")
+        self.addCleanup(report.unlink, missing_ok=True)
+        try:
+            subprocess.run([sys.executable, str(ROOT / "scripts" / "ci_mirror.py"),
+                            "--repo", str(repo), "--json", str(report)],
+                           env=env, capture_output=True, text=True, timeout=300)
+        except subprocess.TimeoutExpired:
+            self.fail("the fixture mirror was still sweeping the machine's temp dirs after 300 s")
+        self.assertTrue(planted.is_dir(), "the fixture mirror swept the machine's temp dirs")
 
     def _repo(self, run: str = "true"):
         tmp = tempfile.TemporaryDirectory()

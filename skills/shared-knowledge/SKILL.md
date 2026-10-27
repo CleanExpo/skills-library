@@ -5,7 +5,14 @@ description: Use when changing, installing or debugging the fleet's session-star
 
 # Shared knowledge: session context and the lessons quarantine
 
-Every Claude, Codex and Cursor session on the PC, Mini and MacBook runs `sot_hook.py start` at SessionStart (board rows, Grok notes and the top of `ops/SHARED-KNOWLEDGE.md`) and `sot_hook.py end` at Stop. Installed copies live in `~/.local/bin`; this folder is the source.
+Every Claude, Codex and Cursor session on the PC, Mini and MacBook runs `sot_hook.py start` at SessionStart and `sot_hook.py end` at Stop. Installed copies live in `~/.local/bin`; this folder is the source.
+
+Start injects only what every session needs (RA-8118, 28/10/2026: context is a budget): board counts and the ids claimed by this machine, the Grok notes pointer, and the founder-rule sections (headings naming HARD RULE or Phill) from the top 45 lines of `ops/SHARED-KNOWLEDGE.md`. Everything else is pulled when needed:
+
+- `sot_hook.py board`: one line per open or claimed job for this machine.
+- `sot_hook.py show <id>`: one full card. Off the Mini, run it as `ssh mini python3 ~/.local/bin/sot_hook.py show <id>`.
+
+Work updates go back to the card, not into the transcript. A new rule that every session must see needs a `HARD RULE` or `Phill` heading in the top 45 lines, or start will not carry it.
 
 ## What a lesson goes through
 

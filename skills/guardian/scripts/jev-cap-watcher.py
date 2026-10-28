@@ -16,16 +16,21 @@ def _ledger(var, default):
     RA-8116): a blank or relative override is unusable, and an unusable path is reported as an unreadable ledger
     (UNKNOWN), never skipped and never silently replaced by the default."""
     raw = os.environ.get(var)
-    if raw is None:
-        return os.path.expanduser(default)
+    return os.path.expanduser(default) if raw is None else _usable(var, raw)
+def _usable(var, raw):
     path = os.path.expanduser(raw)
     return path if raw.strip() and os.path.isabs(path) else f"{var}-unusable[{raw}]"
+def _ledgers(defaults):
+    """JEV_WATCH_LEDGERS (colon list) replaces the defaults. Every item, including an empty list or an empty item
+    between colons, goes through the same rule, so a required ledger is never dropped from the list."""
+    raw = os.environ.get("JEV_WATCH_LEDGERS")
+    return defaults if raw is None else [_usable("JEV_WATCH_LEDGERS", p) for p in raw.split(":")]
 CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
 # Two ledgers only. The old per-checkout Pi-Dev-Ops ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
 # Mission Control keeps its own ledger too; the rows it mirrored into the canonical ledger carry a spend_id and are skipped
 # (see spent_today), so a mirrored call is counted once.
 MC_LEDGER = _ledger("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
-LEDGERS = os.environ.get("JEV_WATCH_LEDGERS", ":".join([_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER])).split(":")
+LEDGERS = _ledgers([_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER])
 OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STATE = os.environ.get("JEV_WATCH_STATE", os.path.expanduser("~/.local/state/jev-cap-watcher.json"))
 DRY = os.environ.get("JEV_WATCH_DRY") == "1"
@@ -47,8 +52,6 @@ def spent_today():
     """Returns (total_of_readable_ledgers, [(path, reason)] for every ledger that could not be read)."""
     total, bad = 0.0, []
     for p in LEDGERS:
-        if not p:
-            continue
         if not os.path.exists(p):
             bad.append((p, "missing")); continue
         try:

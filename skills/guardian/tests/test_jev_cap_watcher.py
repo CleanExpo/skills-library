@@ -442,6 +442,28 @@ def test_blank_or_relative_mission_control_override_keeps_unknown_open(tmp):
         assert "W-TYPESAFE-CAP-UNKNOWN" in rows(tmp), (bad, rows(tmp))
 
 
+def test_blank_or_relative_ledger_list_items_keep_unknown_open(tmp):
+    spend = os.path.join(tmp, "spend.sqlite")
+    spend_ledger(spend, [])
+    corrupt = os.path.join(tmp, "mc-corrupt.sqlite")
+    open(corrupt, "w").write("not sqlite")
+    load_default(tmp, spend=spend, mc=corrupt).main()
+    assert "W-TYPESAFE-CAP-UNKNOWN" in rows(tmp), rows(tmp)
+    for bad in ("", ":", "   ", spend + ":", ":" + spend, spend + "::" + spend, "relative/x.sqlite", spend + ":rel.sqlite"):
+        load_default(tmp, spend=spend)  # sets every other env var
+        os.environ["JEV_WATCH_LEDGERS"] = bad
+        _n[0] += 1
+        spec = importlib.util.spec_from_file_location("jev_cap_l%d" % _n[0], os.path.join(SCRIPTS, "jev-cap-watcher.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.telegram = fake_sender([])
+        total, unreadable = mod.spent_today()
+        assert unreadable, (bad, total, mod.LEDGERS)
+        mod.main()
+        assert "W-TYPESAFE-CAP-UNKNOWN" in rows(tmp), (bad, rows(tmp))
+    os.environ.pop("JEV_WATCH_LEDGERS", None)
+
+
 def test_canonical_ledger_excludes_other_days(tmp):
     spend = os.path.join(tmp, "spend.sqlite")
     mc = os.path.join(tmp, "mc.sqlite"); _mc_ledger(mc, [])

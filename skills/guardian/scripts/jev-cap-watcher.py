@@ -11,21 +11,21 @@ JEV_WATCH_CAP, JEV_WATCH_SQLITE_TIMEOUT (seconds). Tests also replace telegram()
 import json, math, os, sqlite3, sys, datetime, tempfile, urllib.request, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jobs_lock
-def _spend_ledger():
-    """The canonical per-machine ledger written by Pi-Dev-Ops jev_platform/spend.py (RA-8116): JEV_SPEND_LEDGER,
-    else ~/.local/state/jev/spend.sqlite. Same rule as the writer: a blank or relative override is unusable, and
-    an unusable path is reported as an unreadable ledger (UNKNOWN), never silently replaced by the default."""
-    raw = os.environ.get("JEV_SPEND_LEDGER")
+def _ledger(var, default):
+    """A ledger path from env var `var`, else `default`. Same rule as the Pi-Dev-Ops writer (jev_platform/spend.py,
+    RA-8116): a blank or relative override is unusable, and an unusable path is reported as an unreadable ledger
+    (UNKNOWN), never skipped and never silently replaced by the default."""
+    raw = os.environ.get(var)
     if raw is None:
-        return os.path.expanduser("~/.local/state/jev/spend.sqlite")
+        return os.path.expanduser(default)
     path = os.path.expanduser(raw)
-    return path if raw.strip() and os.path.isabs(path) else f"JEV_SPEND_LEDGER-unusable[{raw}]"
+    return path if raw.strip() and os.path.isabs(path) else f"{var}-unusable[{raw}]"
 CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
 # Two ledgers only. The old per-checkout Pi-Dev-Ops ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
 # Mission Control keeps its own ledger too; the rows it mirrored into the canonical ledger carry a spend_id and are skipped
 # (see spent_today), so a mirrored call is counted once.
-MC_LEDGER = os.environ.get("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
-LEDGERS = os.environ.get("JEV_WATCH_LEDGERS", ":".join([_spend_ledger(), MC_LEDGER])).split(":")
+MC_LEDGER = _ledger("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
+LEDGERS = os.environ.get("JEV_WATCH_LEDGERS", ":".join([_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER])).split(":")
 OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STATE = os.environ.get("JEV_WATCH_STATE", os.path.expanduser("~/.local/state/jev-cap-watcher.json"))
 DRY = os.environ.get("JEV_WATCH_DRY") == "1"

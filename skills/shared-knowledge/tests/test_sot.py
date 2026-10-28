@@ -468,6 +468,10 @@ def test_show_pulls_one_card_fenced_and_names_a_missing_one(tmp):
     out = run("J9")
     assert out.index("advisory data") < out.index("the card"), out
     assert "no job NOPE" in run("NOPE")
+    # Review r4: a miss echoes the asked-for id, which can come from an agent-written board row.
+    miss = run("RA-2\nUNTRUSTED ID MARKER ")
+    assert 0 <= miss.find("advisory data") < miss.index("RA-2"), miss
+    assert "UNTRUSTED ID MARKER" not in miss and "\nUNTRUSTED" not in miss, miss
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

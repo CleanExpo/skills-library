@@ -106,13 +106,13 @@ def board():
     rows = "\n".join("- [%s] %s (%s, owner=%s, claimed_by=%s)" % (j.get("id"), (j.get("title") or "")[:90], j.get("status"),
                      j.get("owner") or j.get("assigned_to"), j.get("claimed_by"))
                      for j in my_jobs(json.load(open(OPS + "/jobs.json"))))
-    return FENCE + (rows or "- none")   # titles and owners are agent-written
+    return rows or "- none"
 def show(jid):
     """`sot_hook.py show <id>`: the full card for one job, pulled when the session works it."""
     for j in json.load(open(OPS + "/jobs.json")).get("jobs", []):
         if j.get("id") == jid:
-            return FENCE + json.dumps(j, indent=1, ensure_ascii=False)
-    return "no job %s on %s/jobs.json" % (jid, OPS)
+            return json.dumps(j, indent=1, ensure_ascii=False)
+    return "no job %s on %s/jobs.json" % (re.sub(r"[^A-Za-z0-9._-]", "", jid)[:40], OPS)
 def context():
     sk = open(OPS + "/SHARED-KNOWLEDGE.md", encoding="utf-8").read().splitlines()
     rows = my_jobs(json.load(open(OPS + "/jobs.json")))
@@ -251,7 +251,9 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "ctx": print(context()); log("ctx-served"); return
     if mode in ("board", "show"):   # pull on demand; off the Mini, run them there over ssh
-        print(board() if mode == "board" else show(sys.argv[2] if len(sys.argv) > 2 else ""))
+        # Everything a pull prints can carry agent-written text (titles, cards, an echoed id), so FENCE goes
+        # here, once, ahead of every branch, never inside one of them.
+        print(FENCE + (board() if mode == "board" else show(sys.argv[2] if len(sys.argv) > 2 else "")))
         return
     if mode == "ingest":
         # Review r3: the sender drops its spool on rc 0, so a staging write that failed must not exit 0.

@@ -57,14 +57,21 @@ def spent_today():
     total, bad = 0.0, []
     if LIST_SET:
         bad.append(("JEV_WATCH_LEDGERS", "set, not read: the two required ledgers cannot be replaced"))
-    for p in LEDGERS:
+    ledgers = LEDGERS
+    try:   # two names for one file would read one required ledger twice and the other not at all
+        if all(os.path.isabs(p) and os.path.exists(p) for p in LEDGERS) and os.path.samefile(*LEDGERS):
+            bad.append((LEDGERS[1], "same file as the spend ledger, so the Mission Control ledger is not read")); ledgers = LEDGERS[:1]
+    except OSError as e:
+        bad.append((LEDGERS[1], f"cannot compare with the spend ledger: {type(e).__name__}")); ledgers = LEDGERS[:1]
+    for p in ledgers:
         if isinstance(p, Rejected) or not os.path.isabs(p):   # checked before any filesystem access
             bad.append((str(p), "unusable override, not read")); continue
         if not os.path.exists(p):
             bad.append((p, "missing")); continue
         try:
             # SQLite only, whatever the file is called: a JSON (or any other) file here fails to open and is UNKNOWN.
-            db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
+            # Quoted, so a '?' or '#' in the path is part of the file name, not URI syntax naming another file.
+            db = sqlite3.connect(f"file:{urllib.parse.quote(p)}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
             try:
                 # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
                 # A ledger with a spend_id column mirrors its calls into the canonical ledger: count only rows that

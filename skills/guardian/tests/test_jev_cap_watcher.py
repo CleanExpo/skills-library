@@ -160,6 +160,37 @@ def test_ledger_list_variable_is_reported_not_read(tmp):
     assert "W-TYPESAFE-CAP" not in r, r
 
 
+def test_both_ledger_variables_naming_one_file_is_unknown(tmp):
+    # Pointing both required variables at one file (directly or through a symlink) leaves the Mission Control ledger
+    # unread; that is UNKNOWN, and the spend ledger is still counted once as the lower bound.
+    spend = os.path.join(tmp, "spend.sqlite")
+    link = os.path.join(tmp, "mc-link.sqlite")
+    for i, mc in enumerate((spend, link)):
+        sub = os.path.join(tmp, "same%d" % i); os.makedirs(sub)
+        mod = load(sub, [spend, mc])
+        if not os.path.exists(spend):
+            sqlite_ledger(spend, mod.DAY, 4.0)
+            os.symlink(spend, link)
+        mod.telegram = fake_sender([])
+        mod.main()
+        r = rows(sub)
+        assert "W-TYPESAFE-CAP-UNKNOWN" in r and "same file" in r["W-TYPESAFE-CAP-UNKNOWN"]["blocker"], (mc, r)
+        assert state(sub)["last_spent"] == 4.0, (mc, state(sub))
+
+
+def test_uri_characters_in_a_ledger_path_name_that_file(tmp):
+    # The path goes into a SQLite URI; unquoted, '?' ended the file name and opened a different file.
+    decoy = os.path.join(tmp, "spend.sqlite")
+    spend = os.path.join(tmp, "spend.sqlite?mode=rwc")
+    mc = os.path.join(tmp, "mc#1.sqlite")
+    mod = load(tmp, [spend, mc])
+    sqlite_ledger(decoy, mod.DAY, 9.0)
+    sqlite_ledger(spend, mod.DAY, 1.0)
+    sqlite_ledger(mc, mod.DAY, 2.0)
+    total, bad = mod.spent_today()
+    assert bad == [] and total == 3.0, (total, bad)
+
+
 def _reload():
     """Load the watcher again with the environment as it stands (module constants are read at import)."""
     _n[0] += 1

@@ -10,7 +10,7 @@ No model, no paid API, stdlib Python (runs under `/usr/bin/python3`, the interpr
 | Watcher | Cadence | Checks | Writes |
 |---|---|---|---|
 | `guardian-watcher.py` | launchd, every 900 s | unite-group.in `/`, `/grow`, `/cards`, synthex.social; Stripe buy links on `/grow` and `/cards`; every open PR of CleanExpo/Unite-Group and CleanExpo/Synthex (list from the GitHub CLI, then each PR's checks) | rows `W-SITE-*`, `W-STRIPE-*`, `W-PR-LIST-<repo>`, `W-PR-<repo>-<n>`; heartbeat `ops/.watcher-last-run`; last-good times in `~/.local/state/guardian-watcher.json` |
-| `jev-cap-watcher.py` | launchd, every 600 s | today's (UTC) Jev/TypeSafe spend from the Pi-Dev-Ops ledgers against the $20 cap (80% and 100%) | rows `W-TYPESAFE-CAP`, `W-TYPESAFE-CAP-UNKNOWN`, `W-ALERT-DELIVERY`; state `~/.local/state/jev-cap-watcher.json` |
+| `jev-cap-watcher.py` | launchd, every 600 s | today's (UTC) Jev/TypeSafe spend from the canonical `~/.local/state/jev/spend.sqlite` (`JEV_SPEND_LEDGER`) plus the Mission Control ledger (a mirrored row is paired only by its `spend_call_id`, the canonical `call_id` from Pi-Dev-Ops PR #956, and counted once at the larger amount; until #956 lands every mirrored row counts in full, an overcount); both are required and read as SQLite only, and `JEV_WATCH_LEDGERS` is not read (setting it raises UNKNOWN) against the $20 cap (80% and 100%) | rows `W-TYPESAFE-CAP`, `W-TYPESAFE-CAP-UNKNOWN`, `W-ALERT-DELIVERY`; state `~/.local/state/jev-cap-watcher.json` |
 
 ## Three states, never two
 

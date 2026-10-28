@@ -33,6 +33,7 @@ CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
 # (see spent_today), so a mirrored call is counted once.
 MC_LEDGER = _ledger("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
 LEDGERS = [_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER]
+MC_CALLER = "mission_control_jev_shadow"   # the caller name Pi-Dev-Ops scripts/jev_shadow_support.py writes for these rows
 # Review r4 (28/10/2026): a one-item replacement list dropped both required ledgers and closed UNKNOWN. No list replaces them now.
 LIST_SET = "JEV_WATCH_LEDGERS" in os.environ
 OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
@@ -63,6 +64,7 @@ def spent_today():
             bad.append((LEDGERS[1], "same file as the spend ledger, so the Mission Control ledger is not read")); ledgers = LEDGERS[:1]
     except OSError as e:
         bad.append((LEDGERS[1], f"cannot compare with the spend ledger: {type(e).__name__}")); ledgers = LEDGERS[:1]
+    canonical_ids = set()   # rowids of today's rows in the spend ledger (read first); Mission Control's spend_id points at one
     for p in ledgers:
         if isinstance(p, Rejected) or not os.path.isabs(p):   # checked before any filesystem access
             bad.append((str(p), "unusable override, not read")); continue
@@ -74,12 +76,21 @@ def spent_today():
             db = sqlite3.connect(f"file:{urllib.parse.quote(p)}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
             try:
                 # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
-                # A ledger with a spend_id column mirrors its calls into the canonical ledger: count only rows that
-                # were never mirrored (NULL). One without the column is counted whole, so it is never UNKNOWN for that.
+                # A ledger with a spend_id column mirrors its calls into the canonical ledger. A row is skipped as
+                # already counted only when the canonical ledger holds, for today, a Mission Control row with that id
+                # and the same reserve (both sides record one charge). A NULL, an orphaned id (canonical reset or
+                # unreadable, so nothing was counted), another day's id, or an id a reset ledger gave to a different
+                # call is counted: an overcount is safe, an undercount hides spend. One without the column is counted
+                # whole, so it is never UNKNOWN for that.
                 cols = {r[1] for r in db.execute("PRAGMA table_info(calls)")}
-                unmirrored = " AND spend_id IS NULL" if "spend_id" in cols else ""
-                rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?" + unmirrored, (DAY,)).fetchall()
-                total += sum(_amount(r[0]) for r in rows)   # a NULL/NULL row is not $0: _amount refuses None
+                mirror = "spend_id" if "spend_id" in cols else "NULL"
+                caller = "caller" if "caller" in cols else "NULL"
+                rows = db.execute(f"SELECT rowid, COALESCE(actual_usd, reserved_usd), {mirror}, {caller}, reserved_usd "
+                                  "FROM calls WHERE day=?", (DAY,)).fetchall()
+                total += sum(_amount(a) for _, a, sid, _, res in rows   # _amount refuses None
+                             if sid is None or (sid, MC_CALLER, res) not in canonical_ids)
+                if p == ledgers[0]:
+                    canonical_ids = {(rid, who, res) for rid, _, _, who, res in rows}
             finally:
                 db.close()
         except Exception as e:

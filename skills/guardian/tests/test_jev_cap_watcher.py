@@ -444,13 +444,16 @@ SPEND_SCHEMA = ("CREATE TABLE calls (id INTEGER PRIMARY KEY, day TEXT NOT NULL, 
                 "reserved_usd REAL NOT NULL, actual_usd REAL, input_tokens INTEGER, status TEXT NOT NULL, created_at TEXT NOT NULL)")
 
 
+MC = "mission_control_jev_shadow"   # the caller name Pi-Dev-Ops writes for Mission Control rows in the spend ledger
+
+
 def spend_ledger(path, rows):
-    """rows: (day, reserved, actual-or-None, status). Same schema as Pi-Dev-Ops jev_platform/spend.py."""
+    """rows: (day, reserved, actual-or-None, status[, caller]). Same schema as Pi-Dev-Ops jev_platform/spend.py."""
     db = sqlite3.connect(path)
     db.execute(SPEND_SCHEMA)
-    for day, reserved, actual, status in rows:
+    for day, reserved, actual, status, *who in rows:
         db.execute("INSERT INTO calls(day, caller, reserved_usd, actual_usd, status, created_at) VALUES (?,?,?,?,?,?)",
-                   (day, "test", reserved, actual, status, day + "T00:00:00+00:00"))
+                   (day, who[0] if who else "test", reserved, actual, status, day + "T00:00:00+00:00"))
     db.commit(); db.close()
 
 
@@ -644,11 +647,37 @@ def test_mission_control_calls_mirrored_into_spend_ledger_count_once(tmp):
     spend = os.path.join(tmp, "spend.sqlite"); mc = os.path.join(tmp, "mc.sqlite")
     mod = load_default(tmp, spend=spend, mc=mc)
     # canonical: one MC call (id 1, settled 0.01) and one other caller (id 2, 0.0027 attempted)
-    spend_ledger(spend, [(mod.DAY, 0.02, 0.01, "answered"), (mod.DAY, 0.0027, None, "attempted")])
+    spend_ledger(spend, [(mod.DAY, 0.02, 0.01, "answered", MC), (mod.DAY, 0.0027, None, "attempted")])
     # MC ledger: the mirrored copy of id 1 (spend_id=1), plus one call that never reached the canonical ledger (NULL)
     _mc_ledger(mc, [(mod.DAY, 0.02, 0.01, 1), (mod.DAY, 0.5, 0.5, None)])
     total, bad = mod.spent_today()
     assert bad == [] and abs(total - (0.0127 + 0.5)) < 1e-9, (total, bad)
+
+
+def test_mission_control_row_is_skipped_only_when_its_mirror_is_in_todays_canonical_ledger(tmp):
+    # review r1 (fresh count, 48aba1f6): a row with any non-NULL spend_id was dropped, so $18 whose canonical copy
+    # was gone (ledger reset, unreadable, or another day's id) read as a known $0 and closed every alert.
+    cases = (
+        ("orphan id, canonical empty", [], [(None, 18.0, 999)], 18.0, False),
+        ("id of another day's row", [("2000-01-01", 18.0, 18.0, "answered", MC)], [(None, 18.0, 1)], 18.0, False),
+        ("matching id today", [(None, 18.0, 18.0, "answered", MC)], [(None, 18.0, 1)], 18.0, False),
+        ("reset ledger reused id 1 for another caller", [(None, 18.0, 18.0, "answered")], [(None, 18.0, 1)], 36.0, False),
+        ("reset ledger reused id 1 for another MC charge", [(None, 0.5, 0.5, "answered", MC)], [(None, 18.0, 1)], 18.5, False),
+        ("canonical unreadable", None, [(None, 18.0, 1)], 18.0, True),
+    )
+    for i, (name, canon, mc_rows, want, unknown) in enumerate(cases):
+        sub = os.path.join(tmp, "mirror%d" % i); os.makedirs(sub)
+        spend, mc = os.path.join(sub, "spend.sqlite"), os.path.join(sub, "mc.sqlite")
+        mod = load_default(sub, spend=spend, mc=mc)
+        if canon is None:
+            open(spend, "w").write("not sqlite")
+        else:
+            spend_ledger(spend, [(d or mod.DAY, r, a, *rest) for d, r, a, *rest in canon])
+        _mc_ledger(mc, [(d or mod.DAY, a, a, sid) for d, a, sid in mc_rows])
+        mod.main()
+        assert abs(state(sub)["last_spent"] - want) < 1e-9, (name, state(sub))
+        assert ("W-TYPESAFE-CAP" in rows(sub)) is True, (name, rows(sub))   # $18 of $20 is past the 80% alert
+        assert ("W-TYPESAFE-CAP-UNKNOWN" in rows(sub)) is unknown, (name, rows(sub))
 
 
 def test_old_mission_control_ledger_without_spend_id_still_counts(tmp):

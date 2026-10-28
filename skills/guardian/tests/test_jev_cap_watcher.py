@@ -11,11 +11,19 @@ _n = [0]
 
 
 def load(tmp, ledgers, cap="20"):
+    """ledgers = [spend] or [spend, mission_control]: the watcher's two required ledgers, set through their own
+    variables. With one, Mission Control is an empty, healthy ledger so only the given one decides the result."""
     ops = os.path.join(tmp, "ops")
     os.makedirs(ops, exist_ok=True)
     if not os.path.exists(os.path.join(ops, "jobs.json")):
         json.dump({"jobs": [], "updated": ""}, open(os.path.join(ops, "jobs.json"), "w"))
-    os.environ.update({"HOME": os.path.join(tmp, "home"), "JEV_WATCH_LEDGERS": ":".join(ledgers),
+    if len(ledgers) == 1:
+        mc = os.path.join(tmp, "mc-empty.sqlite")
+        if not os.path.exists(mc):
+            sqlite_ledger(mc, "2000-01-01", 0.0)
+        ledgers = [ledgers[0], mc]
+    os.environ.pop("JEV_WATCH_LEDGERS", None)
+    os.environ.update({"HOME": os.path.join(tmp, "home"), "JEV_SPEND_LEDGER": ledgers[0], "JEV_WATCH_MC_LEDGER": ledgers[1],
                        "JEV_WATCH_OPS": ops, "JEV_WATCH_STATE": os.path.join(tmp, "state", "s.json"),
                        "JEV_WATCH_CAP": cap, "JEV_WATCH_SQLITE_TIMEOUT": "0.2"})
     os.environ.pop("JEV_WATCH_DRY", None)
@@ -79,10 +87,10 @@ def run_with_bad(tmp, make_bad, expect_in_reason=None):
 
 
 def test_healthy_ledgers_sum_and_raise_nothing(tmp):
-    a, b = os.path.join(tmp, "a.sqlite"), os.path.join(tmp, "b.json")
+    a, b = os.path.join(tmp, "a.sqlite"), os.path.join(tmp, "b.sqlite")
     mod = load(tmp, [a, b])
     sqlite_ledger(a, mod.DAY, 5.0)
-    json.dump({mod.DAY: 3.0}, open(b, "w"))
+    sqlite_ledger(b, mod.DAY, 3.0)
     mod.telegram = fake_sender([])
     mod.main()
     assert state(tmp)["last_spent"] == 8.0 and rows(tmp) == {}
@@ -96,28 +104,83 @@ def test_corrupt_sqlite_is_unknown(tmp):
     run_with_bad(tmp, lambda p: open(p, "wb").write(b"this is not a sqlite database at all" * 40) and None)
 
 
-def test_non_json_ledger_is_unknown(tmp):
-    bad = os.path.join(tmp, "bad.json")
+def _json_at_required_path(tmp, which):
+    """Put a well-formed JSON ledger ({DAY: 1.0}) at one required ledger path, a healthy $5 SQLite ledger at the other."""
     good = os.path.join(tmp, "good.sqlite")
-    mod = load(tmp, [good, bad])
-    sqlite_ledger(good, mod.DAY, 5.0)
-    open(bad, "w").write("<<not json>>")
-    mod.telegram = fake_sender([])
+    for name in ("ledger.json", "ledger.sqlite"):        # the file name must not decide how it is read
+        sub = os.path.join(tmp, which + "-" + name.split(".")[1]); os.makedirs(sub)
+        bad = os.path.join(sub, name)
+        mod = load(sub, [bad, good] if which == "spend" else [good, bad])
+        if not os.path.exists(good):
+            sqlite_ledger(good, mod.DAY, 5.0)
+        json.dump({mod.DAY: 1.0}, open(bad, "w"))
+        mod.telegram = fake_sender([])
+        mod.main()
+        r = rows(sub)
+        assert "W-TYPESAFE-CAP-UNKNOWN" in r, (which, name, r, state(sub))
+        msg = r["W-TYPESAFE-CAP-UNKNOWN"]["blocker"]
+        assert bad in msg and "$5.00" in msg, (which, name, msg)
+        assert state(sub)["last_spent"] == 5.0, (which, name, state(sub))
+
+
+def test_json_file_at_canonical_ledger_path_is_unknown(tmp):
+    # review r4 P1-JSON-ACCEPTED-AS-REQUIRED-SQLITE: a .json file at the canonical ledger path was read as a healthy ledger.
+    _json_at_required_path(tmp, "spend")
+
+
+def test_json_file_at_mission_control_ledger_path_is_unknown(tmp):
+    _json_at_required_path(tmp, "mc")
+
+
+def test_replacement_list_cannot_drop_a_required_ledger(tmp):
+    # review r4 P1-REPLACEMENT-LIST-OMITS-REQUIRED-LEDGERS: JEV_WATCH_LEDGERS naming one healthy ledger replaced both
+    # required ones, so a missing Mission Control ledger was never looked at and UNKNOWN closed.
+    spend, mc = os.path.join(tmp, "spend.sqlite"), os.path.join(tmp, "mc-missing.sqlite")
+    mod = load(tmp, [spend, mc])
+    sqlite_ledger(spend, mod.DAY, 1.0)
+    os.environ["JEV_WATCH_LEDGERS"] = spend
+    mod = _reload()
     mod.main()
-    msg = rows(tmp)["W-TYPESAFE-CAP-UNKNOWN"]["blocker"]
-    assert bad in msg and "lower bound" in msg and "$5.00" in msg, msg
+    r = rows(tmp)
+    assert "W-TYPESAFE-CAP-UNKNOWN" in r and mc in r["W-TYPESAFE-CAP-UNKNOWN"]["blocker"], r
+
+
+def test_ledger_list_variable_is_reported_not_read(tmp):
+    # JEV_WATCH_LEDGERS is not a ledger source in any mode: a ledger it names is never summed, and setting it is
+    # reported (UNKNOWN), so a leftover override cannot quietly change what the cap counts.
+    spend, mc, extra = (os.path.join(tmp, n) for n in ("spend.sqlite", "mc.sqlite", "extra.sqlite"))
+    mod = load(tmp, [spend, mc])
+    sqlite_ledger(spend, mod.DAY, 1.0); sqlite_ledger(mc, mod.DAY, 2.0); sqlite_ledger(extra, mod.DAY, 100.0)
+    os.environ["JEV_WATCH_LEDGERS"] = extra
+    mod = _reload()
+    mod.main()
+    assert state(tmp)["last_spent"] == 3.0, state(tmp)
+    r = rows(tmp)
+    assert "W-TYPESAFE-CAP-UNKNOWN" in r and "JEV_WATCH_LEDGERS" in r["W-TYPESAFE-CAP-UNKNOWN"]["blocker"], r
+    assert "W-TYPESAFE-CAP" not in r, r
+
+
+def _reload():
+    """Load the watcher again with the environment as it stands (module constants are read at import)."""
+    _n[0] += 1
+    spec = importlib.util.spec_from_file_location("jev_cap_r%d" % _n[0], os.path.join(SCRIPTS, "jev-cap-watcher.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.telegram = fake_sender([])
+    return mod
 
 
 def test_non_finite_or_negative_spend_is_unknown(tmp):
     # review 26/10: float("NaN") parsed, poisoned the total and was written to state as NaN.
-    for raw in ('"NaN"', "NaN", '"inf"', "-1", "true", '"5x"'):
-        sub = os.path.join(tmp, "case%d" % abs(hash(raw)))
+    # SQLite stores a float NaN as NULL, which is refused too; a bool is stored as the integer 1, a real amount.
+    for i, raw in enumerate(("NaN", float("nan"), "inf", float("inf"), -1.0, "5x")):
+        sub = os.path.join(tmp, "case%d" % i)
         os.makedirs(sub)
-        bad = os.path.join(sub, "bad.json")
+        bad = os.path.join(sub, "bad.sqlite")
         good = os.path.join(sub, "good.sqlite")
         mod = load(sub, [good, bad])
         sqlite_ledger(good, mod.DAY, 5.0)
-        open(bad, "w").write('{"%s": %s}' % (mod.DAY, raw))
+        sqlite_ledger(bad, mod.DAY, raw)
         mod.telegram = fake_sender([])
         mod.main()
         msg = rows(sub)["W-TYPESAFE-CAP-UNKNOWN"]["blocker"]
@@ -161,10 +224,10 @@ def test_sqlite_rows_are_checked_one_by_one(tmp):
 def test_overflowing_ledgers_never_persist_infinity(tmp):
     # review r4: two 1e308 values each passed the finite check and summed to inf, written to
     # state as Infinity. Implausible amounts make the ledger UNKNOWN; state stays valid JSON.
-    a, b = os.path.join(tmp, "a.json"), os.path.join(tmp, "b.json")
+    a, b = os.path.join(tmp, "a.sqlite"), os.path.join(tmp, "b.sqlite")
     mod = load(tmp, [a, b])
-    json.dump({mod.DAY: 1e308}, open(a, "w"))
-    json.dump({mod.DAY: 1e308}, open(b, "w"))
+    sqlite_ledger(a, mod.DAY, 1e308)
+    sqlite_ledger(b, mod.DAY, 1e308)
     mod.telegram = fake_sender([])
     mod.main()
     raw = open(os.path.join(tmp, "state", "s.json")).read()
@@ -191,22 +254,22 @@ def test_renamed_column_is_unknown(tmp):
 
 
 def test_lower_bound_still_fires_cap_alert_and_unknown_clears_when_fixed(tmp):
-    good, missing = os.path.join(tmp, "good.sqlite"), os.path.join(tmp, "later.json")
+    good, missing = os.path.join(tmp, "good.sqlite"), os.path.join(tmp, "later.sqlite")
     mod = load(tmp, [good, missing])
     sqlite_ledger(good, mod.DAY, 25.0)
     mod.telegram = fake_sender([])
     mod.main()
     r = rows(tmp)
     assert r["W-TYPESAFE-CAP"]["status"] == "open" and r["W-TYPESAFE-CAP-UNKNOWN"]["status"] == "open"
-    json.dump({mod.DAY: 1.0}, open(missing, "w"))
+    sqlite_ledger(missing, mod.DAY, 1.0)
     mod.main()
     assert rows(tmp)["W-TYPESAFE-CAP-UNKNOWN"]["status"] == "done"
 
 
 def test_failed_telegram_is_not_recorded_as_sent_and_is_retried(tmp):
-    led = os.path.join(tmp, "l.json")
+    led = os.path.join(tmp, "l.sqlite")
     mod = load(tmp, [led])
-    json.dump({mod.DAY: 17.0}, open(led, "w"))
+    sqlite_ledger(led, mod.DAY, 17.0)
     mod.telegram = fake_sender([(False, "send failed: URLError")])
     mod.main()
     assert state(tmp)["sent"] == [], state(tmp)
@@ -218,9 +281,9 @@ def test_failed_telegram_is_not_recorded_as_sent_and_is_retried(tmp):
 
 
 def test_two_consecutive_delivery_failures_raise_w_alert_delivery(tmp):
-    led = os.path.join(tmp, "l.json")
+    led = os.path.join(tmp, "l.sqlite")
     mod = load(tmp, [led])
-    json.dump({mod.DAY: 17.0}, open(led, "w"))
+    sqlite_ledger(led, mod.DAY, 17.0)
     mod.telegram = fake_sender([(False, "no hermes env")] * 5)
     mod.main()
     assert "W-ALERT-DELIVERY" not in rows(tmp)
@@ -233,9 +296,9 @@ def test_two_consecutive_delivery_failures_raise_w_alert_delivery(tmp):
 
 
 def test_both_levels_are_tracked_separately_on_partial_failure(tmp):
-    led = os.path.join(tmp, "l.json")
+    led = os.path.join(tmp, "l.sqlite")
     mod = load(tmp, [led])
-    json.dump({mod.DAY: 25.0}, open(led, "w"))
+    sqlite_ledger(led, mod.DAY, 25.0)
     mod.telegram = fake_sender([(True, "sent"), (False, "send failed")])
     mod.main()
     assert state(tmp)["sent"] == [80], state(tmp)
@@ -247,9 +310,9 @@ def _hermes_env(tmp):
 
 
 def test_dry_run_is_not_delivery_and_does_not_poison_a_later_live_run(tmp):
-    led = os.path.join(tmp, "l.json")
+    led = os.path.join(tmp, "l.sqlite")
     mod = load(tmp, [led])
-    json.dump({mod.DAY: 21.0}, open(led, "w"))
+    sqlite_ledger(led, mod.DAY, 21.0)
     _hermes_env(tmp)
     mod.DRY = True                      # real telegram(), reaching its dry-run branch
     ok, detail = mod.telegram("x")
@@ -265,9 +328,9 @@ def test_dry_run_is_not_delivery_and_does_not_poison_a_later_live_run(tmp):
 
 
 def test_dry_run_without_hermes_env_is_still_not_a_delivery_failure(tmp):
-    led = os.path.join(tmp, "l.json")
+    led = os.path.join(tmp, "l.sqlite")
     mod = load(tmp, [led])
-    json.dump({mod.DAY: 21.0}, open(led, "w"))
+    sqlite_ledger(led, mod.DAY, 21.0)
     mod.DRY = True
     mod.main(); mod.main(); mod.main()
     assert state(tmp)["sent"] == [] and "W-ALERT-DELIVERY" not in rows(tmp), (state(tmp), rows(tmp))
@@ -292,9 +355,9 @@ def _with_urlopen(mod, body):
 def _real_telegram_run(tmp, body):
     """Run the REAL telegram() through main() against an HTTP 200 carrying `body`; return (state, mod)."""
     import urllib.request
-    led = os.path.join(tmp, "l.json")
+    led = os.path.join(tmp, "l.sqlite")
     mod = load(tmp, [led])
-    json.dump({mod.DAY: 17.0}, open(led, "w"))
+    sqlite_ledger(led, mod.DAY, 17.0)
     _hermes_env(tmp)
     real = _with_urlopen(mod, body)
     try:

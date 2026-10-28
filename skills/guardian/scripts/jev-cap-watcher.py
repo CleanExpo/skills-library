@@ -6,7 +6,11 @@ Ledger day = UTC date (that's how the ledgers key spend).
 A ledger that is missing, unreadable, corrupt or lacks the expected column is NOT $0: the day is UNKNOWN,
 the total is a lower bound, and W-TYPESAFE-CAP-UNKNOWN names the failing ledger(s).
 An alert level is recorded as sent only when Telegram confirmed delivery; two failed runs in a row raise W-ALERT-DELIVERY.
-Env overrides for testing: JEV_WATCH_LEDGERS (colon list, replaces both), JEV_WATCH_MC_LEDGER, JEV_WATCH_OPS, JEV_WATCH_STATE, JEV_WATCH_DRY=1,
+Both ledgers are required in every run and both are read as SQLite only: nothing can replace or drop one, and a
+file of any other format at either path is unreadable (UNKNOWN). JEV_SPEND_LEDGER (the writer's own variable) and
+JEV_WATCH_MC_LEDGER move a ledger, never remove it. JEV_WATCH_LEDGERS, the old replacement list, is not read: setting
+it is reported as UNKNOWN so a leftover override cannot quietly change what the cap counts.
+Env overrides for testing: JEV_WATCH_MC_LEDGER, JEV_WATCH_OPS, JEV_WATCH_STATE, JEV_WATCH_DRY=1,
 JEV_WATCH_CAP, JEV_WATCH_SQLITE_TIMEOUT (seconds). Tests also replace telegram() with a fake returning (ok, detail)."""
 import json, math, os, sqlite3, sys, datetime, tempfile, urllib.request, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -23,17 +27,14 @@ class Rejected(str):
 def _usable(var, raw):
     path = os.path.expanduser(raw)
     return path if raw.strip() and os.path.isabs(path) else Rejected(f"{var}-unusable[{raw}]")
-def _ledgers(defaults):
-    """JEV_WATCH_LEDGERS (colon list) replaces the defaults. Every item, including an empty list or an empty item
-    between colons, goes through the same rule, so a required ledger is never dropped from the list."""
-    raw = os.environ.get("JEV_WATCH_LEDGERS")
-    return defaults if raw is None else [_usable("JEV_WATCH_LEDGERS", p) for p in raw.split(":")]
 CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
-# Two ledgers only. The old per-checkout Pi-Dev-Ops ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
+# Two ledgers, both required. The old per-checkout Pi-Dev-Ops ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
 # Mission Control keeps its own ledger too; the rows it mirrored into the canonical ledger carry a spend_id and are skipped
 # (see spent_today), so a mirrored call is counted once.
 MC_LEDGER = _ledger("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
-LEDGERS = _ledgers([_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER])
+LEDGERS = [_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER]
+# Review r4 (28/10/2026): a one-item replacement list dropped both required ledgers and closed UNKNOWN. No list replaces them now.
+LIST_SET = "JEV_WATCH_LEDGERS" in os.environ
 OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STATE = os.environ.get("JEV_WATCH_STATE", os.path.expanduser("~/.local/state/jev-cap-watcher.json"))
 DRY = os.environ.get("JEV_WATCH_DRY") == "1"
@@ -54,29 +55,26 @@ def _amount(v):
 def spent_today():
     """Returns (total_of_readable_ledgers, [(path, reason)] for every ledger that could not be read)."""
     total, bad = 0.0, []
+    if LIST_SET:
+        bad.append(("JEV_WATCH_LEDGERS", "set, not read: the two required ledgers cannot be replaced"))
     for p in LEDGERS:
         if isinstance(p, Rejected) or not os.path.isabs(p):   # checked before any filesystem access
             bad.append((str(p), "unusable override, not read")); continue
         if not os.path.exists(p):
             bad.append((p, "missing")); continue
         try:
-            if p.endswith(".json"):
-                d = json.load(open(p))
-                if not isinstance(d, dict):
-                    raise ValueError("top level is not an object")
-                total += _amount(d.get(DAY, 0.0))
-            else:
-                db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
-                try:
-                    # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
-                    # A ledger with a spend_id column mirrors its calls into the canonical ledger: count only rows that
-                    # were never mirrored (NULL). One without the column is counted whole, so it is never UNKNOWN for that.
-                    cols = {r[1] for r in db.execute("PRAGMA table_info(calls)")}
-                    unmirrored = " AND spend_id IS NULL" if "spend_id" in cols else ""
-                    rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?" + unmirrored, (DAY,)).fetchall()
-                    total += sum(_amount(r[0]) for r in rows)   # a NULL/NULL row is not $0: _amount refuses None
-                finally:
-                    db.close()
+            # SQLite only, whatever the file is called: a JSON (or any other) file here fails to open and is UNKNOWN.
+            db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
+            try:
+                # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
+                # A ledger with a spend_id column mirrors its calls into the canonical ledger: count only rows that
+                # were never mirrored (NULL). One without the column is counted whole, so it is never UNKNOWN for that.
+                cols = {r[1] for r in db.execute("PRAGMA table_info(calls)")}
+                unmirrored = " AND spend_id IS NULL" if "spend_id" in cols else ""
+                rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?" + unmirrored, (DAY,)).fetchall()
+                total += sum(_amount(r[0]) for r in rows)   # a NULL/NULL row is not $0: _amount refuses None
+            finally:
+                db.close()
         except Exception as e:
             bad.append((p, f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}".strip()))
     return total, bad

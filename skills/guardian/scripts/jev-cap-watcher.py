@@ -21,7 +21,7 @@ def _spend_ledger():
     path = os.path.expanduser(raw)
     return path if raw.strip() and os.path.isabs(path) else f"JEV_SPEND_LEDGER-unusable[{raw}]"
 CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
-# Two ledgers only. The old ~/relint/pdo ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
+# Two ledgers only. The old per-checkout Pi-Dev-Ops ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
 # Mission Control keeps its own ledger too; the rows it mirrored into the canonical ledger carry a spend_id and are skipped
 # (see spent_today), so a mirrored call is counted once.
 MC_LEDGER = os.environ.get("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")

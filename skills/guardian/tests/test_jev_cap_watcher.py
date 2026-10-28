@@ -680,6 +680,50 @@ def test_mission_control_row_is_skipped_only_when_its_mirror_is_in_todays_canoni
         assert ("W-TYPESAFE-CAP-UNKNOWN" in rows(sub)) is unknown, (name, rows(sub))
 
 
+def _mirror_pair(tmp, canon_actual, mc_actual, extra_mc=()):
+    """Canonical row id 1 is a Mission Control call reserved at 18.0; MC row(s) mirror it with spend_id 1."""
+    spend = os.path.join(tmp, "spend.sqlite"); mc = os.path.join(tmp, "mc.sqlite")
+    mod = load_default(tmp, spend=spend, mc=mc)
+    spend_ledger(spend, [(mod.DAY, 18.0, canon_actual, "answered", MC)])
+    _mc_ledger(mc, [(mod.DAY, 18.0, mc_actual, 1)] + [(mod.DAY, r, a, s) for r, a, s in extra_mc])
+    return mod
+
+
+def test_matched_mirror_row_with_invalid_amount_is_unknown(tmp):
+    # review r2 (d5eb03fa): a matched mirror row was skipped before _amount ran, so a bad amount on it was never seen
+    for i, bad_amount in enumerate((-5.0, float("inf"), "twelve", 2e6)):   # SQLite stores NaN as NULL (falls back to the reserve)
+        sub = os.path.join(tmp, "bad%d" % i); os.makedirs(sub)
+        mod = _mirror_pair(sub, 1.0, bad_amount)
+        total, bad = mod.spent_today()
+        assert any(p == mod.MC_LEDGER for p, _ in bad), (bad_amount, total, bad)
+
+
+def test_matched_mirror_pair_counts_the_larger_amount(tmp):
+    # review r2 (d5eb03fa): canonical settled $1, Mission Control settled $18 for the same call; $1 was counted
+    for i, (canon, mirror, want) in enumerate(((1.0, 18.0, 18.0), (18.0, 1.0, 18.0), (5.0, 5.0, 5.0), (None, 3.0, 18.0))):
+        sub = os.path.join(tmp, "pair%d" % i); os.makedirs(sub)
+        mod = _mirror_pair(sub, canon, mirror)
+        total, bad = mod.spent_today()
+        assert bad == [] and abs(total - want) < 1e-9, ((canon, mirror), total, bad)
+
+
+def test_one_canonical_row_absorbs_at_most_one_mirror_row(tmp):
+    # two Mission Control rows naming the same canonical row are two charges; at most one is the mirrored copy
+    mod = _mirror_pair(tmp, 18.0, 18.0, extra_mc=[(18.0, 18.0, 1)])
+    total, bad = mod.spent_today()
+    assert bad == [] and abs(total - 36.0) < 1e-9, (total, bad)
+
+
+def test_canonical_ledger_failing_part_way_leaves_no_ids_to_discount_against(tmp):
+    # row 1 is good, row 2 is bad: the canonical ledger is UNKNOWN and counted as $0, so its mirror must count in full
+    spend = os.path.join(tmp, "spend.sqlite"); mc = os.path.join(tmp, "mc.sqlite")
+    mod = load_default(tmp, spend=spend, mc=mc)
+    spend_ledger(spend, [(mod.DAY, 18.0, 18.0, "answered", MC), (mod.DAY, 1.0, -1.0, "answered")])
+    _mc_ledger(mc, [(mod.DAY, 18.0, 18.0, 1)])
+    total, bad = mod.spent_today()
+    assert [p for p, _ in bad] == [spend] and abs(total - 18.0) < 1e-9, (total, bad)
+
+
 def test_old_mission_control_ledger_without_spend_id_still_counts(tmp):
     spend = os.path.join(tmp, "spend.sqlite"); mc = os.path.join(tmp, "mc.sqlite")
     mod = load_default(tmp, spend=spend, mc=mc)

@@ -29,8 +29,8 @@ def _usable(var, raw):
     return path if raw.strip() and os.path.isabs(path) else Rejected(f"{var}-unusable[{raw}]")
 CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
 # Two ledgers, both required. The old per-checkout Pi-Dev-Ops ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
-# Mission Control keeps its own ledger too; the rows it mirrored into the canonical ledger carry a spend_id and are skipped
-# (see spent_today), so a mirrored call is counted once.
+# Mission Control keeps its own ledger too; the rows it mirrored into the canonical ledger carry a spend_id and are counted
+# once, at the larger of the two amounts (see spent_today).
 MC_LEDGER = _ledger("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
 LEDGERS = [_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER]
 MC_CALLER = "mission_control_jev_shadow"   # the caller name Pi-Dev-Ops scripts/jev_shadow_support.py writes for these rows
@@ -64,7 +64,7 @@ def spent_today():
             bad.append((LEDGERS[1], "same file as the spend ledger, so the Mission Control ledger is not read")); ledgers = LEDGERS[:1]
     except OSError as e:
         bad.append((LEDGERS[1], f"cannot compare with the spend ledger: {type(e).__name__}")); ledgers = LEDGERS[:1]
-    canonical_ids = set()   # rowids of today's rows in the spend ledger (read first); Mission Control's spend_id points at one
+    canonical_ids = {}   # (rowid, caller, reserve) -> amount for today's spend-ledger rows (read first); MC's spend_id points at one
     for p in ledgers:
         if isinstance(p, Rejected) or not os.path.isabs(p):   # checked before any filesystem access
             bad.append((str(p), "unusable override, not read")); continue
@@ -76,8 +76,8 @@ def spent_today():
             db = sqlite3.connect(f"file:{urllib.parse.quote(p)}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
             try:
                 # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
-                # A ledger with a spend_id column mirrors its calls into the canonical ledger. A row is skipped as
-                # already counted only when the canonical ledger holds, for today, a Mission Control row with that id
+                # A ledger with a spend_id column mirrors its calls into the canonical ledger. A row is treated as the
+                # same call (only any excess over the canonical amount is added) only when the canonical ledger holds, for today, a Mission Control row with that id
                 # and the same reserve (both sides record one charge). A NULL, an orphaned id (canonical reset or
                 # unreadable, so nothing was counted), another day's id, or an id a reset ledger gave to a different
                 # call is counted: an overcount is safe, an undercount hides spend. One without the column is counted
@@ -87,10 +87,24 @@ def spent_today():
                 caller = "caller" if "caller" in cols else "NULL"
                 rows = db.execute(f"SELECT rowid, COALESCE(actual_usd, reserved_usd), {mirror}, {caller}, reserved_usd "
                                   "FROM calls WHERE day=?", (DAY,)).fetchall()
-                total += sum(_amount(a) for _, a, sid, _, res in rows   # _amount refuses None
-                             if sid is None or (sid, MC_CALLER, res) not in canonical_ids)
+                # Review r2 (d5eb03fa): every row's amount is checked before any dedupe, and a matched pair counts the
+                # larger of its two amounts (the canonical one is already in the total, so only the excess is added).
+                # One canonical row stands for one call, so it absorbs at most one mirror row; a second is a charge.
+                # Nothing from this ledger is kept until every row has passed, so an unreadable canonical ledger
+                # leaves no ids behind to discount Mission Control rows against spend that was never counted.
+                sub, seen, absorbed = 0.0, {}, set()
+                for rid, a, sid, who, res in rows:
+                    amt = _amount(a)   # refuses None
+                    key = (sid, MC_CALLER, res)
+                    if sid is not None and key in canonical_ids and key not in absorbed:
+                        absorbed.add(key)
+                        sub += max(0.0, amt - canonical_ids[key])
+                    else:
+                        sub += amt
+                    seen[(rid, who, res)] = amt
+                total += sub
                 if p == ledgers[0]:
-                    canonical_ids = {(rid, who, res) for rid, _, _, who, res in rows}
+                    canonical_ids = seen
             finally:
                 db.close()
         except Exception as e:

@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
 """Jev/TypeSafe spend watcher (Guardian 2026-10-26). No model, no paid API.
-Sums today's spend from the Pi-Dev-Ops Jev ledgers. Alerts once per day per threshold
+Sums today's spend from the canonical Jev spend ledger (JEV_SPEND_LEDGER, default ~/.local/state/jev/spend.sqlite) plus the Mission Control ledger. Alerts once per day per threshold
 (80% and 100% of cap) via the Hermes home Telegram bot and a W-TYPESAFE-CAP job in ops/jobs.json.
 Ledger day = UTC date (that's how the ledgers key spend).
 A ledger that is missing, unreadable, corrupt or lacks the expected column is NOT $0: the day is UNKNOWN,
 the total is a lower bound, and W-TYPESAFE-CAP-UNKNOWN names the failing ledger(s).
 An alert level is recorded as sent only when Telegram confirmed delivery; two failed runs in a row raise W-ALERT-DELIVERY.
-Env overrides for testing: JEV_WATCH_LEDGERS (colon list), JEV_WATCH_OPS, JEV_WATCH_STATE, JEV_WATCH_DRY=1,
+Env overrides for testing: JEV_WATCH_LEDGERS (colon list, replaces both), JEV_WATCH_MC_LEDGER, JEV_WATCH_OPS, JEV_WATCH_STATE, JEV_WATCH_DRY=1,
 JEV_WATCH_CAP, JEV_WATCH_SQLITE_TIMEOUT (seconds). Tests also replace telegram() with a fake returning (ok, detail)."""
 import json, math, os, sqlite3, sys, datetime, tempfile, urllib.request, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jobs_lock
-REPO = os.path.expanduser("~/relint/pdo")
+def _spend_ledger():
+    """The canonical per-machine ledger written by Pi-Dev-Ops jev_platform/spend.py (RA-8116): JEV_SPEND_LEDGER,
+    else ~/.local/state/jev/spend.sqlite. Same rule as the writer: a blank or relative override is unusable, and
+    an unusable path is reported as an unreadable ledger (UNKNOWN), never silently replaced by the default."""
+    raw = os.environ.get("JEV_SPEND_LEDGER")
+    if raw is None:
+        return os.path.expanduser("~/.local/state/jev/spend.sqlite")
+    path = os.path.expanduser(raw)
+    return path if raw.strip() and os.path.isabs(path) else f"JEV_SPEND_LEDGER-unusable[{raw}]"
 CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
-LEDGERS = os.environ.get("JEV_WATCH_LEDGERS", ":".join([
-    f"{REPO}/.harness/skill-router-ledger.sqlite", f"{REPO}/.harness/jev-shadow-ledger.sqlite",
-    f"{REPO}/.harness/jev-spend.json",
-    # Mission Control Jev runner ledger (Phill 28/10/2026; runner worktree code/pdo-jev-runner)
-    "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite"])).split(":")
+# Two ledgers only. The old ~/relint/pdo ledgers are gone: every Pi-Dev-Ops Jev caller now records in the canonical one.
+# Mission Control keeps its own ledger too; the rows it mirrored into the canonical ledger carry a spend_id and are skipped
+# (see spent_today), so a mirrored call is counted once.
+MC_LEDGER = os.environ.get("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
+LEDGERS = os.environ.get("JEV_WATCH_LEDGERS", ":".join([_spend_ledger(), MC_LEDGER])).split(":")
 OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STATE = os.environ.get("JEV_WATCH_STATE", os.path.expanduser("~/.local/state/jev-cap-watcher.json"))
 DRY = os.environ.get("JEV_WATCH_DRY") == "1"
@@ -53,7 +61,11 @@ def spent_today():
                 db = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=SQLITE_TIMEOUT)
                 try:
                     # Row by row: SUM() would coerce text to 0 and let a negative row cancel a real one.
-                    rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?", (DAY,)).fetchall()
+                    # A ledger with a spend_id column mirrors its calls into the canonical ledger: count only rows that
+                    # were never mirrored (NULL). One without the column is counted whole, so it is never UNKNOWN for that.
+                    cols = {r[1] for r in db.execute("PRAGMA table_info(calls)")}
+                    unmirrored = " AND spend_id IS NULL" if "spend_id" in cols else ""
+                    rows = db.execute("SELECT COALESCE(actual_usd, reserved_usd) FROM calls WHERE day=?" + unmirrored, (DAY,)).fetchall()
                     total += sum(_amount(r[0]) for r in rows)   # a NULL/NULL row is not $0: _amount refuses None
                 finally:
                     db.close()

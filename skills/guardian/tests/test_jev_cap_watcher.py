@@ -345,6 +345,148 @@ def test_default_ledgers_include_mission_control(tmp):
     assert "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite" in mod.LEDGERS, mod.LEDGERS
 
 
+# --- canonical spend ledger (RA-8116 / UNI-3074 W4) -------------------------------------------------
+SPEND_SCHEMA = ("CREATE TABLE calls (id INTEGER PRIMARY KEY, day TEXT NOT NULL, caller TEXT NOT NULL, "
+                "reserved_usd REAL NOT NULL, actual_usd REAL, input_tokens INTEGER, status TEXT NOT NULL, created_at TEXT NOT NULL)")
+
+
+def spend_ledger(path, rows):
+    """rows: (day, reserved, actual-or-None, status). Same schema as Pi-Dev-Ops jev_platform/spend.py."""
+    db = sqlite3.connect(path)
+    db.execute(SPEND_SCHEMA)
+    for day, reserved, actual, status in rows:
+        db.execute("INSERT INTO calls(day, caller, reserved_usd, actual_usd, status, created_at) VALUES (?,?,?,?,?,?)",
+                   (day, "test", reserved, actual, status, day + "T00:00:00+00:00"))
+    db.commit(); db.close()
+
+
+def load_default(tmp, spend=None, mc=None):
+    """Load the watcher with its DEFAULT ledger list: no JEV_WATCH_LEDGERS, spend ledger via JEV_SPEND_LEDGER."""
+    ops = os.path.join(tmp, "ops")
+    os.makedirs(ops, exist_ok=True)
+    if not os.path.exists(os.path.join(ops, "jobs.json")):
+        json.dump({"jobs": [], "updated": ""}, open(os.path.join(ops, "jobs.json"), "w"))
+    os.environ.pop("JEV_WATCH_LEDGERS", None)
+    os.environ.update({"HOME": os.path.join(tmp, "home"), "JEV_WATCH_OPS": ops,
+                       "JEV_WATCH_STATE": os.path.join(tmp, "state", "s.json"), "JEV_WATCH_CAP": "20",
+                       "JEV_WATCH_SQLITE_TIMEOUT": "0.2",
+                       "JEV_WATCH_MC_LEDGER": mc or os.path.join(tmp, "no-mc.sqlite")})
+    os.environ["JEV_SPEND_LEDGER"] = spend or os.path.join(tmp, "spend.sqlite")
+    _n[0] += 1
+    spec = importlib.util.spec_from_file_location("jev_cap_d%d" % _n[0], os.path.join(SCRIPTS, "jev-cap-watcher.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.telegram = fake_sender([])
+    return mod
+
+
+def _mc_ledger(path, rows):
+    """Mission Control shadow ledger: old table plus the nullable spend_id column PR #955 adds."""
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE calls (id INTEGER PRIMARY KEY, day TEXT NOT NULL, reserved_usd REAL NOT NULL, actual_usd REAL, "
+               "input_tokens INTEGER, status TEXT NOT NULL, created_at TEXT NOT NULL, spend_id INTEGER)")
+    for day, reserved, actual, spend_id in rows:
+        db.execute("INSERT INTO calls(day, reserved_usd, actual_usd, status, created_at, spend_id) VALUES (?,?,?,?,?,?)",
+                   (day, reserved, actual, "answered", day, spend_id))
+    db.commit(); db.close()
+
+
+def test_canonical_ledger_sums_answered_and_attempted_rows(tmp):
+    spend = os.path.join(tmp, "spend.sqlite")
+    mc = os.path.join(tmp, "mc.sqlite"); _mc_ledger(mc, [])
+    mod = load_default(tmp, spend=spend, mc=mc)
+    spend_ledger(spend, [(mod.DAY, 0.02, 0.01, "answered"), (mod.DAY, 0.0027, None, "attempted")])
+    total, bad = mod.spent_today()
+    assert bad == [], bad
+    assert abs(total - 0.0127) < 1e-9, total
+    mod.main()
+    assert rows(tmp) == {} and state(tmp)["last_spent"] == 0.0127 and state(tmp)["unknown"] == [], (rows(tmp), state(tmp))
+
+
+def test_canonical_ledger_missing_is_unknown(tmp):
+    mc = os.path.join(tmp, "mc.sqlite"); _mc_ledger(mc, [])
+    mod = load_default(tmp, mc=mc)
+    mod.main()
+    r = rows(tmp)
+    assert "W-TYPESAFE-CAP-UNKNOWN" in r and os.path.join(tmp, "spend.sqlite") in r["W-TYPESAFE-CAP-UNKNOWN"]["blocker"], r
+    assert "missing" in r["W-TYPESAFE-CAP-UNKNOWN"]["blocker"]
+
+
+def test_canonical_ledger_without_calls_table_is_unknown(tmp):
+    spend = os.path.join(tmp, "spend.sqlite")
+    db = sqlite3.connect(spend); db.execute("CREATE TABLE other (x INTEGER)"); db.commit(); db.close()
+    mc = os.path.join(tmp, "mc.sqlite"); _mc_ledger(mc, [])
+    mod = load_default(tmp, spend=spend, mc=mc)
+    mod.main()
+    assert "W-TYPESAFE-CAP-UNKNOWN" in rows(tmp) and spend in rows(tmp)["W-TYPESAFE-CAP-UNKNOWN"]["blocker"], rows(tmp)
+
+
+def test_canonical_ledger_excludes_other_days(tmp):
+    spend = os.path.join(tmp, "spend.sqlite")
+    mc = os.path.join(tmp, "mc.sqlite"); _mc_ledger(mc, [])
+    mod = load_default(tmp, spend=spend, mc=mc)
+    spend_ledger(spend, [("2000-01-01", 5.0, 5.0, "answered"), (mod.DAY, 0.5, 0.25, "answered")])
+    total, bad = mod.spent_today()
+    assert bad == [] and abs(total - 0.25) < 1e-9, (total, bad)
+
+
+def test_canonical_ledger_bad_amounts_are_unknown(tmp):
+    # reserved_usd is NOT NULL in the real schema, so a bad amount needs a ledger with a loosened column; actual_usd can be anything.
+    for i, (reserved, actual) in enumerate(((1.0, float("inf")), (-1.0, None), (1.0, -2.0), (1.0, "x"))):
+        sub = os.path.join(tmp, "amt%d" % i); os.makedirs(sub)
+        spend = os.path.join(sub, "spend.sqlite")
+        mc = os.path.join(sub, "mc.sqlite"); _mc_ledger(mc, [])
+        mod = load_default(sub, spend=spend, mc=mc)
+        db = sqlite3.connect(spend); db.execute(SPEND_SCHEMA)
+        db.execute("INSERT INTO calls(day, caller, reserved_usd, actual_usd, status, created_at) VALUES (?,?,?,?,?,?)",
+                   (mod.DAY, "t", reserved, actual, "x", "x"))
+        db.commit(); db.close()
+        total, bad = mod.spent_today()
+        assert any(p == spend for p, _ in bad), (reserved, actual, bad)
+
+
+def test_default_ledgers_name_no_relint_path_and_never_open_one(tmp):
+    spend = os.path.join(tmp, "spend.sqlite")
+    mod = load_default(tmp, spend=spend)
+    spend_ledger(spend, [(mod.DAY, 0.1, 0.1, "answered")])
+    assert not any("relint" in p for p in mod.LEDGERS), mod.LEDGERS
+    touched = []
+    real_exists, real_connect = os.path.exists, sqlite3.connect
+    os.path.exists = lambda p, *a: (touched.append(str(p)), real_exists(p))[1]
+    sqlite3.connect = lambda p, *a, **k: (touched.append(str(p)), real_connect(p, *a, **k))[1]
+    try:
+        mod.spent_today()
+    finally:
+        os.path.exists, sqlite3.connect = real_exists, real_connect
+    assert touched and not any("relint" in p for p in touched), touched
+    os.environ.pop("JEV_SPEND_LEDGER")           # default path too: ~/.local/state/jev/spend.sqlite under HOME
+    os.environ.pop("JEV_WATCH_MC_LEDGER")
+    spec = importlib.util.spec_from_file_location("jev_cap_nr", os.path.join(SCRIPTS, "jev-cap-watcher.py"))
+    m2 = importlib.util.module_from_spec(spec); spec.loader.exec_module(m2)
+    assert os.path.join(tmp, "home", ".local/state/jev/spend.sqlite") in m2.LEDGERS, m2.LEDGERS
+    assert not any("relint" in p for p in m2.LEDGERS), m2.LEDGERS
+
+
+def test_mission_control_calls_mirrored_into_spend_ledger_count_once(tmp):
+    spend = os.path.join(tmp, "spend.sqlite"); mc = os.path.join(tmp, "mc.sqlite")
+    mod = load_default(tmp, spend=spend, mc=mc)
+    # canonical: one MC call (id 1, settled 0.01) and one other caller (id 2, 0.0027 attempted)
+    spend_ledger(spend, [(mod.DAY, 0.02, 0.01, "answered"), (mod.DAY, 0.0027, None, "attempted")])
+    # MC ledger: the mirrored copy of id 1 (spend_id=1), plus one call that never reached the canonical ledger (NULL)
+    _mc_ledger(mc, [(mod.DAY, 0.02, 0.01, 1), (mod.DAY, 0.5, 0.5, None)])
+    total, bad = mod.spent_today()
+    assert bad == [] and abs(total - (0.0127 + 0.5)) < 1e-9, (total, bad)
+
+
+def test_old_mission_control_ledger_without_spend_id_still_counts(tmp):
+    spend = os.path.join(tmp, "spend.sqlite"); mc = os.path.join(tmp, "mc.sqlite")
+    mod = load_default(tmp, spend=spend, mc=mc)
+    spend_ledger(spend, [(mod.DAY, 0.1, 0.1, "answered")])
+    sqlite_ledger(mc, mod.DAY, 0.4)              # no spend_id column: un-migrated, never UNKNOWN
+    total, bad = mod.spent_today()
+    assert bad == [] and abs(total - 0.5) < 1e-9, (total, bad)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     env, failed = dict(os.environ), 0

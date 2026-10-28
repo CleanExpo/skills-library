@@ -80,21 +80,57 @@ def grok_notes():
                 "Top and latest: %s\n" % (n, age, FENCE, " | ".join(dict.fromkeys(heads[:1] + heads[-2:]))))
     except Exception:
         return ""
-def context():
-    sk = open(OPS + "/SHARED-KNOWLEDGE.md", encoding="utf-8").read().splitlines()
-    head = "\n".join(sk[:45])
-    d = json.load(open(OPS + "/jobs.json"))
-    me = {"pc": "PC", "mini": "Mini", "macbook": "Mac"}.get(MACHINE.lower().split("-")[0], MACHINE)
+def founder_head(sk):
+    """Sections in the top 45 lines whose heading names Phill or a HARD RULE: founder rules ride along in full.
+    Everything else in SHARED-KNOWLEDGE is pulled on demand, not injected (RA-8118: context is a budget)."""
+    out, keep = [], False
+    for line in sk[:45]:
+        if line.startswith("#"):
+            keep = "HARD RULE" in line or "Phill" in line
+        if keep:
+            out.append(line)
+    return "\n".join(out)
+def me():
+    return {"pc": "PC", "mini": "Mini", "macbook": "Mac"}.get(MACHINE.lower().split("-")[0], MACHINE)
+def my_jobs(d):
     rows = []
     for j in d.get("jobs", []):
         st = j.get("status", "")
-        mine = (j.get("assigned_to") or "") in (me, "") or me.lower() in str(j.get("owner") or "").lower()
-        if st in ("doing", "todo", "open") and mine or (st == "doing" and j.get("claimed_by") == me):
-            rows.append("- [%s] %s (%s, owner=%s, claimed_by=%s)" % (j.get("id"), (j.get("title") or "")[:90], st, j.get("owner") or j.get("assigned_to"), j.get("claimed_by")))
+        # 28/10 DR4: a blank assigned_to used to count as mine, so every session got every lane's jobs.
+        mine = (j.get("assigned_to") or "") == me() or me().lower() in str(j.get("owner") or "").lower()
+        if st in ("doing", "todo", "open") and mine or (st == "doing" and j.get("claimed_by") == me()):
+            rows.append(j)
+    return rows
+def board():
+    """`sot_hook.py board`: one line per open/claimed job for this machine (what start used to inject)."""
+    rows = "\n".join("- [%s] %s (%s, owner=%s, claimed_by=%s)" % (j.get("id"), (j.get("title") or "")[:90], j.get("status"),
+                     j.get("owner") or j.get("assigned_to"), j.get("claimed_by"))
+                     for j in my_jobs(json.load(open(OPS + "/jobs.json"))))
+    return rows or "- none"
+def show(jid):
+    """`sot_hook.py show <id>`: the full card for one job, pulled when the session works it."""
+    for j in json.load(open(OPS + "/jobs.json")).get("jobs", []):
+        if j.get("id") == jid:
+            return json.dumps(j, indent=1, ensure_ascii=False)
+    return "no job %s on %s/jobs.json" % (re.sub(r"[^A-Za-z0-9._-]", "", jid)[:40], OPS)
+def context():
+    sk = open(OPS + "/SHARED-KNOWLEDGE.md", encoding="utf-8").read().splitlines()
+    rows = my_jobs(json.load(open(OPS + "/jobs.json")))
+    # A job id is agent-written and this line sits before FENCE: keep only id characters, never text or newlines.
+    claimed = [re.sub(r"[^A-Za-z0-9._-]", "", str(j.get("id")))[:40] for j in rows
+               if j.get("status") == "doing" and j.get("claimed_by") == me()]
+    counts = ", ".join("%d %s" % (sum(j.get("status") == s for j in rows), s) for s in ("open", "todo", "doing"))
+    pull = "python3 ~/.local/bin/sot_hook.py"
     return ("SOURCE OF TRUTH (%s/%s). Board: %s/jobs.json. Learnings: %s/SHARED-KNOWLEDGE.md.\n"
             "Rule: read board first, claim a job (status doing + claimed_by) before work, hand off by writing result + a line 'LESSON: <text>' in your final message "
             "(a lesson is held until Phill approves it).\n"
-            "Open/claimed jobs for %s:\n%s\n%s--- SHARED-KNOWLEDGE (top) ---\n%s%s" % (MACHINE, TOOL, OPS, OPS, me, "\n".join(rows[:15]) or "- none", grok_notes(), FENCE, head))
+            "Board for %s: %s. Pull, don't carry: `%s board` lists them, `%s show <id>` prints one card "
+            "(off the Mini: `ssh %s %s show <id>`). Update the card, not the transcript.\n"
+            # Claimed ids are agent-written, so they sit after FENCE with the rest of the advisory data.
+            "%s%sJob ids claimed here (agent-written): %s\n"
+            "--- SHARED-KNOWLEDGE founder rules (rest of the file: read on demand) ---\n%s"
+            % (MACHINE, TOOL, OPS, OPS, me(), counts, pull, pull, MINI, pull,
+               grok_notes(), FENCE, ", ".join(claimed) or "none", founder_head(sk)))
 def emit(ctx):
     if TOOL == "cursor": print(json.dumps({"additional_context": ctx}))
     else: print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
@@ -214,6 +250,11 @@ def ship(new):
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "ctx": print(context()); log("ctx-served"); return
+    if mode in ("board", "show"):   # pull on demand; off the Mini, run them there over ssh
+        # Everything a pull prints can carry agent-written text (titles, cards, an echoed id), so FENCE goes
+        # here, once, ahead of every branch, never inside one of them.
+        print(FENCE + (board() if mode == "board" else show(sys.argv[2] if len(sys.argv) > 2 else "")))
+        return
     if mode == "ingest":
         # Review r3: the sender drops its spool on rc 0, so a staging write that failed must not exit 0.
         # Only the start/end hooks fail open; ingest answers the sender truthfully.

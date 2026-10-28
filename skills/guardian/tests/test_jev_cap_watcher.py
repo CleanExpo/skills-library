@@ -335,6 +335,16 @@ def test_telegram_ok_true_is_sent(tmp):
     assert state(tmp)["sent"] == [80], state(tmp)
 
 
+def test_default_ledgers_include_mission_control(tmp):
+    # The installed copy carried this ledger while the library did not, so a reinstall dropped it.
+    os.environ.pop("JEV_WATCH_LEDGERS", None)
+    os.environ["HOME"] = os.path.join(tmp, "home")
+    spec = importlib.util.spec_from_file_location("jev_cap_default", os.path.join(SCRIPTS, "jev-cap-watcher.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite" in mod.LEDGERS, mod.LEDGERS
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     env, failed = dict(os.environ), 0

@@ -15,7 +15,9 @@ REPO = os.path.expanduser("~/relint/pdo")
 CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
 LEDGERS = os.environ.get("JEV_WATCH_LEDGERS", ":".join([
     f"{REPO}/.harness/skill-router-ledger.sqlite", f"{REPO}/.harness/jev-shadow-ledger.sqlite",
-    f"{REPO}/.harness/jev-spend.json"])).split(":")
+    f"{REPO}/.harness/jev-spend.json",
+    # Mission Control Jev runner ledger (Phill 28/10/2026; runner worktree code/pdo-jev-runner)
+    "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite"])).split(":")
 OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
 STATE = os.environ.get("JEV_WATCH_STATE", os.path.expanduser("~/.local/state/jev-cap-watcher.json"))
 DRY = os.environ.get("JEV_WATCH_DRY") == "1"

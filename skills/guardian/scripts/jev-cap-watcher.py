@@ -17,9 +17,12 @@ def _ledger(var, default):
     (UNKNOWN), never skipped and never silently replaced by the default."""
     raw = os.environ.get(var)
     return os.path.expanduser(default) if raw is None else _usable(var, raw)
+class Rejected(str):
+    """An override that names no usable ledger. It is a label for the UNKNOWN blocker, never a filesystem path:
+    spent_today reports it without touching the disk, so a file that happens to share its name is never read."""
 def _usable(var, raw):
     path = os.path.expanduser(raw)
-    return path if raw.strip() and os.path.isabs(path) else f"{var}-unusable[{raw}]"
+    return path if raw.strip() and os.path.isabs(path) else Rejected(f"{var}-unusable[{raw}]")
 def _ledgers(defaults):
     """JEV_WATCH_LEDGERS (colon list) replaces the defaults. Every item, including an empty list or an empty item
     between colons, goes through the same rule, so a required ledger is never dropped from the list."""
@@ -52,6 +55,8 @@ def spent_today():
     """Returns (total_of_readable_ledgers, [(path, reason)] for every ledger that could not be read)."""
     total, bad = 0.0, []
     for p in LEDGERS:
+        if isinstance(p, Rejected) or not os.path.isabs(p):   # checked before any filesystem access
+            bad.append((str(p), "unusable override, not read")); continue
         if not os.path.exists(p):
             bad.append((p, "missing")); continue
         try:

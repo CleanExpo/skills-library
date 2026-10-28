@@ -464,6 +464,42 @@ def test_blank_or_relative_ledger_list_items_keep_unknown_open(tmp):
     os.environ.pop("JEV_WATCH_LEDGERS", None)
 
 
+def test_rejected_overrides_never_read_a_file_named_like_them(tmp):
+    """A rejected override must not become a filename: plant a readable, empty ledger under every name the old
+    sentinel used (and under the raw relative value) in the working directory; UNKNOWN must stay open."""
+    spend = os.path.join(tmp, "spend.sqlite")
+    spend_ledger(spend, [])
+    corrupt = os.path.join(tmp, "mc-corrupt.sqlite")
+    open(corrupt, "w").write("not sqlite")
+    good_mc = os.path.join(tmp, "mc-good.sqlite"); _mc_ledger(good_mc, [])  # so only the rejected input can fail
+    cwd = os.getcwd()
+    os.chdir(tmp)
+    try:
+        cases = [("JEV_SPEND_LEDGER", ""), ("JEV_SPEND_LEDGER", "rel.sqlite"),
+                 ("JEV_WATCH_MC_LEDGER", ""), ("JEV_WATCH_MC_LEDGER", "rel.sqlite"),
+                 ("JEV_WATCH_LEDGERS", ""), ("JEV_WATCH_LEDGERS", "rel.sqlite")]
+        for var, raw in cases:
+            for name in ("%s-unusable[%s]" % (var, raw), raw):
+                if name and not os.path.exists(os.path.join(tmp, name)):
+                    spend_ledger(os.path.join(tmp, name), [])
+            load_default(tmp, spend=spend, mc=corrupt).main()   # opens UNKNOWN
+            assert "W-TYPESAFE-CAP-UNKNOWN" in rows(tmp), rows(tmp)
+            load_default(tmp, spend=spend, mc=good_mc)
+            os.environ[var] = raw
+            _n[0] += 1
+            spec = importlib.util.spec_from_file_location("jev_cap_s%d" % _n[0], os.path.join(SCRIPTS, "jev-cap-watcher.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.telegram = fake_sender([])
+            total, unreadable = mod.spent_today()
+            assert unreadable, (var, raw, total, mod.LEDGERS)
+            mod.main()
+            assert "W-TYPESAFE-CAP-UNKNOWN" in rows(tmp), (var, raw, rows(tmp))
+            os.environ.pop("JEV_WATCH_LEDGERS", None)
+    finally:
+        os.chdir(cwd)
+
+
 def test_canonical_ledger_excludes_other_days(tmp):
     spend = os.path.join(tmp, "spend.sqlite")
     mc = os.path.join(tmp, "mc.sqlite"); _mc_ledger(mc, [])

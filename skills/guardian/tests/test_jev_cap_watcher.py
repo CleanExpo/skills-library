@@ -668,7 +668,8 @@ def test_mission_control_calls_mirrored_into_spend_ledger_count_once(tmp):
 def test_mission_control_row_is_paired_only_by_a_call_id_in_todays_canonical_ledger(tmp):
     # review r1 (48aba1f6): an orphaned mirror read as a known $0. review r3 (d191f9cf): after a canonical reset, row
     # number, caller and reserve all repeat, so a different call was paired with an old mirror and $4 + $2 read as $4.
-    # canon rows: (day, reserved, actual, call_id); mc rows: (actual, spend_call_id). legacy: canonical has no call_id.
+    # canon rows: (day, reserved, actual, call_id[, caller]); mc rows: (actual, spend_call_id), reserved 18.
+    # legacy: canonical has no call_id.
     cases = (
         ("orphan call id, canonical empty", [], [(18.0, "A")], 18.0, False, False),
         ("call id of another day's row", [("2000-01-01", 18.0, 18.0, "A")], [(18.0, "A")], 18.0, False, False),
@@ -677,6 +678,9 @@ def test_mission_control_row_is_paired_only_by_a_call_id_in_todays_canonical_led
         ("reset, new call mirrored too", [(None, 18.0, 2.0, "B")], [(4.0, "A"), (1.0, "B")], 6.0, False, False),
         ("canonical written before call ids", [(None, 18.0, 18.0, None)], [(18.0, "A")], 36.0, False, True),
         ("canonical unreadable", None, [(18.0, "A")], 18.0, True, False),
+        # review r4 (be2b23f1): the id alone is not enough; caller and reserve must agree too, else both count
+        ("call id names a non-Mission-Control call", [(None, 18.0, 10.0, "A", "skill_router")], [(4.0, "A")], 14.0, False, False),
+        ("call id names a call with another reserve", [(None, 9.0, 10.0, "A")], [(4.0, "A")], 14.0, False, False),
     )
     for i, (name, canon, mc_rows, want, unknown, legacy) in enumerate(cases):
         sub = os.path.join(tmp, "mirror%d" % i); os.makedirs(sub)
@@ -685,7 +689,8 @@ def test_mission_control_row_is_paired_only_by_a_call_id_in_todays_canonical_led
         if canon is None:
             open(spend, "w").write("not sqlite")
         else:
-            spend_ledger(spend, [(d or mod.DAY, r, a, "answered", MC, cid) for d, r, a, cid in canon], legacy=legacy)
+            spend_ledger(spend, [(d or mod.DAY, r, a, "answered", (who or [MC])[0], cid) for d, r, a, cid, *who in canon],
+                         legacy=legacy)
         _mc_ledger(mc, [(mod.DAY, 18.0, a, link) for a, link in mc_rows])
         mod.main()
         assert abs(state(sub)["last_spent"] - want) < 1e-9, (name, state(sub))

@@ -33,6 +33,7 @@ CAP = float(os.environ.get("JEV_WATCH_CAP", "20"))
 # spend_call_id and is counted once, at the larger of the two amounts (see spent_today).
 MC_LEDGER = _ledger("JEV_WATCH_MC_LEDGER", "/Volumes/Mini Mini 2T Storage/ops/jev/mission-control-jev-ledger.sqlite")
 LEDGERS = [_ledger("JEV_SPEND_LEDGER", "~/.local/state/jev/spend.sqlite"), MC_LEDGER]
+MC_CALLER = "mission_control_jev_shadow"   # the caller Pi-Dev-Ops scripts/jev_shadow_support.py writes for these rows
 # Review r4 (28/10/2026): a one-item replacement list dropped both required ledgers and closed UNKNOWN. No list replaces them now.
 LIST_SET = "JEV_WATCH_LEDGERS" in os.environ
 OPS = os.environ.get("JEV_WATCH_OPS", "/Volumes/Mini Mini 2T Storage/ops")
@@ -63,7 +64,7 @@ def spent_today():
             bad.append((LEDGERS[1], "same file as the spend ledger, so the Mission Control ledger is not read")); ledgers = LEDGERS[:1]
     except OSError as e:
         bad.append((LEDGERS[1], f"cannot compare with the spend ledger: {type(e).__name__}")); ledgers = LEDGERS[:1]
-    canonical_ids = {}   # call_id -> amount for today's spend-ledger rows (read first); MC's spend_call_id names one
+    canonical_ids = {}   # call_id -> (amount, caller, reserve) for today's spend-ledger rows (read first); MC's spend_call_id names one
     for p in ledgers:
         if isinstance(p, Rejected) or not os.path.isabs(p):   # checked before any filesystem access
             bad.append((str(p), "unusable override, not read")); continue
@@ -86,20 +87,24 @@ def spent_today():
                 cols = {r[1] for r in db.execute("PRAGMA table_info(calls)")}
                 own = "call_id" if "call_id" in cols else "NULL"
                 link = "spend_call_id" if "spend_call_id" in cols else "NULL"
-                rows = db.execute(f"SELECT COALESCE(actual_usd, reserved_usd), {own}, {link} "
+                caller = "caller" if "caller" in cols else "NULL"
+                rows = db.execute(f"SELECT COALESCE(actual_usd, reserved_usd), {own}, {link}, {caller}, reserved_usd "
                                   "FROM calls WHERE day=?", (DAY,)).fetchall()
                 # Nothing from this ledger is kept until every row has passed, so an unreadable canonical ledger
                 # leaves no ids behind to discount Mission Control rows against spend that was never counted.
                 sub, seen, absorbed = 0.0, {}, set()
-                for a, cid, twin in rows:
+                for a, cid, twin, who, res in rows:
                     amt = _amount(a)   # refuses None
-                    if twin is not None and twin in canonical_ids and twin not in absorbed:
+                    pair = canonical_ids.get(twin) if twin is not None and twin not in absorbed else None
+                    # The id names the pair; the canonical row must also be a Mission Control call holding the same
+                    # reserve (review r4, be2b23f1). Contradictory metadata is not a pair, so the row counts in full.
+                    if pair is not None and pair[1] == MC_CALLER and pair[2] == res:
                         absorbed.add(twin)
-                        sub += max(0.0, amt - canonical_ids[twin])
+                        sub += max(0.0, amt - pair[0])
                     else:
                         sub += amt
                     if cid is not None:
-                        seen[cid] = amt
+                        seen[cid] = (amt, who, res)
                 total += sub
                 if p == ledgers[0]:
                     canonical_ids = seen

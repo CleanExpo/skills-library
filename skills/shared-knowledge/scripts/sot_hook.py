@@ -103,9 +103,10 @@ def my_jobs(d):
     return rows
 def board():
     """`sot_hook.py board`: one line per open/claimed job for this machine (what start used to inject)."""
-    return "\n".join("- [%s] %s (%s, owner=%s, claimed_by=%s)" % (j.get("id"), (j.get("title") or "")[:90], j.get("status"),
+    rows = "\n".join("- [%s] %s (%s, owner=%s, claimed_by=%s)" % (j.get("id"), (j.get("title") or "")[:90], j.get("status"),
                      j.get("owner") or j.get("assigned_to"), j.get("claimed_by"))
-                     for j in my_jobs(json.load(open(OPS + "/jobs.json")))) or "- none"
+                     for j in my_jobs(json.load(open(OPS + "/jobs.json"))))
+    return FENCE + (rows or "- none")   # titles and owners are agent-written
 def show(jid):
     """`sot_hook.py show <id>`: the full card for one job, pulled when the session works it."""
     for j in json.load(open(OPS + "/jobs.json")).get("jobs", []):

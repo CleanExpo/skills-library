@@ -196,6 +196,7 @@
     "obsidian-cli": "machine-local",
     "obsidian-markdown": "machine-local",
     "opus-adversary": "library",
+    "orchestrator": "library",
     "output-tournament": "library",
     "pantheon": "library",
     "parallel-delegate": "library",

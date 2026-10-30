@@ -261,6 +261,22 @@ def atomic_write(path, text):
         raise
 
 
+def _same(a, b):
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def unsafe_paths(cfg):
+    """Outputs that would land on a read-only input (same path, symlink or hard link)."""
+    outs = [os.path.join(cfg["state"], n) for n in ("MORNING.md", "orchestrator-runs.jsonl", "run.lock")]
+    outs.append(cfg["mirror"])
+    return [o for o in outs for i in (cfg["board"], cfg["needs_phill"]) if _same(o, i)]
+
+
 def write_page(cfg, text):
     os.makedirs(cfg["state"], exist_ok=True)
     atomic_write(os.path.join(cfg["state"], "MORNING.md"), text)
@@ -366,6 +382,9 @@ def run(cfg):
     row = {"ts": now_ts(), "run_id": uuid.uuid4().hex[:12], "ok": False, "skipped": None,
            "board_read": False, "jobs": None, "lanes": {}, "suggestions": 0, "stalls": 0,
            "idle": 0, "error": None}
+    if unsafe_paths(cfg):
+        row["error"] = "unsafe_paths"
+        return row
     try:
         _run(cfg, row)
     except BaseException as e:
@@ -381,6 +400,8 @@ def run(cfg):
 
 def deadman(cfg, now=None):
     """Returns OK, PAUSED or STALE; on STALE rewrites the page's first line in both locations."""
+    if unsafe_paths(cfg):
+        return "UNSAFE"
     now = time.time() if now is None else now
     rows = read_rows(cfg)
     if rows and rows[-1].get("skipped") in ("disabled", "hard_stop"):
@@ -418,6 +439,10 @@ def _alarm(signum, frame):
 
 def main(argv):
     cfg = config()
+    bad = unsafe_paths(cfg)
+    if bad:
+        sys.stderr.write("orchestrator: refusing, output would overwrite an input: %s\n" % ", ".join(bad))
+        return 2
     if argv[1:2] == ["--deadman"]:
         print(deadman(cfg))
         return 0

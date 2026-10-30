@@ -4,6 +4,7 @@ import os
 import plistlib
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.join(HERE, "..", "install", "install_orchestrator.py")
@@ -45,8 +46,9 @@ class TestInstall(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_inst(self, *extra, host="Phills-Mac-mini.local"):
-        return I.main(["--agents-dir", self.agents, "--state-dir", self.state, "--launchctl", self.stub,
-                       "--host", host] + list(extra))
+        with mock.patch.object(I.socket, "gethostname", return_value=host):
+            return I.main(["--agents-dir", self.agents, "--state-dir", self.state, "--launchctl", self.stub]
+                          + list(extra))
 
     def plists(self):
         out = {}
@@ -80,6 +82,14 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(self.run_inst(), 3)
         self.assertFalse(os.path.exists(os.path.join(self.agents, LABELS[0] + ".plist")))
         self.assertEqual(os.listdir(self.loaded), [])
+
+    def test_host_flag_cannot_claim_the_mini(self):
+        with mock.patch.object(I.socket, "gethostname", return_value="Phills-MacBook-Pro.local"):
+            rc = I.main(["--agents-dir", self.agents, "--state-dir", self.state, "--launchctl", self.stub,
+                         "--host", "Phills-Mac-mini.local"])
+        self.assertNotEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.agents))
+        self.assertFalse(os.path.exists(self.calls))
 
     def test_other_hosts_do_nothing(self):
         self.assertEqual(self.run_inst(host="Phills-MacBook-Pro.local"), 0)

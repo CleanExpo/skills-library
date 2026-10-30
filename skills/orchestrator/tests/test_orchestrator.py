@@ -144,6 +144,32 @@ class TestRun(Base):
         self.assertEqual(len(self.rows()), 1)
         self.assertIn("PAUSED by HARD_STOP", self.page())
 
+    def test_outputs_never_overwrite_the_inputs(self):
+        with open(self.cfg["needs_phill"], "w") as f:
+            f.write("- item\n")
+        state = self.cfg["state"]
+        os.makedirs(state)
+        alias = os.path.join(self.tmp.name, "board-alias.json")
+        os.symlink(self.cfg["board"], alias)
+        hard = os.path.join(self.tmp.name, "board-hard.json")
+        os.link(self.cfg["board"], hard)
+        cases = [("mirror", self.cfg["board"]), ("mirror", self.cfg["needs_phill"]), ("mirror", alias),
+                 ("mirror", hard),
+                 ("board", os.path.join(state, "MORNING.md")),
+                 ("needs_phill", os.path.join(state, "orchestrator-runs.jsonl"))]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                cfg = dict(self.cfg, **{key: value})
+                before = {p: self.raw(p) for p in (cfg["board"], cfg["needs_phill"]) if os.path.exists(p)}
+                logs = sorted(os.listdir(state))
+                row = O.run(cfg)
+                self.assertFalse(row["ok"])
+                self.assertEqual(row["error"], "unsafe_paths")
+                self.assertEqual(O.deadman(cfg), "UNSAFE")
+                for p, b in before.items():
+                    self.assertEqual(self.raw(p), b)
+                self.assertEqual(sorted(os.listdir(state)), logs)
+
     def test_disabled_marker_writes_row_and_banner(self):
         os.makedirs(self.cfg["state"])
         open(os.path.join(self.cfg["state"], "ORCHESTRATOR-DISABLED"), "w").close()

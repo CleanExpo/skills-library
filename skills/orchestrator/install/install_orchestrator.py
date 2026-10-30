@@ -7,7 +7,7 @@ Writes two plists to ~/Library/LaunchAgents and loads them in the GUI domain:
 Refuses while <state>/ORCHESTRATOR-DISABLED exists, so bootstrap.sh cannot undo an uninstall.
 On any other host it does nothing and exits 0.
 
-Usage: install_orchestrator.py [--uninstall] [--agents-dir D] [--state-dir D] [--launchctl PATH] [--host NAME]
+Usage: install_orchestrator.py [--uninstall] [--agents-dir D] [--state-dir D] [--launchctl PATH]
 """
 import os
 import plistlib
@@ -54,7 +54,10 @@ def main(argv):
     agents = arg(argv, "--agents-dir", os.path.join(HOME, "Library", "LaunchAgents"))
     state = arg(argv, "--state-dir", os.path.join(HOME, ".local", "state", "orchestrator"))
     launchctl = arg(argv, "--launchctl", "launchctl")
-    host = arg(argv, "--host", socket.gethostname()).lower()
+    if "--host" in argv:
+        print("install_orchestrator: --host is not supported; the host check always uses this machine's name")
+        return 2
+    host = socket.gethostname().lower()
     domain = "gui/%d" % os.getuid()
     marker = os.path.join(state, "ORCHESTRATOR-DISABLED")
 

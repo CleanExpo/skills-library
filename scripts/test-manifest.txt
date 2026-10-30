@@ -65,6 +65,8 @@ skip skills/guardian/tests/test_install_guardian.py     # macOS only: installs l
 run  skills/guardian/tests/test_jev_cap_watcher.py
 run  skills/guardian/tests/test_jobs_lock.py
 run  skills/gs-freeze/bin/test_check_freeze.py
+run  skills/orchestrator/tests/test_install.py
+run  skills/orchestrator/tests/test_orchestrator.py
 run  skills/forge/tests/test_scan.py
 run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py

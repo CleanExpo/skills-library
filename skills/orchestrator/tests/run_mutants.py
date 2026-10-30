@@ -37,6 +37,10 @@ MUTANTS = [
      "test_every_subprocess_argv_is_allow_listed"),
     ("watcher-exclusion-removed", '             and not str(j.get("id", "")).startswith("W-") and not j.get("filler_key")]',
      '             and not j.get("filler_key")]', "test_watcher_and_filler_jobs_are_not_suggested"),
+    ("hard-link-alias-allowed", "    try:\n        return os.path.samefile(a, b)", "    try:\n        return False",
+     "test_outputs_never_overwrite_the_inputs"),
+    ("run-path-guard-removed", '    if unsafe_paths(cfg):\n        row["error"] = "unsafe_paths"', '    if False:\n        row["error"] = "unsafe_paths"',
+     "test_outputs_never_overwrite_the_inputs"),
 ]
 
 

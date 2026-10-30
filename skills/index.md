@@ -11,10 +11,14 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 |---|---|
 | `git push` / `gh pr create\|ready\|merge` / opening or updating any PR | `pr-release-gate` (auto-merge threat, checks, conflicts: `merge-gate`) |
 | "quality checks failed" / "PR is unstable" / "green locally red in CI" / before any RestoreAssist push | `ci-quality-parity` |
+| before any mutation-capable project work · before claiming done, fixed, deployed or complete · "donectl" / Done contract | `done-harness` |
 | "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
+| start of ANY task on Phill's machines · "claim before work" / hand off with a result and a lesson | `source-of-truth` |
+| factual reports, inspection scopes, training, research · "verify this report" / source authentication before publishing | `trd-truth-research-deliver` |
 | "add a check" / "write a test for" / "gate this" / "guard against" — before the control exists | `control-design` |
 | "already failing" / "pre-existing" / "skipped" — reading a verdict you did not write · "nothing found" / "scanned clean" / "no matches" — what did the check look at | `control-readout` · `control-scope` |
 | "add it to the fixture" / "paste the token" / "so it still boots" — anything that names a credential | `credential-custody` |
+| names an external service, API, MCP connector or credential · "which credential" / "where does the key live" | `library` |
 | "is X ready to ship" / go-live / what's blocking launch · "ship the backlog" / "get X production ready" | `readiness-architect` · `gauntlet-ship` |
 | "/shipyard" / "run overnight" / "clear the shelf" / "finish these PRs" | `shipyard` |
 | "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |

@@ -3,9 +3,12 @@
 `docker rm -f` without `-v` skips the `--rm` auto-cleanup, so every postgres
 service left its ~86 MB data volume behind: 584 orphans, ~50 GB, on the MacBook.
 """
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -210,6 +213,68 @@ class FastScratchTests(unittest.TestCase):
         with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
             env = mirror.base_env(self.vol, ctx, {})
         self.assertEqual(Path(env["HOME"]).parent, self.vol / "hot" / "ci-mirror-tmp")
+
+
+# 30/10/2026: both of the Mini's external volumes stopped answering open() and stat().
+# Every release gate run on the Mini's GitHub runner then hung in scratch_root() until the
+# estate runner killed it at 900 s: eight pr-release-gate suites failed that way on
+# 02c17f27. A FIFO reproduces a volume whose open() never returns; the patched stat blocks
+# on it the way the dead volume's mount point did.
+HUNG_CHILD = r"""
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ci_mirror as mirror
+fifo = sys.argv[2]
+real_stat = os.stat
+def stat(p, *a, **kw):
+    if str(p).startswith(fifo):
+        open(fifo).close()  # blocks: nothing ever writes to the FIFO
+    return real_stat(p, *a, **kw)
+os.stat = stat
+mirror.os.path.ismount = lambda p: stat(p) and True
+mirror.VOLUME_PROBE_S = 2
+mirror.FAST_VOLUME = Path(fifo)
+mirror.STORAGE_UNIT = Path(fifo)
+print(sys.argv[3], repr(getattr(mirror, sys.argv[3])(*([{}] if sys.argv[3] == "scratch_root" else []),
+      **({"hostname": "Phills-Mac-mini"} if sys.argv[3] == "scratch_root" else {}))))
+"""
+
+
+class HungVolumeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="hung-vol-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fifo = self.tmp / "vol"
+        os.mkfifo(self.fifo)
+
+    def _run(self, fn: str) -> tuple[float, str]:
+        start = time.monotonic()
+        p = subprocess.Popen([sys.executable, "-c", HUNG_CHILD, str(SCRIPTS), str(self.fifo), fn],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True)
+        try:
+            out, err = p.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            self.fail(f"{fn} still blocked on a hung volume after 30 s")
+        self.assertEqual(p.returncode, 0, err)
+        return time.monotonic() - start, out.strip()
+
+    def test_a_hung_ssd_is_skipped_not_waited_on(self):
+        took, out = self._run("fast_scratch_root")
+        self.assertEqual(out, "fast_scratch_root None")
+        self.assertLess(took, 15)
+
+    def test_the_mini_uses_its_temp_dir_when_both_volumes_are_hung(self):
+        took, out = self._run("scratch_root")
+        self.assertEqual(out, "scratch_root None")
+        self.assertLess(took, 15)
+
+    def test_a_volume_that_answers_is_still_used(self):
+        self.assertTrue(mirror.volume_answers(self.tmp))
+        self.assertTrue(mirror.volume_answers(self.tmp / "absent"))  # absent answers fast
 
 
 if __name__ == "__main__":

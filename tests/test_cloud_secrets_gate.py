@@ -574,9 +574,13 @@ CASES = [
      {"command": f"cat {TOKEN_PLAIN}"}),
     (2, "a private key block", "Bash", {"command": f"cat {PEM}"}),
     # --- hooks audit 30/10/2026 ----------------------------------------------
-    (0, "sentence-case 'Docker on' in a heredoc is prose", "Bash",
+    # KNOWN, DELIBERATE OVER-BLOCK: prose that starts with a vendor name inside a heredoc
+    # is judged like code. Making heredoc bodies inert let a cat/tee heredoc carry a
+    # credential command (and write-then-run) past the gate, twice (review of 7c1a0b84).
+    # Write prose with the Write tool instead.
+    (2, "sentence-case vendor name in a heredoc is judged like code (known over-block)", "Bash",
      {"command": "cat > /tmp/x.md <<'EOF'\nDocker on the Mini runs the sandbox.\nEOF"}),
-    (0, "mid-sentence 'Docker' in a heredoc is prose", "Bash",
+    (2, "mid-sentence vendor name in a heredoc is judged like code (known over-block)", "Bash",
      {"command": "cat > /tmp/x.md <<'EOF'\nWe run Docker on the Mini.\nEOF"}),
     (2, "docker compose still blocks", "Bash", {"command": "docker compose up -d"}),
     (2, "docker exec inside bash -c still blocks", "Bash",
@@ -651,10 +655,26 @@ CASES = [
     (2, "xargs in capitals", "Bash", {"command": "echo x | Xargs Docker logs"}),
     (2, "a capitalised launcher after an argument verb", "Bash",
      {"command": "cp a Xargs docker logs c"}),
-    # prose inside a heredoc fed to cat is inert; a heredoc fed to a shell is not
-    (0, "prose heredoc fed to cat, capitalised vendor at line start", "Bash",
+    # heredoc bodies are never inert (round-2 review of 7c1a0b84)
+    (2, "cat heredoc carrying gh auth token", "Bash",
+     {"command": "cat <<'EOF'\ngh auth token\nEOF"}),
+    (2, "tee heredoc carrying gh auth token", "Bash",
+     {"command": "tee /tmp/x.sh <<'EOF'\ngh auth token\nEOF"}),
+    (2, "cat heredoc carrying a docker exec", "Bash",
+     {"command": "cat <<'EOF'\ndocker exec x env\nEOF"}),
+    (2, "cat heredoc with > redirect before the delimiter, then run", "Bash",
+     {"command": "cat > /tmp/r.sh <<'EOF'\ngh auth token\nEOF\nbash /tmp/r.sh"}),
+    (2, "cat heredoc with > redirect after the delimiter", "Bash",
+     {"command": "cat <<'EOF' > /tmp/r.sh\ngh auth token\nEOF"}),
+    (2, "cat heredoc with 2> redirect after the delimiter", "Bash",
+     {"command": "cat <<'EOF' 2> /tmp/e\ngh auth token\nEOF"}),
+    (2, "tee heredoc with > redirect after the delimiter", "Bash",
+     {"command": "tee /tmp/r.sh <<'EOF' > /dev/null\ngh auth token\nEOF"}),
+    (2, "capitalised vendor credential command in a cat heredoc", "Bash",
+     {"command": "cat <<'EOF'\nGh auth token\nEOF"}),
+    (2, "heredoc fed to cat with capitalised vendor names at line start", "Bash",
      {"command": "cat <<'EOF'\nDocker on the Mini\nAws is slow\nGh is fine\nEOF"}),
-    (0, "prose heredoc fed to tee with a file", "Bash",
+    (2, "heredoc fed to tee with a vendor name at line start", "Bash",
      {"command": "tee /tmp/x.md <<'EOF'\nDocker on the Mini\nEOF"}),
     (2, "heredoc fed to bash is code", "Bash",
      {"command": "bash <<'EOF'\nDocker exec x env\nEOF"}),

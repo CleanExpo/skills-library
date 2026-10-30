@@ -1166,42 +1166,14 @@ def bash_reason(command: str) -> str | None:
     return reason
 
 
-# A heredoc fed to cat or tee is text being written, not code being run, so its body is
-# prose to this gate ("Docker on the Mini" at the start of a line is a sentence). The
-# body stays judged when anything could run it: an unquoted delimiter whose body
-# substitutes a command, or a header that pipes, chains or substitutes. A heredoc fed
-# to a shell or interpreter is code and is never matched here.
-_INERT_HEREDOC = re.compile(
-    r"^\s*(?:cat|tee)\b(?:[^|;&<`()$]|\$(?!\())*<<-?\s*(['\"]?)(\w+)\1"
-    r"(?:[^|;&<`()$]|\$(?!\())*$", re.IGNORECASE)
-
-
-def _strip_inert_heredocs(command: str) -> str:
-    lines = command.split("\n")
-    out: list[str] = []
-    i = 0
-    while i < len(lines):
-        out.append(lines[i])
-        m = _INERT_HEREDOC.match(lines[i])
-        i += 1
-        if not m:
-            continue
-        j = i
-        while j < len(lines) and lines[j].strip() != m.group(2):
-            j += 1
-        if j >= len(lines):
-            continue  # unterminated: judge everything
-        body = lines[i:j]
-        if not m.group(1) and any("$(" in b or "`" in b for b in body):
-            continue  # unquoted delimiter: the body is expanded, so it can run a command
-        i = j
-    return "\n".join(out)
-
-
+# Heredoc bodies are judged exactly like any other command text. Making a cat/tee body
+# inert was tried and reverted: it let a credential command (and write-then-run) through
+# the gate, and every redirect form after the delimiter had to be chased. Known,
+# deliberate over-block: prose that begins a heredoc line with a vendor name ("Docker on
+# the Mini") is refused. Write prose with the Write tool instead.
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
-    command = _strip_inert_heredocs(command)
     bases = cd_targets(command)
     segments = _segments(command)
     if not segments:

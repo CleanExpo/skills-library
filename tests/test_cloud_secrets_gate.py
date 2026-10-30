@@ -99,6 +99,32 @@ with open(HUGE, "w") as fh:
     fh.seek(65 * 1024 * 1024)
     fh.write(LIVE)
 
+
+# Gaps found by the 30/10/2026 hooks audit. A runnable script whose source carries a
+# bare public URL under a `_URL` key (independent_review.py does) was refused as a
+# credential store. A URL with userinfo or a query string still is one.
+PUBLIC_URL_SRC = os.path.join(TMP, "public_url_script.py")
+open(PUBLIC_URL_SRC, "w").write(
+    'env = {\n    "ANTHROPIC_BASE_URL": "https://api.minimax.io/anthropic",\n'
+    '    "OTHER_URL": "https://example.com:8443/some/path-1",\n}\n')
+# Fixture text is assembled from pieces so this file, which the Read tool must be able to
+# open, never itself contains a JSON-shaped line with a password inside a URL.
+def _url_fixture(name, key, url):
+    path = os.path.join(TMP, name)
+    open(path, "w").write("env = {" + '"' + key + '": ' + '"' + url + '"}\n')
+    return path
+
+
+USERINFO_URL_SRC = _url_fixture(
+    "userinfo_url_script.py", "DATABASE" + "_URL",
+    "postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app")
+QUERY_URL_SRC = _url_fixture(
+    "query_url_script.py", "WEBHOOK" + "_URL",
+    "https://hooks.prodhost.net/in?key=" + "Zk9QmWvNxYpLrTs")
+HTTPS_USERINFO_SRC = _url_fixture(
+    "https_userinfo_script.py", "API" + "_URL",
+    "https://admin:Zk9QmWvNxYpLrTs@api.prodhost.net/v1")
+
 CASES = [
     # (expect, label, tool, tool_input)
     # --- review round 1d17806 -------------------------------------------------
@@ -531,6 +557,62 @@ CASES = [
     (2, "a vendor token bound to an ordinary variable name", "Bash",
      {"command": f"cat {TOKEN_PLAIN}"}),
     (2, "a private key block", "Bash", {"command": f"cat {PEM}"}),
+    # --- hooks audit 30/10/2026 ----------------------------------------------
+    (0, "sentence-case 'Docker on' in a heredoc is prose", "Bash",
+     {"command": "cat > /tmp/x.md <<'EOF'\nDocker on the Mini runs the sandbox.\nEOF"}),
+    (0, "mid-sentence 'Docker' in a heredoc is prose", "Bash",
+     {"command": "cat > /tmp/x.md <<'EOF'\nWe run Docker on the Mini.\nEOF"}),
+    (2, "docker compose still blocks", "Bash", {"command": "docker compose up -d"}),
+    (2, "docker exec inside bash -c still blocks", "Bash",
+     {"command": "bash -c 'docker exec x env'"}),
+    (2, "cat .env still blocks", "Bash", {"command": f"cat {PROJ}/.env"}),
+    (2, "gh secret list still blocks", "Bash", {"command": "gh secret list"}),
+    (0, "script with a bare public URL under a _URL key", "Bash",
+     {"command": f"python3 {PUBLIC_URL_SRC}"}),
+    (2, "script with a DSN carrying a password under a _URL key", "Bash",
+     {"command": f"python3 {USERINFO_URL_SRC}"}),
+    (2, "script with an https URL carrying a query key", "Bash",
+     {"command": f"python3 {QUERY_URL_SRC}"}),
+    (2, "script with an https URL carrying user:password@", "Bash",
+     {"command": f"python3 {HTTPS_USERINFO_SRC}"}),
+    (2, "bare env dumps the environment", "Bash", {"command": "env"}),
+    (2, "env piped to grep", "Bash", {"command": "env | grep -i token"}),
+    (2, "bare printenv", "Bash", {"command": "printenv"}),
+    (2, "printenv of a token", "Bash", {"command": "printenv GITHUB_TOKEN"}),
+    (2, "export -p", "Bash", {"command": "export -p"}),
+    (2, "bare export", "Bash", {"command": "export"}),
+    (2, "declare -x", "Bash", {"command": "declare -x"}),
+    (2, "set with no arguments", "Bash", {"command": "set"}),
+    (2, "set piped", "Bash", {"command": "set | grep KEY"}),
+    (2, "echo of a token variable", "Bash", {"command": "echo $GITHUB_TOKEN"}),
+    (2, "echo of a braced token variable", "Bash", {"command": "echo \"${ANTHROPIC_API_KEY}\""}),
+    (2, "printf of a secret variable", "Bash", {"command": "printf '%s' \"$DB_PASSWORD\""}),
+    (2, "sudo env", "Bash", {"command": "sudo env"}),
+    (2, "bash -c env", "Bash", {"command": "bash -c env"}),
+    (2, "python -c print(os.environ)", "Bash",
+     {"command": "python3 -c 'import os; print(os.environ)'"}),
+    (2, "python -c dict(os.environ)", "Bash",
+     {"command": "python3 -c 'import os,json; print(json.dumps(dict(os.environ)))'"}),
+    (2, "python -c os.environ.items()", "Bash",
+     {"command": "python3 -c 'import os; [print(k,v) for k,v in os.environ.items()]'"}),
+    (2, "python -c printing one token", "Bash",
+     {"command": "python3 -c 'import os; print(os.environ[\"GITHUB_TOKEN\"])'"}),
+    (2, "node -e process.env", "Bash",
+     {"command": "node -e 'console.log(process.env)'"}),
+    (0, "export FOO=bar", "Bash", {"command": "export FOO=bar"}),
+    (0, "set -euo pipefail", "Bash", {"command": "set -euo pipefail"}),
+    (0, "env -i HOME=x cmd", "Bash", {"command": "env -i HOME=/tmp ls /tmp"}),
+    (0, "env -C dir cmd", "Bash", {"command": "env -C /tmp ls"}),
+    (0, "env FOO=1 cmd", "Bash", {"command": "env FOO=1 ls"}),
+    (0, "echo $HOME", "Bash", {"command": "echo $HOME"}),
+    (0, "echo $PATH", "Bash", {"command": "echo $PATH"}),
+    (0, "echo token presence only", "Bash",
+     {"command": "echo \"${GITHUB_TOKEN:+set}\""}),
+    (0, "printenv HOME", "Bash", {"command": "printenv HOME"}),
+    (0, "python -c reading a harmless variable", "Bash",
+     {"command": "python3 -c 'import os; print(os.environ.get(\"HOME\"))'"}),
+    (0, "python -c setting a variable", "Bash",
+     {"command": "python3 -c 'import os; os.environ[\"FOO\"]=\"1\"; print(1)'"}),
     # --- the gate's own failure mode ---------------------------------------
     (2, "a malformed payload", None, None),
     (2, "a payload that is a list, not an object", "__LIST__", None),

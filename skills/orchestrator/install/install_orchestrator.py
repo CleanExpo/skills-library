@@ -30,8 +30,9 @@ def plist_bytes(label, extra, interval, state):
         "StartInterval": interval,
         "RunAtLoad": True,
         "ProcessType": "Background",
-        "StandardOutPath": os.path.join(state, label + ".log"),
-        "StandardErrorPath": os.path.join(state, label + ".log"),
+        # launchd opens these before Python's path guard runs, so they never name a file.
+        "StandardOutPath": "/dev/null",
+        "StandardErrorPath": "/dev/null",
     })
 
 

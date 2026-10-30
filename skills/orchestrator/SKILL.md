@@ -12,6 +12,8 @@ No model, no paid API, stdlib Python under `/usr/bin/python3`. Read-only: it nev
 | `com.unite.orchestrator` → `scripts/orchestrator.py` | every 1800 s | reads the board, checks lane logins, suggests owners for the top 5 unowned jobs, lists stalled `doing` jobs and tmux sessions idle over 6 h, reads NEEDS-PHILL.md | `~/.local/state/orchestrator/MORNING.md` (mirrored to `ops/MORNING.md` only when the volume is mounted) and one row per run in `orchestrator-runs.jsonl` |
 | `com.unite.orchestrator-deadman` → `orchestrator.py --deadman` | every 900 s | no `ok:true` row in 75 min and not paused → first page line becomes `ORCHESTRATOR STALE` | the same page files |
 
+A run gives up after 180 s (row `error: deadline`) and the deadman after 60 s (prints `TIMEOUT`), so a hung external drive cannot pile up stuck jobs. launchd output goes to `/dev/null`; the run rows are the record.
+
 Lane states mean only what the check proved: `LOGGED_IN`, `NOT_LOGGED_IN`, `UNREACHABLE`, `UNKNOWN`, each with a fixed reason (`keychain_locked`, `api_key_mode`, `timeout`, ...). Logged in is not the same as having quota left.
 
 ## Stop, start, undo

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from unittest import mock
@@ -338,6 +339,53 @@ class TestDeadman(Base):
         self._row(2 * 3600)
         self.assertEqual(O.deadman(self.cfg), "STALE")
         self.assertTrue(self.page().startswith("ORCHESTRATOR STALE"))
+
+    def test_deadman_gives_up_on_a_hung_mirror(self):
+        # A FIFO blocks open() the way the Mini's hung external drive does (30/10/2026).
+        self._row(2 * 3600)
+        os.mkfifo(self.cfg["mirror"])
+        mock.patch.object(O, "config", return_value=self.cfg).start()
+        mock.patch.object(O, "DEADMAN_DEADLINE_S", 1).start()
+
+        def release():
+            try:
+                os.close(os.open(self.cfg["mirror"], os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+
+        timer = threading.Timer(8, release)
+        timer.start()
+        start = time.time()
+        try:
+            rc = O.main(["orchestrator.py", "--deadman"])
+        finally:
+            timer.cancel()
+        self.assertLess(time.time() - start, 5)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(self.page().startswith("ORCHESTRATOR STALE"))
+
+    def test_run_gives_up_on_a_hung_board(self):
+        os.remove(self.cfg["board"])
+        os.mkfifo(self.cfg["board"])
+        mock.patch.object(O, "config", return_value=self.cfg).start()
+        mock.patch.object(O, "RUN_DEADLINE_S", 1).start()
+
+        def release():
+            try:
+                os.close(os.open(self.cfg["board"], os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+
+        timer = threading.Timer(8, release)
+        timer.start()
+        start = time.time()
+        try:
+            O.main(["orchestrator.py"])
+        finally:
+            timer.cancel()
+        self.assertLess(time.time() - start, 5)
+        with open(os.path.join(self.cfg["state"], "orchestrator-runs.jsonl")) as f:
+            self.assertEqual(json.loads(f.read().splitlines()[-1])["error"], "deadline")
 
     def test_deadman_quiet_on_fresh_log(self):
         self._row(600)

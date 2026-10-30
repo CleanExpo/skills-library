@@ -67,6 +67,13 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(p["StartInterval"], 900)
         self.assertEqual(plistlib.loads(first["com.unite.orchestrator"])["StartInterval"], 1800)
 
+    def test_launchd_never_opens_a_log_path(self):
+        self.assertEqual(self.run_inst(), 0)
+        for label, raw in self.plists().items():
+            p = plistlib.loads(raw)
+            for key in ("StandardOutPath", "StandardErrorPath"):
+                self.assertEqual(p.get(key), "/dev/null", "%s %s" % (label, key))
+
     def test_uninstall_removes_plists_and_writes_marker(self):
         self.run_inst()
         self.assertEqual(self.run_inst("--uninstall"), 0)

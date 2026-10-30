@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 
 HOME = os.path.expanduser("~")
 RUN_DEADLINE_S = 180
+DEADMAN_DEADLINE_S = 60
 PROBE_TIMEOUT_S = 10
 PROBES_TOTAL_S = 30
 STALE_AFTER_S = 75 * 60
@@ -389,8 +390,8 @@ def run(cfg):
         _run(cfg, row)
     except BaseException as e:
         row["ok"] = False
-        row["error"] = "crash: %s" % type(e).__name__
-        if not isinstance(e, Exception):
+        row["error"] = "deadline" if isinstance(e, Deadline) else "crash: %s" % type(e).__name__
+        if not isinstance(e, (Exception, Deadline)):
             raise
     finally:
         row["duration_s"] = round(time.time() - start, 2)
@@ -433,8 +434,12 @@ def deadman(cfg, now=None):
     return "STALE"
 
 
+class Deadline(BaseException):
+    """Raised by SIGALRM. Not an OSError or Exception, so no ordinary handler can swallow it."""
+
+
 def _alarm(signum, frame):
-    raise TimeoutError("run deadline")
+    raise Deadline("deadline")
 
 
 def main(argv):
@@ -443,10 +448,17 @@ def main(argv):
     if bad:
         sys.stderr.write("orchestrator: refusing, output would overwrite an input: %s\n" % ", ".join(bad))
         return 2
-    if argv[1:2] == ["--deadman"]:
-        print(deadman(cfg))
-        return 0
     signal.signal(signal.SIGALRM, _alarm)
+    if argv[1:2] == ["--deadman"]:
+        signal.alarm(DEADMAN_DEADLINE_S)
+        try:
+            print(deadman(cfg))
+        except Deadline:
+            print("TIMEOUT: a page write did not finish in %ds" % DEADMAN_DEADLINE_S)
+            return 1
+        finally:
+            signal.alarm(0)
+        return 0
     signal.alarm(RUN_DEADLINE_S)
     row = run(cfg)
     signal.alarm(0)

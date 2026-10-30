@@ -616,6 +616,196 @@ def _shell_text_pushes(tokens: list[str]) -> bool:
     return any(" " in token and is_push_invocation(token) for token in tokens[1:])
 
 
+# --- wrappers, paths and inline aliases (UNI-3103) -----------------------------------------
+# Release detection used to key on the literal first word being exactly `git` / `gh`, so
+# `env bash -c "git push"`, `/usr/bin/git push`, `sudo git push`, `git -c alias.x=push x` and
+# `gh api -X PUT .../merge` all slipped through. normalise_segment() reduces one simple command
+# to the command the shell will really run (assignments and wrappers stripped, path reduced to
+# its basename, `sh -c STRING` expanded), and the hook classifies THAT.
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# wrapper -> options that consume the NEXT token as their value
+_WRAPPER_VALUE_FLAGS = {
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "command": set(),
+    "builtin": set(),
+    "exec": {"-a"},
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
+             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type"},
+    "nice": {"-n", "--adjustment"},
+    "nohup": set(),
+    "time": {"-o", "-f", "--output", "--format"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-l", "-i",
+              "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter",
+              "--arg-file", "--replace", "--eof"},
+}
+_INTERPRETER_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_MAX_NORMALISE_DEPTH = 6
+
+
+def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
+    """Remove ONE leading wrapper or assignment run. Returns (tokens, changed, lookup_only)."""
+    if not tokens:
+        return tokens, False, False
+    index = 0
+    while index < len(tokens) and _ASSIGNMENT.match(tokens[index]):
+        index += 1
+    if index:
+        return tokens[index:], True, False
+    name = os.path.basename(tokens[0])
+    if name not in _WRAPPER_VALUE_FLAGS:
+        return tokens, False, False
+    value_flags = _WRAPPER_VALUE_FLAGS[name]
+    rest = tokens[1:]
+    position = 0
+    while position < len(rest):
+        token = rest[position]
+        if token == "--":
+            position += 1
+            break
+        if name == "env" and _ASSIGNMENT.match(token):
+            position += 1
+            continue
+        if name == "env" and token in ("-S", "--split-string") and position + 1 < len(rest):
+            try:
+                return shlex.split(rest[position + 1]) + rest[position + 2:], True, False
+            except ValueError:
+                return [], True, False
+        if token.startswith("-") and len(token) > 1:
+            if name == "command" and re.fullmatch(r"-[A-Za-z]*[vV][A-Za-z]*", token):
+                return [], True, True  # `command -v git` only looks the name up
+            flag = token.split("=", 1)[0]
+            position += 2 if flag in value_flags and "=" not in token else 1
+            continue
+        break
+    rest = rest[position:]
+    if name == "timeout" and rest:
+        rest = rest[1:]  # the DURATION operand
+    return rest, True, False
+
+
+def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]], bool]:
+    """The command(s) this segment really runs, and whether anything was rewritten."""
+    changed = False
+    while True:
+        stripped, did, lookup = _strip_wrapper(tokens)
+        if not did:
+            break
+        changed = True
+        tokens = stripped
+        if lookup or not tokens:
+            return [], True
+    if tokens and "/" in tokens[0]:
+        base = os.path.basename(tokens[0])
+        if base in ("git", "gh") or base in _INTERPRETER_SHELLS or base in _WRAPPER_VALUE_FLAGS:
+            tokens = [base] + tokens[1:]
+            changed = True
+            if base in _WRAPPER_VALUE_FLAGS:
+                return normalise_segment(tokens, depth)
+    if tokens and depth < _MAX_NORMALISE_DEPTH:
+        name = os.path.basename(tokens[0])
+        text = None
+        if name in _INTERPRETER_SHELLS:
+            for position, token in enumerate(tokens[1:], start=1):
+                if not token.startswith(("-", "+")):
+                    break
+                if token.startswith("-") and not token.startswith("--") and "c" in token[1:]:
+                    if position + 1 < len(tokens):
+                        text = tokens[position + 1]
+                    break
+        elif name == "eval" and len(tokens) > 1:
+            text = " ".join(tokens[1:])
+        if text is not None:
+            inner = shell_segments(text)
+            if inner:
+                out: list[list[str]] = []
+                for segment in inner:
+                    expanded, _ = normalise_segment(segment, depth + 1)
+                    out.extend(expanded)
+                return out, True
+    return ([tokens] if tokens else []), changed
+
+
+def normalised_command(command: str) -> str:
+    """The command rewritten to what the shell runs; unchanged text when nothing was hidden."""
+    segments = shell_segments(command)
+    if not segments:
+        return command
+    out: list[list[str]] = []
+    changed = False
+    for segment in segments:
+        expanded, did = normalise_segment(segment)
+        out.extend(expanded)
+        changed = changed or did
+    if not changed:
+        return command
+    return " ; ".join(shlex.join(segment) for segment in out) or "true"
+
+
+_GH_API_VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field",
+                       "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p",
+                       "--preview"}
+_GH_API_FIELD_FLAGS = {"-f", "--raw-field", "-F", "--field", "--input"}
+_PR_MUTATIONS = re.compile(
+    r"mergePullRequest|createPullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge",
+    re.I)
+
+
+def hidden_release_reason(command: str) -> str | None:
+    """Why a command that is not literally `git push` / `gh pr ...` must still be refused.
+
+    Refuses on possibility, not proof: an inline git alias definition, a gh command alias, or a
+    gh api write against pull requests may be a release the classifier cannot see into.
+    """
+    for tokens in shell_segments(command):
+        env_assignments: list[str] = []
+        while True:
+            stripped, did, _ = _strip_wrapper(tokens)
+            if not did:
+                break
+            env_assignments += [t for t in tokens[:len(tokens) - len(stripped)] if _ASSIGNMENT.match(t)]
+            tokens = stripped
+        if not tokens:
+            continue
+        name = os.path.basename(tokens[0])
+        rest = tokens[1:]
+        if name == "git":
+            if any(a.startswith("GIT_CONFIG") for a in env_assignments):
+                return "git configuration injected through the environment"
+            if any(t.startswith(("alias.", "--config-env=alias.")) for t in rest):
+                return "git alias definitions can hide a push"
+        elif name == "gh":
+            if rest[:1] == ["alias"] and rest[1:2] and rest[1] in ("set", "import"):
+                return "gh command shortcuts can hide a PR release"
+            if rest[:1] == ["api"]:
+                method, has_fields, endpoint, position = None, False, None, 1
+                while position < len(rest):
+                    token = rest[position]
+                    flag = token.split("=", 1)[0]
+                    if flag in ("-X", "--method"):
+                        method = token.split("=", 1)[1] if "=" in token else (
+                            rest[position + 1] if position + 1 < len(rest) else "")
+                    elif token.startswith("-X") and len(token) > 2:
+                        method = token[2:]
+                    if flag in _GH_API_FIELD_FLAGS:
+                        has_fields = True
+                    if token.startswith("-"):
+                        position += 2 if flag in _GH_API_VALUE_FLAGS and "=" not in token else 1
+                        continue
+                    if endpoint is None:
+                        endpoint = token
+                    position += 1
+                method = (method or ("POST" if has_fields else "GET")).upper()
+                path = (endpoint or "").split("?", 1)[0].rstrip("/")
+                if _PR_MUTATIONS.search(" ".join(rest)):
+                    return "gh api PR mutation"
+                if path.endswith("/merge") or (
+                        re.search(r"/pulls(?:/|$)", path) and method in ("POST", "PUT", "PATCH", "DELETE")):
+                    return "gh api writes to a pull request"
+    return None
+
+
 def is_branch_deletion_only(command: str) -> bool:
     """True only for `git push <remote> --delete <branch>...` forms that cannot publish.
 
@@ -1800,6 +1990,10 @@ def hook() -> int:
     ):
         log_human_override(command)
         return 0
+    reason = hidden_release_reason(command) or hidden_release_reason(normalised_command(command))
+    if reason:
+        sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
+        return 2
     visible = inert_text_removed(command)
     if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
@@ -1807,6 +2001,8 @@ def hook() -> int:
     if substitution_near_git(command):
         sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
         return 2
+    typed_command, command = command, normalised_command(command)
+    visible = inert_text_removed(command)
     git_run, deq = invokes(command, "git"), dequoted_text(command)
     if git_run and (NO_VERIFY.search(command) or NO_VERIFY.search(deq)):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
@@ -1834,12 +2030,14 @@ def hook() -> int:
     if not is_push and not has_gh_release:
         return 0
     if has_gh_release and (
-        GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command) or os.environ.get("GH_REPO")
+        GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
+        or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
     ):
         sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
         return 2
     if is_push and (
-        GIT_TARGET_OVERRIDE.search(command) or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")
+        GIT_TARGET_OVERRIDE.search(command) or GIT_TARGET_OVERRIDE.search(typed_command)
+        or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")
     ):
         sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
         return 2

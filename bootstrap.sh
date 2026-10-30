@@ -89,6 +89,14 @@ if [ -f "$DEST/skills/keep-working/install/install_keep_working.py" ]; then
     echo "note: keep-working hook install skipped (see message above)"
 fi
 
+# Orchestrator v1 (30/10/2026): read-only morning page on the Mac Mini. The installer acts only on
+# a host named Phills-Mac-mini* and refuses while ~/.local/state/orchestrator/ORCHESTRATOR-DISABLED
+# exists, so an uninstall stays uninstalled.
+if [ -f "$DEST/skills/orchestrator/install/install_orchestrator.py" ]; then
+  python3 "$DEST/skills/orchestrator/install/install_orchestrator.py" || \
+    echo "note: orchestrator install skipped (see message above)"
+fi
+
 # Supabase MCP write gate — the estate's review sequence hangs off Bash and git, so
 # an MCP tool call reaches production without touching any of it. On 2026-07-28 an
 # agent created a table in RestoreAssist prod through apply_migration with no branch,

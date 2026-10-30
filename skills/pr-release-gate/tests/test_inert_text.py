@@ -62,16 +62,31 @@ MUST_BLOCK = [
     ("git commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\" && git push", None),
     ("git commit -m \"$(git p$(echo u)sh)\"", "substitution"),
     ("bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", "multiline"),
+    # Cursor review of 4fe0a17f: blanking $(date) let a redefined date build the verb
+    ("date() { echo u; }; git p$(date)sh", "substitution"),
+    ("date() { echo u; }\ngit p$(date +%F)sh", "substitution"),
+    ("git p$(date +u)sh", "substitution"),
+    # text the shell EXECUTES must never be blanked: functions, aliases, trap, sed e, ssh
+    ("cat() { git push; }; cat <<'EOF'\nnote\nEOF", None),
+    ("cat() { bash; }\ncat <<'EOF'\ngit push\nEOF", "multiline"),
+    ("alias cat=bash\ncat <<'EOF'\ngit push\nEOF", "multiline"),
+    ("alias x='git push'\nx", "multiline"),
+    ("git() { command git push; }; git status", None),
+    ("echo hi\ntrap 'git push' EXIT", "multiline"),
+    ("echo hi\nsed -n '1e git push' f", "multiline"),
+    ("echo hi\nsed 's/x/git push/e' f", "multiline"),
+    ("echo hi\nssh host 'git push'", "multiline"),
+    ("echo hi\nPROMPT_COMMAND='git push'", "multiline"),
+    ("echo hi\nwatch 'git push'", "multiline"),
+    ("command cat <<'EOF'\ngit push\nEOF", "multiline"),
     ("cat <<'EOF'\nnote\nEOF\ngit push", "multiline"),
 ]
 
 MUST_ALLOW = [
     # the audit's false positives
-    'echo "run $(date) then git status"',
     "cat > /tmp/n.md <<'EOF'\nThe hook blocks $(...) near git commands.\nEOF",
     "cat > /tmp/n.md <<'EOF'\nWe will push later.\nEOF",
     "git commit -m \"$(cat <<'EOF'\nfix: thing\nEOF\n)\"",
-    'git log --since="$(date -v-1d +%F)"',
     "grep -n '$(git' /tmp/file.txt",
     "cat > /tmp/n.md <<'EOF'\nsee gh pr 12 for details\nEOF",
     # the sed edit that was refused the same day
@@ -85,7 +100,10 @@ MUST_ALLOW = [
 ]
 
 # Executes its body; text that merely mentions push cannot be told apart from a real call.
-KNOWN_STILL_REFUSED = ["python3 - <<'EOF'\nprint('git push is gated')\nEOF"]
+KNOWN_STILL_REFUSED = [
+    # over-blocks kept on purpose: a $(date) is a real substitution next to git
+    'echo "run $(date) then git status"',
+    'git log --since="$(date -v-1d +%F)"',"python3 - <<'EOF'\nprint('git push is gated')\nEOF"]
 
 
 class InertTextHook(unittest.TestCase):
@@ -103,7 +121,7 @@ class InertTextHook(unittest.TestCase):
                 if needle:
                     self.assertIn(needle, result.stderr)
 
-    def test_executed_python_text_is_not_inert(self):
+    def test_known_over_blocks_stay_refused(self):
         for command in KNOWN_STILL_REFUSED:
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command).returncode, 2)

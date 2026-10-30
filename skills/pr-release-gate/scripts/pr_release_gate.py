@@ -287,8 +287,6 @@ GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exe
 #     unterminated quote is present.
 # This only feeds the multiline and substitution checks; is_push_invocation and every other
 # check still read the raw command.
-_DATE_SUBST = re.compile(
-    r"\$\(\s*date(?:\s+(?:-[A-Za-z](?:-?\d+[A-Za-z])?|\+(?:%[A-Za-z]|[-:/ _.])+))*\s*\)")
 _CAT_HEREDOC = re.compile(
     r"""^\s*cat(?:\s+(?:>>?\s*)?[\w./~+-]+)*\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)"""
     r"""\s*(?:>>?\s*[\w./~+-]+\s*)?$""")
@@ -300,6 +298,18 @@ _INTERPRETER = re.compile(
     r"perl|ruby|php|lua|awk|gawk|osascript|xargs|env|command|builtin|nohup|sudo|ssh|expect|"
     r"npx|npm|pnpm|yarn|make|find|parallel|timeout|tmux|swift|java|launchctl|crontab|claude|"
     r"codex)\b|\balias\.|(?:^|[\s;&|(])\.\s|(?:^|[;&|(\n])\s*\"?\$")
+# A single-quoted string is code for many programs (trap, watch, ssh, sed's `e`, awk, ...), so
+# it is blanked only when the command that owns it is known to treat it as data.
+_DATA_COMMANDS = {
+    "echo", "printf", "grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "ls", "git",
+    "gh", "sed", "jq", "cut", "sort", "uniq", "tr", "test", "[", "true", "false", "touch",
+    "mkdir", "cp", "mv", "rm", "cd", "diff", "tee",
+}
+# sed runs text as a shell command with the `e` flag/command (s/x/y/e, 1e cmd).
+_SED_EXECUTES = re.compile(r"/[0-9gIiMmpw]*e[0-9gIiMmpw]*$|(?:^|[;{\s])[0-9$,]*e(?:\s|$)")
+# Functions and aliases defined earlier on the same line can turn `cat` or `date` into
+# anything, so the heredoc/quote reasoning is void once the command redefines a name.
+_REDEFINES = re.compile(r"(?:^|[\s;&|{(])[\w.:-]+\s*\(\s*\)|\bfunction\s+\w|\balias\b|\bshopt\b|\bbuiltin\b")
 _COMMAND_POSITION_STRING = re.compile(r"(?:^|[;&|(\n])\s*''|\s-[A-Za-z]*c\s+''")
 
 
@@ -344,6 +354,12 @@ def _strip_single_quoted(text: str) -> str | None:
             after = text[i] if i < n else " "
             if before not in " \t\n;&|(" or after not in " \t\n;&|)":
                 return None  # glued to a word: part of a larger word, not a string
+            owner = re.split(r"[;&|(\n]", "".join(out))[-1].split()
+            word = os.path.basename(owner[0].strip("\"")) if owner else ""
+            if word not in _DATA_COMMANDS:
+                return None
+            if word == "sed" and _SED_EXECUTES.search(text[start + 1:i - 1]):
+                return None
             out.append("''")
         else:
             out.append(c)
@@ -387,7 +403,8 @@ def _strip_data_heredocs(command: str) -> str:
 
 
 def inert_text_removed(command: str) -> str:
-    command = _DATE_SUBST.sub("DATE", command)
+    if _REDEFINES.search(_strip_data_heredocs(command)):
+        return command
     reduced = _strip_data_heredocs(command)
     stripped = _strip_single_quoted(reduced)
     if stripped is None or SHELL_SUBSTITUTION.search(stripped):

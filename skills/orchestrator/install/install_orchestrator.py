@@ -7,7 +7,8 @@ Writes two plists to ~/Library/LaunchAgents and loads them in the GUI domain:
 Refuses while <state>/ORCHESTRATOR-DISABLED exists, so bootstrap.sh cannot undo an uninstall.
 On any other host it does nothing and exits 0.
 
-Usage: install_orchestrator.py [--uninstall] [--agents-dir D] [--state-dir D] [--launchctl PATH]
+Usage: install_orchestrator.py [--uninstall]
+The paths are fixed to this user's home, the same ones orchestrator.py reads; any other flag is refused.
 """
 import os
 import plistlib
@@ -20,10 +21,6 @@ HOME = os.path.expanduser("~")
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts", "orchestrator.py")
 JOBS = (("com.unite.orchestrator", [], 1800), ("com.unite.orchestrator-deadman", ["--deadman"], 900))
 MINI_HOST_PREFIX = "phills-mac-mini"
-
-
-def arg(argv, name, default):
-    return argv[argv.index(name) + 1] if name in argv else default
 
 
 def plist_bytes(label, extra, interval, state):
@@ -50,13 +47,14 @@ def write_atomic(path, data):
         raise
 
 
-def main(argv):
-    agents = arg(argv, "--agents-dir", os.path.join(HOME, "Library", "LaunchAgents"))
-    state = arg(argv, "--state-dir", os.path.join(HOME, ".local", "state", "orchestrator"))
-    launchctl = arg(argv, "--launchctl", "launchctl")
-    if "--host" in argv:
-        print("install_orchestrator: --host is not supported; the host check always uses this machine's name")
+def main(argv, agents=None, state=None, launchctl="launchctl"):
+    """agents, state and launchctl are for tests only; the command line cannot set them."""
+    unknown = [a for a in argv if a != "--uninstall"]
+    if unknown:
+        print("install_orchestrator: unsupported argument(s) %s; only --uninstall is accepted" % " ".join(unknown))
         return 2
+    agents = agents or os.path.join(HOME, "Library", "LaunchAgents")
+    state = state or os.path.join(HOME, ".local", "state", "orchestrator")
     host = socket.gethostname().lower()
     domain = "gui/%d" % os.getuid()
     marker = os.path.join(state, "ORCHESTRATOR-DISABLED")

@@ -47,8 +47,7 @@ class TestInstall(unittest.TestCase):
 
     def run_inst(self, *extra, host="Phills-Mac-mini.local"):
         with mock.patch.object(I.socket, "gethostname", return_value=host):
-            return I.main(["--agents-dir", self.agents, "--state-dir", self.state, "--launchctl", self.stub]
-                          + list(extra))
+            return I.main(list(extra), agents=self.agents, state=self.state, launchctl=self.stub)
 
     def plists(self):
         out = {}
@@ -85,11 +84,26 @@ class TestInstall(unittest.TestCase):
 
     def test_host_flag_cannot_claim_the_mini(self):
         with mock.patch.object(I.socket, "gethostname", return_value="Phills-MacBook-Pro.local"):
-            rc = I.main(["--agents-dir", self.agents, "--state-dir", self.state, "--launchctl", self.stub,
-                         "--host", "Phills-Mac-mini.local"])
+            rc = I.main(["--host", "Phills-Mac-mini.local"], agents=self.agents, state=self.state,
+                        launchctl=self.stub)
         self.assertNotEqual(rc, 0)
         self.assertFalse(os.path.exists(self.agents))
         self.assertFalse(os.path.exists(self.calls))
+
+    def test_path_flags_cannot_dodge_the_disabled_marker(self):
+        home = os.path.join(self.tmp.name, "home")
+        os.makedirs(os.path.join(home, ".local", "state", "orchestrator"))
+        open(os.path.join(home, ".local", "state", "orchestrator", "ORCHESTRATOR-DISABLED"), "w").close()
+        alt = os.path.join(self.tmp.name, "alternate-state")
+        for flags in (["--state-dir", alt], ["--agents-dir", self.agents], ["--launchctl", self.stub]):
+            with mock.patch.object(I, "HOME", home), \
+                    mock.patch.object(I.socket, "gethostname", return_value="Phills-Mac-mini.local"):
+                rc = I.main(["--agents-dir", self.agents, "--state-dir", alt, "--launchctl", self.stub])
+                rc_one = I.main(flags)
+            self.assertEqual(rc, 2)
+            self.assertEqual(rc_one, 2)
+            self.assertFalse(os.path.exists(self.agents))
+            self.assertFalse(os.path.exists(self.calls))
 
     def test_other_hosts_do_nothing(self):
         self.assertEqual(self.run_inst(host="Phills-MacBook-Pro.local"), 0)

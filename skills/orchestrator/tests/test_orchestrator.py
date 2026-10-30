@@ -300,8 +300,11 @@ class TestProbes(Base):
             self.assertIn(argv, O.ALLOWED_ARGV)
 
     def test_allow_list_rejects_other_commands(self):
+        started = []
+        mock.patch.object(subprocess, "Popen", side_effect=lambda *a, **kw: started.append(a)).start()
         with self.assertRaises(ValueError):
-            O.run_cmd(("git", "push"), 1)
+            O.run_cmd(("/usr/bin/true", "not-allow-listed"), 1)
+        self.assertEqual(started, [])
 
     def test_probe_timeout_kills_grandchild(self):
         d = tempfile.mkdtemp(dir=self.tmp.name)

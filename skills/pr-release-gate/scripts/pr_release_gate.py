@@ -271,6 +271,132 @@ RELEASE_INTENT = re.compile(r"\bpush\b|\bgh\b(?:(?![;&|]).)*?\bpr\b")
 GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exec-path"}
 
 
+# --- inert text -------------------------------------------------------------------------
+# The obfuscation checks below scan raw command text, so a note that merely MENTIONS push
+# (a commit-message heredoc, `echo 'push later'`, `sed -i '' 's/$(security ...)/'`) used to
+# be refused like a real push. inert_text_removed() blanks text the shell only ever treats
+# as data. It is deliberately narrow and returns the command with only the proven-data
+# heredocs removed (so the strict checks see everything else) whenever it cannot prove the
+# single-quoted text is data:
+#   * heredoc bodies only for `cat <<'EOF'` (quoted delimiter, no pipe) and the
+#     `git commit|tag ... "$(cat <<'EOF' ... EOF )"` idiom; `bash <<'EOF'`, `cat <<EOF | sh`
+#     and python/node heredocs execute their body and stay visible;
+#   * single-quoted strings only, never double-quoted ones (those expand `$(`);
+#   * no single-quote stripping when an interpreter/eval word, a command-position string,
+#     `-c`, a git alias, a command-position variable, a remaining substitution or an
+#     unterminated quote is present.
+# This only feeds the multiline and substitution checks; is_push_invocation and every other
+# check still read the raw command.
+_DATE_SUBST = re.compile(
+    r"\$\(\s*date(?:\s+(?:-[A-Za-z](?:-?\d+[A-Za-z])?|\+(?:%[A-Za-z]|[-:/ _.])+))*\s*\)")
+_CAT_HEREDOC = re.compile(
+    r"""^\s*cat(?:\s+(?:>>?\s*)?[\w./~+-]+)*\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)"""
+    r"""\s*(?:>>?\s*[\w./~+-]+\s*)?$""")
+_COMMIT_HEREDOC = re.compile(
+    r"""^(?P<pre>(?:\s*git\s+[^;&|`$()<>\n"']*&&)*\s*git\s+(?:-C\s+\S+\s+)?(?:commit|tag)\b"""
+    r"""[^|;&`$()<>\n]*?)"\$\(\s*cat\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)\s*$""")
+_INTERPRETER = re.compile(
+    r"\b(?:eval|exec|source|sh|bash|zsh|dash|ksh|csh|tcsh|fish|python[\d.]*|node|nodejs|deno|bun|"
+    r"perl|ruby|php|lua|awk|gawk|osascript|xargs|env|command|builtin|nohup|sudo|ssh|expect|"
+    r"npx|npm|pnpm|yarn|make|find|parallel|timeout|tmux|swift|java|launchctl|crontab|claude|"
+    r"codex)\b|\balias\.|(?:^|[\s;&|(])\.\s|(?:^|[;&|(\n])\s*\"?\$")
+_COMMAND_POSITION_STRING = re.compile(r"(?:^|[;&|(\n])\s*''|\s-[A-Za-z]*c\s+''")
+
+
+def _strip_single_quoted(text: str) -> str | None:
+    """text with outside-quote single-quoted contents blanked; None if it can't be read safely."""
+    out: list[str] = []
+    i, n, in_dq = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_dq:
+            if c == "\\":
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if c == "`" or text.startswith("$(", i):
+                return None
+            in_dq = c != '"'
+            out.append(c)
+            i += 1
+            continue
+        if c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(text[i:j])
+            i = j
+        elif c == '"':
+            in_dq = True
+            out.append(c)
+            i += 1
+        elif c == "'" or text.startswith("$'", i):
+            start, ansi = i, c == "$"
+            i += 2 if ansi else 1
+            while i < n and text[i] != "'":
+                i += 2 if (ansi and text[i] == "\\") else 1
+            if i >= n:
+                return None
+            i += 1
+            before = text[start - 1] if start else " "
+            after = text[i] if i < n else " "
+            if before not in " \t\n;&|(" or after not in " \t\n;&|)":
+                return None  # glued to a word: part of a larger word, not a string
+            out.append("''")
+        else:
+            out.append(c)
+            i += 1
+    return None if in_dq else "".join(out)
+
+
+def _strip_data_heredocs(command: str) -> str:
+    lines = command.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        before = "\n".join(out)
+        plain = _CAT_HEREDOC.match(line)
+        commit = None if plain else _COMMIT_HEREDOC.match(line)
+        match = plain or commit
+        if (
+            match
+            and not (out and out[-1].endswith("\\"))
+            and _strip_single_quoted(before) is not None
+            and (not commit or _strip_single_quoted(before + "\n" + match["pre"]) is not None)
+        ):
+            end = i + 1
+            while end < len(lines) and (
+                lines[end].lstrip("\t") if match["dash"] else lines[end]
+            ) != match["d"]:
+                end += 1
+            closed = end < len(lines) and (not commit or (end + 1 < len(lines) and lines[end + 1].startswith(')"')))
+            if closed:
+                if commit:
+                    out.append(match["pre"] + '"msg"' + lines[end + 1][2:])
+                    i = end + 2
+                else:
+                    out.append(line)
+                    i = end + 1
+                continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
+def inert_text_removed(command: str) -> str:
+    command = _DATE_SUBST.sub("DATE", command)
+    reduced = _strip_data_heredocs(command)
+    stripped = _strip_single_quoted(reduced)
+    if stripped is None or SHELL_SUBSTITUTION.search(stripped):
+        return reduced
+    if _INTERPRETER.search(re.sub(r"[\\'\"]", "", stripped)) or _COMMAND_POSITION_STRING.search(stripped):
+        return reduced
+    return stripped
+
+
 def substitution_near_git(command: str) -> bool:
     """True when shell substitution sits in the same segment as git/gh.
 
@@ -283,7 +409,7 @@ def substitution_near_git(command: str) -> bool:
     """
     return any(
         GIT_OR_GH.search(segment) and SHELL_SUBSTITUTION.search(segment)
-        for segment in RAW_SEGMENT_SPLIT.split(command)
+        for segment in RAW_SEGMENT_SPLIT.split(inert_text_removed(command))
     )
 
 
@@ -366,7 +492,21 @@ def is_push_invocation(command: str) -> bool:
     segments = shell_segments(command)
     if not segments:
         return True
-    return any(git_subcommand(tokens) == "push" for tokens in segments)
+    return any(
+        git_subcommand(tokens) == "push" or _shell_text_pushes(tokens) for tokens in segments
+    )
+
+
+# `sh -c "git push"` and `eval "git push"` hand a whole command line to a shell as ONE token,
+# so the git_subcommand scan above never saw the push (found 30/10/2026 while testing the
+# inert-text fix: both were allowed). Look inside the string when the command word is a shell.
+_SHELL_WORDS = {"sh", "bash", "zsh", "dash", "ksh", "eval"}
+
+
+def _shell_text_pushes(tokens: list[str]) -> bool:
+    if os.path.basename(tokens[0]) not in _SHELL_WORDS:
+        return False
+    return any(" " in token and is_push_invocation(token) for token in tokens[1:])
 
 
 def is_branch_deletion_only(command: str) -> bool:
@@ -1553,7 +1693,8 @@ def hook() -> int:
     ):
         log_human_override(command)
         return 0
-    if ("\n" in command or "\r" in command) and RELEASE_INTENT.search(command):
+    visible = inert_text_removed(command)
+    if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
         return 2
     if substitution_near_git(command):
@@ -1565,8 +1706,8 @@ def hook() -> int:
     if GIT_INVOCATION.search(command) and FORCE.search(command) and PUSH_INTENT.search(command):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
-    gh_actions = literal_gh_pr_actions(command) if GH_PR_ANY.search(command) else []
-    if GH_PR_ANY.search(command) and (
+    gh_actions = literal_gh_pr_actions(visible) if GH_PR_ANY.search(visible) else []
+    if GH_PR_ANY.search(visible) and (
         not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")

@@ -80,6 +80,37 @@ MUST_BLOCK = [
     ("echo hi\nwatch 'git push'", "multiline"),
     ("command cat <<'EOF'\ngit push\nEOF", "multiline"),
     ("cat <<'EOF'\nnote\nEOF\ngit push", "multiline"),
+    # second review of c9561429: quoting a release command's own words must not hide it.
+    # The shell dequotes these to `gh pr create` / `git push`; the classifier must too.
+    ("gh 'pr' create", None),
+    ("gh 'pr' ready", None),
+    ("gh 'pr' merge", None),
+    ("gh $'pr' create", None),
+    ("gh 'pr' 'create'", None),
+    ('gh "pr" "merge"', None),
+    ("gh pr 'create'", None),
+    ("gh pr 'ready'", None),
+    ("gh pr $'merge'", None),
+    ("gh p'r' create", None),
+    ("gh pr cre'ate'", None),
+    ("'gh' pr create", None),
+    ("g'h' pr merge", None),
+    ("gh -R x/y 'pr' merge", None),
+    ("git 'push'", None),
+    ('git "push"', None),
+    ("git $'push'", None),
+    ("git 'pu''sh'", None),
+    ("g'it' push", None),
+    ("'git' push", None),
+    ("git -C x 'push'", None),
+    ("git -c a=b 'push'", None),
+    ("git push 'origin' 'main'", None),
+    ("git push origin 'HEAD:main'", None),
+    ('git push "origin" main', None),
+    ("echo hi && git 'push'", None),
+    ("git 'push' --no-verify", "bypass"),
+    ("g'it' push --no-verify", "bypass"),
+    ("g'it' push --force", "bypass"),
 ]
 
 MUST_ALLOW = [
@@ -97,6 +128,12 @@ MUST_ALLOW = [
     "grep -n push file",
     'echo "remember to push"',
     "echo 'remember to push'",
+    # commit is not a release: quoted message bodies stay inert after the class fix
+    "git commit -m 'push later'",
+    "git commit -m 'run gh pr create after $(date)'",
+    "git -C x commit -m 'we do not push here'",
+    "gh pr view 12 --json title",
+    "gh pr comment 12 --body 'then gh pr merge later'",
 ]
 
 # Executes its body; text that merely mentions push cannot be told apart from a real call.

@@ -313,6 +313,43 @@ _REDEFINES = re.compile(r"(?:^|[\s;&|{(])[\w.:-]+\s*\(\s*\)|\bfunction\s+\w|\bal
 _COMMAND_POSITION_STRING = re.compile(r"(?:^|[;&|(\n])\s*''|\s-[A-Za-z]*c\s+''")
 
 
+# git and gh are the release commands themselves. A quoted word at their command or subcommand
+# position is part of WHAT is run (`gh 'pr' create`, `git 'push'`), not data, so a string after
+# them is blanked only when the words before it, all plain and unquoted, already name a
+# subcommand that cannot release. Anything else stays visible. (Second review of c9561429:
+# blanking `'pr'` made the classifier see `gh  create` and ALLOW what the shell runs as `gh pr
+# create`.) Quoted message bodies after `git commit -m` are still blanked.
+_RELEASE_CAPABLE = {"git", "gh"}
+_SAFE_GIT_SUBCOMMANDS = {
+    "commit", "tag", "log", "status", "add", "diff", "show", "grep", "branch", "config", "notes",
+    "stash", "checkout", "switch", "merge", "rebase", "fetch", "pull", "commit-tree", "blame",
+    "describe", "rev-parse", "rm", "mv", "restore", "reset", "cherry-pick", "revert", "worktree",
+}
+_PLAIN_WORD = re.compile(r"[\w@%+=:,./~-]+")
+
+
+def _plain_nonrelease_subcommand(command: str, words: list[str]) -> bool:
+    """True when the plain words after `git`/`gh` already name a subcommand that cannot release."""
+    rest = words[1:]
+    if not all(_PLAIN_WORD.fullmatch(w) for w in rest):
+        return False
+    if command == "git":
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            if rest[i] in GIT_VALUE_FLAGS:
+                i += 1
+            i += 1
+        return i < len(rest) and rest[i] in _SAFE_GIT_SUBCOMMANDS
+    # gh: only `gh pr <non-release action>` and other noun groups that are not `pr`. A flag
+    # before the noun (`gh -R x/y 'pr' merge`) may take a value, so the noun cannot be read.
+    nouns = [w for w in rest if not w.startswith("-")]
+    if not nouns or rest[0].startswith("-"):
+        return False
+    if nouns[0] != "pr":
+        return nouns[0] != "alias"
+    return len(nouns) > 1 and nouns[1] in NONRELEASE_ACTIONS
+
+
 def _strip_single_quoted(text: str) -> str | None:
     """text with outside-quote single-quoted contents blanked; None if it can't be read safely."""
     out: list[str] = []
@@ -357,6 +394,8 @@ def _strip_single_quoted(text: str) -> str | None:
             owner = re.split(r"[;&|(\n]", "".join(out))[-1].split()
             word = os.path.basename(owner[0].strip("\"")) if owner else ""
             if word not in _DATA_COMMANDS:
+                return None
+            if word in _RELEASE_CAPABLE and not _plain_nonrelease_subcommand(word, owner):
                 return None
             if word == "sed" and _SED_EXECUTES.search(text[start + 1:i - 1]):
                 return None
@@ -442,9 +481,62 @@ def git_subcommand(tokens: list[str]) -> str | None:
     return tokens[index] if index < len(tokens) else None
 
 
+def _ansi_c_unquoted(command: str) -> str:
+    """Rewrite $'...' (outside other quotes) as an ordinary quoted string with escapes decoded.
+
+    shlex does not know ANSI-C quoting and reads `$'pr'` as the word `$pr`, so `gh $'pr' create`
+    looked like no PR command at all.
+    """
+    out: list[str] = []
+    i, n, quote = 0, len(command), ""
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+            out.append(c)
+            i += 1
+        elif c == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+        elif command.startswith("$'", i):
+            j = i + 2
+            while j < n and command[j] != "'":
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                out.append(command[i:])
+                break
+            body = command[i + 2:j]
+            try:
+                body = body.encode("latin-1", "backslashreplace").decode("unicode_escape")
+            except Exception:
+                pass
+            out.append(shlex.quote(body))
+            i = j + 1
+        else:
+            quote = c if c in "'\"" else ""
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def dequoted_text(command: str) -> str:
+    """The command as the shell reads its words: quotes, escapes and ANSI-C strings resolved."""
+    return " ".join(" ".join(tokens) for tokens in shell_segments(command))
+
+
+def invokes(command: str, word: str) -> bool:
+    """True when `word` is a word of the command, by raw text or after dequoting."""
+    pattern = re.compile(rf"\b{word}\b")
+    return bool(pattern.search(command) or pattern.search(dequoted_text(command)))
+
+
 def shell_segments(command: str) -> list[list[str]]:
     try:
-        lexer = shlex.shlex(FD_REDIRECT.sub(" ", command), posix=True, punctuation_chars=";&|")
+        lexer = shlex.shlex(FD_REDIRECT.sub(" ", _ansi_c_unquoted(command)), posix=True, punctuation_chars=";&|")
         lexer.whitespace_split = True
         lexer.commenters = ""
         tokens = list(lexer)
@@ -504,11 +596,9 @@ def is_push_invocation(command: str) -> bool:
     them. Confirm at token level. If lexing failed (empty segments) keep the regex verdict so
     an unparseable command still fails closed.
     """
-    if not GIT_PUSH.search(command):
-        return False
     segments = shell_segments(command)
     if not segments:
-        return True
+        return bool(GIT_PUSH.search(command))
     return any(
         git_subcommand(tokens) == "push" or _shell_text_pushes(tokens) for tokens in segments
     )
@@ -1706,7 +1796,7 @@ def hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
         return 2
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
-        GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
+        invokes(command, "git") or invokes(command, "gh")
     ):
         log_human_override(command)
         return 0
@@ -1717,14 +1807,18 @@ def hook() -> int:
     if substitution_near_git(command):
         sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
         return 2
-    if GIT_INVOCATION.search(command) and NO_VERIFY.search(command):
+    git_run, deq = invokes(command, "git"), dequoted_text(command)
+    if git_run and (NO_VERIFY.search(command) or NO_VERIFY.search(deq)):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
-    if GIT_INVOCATION.search(command) and FORCE.search(command) and PUSH_INTENT.search(command):
+    if git_run and (FORCE.search(command) or FORCE.search(deq)) and (
+        PUSH_INTENT.search(command) or PUSH_INTENT.search(deq)
+    ):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
-    gh_actions = literal_gh_pr_actions(visible) if GH_PR_ANY.search(visible) else []
-    if GH_PR_ANY.search(visible) and (
+    # Decided on shell-semantics words (dequoted), never on the blanked text alone.
+    gh_actions = literal_gh_pr_actions(visible)
+    if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
         not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")

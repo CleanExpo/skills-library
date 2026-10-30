@@ -316,6 +316,44 @@ JSON_SECRET = re.compile(
     re.IGNORECASE,
 )
 
+# A URL with no userinfo, query, fragment or `=` and no random-looking path segment is an
+# address, not a credential, even under a `*_URL` key (independent_review.py names its
+# model endpoint that way). A Slack-style webhook hides its secret in the PATH, so a
+# random run in any segment keeps it refused. Anything with `user:pw@`, `?key=` stays
+# refused because those characters are not in the pattern at all.
+PUBLIC_URL = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9._~/%-]*)?")
+
+
+# Hosts whose URLs ARE the credential: a webhook endpoint carries its secret in the path.
+_WEBHOOK_HOSTS = ("hooks.slack.com", "discordapp.com", "hooks.zapier.com",
+                  "webhook.office.com")
+_WEBHOOK_PATHS = (("discord.com", "/api/webhooks"), ("outlook.office.com", "/webhook"))
+
+
+def _token_like(seg: str) -> bool:
+    """A path segment that reads as a secret: 20+ characters, or 8+ mixing letters and
+    digits. `anthropic`, `v1`, `models`, `path-1` are not."""
+    if len(seg) >= 20:
+        return True
+    return len(seg) >= 8 and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg)
+
+
+def is_bare_public_url(val: str) -> bool:
+    if not PUBLIC_URL.fullmatch(val):
+        return False
+    rest = val.split("://", 1)[1]
+    host = rest.split("/", 1)[0].split(":", 1)[0].lower()
+    path = "/" + rest.split("/", 1)[1].lower() if "/" in rest else ""
+    if any(host == h or host.endswith("." + h) for h in _WEBHOOK_HOSTS):
+        return False
+    if any((host == h or host.endswith("." + h)) and path.startswith(pp)
+           for h, pp in _WEBHOOK_PATHS):
+        return False
+    if any(_token_like(seg) for seg in path.split("/") if seg):
+        return False
+    return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
+
+
 # Key names that CONTAIN a credential word but carry a LABEL, never a value.
 # Exact names only, never a pattern, so widening this stays a visible decision
 # rather than a regex quietly drifting. Each entry names the evidence, because
@@ -493,6 +531,8 @@ def holds_live_credentials(path: Path) -> str | None:
             continue
         val = m.group("val")
         if is_placeholder(val) or len(set(val)) < 5:
+            continue
+        if is_bare_public_url(val):
             continue
         return "is a JSON object holding a secret-shaped key with a live-looking value"
 
@@ -683,6 +723,14 @@ def _canon(word: str) -> list[str]:
     return [name]
 
 
+def _word(tok: str) -> str:
+    """A command word as comparisons must see it. macOS and Windows file systems are
+    case-insensitive, so `Printenv`, `ENV`, `Sudo` and `Docker` run the real binaries.
+    EVERY comparison of a command name goes through here (or _canon, which folds too);
+    a bare `Path(tok).name` compare is the defect (review of a7448eb3)."""
+    return _EXE_SUFFIX.sub("", Path(tok).name.casefold())
+
+
 def _is_assignment(tok: str) -> bool:
     return "=" in tok and not tok.startswith("/") and tok.split("=")[0].isidentifier()
 
@@ -692,7 +740,7 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
     i, n = 0, len(tokens)
     while i < n:
         tok = tokens[i]
-        base = Path(tok).name
+        base = _word(tok)
         if _is_assignment(tok) or tok == "--":
             i += 1
             continue
@@ -708,7 +756,7 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
                              or (base in {"timeout", "gtimeout"} and tokens[i][:1].isdigit())):
                 i += 2 if tokens[i] in _WRAPPER_VALUE_FLAGS else 1
             continue
-        if base in _RUNNER_VERBS and i + 1 < n and tokens[i + 1] in _RUNNER_VERBS[base]:
+        if base in _RUNNER_VERBS and i + 1 < n and tokens[i + 1].casefold() in _RUNNER_VERBS[base]:
             i += 2
             while i < n and tokens[i].startswith("-"):
                 i += 2 if tokens[i] in _WRAPPER_VALUE_FLAGS else 1
@@ -727,7 +775,7 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
 
 def _cmd_name(tokens: list[str]) -> str:
     real = _strip_wrappers(tokens)
-    return Path(real[0]).name if real else ""
+    return _word(real[0]) if real else ""
 
 
 # Global options that take their value as the NEXT token. Without this,
@@ -837,7 +885,7 @@ def file_reason(segment_tokens: list[str], whole_command: str,
 # command containing one was refused. Two of this gate's own edits were blocked
 # that way within a minute of it going live.
 CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
-    sorted(CLI_ALLOW, key=len, reverse=True)) + r")(?=[\s;|&)]|$)")
+    sorted(CLI_ALLOW, key=len, reverse=True)) + r")(?=[\s;|&)]|$)", re.IGNORECASE)
 
 
 # SECOND LAYER: the first layer's own rules, applied wherever a CLI is invoked.
@@ -897,7 +945,7 @@ def _embedded_in(text: str) -> str | None:
 def _embedded_words(words: list[str]) -> str | None:
     as_argument = False
     for i, w in enumerate(words):
-        base = Path(w).name
+        base = _word(w)
         if base in _RELAUNCH:
             as_argument = False
         elif base in _ARG_ONLY:
@@ -973,7 +1021,7 @@ def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
     for tokens in segments:
         real = _strip_wrappers(tokens)
-        name = Path(real[0]).name if real else ""
+        name = _word(real[0]) if real else ""
         text = " ".join(tokens)
         # the splitter spaces `$(` apart, so match it with optional whitespace
         # ...and process substitution `<(`, `>(`, zsh `=(`: each runs a command, so
@@ -992,6 +1040,122 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
     return None
 
 
+# THE ENVIRONMENT IS A CREDENTIAL STORE. Every other rule here judges a file or a vendor
+# CLI, so `env`, `printenv`, `export -p`, a bare `set` and `echo $GITHUB_TOKEN` printed
+# live tokens straight through the gate (hooks audit, 30/10/2026). Ordinary use stays
+# open: `export FOO=bar`, `set -euo pipefail`, `env -i HOME=x cmd`, `echo $HOME`.
+_SECRET_VAR_NAME = re.compile(
+    r"(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|AUTH|BEARER"
+    r"|DSN|SIGNING|COOKIE)|(?:^|_)KEY$", re.IGNORECASE)
+# `$NAME` and `${NAME...}`; `${#NAME}` (length) never matches, `${NAME:+set}` is judged below
+_VAR_REF = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)(\}|[:+\-=?#%/^,@\[]\+?)?")
+_SAFE_PRINTENV = {"HOME", "PATH", "PWD", "OLDPWD", "USER", "LOGNAME", "SHELL", "LANG", "TERM",
+                  "TMPDIR", "EDITOR", "HOSTNAME", "SHLVL", "TZ", "COLORTERM", "LC_ALL"}
+_ENV_PRINTERS = {"export", "declare", "typeset", "readonly", "compgen"}
+_ENV_ECHOERS = {"echo", "printf", "print"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_ENV_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+_INTERP = re.compile(r"(?:python(?:\d+(?:\.\d+)?)?|node(?:js)?|bun|deno|ruby|perl)$")
+# Reading the whole environment from inline code. A single named, non-secret key is
+# ordinary (`os.environ.get("HOME")`, `os.environ["FOO"] = "1"`).
+_CODE_DUMP = (
+    re.compile(r"\bos\.environ\b(?!\s*(?:\[|\.get\s*\(|\.setdefault\s*\(|\.pop\s*\())"),
+    re.compile(r"\bprocess\.env\b(?!\s*(?:\.[A-Za-z_]|\[))"),
+    re.compile(r"(?<![A-Za-z_$])ENV\b(?!\s*(?:\[|\.fetch\b))"),   # ruby
+    re.compile(r"%ENV\b"),                                            # perl
+)
+_CODE_KEY = re.compile(
+    r"(?:os\.environ(?:\.get\s*\(|\s*\[)|os\.getenv\s*\(|process\.env(?:\.|\s*\[)|"
+    r"ENV(?:\.fetch\s*\(|\s*\[))\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)")
+_CODE_OUTPUT = re.compile(r"\b(?:print|puts|say|echo|write|log|dump|dumps)\b")
+
+
+def _code_env_reason(text: str) -> str | None:
+    if any(p.search(text) for p in _CODE_DUMP):
+        return "inline code reads the whole process environment"
+    if _CODE_OUTPUT.search(text):
+        for m in _CODE_KEY.finditer(text):
+            if _SECRET_VAR_NAME.search(m.group(1)):
+                return f"inline code prints the secret-shaped variable {m.group(1)}"
+    return None
+
+
+def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
+    """Why this segment would print the environment, or None."""
+    i, n = 0, len(tokens)
+    while i < n:
+        tok = tokens[i]
+        base = _word(tok)
+        if _is_assignment(tok) or tok == "--":
+            i += 1
+        elif base == "env":
+            i += 1
+            while i < n and (tokens[i].startswith("-") or _is_assignment(tokens[i])):
+                flag = tokens[i]
+                i += 1
+                if flag in _ENV_VALUE_FLAGS and i < n:
+                    if flag in {"-S", "--split-string"}:
+                        try:
+                            tokens = tokens[:i] + shlex.split(tokens[i]) + tokens[i + 1:]
+                            n = len(tokens)
+                        except ValueError:
+                            return "`env -S` with an unparseable string"
+                    else:
+                        i += 1
+            if i >= n:
+                return "`env` with no command prints the whole environment"
+        elif base in _WRAPPERS:
+            i += 1
+            while i < n and (tokens[i].startswith("-") or _is_assignment(tokens[i])
+                             or (base in {"timeout", "gtimeout"} and tokens[i][:1].isdigit())):
+                i += 2 if tokens[i] in _WRAPPER_VALUE_FLAGS else 1
+        else:
+            break
+    if i >= n:
+        return None
+    real = tokens[i:]
+    name = _word(real[0])
+    args = real[1:]
+    plain = [a for a in args if not a.startswith("-")]
+    if any(re.search(r"/proc/[^/\s]+/environ", a) for a in real):
+        return "reads a process's environment from /proc"
+    if name == "printenv":
+        bad = [a for a in plain if a not in _SAFE_PRINTENV]
+        if not plain or bad:
+            return "`printenv` prints environment values"
+    elif name == "set" and not args:
+        return "a bare `set` prints every shell variable"
+    elif name in _ENV_PRINTERS:
+        if not plain or "-p" in args:
+            return f"`{name}` with no assignment prints the environment"
+    elif name in _ENV_ECHOERS:
+        for a in args:
+            for m in _VAR_REF.finditer(a):
+                if _SECRET_VAR_NAME.search(m.group(1)) and (m.group(2) or "") not in {":+", "+"} \
+                        and not (m.group(2) or "").endswith("+"):
+                    return f"`{name}` prints the secret-shaped variable {m.group(1)}"
+    elif name in _SHELLS:
+        for j, a in enumerate(args[:-1]):
+            if a == "-c" or (a.startswith("-") and not a.startswith("--") and a.endswith("c")):
+                reason = env_reason_for_command(args[j + 1])
+                if reason:
+                    return reason
+    elif _INTERP.match(name):
+        rest = " ".join(args)
+        stdin_script = ("-" in args or not plain) and "<<" in command
+        if INLINE_CODE_FLAG.search(" " + rest) or stdin_script:
+            return _code_env_reason(command if stdin_script else rest)
+    return None
+
+
+def env_reason_for_command(command: str) -> str | None:
+    for tokens in _segments(command):
+        reason = env_dump_reason(tokens, command)
+        if reason:
+            return reason
+    return None
+
+
 def bash_reason(command: str) -> str | None:
     reason = _bash_reason(command)
     if reason is None and "\\" in command:
@@ -1002,6 +1166,11 @@ def bash_reason(command: str) -> str | None:
     return reason
 
 
+# Heredoc bodies are judged exactly like any other command text. Making a cat/tee body
+# inert was tried and reverted: it let a credential command (and write-then-run) through
+# the gate, and every redirect form after the delimiter had to be chased. Known,
+# deliberate over-block: prose that begins a heredoc line with a vendor name ("Docker on
+# the Mini") is refused. Write prose with the Write tool instead.
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
@@ -1021,6 +1190,9 @@ def _bash_reason(command: str) -> str | None:
                     "so a credential read cannot be told from an ordinary one")
     for tokens in segments:
         reason = cli_reason(tokens)
+        if reason:
+            return reason
+        reason = env_dump_reason(tokens, command)
         if reason:
             return reason
         reason = file_reason(tokens, command, bases)

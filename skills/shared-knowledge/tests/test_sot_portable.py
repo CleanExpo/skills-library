@@ -22,7 +22,7 @@ def probe(body, tmp):
     env = dict(os.environ, SOT_OPS=os.path.join(tmp, "no-mini-ops"), SOT_STATE=os.path.join(tmp, "state"),
                SOT_DEBUG_DIR=tmp)
     return subprocess.run([sys.executable, "-c", PRELUDE + body, HOOK, os.path.join(tmp, "x.lock")],
-                          capture_output=True, text=True, timeout=60, env=env)
+                          input="", capture_output=True, text=True, timeout=60, env=env)   # never the runner's stdin (UNI-3101)
 
 
 def test_the_hook_imports_and_locks_without_fcntl(tmp):

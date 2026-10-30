@@ -474,6 +474,44 @@ def test_show_pulls_one_card_fenced_and_names_a_missing_one(tmp):
     assert "UNTRUSTED ID MARKER" not in miss and "\nUNTRUSTED" not in miss, miss
 
 
+def _hung(tmp, name):
+    # A FIFO blocks open() the way the Mini's hung external drive did on 30/10/2026 (UNI-3100).
+    p = os.path.join(tmp, "ops", name)
+    if os.path.exists(p):
+        os.remove(p)
+    os.mkfifo(p)
+
+
+def _timed(tmp, mode, payload=None, *extra):
+    t0 = time.time()
+    try:
+        r = hook(tmp, mode, payload, *extra, SOT_DEADLINE_S="2")
+    except subprocess.TimeoutExpired:
+        raise AssertionError("%s hung past the test's 30 s limit" % mode)
+    return r, time.time() - t0
+
+
+def test_start_and_board_give_up_on_a_hung_board(tmp):
+    setup(tmp)
+    _hung(tmp, "jobs.json")
+    _hung(tmp, ".sot-hook.log")   # the ops log sits on the same drive: nothing may write it after the deadline
+    for mode in ("start", "ctx", "board"):
+        r, took = _timed(tmp, mode)
+        assert took < 10, (mode, took)
+        assert r.returncode == 0, (mode, r.returncode, r.stderr)   # session hooks fail open
+        assert "Traceback" not in r.stderr, (mode, r.stderr)
+
+
+def test_ingest_reports_a_hung_staging_file(tmp):
+    setup(tmp)
+    _hung(tmp, "lessons-staging.jsonl")
+    _hung(tmp, ".sot-hook.log")
+    line = json.dumps({"v": 2, "lesson": "deadline probe", "read_external": [], "cid": "c1"})
+    r, took = _timed(tmp, "ingest", line)
+    assert took < 10, took
+    assert r.returncode != 0, "ingest must not tell the sender a hung write succeeded"
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 
 

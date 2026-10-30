@@ -271,6 +271,188 @@ RELEASE_INTENT = re.compile(r"\bpush\b|\bgh\b(?:(?![;&|]).)*?\bpr\b")
 GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exec-path"}
 
 
+# --- inert text -------------------------------------------------------------------------
+# The obfuscation checks below scan raw command text, so a note that merely MENTIONS push
+# (a commit-message heredoc, `echo 'push later'`, `sed -i '' 's/$(security ...)/'`) used to
+# be refused like a real push. inert_text_removed() blanks text the shell only ever treats
+# as data. It is deliberately narrow and returns the command with only the proven-data
+# heredocs removed (so the strict checks see everything else) whenever it cannot prove the
+# single-quoted text is data:
+#   * heredoc bodies only for `cat <<'EOF'` (quoted delimiter, no pipe) and the
+#     `git commit|tag ... "$(cat <<'EOF' ... EOF )"` idiom; `bash <<'EOF'`, `cat <<EOF | sh`
+#     and python/node heredocs execute their body and stay visible;
+#   * single-quoted strings only, never double-quoted ones (those expand `$(`);
+#   * no single-quote stripping when an interpreter/eval word, a command-position string,
+#     `-c`, a git alias, a command-position variable, a remaining substitution or an
+#     unterminated quote is present.
+# This only feeds the multiline and substitution checks; is_push_invocation and every other
+# check still read the raw command.
+_CAT_HEREDOC = re.compile(
+    r"""^\s*cat(?:\s+(?:>>?\s*)?[\w./~+-]+)*\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)"""
+    r"""\s*(?:>>?\s*[\w./~+-]+\s*)?$""")
+_COMMIT_HEREDOC = re.compile(
+    r"""^(?P<pre>(?:\s*git\s+[^;&|`$()<>\n"']*&&)*\s*git\s+(?:-C\s+\S+\s+)?(?:commit|tag)\b"""
+    r"""[^|;&`$()<>\n]*?)"\$\(\s*cat\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)\s*$""")
+_INTERPRETER = re.compile(
+    r"\b(?:eval|exec|source|sh|bash|zsh|dash|ksh|csh|tcsh|fish|python[\d.]*|node|nodejs|deno|bun|"
+    r"perl|ruby|php|lua|awk|gawk|osascript|xargs|env|command|builtin|nohup|sudo|ssh|expect|"
+    r"npx|npm|pnpm|yarn|make|find|parallel|timeout|tmux|swift|java|launchctl|crontab|claude|"
+    r"codex)\b|\balias\.|(?:^|[\s;&|(])\.\s|(?:^|[;&|(\n])\s*\"?\$")
+# A single-quoted string is code for many programs (trap, watch, ssh, sed's `e`, awk, ...), so
+# it is blanked only when the command that owns it is known to treat it as data.
+_DATA_COMMANDS = {
+    "echo", "printf", "grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "ls", "git",
+    "gh", "sed", "jq", "cut", "sort", "uniq", "tr", "test", "[", "true", "false", "touch",
+    "mkdir", "cp", "mv", "rm", "cd", "diff", "tee",
+}
+# sed runs text as a shell command with the `e` flag/command (s/x/y/e, 1e cmd).
+_SED_EXECUTES = re.compile(r"/[0-9gIiMmpw]*e[0-9gIiMmpw]*$|(?:^|[;{\s])[0-9$,]*e(?:\s|$)")
+# Functions and aliases defined earlier on the same line can turn `cat` or `date` into
+# anything, so the heredoc/quote reasoning is void once the command redefines a name.
+_REDEFINES = re.compile(r"(?:^|[\s;&|{(])[\w.:-]+\s*\(\s*\)|\bfunction\s+\w|\balias\b|\bshopt\b|\bbuiltin\b")
+_COMMAND_POSITION_STRING = re.compile(r"(?:^|[;&|(\n])\s*''|\s-[A-Za-z]*c\s+''")
+
+
+# git and gh are the release commands themselves. A quoted word at their command or subcommand
+# position is part of WHAT is run (`gh 'pr' create`, `git 'push'`), not data, so a string after
+# them is blanked only when the words before it, all plain and unquoted, already name a
+# subcommand that cannot release. Anything else stays visible. (Second review of c9561429:
+# blanking `'pr'` made the classifier see `gh  create` and ALLOW what the shell runs as `gh pr
+# create`.) Quoted message bodies after `git commit -m` are still blanked.
+_RELEASE_CAPABLE = {"git", "gh"}
+_SAFE_GIT_SUBCOMMANDS = {
+    "commit", "tag", "log", "status", "add", "diff", "show", "grep", "branch", "config", "notes",
+    "stash", "checkout", "switch", "merge", "rebase", "fetch", "pull", "commit-tree", "blame",
+    "describe", "rev-parse", "rm", "mv", "restore", "reset", "cherry-pick", "revert", "worktree",
+}
+_PLAIN_WORD = re.compile(r"[\w@%+=:,./~-]+")
+
+
+def _plain_nonrelease_subcommand(command: str, words: list[str]) -> bool:
+    """True when the plain words after `git`/`gh` already name a subcommand that cannot release."""
+    rest = words[1:]
+    if not all(_PLAIN_WORD.fullmatch(w) for w in rest):
+        return False
+    if command == "git":
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            if rest[i] in GIT_VALUE_FLAGS:
+                i += 1
+            i += 1
+        return i < len(rest) and rest[i] in _SAFE_GIT_SUBCOMMANDS
+    # gh: only `gh pr <non-release action>` and other noun groups that are not `pr`. A flag
+    # before the noun (`gh -R x/y 'pr' merge`) may take a value, so the noun cannot be read.
+    nouns = [w for w in rest if not w.startswith("-")]
+    if not nouns or rest[0].startswith("-"):
+        return False
+    if nouns[0] != "pr":
+        return nouns[0] != "alias"
+    return len(nouns) > 1 and nouns[1] in NONRELEASE_ACTIONS
+
+
+def _strip_single_quoted(text: str) -> str | None:
+    """text with outside-quote single-quoted contents blanked; None if it can't be read safely."""
+    out: list[str] = []
+    i, n, in_dq = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_dq:
+            if c == "\\":
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if c == "`" or text.startswith("$(", i):
+                return None
+            in_dq = c != '"'
+            out.append(c)
+            i += 1
+            continue
+        if c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(text[i:j])
+            i = j
+        elif c == '"':
+            in_dq = True
+            out.append(c)
+            i += 1
+        elif c == "'" or text.startswith("$'", i):
+            start, ansi = i, c == "$"
+            i += 2 if ansi else 1
+            while i < n and text[i] != "'":
+                i += 2 if (ansi and text[i] == "\\") else 1
+            if i >= n:
+                return None
+            i += 1
+            before = text[start - 1] if start else " "
+            after = text[i] if i < n else " "
+            if before not in " \t\n;&|(" or after not in " \t\n;&|)":
+                return None  # glued to a word: part of a larger word, not a string
+            owner = re.split(r"[;&|(\n]", "".join(out))[-1].split()
+            word = os.path.basename(owner[0].strip("\"")) if owner else ""
+            if word not in _DATA_COMMANDS:
+                return None
+            if word in _RELEASE_CAPABLE and not _plain_nonrelease_subcommand(word, owner):
+                return None
+            if word == "sed" and _SED_EXECUTES.search(text[start + 1:i - 1]):
+                return None
+            out.append("''")
+        else:
+            out.append(c)
+            i += 1
+    return None if in_dq else "".join(out)
+
+
+def _strip_data_heredocs(command: str) -> str:
+    lines = command.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        before = "\n".join(out)
+        plain = _CAT_HEREDOC.match(line)
+        commit = None if plain else _COMMIT_HEREDOC.match(line)
+        match = plain or commit
+        if (
+            match
+            and not (out and out[-1].endswith("\\"))
+            and _strip_single_quoted(before) is not None
+            and (not commit or _strip_single_quoted(before + "\n" + match["pre"]) is not None)
+        ):
+            end = i + 1
+            while end < len(lines) and (
+                lines[end].lstrip("\t") if match["dash"] else lines[end]
+            ) != match["d"]:
+                end += 1
+            closed = end < len(lines) and (not commit or (end + 1 < len(lines) and lines[end + 1].startswith(')"')))
+            if closed:
+                if commit:
+                    out.append(match["pre"] + '"msg"' + lines[end + 1][2:])
+                    i = end + 2
+                else:
+                    out.append(line)
+                    i = end + 1
+                continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
+def inert_text_removed(command: str) -> str:
+    if _REDEFINES.search(_strip_data_heredocs(command)):
+        return command
+    reduced = _strip_data_heredocs(command)
+    stripped = _strip_single_quoted(reduced)
+    if stripped is None or SHELL_SUBSTITUTION.search(stripped):
+        return reduced
+    if _INTERPRETER.search(re.sub(r"[\\'\"]", "", stripped)) or _COMMAND_POSITION_STRING.search(stripped):
+        return reduced
+    return stripped
+
+
 def substitution_near_git(command: str) -> bool:
     """True when shell substitution sits in the same segment as git/gh.
 
@@ -283,7 +465,7 @@ def substitution_near_git(command: str) -> bool:
     """
     return any(
         GIT_OR_GH.search(segment) and SHELL_SUBSTITUTION.search(segment)
-        for segment in RAW_SEGMENT_SPLIT.split(command)
+        for segment in RAW_SEGMENT_SPLIT.split(inert_text_removed(command))
     )
 
 
@@ -299,9 +481,62 @@ def git_subcommand(tokens: list[str]) -> str | None:
     return tokens[index] if index < len(tokens) else None
 
 
+def _ansi_c_unquoted(command: str) -> str:
+    """Rewrite $'...' (outside other quotes) as an ordinary quoted string with escapes decoded.
+
+    shlex does not know ANSI-C quoting and reads `$'pr'` as the word `$pr`, so `gh $'pr' create`
+    looked like no PR command at all.
+    """
+    out: list[str] = []
+    i, n, quote = 0, len(command), ""
+    while i < n:
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            quote = "" if c == quote else quote
+            out.append(c)
+            i += 1
+        elif c == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+        elif command.startswith("$'", i):
+            j = i + 2
+            while j < n and command[j] != "'":
+                j += 2 if command[j] == "\\" else 1
+            if j >= n:
+                out.append(command[i:])
+                break
+            body = command[i + 2:j]
+            try:
+                body = body.encode("latin-1", "backslashreplace").decode("unicode_escape")
+            except Exception:
+                pass
+            out.append(shlex.quote(body))
+            i = j + 1
+        else:
+            quote = c if c in "'\"" else ""
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def dequoted_text(command: str) -> str:
+    """The command as the shell reads its words: quotes, escapes and ANSI-C strings resolved."""
+    return " ".join(" ".join(tokens) for tokens in shell_segments(command))
+
+
+def invokes(command: str, word: str) -> bool:
+    """True when `word` is a word of the command, by raw text or after dequoting."""
+    pattern = re.compile(rf"\b{word}\b")
+    return bool(pattern.search(command) or pattern.search(dequoted_text(command)))
+
+
 def shell_segments(command: str) -> list[list[str]]:
     try:
-        lexer = shlex.shlex(FD_REDIRECT.sub(" ", command), posix=True, punctuation_chars=";&|")
+        lexer = shlex.shlex(FD_REDIRECT.sub(" ", _ansi_c_unquoted(command)), posix=True, punctuation_chars=";&|")
         lexer.whitespace_split = True
         lexer.commenters = ""
         tokens = list(lexer)
@@ -361,12 +596,214 @@ def is_push_invocation(command: str) -> bool:
     them. Confirm at token level. If lexing failed (empty segments) keep the regex verdict so
     an unparseable command still fails closed.
     """
-    if not GIT_PUSH.search(command):
-        return False
     segments = shell_segments(command)
     if not segments:
-        return True
-    return any(git_subcommand(tokens) == "push" for tokens in segments)
+        return bool(GIT_PUSH.search(command))
+    return any(
+        git_subcommand(tokens) == "push" or _shell_text_pushes(tokens) for tokens in segments
+    )
+
+
+# `sh -c "git push"` and `eval "git push"` hand a whole command line to a shell as ONE token,
+# so the git_subcommand scan above never saw the push (found 30/10/2026 while testing the
+# inert-text fix: both were allowed). Look inside the string when the command word is a shell.
+_SHELL_WORDS = {"sh", "bash", "zsh", "dash", "ksh", "eval"}
+
+
+def _shell_text_pushes(tokens: list[str]) -> bool:
+    if os.path.basename(tokens[0]) not in _SHELL_WORDS:
+        return False
+    return any(" " in token and is_push_invocation(token) for token in tokens[1:])
+
+
+# --- wrappers, paths and inline aliases (UNI-3103) -----------------------------------------
+# Release detection used to key on the literal first word being exactly `git` / `gh`, so
+# `env bash -c "git push"`, `/usr/bin/git push`, `sudo git push`, `git -c alias.x=push x` and
+# `gh api -X PUT .../merge` all slipped through. normalise_segment() reduces one simple command
+# to the command the shell will really run (assignments and wrappers stripped, path reduced to
+# its basename, `sh -c STRING` expanded), and the hook classifies THAT.
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+# wrapper -> options that consume the NEXT token as their value
+_WRAPPER_VALUE_FLAGS = {
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "command": set(),
+    "builtin": set(),
+    "exec": {"-a"},
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
+             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type"},
+    "nice": {"-n", "--adjustment"},
+    "nohup": set(),
+    "time": {"-o", "-f", "--output", "--format"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-l", "-i",
+              "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter",
+              "--arg-file", "--replace", "--eof"},
+}
+_INTERPRETER_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_MAX_NORMALISE_DEPTH = 6
+
+
+def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
+    """Remove ONE leading wrapper or assignment run. Returns (tokens, changed, lookup_only)."""
+    if not tokens:
+        return tokens, False, False
+    index = 0
+    while index < len(tokens) and _ASSIGNMENT.match(tokens[index]):
+        index += 1
+    if index:
+        return tokens[index:], True, False
+    name = os.path.basename(tokens[0])
+    if name not in _WRAPPER_VALUE_FLAGS:
+        return tokens, False, False
+    value_flags = _WRAPPER_VALUE_FLAGS[name]
+    rest = tokens[1:]
+    position = 0
+    while position < len(rest):
+        token = rest[position]
+        if token == "--":
+            position += 1
+            break
+        if name == "env" and _ASSIGNMENT.match(token):
+            position += 1
+            continue
+        if name == "env" and token in ("-S", "--split-string") and position + 1 < len(rest):
+            try:
+                return shlex.split(rest[position + 1]) + rest[position + 2:], True, False
+            except ValueError:
+                return [], True, False
+        if token.startswith("-") and len(token) > 1:
+            if name == "command" and re.fullmatch(r"-[A-Za-z]*[vV][A-Za-z]*", token):
+                return [], True, True  # `command -v git` only looks the name up
+            flag = token.split("=", 1)[0]
+            position += 2 if flag in value_flags and "=" not in token else 1
+            continue
+        break
+    rest = rest[position:]
+    if name == "timeout" and rest:
+        rest = rest[1:]  # the DURATION operand
+    return rest, True, False
+
+
+def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]], bool]:
+    """The command(s) this segment really runs, and whether anything was rewritten."""
+    changed = False
+    while True:
+        stripped, did, lookup = _strip_wrapper(tokens)
+        if not did:
+            break
+        changed = True
+        tokens = stripped
+        if lookup or not tokens:
+            return [], True
+    if tokens and "/" in tokens[0]:
+        base = os.path.basename(tokens[0])
+        if base in ("git", "gh") or base in _INTERPRETER_SHELLS or base in _WRAPPER_VALUE_FLAGS:
+            tokens = [base] + tokens[1:]
+            changed = True
+            if base in _WRAPPER_VALUE_FLAGS:
+                return normalise_segment(tokens, depth)
+    if tokens and depth < _MAX_NORMALISE_DEPTH:
+        name = os.path.basename(tokens[0])
+        text = None
+        if name in _INTERPRETER_SHELLS:
+            for position, token in enumerate(tokens[1:], start=1):
+                if not token.startswith(("-", "+")):
+                    break
+                if token.startswith("-") and not token.startswith("--") and "c" in token[1:]:
+                    if position + 1 < len(tokens):
+                        text = tokens[position + 1]
+                    break
+        elif name == "eval" and len(tokens) > 1:
+            text = " ".join(tokens[1:])
+        if text is not None:
+            inner = shell_segments(text)
+            if inner:
+                out: list[list[str]] = []
+                for segment in inner:
+                    expanded, _ = normalise_segment(segment, depth + 1)
+                    out.extend(expanded)
+                return out, True
+    return ([tokens] if tokens else []), changed
+
+
+def normalised_command(command: str) -> str:
+    """The command rewritten to what the shell runs; unchanged text when nothing was hidden."""
+    segments = shell_segments(command)
+    if not segments:
+        return command
+    out: list[list[str]] = []
+    changed = False
+    for segment in segments:
+        expanded, did = normalise_segment(segment)
+        out.extend(expanded)
+        changed = changed or did
+    if not changed:
+        return command
+    return " ; ".join(shlex.join(segment) for segment in out) or "true"
+
+
+_GH_API_VALUE_FLAGS = {"-X", "--method", "-H", "--header", "-f", "--raw-field", "-F", "--field",
+                       "--input", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p",
+                       "--preview"}
+_GH_API_FIELD_FLAGS = {"-f", "--raw-field", "-F", "--field", "--input"}
+_PR_MUTATIONS = re.compile(
+    r"mergePullRequest|createPullRequest|markPullRequestReadyForReview|enablePullRequestAutoMerge",
+    re.I)
+
+
+def hidden_release_reason(command: str) -> str | None:
+    """Why a command that is not literally `git push` / `gh pr ...` must still be refused.
+
+    Refuses on possibility, not proof: an inline git alias definition, a gh command alias, or a
+    gh api write against pull requests may be a release the classifier cannot see into.
+    """
+    for tokens in shell_segments(command):
+        env_assignments: list[str] = []
+        while True:
+            stripped, did, _ = _strip_wrapper(tokens)
+            if not did:
+                break
+            env_assignments += [t for t in tokens[:len(tokens) - len(stripped)] if _ASSIGNMENT.match(t)]
+            tokens = stripped
+        if not tokens:
+            continue
+        name = os.path.basename(tokens[0])
+        rest = tokens[1:]
+        if name == "git":
+            if any(a.startswith("GIT_CONFIG") for a in env_assignments):
+                return "git configuration injected through the environment"
+            if any(t.startswith(("alias.", "--config-env=alias.")) for t in rest):
+                return "git alias definitions can hide a push"
+        elif name == "gh":
+            if rest[:1] == ["alias"] and rest[1:2] and rest[1] in ("set", "import"):
+                return "gh command shortcuts can hide a PR release"
+            if rest[:1] == ["api"]:
+                method, has_fields, endpoint, position = None, False, None, 1
+                while position < len(rest):
+                    token = rest[position]
+                    flag = token.split("=", 1)[0]
+                    if flag in ("-X", "--method"):
+                        method = token.split("=", 1)[1] if "=" in token else (
+                            rest[position + 1] if position + 1 < len(rest) else "")
+                    elif token.startswith("-X") and len(token) > 2:
+                        method = token[2:]
+                    if flag in _GH_API_FIELD_FLAGS:
+                        has_fields = True
+                    if token.startswith("-"):
+                        position += 2 if flag in _GH_API_VALUE_FLAGS and "=" not in token else 1
+                        continue
+                    if endpoint is None:
+                        endpoint = token
+                    position += 1
+                method = (method or ("POST" if has_fields else "GET")).upper()
+                path = (endpoint or "").split("?", 1)[0].rstrip("/")
+                if _PR_MUTATIONS.search(" ".join(rest)):
+                    return "gh api PR mutation"
+                if path.endswith("/merge") or (
+                        re.search(r"/pulls(?:/|$)", path) and method in ("POST", "PUT", "PATCH", "DELETE")):
+                    return "gh api writes to a pull request"
+    return None
 
 
 def is_branch_deletion_only(command: str) -> bool:
@@ -1549,24 +1986,35 @@ def hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
         return 2
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
-        GIT_INVOCATION.search(command) or GH_PR_ANY.search(command)
+        invokes(command, "git") or invokes(command, "gh")
     ):
         log_human_override(command)
         return 0
-    if ("\n" in command or "\r" in command) and RELEASE_INTENT.search(command):
+    reason = hidden_release_reason(command) or hidden_release_reason(normalised_command(command))
+    if reason:
+        sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
+        return 2
+    visible = inert_text_removed(command)
+    if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
         return 2
     if substitution_near_git(command):
         sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
         return 2
-    if GIT_INVOCATION.search(command) and NO_VERIFY.search(command):
+    typed_command, command = command, normalised_command(command)
+    visible = inert_text_removed(command)
+    git_run, deq = invokes(command, "git"), dequoted_text(command)
+    if git_run and (NO_VERIFY.search(command) or NO_VERIFY.search(deq)):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
-    if GIT_INVOCATION.search(command) and FORCE.search(command) and PUSH_INTENT.search(command):
+    if git_run and (FORCE.search(command) or FORCE.search(deq)) and (
+        PUSH_INTENT.search(command) or PUSH_INTENT.search(deq)
+    ):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
-    gh_actions = literal_gh_pr_actions(command) if GH_PR_ANY.search(command) else []
-    if GH_PR_ANY.search(command) and (
+    # Decided on shell-semantics words (dequoted), never on the blanked text alone.
+    gh_actions = literal_gh_pr_actions(visible)
+    if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
         not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
@@ -1582,12 +2030,14 @@ def hook() -> int:
     if not is_push and not has_gh_release:
         return 0
     if has_gh_release and (
-        GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command) or os.environ.get("GH_REPO")
+        GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
+        or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
     ):
         sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
         return 2
     if is_push and (
-        GIT_TARGET_OVERRIDE.search(command) or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")
+        GIT_TARGET_OVERRIDE.search(command) or GIT_TARGET_OVERRIDE.search(typed_command)
+        or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE")
     ):
         sys.stderr.write("PR release gate BLOCKED: Git target-directory overrides are forbidden\n")
         return 2

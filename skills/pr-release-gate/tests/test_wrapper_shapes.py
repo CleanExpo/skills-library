@@ -114,6 +114,20 @@ MUST_BLOCK = [
     "${GIT} push",
     "GIT=git; $GIT push",
     "gh api -X PUT repos/o/r/pulls/1/update-branch",
+    # Review of 50f0725d: a read flag anywhere is not proof of a read (git permutes options)
+    "git config --global alias.d push --show-origin; git d",
+    "git config alias.d push --name-only",
+    "git config --file --get alias.h push",
+    "git config --show-origin alias.d push",
+    "git config --get alias.x && git config --global alias.x push",
+    "git -c ALIAS.x=push x",
+    "git -cAlias.x=push x",
+    "git config --global ALIAS.d push",
+    "gh api -X PUT 'repos/o/r/pulls/1/comments/../merge/.'",
+    "gh api -X PATCH repos/o/r/pulls/1/comments/../../1 -f state=closed",
+    "gh api repos/o/r/pulls/1/comments/../.. -f state=closed",
+    "gh api -X PATCH 'repos/o/r/pulls/1#/pulls/1/comments' -f state=closed",
+    "gh api -X PATCH 'repos/o/r/pulls/1?x=/pulls/1/comments' -f state=closed",
 ]
 
 MUST_ALLOW = [
@@ -155,6 +169,9 @@ MUST_ALLOW = [
     "git config --get-regexp '^alias\\.'",
     "git config -l",
     "git config --list --global",
+    "git config --show-origin --get alias.x",
+    "git config --global --get-all alias.x",
+    "gh api -X POST repos/o/r/pulls/1/comments/7/replies -f body=hi",
 ]
 
 

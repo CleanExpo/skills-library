@@ -755,10 +755,16 @@ _PR_MUTATIONS = re.compile(
 # A review comment is conversation, not a release (UNI-3103 review P2): writes to these paths
 # stay allowed. Everything else under /pulls (create, edit, merge, update-branch, reviewers)
 # is still refused on a write.
-_PR_COMMENT_PATH = re.compile(r"/pulls/(?:\d+/comments|comments/\d+)(?:/|$)")
-# `git config` forms that only READ configuration, so an alias.* token there defines nothing.
-_GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list",
-                     "--show-origin", "--name-only"}
+# Anchored, and a path with a `.` or `..` segment never qualifies, so `comments/../merge` is
+# still refused.
+_PR_COMMENT_PATH = re.compile(r"/pulls/(?:\d+/comments(?:/\d+/replies)?|comments/\d+)$")
+# `git config` read modes. A read flag is NOT proof of a read on its own: git permutes options,
+# so `git config alias.d push --show-origin` is a write, and `--file --get alias.h push` writes
+# to a file named `--get`. _git_config_is_read() accepts only one exact shape.
+_GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list"}
+_GIT_CONFIG_READ_MODIFIERS = {"--global", "--local", "--system", "--worktree", "--show-origin",
+                              "--show-scope", "--name-only", "-z", "--null", "--includes",
+                              "--no-includes"}
 _RELEASE_WORDS = {"push", "pr", "api"}
 # `$GIT` / `${GIT}` as the command word: the shell expands it to a name the hook never sees.
 # `$(...)` is command substitution and has its own, stricter rule further down.
@@ -778,6 +784,26 @@ def _git_alias_value(name: str, cwd: str | None) -> str | None:
     if result.returncode != 0:
         return None
     return result.stdout.strip() or None
+
+
+def _git_config_is_read(rest: list[str]) -> bool:
+    """True only for `git config [modifiers] <read-mode> [name [pattern]]` with nothing else.
+
+    Any other flag (a value-taking one such as --file or --type, or an unknown one) and any
+    second read mode or extra word fails closed, so the alias.* refusal still applies.
+    """
+    after = rest[rest.index("config") + 1:] if "config" in rest else []
+    modes = [t for t in after if t in _GIT_CONFIG_READS]
+    if len(modes) != 1:
+        return False
+    position = after.index(modes[0])
+    before, words = after[:position], after[position + 1:]
+    if any(t not in _GIT_CONFIG_READ_MODIFIERS for t in before):
+        return False
+    if any(t.startswith("-") and t not in _GIT_CONFIG_READ_MODIFIERS for t in words):
+        return False
+    positional = [t for t in words if not t.startswith("-")]
+    return len(positional) <= (0 if modes[0] in ("-l", "--list") else 2)
 
 
 def _alias_releases(value: str, cwd: str | None, depth: int) -> bool:
@@ -819,12 +845,12 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
         if name == "git":
             if any(a.startswith("GIT_CONFIG") for a in env_assignments):
                 return "git configuration injected through the environment"
-            if any(t.startswith(("-calias.", "--config-env=alias.")) for t in rest):
+            # Section names are case-insensitive: ALIAS.x and Alias.x define aliases too.
+            if any(t.lower().startswith(("-calias.", "--config-env=alias.")) for t in rest):
                 return "git alias definitions can hide a push"
             sub = git_subcommand(tokens)
-            reading = sub == "config" and _GIT_CONFIG_READS.intersection(
-                t.split("=", 1)[0] for t in rest)
-            if not reading and any(t.startswith("alias.") for t in rest):
+            reading = sub == "config" and _git_config_is_read(rest)
+            if not reading and any(t.lower().startswith("alias.") for t in rest):
                 return "git alias definitions can hide a push"
             alias = _git_alias_value(sub or "", cwd)
             if alias is not None and _alias_releases(alias, cwd, depth):
@@ -851,11 +877,14 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
                         endpoint = token
                     position += 1
                 method = (method or ("POST" if has_fields else "GET")).upper()
-                path = (endpoint or "").split("?", 1)[0].rstrip("/")
+                # A query or #fragment is never part of the path the request is sent to.
+                path = re.split(r"[?#]", endpoint or "", maxsplit=1)[0].rstrip("/")
                 if _PR_MUTATIONS.search(" ".join(rest)):
                     return "gh api PR mutation"
                 if path.endswith("/merge") or (
-                        re.search(r"/pulls(?:/|$)", path) and not _PR_COMMENT_PATH.search(path)
+                        re.search(r"/pulls(?:/|$)", path)
+                        and (not _PR_COMMENT_PATH.search(path)
+                             or any(s in (".", "..") for s in path.split("/")))
                         and method in ("POST", "PUT", "PATCH", "DELETE")):
                     return "gh api writes to a pull request"
     return None

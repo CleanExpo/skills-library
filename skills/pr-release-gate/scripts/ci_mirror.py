@@ -100,9 +100,41 @@ SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|ar
 _scratch: list[str] = []
 
 
+# 30/10/2026: both external volumes stopped answering open() and stat() and every release
+# gate run on the Mini hung here until something killed it at 900 s. A volume is now asked
+# once per process, from a child that can be abandoned; one that does not answer within
+# VOLUME_PROBE_S is treated as unusable. Absent or refusing (EACCES) still answers fast,
+# so those keep their existing handling below.
+VOLUME_PROBE_S = 5
+_PROBE = "import os,sys\ntry:\n os.close(os.open(sys.argv[1], os.O_RDONLY)); os.listdir(sys.argv[1])\nexcept OSError: pass"
+_answers: dict[str, bool] = {}
+
+
+def volume_answers(volume: Path) -> bool:
+    key = str(volume)
+    if key not in _answers:
+        p = subprocess.Popen([sys.executable, "-I", "-c", _PROBE, key], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            p.wait(timeout=VOLUME_PROBE_S)
+            _answers[key] = True
+        except subprocess.TimeoutExpired:
+            p.kill()
+            try:
+                p.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass  # stuck in the kernel; abandoned, never waited on again
+            print(f"ci_mirror: {volume} did not answer in {VOLUME_PROBE_S}s; not using it",
+                  file=sys.stderr)
+            _answers[key] = False
+    return _answers[key]
+
+
 def is_mac_mini(hostname: str | None = None) -> bool:
     if "Mac-mini" in (socket.gethostname() if hostname is None else hostname):
         return True
+    if not volume_answers(STORAGE_UNIT):
+        return False
     try:
         return (STORAGE_UNIT / ".migration" / "VOLUME-UUID").read_text().strip() == MINI_VOLUME_UUID
     except OSError:
@@ -115,7 +147,7 @@ def fast_scratch_root() -> str | None:
     GitHub runner account can see the SSD but gets EPERM creating anything in it
     (22/10/2026). That refusal comes from macOS privacy controls, which os.access does
     not see, so the probe creates and removes a real directory."""
-    if not os.path.ismount(FAST_VOLUME):
+    if not volume_answers(FAST_VOLUME) or not os.path.ismount(FAST_VOLUME):
         return None
     root = FAST_VOLUME / "hot" / "ci-mirror-tmp"
     return str(root) if _creatable(root) else None
@@ -151,6 +183,10 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
     fast = fast_scratch_root()  # the SSD wins whenever it is mounted
     if fast:
         return fast
+    if not volume_answers(STORAGE_UNIT):
+        # Mounted but hung: like a refusal, only this account's temp dir is usable. Treating
+        # it as "not mounted" would refuse every run until someone replugs the drive.
+        return None
     uuid_file = STORAGE_UNIT / ".migration" / "VOLUME-UUID"
     try:
         os.stat(uuid_file)
@@ -291,7 +327,9 @@ def sweep_roots() -> list[str]:
     """Everywhere this file's scratch dirs have been made: the scratch root, tempfile's
     default, /tmp (a nested mirror's step env carries no TMPDIR) and, on macOS, the
     per-user temp dir that GUI-started processes are given."""
-    candidates = [tempfile.gettempdir(), "/tmp", str(STORAGE_UNIT / "ccw-agent" / "tmp")]
+    candidates = [tempfile.gettempdir(), "/tmp"]
+    if volume_answers(STORAGE_UNIT):
+        candidates.append(str(STORAGE_UNIT / "ccw-agent" / "tmp"))
     try:
         candidates.insert(0, scratch_root())
     except RuntimeError:

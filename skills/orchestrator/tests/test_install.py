@@ -1,0 +1,91 @@
+"""Tests for install_orchestrator.py (spec AC-3). launchctl is a stub script that records its calls."""
+import importlib.util
+import os
+import plistlib
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+INSTALLER = os.path.join(HERE, "..", "install", "install_orchestrator.py")
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("install_orchestrator_under_test", INSTALLER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+I = load()
+LABELS = ("com.unite.orchestrator", "com.unite.orchestrator-deadman")
+
+
+class TestInstall(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.agents = os.path.join(t, "LaunchAgents")
+        self.state = os.path.join(t, "state")
+        self.calls = os.path.join(t, "calls.log")
+        self.loaded = os.path.join(t, "loaded")
+        os.makedirs(self.loaded)
+        self.stub = os.path.join(t, "launchctl")
+        with open(self.stub, "w") as f:
+            f.write("#!/bin/sh\n"
+                    'echo "$@" >> "%s"\n'
+                    'L="%s"\n'
+                    'case "$1" in\n'
+                    '  print) [ -f "$L/$(basename "$2")" ] ;;\n'
+                    '  bootstrap) touch "$L/$(basename "$3" .plist)" ;;\n'
+                    '  bootout) rm -f "$L/$(basename "$2")" ;;\n'
+                    'esac\n' % (self.calls, self.loaded))
+        os.chmod(self.stub, 0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_inst(self, *extra, host="Phills-Mac-mini.local"):
+        return I.main(["--agents-dir", self.agents, "--state-dir", self.state, "--launchctl", self.stub,
+                       "--host", host] + list(extra))
+
+    def plists(self):
+        out = {}
+        for label in LABELS:
+            with open(os.path.join(self.agents, label + ".plist"), "rb") as f:
+                out[label] = f.read()
+        return out
+
+    def test_install_twice_is_identical_and_loaded(self):
+        self.assertEqual(self.run_inst(), 0)
+        first = self.plists()
+        self.assertEqual(self.run_inst(), 0)
+        self.assertEqual(self.plists(), first)
+        self.assertEqual(sorted(os.listdir(self.loaded)), sorted(LABELS))
+        p = plistlib.loads(first["com.unite.orchestrator-deadman"])
+        self.assertEqual(p["ProgramArguments"][-1], "--deadman")
+        self.assertEqual(p["StartInterval"], 900)
+        self.assertEqual(plistlib.loads(first["com.unite.orchestrator"])["StartInterval"], 1800)
+
+    def test_uninstall_removes_plists_and_writes_marker(self):
+        self.run_inst()
+        self.assertEqual(self.run_inst("--uninstall"), 0)
+        for label in LABELS:
+            self.assertFalse(os.path.exists(os.path.join(self.agents, label + ".plist")))
+        self.assertEqual(os.listdir(self.loaded), [])
+        self.assertTrue(os.path.exists(os.path.join(self.state, "ORCHESTRATOR-DISABLED")))
+
+    def test_reinstall_refused_while_marker_exists(self):
+        self.run_inst()
+        self.run_inst("--uninstall")
+        self.assertEqual(self.run_inst(), 3)
+        self.assertFalse(os.path.exists(os.path.join(self.agents, LABELS[0] + ".plist")))
+        self.assertEqual(os.listdir(self.loaded), [])
+
+    def test_other_hosts_do_nothing(self):
+        self.assertEqual(self.run_inst(host="Phills-MacBook-Pro.local"), 0)
+        self.assertFalse(os.path.exists(self.agents))
+        self.assertFalse(os.path.exists(self.calls))
+
+
+if __name__ == "__main__":
+    unittest.main()

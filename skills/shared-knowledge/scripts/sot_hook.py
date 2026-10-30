@@ -8,12 +8,24 @@ Never blocks: any error -> exit 0 with empty/neutral output, and the error is lo
 
 26/10/2026 (specialist-board spec AC-14): the old end mode regex-scanned the whole transcript tail, so a
 'LESSON:' inside a fetched page, file or subagent report was staged and injected into every session."""
-import json, os, re, sys, time, subprocess, socket, hashlib
+import json, os, re, sys, time, subprocess, socket, hashlib, signal
 try:
     import fcntl
 except ImportError:   # the PC runs Windows; importing fcntl there crashed every PC session start and stop (26/10/2026)
     fcntl = None
     import msvcrt
+
+
+class Deadline(BaseException):
+    """Raised by SIGALRM. Not an Exception or OSError, so no handler in this file can swallow it. 30/10/2026: the
+    Mini's external drive stopped answering open() and 17 session starts sat behind it for hours (UNI-3100)."""
+
+
+def _deadline(signum, frame):
+    raise Deadline()
+
+
+DEADLINE_S = int(os.environ.get("SOT_DEADLINE_S", "20"))
 
 
 def lock(f):
@@ -287,7 +299,18 @@ def main():
         log("end found=%s harvested=%d ssh_rc=%s" % (found, len(ls), rc))
         if TOOL == "cursor": print("{}")
 if __name__ == "__main__":
+    if hasattr(signal, "SIGALRM"):   # Windows has none; the PC reaches the Mini over ssh, which has its own timeout
+        signal.signal(signal.SIGALRM, _deadline)
+        signal.alarm(DEADLINE_S)
     try: main()
+    except Deadline:
+        signal.alarm(0)
+        try:   # internal disk only: the ops log may sit on the drive that just hung
+            with open(LOCAL_LOG, "a") as f: f.write("%s %s %s deadline %ss in %s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S%z"), MACHINE, TOOL, DEADLINE_S, sys.argv[1:2]))
+        except Exception: pass
+        if sys.argv[1:2] == ["ingest"]: sys.exit(1)   # the sender keeps its spool and retries
+        if TOOL == "cursor" and "end" in sys.argv: print("{}")
     except Exception as e:
         try: log("fail-open %r" % e)
         except Exception: pass

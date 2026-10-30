@@ -324,9 +324,34 @@ JSON_SECRET = re.compile(
 PUBLIC_URL = re.compile(r"https?://[A-Za-z0-9.-]+(?::\d+)?(?:/[A-Za-z0-9._~/%-]*)?")
 
 
+# Hosts whose URLs ARE the credential: a webhook endpoint carries its secret in the path.
+_WEBHOOK_HOSTS = ("hooks.slack.com", "discordapp.com", "hooks.zapier.com",
+                  "webhook.office.com")
+_WEBHOOK_PATHS = (("discord.com", "/api/webhooks"), ("outlook.office.com", "/webhook"))
+
+
+def _token_like(seg: str) -> bool:
+    """A path segment that reads as a secret: 20+ characters, or 8+ mixing letters and
+    digits. `anthropic`, `v1`, `models`, `path-1` are not."""
+    if len(seg) >= 20:
+        return True
+    return len(seg) >= 8 and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg)
+
+
 def is_bare_public_url(val: str) -> bool:
-    return bool(PUBLIC_URL.fullmatch(val)) and not any(
-        len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
+    if not PUBLIC_URL.fullmatch(val):
+        return False
+    rest = val.split("://", 1)[1]
+    host = rest.split("/", 1)[0].split(":", 1)[0].lower()
+    path = "/" + rest.split("/", 1)[1].lower() if "/" in rest else ""
+    if any(host == h or host.endswith("." + h) for h in _WEBHOOK_HOSTS):
+        return False
+    if any((host == h or host.endswith("." + h)) and path.startswith(pp)
+           for h, pp in _WEBHOOK_PATHS):
+        return False
+    if any(_token_like(seg) for seg in path.split("/") if seg):
+        return False
+    return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
 
 
 # Key names that CONTAIN a credential word but carry a LABEL, never a value.
@@ -698,6 +723,14 @@ def _canon(word: str) -> list[str]:
     return [name]
 
 
+def _word(tok: str) -> str:
+    """A command word as comparisons must see it. macOS and Windows file systems are
+    case-insensitive, so `Printenv`, `ENV`, `Sudo` and `Docker` run the real binaries.
+    EVERY comparison of a command name goes through here (or _canon, which folds too);
+    a bare `Path(tok).name` compare is the defect (review of a7448eb3)."""
+    return _EXE_SUFFIX.sub("", Path(tok).name.casefold())
+
+
 def _is_assignment(tok: str) -> bool:
     return "=" in tok and not tok.startswith("/") and tok.split("=")[0].isidentifier()
 
@@ -707,7 +740,7 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
     i, n = 0, len(tokens)
     while i < n:
         tok = tokens[i]
-        base = Path(tok).name
+        base = _word(tok)
         if _is_assignment(tok) or tok == "--":
             i += 1
             continue
@@ -723,7 +756,7 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
                              or (base in {"timeout", "gtimeout"} and tokens[i][:1].isdigit())):
                 i += 2 if tokens[i] in _WRAPPER_VALUE_FLAGS else 1
             continue
-        if base in _RUNNER_VERBS and i + 1 < n and tokens[i + 1] in _RUNNER_VERBS[base]:
+        if base in _RUNNER_VERBS and i + 1 < n and tokens[i + 1].casefold() in _RUNNER_VERBS[base]:
             i += 2
             while i < n and tokens[i].startswith("-"):
                 i += 2 if tokens[i] in _WRAPPER_VALUE_FLAGS else 1
@@ -742,7 +775,7 @@ def _strip_wrappers(tokens: list[str]) -> list[str]:
 
 def _cmd_name(tokens: list[str]) -> str:
     real = _strip_wrappers(tokens)
-    return Path(real[0]).name if real else ""
+    return _word(real[0]) if real else ""
 
 
 # Global options that take their value as the NEXT token. Without this,
@@ -852,7 +885,7 @@ def file_reason(segment_tokens: list[str], whole_command: str,
 # command containing one was refused. Two of this gate's own edits were blocked
 # that way within a minute of it going live.
 CLI_WORD = re.compile(r"(?:^|[\s;|&(])(?:" + "|".join(
-    sorted(CLI_ALLOW, key=len, reverse=True)) + r")(?=[\s;|&)]|$)")
+    sorted(CLI_ALLOW, key=len, reverse=True)) + r")(?=[\s;|&)]|$)", re.IGNORECASE)
 
 
 # SECOND LAYER: the first layer's own rules, applied wherever a CLI is invoked.
@@ -912,11 +945,7 @@ def _embedded_in(text: str) -> str | None:
 def _embedded_words(words: list[str]) -> str | None:
     as_argument = False
     for i, w in enumerate(words):
-        if w.isalpha() and w[:1].isupper() and w[1:].islower():
-            # "Docker on the Mini" in a heredoc is a sentence, not a command. Only a plain
-            # Capitalised word: AWS, GH, Aws.CMD and docker.exe still reach _canon below.
-            continue
-        base = Path(w).name
+        base = _word(w)
         if base in _RELAUNCH:
             as_argument = False
         elif base in _ARG_ONLY:
@@ -992,7 +1021,7 @@ def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
     for tokens in segments:
         real = _strip_wrappers(tokens)
-        name = Path(real[0]).name if real else ""
+        name = _word(real[0]) if real else ""
         text = " ".join(tokens)
         # the splitter spaces `$(` apart, so match it with optional whitespace
         # ...and process substitution `<(`, `>(`, zsh `=(`: each runs a command, so
@@ -1056,7 +1085,7 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
     i, n = 0, len(tokens)
     while i < n:
         tok = tokens[i]
-        base = Path(tok).name
+        base = _word(tok)
         if _is_assignment(tok) or tok == "--":
             i += 1
         elif base == "env":
@@ -1085,7 +1114,7 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
     if i >= n:
         return None
     real = tokens[i:]
-    name = Path(real[0]).name
+    name = _word(real[0])
     args = real[1:]
     plain = [a for a in args if not a.startswith("-")]
     if any(re.search(r"/proc/[^/\s]+/environ", a) for a in real):
@@ -1137,9 +1166,42 @@ def bash_reason(command: str) -> str | None:
     return reason
 
 
+# A heredoc fed to cat or tee is text being written, not code being run, so its body is
+# prose to this gate ("Docker on the Mini" at the start of a line is a sentence). The
+# body stays judged when anything could run it: an unquoted delimiter whose body
+# substitutes a command, or a header that pipes, chains or substitutes. A heredoc fed
+# to a shell or interpreter is code and is never matched here.
+_INERT_HEREDOC = re.compile(
+    r"^\s*(?:cat|tee)\b(?:[^|;&<`()$]|\$(?!\())*<<-?\s*(['\"]?)(\w+)\1"
+    r"(?:[^|;&<`()$]|\$(?!\())*$", re.IGNORECASE)
+
+
+def _strip_inert_heredocs(command: str) -> str:
+    lines = command.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        out.append(lines[i])
+        m = _INERT_HEREDOC.match(lines[i])
+        i += 1
+        if not m:
+            continue
+        j = i
+        while j < len(lines) and lines[j].strip() != m.group(2):
+            j += 1
+        if j >= len(lines):
+            continue  # unterminated: judge everything
+        body = lines[i:j]
+        if not m.group(1) and any("$(" in b or "`" in b for b in body):
+            continue  # unquoted delimiter: the body is expanded, so it can run a command
+        i = j
+    return "\n".join(out)
+
+
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
+    command = _strip_inert_heredocs(command)
     bases = cd_targets(command)
     segments = _segments(command)
     if not segments:

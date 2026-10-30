@@ -752,12 +752,56 @@ _PR_MUTATIONS = re.compile(
     re.I)
 
 
-def hidden_release_reason(command: str) -> str | None:
+# A review comment is conversation, not a release (UNI-3103 review P2): writes to these paths
+# stay allowed. Everything else under /pulls (create, edit, merge, update-branch, reviewers)
+# is still refused on a write.
+_PR_COMMENT_PATH = re.compile(r"/pulls/(?:\d+/comments|comments/\d+)(?:/|$)")
+# `git config` forms that only READ configuration, so an alias.* token there defines nothing.
+_GIT_CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list",
+                     "--show-origin", "--name-only"}
+_RELEASE_WORDS = {"push", "pr", "api"}
+# `$GIT` / `${GIT}` as the command word: the shell expands it to a name the hook never sees.
+# `$(...)` is command substitution and has its own, stricter rule further down.
+_VARIABLE_WORD = re.compile(r"^\$\{?[A-Za-z_]")
+_MAX_ALIAS_DEPTH = 3
+
+
+def _git_alias_value(name: str, cwd: str | None) -> str | None:
+    """The alias git would expand `git <name>` to in cwd, or None. Never raises."""
+    if not name or name.startswith("-") or "/" in name:
+        return None
+    try:
+        result = subprocess.run(["git", "config", "--get", f"alias.{name}"], cwd=cwd or None,
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _alias_releases(value: str, cwd: str | None, depth: int) -> bool:
+    """True when an alias value, followed as git would, can push or run a PR release."""
+    if value.startswith("!"):
+        text = value[1:]
+        return (is_push_invocation(text) or bool(literal_gh_pr_actions(text))
+                or hidden_release_reason(text, cwd, depth + 1) is not None)
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return True
+    return bool(words) and (words[0] == "push" or hidden_release_reason(
+        shlex.join(["git"] + words), cwd, depth + 1) is not None)
+
+
+def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) -> str | None:
     """Why a command that is not literally `git push` / `gh pr ...` must still be refused.
 
     Refuses on possibility, not proof: an inline git alias definition, a gh command alias, or a
     gh api write against pull requests may be a release the classifier cannot see into.
     """
+    if depth > _MAX_ALIAS_DEPTH:
+        return "alias chain too deep to classify"
     for tokens in shell_segments(command):
         env_assignments: list[str] = []
         while True:
@@ -770,11 +814,21 @@ def hidden_release_reason(command: str) -> str | None:
             continue
         name = os.path.basename(tokens[0])
         rest = tokens[1:]
+        if _VARIABLE_WORD.match(tokens[0]) and _RELEASE_WORDS.intersection(rest):
+            return "a variable as the command word can hide git or gh"
         if name == "git":
             if any(a.startswith("GIT_CONFIG") for a in env_assignments):
                 return "git configuration injected through the environment"
-            if any(t.startswith(("alias.", "--config-env=alias.")) for t in rest):
+            if any(t.startswith(("-calias.", "--config-env=alias.")) for t in rest):
                 return "git alias definitions can hide a push"
+            sub = git_subcommand(tokens)
+            reading = sub == "config" and _GIT_CONFIG_READS.intersection(
+                t.split("=", 1)[0] for t in rest)
+            if not reading and any(t.startswith("alias.") for t in rest):
+                return "git alias definitions can hide a push"
+            alias = _git_alias_value(sub or "", cwd)
+            if alias is not None and _alias_releases(alias, cwd, depth):
+                return f"git alias `{sub}` expands to a release"
         elif name == "gh":
             if rest[:1] == ["alias"] and rest[1:2] and rest[1] in ("set", "import"):
                 return "gh command shortcuts can hide a PR release"
@@ -801,7 +855,8 @@ def hidden_release_reason(command: str) -> str | None:
                 if _PR_MUTATIONS.search(" ".join(rest)):
                     return "gh api PR mutation"
                 if path.endswith("/merge") or (
-                        re.search(r"/pulls(?:/|$)", path) and method in ("POST", "PUT", "PATCH", "DELETE")):
+                        re.search(r"/pulls(?:/|$)", path) and not _PR_COMMENT_PATH.search(path)
+                        and method in ("POST", "PUT", "PATCH", "DELETE")):
                     return "gh api writes to a pull request"
     return None
 
@@ -1990,7 +2045,9 @@ def hook() -> int:
     ):
         log_human_override(command)
         return 0
-    reason = hidden_release_reason(command) or hidden_release_reason(normalised_command(command))
+    hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
+    reason = (hidden_release_reason(command, hook_cwd)
+              or hidden_release_reason(normalised_command(command), hook_cwd))
     if reason:
         sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
         return 2

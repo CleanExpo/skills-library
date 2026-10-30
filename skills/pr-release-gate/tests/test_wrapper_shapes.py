@@ -18,9 +18,12 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "scripts" / "pr_release_gate.py"
 
 
-def run_hook(command: str) -> subprocess.CompletedProcess:
+def run_hook(command: str, home: str | None = None) -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items()
-           if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
+           if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE",
+                        "GIT_CONFIG_GLOBAL")}
+    if home is not None:
+        env["HOME"] = home
     with tempfile.TemporaryDirectory() as cwd:
         payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
                    "tool_input": {"command": command}}
@@ -104,6 +107,13 @@ MUST_BLOCK = [
     'bash -c "gh api -X PUT repos/o/r/pulls/1/merge"',
     'env sh -c "git -c alias.x=push x"',
     'sudo bash -c "gh api repos/o/r/pulls -f title=x"',
+    # UNI-3103 review P2s: a glued -c value and a variable command word
+    "git -c'alias.x=push' x",
+    "git -calias.x=push x",
+    "$GIT push",
+    "${GIT} push",
+    "GIT=git; $GIT push",
+    "gh api -X PUT repos/o/r/pulls/1/update-branch",
 ]
 
 MUST_ALLOW = [
@@ -137,6 +147,14 @@ MUST_ALLOW = [
     "git add -A && git commit -m \"$(cat <<'EOF'\nwe do not push here\nEOF\n)\"",
     "git commit -m 'push later'",
     "env FOO=1 git status",
+    # UNI-3103 review P2s: comments and alias READS are not releases
+    "gh api -X POST repos/o/r/pulls/1/comments -f body=hi",
+    "gh api repos/o/r/pulls/1/comments -f body=hi",
+    "gh api -X PATCH repos/o/r/pulls/comments/5 -f body=x",
+    "git config --get alias.x",
+    "git config --get-regexp '^alias\\.'",
+    "git config -l",
+    "git config --list --global",
 ]
 
 
@@ -151,6 +169,23 @@ class WrapperShapes(unittest.TestCase):
             with self.subTest(command=command):
                 result = run_hook(command)
                 self.assertEqual(result.returncode, 0, command + " -> " + result.stderr)
+
+
+class PersistedAliases(unittest.TestCase):
+    """An alias already in ~/.gitconfig runs whatever it names; the hook must look it up."""
+
+    def test_alias_that_pushes_is_refused_and_a_harmless_one_is_not(self):
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, ".gitconfig").write_text(
+                "[alias]\n\tshipit = push\n\tbang = !git push origin HEAD\n"
+                "\tprc = !gh pr create\n\tlg = log --oneline\n")
+            for command in ("git shipit", "git bang", "git prc", "env git shipit"):
+                with self.subTest(command=command):
+                    self.assertEqual(run_hook(command, home=home).returncode, 2, "ALLOWED: " + command)
+            for command in ("git lg", "git status"):
+                with self.subTest(command=command):
+                    result = run_hook(command, home=home)
+                    self.assertEqual(result.returncode, 0, command + " -> " + result.stderr)
 
 
 if __name__ == "__main__":

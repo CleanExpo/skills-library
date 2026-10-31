@@ -25,3 +25,7 @@ A Jev alert level is recorded as sent only when Telegram confirmed delivery; two
 - `python3 install/install_guardian.py [--dry-run]` copies the scripts and `jobs_lock.py` to `~/.local/bin`, saving any differing file as `<name>.bak-<YYYYMMDD-HHMMSS>`. It never touches launchd; `launchd/*.plist` are reference copies of the loaded agents.
 - Tests (offline, temp dirs, stub CLI, local HTTP server): `python3 tests/test_jobs_lock.py`, `test_jev_cap_watcher.py`, `test_guardian_watcher.py`, `test_install_guardian.py`. Each prints `N/M passed` and exits 1 on any failure.
 - Env seams for tests: `JEV_WATCH_*` and `GUARDIAN_*` (see each script's docstring).
+
+## Review supersede sweep
+
+Each exact-SHA review round adds a card (claimed by worktree `rv-<stream>-<sha>`) and parks it in `review`; nobody closed the older rounds, so on 01/11/2026 19 of 76 `review` cards were stale evidence. `scripts/review_supersede.py` (dry run by default, `--apply` to write through `jobs_lock`) closes every older `review` card in a stream as `done` with `superseded_by` naming the newest round. Streams with an unparseable timestamp, single rounds and cards with no `rv-` stream are never touched. Tests: `python3 tests/test_review_supersede.py`.

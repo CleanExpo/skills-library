@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Tests for review_supersede: older review rounds of one rv-<stream> close, everything else stays.
+Run: python3 test_review_supersede.py"""
+import json, os, shutil, subprocess, sys, tempfile, traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(os.path.dirname(HERE), "scripts", "review_supersede.py")
+
+
+def card(i, status, claimed, updated):
+    return {"id": i, "status": status, "claimed_by": claimed, "updated": updated, "title": i}
+
+
+BOARD = {"jobs": [
+    card("A1", "review", "Codex rv-ccw-golive-2154617", "2026-10-27T01:02:45+00:00"),
+    card("A2", "review", "Codex rv-ccw-golive-28d8b99", "2026-10-27T11:13:19+10:00"),  # == 01:13Z
+    card("A3", "doing", "Codex rv-ccw-golive-7af8e6e9", "2026-10-27T19:08:47+00:00"),
+    card("B1", "review", "Codex rv-ug-cron-49a214d", "2026-10-27T23:10:33+00:00"),
+    card("B2", "review", "Codex rv-ug-cron-77ce905", "2026-10-28T09:32+1000"),
+    card("C1", "review", "Codex rv-optix-532faac", "2026-10-27T12:00:13+00:00"),
+    card("C2", "review", "Codex rv-optix-8e60f7d", "not a time"),
+    card("D1", "review", "Codex rv-solo-abc1234", "2026-10-27T12:00:13+00:00"),
+    card("E1", "review", "Phill", "2026-10-20T00:00:00+00:00"),
+    card("E2", "review", "Phill", "2026-10-21T00:00:00+00:00"),
+]}
+
+
+def run(path, *args):
+    return subprocess.run([sys.executable, "-B", SCRIPT, "--jobs", path, *args],
+                          capture_output=True, text=True, check=True).stdout
+
+
+def status(path):
+    return {j["id"]: (j["status"], j.get("superseded_by")) for j in json.load(open(path))["jobs"]}
+
+
+def test_dry_run_changes_nothing(tmp):
+    p = os.path.join(tmp, "jobs.json"); json.dump(BOARD, open(p, "w"))
+    before = open(p).read()
+    out = run(p)
+    assert "would close A1" in out and "3 superseded" in out, out
+    assert open(p).read() == before
+
+
+def test_apply_closes_only_older_rounds_in_a_stream(tmp):
+    p = os.path.join(tmp, "jobs.json"); json.dump(BOARD, open(p, "w"))
+    run(p, "--apply")
+    s = status(p)
+    assert s["A1"] == ("done", "A3") and s["A2"] == ("done", "A3"), s
+    assert s["A3"] == ("doing", None), s          # newest stands, whatever its status
+    assert s["B1"] == ("done", "B2") and s["B2"] == ("review", None), s  # +1000 offset parsed
+    assert s["C1"][0] == "review" and s["C2"][0] == "review", s  # unparseable stream untouched
+    assert s["D1"] == ("review", None), s          # a single round is not superseded
+    assert s["E1"] == ("review", None) and s["E2"] == ("review", None), s  # no rv- stream
+
+
+def test_apply_is_idempotent(tmp):
+    p = os.path.join(tmp, "jobs.json"); json.dump(BOARD, open(p, "w"))
+    run(p, "--apply")
+    assert "0 superseded" in run(p, "--apply")
+
+
+if __name__ == "__main__":
+    failed = 0
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            tmp = tempfile.mkdtemp()
+            try:
+                fn(tmp); print("PASS", name)
+            except Exception:
+                failed += 1; print("FAIL", name); traceback.print_exc()
+            finally:
+                shutil.rmtree(tmp)
+    sys.exit(1 if failed else 0)

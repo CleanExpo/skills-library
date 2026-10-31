@@ -994,7 +994,7 @@ def t34_identical_untracked_copy_does_not_wedge_the_pull(tmp: Path) -> None:
         "T34: local main did not reach origin/main")
     assert (repo / rel).read_text() == "# fresh\n"
     assert "HEAL" in log and rel in log, f"T34: the removal was silent. log={log[-500:]}"
-    kept = list((tmp / ".estate-sync-quarantine").glob("*/" + rel))
+    kept = list((repo / "logs" / "estate-sync-quarantine").glob("*/" + rel))
     assert len(kept) == 1 and kept[0].read_text() == "# fresh\n", (
         f"T34: the moved copy was not kept in quarantine: {kept}")
 
@@ -1114,6 +1114,61 @@ def t40_an_edit_during_the_check_is_moved_back(tmp: Path) -> None:
     assert "changed during the check" in log, f"T40: log={log[-500:]}"
 
 
+def _fresh_untracked(tmp: Path) -> tuple[Path, Path]:
+    repo, origin = _make_estate(tmp)
+    rel = "skills/fresh/SKILL.md"
+    _origin_adds(tmp, origin, rel, "# fresh\n")
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("# fresh\n")
+    return repo, repo / rel
+
+
+def _shim(tmp: Path, name: str, body: str) -> str:
+    shim = tmp / "shim"
+    shim.mkdir(exist_ok=True)
+    (shim / name).write_text("#!/bin/sh\n" + body)
+    (shim / name).chmod(0o755)
+    return f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+
+
+def t41_a_cross_volume_quarantine_is_refused(tmp: Path) -> None:
+    """Review of 4b211d77: a cross-volume mv is copy then unlink, so an edit between the two
+    is lost. A stat shim reports a different device for the quarantine; nothing may move."""
+    _posix_only()
+    repo, live = _fresh_untracked(tmp)
+    real = shutil.which("stat")
+    path = _shim(tmp, "stat",
+                 f'case "$*" in *estate-sync-quarantine*) echo 99999; exit 0;; esac\nexec "{real}" "$@"\n')
+
+    _run_sync_result(repo, path=path)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert live.read_text() == "# fresh\n", f"T41: the live file moved. log={log[-500:]}"
+    assert "same volume" in log and "HEAL:" not in log, f"T41: log={log[-500:]}"
+
+
+def t42_a_second_writer_is_never_overwritten(tmp: Path) -> None:
+    """Review of 4b211d77: edit A lands after the first compare (so it is moved aside), then
+    edit B creates a new live file before the move back. The move back must not overwrite B,
+    A must survive in quarantine, and the cycle must stop non-green."""
+    _posix_only()
+    repo, live = _fresh_untracked(tmp)
+    real = shutil.which("cmp")
+    path = _shim(tmp, "cmp", (
+        f'"{real}" "$@"; rc=$?\n'
+        f'if [ "$3" = "{live}" ] && [ $rc -eq 0 ]; then printf "A\\n" > "{live}"; fi\n'
+        f'case "$3" in *estate-sync-quarantine*) [ $rc -ne 0 ] && printf "B\\n" > "{live}";; esac\n'
+        'exit $rc\n'))
+
+    result = _run_sync_result(repo, path=path)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    kept = list((repo / "logs" / "estate-sync-quarantine").glob("*/skills/fresh/SKILL.md"))
+    assert live.read_text() == "B\n", f"T42: the second writer's file was overwritten. log={log[-500:]}"
+    assert len(kept) == 1 and kept[0].read_text() == "A\n", f"T42: edit A was lost: {kept}"
+    assert result.returncode != 0 and "both kept" in log, f"T42: log={log[-500:]}"
+
+
 def t39_an_active_hold_suspends_healing(tmp: Path) -> None:
     """Review of 09c517a2: healing mutates the tree, so an active hold must stop it too."""
     _posix_only()
@@ -1128,7 +1183,7 @@ def t39_an_active_hold_suspends_healing(tmp: Path) -> None:
 
     log = (repo / "logs" / "estate-sync.log").read_text()
     assert "HEAL: skipped, hold active" in log, f"T39: log={log[-500:]}"
-    assert not (tmp / ".estate-sync-quarantine").exists(), "T39: healed under an active hold"
+    assert not (repo / "logs" / "estate-sync-quarantine").exists(), "T39: healed under an active hold"
 
 
 def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
@@ -1150,6 +1205,7 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_does_
          t35_differing_untracked_copy_is_left_alone, t36_a_local_deletion_with_origin_behind_is_not_healed,
          t37_a_symlinked_parent_is_never_followed, t38_an_unreadable_blob_is_not_equality,
          t39_an_active_hold_suspends_healing, t40_an_edit_during_the_check_is_moved_back,
+         t41_a_cross_volume_quarantine_is_refused, t42_a_second_writer_is_never_overwritten,
          t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,

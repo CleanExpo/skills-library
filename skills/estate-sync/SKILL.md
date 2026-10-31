@@ -51,8 +51,8 @@ ungated work to the same public repo, and the suite carried four tests that fail
   the enforcement-script dirs, and `skills/estate-sync/scripts/` itself. Commit those by hand.
 - **Every push is secret-scanned** against the diff it is about to publish; one hit refuses the
   whole push (exit 1) and logs the pattern name and file, never the value.
-- **Both implementations are now behaviourally identical** and share one suite
-  (`test_estate_sync.py`, 26 tests) which runs the POSIX script on macOS/Linux and the
+- **Both implementations share one suite** and match except the untracked-copy heal (POSIX only, see below)
+  (`test_estate_sync.py`, 42 tests) which runs the POSIX script on macOS/Linux and the
   PowerShell script on Windows. Four sabotages in
   `skills/enforcement-loop/install/positive_control.py` require the gate's four properties —
   receipt required, receipt content-bound, never-sync defence, secret scan — each to turn its
@@ -72,7 +72,7 @@ ungated work to the same public repo, and the suite carried four tests that fail
    The agent never force-pushes and never resolves conflicts itself.
    An untracked file that origin/main has just started tracking used to wedge every cycle
    (the Mini, 26/10 to 01/11/2026). Now a byte-identical copy is moved to
-   `~/.estate-sync-quarantine/<stamp>/` (`HEAL:` line) and the pull goes ahead; a differing
+   `logs/estate-sync-quarantine/<stamp>/` (same volume, one atomic rename) (`HEAL:` line) and the pull goes ahead; a differing
    copy stays in place with a `CONFLICT-CAUSE:` line naming it. Nothing is deleted.
    Windows `estate-sync.ps1` does not have this yet (board card 1PCT-ESTATE-SYNC-PS1-PARITY).
 4. `WARN: on branch <x>, not main — N commit(s) behind` → nothing syncs until it is

@@ -238,12 +238,18 @@ fi
 # Measured 01/11/2026: the Mini sat 10 commits behind for six days over two SKILL.md files
 # byte-identical to the incoming blobs. An identical copy carries nothing, so it is moved
 # aside; a DIFFERENT copy is someone's work and is left in place, named, and the pull still fails.
-# Nothing is ever deleted: the copy goes to $HOME/.estate-sync-quarantine/<stamp>/ and is
-# compared AGAIN after the move, so an edit that lands mid-check is moved straight back.
+# Nothing is ever deleted: the copy is RENAMED into logs/estate-sync-quarantine/<stamp>/ and
+# compared AGAIN after the rename, so an edit that lands mid-check is moved straight back.
 # Review of 09c517a2 (each is a test): only REMOTE-side additions since the merge base count
 # (a local deletion with origin behind is not one); a symlink at the file or any parent is
 # refused (it could point outside the repo); a blob that cannot be read is not "equal"; an
 # active hold suspends healing.
+# Review of 4b211d77 (each is a test): the move must be one atomic rename, so it is refused
+# unless the file and the quarantine are on the same device (a cross-volume mv is copy then
+# unlink, and an edit in between is lost); moving back never overwrites (`mv -n`): if a new
+# live file appeared meanwhile, both versions stay where they are and the cycle stops non-green.
+dev_of() { stat -f %d "$1" 2>/dev/null || stat -c %d "$1" 2>/dev/null }
+HEAL_BLOCKED=0
 heal_untracked() {
   local mb incoming f part p unsafe blob q
   if [ -e "$HOLD" ] && [ "$(age_of "$HOLD")" -lt "$HOLD_MAX_SECS" ]; then
@@ -252,7 +258,7 @@ heal_untracked() {
   mb=$(git merge-base HEAD origin/main 2>>"$LOG") || return
   incoming=$(git diff --name-only --diff-filter=A "$mb" origin/main 2>>"$LOG") || return
   [ -n "$incoming" ] || return
-  q="$HOME/.estate-sync-quarantine/$(date '+%Y%m%d-%H%M%S')"
+  q="${LOG:h}/estate-sync-quarantine/$(date '+%Y%m%d-%H%M%S')"
   while IFS= read -r f; do
     [ -z "$f" ] && continue
     git cat-file -e "HEAD:$f" 2>/dev/null && continue  # tracked locally: not an incoming add
@@ -273,18 +279,30 @@ heal_untracked() {
     fi
     if ! cmp -s "$blob" "$REPO/$f"; then
       log "CONFLICT-CAUSE: untracked $f differs from origin/main; left in place for a human"
-    elif mkdir -p "$q/${f:h}" && mv -- "$REPO/$f" "$q/$f"; then
+    elif ! mkdir -p "$q/${f:h}" 2>>"$LOG"; then
+      log "CONFLICT-CAUSE: could not create $q; $f left in place"
+    elif [ -z "$(dev_of "$REPO/$f")" ] || [ "$(dev_of "$REPO/$f")" != "$(dev_of "$q")" ]; then
+      log "CONFLICT-CAUSE: $q is not on the same volume as $f, so no atomic move; left in place"
+    elif mv -n -- "$REPO/$f" "$q/$f" 2>>"$LOG" && [ -e "$q/$f" ] && [ ! -e "$REPO/$f" ]; then
       if cmp -s "$blob" "$q/$f"; then
         log "HEAL: moved untracked $f (byte-identical to origin/main) to $q/$f"
-      else
-        mv -- "$q/$f" "$REPO/$f"
+      elif mv -n -- "$q/$f" "$REPO/$f" 2>>"$LOG" && [ ! -e "$q/$f" ]; then
         log "CONFLICT-CAUSE: $f changed during the check; moved back, left for a human"
+      else
+        HEAL_BLOCKED=1
+        log "CONFLICT-CAUSE: $f changed during the check and a new $f appeared; both kept ($q/$f and the live file)"
       fi
+    else
+      log "CONFLICT-CAUSE: could not move $f aside; left in place"
     fi
     rm -f -- "$blob"
   done <<< "$incoming"
 }
 heal_untracked
+if [ "$HEAL_BLOCKED" -eq 1 ]; then
+  log "CONFLICT: heal could not restore a file without overwriting; manual reconcile needed; push skipped"
+  exit 1
+fi
 
 if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   git rebase --abort 2>/dev/null

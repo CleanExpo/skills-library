@@ -60,6 +60,39 @@ def test_apply_is_idempotent(tmp):
     assert "0 superseded" in run(p, "--apply")
 
 
+def _apply_board(tmp, jobs):
+    p = os.path.join(tmp, "jobs.json"); json.dump({"jobs": jobs}, open(p, "w"))
+    run(p, "--apply")
+    return status(p)
+
+
+# Review of eeb5bcab: each of these closed the LIVE round.
+def test_bad_updated_never_falls_back_to_created(tmp):
+    live = card("LIVE", "review", "Codex rv-alpha-2222222", "invalid")
+    live["created"] = "2026-10-01T00:00:00+00:00"
+    naive = card("NAIVE", "review", "Codex rv-beta-3333333", "2026-10-03T00:00:00")
+    naive["created"] = "2026-10-01T00:00:00+00:00"
+    s = _apply_board(tmp, [card("OLD", "review", "Codex rv-alpha-1111111", "2026-10-02T00:00:00+00:00"),
+                           live, naive,
+                           card("OLDB", "review", "Codex rv-beta-4444444", "2026-10-02T00:00:00+00:00")])
+    assert all(v == ("review", None) for v in s.values()), s
+
+
+def test_a_note_never_assigns_a_stream(tmp):
+    other = card("UNRELATED", "review", "Phill", "2026-10-01T00:00:00+00:00")
+    other["note"] = "Discussed rv-alpha-1111111 elsewhere"
+    s = _apply_board(tmp, [other, card("REAL", "review", "Codex rv-alpha-2222222",
+                                       "2026-10-02T00:00:00+00:00")])
+    assert s["UNRELATED"] == ("review", None), s
+
+
+def test_a_tie_for_newest_leaves_the_stream_alone(tmp):
+    s = _apply_board(tmp, [card("LIVE", "review", "Codex rv-alpha-2222222", "2026-10-02T00:00:00Z"),
+                           card("OLD", "review", "Codex rv-alpha-1111111", "2026-10-02T00:00:00Z"),
+                           card("OLDER", "review", "Codex rv-alpha-0000000", "2026-10-01T00:00:00Z")])
+    assert all(v == ("review", None) for v in s.values()), s
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

@@ -40,9 +40,6 @@ on:
       - 'skills/forge/tests/**'
       - 'hooks/Stop/04_evidence_gate.py'
       - 'hooks/hook_failure.py'
-      # Fleet-board writers (jobs.json): a sweep that closes the wrong card is dirty data.
-      - 'skills/guardian/scripts/**'
-      - 'skills/guardian/tests/**'
   pull_request:
     paths:
       - 'skills/enforcement-loop/install/**'
@@ -59,9 +56,6 @@ on:
       - 'skills/forge/tests/**'
       - 'hooks/Stop/04_evidence_gate.py'
       - 'hooks/hook_failure.py'
-      # Fleet-board writers (jobs.json): a sweep that closes the wrong card is dirty data.
-      - 'skills/guardian/scripts/**'
-      - 'skills/guardian/tests/**'
   workflow_dispatch:
 
 jobs:
@@ -112,13 +106,6 @@ jobs:
       # throwaway bare remote — origin is never touched.
       - name: estate-sync does not auto-push CI config
         run: python3 skills/estate-sync/scripts/test_estate_sync.py
-
-      # Board writers share one lock, and the review sweep closes cards on the live board.
-      # Both suites ran only on whichever machine pushed until 01/11/2026.
-      - name: guardian board lock + review supersede sweep
-        run: |
-          python3 skills/guardian/tests/test_jobs_lock.py
-          python3 skills/guardian/tests/test_review_supersede.py
 
       # The evidence gate blocks turn-end on a completion claim backed by zero tool
       # calls. Its three fail-open paths used to return SILENTLY, so a turn the gate

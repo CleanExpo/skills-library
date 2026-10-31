@@ -5,10 +5,11 @@ Why: each exact-SHA review round adds a card (worktree rv-<stream>-<sha>) and pa
 for a consumer who never closes it. On 01/11/2026 the board held 76 `review` cards; 19 were older
 rounds whose evidence a later head had already made stale. Nobody's job, so they never left.
 
-Rule: cards are grouped by the rv-<stream> worktree named in claimed_by or note. Within a stream the
-newest card (by updated, else created) stands; every OLDER card still in `review` becomes `done`
-with superseded_by pointing at the newest. A stream whose timestamps cannot all be parsed is left
-alone (unknown is not stale). Cards with no rv- stream are never touched.
+Rule: cards are grouped by the rv-<stream>-<sha> worktree named as a word in claimed_by (never the
+note). Within a stream the newest card (by updated; created only when updated is absent) stands;
+every OLDER card still in `review` becomes `done` with superseded_by pointing at the newest. A stream
+with an unparseable or naive timestamp, or a tie for newest, is left alone (unknown is not stale).
+Cards with no rv- stream are never touched.
 
 Usage: review_supersede.py [--jobs PATH] [--apply]   (default is a dry run that changes nothing)
 """
@@ -34,8 +35,17 @@ def parse_ts(s):
 
 
 def stream_of(job):
-    m = STREAM.search(" ".join(str(job.get(k) or "") for k in ("claimed_by", "note")))
+    # claimed_by only, as a whole word: a note that MENTIONS another worktree is prose, and
+    # reading it closed an unrelated card (review of eeb5bcab).
+    words = str(job.get("claimed_by") or "").split()
+    m = next((STREAM.fullmatch(w) for w in words if STREAM.fullmatch(w)), None)
     return m.group(1) if m else None
+
+
+def stamp(job):
+    # `created` stands in only when `updated` is ABSENT. A present but invalid or naive
+    # `updated` is unknown, and falling back past it closed the live round (review of eeb5bcab).
+    return parse_ts(job.get("updated") if "updated" in job else job.get("created"))
 
 
 def plan(jobs):
@@ -51,10 +61,12 @@ def plan(jobs):
     for cards in groups.values():
         if len(cards) < 2:
             continue
-        stamped = [(parse_ts(c.get("updated")) or parse_ts(c.get("created")), c) for c in cards]
+        stamped = [(stamp(c), c) for c in cards]
         if any(t is None for t, _ in stamped):
             continue
         stamped.sort(key=lambda p: p[0])
+        if stamped[-1][0] == stamped[-2][0]:
+            continue  # a tie for newest names no live round; array order is not evidence
         newest = stamped[-1][1]
         out += [(c["id"], newest["id"]) for _, c in stamped[:-1] if c.get("status") == "review"]
     return out

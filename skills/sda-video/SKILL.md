@@ -14,7 +14,7 @@ choreographed and timed as a Skill." This file is that skill. Do not swap a stag
 | Step | Stage | Tool | Output |
 |---|---|---|---|
 | 1 | Script and timing sheet | Claude (nexus-copywriter rules) | `timing.json` |
-| 2 | Margot's voice | ElevenLabs, her own voice (`ELEVENLABS_VOICE_ID`, store per `bin/find-cred elevenlabs`) | `voice.mp3` with word timestamps |
+| 2 | Margot's voice | ElevenLabs voice "Margot - Bright, friendly and upbeat", ID `tAtHhBlA3E0eKZJKNSKE` (pinned in Synthex `packages/brand-config/src/brands/*.ts` and `tests/unit/brand-config/product-voice.test.ts`); call it through the ElevenLabs connector, no key file needed | `voice.mp3` with word timestamps |
 | 3 | Margot on camera | HeyGen avatar, audio-driven from step 2 (skill `heygen-director`) | `margot.mp4` |
 | 4 | 3D inserts | Blender, headless: `scripts/blender_title.py` | `insert-N.mp4` |
 | 5 | Edit | Claude through skills `video-use` and `video-editor` | rough cut |

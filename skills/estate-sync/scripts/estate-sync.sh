@@ -233,6 +233,25 @@ if [ -n "$PRE_CHANGED" ]; then
   done <<< "$PRE_CHANGED"
 fi
 
+# An untracked file that origin/main now TRACKS makes the pull abort ("untracked working
+# tree files would be overwritten"), and every cycle after that logs CONFLICT forever.
+# Measured 01/11/2026: the Mini sat 10 commits behind for six days over two SKILL.md files
+# byte-identical to the incoming blobs. An identical copy carries nothing, so it is removed.
+# A DIFFERENT copy is someone's work: it is left in place and named, and the pull still fails.
+INCOMING=$(git diff --name-only --diff-filter=A HEAD origin/main 2>>"$LOG")
+if [ -n "$INCOMING" ]; then
+  while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    [ -f "$REPO/$f" ] || continue
+    git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && continue
+    if git show "origin/main:$f" 2>/dev/null | cmp -s - "$REPO/$f"; then
+      rm -f -- "$REPO/$f" && log "HEAL: removed untracked $f, byte-identical to origin/main"
+    else
+      log "CONFLICT-CAUSE: untracked $f differs from origin/main; left in place for a human"
+    fi
+  done <<< "$INCOMING"
+fi
+
 if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   git rebase --abort 2>/dev/null
   log "CONFLICT: pull --rebase failed — manual reconcile needed; push skipped"

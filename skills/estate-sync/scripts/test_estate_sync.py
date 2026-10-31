@@ -958,6 +958,61 @@ def t33_powershell_payload_check_runs_where_pwsh_exists(tmp: Path) -> None:
     assert "skills/demo/NEW.md" in _pushed_files(origin), "T33 control: PowerShell refused an ordinary edit"
 
 
+def _origin_adds(tmp: Path, origin: Path, rel: str, body: str) -> None:
+    """Advance origin/main by one commit that adds `rel`, as another machine's PR would."""
+    other = tmp / "other"
+    subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
+    _git(other, "config", "user.email", "o@example.com")
+    _git(other, "config", "user.name", "other")
+    (other / rel).parent.mkdir(parents=True, exist_ok=True)
+    (other / rel).write_text(body)
+    _git(other, "add", "-f", rel)
+    _git(other, "commit", "-qm", f"feat: add {rel}")
+    subprocess.run(["git", "--git-dir", str(origin), "fetch", "-q", str(other),
+                    "main:refs/heads/main"], check=True)
+
+
+def t34_identical_untracked_copy_does_not_wedge_the_pull(tmp: Path) -> None:
+    """Measured 01/11/2026: the Mini sat 10 commits behind for six days because two
+    untracked SKILL.md files, byte-identical to the ones origin had just started
+    tracking, made `pull --rebase` abort with "untracked working tree files would be
+    overwritten". Every 15-minute cycle logged CONFLICT and nobody was told. An
+    identical copy carries nothing, so the sync must clear it and pull."""
+    repo, origin = _make_estate(tmp)
+    rel = "skills/fresh/SKILL.md"
+    _origin_adds(tmp, origin, rel, "# fresh\n")
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("# fresh\n")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "CONFLICT" not in log, f"T34: identical untracked copy wedged the pull. log={log[-500:]}"
+    assert result.returncode == 0, f"T34: sync failed. log={log[-500:]}"
+    assert _git(repo, "rev-parse", "HEAD") == _git(origin, "rev-parse", "main"), (
+        "T34: local main did not reach origin/main")
+    assert (repo / rel).read_text() == "# fresh\n"
+    assert "HEAL" in log and rel in log, f"T34: the removal was silent. log={log[-500:]}"
+
+
+def t35_differing_untracked_copy_is_left_alone(tmp: Path) -> None:
+    """The control for t34: a DIFFERENT untracked file is someone's work. It must never
+    be removed, and the run must stay non-green so the conflict is still seen."""
+    repo, origin = _make_estate(tmp)
+    rel = "skills/fresh/SKILL.md"
+    _origin_adds(tmp, origin, rel, "# fresh\n")
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("# my unsaved local edit\n")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert (repo / rel).read_text() == "# my unsaved local edit\n", "T35: local work was destroyed"
+    assert result.returncode != 0 and "CONFLICT" in log, (
+        f"T35: a real conflict was reported green. log={log[-500:]}")
+    assert rel in log, f"T35: the log does not name the colliding file. log={log[-500:]}"
+
+
 def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
     """The two platforms must protect the same paths: a Windows gap is a fleet gap."""
     del tmp
@@ -973,7 +1028,8 @@ def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
             f"T28: PowerShell does not protect {rel}")
 
 
-TESTS = (t1_workflow_edit_is_not_auto_pushed, t2_ordinary_work_still_syncs,
+TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_does_not_wedge_the_pull,
+         t35_differing_untracked_copy_is_left_alone, t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
          t6_powershell_checks_deletions_before_staging,

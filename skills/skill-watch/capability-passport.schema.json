@@ -66,7 +66,7 @@
       "additionalProperties": false,
       "required": ["status", "records", "rejected"],
       "properties": {
-        "status": {"enum": ["PASS", "NONE", "STALE", "REJECTED"]},
+        "status": {"enum": ["PASS", "FAIL", "NONE", "STALE", "REJECTED"]},
         "records": {"type": "integer", "minimum": 0},
         "rejected": {"type": "array", "items": {"type": "string"}}
       }

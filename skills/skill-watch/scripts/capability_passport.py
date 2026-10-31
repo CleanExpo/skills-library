@@ -78,11 +78,25 @@ def _is_type(value, name: str) -> bool:
     return isinstance(value, TYPES[name])
 
 
-def validate(instance, schema: dict, where: str = "$") -> list[str]:
-    unknown = set(schema) - ANNOTATIONS - {"type", "enum", "const", "required", "properties",
-                                           "additionalProperties", "items", "pattern", "minLength", "minimum"}
+KEYWORDS = {"type", "enum", "const", "required", "properties", "additionalProperties", "items",
+            "pattern", "minLength", "minimum"}
+
+
+def check_schema(schema: dict, where: str = "$") -> None:
+    """Every subschema, reached by the instance or not, must use only implemented keywords.
+    Checking lazily let `items: {minItems: 1}` pass on an empty array (review P2, 31/10/2026)."""
+    unknown = set(schema) - ANNOTATIONS - KEYWORDS
     if unknown:
         raise SchemaError(f"{where}: unsupported schema keyword(s) {sorted(unknown)}")
+    for key, sub in schema.get("properties", {}).items():
+        check_schema(sub, f"{where}.{key}")
+    if isinstance(schema.get("items"), dict):
+        check_schema(schema["items"], f"{where}[]")
+
+
+def validate(instance, schema: dict, where: str = "$") -> list[str]:
+    if where == "$":
+        check_schema(schema)
     errors: list[str] = []
     if "type" in schema:
         names = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
@@ -140,7 +154,10 @@ def frontmatter(text: str) -> dict[str, str | list[str]]:
             continue
         key, value = m.group(1), m.group(2).strip()
         block = []
-        while i < len(lines) and (lines[i].startswith((" ", "\t")) or not lines[i].strip()):
+        # YAML allows an indentless sequence under a key ("allowed-tools:\n- Bash"); missing it
+        # read Bash as "no tools" and rated the skill low risk (review P2, 31/10/2026).
+        while i < len(lines) and (lines[i].startswith((" ", "\t")) or not lines[i].strip()
+                                  or (value == "" and lines[i].startswith("- "))):
             block.append(lines[i].strip())
             i += 1
         if value in (">", "|", ">-", "|-", ">+", "|+", ""):
@@ -234,16 +251,38 @@ def entry_reviewed(entry: dict, need_vault: bool) -> bool:
     return bool(str(entry.get("review") or "").strip()) and pinned and (bool(entry.get("vault")) or not need_vault)
 
 
+def live_reviewed(roots: Roots, entry_name: str, need_vault: bool) -> bool:
+    """The registry as it is NOW: a review withdrawn after generation must not ride on the passport."""
+    try:
+        registry = json.loads((roots.skills / "skill-watch" / "external-skills.json").read_text()).get("skills", [])
+    except (OSError, json.JSONDecodeError):
+        return False
+    entry = next((e for e in registry if e.get("name") == entry_name), None)
+    return bool(entry) and entry_reviewed(entry, need_vault)
+
+
 def discover(roots: Roots) -> list[tuple[str, Path, Path]]:
-    """(origin, root, SKILL.md) for every skill; symlinked dirs (shelf checkouts) are not followed."""
-    found = []
-    for origin, root in (("local", roots.skills), ("vault", roots.vault)):
+    """(origin, root, SKILL.md) for every skill. Symlinked skill dirs are followed (vendored skills
+    are links; skipping them left those skills without a passport, review P2 31/10/2026), but the
+    origin comes from where the link RESOLVES: a shelf checkout into the vault stays a vault skill
+    and keeps the vault's review rules. Each real directory is visited once, so a loop cannot recur."""
+    found, seen = [], set()
+    vault_real = os.path.realpath(roots.vault)
+    for root in (roots.skills, roots.vault):
         if not root.is_dir():
             continue
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            real = os.path.realpath(dirpath)
+            if real in seen:
+                dirnames[:] = []
+                continue
+            seen.add(real)
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
             if "SKILL.md" in filenames:
-                found.append((origin, root, Path(dirpath) / "SKILL.md"))
+                if real == vault_real or real.startswith(vault_real + os.sep):
+                    found.append(("vault", Path(vault_real), Path(vault_real) / os.path.relpath(real, vault_real) / "SKILL.md"))
+                else:
+                    found.append(("local", root, Path(dirpath) / "SKILL.md"))
     return found
 
 
@@ -262,7 +301,7 @@ def read_records(roots: Roots) -> list[dict]:
 
 def test_status(records: list[dict], name: str, source_sha: str) -> dict:
     mine = [r for r in records if r.get("skill") == name]
-    rejected, passes, stale = [], 0, 0
+    rejected, stale, latest = [], 0, None
     for r in mine:
         if r.get("recorder") != RECORDER:
             rejected.append(f"record not written by {RECORDER}")
@@ -279,9 +318,9 @@ def test_status(records: list[dict], name: str, source_sha: str) -> dict:
             continue
         if r.get("source_sha256") != source_sha:
             stale += 1
-        elif r.get("verdict") == "PASS":
-            passes += 1
-    status = "REJECTED" if rejected else "PASS" if passes else "STALE" if stale else "NONE"
+        else:
+            latest = r["verdict"]  # records are appended in time order: the newest run decides
+    status = "REJECTED" if rejected else latest if latest else "STALE" if stale else "NONE"
     return {"status": status, "records": len(mine), "rejected": rejected}
 
 
@@ -415,7 +454,11 @@ def activate(roots: Roots, doc: dict, name: str, capability: str | None = None, 
                 "passport_sha256": None, "model": {"needed": model, "available": available_models, "substitute": None}}
     errors = validate(p, load_schema())
     if errors:
+        # Stop here: the checks below read fields the schema just said may be missing, and a
+        # KeyError instead of a receipt was the review P2 of 31/10/2026.
         refuse("SCHEMA_INVALID", "; ".join(errors[:5]))
+        return {**receipt, "decision": "REFUSE", "codes": codes, "details": details,
+                "passport_sha256": canonical_sha256(p), "model": {"needed": model, "available": available_models, "substitute": None}}
     root = roots.vault if p.get("origin") == "vault" else roots.skills
     try:
         current = hashlib.sha256((root / p["source"]["path"]).read_bytes()).hexdigest()
@@ -425,6 +468,8 @@ def activate(roots: Roots, doc: dict, name: str, capability: str | None = None, 
         refuse("STALE_SHA", f"SKILL.md is {current or 'missing'}, passport pins {p['source']['sha256']}")
     if not p["trust"]["reviewed"]:
         refuse("UNREVIEWED", "outside skill without a review and a 40-char pinned SHA in external-skills.json")
+    elif p["trust"]["registry"] and not live_reviewed(roots, p["trust"]["registry"], p["origin"] == "vault"):
+        refuse("UNREVIEWED", f"registry entry {p['trust']['registry']} lost its review or pin after the passport was generated")
     if p["tests"]["status"] == "REJECTED":
         refuse("FAKE_PASS", "; ".join(p["tests"]["rejected"]))
     if require_tested and p["tests"]["status"] != "PASS":

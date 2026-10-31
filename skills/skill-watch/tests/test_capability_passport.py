@@ -226,6 +226,54 @@ class PassportTests(unittest.TestCase):
         doc = self.f.generate()
         self.assertIn("UNTESTED", self.f.activate(doc, "clean", require_tested=True)["codes"])
 
+    # ---- review findings of 31/10/2026 (Codex, fa5a75fa), one guard each --------------
+
+    def test_indentless_yaml_tool_list_is_read_not_dropped(self):
+        skill(self.f.skills, "listed", "listed", "Tools as an indentless YAML list.", "allowed-tools:\n- Read\n- Bash\n")
+        p = self.passport(self.f.generate(), "listed")
+        self.assertEqual(p["tools"]["list"], ["Read", "Bash"])
+        self.assertEqual(p["risk"]["level"], "high")
+
+    def test_a_newer_failed_run_overrides_an_older_pass(self):
+        cp.record(self.f.roots, "clean", [sys.executable, "-c", "pass"])
+        cp.record(self.f.roots, "clean", [sys.executable, "-c", "raise SystemExit(7)"])
+        doc = self.f.generate()
+        self.assertEqual(self.passport(doc, "clean")["tests"]["status"], "FAIL")
+        self.assertIn("UNTESTED", self.f.activate(doc, "clean", require_tested=True)["codes"])
+
+    def test_symlinked_skills_get_passports_and_vault_links_keep_vault_trust(self):
+        outside = Path(self.f._tmp.name) / "vendored" / "linked"
+        skill(outside.parent, "linked", "linked", "A vendored skill reached through a symlink.", "allowed-tools: Read\n")
+        (self.f.skills / "linked").symlink_to(outside, target_is_directory=True)
+        (self.f.skills / "raw-ext").symlink_to(self.f.vault / "rawext" / "raw-ext", target_is_directory=True)
+        doc = self.f.generate()
+        self.assertEqual(self.passport(doc, "linked")["origin"], "local")
+        raw = self.passport(doc, "raw-ext")
+        self.assertEqual(raw["origin"], "vault")  # a shelf checkout must not launder vault trust
+        self.assertIs(raw["trust"]["reviewed"], False)
+        self.assertEqual(sum(p["name"] == "raw-ext" for p in doc["passports"]), 1)
+
+    def test_unsupported_keyword_in_an_unreached_subschema_still_raises(self):
+        with self.assertRaises(cp.SchemaError):
+            cp.validate([], {"type": "array", "items": {"minItems": 1}})
+
+    def test_malformed_stored_passport_gets_a_refusal_receipt_not_a_crash(self):
+        doc = self.f.generate()
+        del self.passport(doc, "clean")["source"]
+        r = self.f.activate(doc, "clean")
+        self.assertEqual(r["decision"], "REFUSE")
+        self.assertIn("SCHEMA_INVALID", r["codes"])
+
+    def test_review_withdrawn_after_generation_is_refused(self):
+        doc = self.f.generate()
+        reg = self.f.skills / "skill-watch" / "external-skills.json"
+        data = json.loads(reg.read_text())
+        data["skills"][0]["review"] = ""
+        reg.write_text(json.dumps(data))
+        r = self.f.activate(doc, "reviewed-ext")
+        self.assertEqual(r["decision"], "REFUSE")
+        self.assertIn("UNREVIEWED", r["codes"])
+
 
 if __name__ == "__main__":
     unittest.main()

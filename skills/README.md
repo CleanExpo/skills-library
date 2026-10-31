@@ -1,6 +1,6 @@
 ---
 type: skill-catalog
-updated: 2026-10-21
+updated: 2026-10-31
 ---
 
 # Skills Catalog — Full Inventory
@@ -176,6 +176,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [skybridge-rollout](skybridge-rollout/SKILL.md) — Unite-Group rollout plan for Skybridge MCP-Apps framework — which businesses get an MCP App, in what order, with what…
 
 ## Orchestration & Tiers
+- [nexus-deep](nexus-deep/SKILL.md) — Evidence-led senior engineering entry point: deep audit, build, challenge, simplify and verify; delegates to existing Senior Harness, Done and skill-selector; Phase 1 advisory only, no new runtime authority.
 - [pantheon](pantheon/SKILL.md) — Council of sourced minds: graded-citation persona emulations deliberate (blind → grill-me cross-exam → judge chairman) into a dissent-preserving, ACH-based verdict. Convene gate keeps trivial questions out.
 - [forge](forge/SKILL.md) — Verdict → skill: 8 gated phases (new-spec gate, eval-first, OWASP scanner + AI-BOM, quarantine registration). Human promotes; forge never self-registers.
 - [build-tournament](build-tournament/SKILL.md) — Compete-mode for BUILT artifacts (Angela Jiang pattern): 3 isolated persona contestants (operator/strategist/skeptic) each build the full artifact in worktrees, a blind judge scores against a pre-declared rubric, champion revised with judge feedback + grafts from losers. High-stakes builds only; sibling of `output-tournament` (creative variants).

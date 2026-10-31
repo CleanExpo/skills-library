@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 # The reporter must never take the hook down with it: if hook_failure.py is
@@ -119,9 +120,16 @@ def review(role: str, draft: str, timeout_s: int = 60) -> dict:
     prompt = REVIEWER_PROMPTS[role] + "\n\n--- CANDIDATE DRAFT ---\n\n" + draft[:30000] + "\n\n--- END DRAFT ---"
     try:
         result = subprocess.run(
-            ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001", "--settings", '{"disableAllHooks": true}'],
+            # Minimal startup: no MCP servers, plugins, tools or project dir (UNI-3113).
+            # A full boot here, 3x per turn, costs 5 child processes and 9.9 s CPU
+            # against 0 children and 0.9 s, and raises the macOS "access data from
+            # other apps" prompt after every Claude update. --bare drops OAuth.
+            ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001",
+             "--settings", '{"disableAllHooks": true}',
+             "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+             "--tools", "", "--no-chrome", "--disable-slash-commands"],
             input=prompt, capture_output=True, text=True,
-            timeout=timeout_s,
+            timeout=timeout_s, cwd=tempfile.gettempdir(),
             # PI_REVIEWER_CHILD marks this session as a reviewer. Without it the child
             # `claude --print` loads the same Stop hooks, its own verdict (>200 chars)
             # triggers 03_quality_gate, which spawns 3 more reviewers: a self-sustaining

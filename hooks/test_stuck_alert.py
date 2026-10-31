@@ -1,0 +1,223 @@
+"""Controls for hooks/Notification/stuck_alert.py (RA-8140).
+
+Runs the real script as a subprocess against a fake Telegram API on localhost, with
+the 15-minute delay shortened to ~1s. No network, no real token.
+    python3 hooks/test_stuck_alert.py      (exit 1 on any failure)
+"""
+import http.server
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Notification", "stuck_alert.py")
+FAKE_TOKEN = "123456:FAKE-token-must-never-be-logged"
+CHAT = 42424242
+REQUESTS = []
+
+
+class FakeTG(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        REQUESTS.append({"path": self.path, "body": json.loads(body)})
+        out = json.dumps({"ok": True, "result": {"message_id": 777}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *a):
+        pass
+
+
+SRV = http.server.HTTPServer(("127.0.0.1", 0), FakeTG)
+threading.Thread(target=SRV.serve_forever, daemon=True).start()
+
+
+def env_for(tmp, delay="1", tg=True, **extra):
+    tgdir = os.path.join(tmp, "tg")
+    os.makedirs(tgdir, exist_ok=True)
+    if tg:
+        open(os.path.join(tgdir, ".env"), "w").write("TELEGRAM_BOT_TOKEN=%s\n" % FAKE_TOKEN)
+        json.dump({"allowFrom": [str(CHAT)]}, open(os.path.join(tgdir, "access.json"), "w"))
+    e = {k: v for k, v in os.environ.items() if not k.startswith("CC_STUCK")}
+    e.update({"CC_STUCK_TMP": os.path.join(tmp, "state"), "CC_STUCK_DELAY": delay,
+              "CC_STUCK_TG_DIR": tgdir, "CC_STUCK_RELAY_HOST": "none",
+              "CC_STUCK_API_BASE": "http://127.0.0.1:%d" % SRV.server_port})
+    e.update(extra)
+    return e
+
+
+def hook(mode, env, payload, raw=None):
+    t = time.time()
+    p = subprocess.run([sys.executable, SCRIPT, mode], input=raw if raw is not None else json.dumps(payload),
+                       capture_output=True, text=True, env=env, timeout=10)
+    return p, time.time() - t
+
+
+def note(sid="sess-abc-123", kind="idle_prompt"):
+    return {"session_id": sid, "hook_event_name": "Notification", "notification_type": kind,
+            "cwd": "/Users/x/Projects/Demo", "message": "Claude is waiting for your input"}
+
+
+def wait_for(pred, timeout=6):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return pred()
+
+
+def t_arm_then_timeout_sends_exactly_one(tmp):
+    env = env_for(tmp)
+    p, dt = hook("arm", env, note())
+    assert p.returncode == 0 and p.stdout == "" and dt < 2, (p, dt)
+    assert wait_for(lambda: len(REQUESTS) == 1), REQUESTS
+    time.sleep(1.5)
+    assert len(REQUESTS) == 1, REQUESTS
+    r = REQUESTS[0]
+    assert r["path"] == "/bot%s/sendMessage" % FAKE_TOKEN
+    assert r["body"]["chat_id"] == str(CHAT)
+    text = r["body"]["text"]
+    assert "stuck" in text and "Demo" in text and "sess-abc" in text and "TEST" not in text, text
+
+
+def t_clear_before_timeout_sends_nothing(tmp):
+    env = env_for(tmp, delay="1.5")
+    hook("arm", env, note())
+    hook("clear", env, {"session_id": "sess-abc-123", "hook_event_name": "PreToolUse"})
+    time.sleep(2.5)
+    assert REQUESTS == [], REQUESTS
+
+
+def t_rearm_while_waiting_does_not_double_send(tmp):
+    env = env_for(tmp)
+    hook("arm", env, note(kind="permission_prompt"))
+    hook("arm", env, note(kind="idle_prompt"))
+    hook("arm", env, note(kind="idle_prompt"))
+    assert wait_for(lambda: len(REQUESTS) >= 1)
+    time.sleep(1.5)
+    assert len(REQUESTS) == 1, REQUESTS
+    assert "permission" in REQUESTS[0]["body"]["text"]
+
+
+def t_off_switch_env(tmp):
+    env = env_for(tmp, CC_STUCK_ALERT="0")
+    hook("arm", env, note())
+    time.sleep(2)
+    assert REQUESTS == []
+
+
+def t_off_switch_file(tmp):
+    env = env_for(tmp)
+    os.makedirs(env["CC_STUCK_TMP"], exist_ok=True)
+    open(os.path.join(env["CC_STUCK_TMP"], "disabled"), "w").close()
+    hook("arm", env, note())
+    time.sleep(2)
+    assert REQUESTS == []
+
+
+def t_off_switch_after_arm_suppresses(tmp):
+    env = env_for(tmp, delay="1.5")
+    hook("arm", env, note())
+    open(os.path.join(env["CC_STUCK_TMP"], "disabled"), "w").close()
+    time.sleep(2.5)
+    assert REQUESTS == []
+
+
+def t_planted_crash_fails_open(tmp):
+    # garbage stdin, missing session, a FILE where the state dir should be, unknown mode
+    blocker = os.path.join(tmp, "blocker")
+    open(blocker, "w").write("x")
+    env = env_for(tmp, CC_STUCK_TMP=os.path.join(blocker, "sub"))
+    for mode, raw in (("arm", "{not json"), ("arm", "[]"), ("clear", ""), ("bogus", "{}"),
+                      ("arm", json.dumps(note()))):
+        p, dt = hook(mode, env, None, raw=raw)
+        assert p.returncode == 0 and p.stdout == "" and p.stderr == "" and dt < 2, (mode, p, dt)
+    env = env_for(tmp)
+    p, _ = hook("arm", env, {"session_id": "../../etc/x"})
+    assert p.returncode == 0
+    assert not os.path.exists(os.path.join(tmp, "etc"))
+
+
+def t_no_config_and_no_relay_is_silent(tmp):
+    env = env_for(tmp, tg=False)
+    p, _ = hook("arm", env, note())
+    assert p.returncode == 0
+    time.sleep(2)
+    assert REQUESTS == []
+    log = open(os.path.join(env["CC_STUCK_TMP"], "log.jsonl")).read()
+    assert "send_failed" in log, log
+
+
+def t_token_never_in_log_or_output(tmp):
+    env = env_for(tmp)
+    hook("arm", env, note())
+    assert wait_for(lambda: len(REQUESTS) == 1)
+    time.sleep(0.5)
+    p = subprocess.run([sys.executable, SCRIPT, "test-send"], capture_output=True, text=True, env=env)
+    out = json.loads(p.stdout)
+    assert out["ok"] is True and out["message_id"] == 777 and out["http"] == 200, out
+    assert "TEST ALERT" in REQUESTS[-1]["body"]["text"]
+    blob = p.stdout + p.stderr
+    for root, _, files in os.walk(env["CC_STUCK_TMP"]):
+        for f in files:
+            blob += open(os.path.join(root, f)).read()
+    assert FAKE_TOKEN not in blob and "FAKE-token" not in blob
+
+
+def t_relay_mode_allow_lists_fields(tmp):
+    env = env_for(tmp)
+    payload = {"host": "MacBook", "project": "P", "kind": "idle_prompt", "session": "abcd1234",
+               "minutes": 15, "test": True, "text": "INJECTED", "chat_id": 1}
+    p = subprocess.run([sys.executable, SCRIPT, "relay"], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env)
+    assert json.loads(p.stdout)["ok"] is True, p.stdout
+    body = REQUESTS[-1]["body"]
+    assert body["chat_id"] == str(CHAT) and "INJECTED" not in body["text"], body
+    assert "MacBook" in body["text"] and "TEST ALERT" in body["text"]
+
+
+def t_settings_entry_shape_is_documented(tmp):
+    doc = open(SCRIPT).read()
+    assert 'matcher "permission_prompt|idle_prompt"' in doc and "CC_STUCK_ALERT=0" in doc
+
+
+def t_default_delay_is_15_minutes(tmp):
+    e = {k: v for k, v in os.environ.items() if not k.startswith("CC_STUCK")}
+    p = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, %r); import stuck_alert; "
+                        "print(stuck_alert._delay())" % os.path.dirname(SCRIPT)],
+                       capture_output=True, text=True, env=e)
+    assert p.stdout.strip() == "900.0", p
+
+
+TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
+
+
+def main():
+    failed = 0
+    for t in TESTS:
+        REQUESTS.clear()
+        tmp = tempfile.mkdtemp(prefix="stuck-alert-")
+        try:
+            t(tmp)
+            print("PASS", t.__name__)
+        except Exception:
+            failed += 1
+            print("FAIL", t.__name__)
+            traceback.print_exc()
+        finally:
+            time.sleep(0.3)
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("%d/%d passed" % (len(TESTS) - failed, len(TESTS)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

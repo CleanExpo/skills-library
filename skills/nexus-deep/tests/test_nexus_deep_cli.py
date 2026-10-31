@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from nexus_deep_cli import head, init_task, status_task
+from nexus_deep_cli import head, init_task, main, status_task
 
 POLICY = Path(__file__).resolve().parents[1] / "scripts" / "policy.json"
 
@@ -92,11 +92,34 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(status_task(self.manifest)["sha_state"], "STALE_SHA")
 
     def test_14_unknown_policy_is_rejected(self):
+        # Otherwise valid tiers, so only the enforcement guard can reject it.
         self.make()
         invalid = self.base / "policy.json"
-        invalid.write_text(json.dumps({"enforcement": "ALLOW_ALL"}))
-        with self.assertRaises(ValueError):
+        invalid.write_text(json.dumps({"enforcement": "ALLOW_ALL",
+                                       "tiers": {"T1": {"required": []}}}))
+        with self.assertRaisesRegex(ValueError, "unsafe policy"):
             status_task(self.manifest, invalid)
+
+    def test_15_non_finite_budget_rejected_without_file(self):
+        for bad in ("inf", "-inf", "nan"):
+            code = main(["init", "--repo", str(self.repo), "--task", "Audit",
+                         "--tier", "T1", f"--budget-aud={bad}", "--out", str(self.manifest)])
+            self.assertEqual(code, 2, bad)
+            self.assertFalse(self.manifest.exists(), bad)
+
+    def test_16_status_is_proposal_only(self):
+        self.make()
+        self.assertEqual(status_task(self.manifest)["authorization_status"], "PROPOSAL")
+
+    def test_17_malformed_policy_shape_rejected(self):
+        self.make()
+        invalid = self.base / "policy.json"
+        for tiers in ({"T1": []},
+                      {"T1": {"required": "tests"}},
+                      {"T1": {"required": [{"authorization_status": "APPROVED"}]}}):
+            invalid.write_text(json.dumps({"enforcement": "ADVISORY_ONLY", "tiers": tiers}))
+            with self.assertRaisesRegex(ValueError, "policy", msg=tiers):
+                status_task(self.manifest, invalid)
 
 
 if __name__ == "__main__":

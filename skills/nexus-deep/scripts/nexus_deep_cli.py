@@ -7,6 +7,7 @@ sends network traffic, changes Git, or grants permission. It records proposals.
 import argparse
 import hashlib
 import json
+import math
 import subprocess
 import sys
 import uuid
@@ -38,7 +39,7 @@ def init_task(repo: Path, objective: str, tier: str, out: Path, budget_aud=None)
         raise ValueError("nonempty objective required")
     if tier not in TIERS:
         raise ValueError("unknown risk tier")
-    if budget_aud is not None and (budget_aud < 0 or budget_aud != budget_aud):
+    if budget_aud is not None and (not math.isfinite(budget_aud) or budget_aud < 0):
         raise ValueError("invalid proposed budget")
     sha = head(repo)
     manifest = {
@@ -59,7 +60,7 @@ def init_task(repo: Path, objective: str, tier: str, out: Path, budget_aud=None)
     }
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("x", encoding="utf-8") as file:
-        json.dump(manifest, file, indent=2)
+        json.dump(manifest, file, indent=2, allow_nan=False)
         file.write("\n")
     return manifest
 
@@ -69,11 +70,15 @@ def status_task(manifest_path: Path, policy_path: Path = HERE / "policy.json") -
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("schema") != "nexus-deep/advisory-task/1":
         raise ValueError("invalid manifest schema")
-    if policy.get("enforcement") != "ADVISORY_ONLY":
+    if not isinstance(policy, dict) or policy.get("enforcement") != "ADVISORY_ONLY":
         raise ValueError("unknown or unsafe policy")
     tier = manifest.get("tier_proposed")
-    if tier not in policy.get("tiers", {}):
+    tiers = policy.get("tiers")
+    if not isinstance(tiers, dict) or tier not in tiers:
         raise ValueError("unknown tier")
+    required = tiers[tier].get("required") if isinstance(tiers[tier], dict) else None
+    if not isinstance(required, list) or not all(isinstance(g, str) for g in required):
+        raise ValueError("malformed policy: required gates must be a list of names")
     state = "UNKNOWN"
     try:
         state = "MATCH" if head(Path(manifest["repo_observed"])) == manifest["git_head"] else "STALE_SHA"
@@ -85,7 +90,7 @@ def status_task(manifest_path: Path, policy_path: Path = HERE / "policy.json") -
         "risk_tier_proposed": tier,
         "sha_state": state,
         "authorization_status": "PROPOSAL",
-        "required_independent_gates": policy["tiers"][tier]["required"],
+        "required_independent_gates": required,
         "untrusted_receipt_count": len(manifest.get("receipts_unverified", [])) if isinstance(manifest.get("receipts_unverified"), list) else 0,
         "warning": "This CLI does not validate receipts or approve work; verify with independently protected CI."
     }

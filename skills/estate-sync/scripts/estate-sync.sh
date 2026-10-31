@@ -236,21 +236,55 @@ fi
 # An untracked file that origin/main now TRACKS makes the pull abort ("untracked working
 # tree files would be overwritten"), and every cycle after that logs CONFLICT forever.
 # Measured 01/11/2026: the Mini sat 10 commits behind for six days over two SKILL.md files
-# byte-identical to the incoming blobs. An identical copy carries nothing, so it is removed.
-# A DIFFERENT copy is someone's work: it is left in place and named, and the pull still fails.
-INCOMING=$(git diff --name-only --diff-filter=A HEAD origin/main 2>>"$LOG")
-if [ -n "$INCOMING" ]; then
+# byte-identical to the incoming blobs. An identical copy carries nothing, so it is moved
+# aside; a DIFFERENT copy is someone's work and is left in place, named, and the pull still fails.
+# Nothing is ever deleted: the copy goes to $HOME/.estate-sync-quarantine/<stamp>/ and is
+# compared AGAIN after the move, so an edit that lands mid-check is moved straight back.
+# Review of 09c517a2 (each is a test): only REMOTE-side additions since the merge base count
+# (a local deletion with origin behind is not one); a symlink at the file or any parent is
+# refused (it could point outside the repo); a blob that cannot be read is not "equal"; an
+# active hold suspends healing.
+heal_untracked() {
+  local mb incoming f part p unsafe blob q
+  if [ -e "$HOLD" ] && [ "$(age_of "$HOLD")" -lt "$HOLD_MAX_SECS" ]; then
+    log "HEAL: skipped, hold active"; return
+  fi
+  mb=$(git merge-base HEAD origin/main 2>>"$LOG") || return
+  incoming=$(git diff --name-only --diff-filter=A "$mb" origin/main 2>>"$LOG") || return
+  [ -n "$incoming" ] || return
+  q="$HOME/.estate-sync-quarantine/$(date '+%Y%m%d-%H%M%S')"
   while IFS= read -r f; do
     [ -z "$f" ] && continue
+    git cat-file -e "HEAD:$f" 2>/dev/null && continue  # tracked locally: not an incoming add
+    unsafe=0; p="$REPO"
+    for part in ${(s:/:)f}; do
+      [ "$part" = ".." ] && unsafe=1
+      p="$p/$part"; [ -L "$p" ] && unsafe=1
+    done
+    [ -e "$REPO/$f" ] || [ "$unsafe" -eq 1 ] || continue
+    if [ "$unsafe" -eq 1 ]; then
+      log "CONFLICT-CAUSE: $f passes through a symlink or ..; left in place for a human"; continue
+    fi
     [ -f "$REPO/$f" ] || continue
     git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && continue
-    if git show "origin/main:$f" 2>/dev/null | cmp -s - "$REPO/$f"; then
-      rm -f -- "$REPO/$f" && log "HEAL: removed untracked $f, byte-identical to origin/main"
-    else
-      log "CONFLICT-CAUSE: untracked $f differs from origin/main; left in place for a human"
+    blob=$(mktemp) || return
+    if ! git cat-file blob "origin/main:$f" > "$blob" 2>>"$LOG"; then
+      log "CONFLICT-CAUSE: could not read origin/main:$f; $f left in place"; rm -f -- "$blob"; continue
     fi
-  done <<< "$INCOMING"
-fi
+    if ! cmp -s "$blob" "$REPO/$f"; then
+      log "CONFLICT-CAUSE: untracked $f differs from origin/main; left in place for a human"
+    elif mkdir -p "$q/${f:h}" && mv -- "$REPO/$f" "$q/$f"; then
+      if cmp -s "$blob" "$q/$f"; then
+        log "HEAL: moved untracked $f (byte-identical to origin/main) to $q/$f"
+      else
+        mv -- "$q/$f" "$REPO/$f"
+        log "CONFLICT-CAUSE: $f changed during the check; moved back, left for a human"
+      fi
+    fi
+    rm -f -- "$blob"
+  done <<< "$incoming"
+}
+heal_untracked
 
 if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   git rebase --abort 2>/dev/null

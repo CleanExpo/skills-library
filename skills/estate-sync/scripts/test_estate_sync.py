@@ -978,6 +978,7 @@ def t34_identical_untracked_copy_does_not_wedge_the_pull(tmp: Path) -> None:
     tracking, made `pull --rebase` abort with "untracked working tree files would be
     overwritten". Every 15-minute cycle logged CONFLICT and nobody was told. An
     identical copy carries nothing, so the sync must clear it and pull."""
+    _posix_only()
     repo, origin = _make_estate(tmp)
     rel = "skills/fresh/SKILL.md"
     _origin_adds(tmp, origin, rel, "# fresh\n")
@@ -993,11 +994,15 @@ def t34_identical_untracked_copy_does_not_wedge_the_pull(tmp: Path) -> None:
         "T34: local main did not reach origin/main")
     assert (repo / rel).read_text() == "# fresh\n"
     assert "HEAL" in log and rel in log, f"T34: the removal was silent. log={log[-500:]}"
+    kept = list((tmp / ".estate-sync-quarantine").glob("*/" + rel))
+    assert len(kept) == 1 and kept[0].read_text() == "# fresh\n", (
+        f"T34: the moved copy was not kept in quarantine: {kept}")
 
 
 def t35_differing_untracked_copy_is_left_alone(tmp: Path) -> None:
     """The control for t34: a DIFFERENT untracked file is someone's work. It must never
     be removed, and the run must stay non-green so the conflict is still seen."""
+    _posix_only()
     repo, origin = _make_estate(tmp)
     rel = "skills/fresh/SKILL.md"
     _origin_adds(tmp, origin, rel, "# fresh\n")
@@ -1011,6 +1016,119 @@ def t35_differing_untracked_copy_is_left_alone(tmp: Path) -> None:
     assert result.returncode != 0 and "CONFLICT" in log, (
         f"T35: a real conflict was reported green. log={log[-500:]}")
     assert rel in log, f"T35: the log does not name the colliding file. log={log[-500:]}"
+
+
+def _posix_only() -> None:
+    if os.name == "nt":
+        raise unittest.SkipTest(
+            "the untracked-copy heal exists only in estate-sync.sh; estate-sync.ps1 has not "
+            "been ported (board card 1PCT-ESTATE-SYNC-PS1-PARITY). This is NOT a pass.")
+
+
+def t36_a_local_deletion_with_origin_behind_is_not_healed(tmp: Path) -> None:
+    """Review of 09c517a2: diffing HEAD against origin/main read a path HEAD had deleted (with
+    origin behind) as an incoming addition, and removed a recreated local copy."""
+    _posix_only()
+    repo, origin = _make_estate(tmp)
+    rel = "skills/demo/SKILL.md"
+    _git(repo, "rm", "-q", rel)
+    _git(repo, "commit", "-qm", "chore(sync): drop demo")
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_text("# demo\n")  # recreated untracked, same bytes as origin's copy
+
+    _run_sync_result(repo)
+
+    assert (repo / rel).exists(), "T36: a local file was removed although origin added nothing"
+    assert "HEAL" not in (repo / "logs" / "estate-sync.log").read_text()
+
+
+def t37_a_symlinked_parent_is_never_followed(tmp: Path) -> None:
+    """Review of 09c517a2: an untracked symlinked directory let the heal delete a file
+    OUTSIDE the repository."""
+    _posix_only()
+    repo, origin = _make_estate(tmp)
+    rel = "skills/linked/child.md"
+    _origin_adds(tmp, origin, rel, "# child\n")
+    outside = tmp / "outside"
+    outside.mkdir()
+    (outside / "child.md").write_text("# child\n")
+    (repo / "skills" / "linked").symlink_to(outside)
+
+    _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert (outside / "child.md").read_text() == "# child\n", "T37: a file outside the repo moved"
+    assert "symlink" in log and "HEAL" not in log, f"T37: log={log[-500:]}"
+
+
+def t38_an_unreadable_blob_is_not_equality(tmp: Path) -> None:
+    """Review of 09c517a2: `git show | cmp` read a failed blob read as an empty stream and
+    "matched" an empty local file."""
+    _posix_only()
+    repo, origin = _make_estate(tmp)
+    rel = "skills/fresh/SKILL.md"
+    _origin_adds(tmp, origin, rel, "# fresh\n")
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("")
+    shim = tmp / "shim"
+    shim.mkdir()
+    real = shutil.which("git")
+    (shim / "git").write_text(
+        # Both blob-read forms fail: `cat-file blob` (this script) and `show origin/main:<f>`
+        # (09c517a2), so the test fails on the old code for the reason it names.
+        '#!/bin/sh\ncase "$1 $2" in "cat-file blob"|"show origin/main:"*) exit 1;; esac\n'
+        f'exec "{real}" "$@"\n')
+    (shim / "git").chmod(0o755)
+
+    _run_sync_result(repo, path=f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert (repo / rel).exists() and (repo / rel).read_text() == "", "T38: the local file was moved"
+    assert "could not read" in log and "HEAL" not in log, f"T38: log={log[-500:]}"
+
+
+def t40_an_edit_during_the_check_is_moved_back(tmp: Path) -> None:
+    """Review of 09c517a2: a file edited between the compare and the removal was deleted.
+    A cmp shim lets the first compare pass, then edits the live file, as another writer on
+    the 15-minute timer could. The edit must survive in place."""
+    _posix_only()
+    repo, origin = _make_estate(tmp)
+    rel = "skills/fresh/SKILL.md"
+    _origin_adds(tmp, origin, rel, "# fresh\n")
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("# fresh\n")
+    shim = tmp / "shim"
+    shim.mkdir()
+    real = shutil.which("cmp")
+    live = repo / rel
+    (shim / "cmp").write_text(
+        f'#!/bin/sh\n"{real}" "$@"; rc=$?\n'
+        f'if [ "$3" = "{live}" ] && [ $rc -eq 0 ]; then printf "# edited mid-check\\n" > "{live}"; fi\n'
+        'exit $rc\n')
+    (shim / "cmp").chmod(0o755)
+
+    _run_sync_result(repo, path=f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert live.read_text() == "# edited mid-check\n", f"T40: the mid-check edit was lost. log={log[-500:]}"
+    assert "changed during the check" in log, f"T40: log={log[-500:]}"
+
+
+def t39_an_active_hold_suspends_healing(tmp: Path) -> None:
+    """Review of 09c517a2: healing mutates the tree, so an active hold must stop it too."""
+    _posix_only()
+    repo, origin = _make_estate(tmp)
+    rel = "skills/fresh/SKILL.md"
+    _origin_adds(tmp, origin, rel, "# fresh\n")
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("# fresh\n")
+    (repo / ".estate-sync-hold").write_text("")
+
+    _run_sync_result(repo, hold_max_secs="3600")
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "HEAL: skipped, hold active" in log, f"T39: log={log[-500:]}"
+    assert not (tmp / ".estate-sync-quarantine").exists(), "T39: healed under an active hold"
 
 
 def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
@@ -1029,7 +1147,10 @@ def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
 
 
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_does_not_wedge_the_pull,
-         t35_differing_untracked_copy_is_left_alone, t2_ordinary_work_still_syncs,
+         t35_differing_untracked_copy_is_left_alone, t36_a_local_deletion_with_origin_behind_is_not_healed,
+         t37_a_symlinked_parent_is_never_followed, t38_an_unreadable_blob_is_not_equality,
+         t39_an_active_hold_suspends_healing, t40_an_edit_during_the_check_is_moved_back,
+         t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,
          t6_powershell_checks_deletions_before_staging,

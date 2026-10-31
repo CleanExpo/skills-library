@@ -70,6 +70,11 @@ ungated work to the same public repo, and the suite carried four tests that fail
 3. `CONFLICT` line → the machine has local commits that no longer rebase: reconcile by
    hand (`git status`, resolve, `git rebase --continue`), then the next cycle resumes.
    The agent never force-pushes and never resolves conflicts itself.
+   An untracked file that origin/main has just started tracking used to wedge every cycle
+   (the Mini, 26/10 to 01/11/2026). Now a byte-identical copy is moved to
+   `~/.estate-sync-quarantine/<stamp>/` (`HEAL:` line) and the pull goes ahead; a differing
+   copy stays in place with a `CONFLICT-CAUSE:` line naming it. Nothing is deleted.
+   Windows `estate-sync.ps1` does not have this yet (board card 1PCT-ESTATE-SYNC-PS1-PARITY).
 4. `WARN: on branch <x>, not main — N commit(s) behind` → nothing syncs until it is
    back on main. On 28/09/2026 all three machines were found this way, weeks stale
    (RA-7802); `fleet.py health` now reports it for every node. Merge or park the

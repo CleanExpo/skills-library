@@ -1169,8 +1169,40 @@ def _c_oracle(c):
     return (c.get("oracle") or "").strip()
 
 
+def _contract_lock(cwd=None):
+    """Blocking exclusive lock shared by `lock`, `criteria put` and `contract set` for one
+    done root, so an authoring write can never land after `lock` froze the contract
+    (RA-8141 review r1). Returns an open handle to close, or None (no fcntl / no tree)."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    ident, root, err = _require_tree(cwd)
+    if err or not root:
+        return None
+    d = os.path.join(os.path.expanduser("~"), ".cache", "donectl", "contract-locks")
+    os.makedirs(d, exist_ok=True)
+    key = hashlib.sha256(os.path.realpath(str(root)).encode()).hexdigest()[:24]
+    fh = open(os.path.join(d, key + ".lock"), "w")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
+
+
+def _under_contract_lock(fn, *a, **kw):
+    fh = _contract_lock(kw.get("cwd"))
+    try:
+        return fn(*a, **kw)
+    finally:
+        if fh is not None:
+            fh.close()
+
+
 def lock(cwd=None):
     """Freeze the finish line and bind it to this revision."""
+    return _under_contract_lock(_lock, cwd=cwd)
+
+
+def _lock(cwd=None):
     ident, root, err = _require_tree(cwd)
     if err:
         return err
@@ -1286,6 +1318,11 @@ def _save_criteria(wdir, contract, criteria):
 
 
 def criteria_add(cid, text, recipe, timeout=None, replace=False, cwd=None):
+    return _under_contract_lock(_criteria_add, cid, text, recipe, timeout=timeout,
+                                replace=replace, cwd=cwd)
+
+
+def _criteria_add(cid, text, recipe, timeout=None, replace=False, cwd=None):
     crit = {"id": (cid or "").strip(), "text": (text or "").strip(), "recipe": (recipe or "").strip()}
     if not crit["id"] or not crit["text"] or not crit["recipe"]:
         return {"error": "criteria put needs --id, --text and --recipe, all non-empty"}, 2
@@ -1309,6 +1346,10 @@ def criteria_add(cid, text, recipe, timeout=None, replace=False, cwd=None):
 
 
 def contract_set(src, cwd=None):
+    return _under_contract_lock(_contract_set, src, cwd=cwd)
+
+
+def _contract_set(src, cwd=None):
     if not src:
         return {"error": "contract set needs --from <file.json>"}, 2
     try:

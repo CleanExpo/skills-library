@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -170,6 +171,47 @@ def t_gate_admits_the_new_commands(r, cpath):
                 "python3 %s contract set --from /tmp/c.json" % DONECTL):
         assert donectl.command_is_donectl(cmd.replace("python3", shutil.which("python3"), 1)) or \
             donectl.command_is_donectl(cmd), cmd
+
+
+
+
+def t_authoring_cannot_land_after_lock_wins_a_race(r, cpath):
+    # review r1 P1: pause an authoring write between reading the DRAFT and saving it, let
+    # `lock` run meanwhile; the locked bytes must still be exactly what got written.
+    import threading
+    out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
+    assert rc == 0, out
+    old_home, old_draft = os.environ.get("HOME"), donectl._draft_contract
+    os.environ["HOME"] = os.path.join(r, "..", "home")
+    drafted = threading.Event()
+
+    def slow_draft(*a, **kw):
+        res = old_draft(*a, **kw)
+        drafted.set()
+        time.sleep(1.0)
+        return res
+
+    donectl._draft_contract = slow_draft
+    try:
+        res = {}
+        w = threading.Thread(target=lambda: res.setdefault("w", donectl.criteria_add(
+            "C2", "t2", "true", cwd=r)))
+        w.start()
+        assert drafted.wait(5)
+        lk = threading.Thread(target=lambda: res.setdefault("l", donectl.lock(cwd=r)))
+        lk.start()
+        w.join(10)
+        lk.join(10)
+    finally:
+        donectl._draft_contract = old_draft
+        if old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old_home
+    lockj = json.load(open(os.path.join(os.path.dirname(cpath), "lock.json")))
+    assert lockj["contract_digest"] == donectl.digest(contract(cpath)), (res, contract(cpath))
+    out, rc = run(r, "status")
+    assert "STALE" not in json.dumps(out), out
 
 
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]

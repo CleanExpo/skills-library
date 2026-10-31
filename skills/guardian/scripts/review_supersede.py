@@ -6,10 +6,12 @@ for a consumer who never closes it. On 01/11/2026 the board held 76 `review` car
 rounds whose evidence a later head had already made stale. Nobody's job, so they never left.
 
 Rule: cards are grouped by the rv-<stream>-<sha> worktree named as a word in claimed_by (never the
-note). Within a stream the newest card (by updated; created only when updated is absent) stands;
-every OLDER card still in `review` becomes `done` with superseded_by pointing at the newest. A stream
-with an unparseable or naive timestamp, or a tie for newest, is left alone (unknown is not stale).
-Cards with no rv- stream are never touched.
+note). Within a stream the newest card by `created` stands; every OLDER card still in `review`
+becomes `done` with superseded_by pointing at the newest. Only `created` ranks a round: `updated` is a
+mutable edit time, and ranking by it closed the live round when an older card was edited (review of
+6e575cff). A stream with a missing, unparseable or naive `created`, a tie for newest, or a card whose
+id is not unique on the board is left alone (unknown is not stale). Cards with no rv- stream are never
+touched.
 
 Usage: review_supersede.py [--jobs PATH] [--apply]   (default is a dry run that changes nothing)
 """
@@ -43,24 +45,30 @@ def stream_of(job):
 
 
 def stamp(job):
-    # `created` stands in only when `updated` is ABSENT. A present but invalid or naive
-    # `updated` is unknown, and falling back past it closed the live round (review of eeb5bcab).
-    return parse_ts(job.get("updated") if "updated" in job else job.get("created"))
+    # `created` only. Every earlier choice that let a mutable or fallback time rank a round closed
+    # the live one: invalid `updated` falling back to `created` (eeb5bcab), and an edited older
+    # card outranking the live round by `updated` (6e575cff).
+    return parse_ts(job.get("created"))
 
 
-def plan(jobs):
-    """Return [(old_id, newest_id)] for review cards superseded within their stream."""
+def _plan(jobs):
+    """Return [(old_job, newest_job)] for review cards superseded within their stream."""
+    seen, dup = set(), set()
+    for j in jobs:
+        i = j.get("id")
+        (dup if i in seen else seen).add(i)
     groups = {}
     for j in jobs:
         s = stream_of(j)
-        # A card this sweep already closed has a fresh `updated`; ranking it would make it
-        # "newest" next run and close the live round (caught by test_apply_is_idempotent).
+        # A card this sweep already closed is history, not a round to rank.
         if s and not j.get("superseded_by"):
             groups.setdefault(s, []).append(j)
     out = []
     for cards in groups.values():
         if len(cards) < 2:
             continue
+        if any(c.get("id") in dup or not c.get("id") for c in cards):
+            continue  # a duplicate id cannot be told apart, so no card in it is provably stale
         stamped = [(stamp(c), c) for c in cards]
         if any(t is None for t, _ in stamped):
             continue
@@ -68,22 +76,25 @@ def plan(jobs):
         if stamped[-1][0] == stamped[-2][0]:
             continue  # a tie for newest names no live round; array order is not evidence
         newest = stamped[-1][1]
-        out += [(c["id"], newest["id"]) for _, c in stamped[:-1] if c.get("status") == "review"]
+        out += [(c, newest) for _, c in stamped[:-1] if c.get("status") == "review"]
     return out
+
+
+def plan(jobs):
+    return [(o["id"], n["id"]) for o, n in _plan(jobs)]
 
 
 def apply(d, now=None):
     now = now or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    pairs = plan(d.get("jobs", []))
-    by_id = {j.get("id"): j for j in d.get("jobs", [])}
-    for old, new in pairs:
-        j = by_id[old]
+    pairs = _plan(d.get("jobs", []))
+    for j, newest in pairs:  # mutate the planned objects themselves, never a re-lookup by id
+        new = newest["id"]
         j["status"] = "done"
         j["superseded_by"] = new
         j["updated"] = now
         j["closed_note"] = (f"Superseded by newer review round {new} of the same stream; this "
                             "exact-SHA evidence is stale. Closed by guardian review_supersede.")
-    return pairs
+    return [(j["id"], n["id"]) for j, n in pairs]
 
 
 def main(argv=None):

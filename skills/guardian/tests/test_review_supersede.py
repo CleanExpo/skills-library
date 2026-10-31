@@ -7,8 +7,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "scripts", "review_supersede.py")
 
 
-def card(i, status, claimed, updated):
-    return {"id": i, "status": status, "claimed_by": claimed, "updated": updated, "title": i}
+def card(i, status, claimed, created, updated="2026-11-01T00:00:00+00:00"):
+    # `created` ranks a round; `updated` is a later edit time and must never decide it.
+    return {"id": i, "status": status, "claimed_by": claimed, "created": created,
+            "updated": updated, "title": i}
 
 
 BOARD = {"jobs": [
@@ -67,15 +69,40 @@ def _apply_board(tmp, jobs):
 
 
 # Review of eeb5bcab: each of these closed the LIVE round.
-def test_bad_updated_never_falls_back_to_created(tmp):
-    live = card("LIVE", "review", "Codex rv-alpha-2222222", "invalid")
-    live["created"] = "2026-10-01T00:00:00+00:00"
-    naive = card("NAIVE", "review", "Codex rv-beta-3333333", "2026-10-03T00:00:00")
-    naive["created"] = "2026-10-01T00:00:00+00:00"
+def test_bad_created_leaves_the_stream_alone(tmp):
     s = _apply_board(tmp, [card("OLD", "review", "Codex rv-alpha-1111111", "2026-10-02T00:00:00+00:00"),
-                           live, naive,
-                           card("OLDB", "review", "Codex rv-beta-4444444", "2026-10-02T00:00:00+00:00")])
+                           card("LIVE", "review", "Codex rv-alpha-2222222", "invalid"),
+                           card("OLDB", "review", "Codex rv-beta-4444444", "2026-10-02T00:00:00+00:00"),
+                           card("NAIVE", "review", "Codex rv-beta-3333333", "2026-10-03T00:00:00")])
+    missing = card("NOCREATED", "review", "Codex rv-gamma-5555555", "x")
+    del missing["created"]
+    s.update(_apply_board(tmp, [missing, card("OLDG", "review", "Codex rv-gamma-6666666",
+                                              "2026-10-02T00:00:00+00:00")]))
     assert all(v == ("review", None) for v in s.values()), s
+
+
+# Review of 6e575cff: these closed the LIVE round.
+def test_an_edited_older_card_never_outranks_the_live_round(tmp):
+    s = _apply_board(tmp, [
+        card("OLD", "review", "Codex rv-beta-1111111", "2026-10-01T00:00:00+00:00",
+             updated="2026-10-03T00:00:00+00:00"),
+        card("LIVE", "review", "Codex rv-beta-2222222", "2026-10-02T00:00:00+00:00",
+             updated="2026-10-02T00:00:00+00:00")])
+    assert s["LIVE"] == ("review", None) and s["OLD"] == ("done", "LIVE"), s
+
+
+def test_a_duplicate_id_leaves_the_stream_alone(tmp):
+    p = os.path.join(tmp, "jobs.json")
+    json.dump({"jobs": [card("SAME", "review", "Codex rv-beta-1111111", "2026-10-01T00:00:00Z"),
+                        card("SAME", "review", "Codex rv-beta-2222222", "2026-10-02T00:00:00Z"),
+                        card("OK1", "review", "Codex rv-delta-1111111", "2026-10-01T00:00:00Z"),
+                        card("OK2", "review", "Codex rv-delta-2222222", "2026-10-02T00:00:00Z")]},
+              open(p, "w"))
+    run(p, "--apply")
+    jobs = json.load(open(p))["jobs"]
+    assert [j["status"] for j in jobs[:2]] == ["review", "review"], jobs[:2]
+    assert not any(j.get("superseded_by") for j in jobs[:2]), jobs[:2]
+    assert jobs[2]["superseded_by"] == "OK2" and jobs[3]["status"] == "review", jobs[2:]  # others still sweep
 
 
 def test_a_note_never_assigns_a_stream(tmp):

@@ -65,6 +65,38 @@ def _marker(sid):
     return os.path.join(_tmpdir(), sid + ".json")
 
 
+class _SessionLock(object):
+    """Exclusive per-session lock around every marker transition (arm/clear/wait), so a
+    waiter whose send was slow cannot overwrite a marker a later arm wrote (review r1).
+    Never held across the network send. No fcntl -> no-op (fail open)."""
+
+    def __init__(self, sid):
+        self.path = os.path.join(_tmpdir(), sid + ".lock")
+        self.fh = None
+
+    def __enter__(self):
+        try:
+            import fcntl
+            self.fh = open(self.path, "a")
+            fcntl.flock(self.fh, fcntl.LOCK_EX)
+        except ImportError:
+            self.fh = None
+        return self
+
+    def __exit__(self, *exc):
+        if self.fh is not None:
+            self.fh.close()         # closing releases the flock
+        return False
+
+
+def _read_marker(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 def _log(event, **fields):
     """Small local trace. Callers pass only allow-listed, non-secret fields."""
     try:
@@ -110,12 +142,13 @@ def arm(payload):
         msg = (payload.get("message") or "").lower()
         kind = "permission_prompt" if "permission" in msg else "idle_prompt"
     path = _marker(sid)
-    if os.path.exists(path):
-        return                      # already waiting: keep the original clock, no 2nd child
     m = {"session_id": sid, "nonce": uuid.uuid4().hex, "armed_at": time.time(),
          "kind": kind, "project": os.path.basename(str(payload.get("cwd") or ""))[:60],
          "host": socket.gethostname().split(".")[0][:40], "sent": False}
-    _write_atomic(path, m)
+    with _SessionLock(sid):
+        if os.path.exists(path):
+            return                  # already waiting: keep the original clock, no 2nd child
+        _write_atomic(path, m)
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "_wait", sid, m["nonce"]],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
@@ -125,33 +158,36 @@ def arm(payload):
 def clear(payload):
     sid = _safe_id(payload.get("session_id"))
     if sid:
-        try:
-            os.unlink(_marker(sid))
-            _log("cleared", session=sid[:8])
-        except FileNotFoundError:
-            pass
+        if not os.path.exists(_marker(sid)):
+            return                  # common case: nothing armed, skip the lock entirely
+        with _SessionLock(sid):
+            try:
+                os.unlink(_marker(sid))
+                _log("cleared", session=sid[:8])
+            except FileNotFoundError:
+                pass
 
 
 def wait(sid, nonce):
     time.sleep(_delay())
     path = _marker(sid)
-    try:
-        with open(path) as fh:
-            m = json.load(fh)
-    except (OSError, ValueError):
-        return                      # cleared: the session moved on
-    if m.get("nonce") != nonce or m.get("sent") or _disabled():
-        return
+    with _SessionLock(sid):
+        m = _read_marker(path)
+        if (m is None or m.get("nonce") != nonce or m.get("sent") or m.get("sending")
+                or _disabled()):
+            return                  # cleared, re-armed, already sent, or switched off
+        m["sending"] = True         # claim it, so a duplicate waiter for this nonce stops
+        _write_atomic(path, m)
     mins = max(1, int(round((time.time() - float(m.get("armed_at", time.time()))) / 60)))
     res = send({"host": m.get("host"), "project": m.get("project"), "kind": m.get("kind"),
                 "session": sid[:8], "minutes": mins, "test": False})
-    m["sent"] = True
-    m["send_ok"] = bool(res.get("ok"))
-    try:
-        if os.path.exists(path):    # not if cleared meanwhile
-            _write_atomic(path, m)
-    except OSError:
-        pass
+    with _SessionLock(sid):
+        cur = _read_marker(path)
+        if cur is None or cur.get("nonce") != nonce:
+            return                  # cleared or re-armed during the send: never overwrite
+        cur["sent"] = True
+        cur["send_ok"] = bool(res.get("ok"))
+        _write_atomic(path, cur)
 
 
 # ---- sending ---------------------------------------------------------------------

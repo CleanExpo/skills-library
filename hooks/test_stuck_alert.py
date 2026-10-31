@@ -19,12 +19,14 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Notification"
 FAKE_TOKEN = "123456:FAKE-token-must-never-be-logged"
 CHAT = 42424242
 REQUESTS = []
+SLOW = {"s": 0}
 
 
 class FakeTG(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         REQUESTS.append({"path": self.path, "body": json.loads(body)})
+        time.sleep(SLOW["s"])
         out = json.dumps({"ok": True, "result": {"message_id": 777}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -105,6 +107,27 @@ def t_rearm_while_waiting_does_not_double_send(tmp):
     time.sleep(1.5)
     assert len(REQUESTS) == 1, REQUESTS
     assert "permission" in REQUESTS[0]["body"]["text"]
+
+
+def t_slow_send_never_overwrites_a_newer_arm(tmp):
+    # review r1 P1: a waiter whose send is slow must not clobber the marker a later arm
+    # wrote, or the new stuck episode never alerts.
+    SLOW["s"] = 2
+    try:
+        env = env_for(tmp, delay="0.3")
+        hook("arm", env, note())
+        assert wait_for(lambda: len(REQUESTS) == 1)          # old send now held 2s
+        hook("clear", env, {"session_id": "sess-abc-123"})
+        hook("arm", dict(env, CC_STUCK_DELAY="3.5"), note())
+        marker = os.path.join(env["CC_STUCK_TMP"], "cc-stuck", "sess-abc-123.json")
+        if not os.path.exists(marker):
+            marker = os.path.join(env["CC_STUCK_TMP"], "sess-abc-123.json")
+        new_nonce = json.load(open(marker))["nonce"]
+        time.sleep(2.5)                                       # old send has returned
+        assert json.load(open(marker))["nonce"] == new_nonce, "old waiter overwrote marker"
+        assert wait_for(lambda: len(REQUESTS) == 2, timeout=6), REQUESTS
+    finally:
+        SLOW["s"] = 0
 
 
 def t_off_switch_env(tmp):

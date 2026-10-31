@@ -182,6 +182,7 @@
     "nexus": "pi-dev-ops",
     "nexus-connector-doctor": "library",
     "nexus-copywriter": "library",
+    "nexus-deep": "library",
     "nexus-enrich": "library",
     "nexus-extract": "library",
     "nexus-recall": "library",

@@ -1,6 +1,6 @@
 ---
 name: nexus-deep
-description: Governed, evidence-led senior engineering orchestration for deep audit, research, design, implementation, challenge, simplification and verification. Routes through existing Senior Harness, skill-selector and Done gate; never self-authorises a task.
+description: Governed, evidence-led senior engineering orchestration for deep audit, research, design, implementation, challenge, simplification and verification. Routes through existing Senior Harness, skill-selector and Done gate; never self-authorises a task. Use when a task asks for /deep, NEXUS DEEP, or deep senior engineering work that needs governed discovery and verification.
 ---
 
 # NEXUS DEEP — engineering discipline adapter (Phase 1)

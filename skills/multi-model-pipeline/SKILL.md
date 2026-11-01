@@ -100,7 +100,8 @@ Claude session), drain P0/P1, issue the receipt on the
 exact head SHA, push, wait for GitHub to run that SHA, then open a **draft** PR with the
 `env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0` prefix. For UI changes
 attach Playwright screenshots and video for every combination in the blueprint. Comment the
-PR link on Linear and set Done on merge (`linear-sync`). Do not merge unless the merge lane
+PR link on Linear and move it to Done only when `linear-sync`'s Done rule is met (merged,
+deployed to production and verified live), not on merge alone. Do not merge unless the merge lane
 in `pr-release-gate` allows it.
 
 ```markdown

@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jobs_lock  # noqa: E402
 
 DEFAULT_JOBS = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
-STREAM = re.compile(r"\b(rv-[a-z0-9-]+?)-[0-9a-f]{7,40}\b")
+STREAM = re.compile(r"\b(rv-[a-z0-9-]+?)-([0-9a-f]{7,40})\b")
 
 
 def parse_ts(s):
@@ -36,12 +36,21 @@ def parse_ts(s):
     return t if t.tzinfo else None  # naive times cannot be ordered against the rest
 
 
-def stream_of(job):
+def _match(job):
     # claimed_by only, as a whole word: a note that MENTIONS another worktree is prose, and
     # reading it closed an unrelated card (review of eeb5bcab).
     words = str(job.get("claimed_by") or "").split()
-    m = next((STREAM.fullmatch(w) for w in words if STREAM.fullmatch(w)), None)
+    return next((STREAM.fullmatch(w) for w in words if STREAM.fullmatch(w)), None)
+
+
+def stream_of(job):
+    m = _match(job)
     return m.group(1) if m else None
+
+
+def sha_of(job):
+    m = _match(job)
+    return m.group(2).lower() if m else None
 
 
 def stamp(job):
@@ -78,7 +87,10 @@ def _plan(jobs):
         if stamped[-1][0] == stamped[-2][0]:
             continue  # a tie for newest names no live round; array order is not evidence
         newest = stamped[-1][1]
-        out += [(c, newest) for _, c in stamped[:-1] if c.get("status") == "review"]
+        # A later card for the SAME head is a re-run, not a newer round: the earlier card may
+        # hold that head's only finished result (live board, 01/11/2026: rv-dr-4ca95f36).
+        out += [(c, newest) for _, c in stamped[:-1]
+                if c.get("status") == "review" and sha_of(c) != sha_of(newest)]
     return out
 
 

@@ -130,6 +130,14 @@ def test_a_marked_but_open_card_still_closes(tmp):
     assert s["LIVE"] == ("review", None), s
 
 
+def test_a_rerun_of_the_same_head_supersedes_nothing(tmp):
+    s = _apply_board(tmp, [card("FIRST", "review", "Mac/codex rv-dr-4ca95f36", "2026-10-31T23:34:07Z"),
+                           card("RERUN", "doing", "MacBook Codex rv-dr-4ca95f36", "2026-11-01T09:59:49+10:00"),
+                           card("OLDHEAD", "review", "Codex rv-dr-1234567", "2026-10-30T00:00:00Z")])
+    assert s["FIRST"] == ("review", None), s
+    assert s["OLDHEAD"] == ("done", "RERUN"), s  # a different, older head still closes
+
+
 def test_a_note_never_assigns_a_stream(tmp):
     other = card("UNRELATED", "review", "Phill", "2026-10-01T00:00:00+00:00")
     other["note"] = "Discussed rv-alpha-1111111 elsewhere"

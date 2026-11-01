@@ -42,6 +42,15 @@ NEVER_KILL = ("claude", "codex", "cursor-agent", "tmux", "ssh", "launchd", "ops_
               "pcjob", "systemd", "mosh", "cloudroom", "hermes")
 DEV_NODE_MARKERS = (" dev", "vite", "webpack", "nodemon", "ts-node-dev", "tsx watch", "next-server", "next dev",
                     "astro dev", "remix dev", "storybook")
+# throwaway scripts live here; anything run from these folders is scratch work, not a service
+TEMP_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
+SCRIPT_RUNNER_RE = re.compile(r"^(python[\d.]*|node|bun|deno)(\.exe)?$", re.I)
+# interpreter flags that take the next token as their value, so it is not the script
+VALUE_FLAGS = {"-W", "-X", "-Q", "-r", "--require", "--import", "--loader", "--experimental-loader",
+               "--env-file", "--inspect-port", "--title", "--max-old-space-size"}
+# long-lived bridges that start commands for a remote agent and never reap them (they stay the parent)
+REMOTE_BRIDGES = ("desktop-commander",)
+BRIDGE_CHILD_MAX_AGE = 12 * HOUR
 REGENERABLE_IGNORED = {"node_modules/", ".next/", "dist/", "build/", ".turbo/", "coverage/", "__pycache__/",
                        ".venv/", "venv/", "playwright-report/", "test-results/", ".pytest_cache/", ".ruff_cache/",
                        ".mypy_cache/", "out/", ".cache/", ".vercel/", ".DS_Store", "blob-report/", ".eslintcache",
@@ -960,6 +969,31 @@ def worktrees_step(R, ledger_text):
 
 
 # --------------------------------------------------------------------------- orphan processes
+def throwaway_kind(cmd):
+    """A python/node one-off nothing will ever stop: a stdlib preview server, or a script run from a temp
+    folder. Returns a short label, or None."""
+    toks = cmd.split()
+    if not toks or not SCRIPT_RUNNER_RE.match(os.path.basename(toks[0])):
+        return None
+    if "-m" in toks and toks[toks.index("-m") + 1:toks.index("-m") + 2] == ["http.server"]:
+        return "python preview server"
+    # fixed roots only: $TMPDIR is not trusted (empty or "/" would match every path; macOS's sits in /var/folders)
+    skip = False
+    for t in toks[1:]:
+        if skip:
+            skip = False
+            continue
+        if t in ("-c", "-e", "-p", "-m", "--eval", "--print"):
+            return None  # inline code or a module, not a script file
+        if t in VALUE_FLAGS:
+            skip = True
+            continue
+        if t.startswith("-"):
+            continue
+        return "script run from a temp folder" if t.startswith(TEMP_ROOTS) else None
+    return None
+
+
 def kill_candidate(info, ports, launchd_pids, pid):
     """Pure decision for one process. Returns (kill?, reason)."""
     cmd = info["cmd"]
@@ -969,7 +1003,10 @@ def kill_candidate(info, ports, launchd_pids, pid):
         return False, "launchd job"
     if any(n in first.lower() for n in NEVER_KILL) or any(("/" + n) in low or (" " + n + " ") in low for n in NEVER_KILL):
         return False, "protected program"
+    kind = throwaway_kind(cmd)
     if info["ppid"] != 1:
+        if info.get("bridge_child") and kind and info["age_s"] >= BRIDGE_CHILD_MAX_AGE:
+            return True, "%s left running by %s for over 12 h" % (kind, info["bridge_child"])
         return False, "not orphaned"
     if info["age_s"] < 3 * HOUR:
         return False, "younger than 3 h"
@@ -984,7 +1021,23 @@ def kill_candidate(info, ports, launchd_pids, pid):
     if first in ("node", "node.exe") or "/node " in low or low.startswith("node "):
         if ports and min(ports) >= 1024 and any(m in low for m in DEV_NODE_MARKERS):
             return True, "orphaned node dev server on port %s" % ",".join(map(str, sorted(ports)))
+    if kind:
+        return True, "orphaned " + kind
     return False, "not a known dev process"
+
+
+def bridge_ancestor(procs, pid):
+    """Name of the remote bridge (REMOTE_BRIDGES) this process descends from, or None."""
+    seen = set()
+    p = procs.get(pid, {}).get("ppid")
+    while p and p not in seen and p in procs:
+        seen.add(p)
+        low = procs[p]["cmd"].lower()
+        for b in REMOTE_BRIDGES:
+            if b in low:
+                return b
+        p = procs[p]["ppid"]
+    return None
 
 
 def listening_ports():
@@ -1022,6 +1075,8 @@ def processes_step(R):
                     continue  # pcjob units and systemd services are never orphans
             except OSError:
                 continue
+        if info["ppid"] != 1:
+            info = dict(info, bridge_child=bridge_ancestor(procs, pid))
         kill, reason = kill_candidate(info, ports.get(pid, set()), launchd, pid)
         if not kill:
             if info["ppid"] == 1 and info["age_s"] >= 3 * HOUR and reason == "not a known dev process" and \
@@ -1528,6 +1583,44 @@ def selftest():
     check("never kill non-orphan", not kill_candidate(dict(base, ppid=55, cmd="node /x/next dev"), set(), set(), 9)[0])
     check("node server w/o dev marker kept", not kill_candidate(dict(base, cmd="node server.js"), {8790}, set(), 9)[0])
     check("ops board kept", not kill_candidate(dict(base, cmd="node /x/ops-board/serve.js next dev"), {8787}, set(), 9)[0])
+    py = "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python"
+    check("kill orphan http.server", kill_candidate(dict(base, cmd=py + " -m http.server 8878 --bind 127.0.0.1 --directory /tmp/l"), {8878}, set(), 9)[0])
+    check("kill orphan tmp python script", kill_candidate(dict(base, cmd=py + " -u /tmp/lanes/run/refresh.py"), set(), set(), 9)[0])
+    check("kill orphan tmp node script", kill_candidate(dict(base, cmd="node /tmp/lanes/run38/qa.cjs"), set(), set(), 9)[0])
+    check("kill orphan private/tmp script", kill_candidate(dict(base, cmd="python3 /private/tmp/x/server.py"), set(), set(), 9)[0])
+    check("young tmp script kept", not kill_candidate(dict(base, age_s=HOUR, cmd="node /tmp/lanes/qa.cjs"), set(), set(), 9)[0])
+    check("home python service kept", not kill_candidate(dict(base, cmd="python3 -u /Users/u/.local/share/nexus-mesh/heartbeat.py --loop"), set(), set(), 9)[0])
+    check("inline -c probe kept", not kill_candidate(dict(base, cmd="python3 -I -c import os /tmp/hung-vol-x/vol"), set(), set(), 9)[0])
+    old_tmpdir = os.environ.get("TMPDIR")
+    try:
+        for bad in ("", "/", "/Users/u"):
+            os.environ["TMPDIR"] = bad
+            check("TMPDIR=%r does not widen temp" % bad,
+                  not kill_candidate(dict(base, cmd="node /Users/u/app/server.js"), set(), set(), 9)[0])
+    finally:
+        if old_tmpdir is None:
+            os.environ.pop("TMPDIR", None)
+        else:
+            os.environ["TMPDIR"] = old_tmpdir
+    check("nodemon is not a bare runner", throwaway_kind("/usr/local/bin/nodemon /tmp/x.js") is None)
+    check("node -r preload judged on script", throwaway_kind("node -r /tmp/pre.js /Users/u/server.js") is None)
+    check("python -W value skipped", throwaway_kind("python3 -W ignore /tmp/x.py") == "script run from a temp folder")
+    check("python -X value skipped", throwaway_kind(py + " -X dev -u /tmp/x.py") == "script run from a temp folder")
+    check("python3.11 runner matched", throwaway_kind("/opt/bin/python3.11 /tmp/x.py") == "script run from a temp folder")
+    check("-m last token safe", throwaway_kind("python3 -m") is None)
+    dc = dict(base, ppid=55, age_s=13 * HOUR, bridge_child="desktop-commander")
+    check("kill bridge child tmp script >12h", kill_candidate(dict(dc, cmd="node /tmp/lanes/test_run22.cjs"), set(), set(), 9)[0])
+    check("kill bridge child http.server >12h", kill_candidate(dict(dc, cmd="python3 -m http.server 8877"), {8877}, set(), 9)[0])
+    check("bridge child <12h kept", not kill_candidate(dict(dc, age_s=11 * HOUR, cmd="node /tmp/lanes/t.cjs"), set(), set(), 9)[0])
+    check("bridge child non-throwaway kept", not kill_candidate(dict(dc, cmd="node /Users/u/app/server.js"), set(), set(), 9)[0])
+    check("plain child tmp script kept", not kill_candidate(dict(dc, bridge_child=None, cmd="node /tmp/lanes/t.cjs"), set(), set(), 9)[0])
+    try:
+        tree = {10: {"ppid": 1, "cmd": "node /x/.bin/desktop-commander remote"}, 11: {"ppid": 10, "cmd": "zsh -l -c node x"},
+                12: {"ppid": 11, "cmd": "node /tmp/a.cjs"}, 20: {"ppid": 1, "cmd": "zsh"}, 21: {"ppid": 20, "cmd": "node /tmp/b.cjs"}}
+        check("bridge ancestor found", bridge_ancestor(tree, 12) == "desktop-commander")
+        check("no bridge ancestor", bridge_ancestor(tree, 21) is None)
+    except NameError:
+        check("bridge_ancestor exists", False)
     ok = {"fetch_ok": True, "recent_h": 48, "ancestor_main": True}
     check("remove merged clean", decide_worktree(ok)[0])
     check("keep dirty", not decide_worktree(dict(ok, dirty="1 changed"))[0])

@@ -52,7 +52,7 @@ ungated work to the same public repo, and the suite carried four tests that fail
 - **Every push is secret-scanned** against the diff it is about to publish; one hit refuses the
   whole push (exit 1) and logs the pattern name and file, never the value.
 - **Both implementations share one suite** and match except the untracked-copy diagnosis and conflicted-autostash check (POSIX only, see below)
-  (`test_estate_sync.py`, 39 tests) which runs the POSIX script on macOS/Linux and the
+  (`test_estate_sync.py`, 41 tests) which runs the POSIX script on macOS/Linux and the
   PowerShell script on Windows. Four sabotages in
   `skills/enforcement-loop/install/positive_control.py` require the gate's four properties —
   receipt required, receipt content-bound, never-sync defence, secret scan — each to turn its
@@ -72,8 +72,9 @@ ungated work to the same public repo, and the suite carried four tests that fail
    The agent never force-pushes and never resolves conflicts itself.
    An untracked file that origin/main has just started tracking blocks every pull (the Mini,
    26/10 to 01/11/2026, behind a bare `CONFLICT` that never said why). The cycle now logs a
-   `CONFLICT-CAUSE:` line per file: `byte-identical to origin/main; safe to delete by hand`
-   (delete it, the next cycle syncs) or `differs from origin/main; someone's work`. The timer
+   `CONFLICT-CAUSE:` line per file: `matched origin/main when checked` (compare it again with
+   `git show origin/main:<path> | cmp - <path>` right before removing it; the next cycle then
+   syncs) or `differs from origin/main; someone's work`. The timer
    never touches the file itself: four review rounds showed an unattended heal can lose a
    concurrent edit or publish without a receipt.
    `CONFLICT: local changes did not re-apply cleanly` + `unmerged: <path>` → the pull

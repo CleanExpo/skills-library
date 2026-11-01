@@ -1001,7 +1001,9 @@ def t34_identical_untracked_copy_is_named_and_untouched(tmp: Path) -> None:
 
     log = (repo / "logs" / "estate-sync.log").read_text()
     assert result.returncode != 0 and "CONFLICT" in log, f"T34: reported green. log={log[-500:]}"
-    assert f"untracked {rel} blocks the pull and is byte-identical" in log, f"T34: cause not named. log={log[-500:]}"
+    assert f"untracked {rel} blocks the pull; it matched origin/main when checked" in log, (
+        f"T34: cause not named. log={log[-500:]}")
+    assert "safe to delete" not in log, "T34: a point-in-time match was stated as safe to delete"
     assert live.read_text() == "# fresh\n", "T34: the file was changed"
     _untouched(repo, rel)
 
@@ -1019,7 +1021,7 @@ def t35_differing_untracked_copy_is_named_as_work(tmp: Path) -> None:
     assert live.read_text() == "# my unsaved local edit\n", "T35: local work was destroyed"
     assert result.returncode != 0 and "CONFLICT" in log, f"T35: reported green. log={log[-500:]}"
     assert f"untracked {rel} blocks the pull and differs" in log, f"T35: log={log[-500:]}"
-    assert "byte-identical" not in log, f"T35: work was called safe to delete. log={log[-500:]}"
+    assert "matched origin/main" not in log, f"T35: work was called safe to delete. log={log[-500:]}"
     _untouched(repo, rel)
 
 
@@ -1031,9 +1033,19 @@ def _posix_only() -> None:
             "1PCT-ESTATE-SYNC-PS1-PARITY). This is NOT a pass.")
 
 
+def _failing_pull(tmp: Path) -> str:
+    real = shutil.which("git")
+    shim = tmp / "shim"
+    shim.mkdir(exist_ok=True)
+    (shim / "git").write_text(f'#!/bin/sh\n[ "$1" = pull ] && exit 1\nexec "{real}" "$@"\n')
+    (shim / "git").chmod(0o755)
+    return f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+
+
 def t36_a_local_deletion_with_origin_behind_is_not_reported(tmp: Path) -> None:
     """Review of 09c517a2: diffing HEAD against origin/main read a path HEAD had deleted (with
-    origin behind) as an incoming addition."""
+    origin behind) as an incoming addition. The pull is forced to fail so the diagnosis runs
+    (review of 423bf257: with a passing pull this test never reached it)."""
     _posix_only()
     repo, origin = _make_estate(tmp)
     rel = "skills/demo/SKILL.md"
@@ -1042,10 +1054,53 @@ def t36_a_local_deletion_with_origin_behind_is_not_reported(tmp: Path) -> None:
     (repo / rel).parent.mkdir(parents=True, exist_ok=True)
     (repo / rel).write_text("# demo\n")  # recreated untracked, same bytes as origin's copy
 
-    _run_sync_result(repo)
+    result = _run_sync_result(repo, path=_failing_pull(tmp))
 
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert result.returncode != 0 and "CONFLICT: pull" in log, f"T36: the diagnosis path did not run. log={log[-500:]}"
     assert (repo / rel).exists(), "T36: a local file was removed"
-    assert "CONFLICT-CAUSE" not in (repo / "logs" / "estate-sync.log").read_text()
+    assert "CONFLICT-CAUSE" not in log, f"T36: origin-behind read as an incoming add. log={log[-500:]}"
+
+
+def t40_a_remote_rename_destination_is_named(tmp: Path) -> None:
+    """Review of 423bf257 (P2): a remote `git mv` is a rename, not an add, so its new path was
+    never named although it blocked the pull."""
+    _posix_only()
+    repo, origin = _make_estate(tmp)
+    other = tmp / "other"
+    subprocess.run(["git", "clone", "-q", str(origin), str(other)], check=True)
+    _git(other, "config", "user.email", "o@example.com")
+    _git(other, "config", "user.name", "other")
+    (other / "skills" / "moved").mkdir(parents=True)
+    _git(other, "mv", "skills/demo/SKILL.md", "skills/moved/SKILL.md")
+    _git(other, "commit", "-qm", "refactor: move demo")
+    subprocess.run(["git", "--git-dir", str(origin), "fetch", "-q", str(other),
+                    "main:refs/heads/main"], check=True)
+    (repo / "skills" / "moved").mkdir(parents=True)
+    (repo / "skills" / "moved" / "SKILL.md").write_text("# demo\n")
+
+    result = _run_sync_result(repo)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert result.returncode != 0, f"T40: log={log[-500:]}"
+    assert "untracked skills/moved/SKILL.md blocks the pull" in log, f"T40: not named. log={log[-500:]}"
+
+
+def t41_a_compare_error_is_not_a_difference(tmp: Path) -> None:
+    """Review of 423bf257 (P2): cmp exit 2 (an error) was reported as "differs"."""
+    _posix_only()
+    repo, live = _untracked_copy(tmp, "# fresh\n")
+    real = shutil.which("cmp")
+    shim = tmp / "shim"
+    shim.mkdir()
+    (shim / "cmp").write_text(f'#!/bin/sh\n[ "$3" = "{live}" ] && exit 2\nexec "{real}" "$@"\n')
+    (shim / "cmp").chmod(0o755)
+
+    _run_sync_result(repo, path=f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert "could not compare" in log, f"T41: log={log[-500:]}"
+    assert "differs" not in log and "matched origin/main" not in log, f"T41: log={log[-500:]}"
 
 
 def t37_a_symlinked_parent_is_never_followed(tmp: Path) -> None:
@@ -1064,7 +1119,7 @@ def t37_a_symlinked_parent_is_never_followed(tmp: Path) -> None:
 
     log = (repo / "logs" / "estate-sync.log").read_text()
     assert (outside / "child.md").read_text() == "# child\n", "T37: a file outside the repo changed"
-    assert "symlink" in log and "byte-identical" not in log, f"T37: log={log[-500:]}"
+    assert "symlink" in log and "matched origin/main" not in log, f"T37: log={log[-500:]}"
 
 
 def t38_an_unreadable_blob_is_not_equality(tmp: Path) -> None:
@@ -1085,7 +1140,7 @@ def t38_an_unreadable_blob_is_not_equality(tmp: Path) -> None:
 
     log = (repo / "logs" / "estate-sync.log").read_text()
     assert live.exists() and live.read_text() == "", "T38: the local file was changed"
-    assert "could not read" in log and "byte-identical" not in log, f"T38: log={log[-500:]}"
+    assert "could not read" in log and "matched origin/main" not in log, f"T38: log={log[-500:]}"
 
 
 def t39_a_conflicting_autostash_pop_is_not_green(tmp: Path) -> None:
@@ -1125,7 +1180,8 @@ def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_is_named_and_untouched,
          t35_differing_untracked_copy_is_named_as_work, t36_a_local_deletion_with_origin_behind_is_not_reported,
          t37_a_symlinked_parent_is_never_followed, t38_an_unreadable_blob_is_not_equality,
-         t39_a_conflicting_autostash_pop_is_not_green,
+         t39_a_conflicting_autostash_pop_is_not_green, t40_a_remote_rename_destination_is_named,
+         t41_a_compare_error_is_not_a_difference,
          t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,

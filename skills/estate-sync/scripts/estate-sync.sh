@@ -237,8 +237,8 @@ fi
 # tree files would be overwritten"), and every cycle after that logs a bare CONFLICT.
 # Measured 01/11/2026: the Mini sat 10 commits behind for six days over two SKILL.md files
 # byte-identical to the incoming blobs, and the log never said which files or why.
-# This only DIAGNOSES: it names each colliding file and says whether it is byte-identical to
-# origin's blob (safe for a human to delete) or different (someone's work). It never moves,
+# This only DIAGNOSES: it names each colliding file and says whether it matched origin's blob
+# when checked (a human re-checks before removing it) or differs (someone's work). It never moves,
 # deletes, stages or rewrites anything. Four review rounds (09c517a2, 4b211d77, 97823c59,
 # 2f1a2fab) each found a way an unattended heal could lose a concurrent edit or publish
 # without a receipt: by pathname moves, and then by index entries riding the autostash.
@@ -247,9 +247,10 @@ fi
 # a symlink or .. in the path is reported, never followed; a blob that cannot be read is not
 # "identical".
 diagnose_untracked() {
-  local mb incoming f part p unsafe blob
+  local mb incoming f part p unsafe blob rc
   mb=$(git merge-base HEAD origin/main 2>>"$LOG") || return
-  incoming=$(git diff --name-only --diff-filter=A "$mb" origin/main 2>>"$LOG") || return
+  # --no-renames: a remote `git mv` lands as R, and its new path blocks the pull just the same.
+  incoming=$(git diff --no-renames --name-only --diff-filter=A "$mb" origin/main 2>>"$LOG") || return
   [ -n "$incoming" ] || return
   while IFS= read -r f; do
     [ -z "$f" ] && continue
@@ -268,10 +269,18 @@ diagnose_untracked() {
     blob=$(mktemp) || return
     if ! git cat-file blob "origin/main:$f" > "$blob" 2>>"$LOG"; then
       log "CONFLICT-CAUSE: untracked $f blocks the pull; could not read origin/main:$f to compare"
-    elif cmp -s "$blob" "$REPO/$f"; then
-      log "CONFLICT-CAUSE: untracked $f blocks the pull and is byte-identical to origin/main; safe to delete by hand, then the next cycle syncs"
     else
-      log "CONFLICT-CAUSE: untracked $f blocks the pull and differs from origin/main; someone's work, reconcile by hand"
+      cmp -s "$blob" "$REPO/$f"; rc=$?
+      # A match is only true at the instant of the compare: the file may change after it, so
+      # the line never says "safe to delete" (review of 423bf257). cmp exit 2 is an error, not
+      # a difference.
+      if [ "$rc" -eq 0 ]; then
+        log "CONFLICT-CAUSE: untracked $f blocks the pull; it matched origin/main when checked at $(ts); compare again right before removing it"
+      elif [ "$rc" -eq 1 ]; then
+        log "CONFLICT-CAUSE: untracked $f blocks the pull and differs from origin/main; someone's work, reconcile by hand"
+      else
+        log "CONFLICT-CAUSE: untracked $f blocks the pull; could not compare it with origin/main:$f"
+      fi
     fi
     rm -f -- "$blob"
   done <<< "$incoming"

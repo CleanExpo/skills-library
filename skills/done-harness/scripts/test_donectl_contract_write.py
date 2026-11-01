@@ -214,6 +214,58 @@ def t_authoring_cannot_land_after_lock_wins_a_race(r, cpath):
     assert "STALE" not in json.dumps(out), out
 
 
+def t_race_serialised_without_fcntl(r, cpath):
+    # review r2 P1: the no-fcntl path (Windows) must serialise too.
+    saved = sys.modules.get("fcntl")
+    sys.modules["fcntl"] = None
+    try:
+        t_authoring_cannot_land_after_lock_wins_a_race(r, cpath)
+    finally:
+        if saved is None:
+            sys.modules.pop("fcntl", None)
+        else:
+            sys.modules["fcntl"] = saved
+
+
+def _active_path(r):
+    return os.path.join(r, ".claude", "done", "ACTIVE.json")
+
+
+def t_active_mapping_cannot_escape_done_tree(r, cpath):
+    # review r2 P1: a tampered ACTIVE.json must not steer a write outside root/work.
+    outside = os.path.join(r, "..", "outside")
+    os.makedirs(outside)
+    shutil.copy(cpath, os.path.join(outside, "contract.json"))
+    before = open(os.path.join(outside, "contract.json")).read()
+    a = json.load(open(_active_path(r)))
+    wid = os.path.basename(os.path.dirname(cpath))
+    raw = json.dumps(a).replace(json.dumps(wid), json.dumps(os.path.abspath(outside)))
+    assert raw != json.dumps(a), a
+    open(_active_path(r), "w").write(raw)
+    out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
+    assert rc != 0, out
+    assert open(os.path.join(outside, "contract.json")).read() == before
+
+
+def t_foreign_contract_refused(r, cpath):
+    c = contract(cpath)
+    c["identity_key"] = "someone-else"
+    json.dump(c, open(cpath, "w"))
+    out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
+    assert rc == 1 and "does not belong" in out["error"], out
+
+
+def t_unreadable_lock_still_locked(r, cpath):
+    # review r2 P1: a present-but-corrupt lock.json is still a lock.
+    assert run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")[1] == 0
+    assert run(r, "lock")[1] == 0
+    open(os.path.join(os.path.dirname(cpath), "lock.json"), "w").write("{not json")
+    before = open(cpath).read()
+    out, rc = run(r, "criteria", "put", "--id", "C2", "--text", "t", "--recipe", "true")
+    assert rc == 1 and "LOCKED" in out["error"], out
+    assert open(cpath).read() == before
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
 
 

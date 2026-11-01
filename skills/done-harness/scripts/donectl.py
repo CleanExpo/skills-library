@@ -1169,27 +1169,64 @@ def _c_oracle(c):
     return (c.get("oracle") or "").strip()
 
 
+CONTRACT_LOCK_WAIT = 30.0
+
+
+class _ExclFile(object):
+    """Portable fallback lock (no fcntl, e.g. Windows): O_CREAT|O_EXCL marker file."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def close(self):
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
 def _contract_lock(cwd=None):
-    """Blocking exclusive lock shared by `lock`, `criteria put` and `contract set` for one
-    done root, so an authoring write can never land after `lock` froze the contract
-    (RA-8141 review r1). Returns an open handle to close, or None (no fcntl / no tree)."""
-    try:
-        import fcntl
-    except ImportError:
-        return None
+    """Exclusive lock shared by `lock`, `criteria put` and `contract set` for one done
+    root, so an authoring write can never land after `lock` froze the contract (RA-8141
+    review r1). fcntl.flock where available, else an O_EXCL lock file (review r2: no
+    platform runs unserialised). Returns (handle or None, error or None); a caller that
+    gets an error must not write (fail closed). None/None = no tree, nothing to guard."""
     ident, root, err = _require_tree(cwd)
     if err or not root:
-        return None
+        return None, None
     d = os.path.join(os.path.expanduser("~"), ".cache", "donectl", "contract-locks")
     os.makedirs(d, exist_ok=True)
     key = hashlib.sha256(os.path.realpath(str(root)).encode()).hexdigest()[:24]
-    fh = open(os.path.join(d, key + ".lock"), "w")
-    fcntl.flock(fh, fcntl.LOCK_EX)
-    return fh
+    path = os.path.join(d, key + ".lock")
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None
+    if fcntl is not None:
+        fh = open(path, "w")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        return fh, None
+    excl = path + ".excl"
+    end = time.time() + CONTRACT_LOCK_WAIT
+    while True:
+        try:
+            os.close(os.open(excl, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            return _ExclFile(excl), None
+        except FileExistsError:
+            if time.time() >= end:
+                return None, ({"error": "contract lock busy for %ds (%s); refusing to write. "
+                                        "If no donectl is running, remove that file."
+                                        % (CONTRACT_LOCK_WAIT, excl)}, 1)
+            time.sleep(0.05)
+        except OSError as e:
+            return None, ({"error": "contract lock unavailable (%s); refusing to write"
+                                    % type(e).__name__}, 1)
 
 
 def _under_contract_lock(fn, *a, **kw):
-    fh = _contract_lock(kw.get("cwd"))
+    fh, lerr = _contract_lock(kw.get("cwd"))
+    if lerr:
+        return lerr
     try:
         return fn(*a, **kw)
     finally:
@@ -1297,14 +1334,29 @@ def _draft_contract(cwd=None):
     work_id = _active_work(root, ident)
     if not work_id:
         return None, None, ({"error": 'no active work item; run start "<goal>" first'}, 1)
+    import re
+    if not isinstance(work_id, str) or not re.fullmatch(r"w_[0-9a-f]{12}", work_id):
+        return None, None, ({"error": "active work id is not a donectl work id; refusing "
+                                      "to write"}, 1)
     wdir = _work_dir(root, work_id)
-    if _read_json(os.path.join(wdir, "lock.json")):
+    base = os.path.realpath(os.path.join(root, "work"))
+    real = os.path.realpath(wdir)
+    if os.path.dirname(real) != base or os.path.islink(wdir):
+        return None, None, ({"error": "work item %s resolves outside the done tree; refusing "
+                                      "to write" % work_id}, 1)
+    if os.path.lexists(os.path.join(wdir, "lock.json")):   # present at all = locked (r2)
         return None, None, ({"error": "work item %s is LOCKED; a locked contract is never "
                                       "edited - use `revise` to open a new version" % work_id,
                              "work_id": work_id}, 1)
-    contract = _read_json(os.path.join(wdir, "contract.json"))
+    cpath = os.path.join(wdir, "contract.json")
+    if os.path.islink(cpath):
+        return None, None, ({"error": "contract.json is a symlink; refusing to write"}, 1)
+    contract = _read_json(cpath)
     if not isinstance(contract, dict):
         return None, None, ({"error": "work item %s has no readable contract.json" % work_id}, 1)
+    if contract.get("work_id") != work_id or contract.get("identity_key") != identity_key(ident):
+        return None, None, ({"error": "contract.json does not belong to this branch's active "
+                                      "work item; refusing to write", "work_id": work_id}, 1)
     return wdir, contract, None
 
 

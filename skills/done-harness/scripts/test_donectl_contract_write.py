@@ -294,6 +294,35 @@ def t_tmp_symlink_not_followed(r, cpath):
         assert not os.path.islink(cpath) and contract(cpath)["criteria"][0]["id"] == "C1"
 
 
+def _lockdir(r):
+    return os.path.join(r, "..", "home", ".cache", "donectl", "contract-locks")
+
+
+def t_lock_file_symlink_not_followed(r, cpath):
+    # review r4 P1: a planted <key>.lock symlink must not truncate an outside file.
+    import hashlib
+    d = _lockdir(r)
+    os.makedirs(d, exist_ok=True)
+    key = hashlib.sha256(os.path.realpath(os.path.join(r, ".claude", "done")).encode()).hexdigest()[:24]
+    victim = os.path.join(r, "..", "victim.txt")
+    open(victim, "w").write("SECRET\n")
+    os.symlink(os.path.abspath(victim), os.path.join(d, key + ".lock"))
+    out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
+    assert rc != 0, out
+    assert open(victim).read() == "SECRET\n"
+
+
+def t_lock_dir_symlink_refused(r, cpath):
+    d = _lockdir(r)
+    os.makedirs(os.path.dirname(d), exist_ok=True)
+    outside = os.path.join(r, "..", "outside-locks")
+    os.makedirs(outside)
+    os.symlink(os.path.abspath(outside), d)
+    out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
+    assert rc != 0, out
+    assert os.listdir(outside) == [], os.listdir(outside)
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
 
 

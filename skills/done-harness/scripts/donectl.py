@@ -1202,8 +1202,18 @@ def _contract_lock(cwd=None):
         import fcntl
     except ImportError:
         fcntl = None
+    # review r4: never follow a planted symlink at the lock dir or the lock file.
+    if os.path.islink(d) or os.path.realpath(d) != os.path.join(
+            os.path.realpath(os.path.dirname(d)), os.path.basename(d)):
+        return None, ({"error": "contract lock directory %s is a symlink; refusing to write"
+                                % d}, 1)
     if fcntl is not None:
-        fh = open(path, "w")
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        except OSError as e:
+            return None, ({"error": "contract lock file unusable (%s; a symlink?); refusing "
+                                    "to write" % type(e).__name__}, 1)
+        fh = os.fdopen(fd, "r+")
         fcntl.flock(fh, fcntl.LOCK_EX)
         return fh, None
     excl = path + ".excl"

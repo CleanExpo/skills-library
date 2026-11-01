@@ -993,10 +993,9 @@ def t34_identical_untracked_copy_does_not_wedge_the_pull(tmp: Path) -> None:
     assert _git(repo, "rev-parse", "HEAD") == _git(origin, "rev-parse", "main"), (
         "T34: local main did not reach origin/main")
     assert (repo / rel).read_text() == "# fresh\n"
-    assert "HEAL" in log and rel in log, f"T34: the removal was silent. log={log[-500:]}"
-    kept = list((repo / "logs" / "estate-sync-quarantine").glob("*/" + rel))
-    assert len(kept) == 1 and kept[0].read_text() == "# fresh\n", (
-        f"T34: the moved copy was not kept in quarantine: {kept}")
+    assert "HEAL" in log and rel in log, f"T34: the heal was silent. log={log[-500:]}"
+    assert _git(repo, "status", "--porcelain") == "", "T34: the heal left the tree dirty"
+    assert _git(repo, "stash", "list") == "", "T34: the heal left a stash behind"
 
 
 def t35_differing_untracked_copy_is_left_alone(tmp: Path) -> None:
@@ -1087,33 +1086,6 @@ def t38_an_unreadable_blob_is_not_equality(tmp: Path) -> None:
     assert "could not read" in log and "HEAL" not in log, f"T38: log={log[-500:]}"
 
 
-def t40_an_edit_during_the_check_is_moved_back(tmp: Path) -> None:
-    """Review of 09c517a2: a file edited between the compare and the removal was deleted.
-    A cmp shim lets the first compare pass, then edits the live file, as another writer on
-    the 15-minute timer could. The edit must survive in place."""
-    _posix_only()
-    repo, origin = _make_estate(tmp)
-    rel = "skills/fresh/SKILL.md"
-    _origin_adds(tmp, origin, rel, "# fresh\n")
-    (repo / rel).parent.mkdir(parents=True)
-    (repo / rel).write_text("# fresh\n")
-    shim = tmp / "shim"
-    shim.mkdir()
-    real = shutil.which("cmp")
-    live = repo / rel
-    (shim / "cmp").write_text(
-        f'#!/bin/sh\n"{real}" "$@"; rc=$?\n'
-        f'if [ "$3" = "{live}" ] && [ $rc -eq 0 ]; then printf "# edited mid-check\\n" > "{live}"; fi\n'
-        'exit $rc\n')
-    (shim / "cmp").chmod(0o755)
-
-    _run_sync_result(repo, path=f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
-
-    log = (repo / "logs" / "estate-sync.log").read_text()
-    assert live.read_text() == "# edited mid-check\n", f"T40: the mid-check edit was lost. log={log[-500:]}"
-    assert "changed during the check" in log, f"T40: log={log[-500:]}"
-
-
 def _fresh_untracked(tmp: Path) -> tuple[Path, Path]:
     repo, origin = _make_estate(tmp)
     rel = "skills/fresh/SKILL.md"
@@ -1123,50 +1095,78 @@ def _fresh_untracked(tmp: Path) -> tuple[Path, Path]:
     return repo, repo / rel
 
 
-def _shim(tmp: Path, name: str, body: str) -> str:
+def _cmp_shim(tmp: Path, live: Path, snippet: str) -> str:
+    """PATH whose `cmp` runs a shell snippet right after the compare of `live` passes: the
+    moment a racing writer hurts most, and a step both the old and the new heal take."""
+    real = shutil.which("cmp")
     shim = tmp / "shim"
     shim.mkdir(exist_ok=True)
-    (shim / name).write_text("#!/bin/sh\n" + body)
-    (shim / name).chmod(0o755)
+    (shim / "cmp").write_text(
+        f'#!/bin/sh\n"{real}" "$@"; rc=$?\n'
+        f'if [ "$3" = "{live}" ] && [ $rc -eq 0 ]; then {snippet}; fi\nexit $rc\n')
+    (shim / "cmp").chmod(0o755)
     return f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 
 
-def t41_a_cross_volume_quarantine_is_refused(tmp: Path) -> None:
-    """Review of 4b211d77: a cross-volume mv is copy then unlink, so an edit between the two
-    is lost. A stat shim reports a different device for the quarantine; nothing may move."""
+def _failing_pull(tmp: Path) -> str:
+    real = shutil.which("git")
+    shim = tmp / "shim"
+    shim.mkdir(exist_ok=True)
+    (shim / "git").write_text(f'#!/bin/sh\n[ "$1" = pull ] && exit 1\nexec "{real}" "$@"\n')
+    (shim / "git").chmod(0o755)
+    return f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
+
+
+def t40_an_edit_after_the_check_is_never_lost(tmp: Path) -> None:
+    """Reviews of 09c517a2, 4b211d77 and 97823c59: every pathname move raced a writer. A
+    writer now edits the file right after the compare passed (before the index entry). The
+    edit must survive, and the cycle must stop non-green rather than call it synced."""
     _posix_only()
     repo, live = _fresh_untracked(tmp)
-    real = shutil.which("stat")
-    path = _shim(tmp, "stat",
-                 f'case "$*" in *estate-sync-quarantine*) echo 99999; exit 0;; esac\nexec "{real}" "$@"\n')
-
-    _run_sync_result(repo, path=path)
-
-    log = (repo / "logs" / "estate-sync.log").read_text()
-    assert live.read_text() == "# fresh\n", f"T41: the live file moved. log={log[-500:]}"
-    assert "same volume" in log and "HEAL:" not in log, f"T41: log={log[-500:]}"
-
-
-def t42_a_second_writer_is_never_overwritten(tmp: Path) -> None:
-    """Review of 4b211d77: edit A lands after the first compare (so it is moved aside), then
-    edit B creates a new live file before the move back. The move back must not overwrite B,
-    A must survive in quarantine, and the cycle must stop non-green."""
-    _posix_only()
-    repo, live = _fresh_untracked(tmp)
-    real = shutil.which("cmp")
-    path = _shim(tmp, "cmp", (
-        f'"{real}" "$@"; rc=$?\n'
-        f'if [ "$3" = "{live}" ] && [ $rc -eq 0 ]; then printf "A\\n" > "{live}"; fi\n'
-        f'case "$3" in *estate-sync-quarantine*) [ $rc -ne 0 ] && printf "B\\n" > "{live}";; esac\n'
-        'exit $rc\n'))
+    path = _cmp_shim(tmp, live, f'printf "# edited mid-check\\n" > "{live}"')
 
     result = _run_sync_result(repo, path=path)
 
     log = (repo / "logs" / "estate-sync.log").read_text()
-    kept = list((repo / "logs" / "estate-sync-quarantine").glob("*/skills/fresh/SKILL.md"))
-    assert live.read_text() == "B\n", f"T42: the second writer's file was overwritten. log={log[-500:]}"
-    assert len(kept) == 1 and kept[0].read_text() == "A\n", f"T42: edit A was lost: {kept}"
-    assert result.returncode != 0 and "both kept" in log, f"T42: log={log[-500:]}"
+    kept = live.read_text() + _git(repo, "stash", "list") + _git(repo, "stash", "show", "-p")
+    assert "# edited mid-check" in kept, f"T40: the mid-check edit was lost. log={log[-500:]}"
+    assert result.returncode != 0 and "CONFLICT" in log, f"T40: reported green. log={log[-500:]}"
+
+
+def t41_a_parent_swapped_to_a_symlink_is_never_followed(tmp: Path) -> None:
+    """Review of 97823c59: the parent directory became a symlink to somewhere outside the
+    repo AFTER the component check, and the move then took a file from outside the repo."""
+    _posix_only()
+    repo, origin = _make_estate(tmp)
+    rel = "skills/linked/child.md"
+    _origin_adds(tmp, origin, rel, "# child\n")
+    (repo / rel).parent.mkdir(parents=True)
+    (repo / rel).write_text("# child\n")
+    outside = tmp / "outside"
+    outside.mkdir()
+    (outside / "child.md").write_text("# child\n")
+    linked = repo / "skills" / "linked"
+    path = _cmp_shim(tmp, repo / rel, f'rm -rf "{linked}" && ln -s "{outside}" "{linked}"')
+
+    _run_sync_result(repo, path=path)
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert (outside / "child.md").exists(), f"T41: a file outside the repo was removed. log={log[-500:]}"
+    assert (outside / "child.md").read_text() == "# child\n", "T41: a file outside the repo changed"
+
+
+def t42_a_failed_pull_leaves_nothing_staged(tmp: Path) -> None:
+    """The commit step publishes whatever is staged. A heal whose pull then fails must take
+    its index entry back out, leave the file where it was, and stay non-green."""
+    _posix_only()
+    repo, live = _fresh_untracked(tmp)
+
+    result = _run_sync_result(repo, path=_failing_pull(tmp))
+
+    log = (repo / "logs" / "estate-sync.log").read_text()
+    assert _git(repo, "diff", "--cached", "--name-only") == "", f"T42: left staged. log={log[-500:]}"
+    assert live.exists() and live.read_text() == "# fresh\n", "T42: the file was moved or changed"
+    assert result.returncode != 0 and "CONFLICT" in log, f"T42: log={log[-500:]}"
 
 
 def t39_an_active_hold_suspends_healing(tmp: Path) -> None:
@@ -1183,7 +1183,7 @@ def t39_an_active_hold_suspends_healing(tmp: Path) -> None:
 
     log = (repo / "logs" / "estate-sync.log").read_text()
     assert "HEAL: skipped, hold active" in log, f"T39: log={log[-500:]}"
-    assert not (repo / "logs" / "estate-sync-quarantine").exists(), "T39: healed under an active hold"
+    assert _git(repo, "ls-files", "--", rel) == "", "T39: healed under an active hold"
 
 
 def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
@@ -1204,8 +1204,8 @@ def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
 TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_does_not_wedge_the_pull,
          t35_differing_untracked_copy_is_left_alone, t36_a_local_deletion_with_origin_behind_is_not_healed,
          t37_a_symlinked_parent_is_never_followed, t38_an_unreadable_blob_is_not_equality,
-         t39_an_active_hold_suspends_healing, t40_an_edit_during_the_check_is_moved_back,
-         t41_a_cross_volume_quarantine_is_refused, t42_a_second_writer_is_never_overwritten,
+         t39_an_active_hold_suspends_healing, t40_an_edit_after_the_check_is_never_lost,
+         t41_a_parent_swapped_to_a_symlink_is_never_followed, t42_a_failed_pull_leaves_nothing_staged,
          t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,

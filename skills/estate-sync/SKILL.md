@@ -71,9 +71,12 @@ ungated work to the same public repo, and the suite carried four tests that fail
    hand (`git status`, resolve, `git rebase --continue`), then the next cycle resumes.
    The agent never force-pushes and never resolves conflicts itself.
    An untracked file that origin/main has just started tracking used to wedge every cycle
-   (the Mini, 26/10 to 01/11/2026). Now a byte-identical copy is moved to
-   `logs/estate-sync-quarantine/<stamp>/` (same volume, one atomic rename) (`HEAL:` line) and the pull goes ahead; a differing
-   copy stays in place with a `CONFLICT-CAUSE:` line naming it. Nothing is deleted.
+   (the Mini, 26/10 to 01/11/2026). Now a byte-identical copy is recorded in git's index as
+   origin's exact blob (`HEAL:` line) and the pull's autostash carries it; the file itself is
+   never moved, renamed or deleted. A differing copy stays in place with a `CONFLICT-CAUSE:`
+   line naming it. If an edit lands mid-heal it is kept in `git stash` and the cycle logs
+   `CONFLICT` (any autostash re-apply conflict now stops the cycle non-green). A failed pull
+   takes the index entry back out.
    Windows `estate-sync.ps1` does not have this yet (board card 1PCT-ESTATE-SYNC-PS1-PARITY).
 4. `WARN: on branch <x>, not main — N commit(s) behind` → nothing syncs until it is
    back on main. On 28/09/2026 all three machines were found this way, weeks stale

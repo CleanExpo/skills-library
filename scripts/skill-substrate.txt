@@ -41,6 +41,7 @@ external ~/.hermes      # hermes job/runtime state, machine-local by design
 external ~/.codex       # Codex CLI credentials and state; machine-local, never syncs
 external ~/.margot      # margot runtime state, machine-local
 external ~/.composio    # Composio CLI credentials, machine-local
+external ~/session-handoffs  # MacBook handoff folder (the Mini's lives on its SSD); machine-local, does not sync
 external ~/.agents      # a machine-local skills directory; source of 9 of the 13 remaining symlinks
 external ~/Developer    # a machine-local working directory; source of 2 remaining symlinks
 external ~/Library      # macOS application support; genuinely OS-specific and correct to be
@@ -56,6 +57,7 @@ external ~/pi-seo-workspace  # pi-seo scratch workspace, created per machine
 # against an empty tree. They do not error; they silently do nothing, which is the exact
 # failure mode this repo keeps paying for. Reported as SILENT-ON-EMPTY, not as a pass.
 runtime .harness        # per-project audit/pipeline/lesson state, created by the skills themselves
+runtime ~/.estate-tidy   # tidy reports, ledger and lock, created by estate-tidy/estate_tidy.py on first run
 runtime ~/.gstack       # gstack config.yaml + per-project state, created by adopt-gstack/install/install-gstack.sh
 
 # ---- external: found by the checker, declared on 31/08/2026 --------------------

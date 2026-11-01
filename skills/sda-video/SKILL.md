@@ -44,6 +44,27 @@ Rules: hold shots 3 to 5 seconds (no rapid cuts); full-frame type 1 second max u
 insert; the logo is the approved file composited in the edit, never generated; voice timestamps
 from step 2 set the beat times, not the other way round.
 
+## Every shot shows what Margot is saying (founder rule, 01/11/2026)
+
+Phill: "The images are getting repetitive and not actually representive of the actual discussion
+point". Cause: the old edit dealt a fixed image list along the timeline and wrapped round when it ran
+out (`body[k % len(body)]`), so pictures repeated and landed on unrelated lines. Never lay out
+footage by count or even spacing again.
+
+- Write a beat map per video: `(trigger words, asset, what it shows)`. The shot starts on the first
+  spoken occurrence of its trigger (from the step 2 word timestamps) and must be on screen while
+  those words are said. Pick the picture for that line, not for the brand in general.
+- No asset twice in one video. Across a batch a still or clip appears in at most 2 videos (the
+  product's own footage at most 3). Holds 3 to 5 s. Footage at least 75% of runtime, Margot alone
+  10 to 28%, measured on what renders (union of shot windows, never a plain sum of durations).
+- Landscape stills are cut to 1080x1920 around the subject (a focus point per image), never a
+  blind centre crop: a centre cut of a two-person scene shows the wall between them.
+- Gate: `beat_check.py` beside the batch (reference: `~/session-handoffs/shortform-engine/jobs/
+  batch-2026-11-01/beats.py` and `beat_check.py`) prints each shot with the words spoken under it
+  and exits 1 on any repeat, off-line shot, hold or share failure. It must pass before rendering,
+  and it was proven to fail on the old layout (7 failures, one café image in 5 videos).
+- Then look at a frame of every shot against its line before anything goes to Phill.
+
 ## Blender insert (step 4)
 
 ```bash
@@ -53,7 +74,8 @@ from step 2 set the beat times, not the other way round.
 ```
 
 Blender 4.5 LTS lives at `~/Applications/Blender.app` on the MacBook (not `/Applications`). The
-Mini has no Blender. `|` splits lines. Text is fitted to 80% of frame width. Use each brand's own
+Mini has Blender 5.2.2 LTS at `/Applications/Blender.app` (checked 01/11/2026), so inserts can
+render there too. `|` splits lines. Text is fitted to 80% of frame width. Use each brand's own
 colours. Look at a frame of every insert before it goes into the cut.
 
 ## Gate (step 9)

@@ -214,6 +214,11 @@ _INDEX_TTL = 6 * 3600
 
 
 # Directories that are never a project checkout and are expensive or noisy to walk.
+# Hidden holders that DO contain checkouts. Claude Code parks worktrees in
+# ~/.claude-worktrees/<name>; skipping every dot-dir hid them all, so commits made
+# there were reported as missing (01/11/2026). Descent is allowed for these only.
+_SCAN_DOT_ALLOW = {".claude-worktrees"}
+
 _SCAN_SKIP = {
     "Library", "Applications", "Movies", "Music", "Pictures", "Public",
     "node_modules", ".Trash", ".npm", ".cache", ".cargo", ".rustup", ".nvm",
@@ -304,7 +309,8 @@ def _repo_candidates(parent, budget):
             if is_repo(p):
                 yield p
                 continue          # a checkout's children are its contents
-            if entry.name in _SCAN_SKIP or entry.name.startswith("."):
+            if entry.name in _SCAN_SKIP or (entry.name.startswith(".")
+                                            and entry.name not in _SCAN_DOT_ALLOW):
                 continue          # descent only: detection already happened
             try:
                 inner = os.scandir(p)

@@ -60,8 +60,10 @@ def _plan(jobs):
     groups = {}
     for j in jobs:
         s = stream_of(j)
-        # A card this sweep already closed is history, not a round to rank.
-        if s and not j.get("superseded_by"):
+        # Every card ranks, including ones already superseded: `created` never changes on
+        # close, so a closed round cannot become "newest", and skipping a card marked
+        # superseded but still in `review` left it open forever (review of 83b573c2).
+        if s:
             groups.setdefault(s, []).append(j)
     out = []
     for cards in groups.values():
@@ -92,8 +94,11 @@ def apply(d, now=None):
         j["status"] = "done"
         j["superseded_by"] = new
         j["updated"] = now
-        j["closed_note"] = (f"Superseded by newer review round {new} of the same stream; this "
-                            "exact-SHA evidence is stale. Closed by guardian review_supersede.")
+        # Its own field: overwriting an existing closed_note lost board content (review of 83b573c2).
+        j["supersede_note"] = (f"Superseded by newer review round {new} of the same stream; this "
+                               "exact-SHA evidence is stale. Closed by guardian review_supersede.")
+    if pairs:
+        d["updated"] = now  # the board-level stamp every other guardian writer refreshes
     return [(j["id"], n["id"]) for j, n in pairs]
 
 

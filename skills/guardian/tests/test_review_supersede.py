@@ -105,6 +105,31 @@ def test_a_duplicate_id_leaves_the_stream_alone(tmp):
     assert jobs[2]["superseded_by"] == "OK2" and jobs[3]["status"] == "review", jobs[2:]  # others still sweep
 
 
+# Review of 83b573c2.
+def test_an_existing_closed_note_survives(tmp):
+    old = card("OLD", "review", "Codex rv-beta-1111111", "2026-10-01T00:00:00Z")
+    old["closed_note"] = "Retain founder note"
+    p = os.path.join(tmp, "jobs.json")
+    json.dump({"updated": "2026-10-01T00:00:00+00:00",
+               "jobs": [old, card("NEW", "review", "Codex rv-beta-2222222", "2026-10-02T00:00:00Z")]},
+              open(p, "w"))
+    run(p, "--apply")
+    d = json.load(open(p))
+    j = next(x for x in d["jobs"] if x["id"] == "OLD")
+    assert j["closed_note"] == "Retain founder note" and j["superseded_by"] == "NEW", j
+    assert "NEW" in j["supersede_note"], j
+    assert d["updated"] != "2026-10-01T00:00:00+00:00", d["updated"]  # board stamp refreshed
+
+
+def test_a_marked_but_open_card_still_closes(tmp):
+    s = _apply_board(tmp, [
+        dict(card("OLDEST", "review", "Codex rv-beta-0000000", "2026-10-01T00:00:00Z"), superseded_by="MIDDLE"),
+        card("MIDDLE", "review", "Codex rv-beta-1111111", "2026-10-02T00:00:00Z"),
+        card("LIVE", "review", "Codex rv-beta-2222222", "2026-10-03T00:00:00Z")])
+    assert s["OLDEST"] == ("done", "LIVE") and s["MIDDLE"] == ("done", "LIVE"), s
+    assert s["LIVE"] == ("review", None), s
+
+
 def test_a_note_never_assigns_a_stream(tmp):
     other = card("UNRELATED", "review", "Phill", "2026-10-01T00:00:00+00:00")
     other["note"] = "Discussed rv-alpha-1111111 elsewhere"

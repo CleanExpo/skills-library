@@ -68,20 +68,32 @@ def _marker(sid):
 class _SessionLock(object):
     """Exclusive per-session lock around every marker transition (arm/clear/wait), so a
     waiter whose send was slow cannot overwrite a marker a later arm wrote (review r1).
-    Never held across the network send. No fcntl -> no-op (fail open)."""
+    Never held across the network send. No fcntl -> no-op (fail open).
+    Acquire is bounded (review r2): a stuck holder never stalls a hook; after
+    `timeout` seconds `held` is False and the caller decides what is safe."""
 
-    def __init__(self, sid):
+    def __init__(self, sid, timeout=1.0):
         self.path = os.path.join(_tmpdir(), sid + ".lock")
         self.fh = None
+        self.timeout = timeout
+        self.held = True
 
     def __enter__(self):
         try:
             import fcntl
-            self.fh = open(self.path, "a")
-            fcntl.flock(self.fh, fcntl.LOCK_EX)
         except ImportError:
-            self.fh = None
-        return self
+            return self
+        self.fh = open(self.path, "a")
+        end = time.time() + self.timeout
+        while True:
+            try:
+                fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except (BlockingIOError, OSError):
+                if time.time() >= end:
+                    self.held = False
+                    return self
+                time.sleep(0.05)
 
     def __exit__(self, *exc):
         if self.fh is not None:
@@ -145,7 +157,9 @@ def arm(payload):
     m = {"session_id": sid, "nonce": uuid.uuid4().hex, "armed_at": time.time(),
          "kind": kind, "project": os.path.basename(str(payload.get("cwd") or ""))[:60],
          "host": socket.gethostname().split(".")[0][:40], "sent": False}
-    with _SessionLock(sid):
+    with _SessionLock(sid) as lk:
+        if not lk.held:
+            return                  # lock stuck: skip this arm rather than stall (fail open)
         if os.path.exists(path):
             return                  # already waiting: keep the original clock, no 2nd child
         _write_atomic(path, m)
@@ -160,7 +174,7 @@ def clear(payload):
     if sid:
         if not os.path.exists(_marker(sid)):
             return                  # common case: nothing armed, skip the lock entirely
-        with _SessionLock(sid):
+        with _SessionLock(sid):    # unlink even if the lock is stuck: clearing is always safe
             try:
                 os.unlink(_marker(sid))
                 _log("cleared", session=sid[:8])
@@ -171,7 +185,9 @@ def clear(payload):
 def wait(sid, nonce):
     time.sleep(_delay())
     path = _marker(sid)
-    with _SessionLock(sid):
+    with _SessionLock(sid, timeout=30) as lk:
+        if not lk.held:
+            return
         m = _read_marker(path)
         if (m is None or m.get("nonce") != nonce or m.get("sent") or m.get("sending")
                 or _disabled()):
@@ -181,7 +197,9 @@ def wait(sid, nonce):
     mins = max(1, int(round((time.time() - float(m.get("armed_at", time.time()))) / 60)))
     res = send({"host": m.get("host"), "project": m.get("project"), "kind": m.get("kind"),
                 "session": sid[:8], "minutes": mins, "test": False})
-    with _SessionLock(sid):
+    with _SessionLock(sid, timeout=30) as lk:
+        if not lk.held:
+            return
         cur = _read_marker(path)
         if cur is None or cur.get("nonce") != nonce:
             return                  # cleared or re-armed during the send: never overwrite
@@ -253,7 +271,9 @@ def _send_relay(fields):
         return {"ok": False, "via": "relay", "error": "relay disabled"}
     script = os.path.abspath(__file__)
     home = os.path.expanduser("~")
-    remote = "~/" + os.path.relpath(script, home) if script.startswith(home + os.sep) else script
+    import shlex
+    remote = ("~/" + shlex.quote(os.path.relpath(script, home))
+              if script.startswith(home + os.sep) else shlex.quote(script))
     try:
         p = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host,
                             "python3 %s relay" % remote],
@@ -301,6 +321,9 @@ def main(argv):
             wait(argv[2], argv[3])
             return 0
         payload = _read_stdin()
+        if mode == "clear":         # clear even when switched off (review r2)
+            clear(payload)
+            return 0
         if _disabled():
             return 0
         if mode == "arm":

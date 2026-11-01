@@ -130,6 +130,62 @@ def t_slow_send_never_overwrites_a_newer_arm(tmp):
         SLOW["s"] = 0
 
 
+def t_held_lock_never_stalls_arm_or_clear(tmp):
+    # review r2 P1: a stuck lock holder must not stall a hook.
+    env = env_for(tmp, delay="30")
+    state = env["CC_STUCK_TMP"]
+    os.makedirs(state, exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'a'); "
+                               "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(20)",
+                               os.path.join(state, "sess-abc-123.lock")], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        p, dt = hook("arm", env, note())
+        assert p.returncode == 0 and p.stdout == "" and dt < 3, (p, dt)
+        open(os.path.join(state, "sess-abc-123.json"), "w").write('{"nonce": "x"}')
+        p, dt = hook("clear", env, {"session_id": "sess-abc-123"})
+        assert p.returncode == 0 and dt < 3, (p, dt)
+        assert not os.path.exists(os.path.join(state, "sess-abc-123.json")), "clear lost to a held lock"
+    finally:
+        holder.kill()
+        holder.wait()
+
+
+def t_clear_works_while_disabled(tmp):
+    # review r2 P1: disable, clear, re-enable before the timeout must not alert.
+    env = env_for(tmp, delay="1.5")
+    hook("arm", env, note())
+    hook("clear", dict(env, CC_STUCK_ALERT="0"), {"session_id": "sess-abc-123"})
+    time.sleep(2.5)
+    assert REQUESTS == [], REQUESTS
+
+
+def t_relay_quotes_the_remote_path(tmp):
+    # review r2 P1: a path with spaces/shell punctuation must reach the remote as ONE arg.
+    import shlex
+    home = os.path.join(tmp, "home")
+    odd = os.path.join(home, "dir with spaces;touch PWNED")
+    os.makedirs(odd)
+    shutil.copy(SCRIPT, odd)
+    bindir = os.path.join(tmp, "bin")
+    os.makedirs(bindir)
+    rec = os.path.join(tmp, "ssh-argv.json")
+    open(os.path.join(bindir, "ssh"), "w").write(
+        "#!%s\nimport json,sys\njson.dump(sys.argv[1:], open(%r,'w'))\n"
+        "print(json.dumps({'ok': True, 'via': 'direct', 'http': 200, 'message_id': 1}))\n"
+        % (sys.executable, rec))
+    os.chmod(os.path.join(bindir, "ssh"), 0o755)
+    env = env_for(tmp, tg=False, HOME=home, CC_STUCK_RELAY_HOST="fake-mini",
+                  CC_STUCK_TG_DIR=os.path.join(tmp, "nope"),
+                  PATH=bindir + os.pathsep + os.environ.get("PATH", ""))
+    p = subprocess.run([sys.executable, os.path.join(odd, "stuck_alert.py"), "test-send"],
+                       capture_output=True, text=True, env=env, timeout=20)
+    assert json.loads(p.stdout)["ok"] is True, p
+    remote = json.load(open(rec))[-1]
+    toks = shlex.split(remote.replace("~/", "HOME/", 1))
+    assert toks == ["python3", "HOME/dir with spaces;touch PWNED/stuck_alert.py", "relay"], toks
+
+
 def t_off_switch_env(tmp):
     env = env_for(tmp, CC_STUCK_ALERT="0")
     hook("arm", env, note())

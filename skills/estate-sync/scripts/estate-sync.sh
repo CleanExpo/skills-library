@@ -234,27 +234,20 @@ if [ -n "$PRE_CHANGED" ]; then
 fi
 
 # An untracked file that origin/main now TRACKS makes the pull abort ("untracked working
-# tree files would be overwritten"), and every cycle after that logs CONFLICT forever.
+# tree files would be overwritten"), and every cycle after that logs a bare CONFLICT.
 # Measured 01/11/2026: the Mini sat 10 commits behind for six days over two SKILL.md files
-# byte-identical to the incoming blobs. An identical copy carries nothing, so its path is
-# recorded in the INDEX as origin's exact blob and the pull's own autostash carries it; a
-# DIFFERENT copy is someone's work and is left untouched, named, and the pull still fails.
-# The file itself is never moved, renamed, copied or deleted by this script. Three review
-# rounds (09c517a2, 4b211d77, 97823c59) each found a race in moving it by pathname: an edit
-# between compare and move, a cross-volume mv, a writer between mv -n's check and rename, a
-# parent swapped to a symlink, and GNU `stat -f %d` reading free inodes. An index entry has
-# none of those: git's stash snapshots whatever is on disk at stash time, so a late edit
-# survives as a local change (and a conflicting pop is caught below), and git itself refuses
-# to work through a symlinked leading path.
+# byte-identical to the incoming blobs, and the log never said which files or why.
+# This only DIAGNOSES: it names each colliding file and says whether it is byte-identical to
+# origin's blob (safe for a human to delete) or different (someone's work). It never moves,
+# deletes, stages or rewrites anything. Four review rounds (09c517a2, 4b211d77, 97823c59,
+# 2f1a2fab) each found a way an unattended heal could lose a concurrent edit or publish
+# without a receipt: by pathname moves, and then by index entries riding the autostash.
+# An unattended timer has no way to coordinate with the writer, so a person does the delete.
 # Review of 09c517a2 (each is a test): only REMOTE-side additions since the merge base count;
-# a symlink or .. in the path is refused up front; a blob that cannot be read is not "equal";
-# an active hold suspends healing.
-HEALED=()
-heal_untracked() {
-  local mb incoming f part p unsafe blob mode typ sha rest
-  if [ -e "$HOLD" ] && [ "$(age_of "$HOLD")" -lt "$HOLD_MAX_SECS" ]; then
-    log "HEAL: skipped, hold active"; return
-  fi
+# a symlink or .. in the path is reported, never followed; a blob that cannot be read is not
+# "identical".
+diagnose_untracked() {
+  local mb incoming f part p unsafe blob
   mb=$(git merge-base HEAD origin/main 2>>"$LOG") || return
   incoming=$(git diff --name-only --diff-filter=A "$mb" origin/main 2>>"$LOG") || return
   [ -n "$incoming" ] || return
@@ -268,40 +261,31 @@ heal_untracked() {
     done
     [ -e "$REPO/$f" ] || [ "$unsafe" -eq 1 ] || continue
     if [ "$unsafe" -eq 1 ]; then
-      log "CONFLICT-CAUSE: $f passes through a symlink or ..; left in place for a human"; continue
+      log "CONFLICT-CAUSE: $f passes through a symlink or ..; reconcile by hand"; continue
     fi
     [ -f "$REPO/$f" ] || continue
     git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 && continue
-    mode=""; typ=""; sha=""
-    read -r mode typ sha rest <<< "$(git ls-tree origin/main -- "$f" 2>>"$LOG")"
     blob=$(mktemp) || return
-    if [ "$typ" != "blob" ] || ! git cat-file blob "$sha" > "$blob" 2>>"$LOG"; then
-      log "CONFLICT-CAUSE: could not read origin/main:$f; $f left in place"
-    elif ! cmp -s "$blob" "$REPO/$f"; then
-      log "CONFLICT-CAUSE: untracked $f differs from origin/main; left in place for a human"
-    elif git update-index --add --cacheinfo "$mode,$sha,$f" 2>>"$LOG"; then
-      HEALED+=("$f")
-      log "HEAL: untracked $f is byte-identical to origin/main; recorded in the index for the pull (file not moved)"
+    if ! git cat-file blob "origin/main:$f" > "$blob" 2>>"$LOG"; then
+      log "CONFLICT-CAUSE: untracked $f blocks the pull; could not read origin/main:$f to compare"
+    elif cmp -s "$blob" "$REPO/$f"; then
+      log "CONFLICT-CAUSE: untracked $f blocks the pull and is byte-identical to origin/main; safe to delete by hand, then the next cycle syncs"
     else
-      log "CONFLICT-CAUSE: could not record $f in the index; left in place"
+      log "CONFLICT-CAUSE: untracked $f blocks the pull and differs from origin/main; someone's work, reconcile by hand"
     fi
     rm -f -- "$blob"
   done <<< "$incoming"
 }
-heal_untracked
 
 if ! git pull --rebase --autostash origin main --quiet 2>>"$LOG"; then
   git rebase --abort 2>/dev/null
-  # Index-only undo: HEAD does not track these paths, so this never stages a deletion and
-  # never touches the files. Left staged, the commit step below would publish them.
-  for f in "${HEALED[@]}"; do
-    git rm --cached -q --ignore-unmatch -- "$f" 2>>"$LOG" || log "FAIL: could not unstage healed $f"
-  done
+  diagnose_untracked
   log "CONFLICT: pull --rebase failed — manual reconcile needed; push skipped"
   exit 1
 fi
 # `pull --autostash` exits 0 even when re-applying the stash conflicts: the local edits are
-# then in conflict markers and kept in `git stash list`. That is not an in-sync state.
+# then in conflict markers and kept in `git stash list`. That is not an in-sync state, and
+# before this check the cycle went on to stage and log success over the markers.
 UNMERGED=$(git diff --name-only --diff-filter=U 2>>"$LOG")
 if [ -n "$UNMERGED" ]; then
   log "CONFLICT: local changes did not re-apply cleanly after the pull; they are kept in git stash and the files; manual reconcile needed; push skipped"

@@ -972,61 +972,68 @@ def _origin_adds(tmp: Path, origin: Path, rel: str, body: str) -> None:
                     "main:refs/heads/main"], check=True)
 
 
-def t34_identical_untracked_copy_does_not_wedge_the_pull(tmp: Path) -> None:
+def _untracked_copy(tmp: Path, body: str, rel: str = "skills/fresh/SKILL.md") -> tuple[Path, Path]:
+    repo, origin = _make_estate(tmp)
+    _origin_adds(tmp, origin, rel, "# fresh\n")
+    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / rel).write_text(body)
+    return repo, repo / rel
+
+
+def _untouched(repo: Path, rel: str) -> None:
+    assert _git(repo, "diff", "--cached", "--name-only") == "", "something was staged"
+    assert _git(repo, "ls-files", "--", rel) == "", f"{rel} was put in the index"
+    assert _git(repo, "stash", "list") == "", "a stash was left behind"
+
+
+def t34_identical_untracked_copy_is_named_and_untouched(tmp: Path) -> None:
     """Measured 01/11/2026: the Mini sat 10 commits behind for six days because two
     untracked SKILL.md files, byte-identical to the ones origin had just started
-    tracking, made `pull --rebase` abort with "untracked working tree files would be
-    overwritten". Every 15-minute cycle logged CONFLICT and nobody was told. An
-    identical copy carries nothing, so the sync must clear it and pull."""
+    tracking, made `pull --rebase` abort. Every cycle logged a bare CONFLICT that never
+    said which file or why. The log must now name the file and say it is identical (safe
+    to delete by hand), and the timer must not touch it: four review rounds showed an
+    unattended heal can lose a concurrent edit."""
     _posix_only()
-    repo, origin = _make_estate(tmp)
     rel = "skills/fresh/SKILL.md"
-    _origin_adds(tmp, origin, rel, "# fresh\n")
-    (repo / rel).parent.mkdir(parents=True)
-    (repo / rel).write_text("# fresh\n")
+    repo, live = _untracked_copy(tmp, "# fresh\n")
 
     result = _run_sync_result(repo)
 
     log = (repo / "logs" / "estate-sync.log").read_text()
-    assert "CONFLICT" not in log, f"T34: identical untracked copy wedged the pull. log={log[-500:]}"
-    assert result.returncode == 0, f"T34: sync failed. log={log[-500:]}"
-    assert _git(repo, "rev-parse", "HEAD") == _git(origin, "rev-parse", "main"), (
-        "T34: local main did not reach origin/main")
-    assert (repo / rel).read_text() == "# fresh\n"
-    assert "HEAL" in log and rel in log, f"T34: the heal was silent. log={log[-500:]}"
-    assert _git(repo, "status", "--porcelain") == "", "T34: the heal left the tree dirty"
-    assert _git(repo, "stash", "list") == "", "T34: the heal left a stash behind"
+    assert result.returncode != 0 and "CONFLICT" in log, f"T34: reported green. log={log[-500:]}"
+    assert f"untracked {rel} blocks the pull and is byte-identical" in log, f"T34: cause not named. log={log[-500:]}"
+    assert live.read_text() == "# fresh\n", "T34: the file was changed"
+    _untouched(repo, rel)
 
 
-def t35_differing_untracked_copy_is_left_alone(tmp: Path) -> None:
-    """The control for t34: a DIFFERENT untracked file is someone's work. It must never
-    be removed, and the run must stay non-green so the conflict is still seen."""
+def t35_differing_untracked_copy_is_named_as_work(tmp: Path) -> None:
+    """The control for t34: a DIFFERENT untracked file is someone's work and is reported
+    as such, never as safe to delete."""
     _posix_only()
-    repo, origin = _make_estate(tmp)
     rel = "skills/fresh/SKILL.md"
-    _origin_adds(tmp, origin, rel, "# fresh\n")
-    (repo / rel).parent.mkdir(parents=True)
-    (repo / rel).write_text("# my unsaved local edit\n")
+    repo, live = _untracked_copy(tmp, "# my unsaved local edit\n")
 
     result = _run_sync_result(repo)
 
     log = (repo / "logs" / "estate-sync.log").read_text()
-    assert (repo / rel).read_text() == "# my unsaved local edit\n", "T35: local work was destroyed"
-    assert result.returncode != 0 and "CONFLICT" in log, (
-        f"T35: a real conflict was reported green. log={log[-500:]}")
-    assert rel in log, f"T35: the log does not name the colliding file. log={log[-500:]}"
+    assert live.read_text() == "# my unsaved local edit\n", "T35: local work was destroyed"
+    assert result.returncode != 0 and "CONFLICT" in log, f"T35: reported green. log={log[-500:]}"
+    assert f"untracked {rel} blocks the pull and differs" in log, f"T35: log={log[-500:]}"
+    assert "byte-identical" not in log, f"T35: work was called safe to delete. log={log[-500:]}"
+    _untouched(repo, rel)
 
 
 def _posix_only() -> None:
     if os.name == "nt":
         raise unittest.SkipTest(
-            "the untracked-copy heal exists only in estate-sync.sh; estate-sync.ps1 has not "
-            "been ported (board card 1PCT-ESTATE-SYNC-PS1-PARITY). This is NOT a pass.")
+            "the untracked-copy diagnosis and the conflicted-autostash check exist only in "
+            "estate-sync.sh; estate-sync.ps1 has not been ported (board card "
+            "1PCT-ESTATE-SYNC-PS1-PARITY). This is NOT a pass.")
 
 
-def t36_a_local_deletion_with_origin_behind_is_not_healed(tmp: Path) -> None:
+def t36_a_local_deletion_with_origin_behind_is_not_reported(tmp: Path) -> None:
     """Review of 09c517a2: diffing HEAD against origin/main read a path HEAD had deleted (with
-    origin behind) as an incoming addition, and removed a recreated local copy."""
+    origin behind) as an incoming addition."""
     _posix_only()
     repo, origin = _make_estate(tmp)
     rel = "skills/demo/SKILL.md"
@@ -1037,13 +1044,13 @@ def t36_a_local_deletion_with_origin_behind_is_not_healed(tmp: Path) -> None:
 
     _run_sync_result(repo)
 
-    assert (repo / rel).exists(), "T36: a local file was removed although origin added nothing"
-    assert "HEAL" not in (repo / "logs" / "estate-sync.log").read_text()
+    assert (repo / rel).exists(), "T36: a local file was removed"
+    assert "CONFLICT-CAUSE" not in (repo / "logs" / "estate-sync.log").read_text()
 
 
 def t37_a_symlinked_parent_is_never_followed(tmp: Path) -> None:
     """Review of 09c517a2: an untracked symlinked directory let the heal delete a file
-    OUTSIDE the repository."""
+    OUTSIDE the repository. It is now reported, never compared or called identical."""
     _posix_only()
     repo, origin = _make_estate(tmp)
     rel = "skills/linked/child.md"
@@ -1056,25 +1063,20 @@ def t37_a_symlinked_parent_is_never_followed(tmp: Path) -> None:
     _run_sync_result(repo)
 
     log = (repo / "logs" / "estate-sync.log").read_text()
-    assert (outside / "child.md").read_text() == "# child\n", "T37: a file outside the repo moved"
-    assert "symlink" in log and "HEAL" not in log, f"T37: log={log[-500:]}"
+    assert (outside / "child.md").read_text() == "# child\n", "T37: a file outside the repo changed"
+    assert "symlink" in log and "byte-identical" not in log, f"T37: log={log[-500:]}"
 
 
 def t38_an_unreadable_blob_is_not_equality(tmp: Path) -> None:
     """Review of 09c517a2: `git show | cmp` read a failed blob read as an empty stream and
     "matched" an empty local file."""
     _posix_only()
-    repo, origin = _make_estate(tmp)
     rel = "skills/fresh/SKILL.md"
-    _origin_adds(tmp, origin, rel, "# fresh\n")
-    (repo / rel).parent.mkdir(parents=True)
-    (repo / rel).write_text("")
+    repo, live = _untracked_copy(tmp, "")
     shim = tmp / "shim"
     shim.mkdir()
     real = shutil.which("git")
     (shim / "git").write_text(
-        # Both blob-read forms fail: `cat-file blob` (this script) and `show origin/main:<f>`
-        # (09c517a2), so the test fails on the old code for the reason it names.
         '#!/bin/sh\ncase "$1 $2" in "cat-file blob"|"show origin/main:"*) exit 1;; esac\n'
         f'exec "{real}" "$@"\n')
     (shim / "git").chmod(0o755)
@@ -1082,108 +1084,27 @@ def t38_an_unreadable_blob_is_not_equality(tmp: Path) -> None:
     _run_sync_result(repo, path=f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")
 
     log = (repo / "logs" / "estate-sync.log").read_text()
-    assert (repo / rel).exists() and (repo / rel).read_text() == "", "T38: the local file was moved"
-    assert "could not read" in log and "HEAL" not in log, f"T38: log={log[-500:]}"
+    assert live.exists() and live.read_text() == "", "T38: the local file was changed"
+    assert "could not read" in log and "byte-identical" not in log, f"T38: log={log[-500:]}"
 
 
-def _fresh_untracked(tmp: Path) -> tuple[Path, Path]:
-    repo, origin = _make_estate(tmp)
-    rel = "skills/fresh/SKILL.md"
-    _origin_adds(tmp, origin, rel, "# fresh\n")
-    (repo / rel).parent.mkdir(parents=True)
-    (repo / rel).write_text("# fresh\n")
-    return repo, repo / rel
-
-
-def _cmp_shim(tmp: Path, live: Path, snippet: str) -> str:
-    """PATH whose `cmp` runs a shell snippet right after the compare of `live` passes: the
-    moment a racing writer hurts most, and a step both the old and the new heal take."""
-    real = shutil.which("cmp")
-    shim = tmp / "shim"
-    shim.mkdir(exist_ok=True)
-    (shim / "cmp").write_text(
-        f'#!/bin/sh\n"{real}" "$@"; rc=$?\n'
-        f'if [ "$3" = "{live}" ] && [ $rc -eq 0 ]; then {snippet}; fi\nexit $rc\n')
-    (shim / "cmp").chmod(0o755)
-    return f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
-
-
-def _failing_pull(tmp: Path) -> str:
-    real = shutil.which("git")
-    shim = tmp / "shim"
-    shim.mkdir(exist_ok=True)
-    (shim / "git").write_text(f'#!/bin/sh\n[ "$1" = pull ] && exit 1\nexec "{real}" "$@"\n')
-    (shim / "git").chmod(0o755)
-    return f"{shim}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
-
-
-def t40_an_edit_after_the_check_is_never_lost(tmp: Path) -> None:
-    """Reviews of 09c517a2, 4b211d77 and 97823c59: every pathname move raced a writer. A
-    writer now edits the file right after the compare passed (before the index entry). The
-    edit must survive, and the cycle must stop non-green rather than call it synced."""
-    _posix_only()
-    repo, live = _fresh_untracked(tmp)
-    path = _cmp_shim(tmp, live, f'printf "# edited mid-check\\n" > "{live}"')
-
-    result = _run_sync_result(repo, path=path)
-
-    log = (repo / "logs" / "estate-sync.log").read_text()
-    kept = live.read_text() + _git(repo, "stash", "list") + _git(repo, "stash", "show", "-p")
-    assert "# edited mid-check" in kept, f"T40: the mid-check edit was lost. log={log[-500:]}"
-    assert result.returncode != 0 and "CONFLICT" in log, f"T40: reported green. log={log[-500:]}"
-
-
-def t41_a_parent_swapped_to_a_symlink_is_never_followed(tmp: Path) -> None:
-    """Review of 97823c59: the parent directory became a symlink to somewhere outside the
-    repo AFTER the component check, and the move then took a file from outside the repo."""
+def t39_a_conflicting_autostash_pop_is_not_green(tmp: Path) -> None:
+    """`pull --rebase --autostash` exits 0 when re-applying the stash conflicts. Before this
+    check the cycle carried on over conflict markers. A tracked file edited locally AND
+    changed on origin must stop the cycle non-green, naming the file, with the edit kept."""
     _posix_only()
     repo, origin = _make_estate(tmp)
-    rel = "skills/linked/child.md"
-    _origin_adds(tmp, origin, rel, "# child\n")
-    (repo / rel).parent.mkdir(parents=True)
-    (repo / rel).write_text("# child\n")
-    outside = tmp / "outside"
-    outside.mkdir()
-    (outside / "child.md").write_text("# child\n")
-    linked = repo / "skills" / "linked"
-    path = _cmp_shim(tmp, repo / rel, f'rm -rf "{linked}" && ln -s "{outside}" "{linked}"')
+    rel = "skills/demo/SKILL.md"
+    _origin_adds(tmp, origin, rel, "# demo from origin\n")
+    (repo / rel).write_text("# demo local edit\n")
 
-    _run_sync_result(repo, path=path)
+    result = _run_sync_result(repo)
 
     log = (repo / "logs" / "estate-sync.log").read_text()
-    assert (outside / "child.md").exists(), f"T41: a file outside the repo was removed. log={log[-500:]}"
-    assert (outside / "child.md").read_text() == "# child\n", "T41: a file outside the repo changed"
-
-
-def t42_a_failed_pull_leaves_nothing_staged(tmp: Path) -> None:
-    """The commit step publishes whatever is staged. A heal whose pull then fails must take
-    its index entry back out, leave the file where it was, and stay non-green."""
-    _posix_only()
-    repo, live = _fresh_untracked(tmp)
-
-    result = _run_sync_result(repo, path=_failing_pull(tmp))
-
-    log = (repo / "logs" / "estate-sync.log").read_text()
-    assert _git(repo, "diff", "--cached", "--name-only") == "", f"T42: left staged. log={log[-500:]}"
-    assert live.exists() and live.read_text() == "# fresh\n", "T42: the file was moved or changed"
-    assert result.returncode != 0 and "CONFLICT" in log, f"T42: log={log[-500:]}"
-
-
-def t39_an_active_hold_suspends_healing(tmp: Path) -> None:
-    """Review of 09c517a2: healing mutates the tree, so an active hold must stop it too."""
-    _posix_only()
-    repo, origin = _make_estate(tmp)
-    rel = "skills/fresh/SKILL.md"
-    _origin_adds(tmp, origin, rel, "# fresh\n")
-    (repo / rel).parent.mkdir(parents=True)
-    (repo / rel).write_text("# fresh\n")
-    (repo / ".estate-sync-hold").write_text("")
-
-    _run_sync_result(repo, hold_max_secs="3600")
-
-    log = (repo / "logs" / "estate-sync.log").read_text()
-    assert "HEAL: skipped, hold active" in log, f"T39: log={log[-500:]}"
-    assert _git(repo, "ls-files", "--", rel) == "", "T39: healed under an active hold"
+    assert result.returncode != 0 and f"unmerged: {rel}" in log, f"T39: reported green. log={log[-500:]}"
+    assert "ok: in sync" not in log, f"T39: log={log[-500:]}"
+    kept = (repo / rel).read_text() + _git(repo, "stash", "show", "-p")
+    assert "# demo local edit" in kept, "T39: the local edit was lost"
 
 
 def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
@@ -1201,11 +1122,10 @@ def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
             f"T28: PowerShell does not protect {rel}")
 
 
-TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_does_not_wedge_the_pull,
-         t35_differing_untracked_copy_is_left_alone, t36_a_local_deletion_with_origin_behind_is_not_healed,
+TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_is_named_and_untouched,
+         t35_differing_untracked_copy_is_named_as_work, t36_a_local_deletion_with_origin_behind_is_not_reported,
          t37_a_symlinked_parent_is_never_followed, t38_an_unreadable_blob_is_not_equality,
-         t39_an_active_hold_suspends_healing, t40_an_edit_after_the_check_is_never_lost,
-         t41_a_parent_swapped_to_a_symlink_is_never_followed, t42_a_failed_pull_leaves_nothing_staged,
+         t39_a_conflicting_autostash_pop_is_not_green,
          t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,

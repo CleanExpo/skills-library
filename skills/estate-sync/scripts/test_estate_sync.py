@@ -1162,6 +1162,17 @@ def t39_a_conflicting_autostash_pop_is_not_green(tmp: Path) -> None:
     assert "# demo local edit" in kept, "T39: the local edit was lost"
 
 
+def t42_the_guide_gives_no_command_that_hides_a_failure_or_drops_a_stash(tmp: Path) -> None:
+    """Review of 55eab6de: SKILL.md told a person to re-check with `git show ... | cmp -`, which
+    exits 0 when the blob read fails (an empty file then "matches"), and to run a bare
+    `git stash drop`, which removes whichever entry is newest. Both precede deleting work."""
+    del tmp
+    guide = (SCRIPT.parent.parent / "SKILL.md").read_text()
+    assert not re.search(r"git (show|cat-file)[^`\n]*\|\s*cmp", guide), "T42: a piped blob compare is advised"
+    for m in re.finditer(r"git stash drop[^`\n]*", guide):
+        assert "never" in guide[max(0, m.start() - 40):m.start()], f"T42: unqualified advice: {m.group(0)}"
+
+
 def t28_powershell_never_sync_list_matches_bash(tmp: Path) -> None:
     """The two platforms must protect the same paths: a Windows gap is a fleet gap."""
     del tmp
@@ -1182,6 +1193,7 @@ TESTS = (t1_workflow_edit_is_not_auto_pushed, t34_identical_untracked_copy_is_na
          t37_a_symlinked_parent_is_never_followed, t38_an_unreadable_blob_is_not_equality,
          t39_a_conflicting_autostash_pop_is_not_green, t40_a_remote_rename_destination_is_named,
          t41_a_compare_error_is_not_a_difference,
+         t42_the_guide_gives_no_command_that_hides_a_failure_or_drops_a_stash,
          t2_ordinary_work_still_syncs,
          t3_mixed_edit_pushes_skill_not_workflow, t4_skip_is_logged_not_silent,
          t5_deleted_tracked_skill_is_non_green_and_not_pushed,

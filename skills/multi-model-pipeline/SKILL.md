@@ -96,7 +96,7 @@ question, not into the code.
 Follow [`pr-release-gate`](../pr-release-gate/SKILL.md) end to end; do not shortcut it here.
 In short: provision on the pinned Node, run the full definition of done and the CI mirror,
 get an independent review in the lane order that skill sets (Codex, then Cursor, then a fresh
-Claude session; Jev when a human review is asked for), drain P0/P1, issue the receipt on the
+Claude session), drain P0/P1, issue the receipt on the
 exact head SHA, push, wait for GitHub to run that SHA, then open a **draft** PR with the
 `env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0` prefix. For UI changes
 attach Playwright screenshots and video for every combination in the blueprint. Comment the
@@ -113,6 +113,9 @@ in `pr-release-gate` allows it.
 - Success metric check: <how it will be measured after merge>
 - Blocked / needs Phill: <none or list>
 ```
+
+Jev may add an advisory review when Phill asks for one. It is extra input only: it cannot
+supply the pr-release-gate independent PASS or the receipt.
 
 Report results to Phill in four separate groups: prepared, verified (local checks), live
 (GitHub green or deployed) and paid-value. Never call local checks "green".

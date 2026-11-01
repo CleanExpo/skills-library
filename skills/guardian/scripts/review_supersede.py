@@ -53,6 +53,12 @@ def sha_of(job):
     return m.group(2).lower() if m else None
 
 
+def same_head(a, b):
+    # Worktree names abbreviate SHAs to any width from 7 to 40, so 15d704f and its full
+    # 40-character form are one head. Prefix-compatible means "maybe the same": not stale.
+    return bool(a and b and (a.startswith(b) or b.startswith(a)))
+
+
 def stamp(job):
     # `created` only. Every earlier choice that let a mutable or fallback time rank a round closed
     # the live one: invalid `updated` falling back to `created` (eeb5bcab), and an edited older
@@ -90,7 +96,7 @@ def _plan(jobs):
         # A later card for the SAME head is a re-run, not a newer round: the earlier card may
         # hold that head's only finished result (live board, 01/11/2026: rv-dr-4ca95f36).
         out += [(c, newest) for _, c in stamped[:-1]
-                if c.get("status") == "review" and sha_of(c) != sha_of(newest)]
+                if c.get("status") == "review" and not same_head(sha_of(c), sha_of(newest))]
     return out
 
 

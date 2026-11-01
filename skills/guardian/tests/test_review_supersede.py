@@ -138,6 +138,15 @@ def test_a_rerun_of_the_same_head_supersedes_nothing(tmp):
     assert s["OLDHEAD"] == ("done", "RERUN"), s  # a different, older head still closes
 
 
+def test_a_rerun_named_with_a_shorter_sha_is_the_same_head(tmp):
+    full = "15d704f4c2f46a0224590da9d89aa15a11d4ff76"
+    s = _apply_board(tmp, [card("FIRST", "review", f"Codex rv-x-{full}", "2026-10-01T00:00:00Z"),
+                           card("RERUN", "doing", "Codex rv-x-15d704f", "2026-10-02T00:00:00Z"),
+                           card("SHORTFIRST", "review", "Codex rv-y-15d704f", "2026-10-01T00:00:00Z"),
+                           card("LONGRERUN", "doing", f"Codex rv-y-{full}", "2026-10-02T00:00:00Z")])
+    assert s["FIRST"] == ("review", None) and s["SHORTFIRST"] == ("review", None), s
+
+
 def test_a_note_never_assigns_a_stream(tmp):
     other = card("UNRELATED", "review", "Phill", "2026-10-01T00:00:00+00:00")
     other["note"] = "Discussed rv-alpha-1111111 elsewhere"

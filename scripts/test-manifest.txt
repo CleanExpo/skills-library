@@ -36,6 +36,7 @@ run  hooks/phone/test_payload_gate.py
 run  hooks/phone/test_state_file.py
 run  hooks/phone/test_tier_classifier.py
 run  hooks/test_stop_autonomous_continue.py
+run  hooks/test_stuck_alert.py
 run  hooks/test_stop_verify_git.py
 run  scripts/test_check_memory_index.py
 run  scripts/test_members_index.py

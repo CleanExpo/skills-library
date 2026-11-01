@@ -61,6 +61,7 @@ run  skills/shared-knowledge/tests/test_sot.py
 run  skills/shared-knowledge/tests/test_sot_portable.py
 run  skills/skill-watch/tests/test_capability_passport.py
 run  skills/estate-sync/scripts/test_symlinks.py
+run  skills/estate-tidy/tests/test_estate_tidy.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/forge/tests/test_evidence_gate.py
 run  skills/guardian/tests/test_guardian_watcher.py

@@ -14,6 +14,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | before any mutation-capable project work · before claiming done, fixed, deployed or complete · "donectl" / Done contract | `done-harness` |
 | "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
 | start of ANY task on Phill's machines · "claim before work" / hand off with a result and a lesson | `source-of-truth` |
+| tidy report shows LOST / STALLED · "why was this worktree / process / temp file removed" · the 2-hourly tidy schedule | `estate-tidy` |
 | factual reports, inspection scopes, training, research · "verify this report" / source authentication before publishing | `trd-truth-research-deliver` |
 | "add a check" / "write a test for" / "gate this" / "guard against" — before the control exists | `control-design` |
 | "already failing" / "pre-existing" / "skipped" — reading a verdict you did not write · "nothing found" / "scanned clean" / "no matches" — what did the check look at | `control-readout` · `control-scope` |

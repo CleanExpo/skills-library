@@ -98,6 +98,7 @@
     "engineering-requirements": "library",
     "estate-mailbox": "library",
     "estate-sync": "library",
+    "estate-tidy": "library",
     "evidence-board": "library",
     "faceless-video": "library",
     "find-skills": "library",

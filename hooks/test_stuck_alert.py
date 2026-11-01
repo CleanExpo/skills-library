@@ -223,9 +223,14 @@ def t_planted_crash_fails_open(tmp):
         p, dt = hook(mode, env, None, raw=raw)
         assert p.returncode == 0 and p.stdout == "" and p.stderr == "" and dt < 2, (mode, p, dt)
     env = env_for(tmp)
-    p, _ = hook("arm", env, {"session_id": "../../etc/x"})
+    # review r5: the escape parent must EXIST, or the check passes with no sanitizer at all.
+    outside = os.path.join(os.path.dirname(env["CC_STUCK_TMP"]), "outside")
+    os.makedirs(outside, exist_ok=True)
+    os.makedirs(env["CC_STUCK_TMP"], exist_ok=True)
+    p, _ = hook("arm", env, {"session_id": "../outside/pwn"})
     assert p.returncode == 0
-    assert not os.path.exists(os.path.join(tmp, "etc"))
+    assert os.listdir(outside) == [], os.listdir(outside)
+    assert os.path.exists(os.path.join(env["CC_STUCK_TMP"], "outsidepwn.json"))
 
 
 def t_no_config_and_no_relay_is_silent(tmp):

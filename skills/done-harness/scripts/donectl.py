@@ -1339,9 +1339,11 @@ def _draft_contract(cwd=None):
         return None, None, ({"error": "active work id is not a donectl work id; refusing "
                                       "to write"}, 1)
     wdir = _work_dir(root, work_id)
-    base = os.path.realpath(os.path.join(root, "work"))
-    real = os.path.realpath(wdir)
-    if os.path.dirname(real) != base or os.path.islink(wdir):
+    # review r3: never realpath the work dir before comparing (a symlinked `work` would be
+    # followed on both sides); no symlink at work/ or the leaf; resolved path must be exact.
+    expected = os.path.join(os.path.realpath(root), "work", work_id)
+    if (os.path.islink(os.path.join(root, "work")) or os.path.islink(wdir)
+            or os.path.realpath(wdir) != expected):
         return None, None, ({"error": "work item %s resolves outside the done tree; refusing "
                                       "to write" % work_id}, 1)
     if os.path.lexists(os.path.join(wdir, "lock.json")):   # present at all = locked (r2)
@@ -1360,9 +1362,29 @@ def _draft_contract(cwd=None):
     return wdir, contract, None
 
 
+def _write_contract_nofollow(path, obj):
+    """Atomic write that never follows a planted symlink (review r3): the temp file is a
+    fresh O_EXCL random name in the same dir (mkstemp), then os.replace onto the target,
+    which replaces a link rather than writing through it."""
+    d = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(prefix=".contract.", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, indent=2, ensure_ascii=False)   # same bytes as _write_json
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _save_criteria(wdir, contract, criteria):
     contract["criteria"] = criteria
-    _write_json(os.path.join(wdir, "contract.json"), contract)
+    _write_contract_nofollow(os.path.join(wdir, "contract.json"), contract)
     return {"schema": SCHEMA, "work_id": contract.get("work_id"), "contract_status": "DRAFT",
             "criteria_count": len(criteria), "criteria_ids": [c["id"] for c in criteria],
             "contract_path": os.path.join(wdir, "contract.json"),

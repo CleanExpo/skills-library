@@ -266,6 +266,34 @@ def t_unreadable_lock_still_locked(r, cpath):
     assert open(cpath).read() == before
 
 
+def t_symlinked_work_dir_refused(r, cpath):
+    # review r3 P1: `work` itself a symlink to outside the done root.
+    work = os.path.dirname(os.path.dirname(cpath))
+    outside = os.path.join(r, "..", "outside-work")
+    shutil.move(work, outside)
+    os.symlink(os.path.abspath(outside), work)
+    oc = os.path.join(outside, os.path.basename(os.path.dirname(cpath)), "contract.json")
+    before = open(oc).read()
+    out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
+    assert rc != 0, out
+    src = os.path.join(r, "..", "c.json")
+    json.dump([{"id": "X", "text": "t", "recipe": "true"}], open(src, "w"))
+    out, rc = run(r, "contract", "set", "--from", src)
+    assert rc != 0, out
+    assert open(oc).read() == before
+
+
+def t_tmp_symlink_not_followed(r, cpath):
+    # review r3 P1: a planted contract.json.tmp symlink must never receive the body.
+    victim = os.path.join(r, "..", "victim.txt")
+    open(victim, "w").write("SECRET\n")
+    os.symlink(os.path.abspath(victim), cpath + ".tmp")
+    out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
+    assert open(victim).read() == "SECRET\n"
+    if rc == 0:
+        assert not os.path.islink(cpath) and contract(cpath)["criteria"][0]["id"] == "C1"
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("t_")]
 
 

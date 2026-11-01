@@ -119,10 +119,17 @@ def build_fixture(home):
     make_repo(os.path.join(onlyrepos, "r1"), "r1")
     make_repo(os.path.join(onlyrepos, "r2"), "r2")
 
+    # A repo parked in the hidden ~/.claude-worktrees holder (Claude Code's default).
+    cwt = os.path.join(home, ".claude-worktrees", "lane")
+    make_repo(cwt, "cwt")
+    # A repo inside an ordinary dot-dir must stay hidden (descent still denied).
+    hidden = os.path.join(home, ".other", "lane")
+    make_repo(hidden, "hidden")
+
     assert deep_sha != solo_sha, "fixture repos must not share a commit SHA"
     return {"solo": solo, "deep": deep, "deep_sha": deep_sha,
             "wt": wt, "wt_sha": wt_sha, "library": library, "noise": noise,
-            "onlyrepos": onlyrepos}
+            "onlyrepos": onlyrepos, "cwt": cwt, "hidden": hidden}
 
 
 def main():
@@ -162,6 +169,10 @@ def main():
                             found(fx["deep"]), True))
             results.append(("linked worktree in a holder dir is discovered",
                             found(fx["wt"]), True))
+            results.append(("repo under ~/.claude-worktrees is discovered",
+                            found(fx["cwt"]), True))
+            results.append(("repo under another dot-dir is still skipped",
+                            found(fx["hidden"]), False))
 
             # A checkout whose NAME is on the descent denylist must still be
             # detected. The denylist gates descent, never detection. Getting

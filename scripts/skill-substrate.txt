@@ -70,6 +70,7 @@ external ~/faceless-video  # video production scratch, per machine
 external ~/vaults          # Obsidian vault parent used by graphify
 external ~/.cache          # OS cache; correct to be machine-local
 external ~/.config         # XDG config; correct to be machine-local
+external ~/Applications    # per-user macOS apps; sda-video's Blender lives at ~/Applications/Blender.app on the MacBook
 external ~/.local          # XDG data/bin; correct to be machine-local
 external ~/.plaud          # Plaud recorder sync directory, per machine
 external ~/.claude.json    # the CLI's own config FILE, not a directory; machine-local by design

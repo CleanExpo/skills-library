@@ -65,6 +65,24 @@ footage by count or even spacing again.
   and it was proven to fail on the old layout (7 failures, one café image in 5 videos).
 - Then look at a frame of every shot against its line before anything goes to Phill.
 
+## Starting point: the gold batch (founder Keep, 02/11/2026)
+
+Phill kept all 10 of batch 1 round 5: "This is the new and updated starting point now for short
+video content to start working from.. Continue learning, testing and updating from this point".
+
+- The bar is frozen at `~/session-handoffs/shortform-engine/gold/2026-11-02-batch1-r5/`: the 10
+  finals, their plans, the method scripts (beat map, gate, layout, post, QA) and the QA results,
+  with a SHA-256 for every file in `MANIFEST.json`. Never edit it; check the hashes before relying
+  on it.
+- Every new batch starts from that method, not from an older job or a blank template. Copy
+  `method/` into the new job and change only what the new scripts need.
+- A new video is finished only when it matches or beats its gold counterpart side by side (same
+  brand: hook, shots on the words, holds, logo, captions, sound), and every gate above passes.
+  Below that it is a preview.
+- The bar only moves up. A video Phill rates higher replaces its counterpart in a new dated gold
+  folder; the old one stays as history. Every correction he makes is a change to this file the
+  same day.
+
 ## Blender insert (step 4)
 
 ```bash

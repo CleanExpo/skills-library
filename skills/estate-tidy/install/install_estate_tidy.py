@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -85,23 +86,70 @@ def plist(label, args, minute=None, interval=None, logdir=None):
             "</dict>\n</plist>\n") % (label, argv, sched, x(mac_path()), x(logdir), label, x(logdir), label)
 
 
+MODES = ("off", "dry", "on")
+# every file this installer writes names itself; an existing file without it belongs to someone else
+MARKERS = ("estate-tidy", "estate_tidy")
+
+
+class RefusedWrite(Exception):
+    pass
+
+
+def parse_mode(text):
+    """The persisted sessions mode, or None when the file holds anything but one known word."""
+    s = text.strip()
+    return s if s in MODES and text in (s, s + "\n") else None
+
+
+def safe_state(path):
+    """A state path a root install may read or write: not a symlink, and root-owned when running as root."""
+    p = Path(path)
+    if p.is_symlink():
+        raise RefusedWrite("%s is a symlink" % p)
+    if os.geteuid() == 0 and p.exists() and p.stat().st_uid != 0:
+        raise RefusedWrite("%s is not root-owned" % p)
+    return p
+
+
 def write_if_changed(path, text, check, changed):
     p = Path(path)
+    if p.is_symlink():
+        raise RefusedWrite("%s is a symlink; not following it" % p)
     old = p.read_text() if p.exists() else None
     if old == text:
         return False
+    if old is not None and not any(m in old for m in MARKERS):
+        raise RefusedWrite("%s exists and was not written by this installer" % p)
     if check:
         changed.append(str(p))
         return True
     if old is not None:
         shutil.copy2(str(p), str(p) + ".bak-tidy-" + time.strftime("%Y%m%d-%H%M%S"))
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text)
+    # temp file + rename replaces the directory entry itself, never a file a link points at
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix="." + p.name + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, str(p))
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
     changed.append(str(p))
     return True
 
 
 def main():
+    try:
+        return install()
+    except RefusedWrite as e:
+        print("estate-tidy: refused: %s" % e)
+        return 1
+
+
+def install():
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--sessions", choices=["off", "dry", "on"])
@@ -113,8 +161,14 @@ def main():
         return 1
     if not a.check:
         st.mkdir(parents=True, exist_ok=True)
-    mode_file = st / "sessions-mode"
-    mode = a.sessions or (mode_file.read_text().strip() if mode_file.exists() else "off")
+    safe_state(st)
+    mode_file = safe_state(st / "sessions-mode")
+    mode = a.sessions
+    if not mode:
+        mode = parse_mode(mode_file.read_text()) if mode_file.exists() else "off"
+        if mode is None:
+            print("estate-tidy: %s must hold exactly one of %s; not installing" % (mode_file, ", ".join(MODES)))
+            return 1
     if a.sessions and not a.check:
         mode_file.write_text(mode + "\n")
     changed = []

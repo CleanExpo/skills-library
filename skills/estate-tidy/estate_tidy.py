@@ -994,6 +994,34 @@ def throwaway_kind(cmd):
     return None
 
 
+LISTENING_KEPT = "temp-folder script listening on a port, left for a person"
+
+
+def stop_process(pid, wait=None):
+    """INT first (Python runs its finally blocks, node exits cleanly), then TERM, then KILL.
+    Returns the signals sent. `wait(pid, seconds)` -> True once the process is gone."""
+    def gone(p, secs):
+        end = time.time() + secs
+        while time.time() < end:
+            try:
+                os.kill(p, 0)
+            except OSError:
+                return True
+            time.sleep(0.2)
+        return False
+    wait = wait or gone
+    sent = []
+    for sig, secs in ((signal.SIGINT, 10), (signal.SIGTERM, 5), (signal.SIGKILL, 0)):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            break
+        sent.append(sig.name[3:])
+        if secs and wait(pid, secs):
+            break
+    return " then ".join(sent) or "already gone"
+
+
 def kill_candidate(info, ports, launchd_pids, pid):
     """Pure decision for one process. Returns (kill?, reason)."""
     cmd = info["cmd"]
@@ -1004,6 +1032,9 @@ def kill_candidate(info, ports, launchd_pids, pid):
     if any(n in first.lower() for n in NEVER_KILL) or any(("/" + n) in low or (" " + n + " ") in low for n in NEVER_KILL):
         return False, "protected program"
     kind = throwaway_kind(cmd)
+    # a temp-folder script holding a listening port is serving something; that is not proof it is scratch
+    if kind == "script run from a temp folder" and ports:
+        return False, LISTENING_KEPT
     if info["ppid"] != 1:
         if info.get("bridge_child") and kind and info["age_s"] >= BRIDGE_CHILD_MAX_AGE:
             return True, "%s left running by %s for over 12 h" % (kind, info["bridge_child"])
@@ -1079,24 +1110,16 @@ def processes_step(R):
             info = dict(info, bridge_child=bridge_ancestor(procs, pid))
         kill, reason = kill_candidate(info, ports.get(pid, set()), launchd, pid)
         if not kill:
-            if info["ppid"] == 1 and info["age_s"] >= 3 * HOUR and reason == "not a known dev process" and \
+            if reason == LISTENING_KEPT:
+                R.report["processes_left"].append({"pid": pid, "cmd": info["cmd"][:160], "why": reason})
+            elif info["ppid"] == 1 and info["age_s"] >= 3 * HOUR and reason == "not a known dev process" and \
                     any(k in info["cmd"].lower() for k in ("node", "chrom", "vitest", "next")) and \
                     not info["cmd"].startswith(("/Applications/", "/System/", "/Library/")):
                 R.report["processes_left"].append({"pid": pid, "cmd": info["cmd"][:160], "why": "unsure, left alone"})
             continue
         entry = {"pid": pid, "cmd": info["cmd"][:200], "age_h": round(info["age_s"] / HOUR, 1), "reason": reason}
         if not R.dry:
-            try:
-                os.kill(pid, signal.SIGTERM)
-                time.sleep(5)
-                try:
-                    os.kill(pid, 0)
-                    os.kill(pid, signal.SIGKILL)
-                    entry["signal"] = "TERM then KILL"
-                except OSError:
-                    entry["signal"] = "TERM"
-            except OSError as e:
-                entry["signal"] = "failed: %s" % e
+            entry["signal"] = stop_process(pid)
         else:
             entry["would"] = True
         R.report["processes_killed"].append(entry)
@@ -1228,9 +1251,20 @@ def tmp_gc(R):
     count, freed = 0, 0
     sample, gitdirs = [], []
     now = time.time()
+    linked = []
     for root, max_age in tmp_roots(R):
         top_is_claude = root.name.startswith("claude-")
+        # os.walk follows the ROOT even with followlinks=False, so a symlinked root would sweep its target
+        if os.path.islink(str(root)) or not os.path.isdir(str(root)):
+            if os.path.islink(str(root)):
+                linked.append(str(root))
+            continue
+        real_root = os.path.realpath(str(root))
         for dirpath, dirnames, filenames in os.walk(str(root), followlinks=False):
+            real = os.path.realpath(dirpath)
+            if real != real_root and not real.startswith(real_root + os.sep):
+                dirnames[:] = []
+                continue
             rel = os.path.relpath(dirpath, str(root))
             first = rel.split(os.sep)[0] if rel != "." else ""
             if not top_is_claude and rel == ".":
@@ -1272,7 +1306,8 @@ def tmp_gc(R):
     R.report["disk_actions"].append({"step": "temp files older than 24 h (48 h for claude scratchpads)",
                                      ("would_delete" if R.dry else "deleted"): count,
                                      "bytes": freed, "sample": sample,
-                                     "git_checkouts_left_alone": len(gitdirs), "git_checkouts_sample": gitdirs[:5]})
+                                     "git_checkouts_left_alone": len(gitdirs), "git_checkouts_sample": gitdirs[:5],
+                                     "symlinked_roots_skipped": linked})
 
 
 # --------------------------------------------------------------------------- board hygiene (Mini)

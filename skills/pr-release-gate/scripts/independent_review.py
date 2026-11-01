@@ -457,10 +457,7 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     exe = which("codex")
     if not exe:
         return False, "codex not on PATH"
-    cmd = [exe, "exec", "--sandbox", "workspace-write"]
-    if CODEX_REVIEW_MODEL:
-        cmd += ["-m", CODEX_REVIEW_MODEL]
-    cmd.append("-")
+    cmd, last_msg = _codex_cmd(exe, out)
     before = _untracked(workdir)
     start = _head_state(workdir)
     started = datetime.now().timestamp()
@@ -503,7 +500,35 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     limit = _codex_limit_reached(started)
     if limit:
         return False, f"quota exhausted ({limit}) — note it EXITED {proc.returncode} with no report"
-    return False, f"no valid report (exit {proc.returncode}): {blob.strip()[-300:]}"
+    tail = _read_tail(last_msg) or blob.strip()[-300:]
+    return False, f"no valid report (exit {proc.returncode}): {tail}"
+
+
+def _codex_cmd(exe: str, out: Path) -> tuple[list[str], Path]:
+    """The codex argv, plus the file its last message is saved to.
+
+    01/11/2026 stall: the sandbox let codex write only inside the candidate worktree, so a
+    report aimed at an --out path outside it was silently refused and the lane ended with
+    "no valid report" and nothing to diagnose. `--add-dir` makes the report directory writable
+    (writable_roots), and `--output-last-message` keeps codex's final word on disk, so a
+    failed run says why instead of being misread as quota.
+    """
+    out = Path(out).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    last_msg = out.with_name(out.stem + ".codex-last-message.txt")
+    cmd = [exe, "exec", "--sandbox", "workspace-write",
+           "--add-dir", str(out.parent), "--output-last-message", str(last_msg)]
+    if CODEX_REVIEW_MODEL:
+        cmd += ["-m", CODEX_REVIEW_MODEL]
+    cmd.append("-")
+    return cmd, last_msg
+
+
+def _read_tail(path: Path, limit: int = 300) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()[-limit:]
+    except OSError:
+        return ""
 
 
 def _codex_limit_reached(since: float) -> str | None:

@@ -170,10 +170,13 @@ def t_relay_quotes_the_remote_path(tmp):
     bindir = os.path.join(tmp, "bin")
     os.makedirs(bindir)
     rec = os.path.join(tmp, "ssh-argv.json")
+    # sh wrapper: a shebang cannot carry an interpreter path with spaces (CI mirror venv)
+    fake = os.path.join(tmp, "fake_ssh.py")
+    open(fake, "w").write(
+        "import json,sys\njson.dump(sys.argv[1:], open(%r,'w'))\n"
+        "print(json.dumps({'ok': True, 'via': 'direct', 'http': 200, 'message_id': 1}))\n" % rec)
     open(os.path.join(bindir, "ssh"), "w").write(
-        "#!%s\nimport json,sys\njson.dump(sys.argv[1:], open(%r,'w'))\n"
-        "print(json.dumps({'ok': True, 'via': 'direct', 'http': 200, 'message_id': 1}))\n"
-        % (sys.executable, rec))
+        "#!/bin/sh\nexec %s %s \"$@\"\n" % (shlex.quote(sys.executable), shlex.quote(fake)))
     os.chmod(os.path.join(bindir, "ssh"), 0o755)
     env = env_for(tmp, tg=False, HOME=home, CC_STUCK_RELAY_HOST="fake-mini",
                   CC_STUCK_TG_DIR=os.path.join(tmp, "nope"),

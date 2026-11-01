@@ -40,8 +40,10 @@ HOUR = 3600
 PROTECT_WORDS = ("evidence", "report", "receipt", "bundle", "review", "session-handoffs", "pc-bundles", "handoff")
 NEVER_KILL = ("claude", "codex", "cursor-agent", "tmux", "ssh", "launchd", "ops_board", "ops-board", "serve.py",
               "pcjob", "systemd", "mosh", "cloudroom", "hermes")
-DEV_NODE_MARKERS = (" dev", "vite", "webpack", "nodemon", "ts-node-dev", "tsx watch", "next-server", "next dev",
-                    "astro dev", "remix dev", "storybook")
+# a node process is a dev server only when one of these is a whole path part (or its stem), or one of the
+# pairs is two consecutive argv words; "dev" alone as an argument also counts
+DEV_NODE_PARTS = ("vite", "webpack", "webpack-dev-server", "nodemon", "ts-node-dev", "next-server", "storybook")
+DEV_NODE_PAIRS = (("next", "dev"), ("astro", "dev"), ("remix", "dev"), ("tsx", "watch"))
 # throwaway scripts live here; anything run from these folders is scratch work, not a service
 TEMP_ROOTS = ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
 SCRIPT_RUNNER_RE = re.compile(r"^(python[\d.]*|node|bun|deno)(\.exe)?$", re.I)
@@ -1022,6 +1024,28 @@ def stop_process(pid, wait=None):
     return " then ".join(sent) or "already gone"
 
 
+def cmd_parts(cmd):
+    """(argv tokens, set of every path component and its extension-less stem), all lower-case."""
+    toks = cmd.lower().split()
+    parts = set()
+    for t in toks:
+        for c in t.split("/"):
+            if c:
+                parts.add(c)
+                parts.add(c.split(".")[0] if not c.startswith(".") else c)
+    return toks, parts
+
+
+def has_pair(toks, a, b):
+    """`a` (as a program or path basename) immediately followed by the word `b`."""
+    return any(os.path.basename(x) == a and y == b for x, y in zip(toks, toks[1:]))
+
+
+def dev_node(toks, parts):
+    return (any(m in parts for m in DEV_NODE_PARTS) or "dev" in toks[1:]
+            or any(has_pair(toks, a, b) for a, b in DEV_NODE_PAIRS))
+
+
 def kill_candidate(info, ports, launchd_pids, pid):
     """Pure decision for one process. Returns (kill?, reason)."""
     cmd = info["cmd"]
@@ -1041,16 +1065,22 @@ def kill_candidate(info, ports, launchd_pids, pid):
         return False, "not orphaned"
     if info["age_s"] < 3 * HOUR:
         return False, "younger than 3 h"
-    if "next dev" in low or "next-server" in low:
+    # Every rule that KILLS matches whole words and path parts, never a substring of the command line:
+    # "invite-api" once matched "vite" and an orphaned production service was stopped as a dev server.
+    toks, parts = cmd_parts(cmd)
+    if has_pair(toks, "next", "dev") or "next-server" in parts:
         return True, "orphaned next dev server"
-    if "vitest" in low:
+    if "vitest" in parts:
         return True, "orphaned vitest worker"
-    if ("chrom" in low and "--headless" in low) or "headless_shell" in low:
+    headless = any(t == "--headless" or t.startswith("--headless=") for t in toks)
+    chrome = any(p in ("chrome", "chromium") or p.startswith(("chromium-", "chrome-")) for p in parts)
+    if (headless and chrome) or "headless_shell" in parts:
         return True, "orphaned headless browser"
-    if "ms-playwright" in low and ("crashpad" in low or "helper" in low):
+    exe = toks[0] if toks else ""
+    if "ms-playwright" in parts and ("crashpad" in os.path.basename(exe) or "helper" in os.path.basename(exe)):
         return True, "orphaned Playwright browser helper (its browser is gone)"
-    if first in ("node", "node.exe") or "/node " in low or low.startswith("node "):
-        if ports and min(ports) >= 1024 and any(m in low for m in DEV_NODE_MARKERS):
+    if os.path.basename(exe) in ("node", "node.exe"):
+        if ports and min(ports) >= 1024 and dev_node(toks, parts):
             return True, "orphaned node dev server on port %s" % ",".join(map(str, sorted(ports)))
     if kind:
         return True, "orphaned " + kind

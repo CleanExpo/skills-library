@@ -87,8 +87,15 @@ def plist(label, args, minute=None, interval=None, logdir=None):
 
 
 MODES = ("off", "dry", "on")
-# every file this installer writes names itself; an existing file without it belongs to someone else
-MARKERS = ("estate-tidy", "estate_tidy")
+# Ownership is one exact line this installer has always written into that file, never a mention of the
+# name anywhere: a third-party unit that merely says "estate-tidy" in a comment is not ours to replace.
+SCRIPT_OWNER = '"""estate-tidy: the 2-hourly settle, handoff and cleanup pass. SKILL.md beside this file is the contract.'
+SVC_OWNER = "Description=estate-tidy 2-hourly settle, handoff and cleanup pass"
+TMR_OWNER = "Description=estate-tidy every 2 hours at :40"
+
+
+def plist_owner(label):
+    return "  <key>Label</key><string>%s</string>" % label
 
 
 class RefusedWrite(Exception):
@@ -111,14 +118,17 @@ def safe_state(path):
     return p
 
 
-def write_if_changed(path, text, check, changed):
+def write_if_changed(path, text, check, changed, owner):
+    """`owner` is the exact line that marks the file as this installer's; it must be in `text` too."""
+    if owner not in text.splitlines():
+        raise ValueError("owner line missing from the text being written to %s" % path)
     p = Path(path)
     if p.is_symlink():
         raise RefusedWrite("%s is a symlink; not following it" % p)
     old = p.read_text() if p.exists() else None
     if old == text:
         return False
-    if old is not None and not any(m in old for m in MARKERS):
+    if old is not None and owner not in old.splitlines():
         raise RefusedWrite("%s exists and was not written by this installer" % p)
     if check:
         changed.append(str(p))
@@ -187,7 +197,7 @@ def install():
         uid = os.getuid()
         for label, text in jobs:
             path = la / (label + ".plist")
-            did = write_if_changed(path, text, a.check, changed)
+            did = write_if_changed(path, text, a.check, changed, plist_owner(label))
             loaded = sh(["launchctl", "print", "gui/%d/%s" % (uid, label)])[0] == 0
             if a.check:
                 if not loaded:
@@ -204,13 +214,13 @@ def install():
             print("estate-tidy: on the PC run this installer as root inside WSL")
             return 1
         lib = "/usr/local/lib/estate-tidy/estate_tidy.py"  # root-owned copy: root never runs user-writable code
-        write_if_changed(lib, SCRIPT.read_text(), a.check, changed)
+        write_if_changed(lib, SCRIPT.read_text(), a.check, changed, SCRIPT_OWNER)
         svc = ("[Unit]\nDescription=estate-tidy 2-hourly settle, handoff and cleanup pass\n[Service]\nType=oneshot\n"
                "TimeoutStartSec=7200\nNice=10\nExecStart=/usr/bin/python3 %s --machine pc --sessions %s\n" % (lib, mode))
         tmr = ("[Unit]\nDescription=estate-tidy every 2 hours at :40\n[Timer]\nOnCalendar=*-*-* 00/2:40:00\n"
                "AccuracySec=30s\nPersistent=false\n[Install]\nWantedBy=timers.target\n")
-        a1 = write_if_changed("/etc/systemd/system/estate-tidy.service", svc, a.check, changed)
-        a2 = write_if_changed("/etc/systemd/system/estate-tidy.timer", tmr, a.check, changed)
+        a1 = write_if_changed("/etc/systemd/system/estate-tidy.service", svc, a.check, changed, SVC_OWNER)
+        a2 = write_if_changed("/etc/systemd/system/estate-tidy.timer", tmr, a.check, changed, TMR_OWNER)
         enabled = sh(["systemctl", "is-enabled", "estate-tidy.timer"])[1] == "enabled"
         active = sh(["systemctl", "is-active", "estate-tidy.timer"])[1] == "active"
         if a.check:

@@ -99,6 +99,35 @@ class ProcessClassifier(unittest.TestCase):
     def test_quiet_temp_script_still_stopped(self):
         self.assertTrue(et.kill_candidate(dict(self.base, cmd="python3 /tmp/lanes/run.py"), set(), set(), 9)[0])
 
+    def test_names_containing_a_dev_marker_are_not_dev_servers(self):
+        # every kill rule matched raw substrings: "invite" holds "vite", "revitest" holds "vitest", ...
+        services = ["/usr/local/bin/node /opt/prod/invite-api/index.js",
+                    "node /srv/webpackage-store/server.js",
+                    "node /srv/nodemonitor/app.js",
+                    "node /srv/storybookings/index.js",
+                    "node /srv/next-serverless-shim/index.js",
+                    "node /srv/revitest-reports/index.js",
+                    "node /srv/app/index.js --devtools",
+                    "/opt/chromatic-sync/bin/sync --headless",
+                    "node /srv/ms-playwright-docs/helper.js"]
+        for cmd in services:
+            kill, why = et.kill_candidate(dict(self.base, cmd=cmd), {3000}, set(), 9)
+            self.assertFalse(kill, "%s -> %s" % (cmd, why))
+
+    def test_real_dev_servers_still_stopped(self):
+        devs = ["node /x/node_modules/.bin/vite --port 5173",
+                "node /x/node_modules/vite/bin/vite.js",
+                "node /x/node_modules/.bin/webpack serve",
+                "node /x/node_modules/.bin/nodemon src/index.ts",
+                "node /x/node_modules/.bin/storybook dev -p 6006",
+                "node /x/node_modules/.bin/next dev -p 3001",
+                "next-server (v16.4.2)",
+                "node /x/node_modules/.bin/astro dev",
+                "node /x/server.js dev"]
+        for cmd in devs:
+            kill, why = et.kill_candidate(dict(self.base, cmd=cmd), {5173}, set(), 9)
+            self.assertTrue(kill, "%s -> %s" % (cmd, why))
+
 
 class StopProcess(unittest.TestCase):
     @staticmethod
@@ -140,6 +169,10 @@ class InstallerMode(unittest.TestCase):
 
 
 class InstallerWrite(unittest.TestCase):
+    # literal, so the suite still loads (and fails test by test) against an installer without SVC_OWNER
+    OWN = "Description=estate-tidy 2-hourly settle, handoff and cleanup pass"
+    UNIT = "[Unit]\n%s\n[Service]\nExecStart=/bin/true\n" % OWN
+
     def test_symlink_destination_refused(self):
         with tempfile.TemporaryDirectory() as d:
             other = Path(d, "unrelated.txt")
@@ -147,26 +180,53 @@ class InstallerWrite(unittest.TestCase):
             link = Path(d, "estate-tidy.service")
             link.symlink_to(other)
             with self.assertRaises(inst.RefusedWrite):
-                inst.write_if_changed(link, "[Unit]\nestate-tidy\n", False, [])
+                inst.write_if_changed(link, self.UNIT, False, [], self.OWN)
             self.assertEqual(other.read_text(), "original")
             self.assertTrue(link.is_symlink())
+
+    def test_symlink_to_an_owned_looking_file_refused(self):
+        # the symlink rule must hold on its own, not only because the target lacks the owner line
+        with tempfile.TemporaryDirectory() as d:
+            other = Path(d, "elsewhere.service")
+            other.write_text(self.UNIT.replace("/bin/true", "/bin/false"))
+            link = Path(d, "estate-tidy.service")
+            link.symlink_to(other)
+            with self.assertRaises(inst.RefusedWrite):
+                inst.write_if_changed(link, self.UNIT, False, [], self.OWN)
+            self.assertIn("/bin/false", other.read_text())
 
     def test_foreign_file_refused(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, "com.unite.estate-tidy.plist")
             p.write_text("someone else's job")
             with self.assertRaises(inst.RefusedWrite):
-                inst.write_if_changed(p, "<plist>com.unite.estate-tidy</plist>", False, [])
+                inst.write_if_changed(p, self.UNIT, False, [], self.OWN)
             self.assertEqual(p.read_text(), "someone else's job")
+
+    def test_file_that_only_mentions_the_name_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "com.other.plist")
+            p.write_text("# mentions estate-tidy and estate_tidy in a comment\n<plist>other</plist>\n")
+            for owner, text in ((self.OWN, self.UNIT),
+                                (inst.plist_owner(inst.LABEL), inst.plist(inst.LABEL, ["/x"], minute=0, logdir="/l"))):
+                with self.assertRaises(inst.RefusedWrite):
+                    inst.write_if_changed(p, text, False, [], owner)
+            self.assertIn("<plist>other</plist>", p.read_text())
+
+    def test_owner_line_is_what_every_writer_emits(self):
+        # each call site's owner line must be in what it writes, or every update would refuse its own file
+        self.assertIn(inst.plist_owner(inst.LABEL), inst.plist(inst.LABEL, ["/x"], minute=0, logdir="/l").splitlines())
+        self.assertIn(inst.SCRIPT_OWNER, (HERE / "estate_tidy.py").read_text().splitlines())
 
     def test_owned_file_replaced_and_new_file_written(self):
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d, "estate-tidy.timer")
+            p = Path(d, "estate-tidy.service")
             changed = []
-            self.assertTrue(inst.write_if_changed(p, "estate-tidy v1\n", False, changed))
-            self.assertTrue(inst.write_if_changed(p, "estate-tidy v2\n", False, changed))
-            self.assertEqual(p.read_text(), "estate-tidy v2\n")
-            self.assertFalse(inst.write_if_changed(p, "estate-tidy v2\n", False, changed))
+            v2 = self.UNIT.replace("/bin/true", "/bin/v2")
+            self.assertTrue(inst.write_if_changed(p, self.UNIT, False, changed, self.OWN))
+            self.assertTrue(inst.write_if_changed(p, v2, False, changed, self.OWN))
+            self.assertEqual(p.read_text(), v2)
+            self.assertFalse(inst.write_if_changed(p, v2, False, changed, self.OWN))
 
 
 class InFileSelftest(unittest.TestCase):

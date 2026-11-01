@@ -1292,6 +1292,23 @@ def default_sigint() -> None:
     signal.signal(signal.SIGQUIT, signal.SIG_DFL)  # `&` leaves it ignored too
 
 
+def sigint_kwargs() -> dict:
+    """The `preexec_fn` keyword for Popen, on the platforms that actually have it.
+
+    `preexec_fn` exists only in CPython's POSIX branch. On Windows `Popen.__init__` raises
+    `ValueError("preexec_fn is not supported on Windows platforms")` before it starts
+    anything, so `provision()`, `issue()` and `verify_receipt()` each died on their first
+    subprocess call and no receipt could be issued on a Windows host at all (observed
+    02/11/2026 on the founder's PC: `provision` exited 2 having installed nothing).
+
+    Nothing is weakened. What `default_sigint` defends against -- an ignored SIGINT
+    inherited across fork/exec -- is POSIX behaviour that Windows does not have, so there is
+    nothing to defend there. On POSIX the call is byte-for-byte what it was."""
+    if os.name != "posix":
+        return {}
+    return {"preexec_fn": default_sigint}
+
+
 def run_tests(root: Path, tests: list[dict]) -> None:
     for test in tests:
         command = str(test.get("command", "")).strip()
@@ -1299,7 +1316,7 @@ def run_tests(root: Path, tests: list[dict]) -> None:
             raise ValueError("receipt contains missing or failed tests")
         print(f"PR release gate: running {command}", flush=True)
         result = subprocess.run(command, cwd=root, shell=True, env=clean_test_env(),
-                                preexec_fn=default_sigint)
+                                **sigint_kwargs())
         if result.returncode:
             raise ValueError(f"verification failed ({result.returncode}): {command}")
 
@@ -1554,7 +1571,7 @@ def provision(root: Path) -> None:
     for cwd, command in steps:
         print(f"PR release gate: provisioning `{command}` in {cwd}", flush=True)
         result = subprocess.run(command, cwd=cwd, shell=True, env=clean_test_env(),
-                                preexec_fn=default_sigint)
+                                **sigint_kwargs())
         if result.returncode:
             raise ValueError(f"provisioning failed ({result.returncode}): `{command}` in {cwd}")
     print(f"PR release gate: provisioned {len(steps)} step(s) in {root}", flush=True)

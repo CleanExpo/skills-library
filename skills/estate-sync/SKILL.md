@@ -74,11 +74,11 @@ ungated work to the same public repo, and the suite carried four tests that fail
    26/10 to 01/11/2026, behind a bare `CONFLICT` that never said why). The cycle now logs a
    `CONFLICT-CAUSE:` line per file: `matched origin/main when checked` or
    `differs from origin/main; someone's work`. A match is only what the check saw at that
-   time. Before removing such a file, compare it again in two separate steps that must both
-   succeed (a pipeline hides a failed blob read):
-   `git cat-file blob "origin/main:<path>" > /tmp/es-blob && cmp "/tmp/es-blob" "<path>"`.
-   Only if that prints nothing and exits 0, remove the file; the next cycle then syncs. On
-   any error or output, treat it as someone's work. The timer never touches the file itself:
+   time. Before removing such a file, compare it again with two read-only commands that
+   each print one hash and write nothing: `git hash-object -- "<path>"` and
+   `git rev-parse "origin/main:<path>"`. Only if both succeed and print the same hash,
+   remove the file; the next cycle then syncs. On any error or a different hash, treat it as
+   someone's work. The timer never touches the file itself:
    four review rounds showed an unattended heal can lose a concurrent edit or publish
    without a receipt.
    `CONFLICT: local changes did not re-apply cleanly` + `unmerged: <path>` → the pull

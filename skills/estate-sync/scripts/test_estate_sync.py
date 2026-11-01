@@ -1163,12 +1163,17 @@ def t39_a_conflicting_autostash_pop_is_not_green(tmp: Path) -> None:
 
 
 def t42_the_guide_gives_no_command_that_hides_a_failure_or_drops_a_stash(tmp: Path) -> None:
-    """Review of 55eab6de: SKILL.md told a person to re-check with `git show ... | cmp -`, which
+    """Reviews of 55eab6de and 22a24b81: SKILL.md told a person to re-check with `git show ... | cmp -`, which
     exits 0 when the blob read fails (an empty file then "matches"), and to run a bare
     `git stash drop`, which removes whichever entry is newest. Both precede deleting work."""
     del tmp
     guide = (SCRIPT.parent.parent / "SKILL.md").read_text()
     assert not re.search(r"git (show|cat-file)[^`\n]*\|\s*cmp", guide), "T42: a piped blob compare is advised"
+    # Review of 22a24b81: `> /tmp/es-blob` truncates whatever that fixed path points at (a
+    # planted symlink to local work was overwritten). No advised command may redirect output.
+    for span in re.findall(r"`([^`\n]+)`", guide):
+        bare = re.sub(r"<[^<>\s]+>", "", span)  # <path> placeholders are not redirects
+        assert not re.search(r"(^|[^-=<>])>{1,2}\s*\S", bare), f"T42: a command writes via redirection: {span}"
     for m in re.finditer(r"git stash drop[^`\n]*", guide):
         assert "never" in guide[max(0, m.start() - 40):m.start()], f"T42: unqualified advice: {m.group(0)}"
 

@@ -35,7 +35,6 @@ Exit 0 only when no step FAILs. The JSON result is what pr_release_gate binds to
 from __future__ import annotations
 
 import argparse
-import fcntl
 import glob
 import json
 import os
@@ -49,6 +48,15 @@ import sys
 import traceback
 import tempfile
 import time
+# `fcntl` lives only in CPython's POSIX branch, and importing it unconditionally was the
+# whole reason this file could not be imported at all on Windows -- which took the release
+# gate's own test suite down with it: 8 collection errors before a single test ran
+# (02/11/2026, founder's PC). What the queue needs from flock is reproduced for Windows by
+# `_try_lock`/`_lock` below; the machine-wide-lock comment there says how.
+if os.name == "posix":
+    import fcntl
+else:
+    import msvcrt
 from pathlib import Path
 
 import yaml
@@ -222,13 +230,32 @@ def scratch_dir(prefix: str, root: str | None = None) -> str:
         raise ValueError(f"scratch prefix {prefix!r} is not one sweep_stale recognises "
                          "(SCRATCH_NAME); add it there")
     root = scratch_root() if root is None else root
-    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    held = _block_cleanup_signals()
     try:
         path = tempfile.mkdtemp(prefix=f"{prefix}{os.getpid()}-", dir=root)
         _scratch.append(path)
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        _restore_signals(held)
     return path
+
+
+def _block_cleanup_signals():
+    """Block the signals that would end the run, so one cannot land between creating a
+    scratch dir and recording it -- which leaves a dir nothing knows to remove.
+
+    Windows has neither `pthread_sigmask` nor SIGHUP, so there this returns None and the
+    window stays open. That is the lesser problem: nothing on Windows reaches the run path
+    at all yet (`install_signal_handlers` needs SIGHUP), and a wrong-platform AttributeError
+    here would take the whole import-level test suite down for the second time."""
+    if not hasattr(signal, "pthread_sigmask"):
+        return None
+    return signal.pthread_sigmask(signal.SIG_BLOCK,
+                                  {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+
+
+def _restore_signals(held) -> None:
+    if held is not None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
 
 def _rmtree(path: str) -> None:
@@ -261,7 +288,55 @@ def discard_scratch(since: int = 0) -> None:
             print(f"ci_mirror: could not remove scratch dir {path}", file=sys.stderr)
 
 
+def _win_pid_alive(pid: int) -> bool:
+    """Whether `pid` exists, without going through os.kill.
+
+    Measured on Python 3.13.14, Windows, 02/11/2026, because the first version of this
+    comment asserted something false and the control caught it:
+
+        os.kill(<live pid>, 0)  returns, and the process is still alive 5s later
+        os.kill(<live pid>, 9)  the process dies, exit code 9
+        os.kill(<dead pid>, 0)  raises OSError [WinError 87] The parameter is incorrect
+
+    So signal 0 is special-cased and does NOT kill here. The defect is the third line:
+    `_pid_alive` catches ProcessLookupError and PermissionError, and WinError 87 is neither,
+    so a dead pid would raise out of a liveness check instead of answering False. `import
+    fcntl` failing was the only reason that had never happened on this machine.
+
+    This asks Windows directly rather than catching that OSError, because signal 0 taking a
+    harmless path is an implementation detail, not a promise: the os.kill docs still say any
+    other value "will cause the process to be unconditionally killed by the TerminateProcess
+    API". Reading the queue must not depend on that special case holding, with another
+    session's running mirror as the stake.
+
+    A process that exited with code 259 reads as alive, because 259 is STILL_ACTIVE. That is
+    the Windows counterpart of the pid reuse POSIX already lives with, and the queue survives
+    both: the ticket lock, not this check, is what actually excludes."""
+    import ctypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE, ERROR_ACCESS_DENIED = 0x1000, 259, 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p  # a HANDLE truncates as the default c_int
+    kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # Access denied means it exists and is not ours: the same answer PermissionError
+        # gives on POSIX. Any other error means there is no such process.
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True  # it exists; we just could not read its exit code
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_alive(pid: int) -> bool:
+    if os.name != "posix":
+        return _win_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -1649,6 +1724,68 @@ QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S = "CI_MIRROR_QUEUE_REFRESH_S", 60.0
 # another session's release, and only that session (or Phill) may stop it.
 WARN_MIN_ENV, DEFAULT_WARN_MIN = "CI_MIRROR_WARN_MIN", 60.0
 _held_lock = None
+# Windows has no flock. `msvcrt.locking` gives the two properties the queue actually needs:
+# one holder at a time, and the kernel drops the lock when that holder dies however it dies,
+# TerminateProcess included -- so a ticket whose lock can be taken still means an owner that
+# is gone. Its locks are per handle, like flock's, so the probe on another waiter's ticket
+# means the same thing on both.
+#
+# The locked byte sits far past any ticket's content on purpose. Windows file locks are
+# MANDATORY, not advisory: a reader gets ERROR_LOCK_VIOLATION on a locked region, so locking
+# byte 0 would have made a live waiter's ticket unreadable and `_queue_ahead` would have
+# reported "{}" instead of the pid and repo it is there to name.
+_LOCK_BYTE = 1 << 30
+
+
+def _try_lock(handle) -> bool:
+    """Take an exclusive lock on `handle` without waiting. True if this process now holds it.
+
+    False means a live process holds it, and the queue reads that two ways: "wait" for the
+    mirror lock, and "its owner is still alive" for another waiter's ticket."""
+    if os.name == "posix":
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    pos = handle.tell()
+    handle.seek(_LOCK_BYTE)
+    try:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return True
+    except OSError:
+        return False
+    finally:
+        # The lock is on the handle, not on the position, so putting the position back
+        # leaves the lock held and the caller's next read where it expected to be.
+        handle.seek(pos)
+
+
+def _try_lock_shared(handle) -> bool:
+    """`_try_lock`, but taking a shared lock where the platform has one: used only to ask
+    whether a ticket's owner is still alive, never to exclude anyone.
+
+    Windows has no shared mode -- its `LK_RLCK` is documented as the same call as
+    `LK_LOCK` -- so there an exclusive try answers the same question. On POSIX this stays
+    byte-for-byte the `LOCK_SH | LOCK_NB` the queue has always used."""
+    if os.name == "posix":
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    return _try_lock(handle)
+
+
+def _lock(handle) -> None:
+    """Take an exclusive lock on `handle`, waiting for as long as it takes. Only the queue's
+    own short critical sections wait here. The mirror lock itself never does: a waiter has to
+    stay able to report where it stands and who it is waiting for."""
+    if os.name == "posix":
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return
+    while not _try_lock(handle):
+        time.sleep(0.05)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -1684,7 +1821,7 @@ def _join_queue(repo: str):
     queue = _queue_dir()
     queue.mkdir(parents=True, exist_ok=True)
     with open(STATE / ".queue.lock", "a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        _lock(guard)
         seq_file = STATE / ".queue.seq"
         try:
             seq = int(seq_file.read_text().strip() or 0)
@@ -1699,7 +1836,7 @@ def _join_queue(repo: str):
         seq_file.write_text(f"{seq}\n")
         path = queue / f"{seq:012d}-{os.getpid()}.json"
         ticket = open(path, "w")
-        fcntl.flock(ticket, fcntl.LOCK_EX)
+        _lock(ticket)
         ticket.write(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
                                  "since": time.time()}))
         ticket.flush()
@@ -1710,16 +1847,14 @@ def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
     """(live tickets ahead of mine, live tickets in all), removing the tickets of the dead."""
     ahead, total, passed = [], 0, False
     with open(STATE / ".queue.lock", "a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        _lock(guard)
         for p in sorted(_queue_dir().glob("*.json")):
             if p == mine:
                 passed, total = True, total + 1
                 continue
             try:
                 with open(p) as other:
-                    try:
-                        fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                    except BlockingIOError:
+                    if not _try_lock_shared(other):
                         total += 1
                         if not passed:
                             try:
@@ -1727,21 +1862,25 @@ def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
                             except ValueError:
                                 ahead.append({})
                         continue
-                    p.unlink(missing_ok=True)  # its owner is gone
+                # Outside the `with`, so the handle is closed first: Windows refuses to
+                # delete a file this process still holds open. On POSIX the order makes no
+                # difference, and either way this still runs under the queue guard.
+                p.unlink(missing_ok=True)  # its owner is gone
             except FileNotFoundError:
                 continue
     return ahead, total
 
 
 def _live_holder() -> dict | None:
+    # Through _pid_alive, not os.kill directly: on Windows a pid that is gone raises an
+    # OSError neither branch below caught (see _win_pid_alive). _pid_alive keeps the old
+    # answers -- a process we may not signal counts as alive, as PermissionError did.
     try:
         holder = json.loads(_holder_file().read_text())
-        os.kill(int(holder["pid"]), 0)
-    except PermissionError:
-        return holder
+        alive = _pid_alive(int(holder["pid"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return holder
+    return holder if alive else None
 
 
 def _report_wait(position: int, total: int, waited: float, bound_min: float,
@@ -1791,9 +1930,7 @@ def acquire_mirror_lock(repo: str):
     # The marker only matters when the lock is busy: a stray CI_MIRROR_NESTED=1 in an
     # operator's shell still takes a free lock, so it cannot bypass serialisation.
     if os.environ.get("CI_MIRROR_NESTED") == "1":
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not _try_lock(lock):
             print("ci_mirror: nested inside a running mirror; not waiting for its lock", flush=True)
             _held_lock = lock
             return lock
@@ -1808,12 +1945,8 @@ def acquire_mirror_lock(repo: str):
         start, last = time.time(), None
         while True:
             ahead, total = _queue_ahead(path)
-            if not ahead:  # first in line: only now may this run take the lock
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    pass
+            if not ahead and _try_lock(lock):  # first in line: only now may it take the lock
+                break
             now = time.time()
             if last is None or now - last >= refresh:
                 _report_wait(len(ahead) + 1, total, now - start, bound, ahead[0] if ahead else None)
@@ -1823,8 +1956,12 @@ def acquire_mirror_lock(repo: str):
             print(f"ci_mirror: took the mirror lock after waiting {_span(time.time() - start)}",
                   file=sys.stderr, flush=True)
     finally:
-        path.unlink(missing_ok=True)
+        # Close first, then unlink: Windows refuses to delete a file this process still
+        # holds open (WinError 32, hit on 02/11/2026 the first time this ran there). On
+        # POSIX the two orders are equivalent -- in the gap the ticket is unlocked, so a
+        # prober that reads it as dead removes it, which is what this line was about to do.
         ticket.close()
+        path.unlink(missing_ok=True)
     _record_holder(repo)
     _held_lock = lock
     return lock

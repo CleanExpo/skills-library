@@ -10,7 +10,6 @@ whichever woken waiter wins the race.
 Every test here uses a throwaway HOME. The real lock under ~/.local/state is shared with
 other sessions' live runs and must never be touched by a test.
 """
-import fcntl
 import io
 import json
 import os
@@ -25,6 +24,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import ci_mirror as m  # noqa: E402  (HelpDoesNotWaitTests holds the lock through m._lock)
 
 # One participant: waits for its "go" file, takes the lock through the real code, logs the
 # moment it holds it, then keeps it until `release` exists or `hold` seconds pass.
@@ -124,7 +124,12 @@ class HelpDoesNotWaitTests(unittest.TestCase):
         home = _home(self)
         held = open(_state(home) / ".mirror.lock", "w")
         self.addCleanup(held.close)
-        fcntl.flock(held, fcntl.LOCK_EX)
+        # Through the module's own lock, not flock directly: `import fcntl` here was the
+        # last of the 8 collection errors that kept this whole suite from running on
+        # Windows. What this test is about is `--help` not waiting; that the lock excludes
+        # anyone at all is proven separately, and `_lock` is the only thing a real mirror
+        # takes, so holding it this way is what a second run looks like on both platforms.
+        m._lock(held)
         for flag in ("--help", "-h"):
             with self.subTest(flag=flag):
                 try:

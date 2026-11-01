@@ -19,8 +19,13 @@ D="$HOME/.claude/skills/done-harness/scripts/donectl.py"
 python3 "$D" status                    # preflight: contract and evidence state
 python3 "$D" selftest                  # required once per session; failure = ENFORCEMENT_UNPROVEN
 python3 "$D" start "<what done means>" # open a work item (DRAFT); `revise` supersedes a LOCKED one
-# add criteria (id, statement, recipe = shell command whose exit code is the evidence,
-# optional timeout) to the contract.json path it prints, then:
+# add criteria (id, text, recipe = shell command whose exit code is the evidence,
+# optional timeout). Use donectl, not Write/Edit: headless sessions may not write
+# under .claude/, and the gate admits donectl's own Bash call. One per criterion:
+python3 "$D" criteria put --id C1 --text "<what must be true>" --recipe "<shell cmd>"
+# or all at once from a JSON file ({"criteria": [...]} or a bare list):
+python3 "$D" contract set --from /tmp/criteria.json
+# then:
 python3 "$D" lock                      # freeze the finish line at this revision
 python3 "$D" verify                    # run every recipe and bind results to HEAD
 python3 "$D" explain                   # plain-language account of the contract

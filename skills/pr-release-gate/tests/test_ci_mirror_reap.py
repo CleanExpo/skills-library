@@ -60,6 +60,18 @@ class _InterruptOnAppend(list):
         super().append(pid)
 
 
+# Skipped on win32, not repaired there, because every mechanism this file uses is POSIX
+# and the Windows equivalent is a different one. `os.kill(os.getpid(), SIGINT)` does not
+# raise KeyboardInterrupt on Windows -- it terminates the process with exit 2 -- so this
+# file killed its own pytest runner and the whole suite ended with no summary at all
+# (02/11/2026, founder's PC). `_alive()` needs `os.kill(pid, 0)` and `ps`, neither of
+# which answers there either. Windows containment is a Job Object, and
+# test_ci_mirror_win_containment.py proves the same behaviour through that path, planted
+# escape and negative control included, so this skip loses the mechanism and not the
+# coverage.
+@unittest.skipIf(sys.platform == "win32",
+                 "POSIX process groups and a self-SIGINT; the Windows path is covered by "
+                 "test_ci_mirror_win_containment.py")
 class ReapJobProcessesTests(unittest.TestCase):
     def test_an_interrupt_while_recording_the_group_still_reaps_it(self):
         from unittest import mock

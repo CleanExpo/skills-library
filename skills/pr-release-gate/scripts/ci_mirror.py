@@ -239,18 +239,37 @@ def scratch_dir(prefix: str, root: str | None = None) -> str:
     return path
 
 
+# The signals that must end a run the way Ctrl-C does, by the names the platform defines.
+# SIGHUP does not exist on Windows, and the hardcoded POSIX tuple that used to live in
+# `install_signal_handlers` took the whole run down before it started: `AttributeError:
+# module 'signal' has no attribute 'SIGHUP'` raised from main() on the founder's PC
+# (02/11/2026), which is why no release receipt could be issued from that machine at all.
+# Windows delivers SIGBREAK (Ctrl-Break); SIGINT keeps its own KeyboardInterrupt. SIGTERM
+# exists on Windows but is never DELIVERED there -- it can only be raised in-process -- so
+# it is registered for completeness and nothing depends on it arriving.
+_CLEANUP_SIGNAL_NAMES = ("SIGTERM", "SIGHUP", "SIGBREAK")
+
+
+def cleanup_signals() -> tuple:
+    """The members of _CLEANUP_SIGNAL_NAMES this platform defines, in that order.
+    POSIX: (SIGTERM, SIGHUP), exactly the pair this file has always used.
+    Windows: (SIGTERM, SIGBREAK)."""
+    return tuple(getattr(signal, name) for name in _CLEANUP_SIGNAL_NAMES
+                 if hasattr(signal, name))
+
+
 def _block_cleanup_signals():
     """Block the signals that would end the run, so one cannot land between creating a
     scratch dir and recording it -- which leaves a dir nothing knows to remove.
 
-    Windows has neither `pthread_sigmask` nor SIGHUP, so there this returns None and the
-    window stays open. That is the lesser problem: nothing on Windows reaches the run path
-    at all yet (`install_signal_handlers` needs SIGHUP), and a wrong-platform AttributeError
-    here would take the whole import-level test suite down for the second time."""
+    Windows has no `pthread_sigmask`, so there this returns None and the window stays
+    open: a Ctrl-Break arriving inside those few instructions can still leave a scratch
+    dir nothing knows to remove, and `sweep_stale()` reclaims it on the next run. The set
+    comes from `cleanup_signals()`, never a hardcoded POSIX tuple."""
     if not hasattr(signal, "pthread_sigmask"):
         return None
     return signal.pthread_sigmask(signal.SIG_BLOCK,
-                                  {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+                                  {signal.SIGINT, *cleanup_signals()})
 
 
 def _restore_signals(held) -> None:
@@ -460,12 +479,12 @@ def sweep_at_start() -> None:
 
 
 def install_signal_handlers() -> dict:
-    """SIGTERM and SIGHUP end the run the way Ctrl-C does, as KeyboardInterrupt, so every
-    `finally` runs: step groups reaped, scratch removed. By default both kill the process
+    """The cleanup signals end the run the way Ctrl-C does, as KeyboardInterrupt, so every
+    `finally` runs: step groups reaped, scratch removed. By default they kill the process
     with no cleanup at all. A repeat is swallowed so it cannot cut that cleanup short (by
     a handler, not SIG_IGN, which a process spawned during cleanup would inherit).
     Returns the handlers it replaced."""
-    sigs = (signal.SIGTERM, signal.SIGHUP)
+    sigs = cleanup_signals()
 
     def stop(signum, _frame):
         for s in sigs:
@@ -1304,38 +1323,13 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     else:
         cmd = (UNSPECIFIED_SHELL if shell is None else DEFAULT_SHELL) + [fh.name]
     try:
-        # Own process group, so whatever the step backgrounds (`npm run dev &`) can be
-        # reaped when the job ends. On GitHub each job's machine is discarded; here the
-        # next job shares this one (CCW-CRM 06/10/2026: security's dev server outlived
-        # its job and Next refused to start smoke-erp's in the same folder).
-        # SIGINT/SIGTERM/SIGHUP (all three end the run, install_signal_handlers) are held
-        # from launch until the group is recorded, so an interrupt cannot land in between
-        # and leave a group nobody reaps (review of 81956f31: SIGHUP was not held); the
-        # child gets the original mask back before exec. It also gets SIGINT at its
-        # default, as a runner step does: a mirror launched with `nohup ... &` inherits SIGINT ignored, which
-        # survives exec, and a step's own Ctrl-C tests then fail (Pi-Dev-Ops, 22/10/2026).
-        held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
-
-        def child_signals() -> None:
-            signal.signal(signal.SIGINT, signal.SIG_DFL)
-            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
-            signal.pthread_sigmask(signal.SIG_SETMASK, held)
-
-        try:
-            child = subprocess.Popen(
-                cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, start_new_session=True, preexec_fn=child_signals)
-            ctx.step_groups.append(child.pid)
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        child = spawn_contained(cmd, cwd, env, ctx.step_groups)
         try:
             out, err = child.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            # The whole group, so no backgrounded child keeps the pipes open; then
+            # The whole container, so no backgrounded child keeps the pipes open; then
             # wait() without draining them, as subprocess.run did.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
+            if not kill_contained(child.pid, hard=True):
                 child.kill()
             child.wait()
             return "FAIL", f"timed out after {timeout_s}s"
@@ -1557,7 +1551,186 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
         drop_copy(ctx.browser_copy)
 
 
+# ---- step containment -------------------------------------------------------------
+# Each step runs inside its own container, so whatever it backgrounds (`npm run dev &`)
+# can be reaped when the job ends. On GitHub each job's machine is discarded; here the
+# next job shares this one (CCW-CRM 06/10/2026: security's dev server outlived its job
+# and Next refused to start smoke-erp's in the same folder).
+#
+# POSIX: a new session, so the child's pid IS its process-group id and killpg reaches
+# every descendant.
+#
+# Windows has nothing of that shape. CREATE_NEW_PROCESS_GROUP only changes where Ctrl-C
+# and Ctrl-Break are delivered, and `taskkill /T` walks parent-child links, so anything
+# whose parent has already exited escapes it. The only containment that holds a whole
+# tree there is a Job Object: a process in a job cannot leave it, every process it
+# creates joins it, and TerminateJobObject ends all of them at once whatever their
+# parentage. That is the ownership RestoreAssist's lane gate names when it refuses win32
+# "without Job Object ownership".
+#
+# RESIDUAL RACE, stated rather than hidden. The job is assigned immediately after
+# CreateProcess returns, not before: Popen does not expose the child's thread handle, so
+# CREATE_SUSPENDED cannot be resumed without reimplementing the spawn. A grandchild
+# started in the microseconds before assignment would be outside the job. The child is a
+# shell that has not finished loading in that window, so this has never been observed --
+# but it is a hole, not a proof.
+#
+# FAIL CLOSED. Every Win32 call here is checked, and a failure raises Unrunnable, which
+# run_steps records as a step FAIL with the reason. A step that cannot be contained is
+# never run uncontained and never reported as a pass.
+_WIN_JOBS: dict[int, int] = {}  # Windows only: child pid -> job object HANDLE
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    _JOB_EXTENDED_LIMIT_INFORMATION = 9
+    _JOB_BASIC_ACCOUNTING_INFORMATION = 1
+    _JOB_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    class _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+        _fields_ = [("TotalUserTime", ctypes.c_int64),
+                    ("TotalKernelTime", ctypes.c_int64),
+                    ("ThisPeriodTotalUserTime", ctypes.c_int64),
+                    ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                    ("TotalPageFaultCount", wintypes.DWORD),
+                    ("TotalProcesses", wintypes.DWORD),
+                    ("ActiveProcesses", wintypes.DWORD),
+                    ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+    def _win_fail(call: str) -> None:
+        raise Unrunnable(f"{call} failed on this Windows host "
+                         f"(GetLastError {ctypes.get_last_error()}); a step that cannot "
+                         "be contained in a Job Object is not run uncontained")
+
+    def _win_new_job() -> int:
+        """A job that kills everything left in it when the last handle closes, so a
+        crashed mirror cannot leak a step's dev server either."""
+        job = _k32.CreateJobObjectW(None, None)
+        if not job:
+            _win_fail("CreateJobObjectW")
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = _JOB_LIMIT_KILL_ON_JOB_CLOSE
+        if not _k32.SetInformationJobObject(job, _JOB_EXTENDED_LIMIT_INFORMATION,
+                                            ctypes.byref(info), ctypes.sizeof(info)):
+            _k32.CloseHandle(job)
+            _win_fail("SetInformationJobObject")
+        return job
+
+    def _win_assign(job: int, handle: int) -> None:
+        if not _k32.AssignProcessToJobObject(job, handle):
+            _k32.CloseHandle(job)
+            _win_fail("AssignProcessToJobObject")
+
+    def _win_active(job: int) -> int:
+        acct = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        if not _k32.QueryInformationJobObject(job, _JOB_BASIC_ACCOUNTING_INFORMATION,
+                                              ctypes.byref(acct), ctypes.sizeof(acct), None):
+            # A refused query is not an answer. Reported as still alive, which makes the
+            # job FAIL rather than quietly passing over processes it could not see.
+            return 1
+        return int(acct.ActiveProcesses)
+
+
+def spawn_contained(cmd, cwd, env, step_groups: list[int]):
+    """Start `cmd` inside its own container and record it in `step_groups` before this
+    returns, so no interrupt can leave a container nobody reaps."""
+    if os.name == "nt":
+        job = _win_new_job()
+        try:
+            child = subprocess.Popen(
+                cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        except BaseException:
+            _k32.CloseHandle(job)
+            raise
+        try:
+            _win_assign(job, int(child._handle))
+        except BaseException:
+            # The child is already running; "never run uncontained" means it does not keep
+            # running either.
+            child.kill()
+            child.wait()
+            raise
+        _WIN_JOBS[child.pid] = job
+        step_groups.append(child.pid)
+        return child
+
+    # SIGINT and every cleanup signal (on POSIX SIGTERM and SIGHUP; all three end the run,
+    # install_signal_handlers) are held from launch until the group is recorded, so an
+    # interrupt cannot land in between and leave a group nobody reaps (review of 81956f31:
+    # SIGHUP was not held); the child gets the original mask back before exec. It also gets
+    # SIGINT at its default, as a runner step does: a mirror launched with `nohup ... &`
+    # inherits SIGINT ignored, which survives exec, and a step's own Ctrl-C tests then fail
+    # (Pi-Dev-Ops, 22/10/2026).
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, *cleanup_signals()})
+
+    def child_signals() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+    try:
+        child = subprocess.Popen(
+            cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True, preexec_fn=child_signals)
+        step_groups.append(child.pid)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+    return child
+
+
+def kill_contained(pgid: int, hard: bool) -> bool:
+    """End a recorded container. POSIX: SIGTERM, or SIGKILL when `hard`. Windows: a Job
+    Object has one ending, so the soft pass and the hard pass are the same call. Returns
+    False when the kill could not be delivered, so the caller can fall back to the child
+    alone -- a refused signal never counts as success."""
+    if os.name == "nt":
+        job = _WIN_JOBS.get(pgid)
+        if job is None:
+            return False
+        if not _k32.TerminateJobObject(job, 1):
+            print(f"ci_mirror: TerminateJobObject failed for pid {pgid} "
+                  f"(GetLastError {ctypes.get_last_error()})", file=sys.stderr)
+            return False
+        return True
+    try:
+        os.killpg(pgid, signal.SIGKILL if hard else signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
 def _group_alive(pgid: int) -> bool:
+    if os.name == "nt":
+        job = _WIN_JOBS.get(pgid)
+        return False if job is None else _win_active(job) > 0
     try:  # collect our own exited step shell, so a zombie leader does not read as alive
         os.waitpid(pgid, os.WNOHANG)
     except ChildProcessError:
@@ -1585,17 +1758,20 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     after `grace_s`. Only groups this mirror created are touched. Returns the groups
     still alive afterwards; a signal that was refused does not count as success."""
     for pgid in pgids:
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
+        kill_contained(pgid, hard=False)
     live = _still_alive(list(pgids), grace_s)
     for pgid in live:
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        kill_contained(pgid, hard=True)
     left = _still_alive(live, 2.0)
+    if os.name == "nt":
+        # Close the job of every container that is gone. A job whose processes outlived
+        # the kill keeps its handle open on purpose: KILL_ON_JOB_CLOSE then ends them
+        # when this mirror exits, and `left` still reports them honestly as not stopped.
+        for pgid in list(pgids):
+            if pgid not in left:
+                job = _WIN_JOBS.pop(pgid, None)
+                if job is not None:
+                    _k32.CloseHandle(job)
     pgids.clear()
     return left
 

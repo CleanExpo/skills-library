@@ -177,6 +177,7 @@
     "meta-curator": "pi-dev-ops",
     "mobbin-ui-patterns": "library",
     "model-router": "library",
+    "multi-model-pipeline": "library",
     "new-feature": "library",
     "next": "library",
     "nextjs-image-seo": "library",

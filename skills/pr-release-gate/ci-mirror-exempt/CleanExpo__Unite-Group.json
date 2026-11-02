@@ -79,6 +79,13 @@
       "job": "swarm",
       "step": "*",
       "reason": "Needs the OPENROUTER_API_KEY repository secret and vars.SWARM_REVIEW_ENABLED (unset, so on GitHub it reports 'did not run'). A metered model review cannot be mirrored locally. KNOWN GAP."
+    },
+    {
+      "workflow": "cards-visual-gate.yml",
+      "job": "visual-gate",
+      "step": "*",
+      "reason": "Runs inside the mcr.microsoft.com/playwright container, which the local mirror cannot run. On GitHub its first step checks whether the change touches the /cards/order paths and skips itself otherwise. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     }
   ]
 }

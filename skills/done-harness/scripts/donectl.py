@@ -1134,6 +1134,19 @@ def _run(cmd, cwd=None, timeout=900):
             os.path.join(root, "System32", "WindowsPowerShell", "v1.0"),
         ))
         env["COMSPEC"] = os.path.join(root, "System32", "cmd.exe")
+        # AND THE VERIFIER WROTE INTO THE REPOSITORY IT WAS JUDGING. Found 02/11/2026 on
+        # Unite-Group work w_e660be3fd416: a criterion recipe running npm left a directory
+        # literally named "%SystemDrive%" in the worktree, holding the shell's own cache
+        # under ProgramData\Microsoft\Windows\Caches. The name is the diagnosis -- a
+        # component held %SystemDrive%\ProgramData from the registry and could not expand
+        # it, because SYSTEMDRIVE was not in the environment, so it created the unexpanded
+        # name relative to cwd. That dirtied the tree, and verify refuses on a dirty tree
+        # and runs nothing: the gate was failing its own work for dirt the gate made.
+        # Measured both ways before this line was written -- of the seven recipes only the
+        # npm one did it, 9 files without SYSTEMDRIVE and none with it.
+        # Derived from root rather than taken from the caller, so no new caller-controlled
+        # value enters the environment: root is already the allowlisted one above.
+        env["SYSTEMDRIVE"] = os.path.splitdrive(root)[0] or "C:"
         # AND THE 05/09/2026 FALSE NEGATIVE, ONE PLATFORM OVER. Found 17/10/2026 on
         # Synthex work w_700ccb6f54bf: the list above is System32, the Windows directory,
         # Wbem and WindowsPowerShell and nothing else, so a recipe written as `node ...`

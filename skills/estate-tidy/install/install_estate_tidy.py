@@ -24,7 +24,18 @@ HERE = Path(__file__).resolve().parent.parent
 # The schedule always points at the synced Library copy, whichever checkout runs the installer.
 _CANON = [Path.home() / ".claude/skills/estate-tidy/estate_tidy.py",
           Path("/home/cloudroom-agent/.claude/skills/estate-tidy/estate_tidy.py")]
-SCRIPT = next((p for p in _CANON if p.exists()), HERE / "estate_tidy.py")
+
+
+def _usable(p: Path) -> bool:
+    """A canonical copy in another user's locked home (mode 700) is not one this user can
+    run. Path.exists() raises PermissionError there instead of answering (PC WSL, 04/11/2026)."""
+    try:
+        return p.exists()
+    except OSError:
+        return False
+
+
+SCRIPT = next((p for p in _CANON if _usable(p)), HERE / "estate_tidy.py")
 LABEL = "com.unite.estate-tidy"
 RELAY = "com.unite.estate-tidy-relay"
 SSD = "/Volumes/Mini Mini 2T Storage"

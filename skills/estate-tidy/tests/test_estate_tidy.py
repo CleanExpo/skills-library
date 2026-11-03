@@ -229,6 +229,27 @@ class InstallerWrite(unittest.TestCase):
             self.assertFalse(inst.write_if_changed(p, v2, False, changed, self.OWN))
 
 
+class InstallerOnAHostWithALockedHome(unittest.TestCase):
+    """04/11/2026: on the PC's WSL, /home/cloudroom-agent exists but is mode 700, so
+    Path.exists() on the canonical path raised PermissionError and the installer could not
+    even be imported. A path this user cannot read is a path this user cannot use."""
+
+    def test_an_unreadable_canonical_path_is_skipped_not_raised(self):
+        real_exists = Path.exists
+
+        def locked(self, *a, **k):
+            if str(self).startswith("/home/cloudroom-agent"):
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_exists(self, *a, **k)
+
+        Path.exists = locked
+        try:
+            mod = load("install_estate_tidy_locked", HERE / "install" / "install_estate_tidy.py")
+        finally:
+            Path.exists = real_exists
+        self.assertFalse(str(mod.SCRIPT).startswith("/home/cloudroom-agent"))
+
+
 class InFileSelftest(unittest.TestCase):
     def test_selftest_passes(self):
         r = subprocess.run([sys.executable, str(HERE / "estate_tidy.py"), "--selftest"],

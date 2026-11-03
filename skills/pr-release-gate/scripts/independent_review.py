@@ -274,6 +274,14 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
                        f"head={d.get('head_sha')!r}")
     if str(d.get("reviewer_agent", "")).strip().lower() == "claude":
         return False, "reviewer_agent is claude — that is not an independent review"
+    # THE REPORT MUST NAME THE LANE THAT RAN. Every caller passes the lane it ran, and the
+    # receipt records reviewer_agent as the independent reviewer, so a codex run that wrote
+    # "cursor" was recorded under the wrong reviewer (codex review of 9b0a7ec9, P1).
+    # "<lane>/<model>" names the same lane; "codexish" does not.
+    agent, lane = str(d.get("reviewer_agent", "")).strip().lower(), reviewer.strip().lower()
+    if agent != lane and not agent.startswith(lane + "/"):
+        return False, (f"reviewer_agent {d.get('reviewer_agent')!r} is not the lane that ran "
+                       f"({reviewer!r})")
     if d.get("verdict") not in ("PASS", "FAIL"):
         return False, f"verdict must be PASS or FAIL, got {d.get('verdict')!r}"
     if d["verdict"] == "PASS":

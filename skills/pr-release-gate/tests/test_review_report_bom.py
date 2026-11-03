@@ -81,6 +81,37 @@ class RunnerReadsABomReportTests(unittest.TestCase):
         self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["verdict"], "PASS")
 
 
+class ReportNamesTheLaneThatRanTests(unittest.TestCase):
+    """Codex review of 9b0a7ec9 (P1): validate_report never compared reviewer_agent with the
+    lane that ran, so the codex lane accepted a report claiming to be cursor, and the receipt
+    recorded the wrong independent reviewer. The runner names the lane; the report must agree."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def _validate(self, report: dict, lane: str, bom: bool):
+        path = _write(self.dir / "report.json", report, bom)
+        return runner.validate_report(path, BASE, HEAD, lane)
+
+    def test_a_report_naming_another_lane_is_refused_with_or_without_a_bom(self):
+        for bom in (False, True):
+            with self.subTest(bom=bom):
+                ok, why = self._validate(_pass_report(reviewer_agent="cursor"), "codex", bom)
+                self.assertFalse(ok)
+                self.assertIn("lane that ran", why)
+
+    def test_the_lane_name_alone_or_with_its_model_is_accepted(self):
+        for agent in ("codex", "Codex", "codex/gpt-5.5"):
+            with self.subTest(agent=agent):
+                ok, why = self._validate(_pass_report(reviewer_agent=agent), "codex", bom=True)
+                self.assertTrue(ok, why)
+
+    def test_a_lane_name_used_as_a_prefix_of_another_name_is_refused(self):
+        ok, why = self._validate(_pass_report(reviewer_agent="codexish"), "codex", bom=False)
+        self.assertFalse(ok)
+        self.assertIn("lane that ran", why)
+
+
 class GateLoadsABomReportTests(unittest.TestCase):
     """load_review reads the runner's output byte for byte, BOM included."""
 

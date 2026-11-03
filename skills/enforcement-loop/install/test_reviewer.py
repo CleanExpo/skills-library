@@ -87,6 +87,44 @@ def t4_timeout(tmp: Path) -> None:
     assert v.get("_error") == "timeout", f"T4 wrong error class: {v}"
 
 
+def t10_stdin_is_not_a_pipe(tmp: Path) -> None:
+    """The prompt must reach `claude` through a file, never a pipe.
+
+    A pipe write blocks once the buffer is full, and subprocess's timeout
+    cannot interrupt a blocked write. When macOS runs low on pipe memory it
+    shrinks every new pipe to 512 bytes (seen 03/11/2026: a leaking app held
+    2,595 pipes), so a ~1.5 KB prompt into a child that never reads hung the
+    reviewer for the child's whole lifetime instead of `--timeout`. This
+    stub reports what kind of stdin it got; only a regular file passes.
+    """
+    env = _stub_claude(
+        tmp,
+        "import os, stat, sys\n"
+        "kind = 'file' if stat.S_ISREG(os.fstat(0).st_mode) else 'other'\n"
+        "data = sys.stdin.read()\n"
+        "ok = kind == 'file' and 'CANDIDATE DRAFT' in data\n"
+        "print('{\"reviewer\":\"qa-lead\",\"verdict\":\"%s\",\"confidence\":\"high\",\"reason\":\"stdin=%s\"}'"
+        " % ('PASS' if ok else 'NO', kind))\n")
+    v = _run(env)
+    assert v["verdict"] == "PASS", f"T10: prompt not delivered as a readable file on stdin: {v}"
+
+
+def t11_timeout_with_full_draft(tmp: Path) -> None:
+    """A hung reviewer on a maximum-size draft still returns within --timeout.
+
+    The draft is cut to 30,000 chars, so the prompt is ~31 KB: larger than a
+    default 16 KB pipe. Wall time is the assertion, not just the verdict:
+    a timeout that fires after the child exits on its own is no timeout.
+    """
+    import time
+    env = _stub_claude(tmp, "import time; time.sleep(30)")
+    started = time.monotonic()
+    v = _run(env, draft="x" * 40000, timeout="1")
+    elapsed = time.monotonic() - started
+    assert v.get("_error") == "timeout", f"T11 wrong error class: {v}"
+    assert elapsed < 10, f"T11: --timeout 1 took {elapsed:.1f}s; the timeout did not bound the call"
+
+
 def t5_binary_missing(tmp: Path) -> None:
     """`claude` not installed -> NO. A fresh machine must not fail open."""
     binn = tmp / "empty"
@@ -146,7 +184,8 @@ def t9_empty_draft_skips(tmp: Path) -> None:
 
 TESTS = (t1_non_json_output, t2_malformed_json, t3_invalid_verdict, t4_timeout,
          t5_binary_missing, t6_unknown_role, t7_valid_pass_passes,
-         t8_json_amid_prose, t9_empty_draft_skips)
+         t8_json_amid_prose, t9_empty_draft_skips, t10_stdin_is_not_a_pipe,
+         t11_timeout_with_full_draft)
 
 
 def main() -> int:

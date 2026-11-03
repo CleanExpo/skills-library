@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 REVIEWER_PROMPTS = {
@@ -89,13 +90,22 @@ def review(role: str, draft: str, timeout_s: int = 60) -> dict:
                 "reason": f"unknown role {role}", "_error": "unknown-role"}
 
     prompt = REVIEWER_PROMPTS[role] + "\n\n--- CANDIDATE DRAFT ---\n\n" + draft[:30000] + "\n\n--- END DRAFT ---"
+    # The prompt goes in through a temp file, never a stdin pipe. A pipe write
+    # blocks once the buffer is full and subprocess's timeout cannot interrupt
+    # it; when macOS is short of pipe memory every new pipe is 512 bytes, so a
+    # child that never reads hung this call for its whole lifetime instead of
+    # timeout_s (03/11/2026, t4/t10/t11).
     try:
-        result = subprocess.run(
-            ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001"],
-            input=prompt, capture_output=True, text=True,
-            timeout=timeout_s,
-            env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1"},
-        )
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as prompt_file:
+            prompt_file.write(prompt)
+            prompt_file.flush()
+            prompt_file.seek(0)
+            result = subprocess.run(
+                ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001"],
+                stdin=prompt_file, capture_output=True, text=True,
+                timeout=timeout_s,
+                env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1"},
+            )
     except subprocess.TimeoutExpired:
         return {"reviewer": role, "verdict": "NO", "confidence": "low",
                 "reason": f"reviewer timeout after {timeout_s}s", "_error": "timeout"}

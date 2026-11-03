@@ -4,12 +4,17 @@ Two review rounds were lost to the brief: one named an --out path it never gave,
 still carried round 1's base at the top, which both reviewers copied, so the runner rejected
 both reports. The runner now appends the facts last, where they override the brief.
 """
+import contextlib
+import io
+import json
 import os
+import subprocess
 import stat
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -346,10 +351,16 @@ class MutantRecordTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         brief = root / "brief.md"
         brief.write_text("review")
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(root), "-c", "user.name=Review Test",
+                        "-c", "user.email=review@example.invalid", "commit",
+                        "--allow-empty", "-qm", "review fixture"], check=True)
+        commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"],
+                                         text=True).strip()
         old_lanes, old_argv = runner.LANES, sys.argv
         runner.LANES = [("cursor", bad_lane), ("gemini", next_lane)]
-        sys.argv = ["independent_review.py", "--brief", str(brief), "--base", BASE,
-                    "--head", HEAD, "--repo", str(root), "--out", str(root / "r.json")]
+        sys.argv = ["independent_review.py", "--brief", str(brief), "--base", commit,
+                    "--head", commit, "--repo", str(root), "--out", str(root / "r.json")]
         try:
             rc = runner.main()
         finally:
@@ -362,6 +373,74 @@ class MutantRecordTests(unittest.TestCase):
         name itself `cursor` (setdefault kept whatever the model wrote)."""
         source = (SCRIPTS / "independent_review.py").read_text()
         self.assertNotIn('setdefault("reviewer_agent"', source)
+
+
+
+class CommitShaTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.work = self.root / "repo"
+        self.work.mkdir()
+        self.git("init", "-q")
+        self.git("-c", "user.name=Review Test", "-c", "user.email=review@example.invalid",
+                 "commit", "--allow-empty", "-qm", "base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("-c", "user.name=Review Test", "-c", "user.email=review@example.invalid",
+                 "commit", "--allow-empty", "-qm", "head")
+        self.head = self.git("rev-parse", "HEAD")
+        self.brief = self.root / "brief.md"
+        self.brief.write_text("Review this diff.")
+        self.out = self.root / "report.json"
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(self.work), *args], text=True).strip()
+
+    def run_main(self, base, head):
+        def lane(brief, workdir, out, resolved_base, resolved_head):
+            out.write_text(json.dumps({"base_sha": resolved_base, "head_sha": resolved_head}))
+            return True, "stub report"
+
+        argv = ["independent_review.py", "--brief", str(self.brief),
+                "--repo", str(self.work), "--base", base, "--head", head,
+                "--out", str(self.out)]
+        stderr = io.StringIO()
+        with patch.object(sys, "argv", argv), \
+                patch.object(runner, "SCOPE_PATHS", []), \
+                patch.object(runner, "LANES", [("stub", Mock(side_effect=lane))]) as lanes, \
+                contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                code = runner.main()
+            except SystemExit as exc:
+                code = exc.code
+        return code, stderr.getvalue(), lanes[0][1]
+
+    def test_abbreviated_shas_are_full_in_report(self):
+        code, _, lane = self.run_main(self.base[:8], self.head[:8])
+        self.assertEqual(code, 0)
+        lane.assert_called_once()
+        self.assertEqual(json.loads(self.out.read_text()),
+                         {"base_sha": self.base, "head_sha": self.head})
+
+    def test_unknown_sha_exits_before_lane(self):
+        for flag in ("--base", "--head"):
+            with self.subTest(flag=flag):
+                base, head = ("1234abcd", self.head) if flag == "--base" else (self.base, "1234abcd")
+                code, error, lane = self.run_main(base, head)
+                self.assertEqual(code, 2)
+                self.assertIn(f"{flag} 1234abcd does not name exactly one commit in {self.work}; "
+                              "pass the full 40-character SHA", error)
+                lane.assert_not_called()
+                self.assertFalse(self.out.exists())
+
+    def test_full_shas_pass_through_unchanged(self):
+        code, _, lane = self.run_main(self.base, self.head)
+        self.assertEqual(code, 0)
+        lane.assert_called_once()
+        self.assertEqual(json.loads(self.out.read_text()),
+                         {"base_sha": self.base, "head_sha": self.head})
 
 
 if __name__ == "__main__":

@@ -1207,6 +1207,17 @@ def main() -> int:
             ap.error(f"unknown lane(s): {', '.join(unknown)}{hint}. "
                      f"Live lanes: {', '.join(sorted(known))}")
 
+    for flag in ("base", "head"):
+        value = getattr(args, flag)
+        resolved = subprocess.run(
+            ["git", "-C", str(workdir), "rev-parse", "--verify", "--quiet",
+             f"{value}^{{commit}}"], capture_output=True, text=True)
+        sha = resolved.stdout.strip()
+        if resolved.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", sha):
+            ap.error(f"--{flag} {value} does not name exactly one commit in {workdir}; "
+                     "pass the full 40-character SHA")
+        setattr(args, flag, sha)
+
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
     if args.lane:
         order = {n: i for i, n in enumerate(args.lane)}

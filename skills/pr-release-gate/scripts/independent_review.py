@@ -258,9 +258,14 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
                     coverage: dict | None = None) -> tuple[bool, str]:
     if not path.exists():
         return False, "no report file was written"
+    # CODEX ON WINDOWS WRITES THE REPORT WITH A UTF-8 BOM, and json.loads refuses a BOM,
+    # so a real PASS was thrown away as unreadable (Pi-Dev-Ops 49d130f6, 27/10/2026; first
+    # seen 31/08). utf-8-sig reads a BOM-less file unchanged: this widens what the gate can
+    # SEE without relaxing anything it CHECKS. load_review in pr_release_gate.py reads the
+    # same bytes and must agree.
     try:
-        d = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError) as exc:
+        d = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
         return False, f"report is not readable JSON: {exc}"
     if d.get("schema") not in (1, 2):
         return False, f"schema must be 1 or 2, got {d.get('schema')!r}"
@@ -704,8 +709,8 @@ def _collect_minimax_report(proc, workdir: Path, out: Path, base: str, head: str
         if not candidate.is_file():
             continue
         try:
-            d = json.loads(candidate.read_text())
-        except (json.JSONDecodeError, OSError):
+            d = json.loads(candidate.read_text(encoding="utf-8-sig"))  # BOM: see validate_report
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             d = None
         if isinstance(d, dict):
             # The harness is Claude Code, so the model may well call itself "claude"; the

@@ -1147,7 +1147,9 @@ def check_review_coverage(review: dict, changed: set[str]) -> list[str]:
 
 
 def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> dict:
-    review = json.loads(path.read_text())
+    # utf-8-sig: codex on Windows writes the report with a BOM, and the runner moves those
+    # bytes here unchanged. A BOM-less file reads the same (LIB-REVIEW-BOM-REGRESSED).
+    review = json.loads(path.read_text(encoding="utf-8-sig"))
     if review.get("schema") != REVIEW_SCHEMA:
         raise ValueError(
             f"review schema must be {REVIEW_SCHEMA} for a PASS (got "

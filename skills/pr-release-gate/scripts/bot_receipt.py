@@ -58,6 +58,9 @@ LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn
 # could carry anything (a new tarball host, a new package) and still look like a bump.
 JSON_LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json"}
 REGISTRY = "https://registry.npmjs.org/"
+ENTRY_FIELDS = ("version", "resolved", "integrity")
+EXACT_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+SRI_RE = re.compile(r"sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}")
 DEP_KEYS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s@#'\"]+)@([^\s#'\"]+)\s*(?:#.*)?$")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -121,10 +124,34 @@ def _tarball(entry_key, version) -> str | None:
     return f"{REGISTRY}{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
 
 
+def _entry_problem(path: str, where: str, key: str, x: dict, y: dict) -> str | None:
+    """A lockfile package entry may change only by moving to another exact registry release:
+    an exact version, that package's own registry tarball at it, and a new integrity hash.
+    Every other value in it must stay byte-identical (checked by the walk)."""
+    moved = [f for f in ENTRY_FIELDS if x.get(f) != y.get(f)]
+    if not moved:
+        return None
+    version = y.get("version")
+    if "version" not in moved:
+        return f"{path} changes {where}/{moved[0]} without a version move"
+    if not isinstance(version, str) or not EXACT_RE.fullmatch(version):
+        return f"{path} sets {where}/version to {version!r}, which is not an exact registry version"
+    if y.get("resolved") != _tarball(key, version):
+        return f"{path} sets {where}/resolved to {y.get('resolved')!r}, not that package's registry tarball"
+    integrity = y.get("integrity")
+    if not isinstance(integrity, str) or not SRI_RE.fullmatch(integrity) or integrity == x.get("integrity"):
+        return f"{path} sets {where}/integrity to {integrity!r}, which is not a new integrity hash"
+    return None
+
+
 def _lock_problem(path: str, base: str, head: str) -> str | None:
-    """None only when the two npm lockfiles hold the same packages and keys, and every changed
-    value is a `version`, an `integrity`, a `resolved` that stays on the npm registry, or a
-    plain version inside a dependency map."""
+    """None only when the two npm lockfiles hold the same packages and keys, every changed
+    package entry moves to another exact registry release (`_entry_problem`), and every other
+    changed value is a plain version inside a dependency map. Anything else is a person's call.
+
+    Three Codex rounds (04/11/2026) each found one more field that could change what is
+    installed while passing as a bump; checking every field by type replaced patching them
+    one at a time."""
     try:
         a, b = json.loads(base), json.loads(head)
     except ValueError:
@@ -134,24 +161,23 @@ def _lock_problem(path: str, base: str, head: str) -> str | None:
         if isinstance(x, dict) and isinstance(y, dict):
             if set(x) != set(y):
                 return f"{path} adds or removes {sorted(set(x) ^ set(y))[0]!r} under {where or 'the root'}"
-            if x.get("resolved") != y.get("resolved") and y.get("resolved") != _tarball(parent, y.get("version")):
-                # Still on the registry is not enough: the tarball must be this entry's own
-                # package at its new version, or a version bump can carry another package.
-                return f"{path} changes {where}/resolved to {y.get('resolved')!r}, not that package's registry tarball"
+            entry = "version" in x and parent not in DEP_KEYS + ("requires",)
+            if entry:
+                problem = _entry_problem(path, where, parent, x, y)
+                if problem:
+                    return problem
             for k in x:
+                if entry and k in ENTRY_FIELDS:
+                    continue  # judged together by _entry_problem
                 problem = walk(x[k], y[k], f"{where}/{k}", k, parent)
                 if problem:
                     return problem
             return None
         if x == y:
             return None
-        if isinstance(x, str) and isinstance(y, str):
-            if parent in ("version", "integrity"):
-                return None
-            if parent == "resolved":  # checked against the entry's name and version above
-                return None
-            if grand in DEP_KEYS + ("requires",) and VERSION_RE.fullmatch(y):
-                return None
+        if isinstance(x, str) and isinstance(y, str) and grand in DEP_KEYS + ("requires",) \
+                and VERSION_RE.fullmatch(y):
+            return None
         return f"{path} changes {where} to {y!r}, which is not a registry version move"
 
     return walk(a, b, "", None, None)

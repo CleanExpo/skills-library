@@ -46,7 +46,7 @@ def lock(version="16.0.1", resolved=None, extra=None):
     resolved = resolved or f"https://registry.npmjs.org/next/-/next-{version}.tgz"
     packages = {"": {"name": "web", "dependencies": {"next": version}, "devDependencies": {"jest": "^30.0.0"}},
                 "node_modules/next": {"version": version, "resolved": resolved,
-                                      "integrity": f"sha512-{version}"}}
+                                      "integrity": "sha512-" + version.replace(".", "") + "Zm9v=="}}
     packages.update(extra or {})
     return json.dumps({"name": "web", "lockfileVersion": 3, "requires": True, "packages": packages},
                       indent=2) + "\n"
@@ -79,6 +79,11 @@ class ClassifyAccepts(unittest.TestCase):
             "apps/web/package-lock.json": (lock(), lock("16.0.2"))})
         self.assertEqual(kind, "npm", why)
 
+
+    def test_npm_v1_lockfile_bump(self):
+        kind, why = bot.classify({"package-lock.json": (ClassifyRefuses.lock_v1(None, "1.0.0"),
+                                                        ClassifyRefuses.lock_v1(None, "1.0.1"))})
+        self.assertEqual(kind, "npm", why)
 
     def test_npm_scoped_package_version(self):
         base = lock().replace('"jest": "^30.0.0"', '"jest": "^30.0.0", "@types/node": "22.1.0"')
@@ -142,6 +147,35 @@ class ClassifyRefuses(unittest.TestCase):
     def test_lockfile_resolved_not_matching_the_new_version(self):
         head = lock("16.0.2").replace("next-16.0.2.tgz", "next-15.0.0.tgz")
         self.refused({"package-lock.json": (lock(), head)}, "resolved")
+
+    def lock_v1(self, version, resolved=None, integrity=None):
+        entry = {"version": version,
+                 "resolved": resolved or f"https://registry.npmjs.org/foo/-/foo-{version}.tgz",
+                 "integrity": integrity or "sha512-" + version.replace(".", "") + "Zm9v=="}
+        return json.dumps({"name": "web", "lockfileVersion": 1, "dependencies": {"foo": entry}}) + "\n"
+
+    def test_lockfile_v1_version_to_a_local_tarball(self):
+        # Codex review of c190bff (P1): npm ci installed foo from this file with package.json unchanged.
+        self.refused({"package-lock.json": (self.lock_v1("1.0.0"),
+                                            self.lock_v1("1.0.0").replace('"version": "1.0.0"',
+                                                                          '"version": "file:/tmp/foo-1.0.0.tgz"'))},
+                     "version")
+
+    def test_lockfile_v1_version_to_a_git_source(self):
+        head = self.lock_v1("1.0.0").replace('"version": "1.0.0"', '"version": "git+https://x/foo.git#abc"')
+        self.refused({"package-lock.json": (self.lock_v1("1.0.0"), head)}, "version")
+
+    def test_lockfile_integrity_that_is_not_a_hash(self):
+        self.refused({"package-lock.json": (self.lock_v1("1.0.0"),
+                                            self.lock_v1("1.0.1", integrity="file:/tmp/x"))}, "integrity")
+
+    def test_lockfile_version_moves_but_tarball_does_not(self):
+        head = self.lock_v1("1.0.1", resolved="https://registry.npmjs.org/foo/-/foo-1.0.0.tgz")
+        self.refused({"package-lock.json": (self.lock_v1("1.0.0"), head)}, "resolved")
+
+    def test_lockfile_version_moves_but_integrity_does_not(self):
+        head = self.lock_v1("1.0.1", integrity="sha512-100Zm9v==")
+        self.refused({"package-lock.json": (self.lock_v1("1.0.0"), head)}, "integrity")
 
     def test_lockfile_adds_a_package(self):
         extra = {"node_modules/left-pad": {"version": "1.3.0",

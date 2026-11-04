@@ -41,6 +41,17 @@ PKG = {"name": "web", "scripts": {"test": "jest"}, "dependencies": {"next": "16.
        "devDependencies": {"jest": "^30.0.0"}}
 
 
+def lock(version="16.0.1", resolved=None, extra=None):
+    """A package-lock.json (lockfileVersion 3) for PKG with `next` at `version`."""
+    resolved = resolved or f"https://registry.npmjs.org/next/-/next-{version}.tgz"
+    packages = {"": {"name": "web", "dependencies": {"next": version}, "devDependencies": {"jest": "^30.0.0"}},
+                "node_modules/next": {"version": version, "resolved": resolved,
+                                      "integrity": f"sha512-{version}"}}
+    packages.update(extra or {})
+    return json.dumps({"name": "web", "lockfileVersion": 3, "requires": True, "packages": packages},
+                      indent=2) + "\n"
+
+
 def wf(ref=OLD, text=WF):
     return text.replace("{ref}", ref)
 
@@ -59,14 +70,21 @@ class ClassifyAccepts(unittest.TestCase):
         self.assertEqual(kind, "actions")
 
     def test_npm_lockfile_only(self):
-        kind, _ = bot.classify({"apps/web/pnpm-lock.yaml": ("a: 1\n", "a: 2\n")})
-        self.assertEqual(kind, "npm")
+        kind, why = bot.classify({"apps/web/package-lock.json": (lock(), lock("16.0.2"))})
+        self.assertEqual(kind, "npm", why)
 
     def test_npm_manifest_version_with_lockfile(self):
-        kind, _ = bot.classify({
+        kind, why = bot.classify({
             "apps/web/package.json": (pkg(), pkg(dependencies={"next": "16.0.2"})),
-            "apps/web/pnpm-lock.yaml": ("a: 1\n", "a: 2\n")})
-        self.assertEqual(kind, "npm")
+            "apps/web/package-lock.json": (lock(), lock("16.0.2"))})
+        self.assertEqual(kind, "npm", why)
+
+
+    def test_npm_scoped_package_version(self):
+        base = lock().replace('"jest": "^30.0.0"', '"jest": "^30.0.0", "@types/node": "22.1.0"')
+        head = lock("16.0.2").replace('"jest": "^30.0.0"', '"jest": "^30.0.0", "@types/node": "22.2.0"')
+        kind, why = bot.classify({"package-lock.json": (base, head)})
+        self.assertEqual(kind, "npm", why)
 
 
 class ClassifyRefuses(unittest.TestCase):
@@ -109,6 +127,28 @@ class ClassifyRefuses(unittest.TestCase):
     def test_dockerfile_alongside_like_1335(self):
         self.refused({"packages/op/package-lock.json": ("{}\n", "{ }\n"),
                       "packages/op/Dockerfile": ("FROM a\n", "FROM b\n")}, "packages/op/Dockerfile")
+
+    def test_lockfile_resolved_moved_off_the_registry(self):
+        # Codex review of b34a011 (P1): the version stays put and only `resolved` changes host.
+        self.refused({"package-lock.json": (lock(), lock(resolved="https://attacker.example/next.tgz"))},
+                     "package-lock.json")
+
+    def test_lockfile_adds_a_package(self):
+        extra = {"node_modules/left-pad": {"version": "1.3.0",
+                                           "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}}
+        self.refused({"package-lock.json": (lock(), lock("16.0.2", extra=extra))}, "adds or removes")
+
+    def test_lockfile_gains_an_install_script_flag(self):
+        head = lock("16.0.2").replace('"version": "16.0.2",', '"version": "16.0.2", "hasInstallScript": true,', 1)
+        self.refused({"package-lock.json": (lock(), head)}, "package-lock.json")
+
+    def test_lockfile_not_json(self):
+        self.refused({"package-lock.json": (lock(), "not json\n")}, "not valid JSON")
+
+    def test_pnpm_and_yarn_lockfiles_need_a_person(self):
+        # There is no stdlib parser for these, so their content cannot be checked line by line.
+        self.refused({"pnpm-lock.yaml": ("a: 1\n", "a: 2\n")}, "pnpm-lock.yaml")
+        self.refused({"yarn.lock": ("a: 1\n", "a: 2\n")}, "yarn.lock")
 
     def test_added_file(self):
         self.refused({".github/workflows/new.yml": (None, wf(NEW))}, "added or deleted")
@@ -182,6 +222,22 @@ class LaneAgainstARealRepo(unittest.TestCase):
         self.assertIn("Dockerfile", why)
         gate.assert_not_called()
         self.assertEqual(card.call_args.args[:3], ("o/r", 8, "todo"))
+
+    def test_existing_worktree_is_left_alone(self):
+        # Codex review of b34a011 (P1): a forced remove of a worktree this run did not create
+        # erased its uncommitted files.
+        head = self.branch("dependabot/a", wf(NEW))
+        tag = f"r-7-{head[:8]}"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(bot, "WORKTREES", Path(tmp)), \
+                mock.patch.object(bot, "STATE", Path(tmp) / "state"):
+            wt = Path(tmp) / f"bot-receipt-{tag}"
+            sh(self.local, "git", "worktree", "add", "-q", "--detach", str(wt), head)
+            (wt / "unsaved.txt").write_text("keep me\n")
+            result, why = bot._run_gate("o/r", str(self.local), 7, head, "dependabot/a", "t", head, "actions")
+            self.assertEqual(result, "failed")
+            self.assertIn("already exists", why)
+            self.assertEqual((wt / "unsaved.txt").read_text(), "keep me\n")
 
     def test_check_diff_is_the_bound_test(self):
         good = self.branch("dependabot/a", wf(NEW))

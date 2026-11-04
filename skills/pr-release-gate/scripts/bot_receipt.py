@@ -54,6 +54,10 @@ BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
 WORKFLOW_DIRS = (".github/workflows/", ".github/actions/")
 MANIFEST = "package.json"
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"}
+# Only these can be checked entry by entry with the standard library. A pnpm or yarn lockfile
+# could carry anything (a new tarball host, a new package) and still look like a bump.
+JSON_LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json"}
+REGISTRY = "https://registry.npmjs.org/"
 DEP_KEYS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s@#'\"]+)@([^\s#'\"]+)\s*(?:#.*)?$")
 SHA_RE = re.compile(r"[0-9a-f]{40}")
@@ -109,6 +113,38 @@ def _manifest_problem(path: str, base: str, head: str) -> str | None:
     return None
 
 
+def _lock_problem(path: str, base: str, head: str) -> str | None:
+    """None only when the two npm lockfiles hold the same packages and keys, and every changed
+    value is a `version`, an `integrity`, a `resolved` that stays on the npm registry, or a
+    plain version inside a dependency map."""
+    try:
+        a, b = json.loads(base), json.loads(head)
+    except ValueError:
+        return f"{path} is not valid JSON"
+
+    def walk(x, y, where, parent, grand):
+        if isinstance(x, dict) and isinstance(y, dict):
+            if set(x) != set(y):
+                return f"{path} adds or removes {sorted(set(x) ^ set(y))[0]!r} under {where or 'the root'}"
+            for k in x:
+                problem = walk(x[k], y[k], f"{where}/{k}", k, parent)
+                if problem:
+                    return problem
+            return None
+        if x == y:
+            return None
+        if isinstance(x, str) and isinstance(y, str):
+            if parent in ("version", "integrity"):
+                return None
+            if parent == "resolved" and x.startswith(REGISTRY) and y.startswith(REGISTRY):
+                return None
+            if grand in DEP_KEYS + ("requires",) and VERSION_RE.fullmatch(y):
+                return None
+        return f"{path} changes {where} to {y!r}, which is not a registry version move"
+
+    return walk(a, b, "", None, None)
+
+
 def classify(files: dict[str, tuple[str | None, str | None]]) -> tuple[str | None, str]:
     """('actions' | 'npm', why) for an allowlisted diff, else (None, the first reason it is not).
 
@@ -138,10 +174,12 @@ def classify(files: dict[str, tuple[str | None, str | None]]) -> tuple[str | Non
         if not any(n in LOCKFILES for n in names):
             return None, "package.json changed without a lockfile"
         for p in paths:
-            if Path(p).name == MANIFEST:
-                problem = _manifest_problem(p, *files[p])
-                if problem:
-                    return None, problem
+            name = Path(p).name
+            if name in LOCKFILES and name not in JSON_LOCKFILES:
+                return None, f"{p} cannot be checked entry by entry, so it needs a person"
+            problem = (_manifest_problem if name == MANIFEST else _lock_problem)(p, *files[p])
+            if problem:
+                return None, problem
         return "npm", f"{len(paths)} manifest/lockfile(s), dependency versions only"
     outside = next(p for p in paths if Path(p).name != MANIFEST and Path(p).name not in LOCKFILES)
     return None, f"{outside} is outside the dependency-only allowlist"
@@ -372,7 +410,11 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
     wt = WORKTREES / f"bot-receipt-{tag}"
     local_branch = f"bot-receipt/{number}-{head[:8]}"
     env = {k: v for k, v in os.environ.items() if k != "GIT_ASKPASS"}
+    if wt.exists():
+        # Never clear a worktree this run did not make: it may hold someone's unsaved work.
+        return "failed", f"worktree {wt} already exists; left for a person"
     log = open(work / "lane.log", "a")
+    created = False
 
     def step(name, cmd, cwd, timeout):
         log.write(f"\n== {name}: {' '.join(map(str, cmd))}\n")
@@ -383,12 +425,11 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         return r
 
     try:
-        if wt.exists():
-            run(["git", "-C", local, "worktree", "remove", "--force", str(wt)])
         r = step("worktree", ["git", "-C", local, "worktree", "add", "--track", "-B", local_branch,
                               str(wt), f"origin/{branch}"], None, 300)
         if r.returncode:
             return "failed", f"worktree: {last_line(r)}"
+        created = True
         nb = node_bin(wt)
         if nb:
             env["PATH"] = f"{nb}:{env.get('PATH', '')}"
@@ -421,8 +462,9 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         return "failed", f"{type(exc).__name__}: {exc}"[:240]
     finally:
         log.close()
-        run(["git", "-C", local, "worktree", "remove", "--force", str(wt)])
-        run(["git", "-C", local, "branch", "-D", local_branch])
+        if created:  # this run's own disposable checkout; the reviewer may have left files in it
+            run(["git", "-C", local, "worktree", "remove", "--force", str(wt)])
+            run(["git", "-C", local, "branch", "-D", local_branch])
 
 
 def check_diff() -> int:

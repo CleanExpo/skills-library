@@ -113,6 +113,14 @@ def _manifest_problem(path: str, base: str, head: str) -> str | None:
     return None
 
 
+def _tarball(entry_key, version) -> str | None:
+    """The npm registry tarball URL for a lockfile entry ("node_modules/@s/n" or a v1 "@s/n")."""
+    if not entry_key or not isinstance(version, str) or not VERSION_RE.fullmatch(version):
+        return None
+    name = entry_key.rsplit("node_modules/", 1)[-1]
+    return f"{REGISTRY}{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+
+
 def _lock_problem(path: str, base: str, head: str) -> str | None:
     """None only when the two npm lockfiles hold the same packages and keys, and every changed
     value is a `version`, an `integrity`, a `resolved` that stays on the npm registry, or a
@@ -126,6 +134,10 @@ def _lock_problem(path: str, base: str, head: str) -> str | None:
         if isinstance(x, dict) and isinstance(y, dict):
             if set(x) != set(y):
                 return f"{path} adds or removes {sorted(set(x) ^ set(y))[0]!r} under {where or 'the root'}"
+            if x.get("resolved") != y.get("resolved") and y.get("resolved") != _tarball(parent, y.get("version")):
+                # Still on the registry is not enough: the tarball must be this entry's own
+                # package at its new version, or a version bump can carry another package.
+                return f"{path} changes {where}/resolved to {y.get('resolved')!r}, not that package's registry tarball"
             for k in x:
                 problem = walk(x[k], y[k], f"{where}/{k}", k, parent)
                 if problem:
@@ -136,7 +148,7 @@ def _lock_problem(path: str, base: str, head: str) -> str | None:
         if isinstance(x, str) and isinstance(y, str):
             if parent in ("version", "integrity"):
                 return None
-            if parent == "resolved" and x.startswith(REGISTRY) and y.startswith(REGISTRY):
+            if parent == "resolved":  # checked against the entry's name and version above
                 return None
             if grand in DEP_KEYS + ("requires",) and VERSION_RE.fullmatch(y):
                 return None
@@ -413,6 +425,9 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
     if wt.exists():
         # Never clear a worktree this run did not make: it may hold someone's unsaved work.
         return "failed", f"worktree {wt} already exists; left for a person"
+    if run(["git", "-C", local, "rev-parse", "--verify", "--quiet", f"refs/heads/{local_branch}"]).returncode == 0:
+        # Never reset or delete a branch this run did not make: it may carry unmerged commits.
+        return "failed", f"branch {local_branch} already exists; left for a person"
     log = open(work / "lane.log", "a")
     created = False
 
@@ -425,7 +440,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         return r
 
     try:
-        r = step("worktree", ["git", "-C", local, "worktree", "add", "--track", "-B", local_branch,
+        r = step("worktree", ["git", "-C", local, "worktree", "add", "--track", "-b", local_branch,
                               str(wt), f"origin/{branch}"], None, 300)
         if r.returncode:
             return "failed", f"worktree: {last_line(r)}"

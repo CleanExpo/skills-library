@@ -133,6 +133,16 @@ class ClassifyRefuses(unittest.TestCase):
         self.refused({"package-lock.json": (lock(), lock(resolved="https://attacker.example/next.tgz"))},
                      "package-lock.json")
 
+    def test_lockfile_resolved_swapped_to_another_registry_package(self):
+        # Codex review of aa6ced6 (P1): still on the registry, but another package's tarball.
+        head = lock().replace("https://registry.npmjs.org/next/-/next-16.0.1.tgz",
+                              "https://registry.npmjs.org/other-lib/-/other-lib-16.0.1.tgz")
+        self.refused({"package-lock.json": (lock(), head)}, "resolved")
+
+    def test_lockfile_resolved_not_matching_the_new_version(self):
+        head = lock("16.0.2").replace("next-16.0.2.tgz", "next-15.0.0.tgz")
+        self.refused({"package-lock.json": (lock(), head)}, "resolved")
+
     def test_lockfile_adds_a_package(self):
         extra = {"node_modules/left-pad": {"version": "1.3.0",
                                            "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"}}
@@ -238,6 +248,22 @@ class LaneAgainstARealRepo(unittest.TestCase):
             self.assertEqual(result, "failed")
             self.assertIn("already exists", why)
             self.assertEqual((wt / "unsaved.txt").read_text(), "keep me\n")
+
+    def test_existing_local_branch_is_never_reset(self):
+        # Codex review of aa6ced6 (P1): `worktree add -B` moved an existing branch and lost its commit.
+        head = self.branch("dependabot/a", wf(NEW))
+        sh(self.local, "git", "branch", f"bot-receipt/7-{head[:8]}", "main")
+        before = subprocess.run(["git", "rev-parse", f"bot-receipt/7-{head[:8]}"], cwd=self.local,
+                                capture_output=True, text=True, check=True).stdout
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(bot, "WORKTREES", Path(tmp)), \
+                mock.patch.object(bot, "STATE", Path(tmp) / "state"):
+            result, why = bot._run_gate("o/r", str(self.local), 7, head, "dependabot/a", "t", head, "actions")
+        self.assertEqual(result, "failed")
+        self.assertIn("already exists", why)
+        after = subprocess.run(["git", "rev-parse", f"bot-receipt/7-{head[:8]}"], cwd=self.local,
+                               capture_output=True, text=True)
+        self.assertEqual(after.stdout, before)
 
     def test_check_diff_is_the_bound_test(self):
         good = self.branch("dependabot/a", wf(NEW))

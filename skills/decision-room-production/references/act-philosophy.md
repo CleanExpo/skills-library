@@ -76,5 +76,5 @@ Colour temperature: **warm** — navy pulls toward 20% amber, cyan at full brigh
 Real screenshot sequence: 3–4 product screens, cross-dissolving every 8 seconds.
 Progress bar depletes. URL badge builds in. Episode badge, bottom-left, same as cold open.
 
-Final frame: black. RestoreAssist mark. `restoreassist.com.au`. Nothing else.
+Final frame: black. RestoreAssist mark. `restoreassist.app`. Nothing else.
 

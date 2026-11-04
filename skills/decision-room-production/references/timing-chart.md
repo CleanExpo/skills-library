@@ -160,7 +160,7 @@ The four-beat kinetic sequence. Quadrants do NOT all appear at once.
 | 8550  | 4:45  | Cross-dissolve to final dark screen (30f)                |
 | 8580  | 4:46  | Progress bar: depletes to 0 over 90 frames               |
 | 8640  | 4:48  | RestoreAssist mark — centre, scale 1.0, full opacity     |
-| 8700  | 4:50  | URL badge fades in: `restoreassist.com.au` — Body type   |
+| 8700  | 4:50  | URL badge fades in: `restoreassist.app` — Body type   |
 | 8760  | 4:52  | Episode badge bottom-left — same as cold open            |
 | 8880  | 4:56  | All elements fade to 85% — graceful close                |
 | 8970  | 4:59  | Final frame: LogoMark only, 70% opacity                  |

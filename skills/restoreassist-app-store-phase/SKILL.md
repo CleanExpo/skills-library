@@ -150,7 +150,7 @@ Emails to watch for:
 
 ## Support Page
 
-`/support` page already created at `restoreassist.com.au/support` — required by Apple App Store guidelines (Rule 2.5.7).
+`/support` page already created at `restoreassist.app/support` — required by Apple App Store guidelines (Rule 2.5.7).
 
 ## Common Mistakes
 

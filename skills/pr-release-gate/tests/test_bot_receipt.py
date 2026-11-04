@@ -105,6 +105,11 @@ class ClassifyRefuses(unittest.TestCase):
     def test_mutable_tag_pin(self):
         self.refused({".github/workflows/claude.yml": (wf(OLD), wf("v1"))}, "mutable ref v1")
 
+    def test_tag_pin_moved_to_a_sha(self):
+        # Codex review of bf08bf6 (P2): only SHA-to-SHA swaps are pin bumps; a tag-to-SHA
+        # change can also change which code runs, so it is a person's call.
+        self.refused({".github/workflows/claude.yml": (wf("v1"), wf(NEW))}, "mutable ref v1")
+
     def test_action_swapped_for_another(self):
         head = wf(NEW).replace("anthropics/claude-code-action", "evil/claude-code-action")
         self.refused({".github/workflows/claude.yml": (wf(OLD), head)}, "renames an action")

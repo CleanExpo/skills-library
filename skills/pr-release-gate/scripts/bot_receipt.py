@@ -203,7 +203,7 @@ def classify(files: dict[str, tuple[str | None, str | None]]) -> tuple[str | Non
                 return None, f"{p} has no line change"
             if sorted(name for name, _ in old) != sorted(name for name, _ in new):
                 return None, f"{p} adds, removes or renames an action"
-            mutable = [ref for _, ref in new if not SHA_RE.fullmatch(ref)]
+            mutable = [ref for _, ref in old + new if not SHA_RE.fullmatch(ref)]
             if mutable:
                 return None, f"{p} pins to the mutable ref {mutable[0]}"
         return "actions", f"{len(paths)} workflow file(s), `uses:` SHA pin changes only"

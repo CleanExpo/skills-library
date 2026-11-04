@@ -235,11 +235,20 @@ class InstallerOnAHostWithALockedHome(unittest.TestCase):
     even be imported. A path this user cannot read is a path this user cannot use."""
 
     def test_an_unreadable_canonical_path_is_skipped_not_raised(self):
+        # The first canonical copy is made absent, or a host that has it (the Mini) never
+        # reaches the locked path and the test passes with the fix removed.
         real_exists = Path.exists
+        first = str(Path.home() / ".claude/skills/estate-tidy/estate_tidy.py")
+        probed = []
 
         def locked(self, *a, **k):
-            if str(self).startswith("/home/cloudroom-agent"):
-                raise PermissionError(13, "Permission denied", str(self))
+            s = str(self)
+            if s == first:
+                probed.append("first")
+                return False
+            if s.startswith("/home/cloudroom-agent"):
+                probed.append("locked")
+                raise PermissionError(13, "Permission denied", s)
             return real_exists(self, *a, **k)
 
         Path.exists = locked
@@ -247,7 +256,8 @@ class InstallerOnAHostWithALockedHome(unittest.TestCase):
             mod = load("install_estate_tidy_locked", HERE / "install" / "install_estate_tidy.py")
         finally:
             Path.exists = real_exists
-        self.assertFalse(str(mod.SCRIPT).startswith("/home/cloudroom-agent"))
+        self.assertEqual(probed, ["first", "locked"])
+        self.assertEqual(Path(mod.SCRIPT), HERE / "estate_tidy.py")
 
 
 class InFileSelftest(unittest.TestCase):

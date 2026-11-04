@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Run the full release gate for a green Dependabot PR that only moves dependency pins.
+
+WHY (founder, 04/11/2026, on Unite-Group #1361 sitting paused for six hours): "Whats the
+reason for it..Find it, repair it, and make sure the issue doesnt happen again". The
+shepherd had printed "checks green, NO receipt: needs independent review + receipt" for
+#1361 every 30 minutes from 17:53Z, but that line only reached a report file nobody reads,
+and nothing ran the review. Dependabot cannot run the gate, so every bot PR waited for a
+person to notice it (Unite-Group alone had 40 Dependabot PRs in October, each receipted by
+hand).
+
+This closes that hand-off gap for the narrow, mechanical case only:
+  * GitHub Actions bumps where every changed line swaps the `uses: owner/action@<sha>` pin
+    of the same action to another full commit SHA;
+  * npm bumps that change nothing but dependency version strings in package.json and the
+    lockfiles.
+Anything else (a Dockerfile, a README, a script, a new or removed dependency, a tag pin)
+is left for a person and named on the shepherd report.
+
+Steps: fetch the head -> classify the diff -> worktree on a local branch tracking the
+Dependabot branch -> independent review on a non-Claude lane with a generated Tier 2
+brief -> `issue` (which provisions, runs the CI mirror and verifies) -> `publish` ->
+remove the worktree. It never merges, pushes, edits code or reads a secret, and it uses
+the gate's own commands, so the gate's refusals still apply. One attempt per head. A
+failure raises a card on the fleet board, and a later success closes it.
+
+Usage (normally called by pr_shepherd.py):
+  bot_receipt.py run --repo CleanExpo/Unite-Group --local ~/Unite-Group --pr 1361 \
+      --head <sha> --branch dependabot/github_actions/... --title "..." [--dry-run]
+  bot_receipt.py check-diff    # inside a worktree: exit 0 only for an allowlisted diff
+"""
+from __future__ import annotations
+
+import argparse
+import difflib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+GATE = SCRIPTS / "pr_release_gate.py"
+REVIEW = SCRIPTS / "independent_review.py"
+STATE = Path.home() / ".local/state/pr-shepherd/bot-receipt"
+WORKTREES = Path.home() / ".claude-worktrees"
+NVM = Path.home() / ".nvm/versions/node"
+REVIEW_LANE = "codex"
+BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
+
+WORKFLOW_DIRS = (".github/workflows/", ".github/actions/")
+MANIFEST = "package.json"
+LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"}
+# Only these can be checked entry by entry with the standard library. A pnpm or yarn lockfile
+# could carry anything (a new tarball host, a new package) and still look like a bump.
+JSON_LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json"}
+REGISTRY = "https://registry.npmjs.org/"
+ENTRY_FIELDS = ("version", "resolved", "integrity")
+EXACT_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+SRI_RE = re.compile(r"sha(?:1|256|384|512)-[A-Za-z0-9+/]+={0,2}")
+DEP_KEYS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*([^\s@#'\"]+)@([^\s#'\"]+)\s*(?:#.*)?$")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+VERSION_RE = re.compile(r"[~^]?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.-]+)?")
+
+TIER2 = ("Tier 2 change (dependency bump). Block (P1) only for security exposure, data loss or "
+         "corruption, or a broken build or test suite. Report every other finding as P2, non-blocking.")
+
+
+# ---------------------------------------------------------------- diff classification (pure)
+
+def changed_lines(base: str, head: str) -> tuple[list[str], list[str]]:
+    """Every removed and added line. Opcodes, not unified_diff text: a content line that
+    itself starts with '--' or '++' must never be mistaken for a diff header and skipped."""
+    a, b = base.splitlines(), head.splitlines()
+    removed: list[str] = []
+    added: list[str] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        if tag != "equal":
+            removed += a[i1:i2]
+            added += b[j1:j2]
+    return removed, added
+
+
+def _uses(lines: list[str]) -> list[tuple[str, str]] | None:
+    out = []
+    for line in lines:
+        m = USES_RE.match(line)
+        if not m:
+            return None
+        out.append((m.group(1), m.group(2)))
+    return out
+
+
+def _manifest_problem(path: str, base: str, head: str) -> str | None:
+    try:
+        a, b = json.loads(base), json.loads(head)
+    except ValueError:
+        return f"{path} is not valid JSON"
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return f"{path} is not a JSON object"
+    if {k: v for k, v in a.items() if k not in DEP_KEYS} != {k: v for k, v in b.items() if k not in DEP_KEYS}:
+        return f"{path} changes something other than dependency versions"
+    for key in DEP_KEYS:
+        da, db = a.get(key, {}), b.get(key, {})
+        if not isinstance(da, dict) or not isinstance(db, dict):
+            return f"{path} {key} is not an object"
+        if set(da) != set(db):
+            return f"{path} adds or removes a dependency in {key}"
+        for name, new in db.items():
+            if new != da[name] and not (isinstance(new, str) and VERSION_RE.fullmatch(new)):
+                return f"{path} sets {key}.{name} to {new!r}, which is not a plain version"
+    return None
+
+
+def _tarball(entry_key, version) -> str | None:
+    """The npm registry tarball URL for a lockfile entry ("node_modules/@s/n" or a v1 "@s/n")."""
+    if not entry_key or not isinstance(version, str) or not VERSION_RE.fullmatch(version):
+        return None
+    name = entry_key.rsplit("node_modules/", 1)[-1]
+    return f"{REGISTRY}{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+
+
+def _entry_problem(path: str, where: str, key: str, x: dict, y: dict) -> str | None:
+    """A lockfile package entry may change only by moving to another exact registry release:
+    an exact version, that package's own registry tarball at it, and a new integrity hash.
+    Every other value in it must stay byte-identical (checked by the walk)."""
+    moved = [f for f in ENTRY_FIELDS if x.get(f) != y.get(f)]
+    if not moved:
+        return None
+    version = y.get("version")
+    if "version" not in moved:
+        return f"{path} changes {where}/{moved[0]} without a version move"
+    if not isinstance(version, str) or not EXACT_RE.fullmatch(version):
+        return f"{path} sets {where}/version to {version!r}, which is not an exact registry version"
+    if y.get("resolved") != _tarball(key, version):
+        return f"{path} sets {where}/resolved to {y.get('resolved')!r}, not that package's registry tarball"
+    integrity = y.get("integrity")
+    if not isinstance(integrity, str) or not SRI_RE.fullmatch(integrity) or integrity == x.get("integrity"):
+        return f"{path} sets {where}/integrity to {integrity!r}, which is not a new integrity hash"
+    return None
+
+
+def _lock_problem(path: str, base: str, head: str) -> str | None:
+    """None only when the two npm lockfiles hold the same packages and keys, every changed
+    package entry moves to another exact registry release (`_entry_problem`), and every other
+    changed value is a plain version inside a dependency map. Anything else is a person's call.
+
+    Three Codex rounds (04/11/2026) each found one more field that could change what is
+    installed while passing as a bump; checking every field by type replaced patching them
+    one at a time."""
+    try:
+        a, b = json.loads(base), json.loads(head)
+    except ValueError:
+        return f"{path} is not valid JSON"
+
+    def walk(x, y, where, parent, grand):
+        if isinstance(x, dict) and isinstance(y, dict):
+            if set(x) != set(y):
+                return f"{path} adds or removes {sorted(set(x) ^ set(y))[0]!r} under {where or 'the root'}"
+            entry = "version" in x and parent not in DEP_KEYS + ("requires",)
+            if entry:
+                problem = _entry_problem(path, where, parent, x, y)
+                if problem:
+                    return problem
+            for k in x:
+                if entry and k in ENTRY_FIELDS:
+                    continue  # judged together by _entry_problem
+                problem = walk(x[k], y[k], f"{where}/{k}", k, parent)
+                if problem:
+                    return problem
+            return None
+        if x == y:
+            return None
+        if isinstance(x, str) and isinstance(y, str) and grand in DEP_KEYS + ("requires",) \
+                and VERSION_RE.fullmatch(y):
+            return None
+        return f"{path} changes {where} to {y!r}, which is not a registry version move"
+
+    return walk(a, b, "", None, None)
+
+
+def classify(files: dict[str, tuple[str | None, str | None]]) -> tuple[str | None, str]:
+    """('actions' | 'npm', why) for an allowlisted diff, else (None, the first reason it is not).
+
+    `files` maps each changed path to (base text, head text); None means absent on that side."""
+    if not files:
+        return None, "no changed files"
+    paths = sorted(files)
+    for p in paths:
+        if files[p][0] is None or files[p][1] is None:
+            return None, f"{p} is added or deleted"
+    if all(p.startswith(WORKFLOW_DIRS) and p.endswith((".yml", ".yaml")) for p in paths):
+        for p in paths:
+            removed, added = changed_lines(*files[p])
+            old, new = _uses(removed), _uses(added)
+            if old is None or new is None:
+                return None, f"{p} changes a line that is not a `uses:` pin"
+            if not new:
+                return None, f"{p} has no line change"
+            if sorted(name for name, _ in old) != sorted(name for name, _ in new):
+                return None, f"{p} adds, removes or renames an action"
+            mutable = [ref for _, ref in old + new if not SHA_RE.fullmatch(ref)]
+            if mutable:
+                return None, f"{p} pins to the mutable ref {mutable[0]}"
+        return "actions", f"{len(paths)} workflow file(s), `uses:` SHA pin changes only"
+    names = [Path(p).name for p in paths]
+    if all(n == MANIFEST or n in LOCKFILES for n in names):
+        if not any(n in LOCKFILES for n in names):
+            return None, "package.json changed without a lockfile"
+        for p in paths:
+            name = Path(p).name
+            if name in LOCKFILES and name not in JSON_LOCKFILES:
+                return None, f"{p} cannot be checked entry by entry, so it needs a person"
+            problem = (_manifest_problem if name == MANIFEST else _lock_problem)(p, *files[p])
+            if problem:
+                return None, problem
+        return "npm", f"{len(paths)} manifest/lockfile(s), dependency versions only"
+    outside = next(p for p in paths if Path(p).name != MANIFEST and Path(p).name not in LOCKFILES)
+    return None, f"{outside} is outside the dependency-only allowlist"
+
+
+# ---------------------------------------------------------------- git helpers
+
+def run(cmd, cwd=None, env=None, timeout=None):
+    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+
+
+def git(root, *args) -> str:
+    r = run(["git", "-C", str(root), *args])
+    if r.returncode:
+        raise RuntimeError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+
+def diff_files(root, base: str, head: str) -> dict[str, tuple[str | None, str | None]]:
+    files: dict[str, tuple[str | None, str | None]] = {}
+    for line in git(root, "diff", "--no-renames", "--name-status", base, head).splitlines():
+        status, _, path = line.partition("\t")
+        files[path] = (None if status.startswith("A") else git(root, "show", f"{base}:{path}"),
+                       None if status.startswith("D") else git(root, "show", f"{head}:{path}"))
+    return files
+
+
+def facts(root, kind: str, files) -> list[str]:
+    """Builder-side facts for the brief. The reviewer is told to re-check every one."""
+    out = []
+    for p in sorted(files):
+        removed, added = changed_lines(*files[p])
+        if kind == "actions":
+            for (name, old), (_, new) in zip(sorted(_uses(removed) or []), sorted(_uses(added) or [])):
+                line = f"- {p}: {name} {old} -> {new}"
+                repo = "/".join(name.split("/")[:2])
+                r = run(["gh", "api", f"repos/{repo}/compare/{old}...{new}", "--jq",
+                         '"ahead_by=\\(.ahead_by) behind_by=\\(.behind_by) commits=" + '
+                         '([.commits[].commit.message|split("\\n")[0]]|join(" | "))'])
+                line += f"\n  upstream compare: {r.stdout.strip()[:600]}" if r.returncode == 0 else \
+                    "\n  upstream compare: NOT READ, check it yourself"
+                out.append(line)
+        elif Path(p).name == MANIFEST:
+            a, b = json.loads(files[p][0]), json.loads(files[p][1])
+            for key in DEP_KEYS:
+                for name, new in (b.get(key) or {}).items():
+                    if new != (a.get(key) or {}).get(name):
+                        out.append(f"- {p}: {key}.{name} {a[key][name]} -> {new}")
+        else:
+            out.append(f"- {p}: lockfile, {len(removed)} line(s) removed, {len(added)} added")
+    return out
+
+
+def build_brief(repo: str, number: int, title: str, base: str, head: str, kind: str, fact_lines) -> str:
+    suite = ("The diff touches only workflow files, so a YAML parse of each changed file, plus "
+             "confirming no application code changed, is acceptable evidence." if kind == "actions" else
+             "Run the affected package's install and test commands from CI. If that cannot finish "
+             "inside the budget, mark it N/A with the reason; GitHub CI on this head is green.")
+    checks = ("- Is each new pin a full 40-character SHA that matches the upstream release tag the "
+              "comment names? Pinned, not a mutable tag?\n"
+              "- Do the workflows' permissions, triggers, secrets or inputs change? (They should not.)\n"
+              "- Does the upstream diff add any network call, permission or secret use beyond the "
+              "version bump?" if kind == "actions" else
+              "- Is every bumped package the real registry package (lockfile `resolved` on "
+              "registry.npmjs.org, integrity present), not a git, file or tarball source?\n"
+              "- Does any bumped version add an install script, a new transitive dependency of note, "
+              "or a known advisory?\n"
+              "- Is the bump within the same major unless the PR says otherwise, and does CI cover it?")
+    return f"""INDEPENDENT REVIEWER, PR release gate. Plain correctness review. Default FAIL when uncertain.
+
+{TIER2}
+
+Repo: {repo}, PR #{number} (Dependabot): {title}
+Your cwd is a disposable review worktree at the candidate head.
+base_sha: {base}
+head_sha: {head}
+implementation_agent: claude
+Scope: full review
+Budget: ~30 tool calls.
+
+REPORT CONTRACT (non-negotiable field names):
+Write `reviewer-report.json` in your cwd EARLY, then revise it. Schema and exact field names are in
+~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md:
+- schema 2; verdict PASS|FAIL.
+- `blocking_findings` holds P0/P1 only. P2s are documented warnings with a ticket reference.
+Set `implementation_agent` to exactly "claude", even though the PR author is dependabot.
+A FAIL must name at least one blocking finding. If you cannot complete an item, mark it N/A with the reason.
+
+Emit all eight checklist items, using these exact ids:
+coverage-ledger, plan-conformance, weakened-checks, mutation-control, guard-falsification,
+clean-environment-suite, blast-radius, outbound-actions.
+- mutation-control and guard-falsification may be N/A with a reason: the diff adds no test or guard.
+- clean-environment-suite: run what CI runs for this diff, via `env -i HOME="$HOME" PATH="$PATH" TERM=dumb ...`.
+  {suite}
+
+KNOWN FACTS (computed by the shepherd's bot lane, not by a person; re-check every one):
+- Diff class: {kind}. The lane's allowlist accepted it as a dependency-pin-only change.
+{chr(10).join(fact_lines)}
+- Every GitHub check on this head other than nexus/release-receipt was green when the lane started.
+
+Check:
+{checks}
+"""
+
+
+# ---------------------------------------------------------------- board card (best effort)
+
+CARD_SCRIPT = r'''
+import datetime, json, os, sys
+sys.path.insert(0, os.path.expanduser("~/.local/bin"))
+import jobs_lock
+card = json.loads(sys.argv[1])
+now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+def m(d):
+    jobs = d["jobs"] if isinstance(d, dict) else d
+    for j in jobs:
+        if j.get("id") == card["id"]:
+            if card["status"] == "done" and j.get("status") == "done":
+                return True
+            j.update({k: v for k, v in card.items() if k != "id"}, updated=now)
+            return True
+    if card["status"] != "done":
+        jobs.append({**card, "claimed_by": None, "updated": now})
+    return True
+jobs_lock.update_jobs(sys.argv[2], m)
+print("board ok")
+'''
+
+
+def board_card(repo: str, number: int, status: str, text: str) -> str:
+    card = {"id": f"MAC-BOT-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
+            "title": f"{repo} #{number}: Dependabot PR needs a person for its release receipt",
+            "status": status, "note": text, "result": text}
+    try:
+        r = run(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "mini", "python3", "-c",
+                 _sh(CARD_SCRIPT), _sh(json.dumps(card)), _sh(BOARD)], timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:  # the board is best effort; the report line still names it
+        return f"board card NOT updated: {type(exc).__name__}"
+    return "board card updated" if r.returncode == 0 else f"board card NOT updated: {r.stderr.strip()[:120]}"
+
+
+def _sh(s: str) -> str:
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+
+# ---------------------------------------------------------------- the lane
+
+def node_bin(root: Path) -> Path | None:
+    """The newest installed nvm Node whose major matches package.json engines.node."""
+    try:
+        spec = str(json.loads((root / "package.json").read_text()).get("engines", {}).get("node", ""))
+    except (OSError, ValueError, AttributeError):
+        return None
+    m = re.search(r"\d+", spec)
+    if not m:
+        return None
+    found = [p for p in NVM.glob(f"v{m.group(0)}.*") if (p / "bin" / "node").is_file()]
+    found.sort(key=lambda p: tuple(int(x) for x in re.findall(r"\d+", p.name)))
+    return found[-1] / "bin" if found else None
+
+
+def load_attempts() -> dict:
+    f = STATE / "attempts.json"
+    try:
+        return json.loads(f.read_text()) if f.is_file() else {}
+    except ValueError:
+        return {}
+
+
+def save_attempt(key: str, head: str, result: str, reason: str) -> None:
+    attempts = load_attempts()
+    attempts[key] = {"head": head, "result": result, "reason": reason,
+                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    (STATE / "attempts.json").write_text(json.dumps(attempts, indent=1))
+
+
+def last_line(r) -> str:
+    lines = (r.stdout + r.stderr).strip().splitlines()
+    return lines[-1][:240] if lines else f"exit {r.returncode}"
+
+
+def attempt(repo: str, local: str, number: int, head: str, branch: str, title: str,
+            dry_run: bool = False) -> tuple[str, str]:
+    """('published' | 'needs-person' | 'skipped' | 'failed' | 'done-before', reason). Never raises."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    key = f"{repo}#{number}"
+    prior = load_attempts().get(key)
+    if prior and prior.get("head") == head:
+        return "done-before", f"already tried this head: {prior['result']}: {prior['reason']}"
+    lock = open(STATE / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return "skipped", "another bot lane run holds the lock"
+    try:
+        try:
+            git(local, "fetch", "--quiet", "origin", "main", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+            if git(local, "rev-parse", f"origin/{branch}").strip() != head:
+                return "skipped", "the branch moved since GitHub was read"
+            base = git(local, "merge-base", head, "origin/main").strip()
+            kind, why = classify(diff_files(local, base, head))
+        except (RuntimeError, UnicodeDecodeError) as exc:
+            return "skipped", f"could not read the diff: {exc}"
+        if kind is None:
+            reason = f"not a pin-only bump ({why}): needs a person"
+            if dry_run:
+                return "skipped", reason
+            save_attempt(key, head, "needs-person", reason)
+            return "needs-person", f"{reason}; {board_card(repo, number, 'todo', f'Head {head[:12]} is outside the bot lane: {why}. Owner: macbook-lead reviews and runs the gate by hand.')}"
+        if dry_run:
+            return "skipped", f"(dry-run) would run the gate: {why}"
+        result, reason = _run_gate(repo, local, number, head, branch, title, base, kind)
+        save_attempt(key, head, result, reason)
+        if result == "failed":
+            reason += f"; {board_card(repo, number, 'todo', f'Bot lane failed on head {head[:12]}: {reason}. Owner: macbook-lead runs the gate on this head by hand.')}"
+        else:
+            reason += f"; {board_card(repo, number, 'done', f'Bot lane published the receipt on head {head[:12]}.')}"
+        return result, reason
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+
+
+def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str, str]:
+    tag = f"{repo.split('/')[-1]}-{number}-{head[:8]}"
+    work = STATE / tag
+    work.mkdir(parents=True, exist_ok=True)
+    wt = WORKTREES / f"bot-receipt-{tag}"
+    local_branch = f"bot-receipt/{number}-{head[:8]}"
+    env = {k: v for k, v in os.environ.items() if k != "GIT_ASKPASS"}
+    if wt.exists():
+        # Never clear a worktree this run did not make: it may hold someone's unsaved work.
+        return "failed", f"worktree {wt} already exists; left for a person"
+    if run(["git", "-C", local, "rev-parse", "--verify", "--quiet", f"refs/heads/{local_branch}"]).returncode == 0:
+        # Never reset or delete a branch this run did not make: it may carry unmerged commits.
+        return "failed", f"branch {local_branch} already exists; left for a person"
+    log = open(work / "lane.log", "a")
+    created = False
+
+    def step(name, cmd, cwd, timeout):
+        log.write(f"\n== {name}: {' '.join(map(str, cmd))}\n")
+        log.flush()
+        r = run(cmd, cwd=cwd, env=env, timeout=timeout)
+        log.write(r.stdout[-20000:] + r.stderr[-20000:])
+        log.flush()
+        return r
+
+    try:
+        r = step("worktree", ["git", "-C", local, "worktree", "add", "--track", "-b", local_branch,
+                              str(wt), f"origin/{branch}"], None, 300)
+        if r.returncode:
+            return "failed", f"worktree: {last_line(r)}"
+        created = True
+        nb = node_bin(wt)
+        if nb:
+            env["PATH"] = f"{nb}:{env.get('PATH', '')}"
+        brief = work / "brief.md"
+        brief.write_text(build_brief(repo, number, title, base, head, kind, facts(local, kind, diff_files(local, base, head))))
+        report = work / "reviewer-report.json"
+        report.unlink(missing_ok=True)
+        r = step("review", [sys.executable, str(REVIEW), "--brief", str(brief), "--base", base, "--head", head,
+                            "--out", str(report), "--repo", str(wt), "--lane", REVIEW_LANE], wt, 3600)
+        if r.returncode or not report.is_file():
+            return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"
+        verdict = json.loads(report.read_text())
+        if str(verdict.get("verdict", "")).upper() != "PASS":
+            blocking = verdict.get("blocking_findings") or []
+            first = blocking[0] if blocking else {}
+            label = first.get("title") or first.get("summary") or str(first)[:160] if isinstance(first, dict) else str(first)
+            return "failed", f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}"
+        r = step("issue", [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
+                           "--review-report", str(report), "--test",
+                           f"{sys.executable} {Path(__file__).resolve()} check-diff"], wt, 5400)
+        if r.returncode:
+            return "failed", f"issue: {last_line(r)}"
+        r = step("publish", [sys.executable, str(GATE), "publish", "--repo-path", str(wt)], wt, 900)
+        if r.returncode:
+            return "failed", f"publish: {last_line(r)}"
+        return "published", f"receipt published after {REVIEW_LANE} PASS ({kind})"
+    except subprocess.TimeoutExpired as exc:
+        return "failed", f"timed out: {' '.join(map(str, exc.cmd))[:120]}"
+    except Exception as exc:  # a lane failure must be reported, never crash the shepherd
+        return "failed", f"{type(exc).__name__}: {exc}"[:240]
+    finally:
+        log.close()
+        if created:  # this run's own disposable checkout; the reviewer may have left files in it
+            run(["git", "-C", local, "worktree", "remove", "--force", str(wt)])
+            run(["git", "-C", local, "branch", "-D", local_branch])
+
+
+def check_diff() -> int:
+    """The receipt's bound test: this worktree's diff is still an allowlisted pin-only bump,
+    and every changed workflow still parses as YAML."""
+    root = Path(git(".", "rev-parse", "--show-toplevel").strip())
+    base = git(root, "merge-base", "HEAD", "origin/main").strip()
+    files = diff_files(root, base, git(root, "rev-parse", "HEAD").strip())
+    kind, why = classify(files)
+    if kind is None:
+        print(f"BOT_DIFF_REFUSED {why}")
+        return 1
+    if kind == "actions":
+        import yaml
+        for p, (_, text) in files.items():
+            try:
+                yaml.safe_load(text)
+            except yaml.YAMLError as exc:
+                print(f"BOT_DIFF_REFUSED {p} does not parse: {exc}")
+                return 1
+    print(f"BOT_DIFF_OK {kind}: {why}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    for flag in ("--repo", "--local", "--head", "--branch", "--title"):
+        r.add_argument(flag, required=True)
+    r.add_argument("--pr", type=int, required=True)
+    r.add_argument("--dry-run", action="store_true")
+    sub.add_parser("check-diff")
+    a = ap.parse_args()
+    if a.cmd == "check-diff":
+        return check_diff()
+    result, reason = attempt(a.repo, a.local, a.pr, a.head, a.branch, a.title, a.dry_run)
+    print(f"BOT_RECEIPT {result}: {reason}")
+    return 0 if result in ("published", "needs-person", "skipped", "done-before") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

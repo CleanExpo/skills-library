@@ -208,6 +208,67 @@ class AttestTests(unittest.TestCase):
                 self.assertIn(name, self.stderr)
                 self.assertEqual(self.posts(), [])
 
+    CLOUDROOM = {
+        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_KEY_0": "hook.cloudroom-strip-ai-co-authors.command",
+        "GIT_CONFIG_VALUE_0": "SECRET-VALUE-MUST-NOT-LEAK",
+        "GIT_CONFIG_KEY_1": "hook.cloudroom-strip-ai-co-authors.event",
+        "GIT_CONFIG_VALUE_1": "commit-msg",
+        "GIT_CONFIG_KEY_2": "hook.cloudroom-strip-ai-co-authors.event",
+        "GIT_CONFIG_VALUE_2": "prepare-commit-msg",
+    }
+
+    def assert_config_env_refused(self, env):
+        with mock.patch.dict(os.environ, env):
+            self.calls.clear()
+            self.assertEqual(self.attest(), 2)
+            self.assertIn("GIT_CONFIG", self.stderr)
+            self.assertNotIn("SECRET-VALUE-MUST-NOT-LEAK", self.stderr)
+            self.assertEqual(self.posts(), [])
+            with self.assertRaisesRegex(ValueError, "redirected"):
+                gate.publication_environment()
+
+    def test_cloudroom_hook_only_git_config_triple_is_allowed(self):
+        with mock.patch.dict(os.environ, self.CLOUDROOM):
+            gate.publication_environment()  # must not raise
+            self.assertEqual(self.attest(), 0, self.stderr)
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_git_config_count_zero_is_allowed(self):
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "0"}):
+            gate.publication_environment()
+
+    def test_git_config_remote_url_key_is_refused(self):
+        self.assert_config_env_refused({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "remote.origin.url",
+                                        "GIT_CONFIG_VALUE_0": "SECRET-VALUE-MUST-NOT-LEAK"})
+
+    def test_git_config_insteadof_key_is_refused(self):
+        self.assert_config_env_refused({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.x.insteadOf",
+                                        "GIT_CONFIG_VALUE_0": "SECRET-VALUE-MUST-NOT-LEAK"})
+
+    def test_git_config_count_larger_than_keys_is_refused(self):
+        self.assert_config_env_refused({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "hook.a.command",
+                                        "GIT_CONFIG_VALUE_0": "SECRET-VALUE-MUST-NOT-LEAK"})
+
+    def test_git_config_mixed_hook_and_core_hookspath_is_refused(self):
+        env = dict(self.CLOUDROOM, GIT_CONFIG_COUNT="4", GIT_CONFIG_KEY_3="core.hooksPath",
+                   GIT_CONFIG_VALUE_3="SECRET-VALUE-MUST-NOT-LEAK")
+        self.assert_config_env_refused(env)
+
+    def test_git_config_extra_index_beyond_count_is_refused(self):
+        self.assert_config_env_refused(dict(self.CLOUDROOM, GIT_CONFIG_KEY_3="hook.x.command",
+                                            GIT_CONFIG_VALUE_3="v"))
+
+    def test_git_config_non_integer_or_orphan_entries_are_refused(self):
+        for env in ({"GIT_CONFIG_COUNT": "x"}, {"GIT_CONFIG_COUNT": "-1"}, {"GIT_CONFIG_COUNT": "1.0"},
+                    {"GIT_CONFIG_KEY_0": "hook.a.command", "GIT_CONFIG_VALUE_0": "v"},
+                    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "hook.a.command"},
+                    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_VALUE_0": "v"},
+                    {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "hook.a.command",
+                     "GIT_CONFIG_VALUE_0": "v", "GIT_CONFIG_PARAMETERS": "'core.x=y'"}):
+            with self.subTest(env=sorted(env)):
+                self.assert_config_env_refused(env)
+
     def test_editor_and_pager_variables_are_allowed(self):
         with mock.patch.dict(os.environ, {"GIT_EDITOR": "vi", "GIT_PAGER": "less"}):
             self.assertEqual(self.attest(), 0)

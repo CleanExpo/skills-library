@@ -1241,6 +1241,32 @@ def sign(receipt: dict) -> str:
 # GIT_ASKPASS only names a credential-prompt program; it cannot choose the repository,
 # config or objects git reads, and Claude Code shells always set it (RA-7791).
 ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER", "GIT_ASKPASS"})
+_GIT_CONFIG_ENTRY = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
+
+
+def redirecting_env_names() -> list[str]:
+    """Names of environment variables that could move the publication target.
+
+    Every GIT_* is refused except the editor/pager/askpass trio and one narrow shape:
+    the GIT_CONFIG_COUNT/KEY_n/VALUE_n triple that Cloudroom shells export for their
+    own hooks. That triple passes only when COUNT is a canonical integer, the KEY_n and
+    VALUE_n indices are exactly 0..COUNT-1, and every KEY_n starts with "hook." (any
+    other key, such as remote.*, url.*.insteadOf or core.*, can redirect git). Values
+    are never read, except KEY_n, which holds a config key name, not a secret."""
+    cfg = {n for n in os.environ if n == "GIT_CONFIG_COUNT" or _GIT_CONFIG_ENTRY.fullmatch(n)}
+    allowed: set[str] = set()
+    count = os.environ.get("GIT_CONFIG_COUNT")
+    if count is not None and re.fullmatch(r"(0|[1-9][0-9]{0,3})", count):
+        n = int(count)
+        expected = {f"GIT_CONFIG_{kind}_{i}" for i in range(n) for kind in ("KEY", "VALUE")}
+        if cfg - {"GIT_CONFIG_COUNT"} == expected and all(
+                os.environ[f"GIT_CONFIG_KEY_{i}"].lower().startswith("hook.") for i in range(n)):
+            allowed = cfg
+    return sorted(
+        name for name in os.environ
+        if (name.startswith("GIT_") and name not in ATTEST_ALLOWED_GIT_VARS and name not in allowed)
+        or name in ("GH_HOST", "GH_REPO")
+    )
 
 GIT_REDIRECT_VARS = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
@@ -2241,8 +2267,7 @@ def origin_upstream_branch(root: Path, branch: str) -> str:
 
 
 def publication_environment() -> None:
-    redirected = [n for n in os.environ if
-                  (n.startswith("GIT_") and n not in ATTEST_ALLOWED_GIT_VARS) or n in ("GH_HOST", "GH_REPO")]
+    redirected = redirecting_env_names()
     if redirected:
         raise ValueError("publication target is redirected by " + ", ".join(sorted(redirected)))
 
@@ -2477,12 +2502,9 @@ def attest(args) -> int:
     # another repository; GIT_CONFIG_COUNT/KEY_n/VALUE_n inject config such as
     # url.*.insteadOf; GH_HOST and GH_REPO point gh elsewhere. A denylist kept missing the
     # next one, so every GIT_* is refused except three that only choose an editor, a
-    # pager or a credential prompt.
-    redirected = sorted(
-        name for name in os.environ
-        if (name.startswith("GIT_") and name not in ATTEST_ALLOWED_GIT_VARS)
-        or name in ("GH_HOST", "GH_REPO")
-    )
+    # pager or a credential prompt, plus Cloudroom's hook-only GIT_CONFIG triple
+    # (see redirecting_env_names).
+    redirected = redirecting_env_names()
     if redirected:
         sys.stderr.write("PR release gate BLOCKED: git is redirected by "
                          f"{', '.join(redirected)}; attest reads only --repo-path\n")

@@ -41,9 +41,10 @@ The router thread is <ROUTER THREAD ID>. You own this one ticket and nothing els
 
 - `<ABSOLUTE PATH>` and `<ABSOLUTE TICKET FOLDER>`: the router's checkout and the ticket folder in
   it. They are a fallback only. The router commits the ticket snapshot first and spawns the worker
-  with `--base-branch <that commit SHA>`, so the ticket is normally in the worker's own worktree.
-- Mode and provider come from the board row and the provider choice in SKILL.md.
+  with `--base-branch <local snapshot SHA>`, so the ticket is normally in the worker's own worktree.
+- Mode comes from the ticket's prd.md front matter; the provider from the choice in SKILL.md.
 - One brief per ticket. Do not paste other tickets, the whole board, or the router's reasoning.
-- For `--machine cloud` workers the worktree starts from GitHub, so the snapshot commit must be
-  pushed first (through `pr-release-gate`, by the human). The absolute path does not exist in a
-  cloud sandbox: without the push the worker will not find the ticket and must report BLOCKED.
+- For `--machine cloud` workers the worktree starts from GitHub, so `--base-branch` must be a pushed
+  branch name (the router's `tickets/<router thread id>` snapshot branch, sent up through
+  `pr-release-gate`), not a SHA. The absolute path does not exist in a cloud sandbox: without that
+  branch the worker will not find the ticket and must report BLOCKED.

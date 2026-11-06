@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -58,9 +60,27 @@ def healthy():
 class Setup(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="router-wd-"))
-        self.board = self.dir / "board.md"
-        self.board.write_text(BOARD)
+        self.tickets = self.dir / "tickets"
+        self.set_board(BOARD)
         self.threads = self.dir / "threads.json"
+
+    def set_board(self, table: str):
+        """Build a tickets folder from a markdown table: each row becomes NNN-slug/ with a status file."""
+        shutil.rmtree(self.tickets, ignore_errors=True)
+        self.tickets.mkdir()
+        rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in table.splitlines()
+                if re.match(r"^\|\s*\d{3}", ln)]
+        rows = rows or [["001", "done-one", "done", "solo", "alongside", "thr_old"]]   # a board is never zero tickets
+        for tid, slug, status, _mode, _runs, worker in rows:
+            d = self.tickets / f"{tid}-{slug}"
+            d.mkdir()
+            m = re.match(r"blocked \(was (\w+)\)", status)
+            if status == "draft":
+                continue
+            line = f"blocked was={m.group(1)}" if m else status
+            if worker:
+                line = line.replace(" was=", f" worker={worker} was=") if m else f"{line} worker={worker}"
+            (d / "status").write_text(line + "\n")
 
     def run_wd(self, threads=None, *extra, router=ROUTER, raw=None, env=None):
         if raw is not None:
@@ -69,7 +89,7 @@ class Setup(unittest.TestCase):
             self.threads.write_text(json.dumps(threads))
         e = {k: v for k, v in os.environ.items() if not k.startswith("ROUTER_")}
         e.update(env or {})
-        cmd = [sys.executable, str(WATCHDOG), "--board", str(self.board), "--now-ms", str(NOW), *extra]
+        cmd = [sys.executable, str(WATCHDOG), "--tickets", str(self.tickets), "--now-ms", str(NOW), *extra]
         if router:
             cmd += ["--router", router]
         if threads is not None or raw is not None:
@@ -96,7 +116,7 @@ class Flags(Setup):
 
     def test_clean_is_silent_exit_zero(self):
         threads = [thread(ROUTER, "active", parent=None), thread("thr_run", "active", age_min=2)]
-        self.board.write_text(BOARD.split("| 003")[0] + "| 002 | running | doing | solo | alongside | thr_run |\n")
+        self.set_board(BOARD.split("| 003")[0])
         # the board above kept 001 and 002 only (003 onwards cut off)
         rc, out, err = self.run_wd(threads)
         self.assertEqual((rc, out, err), (0, "", ""))
@@ -104,7 +124,7 @@ class Flags(Setup):
     def test_stall_boundary_and_option(self):
         mk = lambda age: [thread(ROUTER, "active", parent=None), thread("thr_run", "active", age_min=age)]
         board = "| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n| 002 | r | doing | solo | alongside | thr_run |\n"
-        self.board.write_text(board)
+        self.set_board(board)
         self.assertEqual(self.run_wd(mk(19))[0], 0)
         self.assertEqual(self.run_wd(mk(21))[0], 1)
         self.assertEqual(self.run_wd(mk(21), "--stall-min", "30")[0], 0)
@@ -112,20 +132,20 @@ class Flags(Setup):
 
     def test_idle_child_with_ticket_review_is_not_flagged(self):
         board = "| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n| 002 | r | review | solo | alongside | thr_run |\n"
-        self.board.write_text(board)
+        self.set_board(board)
         rc, out, _ = self.run_wd([thread(ROUTER, "active", parent=None), thread("thr_run", "idle")])
         self.assertEqual((rc, out), (0, ""))
 
     def test_waiting_beats_stalled(self):
         board = "| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n| 002 | r | doing | solo | alongside | thr_run |\n"
-        self.board.write_text(board)
+        self.set_board(board)
         rc, out, _ = self.run_wd([thread(ROUTER, "active", parent=None), thread("thr_run", "active", age_min=90, pending=True)])
         self.assertEqual(out.strip().count("\n"), 0)
         self.assertTrue(out.startswith("WAITING_HUMAN"))
 
     def test_children_of_other_parents_are_ignored(self):
         board = "| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n"
-        self.board.write_text(board)
+        self.set_board(board)
         rc, out, _ = self.run_wd([thread(ROUTER, "active", parent=None), thread("thr_x", "active", age_min=999, parent="thr_other")])
         self.assertEqual((rc, out), (0, ""))
 
@@ -136,7 +156,7 @@ class Flags(Setup):
         self.assertEqual(kinds, ["FAILED", "FINISHED_UNREVIEWED", "ORPHAN", "STALLED", "WAITING_HUMAN"])
 
     def test_router_and_board_from_environment(self):
-        e = {"ROUTER_THREAD_ID": ROUTER, "ROUTER_BOARD": str(self.board)}
+        e = {"ROUTER_THREAD_ID": ROUTER, "ROUTER_TICKETS": str(self.tickets)}
         self.threads.write_text(json.dumps(healthy()))
         p = subprocess.run([sys.executable, str(WATCHDOG), "--input", str(self.threads), "--now-ms", str(NOW)],
                            capture_output=True, text=True, env={**os.environ, **e})
@@ -178,18 +198,33 @@ class Unknown(Setup):
         self.assert_unknown(self.run_wd([thread(ROUTER, parent=None), t]), "updatedAt")
 
     def test_board_unreadable(self):
-        self.board.unlink()
-        self.assert_unknown(self.run_wd(healthy()), "cannot read board")
+        shutil.rmtree(self.tickets)
+        self.assert_unknown(self.run_wd(healthy()), "cannot read tickets folder")
 
-    def test_board_without_table(self):
-        self.board.write_text("nothing here\n")
-        self.assert_unknown(self.run_wd(healthy()), "no 'id | slug")
+    def test_an_unreadable_status_file_is_unknown_not_not_doing(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads any file")
+        path = sorted(self.tickets.glob("*/status"))[0]
+        path.chmod(0)
+        try:
+            self.assert_unknown(self.run_wd(healthy()), "cannot read")
+        finally:
+            path.chmod(0o644)
+
+    def test_an_empty_status_file_is_unknown_not_not_doing(self):
+        sorted(self.tickets.glob("*/status"))[0].write_text("")
+        self.assert_unknown(self.run_wd(healthy()), "is empty")
+
+    def test_tickets_folder_without_tickets(self):
+        shutil.rmtree(self.tickets)
+        self.tickets.mkdir()                      # exists, but holds no tickets: a wrong path, not "nothing to do"
+        self.assert_unknown(self.run_wd(healthy()), "no ticket folders")
 
     def test_no_router_id(self):
         self.assert_unknown(self.run_wd(healthy(), router=None), "no router thread id")
 
     def test_input_file_missing(self):
-        p = subprocess.run([sys.executable, str(WATCHDOG), "--router", ROUTER, "--board", str(self.board),
+        p = subprocess.run([sys.executable, str(WATCHDOG), "--router", ROUTER, "--tickets", str(self.tickets),
                             "--input", str(self.dir / "nope.json")], capture_output=True, text=True)
         self.assertEqual(p.returncode, 2)
         self.assertIn("UNKNOWN", p.stderr)
@@ -202,7 +237,7 @@ class Unknown(Setup):
         return {"ROOM_CLI": str(cli)}
 
     def run_live(self, env):
-        p = subprocess.run([sys.executable, str(WATCHDOG), "--router", ROUTER, "--board", str(self.board), "--now-ms", str(NOW)],
+        p = subprocess.run([sys.executable, str(WATCHDOG), "--router", ROUTER, "--tickets", str(self.tickets), "--now-ms", str(NOW)],
                            capture_output=True, text=True, env={**os.environ, **env})
         return p.returncode, p.stdout, p.stderr
 
@@ -233,6 +268,9 @@ if args[:3] == ["thread", "queue", "create"]:
     if fail == "create":
         print("queue is full", file=sys.stderr)
         sys.exit(4)
+    if fail == "noid":
+        print(json.dumps({{"ok": True}}))
+        sys.exit(0)
     print(json.dumps({{"id": "qmsg_1", "threadId": args[3]}}))
 elif args[:3] == ["thread", "queue", "send"]:
     if fail == "send":
@@ -260,59 +298,59 @@ class Notify(Setup):
     def notify(self, threads, now_offset_min=0, fail="", extra=()):
         env = {"ROOM_CLI": str(self.cli), "FAKE_LOG": str(self.log), "FAKE_FAIL": fail}
         self.threads.write_text(json.dumps(threads))
-        cmd = [sys.executable, str(WATCHDOG), "--router", ROUTER, "--board", str(self.board), "--input", str(self.threads),
+        cmd = [sys.executable, str(WATCHDOG), "--router", ROUTER, "--tickets", str(self.tickets), "--input", str(self.threads),
                "--now-ms", str(NOW + int(now_offset_min * MIN)), "--notify", "--state", str(self.state), *extra]
         p = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **env})
         return p.returncode, p.stdout, p.stderr
 
-    def test_flags_are_queued_and_sent_to_the_router(self):
+    def test_flags_are_queued_to_the_router_with_create_only(self):
         rc, out, err = self.notify(healthy())
         self.assertEqual((rc, err), (0, ""))
         self.assertIn("STALLED thr_quiet", out)
         calls = self.calls()
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 1, "create alone: on an idle router it is delivered at once, send would 404")
         self.assertEqual(calls[0][:4], ["thread", "queue", "create", ROUTER])
         self.assertIn("--json", calls[0])
         for kind in ("STALLED thr_quiet", "ORPHAN thr_gone", "FAILED thr_bad", "WAITING_HUMAN thr_ask", "FINISHED_UNREVIEWED thr_fin"):
             self.assertIn(kind, calls[0][4])
-        self.assertEqual(calls[1], ["thread", "queue", "send", ROUTER, "qmsg_1"])
+        self.assertFalse([c for c in calls if c[:3] == ["thread", "queue", "send"]])
 
     def test_clean_run_sends_nothing(self):
-        self.board.write_text("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n")
+        self.set_board("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n")
         rc, out, _ = self.notify([thread(ROUTER, "active", parent=None)])
         self.assertEqual((rc, out, self.calls()), (0, "", []))
 
     def test_same_flags_are_not_resent_until_the_renotify_window_passes(self):
         # One stuck worker whose flag cannot change with the clock (others would turn STALLED as time passes).
-        self.board.write_text("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n"
+        self.set_board("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n"
                               "| 003 | quiet | doing | solo | alongside | thr_quiet |\n")
         stuck = [thread(ROUTER, "active", parent=None), thread("thr_quiet", "active", age_min=45)]
         self.notify(stuck)
-        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(len(self.calls()), 1)
         self.notify(stuck, now_offset_min=10)     # same flag, detail text now says 55 min
-        self.assertEqual(len(self.calls()), 2, "repeat flags must not spam the router")
+        self.assertEqual(len(self.calls()), 1, "repeat flags must not spam the router")
         self.notify(stuck, now_offset_min=59)
-        self.assertEqual(len(self.calls()), 2, "still inside the 60 minute window")
+        self.assertEqual(len(self.calls()), 1, "still inside the 60 minute window")
         self.notify(stuck, now_offset_min=61)     # still stuck an hour later: remind once
-        self.assertEqual(len(self.calls()), 4)
-        self.assertIn("STALLED thr_quiet", self.calls()[2][4])
+        self.assertEqual(len(self.calls()), 2)
+        self.assertIn("STALLED thr_quiet", self.calls()[1][4])
 
     def test_a_changed_flag_set_is_sent_at_once(self):
         self.notify(healthy())
         more = healthy() + [thread("thr_new", "error")]
-        self.board.write_text(BOARD + "| 010 | new | doing | solo | alongside | thr_new |\n")
+        self.set_board(BOARD + "| 010 | new | doing | solo | alongside | thr_new |\n")
         self.notify(more, now_offset_min=1)
-        self.assertEqual(len(self.calls()), 4)
-        self.assertIn("FAILED thr_new", self.calls()[2][4])
+        self.assertEqual(len(self.calls()), 2)
+        self.assertIn("FAILED thr_new", self.calls()[1][4])
 
     def test_recovery_forgets_the_state_so_a_new_problem_is_reported(self):
         self.notify(healthy())
-        self.board.write_text("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n")
+        self.set_board("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n")
         self.notify([thread(ROUTER, "active", parent=None)], now_offset_min=5)
         self.assertFalse(self.state.exists())
-        self.board.write_text(BOARD)
+        self.set_board(BOARD)
         self.notify(healthy(), now_offset_min=6)
-        self.assertEqual(len(self.calls()), 4)
+        self.assertEqual(len(self.calls()), 2)
 
     def test_queue_create_failure_is_unknown_and_is_retried_next_tick(self):
         rc, out, err = self.notify(healthy(), fail="create")
@@ -322,35 +360,36 @@ class Notify(Setup):
         self.assertFalse(self.state.exists(), "a failed notification must not count as delivered")
         rc, _, _ = self.notify(healthy(), now_offset_min=1)
         self.assertEqual(rc, 0)
-        self.assertEqual(self.calls()[-1][:3], ["thread", "queue", "send"])
+        self.assertEqual(self.calls()[-1][:3], ["thread", "queue", "create"])
+        self.assertTrue(self.state.exists())
 
-    def test_queue_send_failure_is_unknown(self):
-        rc, _, err = self.notify(healthy(), fail="send")
+    def test_a_create_reply_without_an_id_is_unknown(self):
+        rc, _, err = self.notify(healthy(), fail="noid")
         self.assertEqual(rc, 2)
-        self.assertIn("UNKNOWN", err)
+        self.assertIn("no message id", err)
         self.assertFalse(self.state.exists())
 
     def test_notify_from_the_environment_for_a_script_loop(self):
         self.threads.write_text(json.dumps(healthy()))
         env = {**os.environ, "ROOM_CLI": str(self.cli), "FAKE_LOG": str(self.log), "ROUTER_NOTIFY": "1",
-               "ROUTER_STATE": str(self.state), "ROUTER_THREAD_ID": ROUTER, "ROUTER_BOARD": str(self.board)}
+               "ROUTER_STATE": str(self.state), "ROUTER_THREAD_ID": ROUTER, "ROUTER_TICKETS": str(self.tickets)}
         p = subprocess.run([sys.executable, str(WATCHDOG), "--input", str(self.threads), "--now-ms", str(NOW)],
                            capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(len(self.calls()), 1)
 
     def test_without_notify_nothing_is_sent(self):
         self.threads.write_text(json.dumps(healthy()))
         env = {**os.environ, "ROOM_CLI": str(self.cli), "FAKE_LOG": str(self.log)}
-        p = subprocess.run([sys.executable, str(WATCHDOG), "--router", ROUTER, "--board", str(self.board),
+        p = subprocess.run([sys.executable, str(WATCHDOG), "--router", ROUTER, "--tickets", str(self.tickets),
                             "--input", str(self.threads), "--now-ms", str(NOW)], capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 1)
         self.assertEqual(self.calls(), [])
 
 
-class ParserAgreement(unittest.TestCase):
-    """watchdog.py carries its own board parser (a loop stores a lone copy of the file).
-    It must agree with board.py about which tickets are doing."""
+class ParserAgreement(Setup):
+    """watchdog.py carries its own status-file reader (a loop stores a lone copy of the file).
+    It must agree with board.py about which tickets are doing, and with whom."""
 
     def test_same_doing_set(self):
         sys.path.insert(0, str(WATCHDOG.parent))
@@ -359,13 +398,24 @@ class ParserAgreement(unittest.TestCase):
             import watchdog as w
         finally:
             sys.path.pop(0)
-        d = Path(tempfile.mkdtemp())
-        (d / "board.md").write_text(BOARD)
-        theirs = {r["id"]: r["worker"] for r in b.load(d / "board.md").rows if r["status"] == "doing"}
-        ours = w.read_board_doing(str(d / "board.md"))
+        for d in self.tickets.iterdir():                  # board.py also wants prd/eval/APPROVED to load as valid
+            (d / "prd.md").write_text("---\nmode: solo\nruns: alongside\n---\nx\n")
+            (d / "eval.md").write_text("x\n")
+            (d / "APPROVED").write_text("")
+        theirs = {t["id"]: t["worker"] for t in b.load(self.tickets).tickets if t["status"] == "doing"}
+        ours = w.read_board_doing(str(self.tickets))
         self.assertEqual(ours, theirs)
         self.assertEqual(len(ours), 6)
         self.assertNotIn("009", ours, "a blocked ticket is not being worked")
+
+    def test_a_generated_board_md_is_never_read(self):
+        sys.path.insert(0, str(WATCHDOG.parent))
+        try:
+            import watchdog as w
+        finally:
+            sys.path.pop(0)
+        (self.tickets / "board.md").write_text("| 008 | queued | doing | solo | alongside | thr_fake |\n")
+        self.assertNotIn("008", w.read_board_doing(str(self.tickets)))
 
 
 if __name__ == "__main__":

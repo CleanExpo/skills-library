@@ -33,12 +33,28 @@ class Docs(unittest.TestCase):
         for ln in found:
             self.assertIn("--yes", ln)
 
-    def test_spawn_command_pins_the_ticket_snapshot_commit(self):
+    def test_local_and_cloud_spawn_are_separate_commands_with_the_right_base(self):
         spawn = DOC[DOC.index("room-cli thread spawn --parent-self --project"):]
-        spawn = spawn[:spawn.index("--json")]
-        self.assertIn("--base-branch <snapshot commit SHA>", spawn)
+        local = spawn[:spawn.index("--json")]
+        self.assertIn("--base-branch <local snapshot SHA>", local)
+        self.assertNotIn("--machine cloud", local)
         self.assertIn("git commit", DOC)
-        self.assertIn("pushed first", DOC)
+        cloud = DOC[DOC.index("**Cloud worker**"):]
+        cloud = " ".join(cloud[:cloud.index("\n\n")].split())
+        self.assertIn("--machine cloud --base-branch tickets/<id>", cloud)
+        self.assertIn("PUSHED branch name, not a SHA", cloud)
+        self.assertIn("pr-release-gate", cloud)
+        self.assertIn("a branch the router creates and owns", cloud)
+        self.assertIn("pushed branch name", " ".join(BRIEF.split()))
+
+    def test_queue_create_on_an_idle_thread_delivers_so_send_is_for_busy_targets_only(self):
+        self.assertIn("IDLE thread it delivers at once", DOC)
+        self.assertIn("HTTP 404", DOC)
+        self.assertIn("only when the target is busy", " ".join(DOC.split()))
+        fix_back = DOC[DOC.index("## 4. Fix-back"):DOC.index("## 5. Escalation")]
+        code = fix_back[fix_back.index("```bash"):fix_back.index("```", fix_back.index("```bash") + 7)]
+        self.assertIn("queue create", code)
+        self.assertNotIn("queue send", code)
 
     def test_worker_brief_gives_the_absolute_ticket_path_as_fallback(self):
         self.assertIn("<ABSOLUTE TICKET FOLDER>", TEMPLATE)
@@ -52,9 +68,35 @@ class Docs(unittest.TestCase):
         for agent_flag in ("--prompt", "--provider", "--model", "--target-thread"):
             self.assertNotIn(agent_flag, cmd, "agent flags and script flags cannot be mixed in one loop")
 
-    def test_router_never_passes_the_human_flag(self):
-        self.assertIn("never passes", DOC)
-        self.assertEqual(len(re.findall(r"b set \S+ \S+[^`\n]*--human-approved", DOC)), 1)
+    def test_one_writer_per_file_is_stated_the_same_way_everywhere(self):
+        for text in (DOC, FORMAT):
+            self.assertIn("APPROVED", text)
+            self.assertIn("status", text)
+        self.assertIn("HUMAN ONLY", DOC)
+        self.assertIn("ROUTER ONLY", DOC)
+        self.assertIn("GENERATED", DOC)
+        self.assertIn("**the human only**", FORMAT)
+        self.assertIn("**the router only**", FORMAT)
+        self.assertIn("**generated**", FORMAT)
+        self.assertIn("never runs `approve`", DOC)
+        self.assertIn("never write or delete", FORMAT)
+
+    def test_nothing_still_describes_the_two_writer_design(self):
+        for text in (DOC, FORMAT, BRIEF):
+            for dead in ("--human-approved", "under a lock", "flock", "re-reads `board.md`", "ROUTER_BOARD", "set --board"):
+                self.assertNotIn(dead, text)
+        self.assertNotIn("--board", DOC)
+
+    def test_board_py_has_no_lock_or_hash_code_left(self):
+        code = (SKILL / "scripts" / "board.py").read_text()
+        for dead in ("fcntl", "flock", "sha256", "hashlib", "digest", "BoardChanged", "LockTimeout"):
+            self.assertNotIn(dead, code, f"{dead}: a control that only existed for the two-writer design")
+
+    def test_the_loop_reads_the_tickets_folder_not_board_md(self):
+        cmd = DOC[DOC.index("room-cli loop create --project"):]
+        cmd = cmd[:cmd.index("```")]
+        self.assertIn("ROUTER_TICKETS", cmd)
+        self.assertNotIn("board.md", cmd)
 
     def test_skill_is_short_enough_to_be_read(self):
         self.assertLess(len(DOC.splitlines()), 200)

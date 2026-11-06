@@ -71,6 +71,44 @@ def _state(home: Path) -> Path:
     return home / ".local" / "state" / "pr-release-gate" / "ci-mirror"
 
 
+def _enrolled(home: Path) -> int:
+    """How many runs have joined the queue in this HOME: _join_queue bumps .queue.seq
+    under the queue's own lock before a run starts waiting, and never lowers it."""
+    try:
+        return int((_state(home) / ".queue.seq").read_text().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+QUEUED = "ci_mirror: queued for the machine-wide mirror lock"
+
+
+def _waiting(ps, name: str) -> bool:
+    """Whether `name` is in the wait loop: it prints QUEUED only after _join_queue has
+    returned, i.e. after its ticket is written and the queue's short guard lock is released.
+    The ticket file alone is not enough: it exists while the guard is still held, and a run
+    stopped there blocks every later run from joining at all."""
+    return QUEUED in ps.err(name)
+
+
+def _stop_outside_guard(home: Path, proc: subprocess.Popen, attempts: int = 200) -> None:
+    """SIGSTOP `proc` at a moment it does not hold the queue's short guard lock.
+
+    Every poll in _queue_ahead takes that guard exclusively, so a waiter frozen mid-poll
+    holds it and no later run can even join the queue: the test would then measure a
+    frozen guard, not fairness. Stop, probe the guard without blocking, and resume and
+    retry while it is held."""
+    guard_path = _state(home) / ".queue.lock"
+    for _ in range(attempts):
+        proc.send_signal(signal.SIGSTOP)
+        with open(guard_path, "a") as guard:
+            if m._try_lock(guard):
+                return  # closing the file releases the probe's own lock
+        proc.send_signal(signal.SIGCONT)
+        time.sleep(0.005)
+    raise AssertionError("could not stop the waiter outside the queue guard")
+
+
 def _wait_for(pred, timeout: float, what: str):
     end = time.time() + timeout
     while time.time() < end:
@@ -150,9 +188,13 @@ class FairQueueTests(unittest.TestCase):
         names = [f"r{i:02d}" for i in range(16)]
         for n in names:
             ps.spawn(n, hold=0.3)
-        for n in names:
+        # Arrival is ENROLMENT, not the moment a process is told to go: each run is let go
+        # only after the previous one has joined the queue. Before 07/11/2026 a fixed 0.1 s
+        # gap stood in for that, and under load (a full suite beside another session's live
+        # mirror) r01 reached the queue before r00 had, so the test failed on a fair queue.
+        for i, n in enumerate(names):
             ps.go(n)
-            time.sleep(0.1)
+            _wait_for(lambda: _enrolled(home) >= i + 1, 30, f"{n} to join the queue")
         for p in ps.procs.values():
             p.wait(timeout=120)
         self.assertEqual(ps.order(), names)
@@ -168,16 +210,23 @@ class FairQueueTests(unittest.TestCase):
         _wait_for(lambda: ps.order() == ["holder"], 30, "holder to take the lock")
         early = ps.spawn("early", hold=0)
         ps.go("early")
-        time.sleep(0.5)  # early is now waiting
-        early.send_signal(signal.SIGSTOP)
+        # Stopped only once it is waiting IN the queue. A fixed 0.5 s used to stand in for
+        # that; under load early was stopped before it enrolled, so late was rightly first.
+        _wait_for(lambda: _waiting(ps, "early"), 30, "early to be waiting in the queue")
+        _stop_outside_guard(home, early)
         self.addCleanup(lambda: early.poll() is None and early.send_signal(signal.SIGCONT))
         ps.release("holder")
         ps.procs["holder"].wait(timeout=15)
-        ps.spawn("late", hold=0)
+        late = ps.spawn("late", hold=0)
         ps.go("late")
-        time.sleep(1.0)  # the window a newer run used to take the lock in
-        # Nobody holds the lock, so the line must name the waiter everyone is behind.
-        self.assertIn(f"first in line: pid {early.pid} (repo /repos/early)", ps.err("late"))
+        _wait_for(lambda: _waiting(ps, "late"), 30, "late to be waiting in the queue")
+        # Nobody holds the lock, so late must report the waiter everyone is behind. Waited
+        # for rather than slept on: a late that jumped the queue takes the lock and never
+        # prints this, so the wait fails; one that is merely slow is not a failure.
+        want = f"first in line: pid {early.pid} (repo /repos/early)"
+        _wait_for(lambda: want in ps.err("late"), 15, "late to report it is behind early")
+        time.sleep(0.5)  # a late that took the lock anyway would be logged by now
+        self.assertEqual(ps.order(), ["holder"], "late took the lock while early was waiting")
         early.send_signal(signal.SIGCONT)
         _wait_for(lambda: len(ps.order()) == 3, 15, "both waiters to run: " + str(ps.order()))
         self.assertEqual(ps.order(), ["holder", "early", "late"])

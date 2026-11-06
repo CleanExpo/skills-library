@@ -14,6 +14,7 @@ Adding a node is one entry in NODES. Nothing else changes.
     fleet.py collect                    # gather finished job outputs
 """
 import argparse, json, os, shlex, socket, subprocess, sys, time, uuid
+from pathlib import Path
 
 # --- Fleet registry -------------------------------------------------------------
 # runtimes: which agent CLIs are USABLE on that node, not merely installed.
@@ -113,6 +114,17 @@ def run(cmd, timeout=60):
         return 1, "", str(e)
 
 
+def local_shell(node):
+    shell = shlex.split(NODES[node]["shell"])
+    if node == "windows" and sys.platform.startswith("linux"):
+        # WSL shares the PC hostname, but Linux pwsh cannot execute Windows CIM.
+        # Use the native Windows bridge and retain the Windows payload dialect.
+        release = Path("/proc/sys/kernel/osrelease").read_text().lower()
+        if "microsoft" in release:
+            shell[0] = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+    return shell
+
+
 def remote(node, script, timeout=60):
     """Run a shell snippet on a node. Local nodes skip ssh entirely.
 
@@ -131,7 +143,7 @@ def remote(node, script, timeout=60):
         # UNREACHABLE. A missing interpreter and a machine that is switched off produce
         # the identical row, which is the failure this file already names: a broken query
         # and a quiet node look the same. (2026-08-31)
-        return run(shlex.split(n["shell"]) + [script], timeout)
+        return run(local_shell(node) + [script], timeout)
     wrapped = f"{n['shell']} {shlex.quote(script)}"
     return run(SSH + [n["host"], wrapped], timeout)
 

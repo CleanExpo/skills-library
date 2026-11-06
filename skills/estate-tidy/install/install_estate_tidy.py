@@ -24,7 +24,18 @@ HERE = Path(__file__).resolve().parent.parent
 # The schedule always points at the synced Library copy, whichever checkout runs the installer.
 _CANON = [Path.home() / ".claude/skills/estate-tidy/estate_tidy.py",
           Path("/home/cloudroom-agent/.claude/skills/estate-tidy/estate_tidy.py")]
-SCRIPT = next((p for p in _CANON if p.exists()), HERE / "estate_tidy.py")
+def canonical_script():
+    for candidate in _CANON:
+        try:
+            if candidate.exists():
+                return candidate
+        except PermissionError:
+            # Another account's optional copy is unavailable; preserve its permissions.
+            continue
+    return HERE / "estate_tidy.py"
+
+
+SCRIPT = canonical_script()
 LABEL = "com.unite.estate-tidy"
 RELAY = "com.unite.estate-tidy-relay"
 SSD = "/Volumes/Mini Mini 2T Storage"

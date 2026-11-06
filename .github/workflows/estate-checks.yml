@@ -111,6 +111,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends zsh
           zsh --version
 
+      - name: Real Gitleaks scanner for fail-closed journal controls
+        run: python3 skills/spm/scripts/provision_gitleaks.py "$RUNNER_TEMP/gitleaks"
+
       # THE MANIFEST GATE, AND THE REASON THIS WORKFLOW EXISTS.
       # The first draft of this file named six suites by path. FOUR OF THEM DID NOT
       # EXIST on this branch — they were written on sibling branches that had not

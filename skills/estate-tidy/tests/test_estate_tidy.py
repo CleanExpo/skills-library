@@ -40,6 +40,22 @@ def aged(path, hours):
     os.utime(path, (t, t))
 
 
+class CanonicalScript(unittest.TestCase):
+    def test_optional_paths_preserve_precedence_and_propagate_other_errors(self):
+        from unittest.mock import Mock, patch
+        denied = Mock(); denied.exists.side_effect = PermissionError("other account")
+        missing = Mock(); missing.exists.return_value = False
+        available = Mock(); available.exists.return_value = True
+        with patch.object(inst, "_CANON", [denied, missing, available]):
+            self.assertIs(inst.canonical_script(), available)
+        with patch.object(inst, "_CANON", [denied, missing]):
+            self.assertEqual(inst.canonical_script(), inst.HERE / "estate_tidy.py")
+        broken = Mock(); broken.exists.side_effect = OSError("I/O error")
+        with patch.object(inst, "_CANON", [broken]):
+            with self.assertRaises(OSError):
+                inst.canonical_script()
+
+
 class TempSweep(unittest.TestCase):
     def run_gc(self, roots):
         saved = et.tmp_roots

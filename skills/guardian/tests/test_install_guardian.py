@@ -25,11 +25,12 @@ def test_install_is_idempotent_and_backs_up_a_differing_file(tmp):
     assert rc == 0 and "backup     jobs_lock.py" in out, out
     baks = [n for n in os.listdir(bin_) if n.startswith("jobs_lock.py.bak-")]
     assert len(baks) == 1 and open(os.path.join(bin_, baks[0])).read() == "old\n"
-    assert sorted(n for n in os.listdir(bin_) if ".bak-" not in n) == ["guardian-watcher.py", "jev-cap-watcher.py", "jobs_lock.py"]
+    assert sorted(n for n in os.listdir(bin_) if ".bak-" not in n) == ["guardian-watcher.py", "jev-cap-watcher.py", "jobs_lock.py", "live_claude_drift.py"]
     rc, out = run(tmp)
-    assert rc == 0 and out.count("unchanged") == 3 and "backup" not in out, out
+    assert rc == 0 and out.count("unchanged") == 4 and "backup" not in out, out
     assert len([n for n in os.listdir(bin_) if ".bak-" in n]) == 1
     assert not os.path.exists(os.path.join(tmp, "Library"))   # launchd untouched
+    assert os.stat(os.path.join(bin_, "live_claude_drift.py")).st_mode & 0o111   # launchd runs it
 
 
 def test_symlinked_destination_is_refused_and_outside_file_untouched(tmp):

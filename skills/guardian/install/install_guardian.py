@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Idempotent installer for the Guardian watchers (macOS only). Copies guardian-watcher.py, jev-cap-watcher.py
-and jobs_lock.py from ../scripts to ~/.local/bin. A differing existing file is first saved as <name>.bak-<YYYYMMDD-HHMMSS>.
+"""Idempotent installer for the Guardian watchers (macOS only). Copies guardian-watcher.py, jev-cap-watcher.py,
+live_claude_drift.py and jobs_lock.py from ../scripts to ~/.local/bin. A differing existing file is first saved as <name>.bak-<YYYYMMDD-HHMMSS>.
 Never touches launchd: the plists in ../launchd are reference copies; loading them is a separate, deliberate step.
 Usage: install_guardian.py [--dry-run]"""
 import datetime, filecmp, os, sys, tempfile
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
-FILES = ("guardian-watcher.py", "jev-cap-watcher.py", "jobs_lock.py")
+FILES = ("guardian-watcher.py", "jev-cap-watcher.py", "jobs_lock.py", "live_claude_drift.py")
 
 def safe_write(src, dst, mode, bin_real):
     """Write src's bytes to dst via a temp file in the bin dir + os.replace, so a link at dst is replaced, never followed."""
@@ -62,7 +62,7 @@ def main(argv):
                 safe_write(dst, bak, os.stat(dst).st_mode & 0o777, bin_real)
         print(f"{'would copy' if dry else 'copied    '} {name}")
         if not dry:
-            safe_write(src, dst, 0o755 if name.endswith("-watcher.py") else 0o644, bin_real)
+            safe_write(src, dst, 0o644 if name == "jobs_lock.py" else 0o755, bin_real)
     print("launchd not touched")
     return 0
 

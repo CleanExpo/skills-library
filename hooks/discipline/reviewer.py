@@ -130,6 +130,8 @@ def review(role: str, draft: str, timeout_s: int = 60) -> dict:
              "--tools", "", "--no-chrome", "--disable-slash-commands"],
             input=prompt, capture_output=True, text=True,
             timeout=timeout_s, cwd=tempfile.gettempdir(),
+            # No console window per reviewer on Windows; 0 (the default) elsewhere.
+            creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
             # PI_REVIEWER_CHILD marks this session as a reviewer. Without it the child
             # `claude --print` loads the same Stop hooks, its own verdict (>200 chars)
             # triggers 03_quality_gate, which spawns 3 more reviewers: a self-sustaining

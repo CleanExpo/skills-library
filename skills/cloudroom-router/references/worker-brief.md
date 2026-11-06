@@ -9,10 +9,12 @@ The router thread is <ROUTER THREAD ID>. You own this one ticket and nothing els
 
 1. Read specs/tickets/<ID>-<slug>/prd.md and eval.md in full, then the repo's AGENTS.md or
    CLAUDE.md. Obey the repo's conventions and CI. The eval.md is how your result will be judged.
+   If that folder is missing from your worktree, read the same files, read-only, at
+   <ABSOLUTE TICKET FOLDER> (the router's checkout), and say so in your final message.
 2. Work only in your own Cloudroom worktree and branch. Do not edit the router's checkout, other
-   tickets' files, or anything under "Not touching". Do not start other threads or agents.
-3. Mode <solo|team>. solo: do the work yourself. team: you may split the work inside your own
-   thread if it helps, but you stay answerable for the whole ticket.
+   tickets' files, or anything under "Not touching". Child threads: mode solo: no child threads. mode team: only its own Cloudroom child threads (`room-cli thread spawn --parent-self`), never harness subagents.
+3. Your mode is <solo|team>; the child-thread rule in step 2 applies to it. Either way you stay
+   answerable for the whole ticket, and anything your child threads produce is yours to check.
 4. Commit coherent checkpoints as you go. Run the repo's own gates (tests, typecheck, lint) on
    what you change before reporting. Fix what they find; do not skip or weaken a check.
 5. Open a DRAFT PR only through the pr-release-gate skill. Do not push or open a PR any other
@@ -37,9 +39,11 @@ The router thread is <ROUTER THREAD ID>. You own this one ticket and nothing els
 
 ## Filling it in
 
-- `<ABSOLUTE PATH>`: the router's checkout, so the worker can read the ticket even if its own
-  worktree was cut before the ticket was committed. Commit the ticket folder first when you can.
+- `<ABSOLUTE PATH>` and `<ABSOLUTE TICKET FOLDER>`: the router's checkout and the ticket folder in
+  it. They are a fallback only. The router commits the ticket snapshot first and spawns the worker
+  with `--base-branch <that commit SHA>`, so the ticket is normally in the worker's own worktree.
 - Mode and provider come from the board row and the provider choice in SKILL.md.
 - One brief per ticket. Do not paste other tickets, the whole board, or the router's reasoning.
-- For `--machine cloud` workers the worktree starts from GitHub: push the base branch containing
-  the ticket first and pass `--base-branch`, or the worker will not find `specs/tickets/`.
+- For `--machine cloud` workers the worktree starts from GitHub, so the snapshot commit must be
+  pushed first (through `pr-release-gate`, by the human). The absolute path does not exist in a
+  cloud sandbox: without the push the worker will not find the ticket and must report BLOCKED.

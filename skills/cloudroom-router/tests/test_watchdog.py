@@ -35,6 +35,7 @@ BOARD = """# Board
 | 006 | lost | doing | solo | alongside | thr_gone |
 | 007 | broke | doing | solo | alongside | thr_bad |
 | 008 | queued | ready | solo | alongside | |
+| 009 | parked | blocked (was doing) | solo | alongside | thr_parked |
 """
 
 
@@ -134,14 +135,6 @@ class Flags(Setup):
         kinds = sorted(f["kind"] for f in json.loads(out)["flags"])
         self.assertEqual(kinds, ["FAILED", "FINISHED_UNREVIEWED", "ORPHAN", "STALLED", "WAITING_HUMAN"])
 
-    def test_loop_mode_exits_zero_with_flags(self):
-        rc, out, _ = self.run_wd(healthy(), "--loop")
-        self.assertEqual(rc, 0)
-        self.assertIn("STALLED", out)
-        rc, out, _ = self.run_wd(healthy(), env={"ROUTER_LOOP": "1"})
-        self.assertEqual(rc, 0)
-        self.assertIn("STALLED", out)
-
     def test_router_and_board_from_environment(self):
         e = {"ROUTER_THREAD_ID": ROUTER, "ROUTER_BOARD": str(self.board)}
         self.threads.write_text(json.dumps(healthy()))
@@ -200,6 +193,7 @@ class Unknown(Setup):
                             "--input", str(self.dir / "nope.json")], capture_output=True, text=True)
         self.assertEqual(p.returncode, 2)
         self.assertIn("UNKNOWN", p.stderr)
+        self.assertIn("cannot read --input", p.stderr)
 
     def fake_cli(self, body: str) -> dict:
         cli = self.dir / "fake-room-cli"
@@ -228,6 +222,132 @@ class Unknown(Setup):
         self.assertIn("ORPHAN", out)
 
 
+FAKE_CLI = """#!{py}
+import json, os, sys
+log = os.environ["FAKE_LOG"]
+with open(log, "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+fail = os.environ.get("FAKE_FAIL", "")
+args = sys.argv[1:]
+if args[:3] == ["thread", "queue", "create"]:
+    if fail == "create":
+        print("queue is full", file=sys.stderr)
+        sys.exit(4)
+    print(json.dumps({{"id": "qmsg_1", "threadId": args[3]}}))
+elif args[:3] == ["thread", "queue", "send"]:
+    if fail == "send":
+        sys.exit(5)
+    print(json.dumps({{"ok": True}}))
+else:
+    sys.exit(9)
+"""
+
+
+class Notify(Setup):
+    """With --notify the watchdog tells the router itself: a script loop has no agent to do it."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = self.dir / "calls.jsonl"
+        self.state = self.dir / "state.json"
+        self.cli = self.dir / "fake-room-cli"
+        self.cli.write_text(FAKE_CLI.format(py=sys.executable))
+        self.cli.chmod(self.cli.stat().st_mode | stat.S_IXUSR)
+
+    def calls(self):
+        return [json.loads(l) for l in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def notify(self, threads, now_offset_min=0, fail="", extra=()):
+        env = {"ROOM_CLI": str(self.cli), "FAKE_LOG": str(self.log), "FAKE_FAIL": fail}
+        self.threads.write_text(json.dumps(threads))
+        cmd = [sys.executable, str(WATCHDOG), "--router", ROUTER, "--board", str(self.board), "--input", str(self.threads),
+               "--now-ms", str(NOW + int(now_offset_min * MIN)), "--notify", "--state", str(self.state), *extra]
+        p = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **env})
+        return p.returncode, p.stdout, p.stderr
+
+    def test_flags_are_queued_and_sent_to_the_router(self):
+        rc, out, err = self.notify(healthy())
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("STALLED thr_quiet", out)
+        calls = self.calls()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][:4], ["thread", "queue", "create", ROUTER])
+        self.assertIn("--json", calls[0])
+        for kind in ("STALLED thr_quiet", "ORPHAN thr_gone", "FAILED thr_bad", "WAITING_HUMAN thr_ask", "FINISHED_UNREVIEWED thr_fin"):
+            self.assertIn(kind, calls[0][4])
+        self.assertEqual(calls[1], ["thread", "queue", "send", ROUTER, "qmsg_1"])
+
+    def test_clean_run_sends_nothing(self):
+        self.board.write_text("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n")
+        rc, out, _ = self.notify([thread(ROUTER, "active", parent=None)])
+        self.assertEqual((rc, out, self.calls()), (0, "", []))
+
+    def test_same_flags_are_not_resent_until_the_renotify_window_passes(self):
+        # One stuck worker whose flag cannot change with the clock (others would turn STALLED as time passes).
+        self.board.write_text("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n"
+                              "| 003 | quiet | doing | solo | alongside | thr_quiet |\n")
+        stuck = [thread(ROUTER, "active", parent=None), thread("thr_quiet", "active", age_min=45)]
+        self.notify(stuck)
+        self.assertEqual(len(self.calls()), 2)
+        self.notify(stuck, now_offset_min=10)     # same flag, detail text now says 55 min
+        self.assertEqual(len(self.calls()), 2, "repeat flags must not spam the router")
+        self.notify(stuck, now_offset_min=59)
+        self.assertEqual(len(self.calls()), 2, "still inside the 60 minute window")
+        self.notify(stuck, now_offset_min=61)     # still stuck an hour later: remind once
+        self.assertEqual(len(self.calls()), 4)
+        self.assertIn("STALLED thr_quiet", self.calls()[2][4])
+
+    def test_a_changed_flag_set_is_sent_at_once(self):
+        self.notify(healthy())
+        more = healthy() + [thread("thr_new", "error")]
+        self.board.write_text(BOARD + "| 010 | new | doing | solo | alongside | thr_new |\n")
+        self.notify(more, now_offset_min=1)
+        self.assertEqual(len(self.calls()), 4)
+        self.assertIn("FAILED thr_new", self.calls()[2][4])
+
+    def test_recovery_forgets_the_state_so_a_new_problem_is_reported(self):
+        self.notify(healthy())
+        self.board.write_text("| id | slug | status | mode | runs | worker |\n|--|--|--|--|--|--|\n")
+        self.notify([thread(ROUTER, "active", parent=None)], now_offset_min=5)
+        self.assertFalse(self.state.exists())
+        self.board.write_text(BOARD)
+        self.notify(healthy(), now_offset_min=6)
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_queue_create_failure_is_unknown_and_is_retried_next_tick(self):
+        rc, out, err = self.notify(healthy(), fail="create")
+        self.assertEqual(rc, 2)
+        self.assertIn("UNKNOWN", err)
+        self.assertIn("queue is full", err)
+        self.assertFalse(self.state.exists(), "a failed notification must not count as delivered")
+        rc, _, _ = self.notify(healthy(), now_offset_min=1)
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.calls()[-1][:3], ["thread", "queue", "send"])
+
+    def test_queue_send_failure_is_unknown(self):
+        rc, _, err = self.notify(healthy(), fail="send")
+        self.assertEqual(rc, 2)
+        self.assertIn("UNKNOWN", err)
+        self.assertFalse(self.state.exists())
+
+    def test_notify_from_the_environment_for_a_script_loop(self):
+        self.threads.write_text(json.dumps(healthy()))
+        env = {**os.environ, "ROOM_CLI": str(self.cli), "FAKE_LOG": str(self.log), "ROUTER_NOTIFY": "1",
+               "ROUTER_STATE": str(self.state), "ROUTER_THREAD_ID": ROUTER, "ROUTER_BOARD": str(self.board)}
+        p = subprocess.run([sys.executable, str(WATCHDOG), "--input", str(self.threads), "--now-ms", str(NOW)],
+                           capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_without_notify_nothing_is_sent(self):
+        self.threads.write_text(json.dumps(healthy()))
+        env = {**os.environ, "ROOM_CLI": str(self.cli), "FAKE_LOG": str(self.log)}
+        p = subprocess.run([sys.executable, str(WATCHDOG), "--router", ROUTER, "--board", str(self.board),
+                            "--input", str(self.threads), "--now-ms", str(NOW)], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(self.calls(), [])
+
+
 class ParserAgreement(unittest.TestCase):
     """watchdog.py carries its own board parser (a loop stores a lone copy of the file).
     It must agree with board.py about which tickets are doing."""
@@ -245,6 +365,7 @@ class ParserAgreement(unittest.TestCase):
         ours = w.read_board_doing(str(d / "board.md"))
         self.assertEqual(ours, theirs)
         self.assertEqual(len(ours), 6)
+        self.assertNotIn("009", ours, "a blocked ticket is not being worked")
 
 
 if __name__ == "__main__":

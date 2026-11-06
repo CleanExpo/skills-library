@@ -9,7 +9,7 @@ without this. Stdlib only, one self-contained file: a loop stores a private copy
     watchdog.py ... --input threads.json --now-ms 1792000000000     # offline, for tests
 
 A loop script takes no arguments, so every option also reads an environment variable:
-ROUTER_THREAD_ID, ROUTER_BOARD, ROUTER_STALL_MIN, ROUTER_LOOP (see --loop).
+ROUTER_THREAD_ID, ROUTER_BOARD, ROUTER_STALL_MIN, ROUTER_NOTIFY, ROUTER_STATE, ROUTER_RENOTIFY_MIN.
 
 Flags, one line each (a thread gets at most one; the first that applies wins):
   FAILED               worker thread status is error/failed
@@ -20,17 +20,24 @@ Flags, one line each (a thread gets at most one; the first that applies wins):
 
 Exit codes: 0 clean (no output), 1 flags printed, 2 UNKNOWN: the read could not be trusted
 (room-cli failed, empty or malformed output, router thread missing from the list, board
-unreadable). UNKNOWN is never "all clear". With --loop, flags exit 0 (the output is what
-wakes the router; a non-zero exit would count as a failed run) and UNKNOWN stays 2.
+unreadable) or --notify could not reach the router. UNKNOWN is never "all clear".
+
+--notify (a script loop has no agent to speak for it): when flags exist, queue one message
+to the router thread (`room-cli thread queue create ... --json`, then `... queue send`) and
+exit 0. The same flag set is not sent again for --renotify-min (default 60) so a worker that
+stays stuck does not spam the router every 10 minutes; a changed set is sent at once, and
+a clean run forgets the state. A failed send is UNKNOWN (exit 2) and is retried next tick.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 FAILED_STATES = {"error", "failed"}
@@ -145,6 +152,57 @@ def line(f: dict) -> str:
     return f"{f['kind']} {who}{tk}: {f['detail']}"
 
 
+def _cli() -> str:
+    return os.environ.get("ROOM_CLI") or "room-cli"
+
+
+def _run_cli(args: list[str], what: str) -> str:
+    try:
+        p = subprocess.run([_cli(), *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Unknown(f"could not notify router: {what} failed to run: {e}")
+    if p.returncode != 0:
+        raise Unknown(f"could not notify router: {what} exited {p.returncode}: {(p.stderr or p.stdout).strip()[:200]}")
+    return p.stdout
+
+
+def signature(flags: list[dict]) -> str:
+    """Identity of a flag set. Ignores the detail text: 'no update for 23 min' changes every tick."""
+    keys = sorted(f"{f['kind']}|{f['thread']}|{f['ticket']}" for f in flags)
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()
+
+
+def notify(router: str, flags: list[dict], state_path: str, now_ms: int, renotify_min: float) -> None:
+    sig = signature(flags)
+    try:
+        with open(state_path, encoding="utf-8") as f:
+            prev = json.load(f)
+    except (OSError, ValueError):
+        prev = {}
+    if prev.get("sig") == sig and isinstance(prev.get("at"), (int, float)) and (now_ms - prev["at"]) / 60000 < renotify_min:
+        return
+    body = "\n".join(line(f) for f in flags)
+    message = (f"Watchdog: {len(flags)} flag(s) on your workers.\n{body}\n"
+               "Handle each per the cloudroom-router skill. Edit no project files.")
+    out = _run_cli(["thread", "queue", "create", router, message, "--json"], "queue create")
+    try:
+        mid = json.loads(out)["id"]
+    except (ValueError, KeyError, TypeError):
+        raise Unknown(f"could not notify router: queue create returned no message id: {out.strip()[:200]}")
+    _run_cli(["thread", "queue", "send", router, str(mid)], "queue send")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(state_path) or ".", prefix=".wd-state-")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump({"sig": sig, "at": now_ms}, f)
+    os.replace(tmp, state_path)
+
+
+def forget(state_path: str) -> None:
+    try:
+        os.unlink(state_path)
+    except FileNotFoundError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     env = os.environ
     ap = argparse.ArgumentParser(prog="watchdog.py", description=__doc__.split("\n\n")[0])
@@ -154,8 +212,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--input", help="read this thread-list JSON instead of calling room-cli")
     ap.add_argument("--now-ms", type=int, help="override the clock (tests)")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--loop", action="store_true", default=env.get("ROUTER_LOOP") == "1",
-                    help="exit 0 when flags are printed (Cloudroom counts non-zero exits as failed runs)")
+    ap.add_argument("--notify", action="store_true", default=env.get("ROUTER_NOTIFY") == "1",
+                    help="queue and send the flags to the router thread; exit 0 once delivered")
+    ap.add_argument("--state", help="de-duplication state file (default: a file in the temp dir named for the router)")
+    ap.add_argument("--renotify-min", type=float, default=float(env.get("ROUTER_RENOTIFY_MIN", "60")))
     args = ap.parse_args(argv)
     try:
         if not args.router:
@@ -164,6 +224,12 @@ def main(argv: list[str] | None = None) -> int:
         doing = read_board_doing(args.board)
         now_ms = args.now_ms if args.now_ms is not None else int(time.time() * 1000)
         flags = evaluate(threads, args.router, doing, now_ms, args.stall_min)
+        if args.notify:
+            state = args.state or env.get("ROUTER_STATE") or os.path.join(tempfile.gettempdir(), f"router-watchdog-{args.router}.json")
+            if flags:
+                notify(args.router, flags, state, now_ms, args.renotify_min)
+            else:
+                forget(state)
     except Unknown as e:
         print(f"UNKNOWN: {e}", file=sys.stderr)
         return 2
@@ -173,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         for f in flags:
             print(line(f))
-    return 0 if (args.loop or not flags) else 1
+    return 0 if (args.notify or not flags) else 1
 
 
 if __name__ == "__main__":

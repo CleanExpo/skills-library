@@ -38,19 +38,37 @@ rewrites only the row it changes. Cells may not contain `|`.
 |---|---|
 | `id` | `001`, `002`, ... unique |
 | `slug` | matches the folder |
-| `status` | `draft` (being written), `ready` (human approved), `doing`, `review`, `done`, `blocked` |
+| `status` | `draft` (being written), `ready` (human approved), `doing`, `review`, `done`, `blocked`. A blocked ticket records its origin in the cell: `blocked (was doing)` |
 | `mode` | `solo` (one worker, no fan-out) or `team` (the worker may split inside its own thread) |
 | `runs` | `alongside`, or `after 001, 003: reason` (reason required) |
 | `worker` | Cloudroom thread id of the worker; required for `doing` and `review` |
 
-Rules `board.py` enforces:
+Rules `board.py` enforces. `set` runs `validate` on the whole board first and refuses every move
+not in this table (nothing else is allowed, including same-state moves other than `doing`>`doing`):
 
-- Only `ready` tickets whose every `after` dependency is `done` are returned by `next`.
-- `draft` to `ready` is refused: the human flips it, by editing the file.
-- `doing` needs a worker id and finished dependencies. `done` is only reachable from `review`.
-- Going back to `ready` or `draft` clears the worker. Fix-back (`review` to `doing`) keeps it.
-- `validate` rejects duplicate ids, unknown or self dependencies, and dependency cycles.
-- `next` refuses to list anything while the board fails `validate`.
+| From | To | Condition |
+|---|---|---|
+| `draft` | `ready` | `--human-approved` only. The router never passes it |
+| `ready` | `doing` | worker id given; every `after` dependency is `done` |
+| `doing` | `review` | the ticket has a worker |
+| `review` | `doing` | fix-back; the worker is kept |
+| `review` | `done` | (`done` is reachable from nowhere else) |
+| `doing` | `doing` | with a new `--worker`: hand a lost worker's ticket to its replacement |
+| `draft`, `ready`, `doing`, `review` | `blocked` | records `blocked (was <state>)`, keeps the worker |
+| `blocked (was X)` | `X` | only back where it came from, so `draft` > `blocked` > `doing` is refused |
+
+- A plain `blocked` with no `(was X)` can only be released by a human editing `board.md`.
+- `next` lists only `ready` tickets whose every dependency is `done`, within `--cap` minus the
+  tickets already `doing`, and refuses to list anything while the board fails `validate`.
+- `validate` rejects duplicate ids, unknown or self dependencies, dependency cycles, a `doing`
+  or `review` ticket without a worker, and a missing or blank `prd.md` or `eval.md`.
+
+Concurrent edits: `set` takes an exclusive `flock` on the tickets folder (no lock file to commit
+by accident), re-reads `board.md` under it, changes one row, and replaces the file by rename only
+if its bytes are still the ones it read. A human saving `board.md` meanwhile is never overwritten:
+the cycle repeats, up to 3 times, then exits 2 with nothing written. An interrupted write leaves the
+original whole. Residual risk, stated plainly: a human save that lands in the microseconds between the
+byte check and the rename can still be lost, because a plain file has no server to refuse it.
 
 ## prd.md
 

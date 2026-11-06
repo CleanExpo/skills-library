@@ -6,15 +6,21 @@ mutate_router.py proves each guard here goes red when its code is broken.
 """
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 BOARD = HERE.parent / "scripts" / "board.py"
+sys.path.insert(0, str(BOARD.parent))
+import board as bm  # noqa: E402  (in-process access for the interleaving tests)
 
 HEADER = "| id | slug | status | mode | runs | worker |\n|----|------|--------|------|------|--------|\n"
 
@@ -173,6 +179,19 @@ class SetStatus(unittest.TestCase):
         self.assertIn("human", err)
         self.assertEqual(b.read_text(), before)
 
+    def test_human_flag_flips_draft_to_ready(self):
+        b = make(GOOD)
+        rc, out, _ = run(b, "set", "004", "ready", "--human-approved")
+        self.assertEqual((rc, out), (0, "004: draft -> ready\n"))
+        self.assertIn("| 004 | docs | ready |", b.read_text())
+
+    def test_human_flag_opens_no_other_door(self):
+        b = make(GOOD)
+        before = b.read_text()
+        rc, _, _ = run(b, "set", "004", "done", "--human-approved")
+        self.assertEqual(rc, 1)
+        self.assertEqual(b.read_text(), before)
+
     def test_doing_needs_worker(self):
         b = make(GOOD)
         rc, _, err = run(b, "set", "005", "doing")
@@ -198,11 +217,14 @@ class SetStatus(unittest.TestCase):
         self.assertEqual(run(b, "set", "005", "review")[0], 0)
         self.assertEqual(run(b, "set", "005", "done")[0], 0)
 
-    def test_back_to_ready_clears_worker(self):
+    def test_reassigning_a_lost_worker_keeps_the_ticket_doing(self):
         b = make(GOOD)
-        run(b, "set", "005", "doing", "--worker", "thr_w")
-        run(b, "set", "005", "ready")
-        self.assertIn("| 005 | other | ready | solo | alongside | |", b.read_text())
+        run(b, "set", "005", "doing", "--worker", "thr_old")
+        rc, out, _ = run(b, "set", "005", "doing", "--worker", "thr_new")
+        self.assertEqual((rc, out), (0, "005: doing -> doing\n"))
+        text = b.read_text()
+        self.assertIn("| 005 | other | doing | solo | alongside | thr_new |", text)
+        self.assertNotIn("thr_old", text)
 
     def test_unknown_ticket_and_status(self):
         b = make(GOOD)
@@ -214,6 +236,166 @@ class SetStatus(unittest.TestCase):
     def test_bad_worker_id_refused(self):
         b = make(GOOD)
         self.assertEqual(run(b, "set", "005", "doing", "--worker", "a | b")[0], 1)
+
+
+def single(status: str, worker: str = "") -> Path:
+    return make([f"| 001 | only | {status} | solo | alongside | {worker} |"])
+
+
+STATES = {
+    "draft": ("draft", ""), "ready": ("ready", ""), "doing": ("doing", "thr_w"), "review": ("review", "thr_w"),
+    "done": ("done", "thr_w"), "blocked": ("blocked", ""),
+    "blocked (was draft)": ("blocked (was draft)", ""), "blocked (was ready)": ("blocked (was ready)", ""),
+    "blocked (was doing)": ("blocked (was doing)", "thr_w"), "blocked (was review)": ("blocked (was review)", "thr_w"),
+}
+ALLOWED = {
+    ("ready", "doing"), ("doing", "review"), ("review", "doing"), ("review", "done"), ("doing", "doing"),
+    ("draft", "blocked"), ("ready", "blocked"), ("doing", "blocked"), ("review", "blocked"),
+    ("blocked (was draft)", "draft"), ("blocked (was ready)", "ready"),
+    ("blocked (was doing)", "doing"), ("blocked (was review)", "review"),
+}
+
+
+class TransitionTable(unittest.TestCase):
+    def test_every_pair_is_decided_by_the_table_alone(self):
+        for src, (cell, worker) in STATES.items():
+            for dst in bm.STATUSES:
+                with self.subTest(src=src, dst=dst):
+                    b = single(cell, worker)
+                    before = b.read_text()
+                    args = ["set", "001", dst] + (["--worker", "thr_w"] if dst in ("doing", "review") else [])
+                    rc, _, err = run(b, *args)
+                    if (src, dst) in ALLOWED:
+                        self.assertEqual(rc, 0, err)
+                    else:
+                        self.assertEqual(rc, 1, f"{src} -> {dst} must be refused")
+                        self.assertEqual(b.read_text(), before)
+
+    def test_blocked_remembers_where_it_came_from(self):
+        b = make(GOOD)
+        self.assertEqual(run(b, "set", "005", "doing", "--worker", "thr_w")[0], 0)
+        self.assertEqual(run(b, "set", "005", "blocked")[0], 0)
+        self.assertIn("| 005 | other | blocked (was doing) | solo | alongside | thr_w |", b.read_text())
+        self.assertEqual(run(b, "validate")[0], 0)
+        self.assertEqual(run(b, "next")[1], "002 api solo\n", "a blocked ticket is never offered")
+        self.assertEqual(run(b, "set", "005", "doing")[0], 0)
+        self.assertIn("| 005 | other | doing |", b.read_text())
+
+    def test_draft_to_blocked_to_doing_is_the_bypass_and_is_refused(self):
+        b = make(GOOD)
+        self.assertEqual(run(b, "set", "004", "blocked")[0], 0)
+        for dst in ("doing", "ready"):
+            rc, _, _ = run(b, "set", "004", dst, "--worker", "thr_w")
+            self.assertEqual(rc, 1, dst)
+            rc, _, _ = run(b, "set", "004", dst, "--worker", "thr_w", "--human-approved")
+            self.assertEqual(rc, 1, f"{dst} with the human flag")
+        self.assertIn("| 004 | docs | blocked (was draft) |", b.read_text())
+
+    def test_set_validates_the_whole_board_first(self):
+        rows = ["| 001 | a | ready | solo | alongside | |", "| 002 | b | ready | solo | after typo | |"]
+        b = make(rows)
+        before = b.read_text()
+        rc, _, err = run(b, "set", "001", "doing", "--worker", "thr_w")
+        self.assertEqual(rc, 1)
+        self.assertIn("002: runs 'after typo'", err)
+        self.assertEqual(b.read_text(), before)
+
+    def test_review_requires_a_worker_like_doing(self):
+        b = make(["| 001 | a | doing | solo | alongside | |"])
+        board = bm.load(b)                      # in memory: bypasses validate on purpose
+        with self.assertRaises(ValueError) as cm:
+            bm.set_status(board, "001", "review", None)
+        self.assertIn("--worker", str(cm.exception))
+        self.assertEqual(run(single("doing", "thr_w"), "set", "001", "review")[0], 0)
+
+
+class LostUpdate(unittest.TestCase):
+    """A human edit made while `set` is running must survive (round 1, P1)."""
+
+    def test_human_edit_between_load_and_write_is_kept(self):
+        b = make(GOOD)
+        real_load = bm.load
+
+        def load_then_human_edits(path):
+            board = real_load(path)
+            path.write_text(path.read_text().replace("| 004 | docs | draft", "| 004 | docs | ready"))
+            return board
+
+        with mock.patch.object(bm, "load", load_then_human_edits):
+            rc = bm.main(["--board", str(b), "set", "005", "doing", "--worker", "thr_z"])
+        text = b.read_text()
+        self.assertIn("| 004 | docs | ready |", text, "the human's edit was wiped")
+        self.assertEqual(rc, 0, "set should read again and succeed, not give up")
+        self.assertIn("| 005 | other | doing |", text)
+
+    def test_write_refuses_a_file_that_changed_since_it_was_read(self):
+        b = make(GOOD)
+        board = bm.load(b)
+        b.write_text(b.read_text() + "\nhuman added a line\n")
+        board.rows[0]["_dirty"] = True
+        with self.assertRaises(bm.BoardChanged):
+            bm.write_atomic(board)
+        self.assertTrue(b.read_text().endswith("human added a line\n"))
+
+    def test_edit_made_before_the_command_starts_is_kept(self):
+        b = make(GOOD)
+        b.write_text(b.read_text().replace("| 004 | docs | draft", "| 004 | docs | ready"))
+        self.assertEqual(run(b, "set", "005", "doing", "--worker", "thr_z")[0], 0)
+        text = b.read_text()
+        self.assertIn("| 004 | docs | ready |", text)
+        self.assertIn("| 005 | other | doing |", text)
+
+    def test_a_second_writer_waits_for_the_lock(self):
+        b = make(GOOD)
+        fd = os.open(b.parent, os.O_RDONLY)       # the lock is flock on the tickets folder itself
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            p = subprocess.Popen([sys.executable, str(BOARD), "--board", str(b), "set", "005", "doing", "--worker", "thr_z"],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            time.sleep(0.6)
+            self.assertIsNone(p.poll(), "set ran while another writer held the lock")
+            self.assertNotIn("thr_z", b.read_text())
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        out, err = p.communicate(timeout=20)
+        self.assertEqual(p.returncode, 0, err)
+        self.assertIn("| 005 | other | doing |", b.read_text())
+
+    def test_parallel_sets_all_land(self):
+        rows = [f"| 00{i} | t{i} | ready | solo | alongside | |" for i in range(1, 7)]
+        b = make(rows)
+        procs = [subprocess.Popen([sys.executable, str(BOARD), "--board", str(b), "set", f"00{i}", "doing", "--worker", f"thr_{i}"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(1, 7)]
+        results = [(p.wait(timeout=60), p.stderr.read()) for p in procs]
+        self.assertEqual([r[0] for r in results], [0] * 6, results)
+        text = b.read_text()
+        for i in range(1, 7):
+            self.assertIn(f"| 00{i} | t{i} | doing | solo | alongside | thr_{i} |", text)
+
+
+class InterruptedWrite(unittest.TestCase):
+    def test_a_crash_at_the_rename_leaves_the_original_whole(self):
+        b = make(GOOD)
+        before = b.read_bytes()
+        with mock.patch("os.replace", side_effect=OSError("disk gone")):
+            rc = bm.main(["--board", str(b), "set", "005", "doing", "--worker", "thr_z"])
+        self.assertEqual(rc, 2)
+        self.assertEqual(b.read_bytes(), before)
+        self.assertEqual([p.name for p in b.parent.iterdir() if p.name.startswith(".board-")], [])
+
+    def test_the_new_content_arrives_by_rename_not_in_place(self):
+        b = make(GOOD)
+        old_inode = b.stat().st_ino
+        reader = open(b, "rb")                    # a reader that opened the board before the write
+        try:
+            original = reader.read()
+            reader.seek(0)
+            self.assertEqual(run(b, "set", "005", "doing", "--worker", "thr_z")[0], 0)
+            self.assertEqual(reader.read(), original, "the write truncated or rewrote the file in place")
+        finally:
+            reader.close()
+        self.assertNotEqual(b.stat().st_ino, old_inode)
 
 
 if __name__ == "__main__":

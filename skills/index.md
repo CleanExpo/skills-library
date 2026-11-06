@@ -1,6 +1,6 @@
 ---
 type: skill-index
-updated: 2026-10-31
+updated: 2026-11-06
 ---
 
 # Skills Index — Pure-Doc Router

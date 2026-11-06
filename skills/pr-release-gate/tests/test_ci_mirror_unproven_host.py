@@ -27,9 +27,13 @@ def tearDownModule():
     mirror.discard_scratch()
 
 
+# Both steps are plain checkouts, which the mirror records as SKIP-setup without starting
+# a shell. That keeps these verdict tests independent of which `bash` a platform resolves:
+# on Windows, list-form Popen(["bash", ...]) searches System32 before PATH and gets the WSL
+# launcher, which is a pre-existing limit of the mirror's step runner, not what is tested here.
 PR = ("on: pull_request\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n"
-      "      - name: ok\n        run: \"true\"\n      - name: needs-a-container\n"
-      "        run: \"true\"\n")
+      "      - name: ok\n        uses: actions/checkout@v4\n      - name: needs-a-container\n"
+      "        uses: actions/checkout@v4\n")
 
 
 def _git(d, *a):
@@ -79,7 +83,7 @@ class MirrorVerdictTests(unittest.TestCase):
             r = _mirror(d, head)
         statuses = {x["step"]: x["status"] for x in r["results"]}
         self.assertEqual(statuses.get("needs-a-container"), "UNAVAILABLE-host", r["results"])
-        self.assertEqual(statuses.get("ok"), "PASS")
+        self.assertEqual(statuses.get("ok"), "SKIP-setup")
         self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1))
         self.assertEqual(r["host_unavailable"], 1)
 

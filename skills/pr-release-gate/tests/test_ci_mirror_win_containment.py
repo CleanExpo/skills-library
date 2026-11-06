@@ -18,6 +18,7 @@ cannot resolve, and an earlier draft of this check reported a live survivor as d
 because of it.
 """
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,27 @@ with open(sys.argv[1], "w") as fh:
     fh.write(str(os.getpid()))
 time.sleep(90)
 """
+
+
+def _git_bash():
+    """A bash that is not the WSL launcher. Windows CreateProcess searches System32 before
+    PATH, so a bare "bash" in list-form Popen gets System32's bash.exe (WSL) whatever PATH
+    says; on the founder's PC that launcher fails (COM+ 0x80110474) and every survivor
+    script below silently never ran. shutil.which follows PATH order instead, and the
+    System32/WindowsApps launchers are refused by location."""
+    candidates = [shutil.which("bash"),
+                  os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe")]
+    for c in candidates:
+        if not c or not os.path.isfile(c):
+            continue
+        low = os.path.normcase(os.path.abspath(c))
+        if os.path.normcase("\\System32\\") in low or os.path.normcase("\\WindowsApps\\") in low:
+            continue
+        return c
+    return None
+
+
+BASH = _git_bash() if sys.platform == "win32" else None
 
 
 def _alive(pid: int) -> bool:
@@ -54,6 +76,8 @@ def _gone_within(pid: int, secs: float) -> bool:
 @unittest.skipUnless(sys.platform == "win32", "Windows Job Object containment")
 class WindowsStepContainmentTests(unittest.TestCase):
     def setUp(self):
+        if BASH is None:
+            self.skipTest("no Git Bash on this host; the WSL bash launcher cannot run these scripts")
         self.tmp = Path(tempfile.mkdtemp(prefix="ci-mirror-contain-"))
         self.survivor = self.tmp / "survivor.py"
         self.survivor.write_text(SURVIVOR, encoding="utf-8")
@@ -80,7 +104,7 @@ class WindowsStepContainmentTests(unittest.TestCase):
         raise AssertionError(f"{pidfile} never got a pid")
 
     def _spawn(self, pidfile: Path, groups: list):
-        child = mirror.spawn_contained(["bash", "-c", self._script(pidfile)],
+        child = mirror.spawn_contained([BASH, "-c", self._script(pidfile)],
                                        self.tmp, dict(os.environ), groups)
         child.communicate(timeout=60)
         self.assertEqual(child.returncode, 0, "the step's shell should have exited cleanly")
@@ -90,7 +114,7 @@ class WindowsStepContainmentTests(unittest.TestCase):
         """The negative control: without containment the survivor really does escape, so
         the positive cases below are not passing for some unrelated reason."""
         pidfile = self.tmp / "uncontained.pid"
-        subprocess.run(["bash", "-c", self._script(pidfile)], cwd=self.tmp,
+        subprocess.run([BASH, "-c", self._script(pidfile)], cwd=self.tmp,
                        env=dict(os.environ), capture_output=True, text=True, timeout=60)
         pid = self._survivor_pid(pidfile)
         self.strays.append(pid)

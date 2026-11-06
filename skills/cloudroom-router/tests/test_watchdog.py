@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -257,8 +258,7 @@ class Unknown(Setup):
         self.assertIn("ORPHAN", out)
 
 
-FAKE_CLI = """#!{py}
-import json, os, sys
+FAKE_CLI = """import json, os, sys
 log = os.environ["FAKE_LOG"]
 with open(log, "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
@@ -289,7 +289,11 @@ class Notify(Setup):
         self.log = self.dir / "calls.jsonl"
         self.state = self.dir / "state.json"
         self.cli = self.dir / "fake-room-cli"
-        self.cli.write_text(FAKE_CLI.format(py=sys.executable))
+        script = self.dir / "fake-room-cli.py"
+        script.write_text(FAKE_CLI.format())
+        # A kernel shebang splits interpreter paths at spaces; keep the same Python.
+        self.cli.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))} "$@"\n')
         self.cli.chmod(self.cli.stat().st_mode | stat.S_IXUSR)
 
     def calls(self):

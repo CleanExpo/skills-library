@@ -8,6 +8,7 @@ Each test builds a throwaway git repo and drives donectl's CLI as a subprocess.
 """
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -166,10 +167,10 @@ def t_gate_admits_the_new_commands(r, cpath):
     # Positive control: the name `add` WOULD be refused ("dd " is on the denylist), which is
     # why the verb is `put`. If this ever starts passing, the denylist changed; re-check.
     assert not donectl.command_is_donectl(
-        "%s %s criteria add --id C1" % (shutil.which("python3"), DONECTL))
-    for cmd in ('python3 %s criteria put --id C1 --text "a (b) #c" --recipe "test -f a.txt && true"' % DONECTL,
-                "python3 %s contract set --from /tmp/c.json" % DONECTL):
-        assert donectl.command_is_donectl(cmd.replace("python3", shutil.which("python3"), 1)) or \
+        "%s %s criteria add --id C1" % (shlex.quote(shutil.which("python3")), shlex.quote(DONECTL)))
+    for cmd in ('python3 %s criteria put --id C1 --text "a (b) #c" --recipe "test -f a.txt && true"' % shlex.quote(DONECTL),
+                "python3 %s contract set --from /tmp/c.json" % shlex.quote(DONECTL)):
+        assert donectl.command_is_donectl(cmd.replace("python3", shlex.quote(shutil.which("python3")), 1)) or \
             donectl.command_is_donectl(cmd), cmd
 
 

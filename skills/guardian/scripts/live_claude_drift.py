@@ -6,11 +6,16 @@ Fetches origin in the live checkout and compares HEAD with origin/main. Three st
           the row naming the behind count, that age and the ahead count.
   UNKNOWN the check could not run (not a git repo, fetch failed, rev-list failed) or the board is missing.
           It never resets a FAIL row (it only stamps unknown_since) and the reason is logged to stderr.
+It also reads the nightly memory backup's status file (~/Library/Logs/claude-memory-backup.status, written by
+Pi-Dev-Ops scripts/claude_memory_backup.sh as "OK <ts>" or "FAIL <ts> exit=N <error>", ts UTC %Y-%m-%dT%H:%M:%SZ)
+into row W-MEMORY-BACKUP-<host>: FAIL when it reads FAIL, reads OK older than 36h, or is missing while the backup
+LaunchAgent plist is installed; OK when a fresh OK; UNKNOWN when unreadable. Not installed and no file: no row.
 Board writes go only through jobs_lock.update_jobs. When the board file is absent (the Mini volume is often not
 mounted on the MacBook) a non-OK result is also sent as a macOS notification (best effort) and the exit is non-zero.
 Exit codes: 0 OK recorded, 1 FAIL, 2 UNKNOWN (check or board).
 Env seams (tests): LIVE_DRIFT_REPO, LIVE_DRIFT_OPS, LIVE_DRIFT_HOST, LIVE_DRIFT_GIT, LIVE_DRIFT_NOTIFY
-(notifier executable taking one message argument; default osascript), LIVE_DRIFT_MAX_AGE_H, LIVE_DRIFT_TIMEOUT."""
+(notifier executable taking one message argument; default osascript), LIVE_DRIFT_MAX_AGE_H, LIVE_DRIFT_TIMEOUT,
+LIVE_DRIFT_BACKUP_STATUS, LIVE_DRIFT_BACKUP_PLIST, LIVE_DRIFT_BACKUP_MAX_AGE_H."""
 import datetime, os, re, socket, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import jobs_lock
@@ -23,6 +28,11 @@ NOTIFY = os.environ.get("LIVE_DRIFT_NOTIFY", "")
 MAX_AGE_H = float(os.environ.get("LIVE_DRIFT_MAX_AGE_H", "24"))
 TIMEOUT = float(os.environ.get("LIVE_DRIFT_TIMEOUT", "120"))
 ROW = "W-DRIFT-LIVE-CLAUDE-" + HOST
+BACKUP_STATUS = os.environ.get("LIVE_DRIFT_BACKUP_STATUS", os.path.expanduser("~/Library/Logs/claude-memory-backup.status"))
+BACKUP_PLIST = os.environ.get("LIVE_DRIFT_BACKUP_PLIST",
+                              os.path.expanduser("~/Library/LaunchAgents/com.phillmcgurk.claude-memory-backup.plist"))
+BACKUP_MAX_AGE_H = float(os.environ.get("LIVE_DRIFT_BACKUP_MAX_AGE_H", "36"))
+BACKUP_ROW = "W-MEMORY-BACKUP-" + HOST
 TS = "%Y-%m-%dT%H:%M%z"
 NOW = datetime.datetime.now().astimezone().strftime(TS)
 OK, FAIL, UNKNOWN = "OK", "FAIL", "UNKNOWN"
@@ -72,9 +82,39 @@ def check():
                   "run git pull --rebase there" % (HOST, behind, age_h, ahead)), counts
 
 
-def apply(d, state, msg, fields):
+def check_backup():
+    """(state, message, fields) for the nightly memory backup's status file."""
+    try:
+        line = open(BACKUP_STATUS).readline().strip()
+    except FileNotFoundError:
+        if os.path.exists(BACKUP_PLIST):
+            return FAIL, "memory backup on %s: status file %s missing although %s is installed" % (
+                HOST, BACKUP_STATUS, BACKUP_PLIST), {}
+        return OK, "", {}
+    except Exception as e:
+        return UNKNOWN, "memory backup status %s unreadable: %s: %s" % (BACKUP_STATUS, type(e).__name__, e), {}
+    parts = line.split(" ", 2)
+    try:
+        when = datetime.datetime.strptime(parts[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except (IndexError, ValueError):
+        when = None
+    shape_ok = (parts[0] == OK and len(parts) == 2) or (
+        parts[0] == FAIL and len(parts) == 3 and re.match(r"exit=\d+(\s|$)", parts[2]) is not None)
+    if not shape_ok or when is None:
+        return UNKNOWN, "memory backup status %s not in 'OK <ts>' / 'FAIL <ts> exit=N <error>' form: %r" % (
+            BACKUP_STATUS, line[:80]), {}
+    if parts[0] == FAIL:
+        return FAIL, "memory backup on %s failed: %s" % (HOST, line), {}
+    age_h = (time.time() - when.timestamp()) / 3600.0
+    if age_h > BACKUP_MAX_AGE_H:
+        return FAIL, "memory backup on %s last succeeded %.0fh ago (%s), over %gh" % (
+            HOST, age_h, parts[1], BACKUP_MAX_AGE_H), {"age_hours": round(age_h, 1)}
+    return OK, "", {}
+
+
+def apply(d, row, state, msg, fields):
     jobs = {j.get("id"): j for j in d["jobs"]}
-    j = jobs.get(ROW)
+    j = jobs.get(row)
     if state == OK:
         if j is None or (j.get("status") == "done" and j.get("check_state") == OK):
             return False
@@ -83,10 +123,9 @@ def apply(d, state, msg, fields):
         return True
     if state == FAIL:
         new = {"title": "ALERT: " + msg, "updated": NOW, "status": "open", "blocker": msg, "check_state": FAIL,
-               "priority": "P2", "unknown_since": None, "behind": fields["behind"], "ahead": fields["ahead"],
-               "age_hours": fields["age_hours"]}
+               "priority": "P2", "unknown_since": None, **fields}
         if j is None:
-            d["jobs"].append({"id": ROW, "owner": "Live drift alarm", "created": NOW, **new})
+            d["jobs"].append({"id": row, "owner": "Live drift alarm", "created": NOW, **new})
         else:
             j.update(new)
         return True
@@ -100,7 +139,7 @@ def apply(d, state, msg, fields):
     new = {"title": "ALERT: " + text, "updated": NOW, "status": "open", "blocker": text, "check_state": UNKNOWN,
            "priority": "P3", "unknown_since": (j or {}).get("unknown_since") or NOW}
     if j is None:
-        d["jobs"].append({"id": ROW, "owner": "Live drift alarm", "created": NOW, **new})
+        d["jobs"].append({"id": row, "owner": "Live drift alarm", "created": NOW, **new})
     else:
         j.update(new)
     return True
@@ -119,16 +158,19 @@ def notify(msg):
 
 
 def main():
-    state, msg, fields = check()
-    print("%s %s %s %s" % (NOW, ROW, state, msg or fields), file=sys.stderr)
+    results = [(ROW,) + check(), (BACKUP_ROW,) + check_backup()]
+    for row, state, msg, fields in results:
+        print("%s %s %s %s" % (NOW, row, state, msg or fields), file=sys.stderr)
+    states = {state for _, state, _, _ in results}
     board = os.path.join(OPS, "jobs.json")
     if not os.path.isfile(board):
         print("board %s not found; result not recorded" % board, file=sys.stderr)
-        if state != OK:
-            notify(msg)
-        return 1 if state == FAIL else 2
-    jobs_lock.update_jobs(board, lambda d: apply(d, state, msg, fields))
-    return {OK: 0, FAIL: 1}.get(state, 2)
+        for _, state, msg, _ in results:
+            if state != OK:
+                notify(msg)
+        return 1 if FAIL in states else 2
+    jobs_lock.update_jobs(board, lambda d: any([apply(d, *r) for r in results]))
+    return 1 if FAIL in states else 2 if UNKNOWN in states else 0
 
 
 if __name__ == "__main__":

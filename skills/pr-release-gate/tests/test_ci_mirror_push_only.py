@@ -72,6 +72,11 @@ class PushOnlyTests(unittest.TestCase):
         body = PUSH_ONLY.replace("  push:\n", "  push:\n    branches: [main]\n")
         r = _run({"ci.yml": body, "pr.yml": PR})
         self.assertEqual(r["push_unmirrored"], 0)
+        # push_unmirrored is always 0 now, so it cannot show the filter worked. The excluded
+        # workflow (its job is `exit 1`) must not run at all, and only pr.yml executes.
+        self.assertEqual([x for x in r["results"] if x["workflow"] == "ci.yml"], [])
+        self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
+        self.assertIn("pr.yml", {x["workflow"] for x in r["results"]})
 
     def test_push_applies_filters(self):
         self.assertTrue(mirror.push_applies({}, ["a"], "feat/x"))

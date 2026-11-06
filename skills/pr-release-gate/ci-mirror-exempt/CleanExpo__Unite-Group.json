@@ -86,12 +86,6 @@
       "step": "*",
       "reason": "Runs inside the mcr.microsoft.com/playwright container, which the local mirror cannot run. On GitHub its first step checks whether the change touches the /cards/order paths and skips itself otherwise. KNOWN GAP: only GitHub checks it.",
       "test_gap": true
-    },
-    {
-      "workflow": "ci.yml",
-      "job": "gitleaks",
-      "step": "Scan this branch's commits for secrets (every ref except main)",
-      "reason": "Environment issue, not a finding: the step downloads gitleaks_8.24.3_linux_x64 which cannot execute on macOS arm64 (exit 126). Evidence 28/10/2026 on 6c1919f1: local Homebrew gitleaks scan of the branch reported no leaks. KNOWN GAP: GitHub's gitleaks check must be green before any PR opens (UNI-3061)."
     }
   ]
 }

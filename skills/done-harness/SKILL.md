@@ -38,8 +38,9 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   directory and every path a recipe names under `.claude/done`. Editing, adding or creating
   any of them after the lock makes the contract `STALE`, and `verify` refuses. Write
   `checks.sh` and its helpers *before* `lock`; to change them, `revise` and lock again.
-  Write recipe outputs outside `.claude/done`. A lock made before this rule whose work
-  directory holds scripts reads `STALE` until it is revised and re-locked.
+  Write recipe outputs outside `.claude/done`. A lock made before this rule (it carries no
+  recipe pins) stays `LOCKED`, but `status` adds an `UNPINNED` reason naming the recipe files
+  it cannot vouch for, and `lock` refuses to re-freeze them: `revise` and lock again to pin.
 - **A second work item on the same branch:** one contract is active per branch and
   worktree, by design — the gate asks one question. When item A is verified, run
   `revise "<goal B>"`; A's contract, lock and evidence stay on disk under `work/<A-id>`.

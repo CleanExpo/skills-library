@@ -55,6 +55,13 @@
       "test_gap": true
     },
     {
+      "workflow": "dependency-check.yml",
+      "job": "check-dependencies",
+      "step": "No SYN ID found",
+      "reason": "A single echo with no command, redirect or variable; it always exits 0 on GitHub. The mirror's setup classifier counts an echo-only step as setup and then refuses it because the message has brackets and an em dash. Nothing is tested here, so skipping it drops no coverage. Founder-approved 01/11/2026 ('Yes, add it'); permanent fix is a ci_mirror change to run echo-only steps.",
+      "test_gap": true
+    },
+    {
       "workflow": "gitleaks.yml",
       "job": "gitleaks",
       "step": "gitleaks/gitleaks-action@v2",

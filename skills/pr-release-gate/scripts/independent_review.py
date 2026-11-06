@@ -897,7 +897,7 @@ def _report_shape(base: str, head: str, reviewer: str) -> str:
 RULES THAT ARE CHECKED MECHANICALLY, so violating them discards your finding unread:
 - Every blocking finding must quote a line that exists in the diff UNDER THE FILE IT NAMES.
 - blocking_findings is P0/P1 ONLY. P2s do not block; leave them out.
-- verdict PASS means zero P0/P1. If you are uncertain, return FAIL.
+- verdict PASS means zero P0/P1. A FAIL must name at least one P0/P1 in `blocking_findings`; a FAIL with none is rejected unread. An item you could not run is N/A with a reason, not a FAIL.
 - Do not quote a `-` (removed) line and report the branch's own fix as the defect.
 
 ALL EIGHT checklist ids are REQUIRED, spelled exactly:

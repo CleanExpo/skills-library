@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Is this PR ready for the founder to press Merge? Read-only.
+
+  python3 pr_merge_ready.py --repo owner/repo --pr N [--head SHA] [--wait SECONDS]
+
+READY needs all of: PR open and not draft, head equals --head when given, every
+check run and commit status on the head finished green, CodeRabbit finished
+reviewing the head when it reviews this PR, zero unresolved review threads, and
+GitHub's mergeStateStatus CLEAN. A repo that requires conversation resolution
+stays BLOCKED with every check green while one thread is open; this is the check
+that catches it.
+
+--wait polls every 30s while something is still pending (checks running, review
+in progress, merge state UNKNOWN). A hard blocker (failed check, open thread,
+wrong head) stops at once. Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
+"""
+import argparse
+import json
+import subprocess
+import sys
+import time
+
+GREEN = {"success", "skipped", "neutral"}
+QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){
+pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
+reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
+comments(first:1){nodes{author{login} body}}}}
+reviews(last:50){nodes{author{login}}}}}}"""
+
+
+class ReadError(Exception):
+    pass
+
+
+def gh(args):
+    p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8")
+    if p.returncode != 0:
+        raise ReadError(f"gh {' '.join(args[:2])} exit {p.returncode}: {p.stderr.strip()[:300]}")
+    return json.loads(p.stdout)
+
+
+def fetch(repo, pr):
+    owner, name = repo.split("/", 1)
+    data = gh(["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}",
+               "-f", f"name={name}", "-F", f"n={pr}"])
+    p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
+    if not p:
+        raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
+    sha = p["headRefOid"]
+    runs = gh(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"])
+    if runs.get("total_count", 0) > len(runs.get("check_runs", [])):
+        raise ReadError(f"more than 100 check runs on {sha[:8]}; not all were read")
+    status = gh(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
+    wf = gh(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
+    if wf.get("total_count", 0) > len(wf.get("workflow_runs", [])):
+        raise ReadError(f"more than 100 workflow runs on {sha[:8]}; not all were read")
+    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]}
+                for w in wf["workflow_runs"]}
+    for r in runs["check_runs"]:
+        r["workflow"] = by_suite.get((r.get("check_suite") or {}).get("id"))
+    return p, runs["check_runs"], status.get("statuses", [])
+
+
+def superseded(r, runs):
+    """A finished non-green Actions check run is superseded when the same check name from the same
+    workflow has a later-TRIGGERED run on this head that finished green (a label-gated workflow
+    re-run by the `labeled` event). Trigger time, not completion time: a rerun of the old run keeps
+    its original payload and trigger. Runs without a known workflow are never superseded."""
+    w = r.get("workflow")
+    if not w:
+        return False
+    return any(o is not r and o.get("workflow") and o["name"] == r["name"]
+               and o["workflow"]["id"] == w["id"] and o["workflow"]["created_at"] > w["created_at"]
+               and o["status"] == "completed" and o["conclusion"] in GREEN
+               for o in runs)
+
+
+def evaluate(p, runs, statuses, want_head=None):
+    """Return (hard, pending): two lists of blocker strings. READY when both are empty."""
+    hard, pending = [], []
+    sha = p["headRefOid"]
+    if p["state"] != "OPEN":
+        hard.append(f"PR state is {p['state']}")
+    if p["isDraft"]:
+        hard.append("PR is a draft")
+    if want_head and sha != want_head:
+        hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
+    for r in runs:
+        if r["status"] != "completed":
+            pending.append(f"check running: {r['name']}")
+        elif r["conclusion"] not in GREEN and not superseded(r, runs):
+            hard.append(f"check {r['conclusion']}: {r['name']}")
+    for s in statuses:
+        if s["state"] == "pending":
+            pending.append(f"status pending: {s['context']}")
+        elif s["state"] != "success":
+            hard.append(f"status {s['state']}: {s['context']}")
+    rabbit_reviews = any("coderabbit" in ((n.get("author") or {}).get("login") or "")
+                         for n in p["reviews"]["nodes"])
+    rabbit_status = [s for s in statuses if s["context"] == "CodeRabbit"]
+    if rabbit_reviews and not rabbit_status:
+        pending.append(f"CodeRabbit has not started on head {sha[:8]}")
+    for s in rabbit_status:
+        # CodeRabbit posts state=success for "Review rate limited" and "Review skipped" too.
+        desc = s.get("description") or ""
+        if s["state"] == "success" and not desc.startswith("Review completed"):
+            hard.append(f"CodeRabbit did not review head {sha[:8]}: {desc or 'no description'}")
+    threads = p["reviewThreads"]
+    if threads["pageInfo"]["hasNextPage"]:
+        hard.append("more than 100 review threads; not all were read")
+    for t in threads["nodes"]:
+        if not t["isResolved"]:
+            c = (t["comments"]["nodes"] or [{}])[0]
+            who = (c.get("author") or {}).get("login", "?")
+            first = (c.get("body") or "").strip().splitlines()[:3]
+            hard.append(f"open thread {t['path']}:{t['line']} by {who}: {' '.join(first)[:160]}")
+    ms = p["mergeStateStatus"]
+    if ms == "UNKNOWN":
+        pending.append("mergeStateStatus UNKNOWN (GitHub still computing)")
+    elif ms != "CLEAN" and not hard and not pending:
+        hard.append(f"mergeStateStatus {ms}")
+    return hard, pending
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--repo", required=True)
+    ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--head")
+    ap.add_argument("--wait", type=int, default=0)
+    a = ap.parse_args()
+    deadline = time.time() + a.wait
+    while True:
+        try:
+            p, runs, statuses = fetch(a.repo, a.pr)
+        except (ReadError, ValueError, KeyError) as e:
+            print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {e}")
+            return 2
+        hard, pending = evaluate(p, runs, statuses, a.head)
+        if hard or not pending or time.time() >= deadline:
+            break
+        time.sleep(30)
+    head = p["headRefOid"][:8]
+    if not hard and not pending:
+        print(f"PR_MERGE_READY {a.repo}#{a.pr} head={head} checks={len(runs)} statuses={len(statuses)} "
+              f"threads_open=0 mergeState={p['mergeStateStatus']}")
+        return 0
+    print(f"PR_MERGE_NOT_READY {a.repo}#{a.pr} head={head} mergeState={p['mergeStateStatus']}")
+    for b in hard + pending:
+        print(f"  - {b}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

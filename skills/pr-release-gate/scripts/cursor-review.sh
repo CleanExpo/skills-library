@@ -5,7 +5,7 @@
 WT="$1"; BRIEF="$2"; LOG="$3"
 PROMPT="$(< "$BRIEF")"
 cd "$WT" || exit 3
-perl -e 'alarm 2400; exec @ARGV' /Users/phillmcgurk/.local/bin/cursor-agent --print --force --output-format text "$PROMPT" > "$LOG" 2>&1
+perl -e 'alarm 2400; exec @ARGV' $HOME/.local/bin/cursor-agent --print --force --output-format text "$PROMPT" > "$LOG" 2>&1
 rc=$?
 echo "cursor exit=$rc"
 if [ -s "$WT/reviewer-report.json" ]; then

@@ -6,6 +6,7 @@ import json, os, shutil, subprocess, sys, tempfile, time, traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "scripts", "live_claude_drift.py")
 ROW = "W-DRIFT-LIVE-CLAUDE-testhost"
+BACKUP_ROW = "W-MEMORY-BACKUP-testhost"
 DAY = 86400
 
 
@@ -44,13 +45,20 @@ def setup(tmp, behind=0, ages=(), ahead=0):
     return target, ops
 
 
-def run(tmp, target, ops):
+def run(tmp, target, ops, status=None, installed=False):
+    """status: text for the backup status file (None = no file). installed: the backup LaunchAgent plist exists."""
+    st, plist = os.path.join(tmp, "backup.status"), os.path.join(tmp, "backup.plist")
+    if status is not None:
+        open(st, "w").write(status)
+    if installed:
+        open(plist, "w").write("<plist/>")
     note = os.path.join(tmp, "notified.txt")
     stub = os.path.join(tmp, "notify.sh")
     open(stub, "w").write('#!/bin/sh\necho "$@" >> "%s"\n' % note)
     os.chmod(stub, 0o755)
     env = dict(os.environ, LIVE_DRIFT_REPO=target, LIVE_DRIFT_OPS=ops, LIVE_DRIFT_HOST="testhost",
-               LIVE_DRIFT_NOTIFY=stub, PYTHONDONTWRITEBYTECODE="1")
+               LIVE_DRIFT_NOTIFY=stub, LIVE_DRIFT_BACKUP_STATUS=st, LIVE_DRIFT_BACKUP_PLIST=plist,
+               PYTHONDONTWRITEBYTECODE="1")
     r = subprocess.run([sys.executable, SCRIPT], capture_output=True, text=True, env=env)
     return r.returncode, r.stdout + r.stderr, (open(note).read() if os.path.exists(note) else "")
 
@@ -134,6 +142,70 @@ def test_board_missing_notifies_and_exits_nonzero(tmp):
     assert rc != 0 and "board" in out, (rc, out)
     assert "4 commits behind" in note, note
     assert not os.path.exists(ops)
+
+
+def ts(age_s):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age_s))
+
+
+def test_backup_fail_status_fires(tmp):
+    target, ops = setup(tmp)
+    rc, out, _ = run(tmp, target, ops, status="FAIL %s exit=3 ERROR: main rejected the update\n" % ts(3600), installed=True)
+    assert rc == 1, (rc, out)
+    j = rows(ops)[BACKUP_ROW]
+    assert j["status"] == "open" and j["check_state"] == "FAIL" and "exit=3" in j["title"], j
+    assert ROW not in rows(ops)   # the checkout itself is even: drift row untouched
+
+
+def test_backup_stale_ok_fires(tmp):
+    target, ops = setup(tmp)
+    rc, out, _ = run(tmp, target, ops, status="OK %s\n" % ts(40 * 3600), installed=True)
+    assert rc == 1, (rc, out)
+    j = rows(ops)[BACKUP_ROW]
+    assert j["check_state"] == "FAIL" and "40h" in j["title"], j
+
+
+def test_backup_fresh_ok_is_quiet_and_marks_row_done(tmp):
+    target, ops = setup(tmp)
+    json.dump({"jobs": [{"id": BACKUP_ROW, "status": "open", "check_state": "FAIL", "title": "ALERT: old"}]},
+              open(os.path.join(ops, "jobs.json"), "w"))
+    rc, out, note = run(tmp, target, ops, status="OK %s\n" % ts(2 * 3600), installed=True)
+    assert rc == 0 and not note, (rc, out, note)
+    j = rows(ops)[BACKUP_ROW]
+    assert j["status"] == "done" and j["check_state"] == "OK", j
+
+
+def test_backup_status_missing_after_install_fires(tmp):
+    target, ops = setup(tmp)
+    rc, out, _ = run(tmp, target, ops, installed=True)
+    assert rc == 1, (rc, out)
+    assert "missing" in rows(ops)[BACKUP_ROW]["title"], rows(ops)
+
+
+def test_backup_not_installed_and_no_status_is_quiet(tmp):
+    target, ops = setup(tmp)
+    rc, out, note = run(tmp, target, ops)
+    assert rc == 0 and BACKUP_ROW not in rows(ops) and not note, (rc, out, rows(ops))
+
+
+def test_backup_unreadable_status_is_unknown(tmp):
+    target, ops = setup(tmp)
+    rc, out, _ = run(tmp, target, ops, status="garbage\n", installed=True)
+    assert rc == 2, (rc, out)
+    assert rows(ops)[BACKUP_ROW]["check_state"] == "UNKNOWN", rows(ops)
+
+
+def test_ahead_only_with_fresh_backup_is_quiet(tmp):
+    target, ops = setup(tmp, ahead=18)
+    rc, out, note = run(tmp, target, ops, status="OK %s\n" % ts(3600), installed=True)
+    assert rc == 0 and not note and not rows(ops), (rc, out, note, rows(ops))
+
+
+def test_board_missing_with_backup_fail_notifies(tmp):
+    target, ops = setup(tmp)
+    shutil.rmtree(ops)
+    rc, out, note = run(tmp, target, ops, status="FAIL %s exit=1 ERROR: x\n" % ts(60), installed=True)
+    assert rc == 1 and "exit=1" in note, (rc, out, note)
 
 
 def main():

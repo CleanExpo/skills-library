@@ -97,6 +97,37 @@ class MirrorVerdictTests(unittest.TestCase):
             r = _mirror(d, head)
         self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
 
+    def test_a_whole_job_exemption_does_not_mask_an_unavailable_step(self):
+        # Review r1 of f214cdd0, P1-WHOLE-JOB-EXEMPT-MASKS-HOST-UNAVAILABLE: a job-level
+        # `step: "*"` exemption returned before any step-level unavailable entry was read,
+        # so the run read PASS. Every shape of the job-level skip must keep it UNPROVEN-HOST.
+        shapes = {
+            "host-scoped whole-job test gap": {"host": sys.platform, "test_gap": True},
+            "unscoped whole-job exemption": {},
+            "whole-job exemption, job wildcard": {"job": "*"},
+        }
+        for label, extra in shapes.items():
+            with self.subTest(label):
+                exempt = _unavailable_here()
+                entry = {"workflow": "pr.yml", "job": "b", "step": "*", "reason": "job exempt"}
+                entry.update(extra)
+                exempt["exempt"] = [entry]
+                with _repo(exempt) as (d, head):
+                    r = _mirror(d, head)
+                statuses = {x["step"]: x["status"] for x in r["results"]}
+                self.assertEqual(statuses.get("needs-a-container"), "UNAVAILABLE-host", r["results"])
+                self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1), r["results"])
+                self.assertEqual(r["host_unavailable"], 1)
+
+    def test_an_unavailable_entry_with_a_job_wildcard_is_honoured_under_a_job_exemption(self):
+        exempt = _unavailable_here()
+        exempt["unavailable"][0]["job"] = "*"
+        exempt["exempt"] = [{"workflow": "pr.yml", "job": "b", "step": "*", "reason": "job exempt",
+                             "test_gap": True}]
+        with _repo(exempt) as (d, head):
+            r = _mirror(d, head)
+        self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1), r["results"])
+
     def test_unavailable_wins_over_a_blanket_exemption(self):
         exempt = _unavailable_here()
         exempt["exempt"] = [{"workflow": "pr.yml", "job": "b", "step": "needs-a-container",
@@ -128,9 +159,28 @@ class GateRefusesUnprovenHostTests(unittest.TestCase):
         self._state = gate.STATE_DIR
         self._tmp = tempfile.TemporaryDirectory()
         gate.STATE_DIR = Path(self._tmp.name)
+        # A throwaway HOME for the mirror subprocess, so it takes its own machine lock
+        # under ~/.local/state, not the real one another session's live mirror may hold.
+        self._home = os.environ.get("HOME")
+        home = Path(self._tmp.name) / "home"
+        home.mkdir()
+        os.environ["HOME"] = str(home)
+        # Moving HOME moves the user site-packages too; keep the PyYAML this process
+        # imported reachable for the mirror subprocess.
+        self._pypath = os.environ.get("PYTHONPATH")
+        site = str(Path(sys.modules["yaml"].__file__).resolve().parents[1])
+        os.environ["PYTHONPATH"] = os.pathsep.join(x for x in (site, self._pypath) if x)
 
     def tearDown(self):
         gate.STATE_DIR = self._state
+        if self._pypath is None:
+            os.environ.pop("PYTHONPATH", None)
+        else:
+            os.environ["PYTHONPATH"] = self._pypath
+        if self._home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._home
         self._tmp.cleanup()
 
     def test_unproven_host_run_refuses_a_receipt(self):
@@ -164,6 +214,17 @@ class GateRefusesUnprovenHostTests(unittest.TestCase):
                 gate.run_ci_mirror(Path(self._tmp.name), head)
         finally:
             gate.CI_MIRROR = old
+        self.assertIn("UNKNOWN", str(caught.exception))
+
+    def test_a_whole_job_exemption_cannot_mask_unavailable_into_a_receipt(self):
+        exempt = _unavailable_here()
+        exempt["exempt"] = [{"workflow": "pr.yml", "job": "b", "step": "*", "reason": "job exempt",
+                             "host": sys.platform, "test_gap": True}]
+        with _repo(exempt) as (d, head):
+            with self.assertRaises(ValueError) as caught, \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                gate.run_ci_mirror(d, head)
         self.assertIn("UNKNOWN", str(caught.exception))
 
     def test_verify_refuses_a_receipt_bound_to_an_unproven_host_report(self):

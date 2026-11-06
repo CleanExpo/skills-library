@@ -956,6 +956,26 @@ def exemption_entry(exempts: list[dict], wf: str, job: str, step: str) -> dict |
     return None
 
 
+def step_name(step: dict, index: int) -> str:
+    """The name a step is recorded and exempted under; run_steps uses the same one."""
+    return str(step.get("name") or step.get("uses") or f"step {index + 1}")
+
+
+def unavailable_steps(exempts: list[dict], wf: str, job_id: str, job: dict) -> list[tuple[str, dict]]:
+    """Every step of `job` that an `unavailable` entry for THIS host names, as (name, entry).
+
+    The one place that answers "which of these steps can this host not attempt", so a
+    job-level skip cannot answer it differently from the step loop."""
+    hits = []
+    for i, step in enumerate(job.get("steps") or []):
+        name = step_name(step, i)
+        entry = next((e for e in exempts if e.get("kind") == "unavailable"
+                      and e is exemption_entry([e], wf, job_id, name)), None)
+        if entry:
+            hits.append((name, entry))
+    return hits
+
+
 def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | None:
     e = exemption_entry(exempts, wf, job, step)
     return e["reason"] if e else None
@@ -1622,6 +1642,13 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
         # inside a PASS -- has nothing left to protect here.
         return record("*", "UNAVAILABLE-host", whole["reason"])
     if whole:
+        # Unavailable outranks every skip, at every granularity (review r1 of f214cdd0,
+        # P1-WHOLE-JOB-EXEMPT-MASKS-HOST-UNAVAILABLE): this lookup was keyed by step "*",
+        # so a step-level unavailable entry was never read here, the job was skipped
+        # whole, and the run read PASS. Each step this host cannot attempt is recorded
+        # as such before the exemption is applied, so the run stays UNPROVEN-HOST.
+        for name, entry in unavailable_steps(exempts, wf_name, job_id, job):
+            record(name, "UNAVAILABLE-host", entry["reason"])
         steps = [(st, str(st.get("name") or st.get("uses") or "")) for st in job.get("steps") or []]
         problem = exemption_problem(whole, steps)
         if problem:
@@ -1905,7 +1932,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             ctx.job_failed = True
         record(name, status, detail, secs)
     for i, step in enumerate(job.get("steps") or []):
-        name = str(step.get("name") or step.get("uses") or f"step {i + 1}")
+        name = step_name(step, i)
         entry = exemption_entry(exempts, wf_name, job_id, name)
         if entry and entry.get("kind") == "unavailable":
             record_step(name, "UNAVAILABLE-host", entry["reason"])

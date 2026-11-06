@@ -68,6 +68,7 @@ run  skills/guardian/tests/test_guardian_watcher.py
 skip skills/guardian/tests/test_install_guardian.py     # macOS only: installs launchd jobs into ~/Library; run by the Done contract on the Mini
 run  skills/guardian/tests/test_jev_cap_watcher.py
 run  skills/guardian/tests/test_jobs_lock.py
+run  skills/guardian/tests/test_live_claude_drift.py
 run  skills/guardian/tests/test_review_supersede.py
 run  skills/gs-freeze/bin/test_check_freeze.py
 run  skills/orchestrator/tests/test_install.py

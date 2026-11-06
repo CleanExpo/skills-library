@@ -47,7 +47,10 @@ while time.time() < end and not os.path.exists(release):
 
 def _env(home: Path, **extra) -> dict:
     import yaml  # a fake HOME hides user site-packages, so hand the child yaml's path
-    env = dict(os.environ, HOME=str(home),
+    # USERPROFILE too: on Windows Path.home() reads USERPROFILE, not HOME, so without it
+    # every participant there used the REAL ~/.local/state lock (found 07/11/2026 on the
+    # founder's PC: the test HOME stayed empty while the participants ran).
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                PYTHONPATH=str(Path(yaml.__file__).resolve().parent.parent),
                PR_RELEASE_GATE_MIN_FREE_GB="0", CI_MIRROR_QUEUE_POLL_S="0.02",
                CI_MIRROR_QUEUE_REFRESH_S="0.2")

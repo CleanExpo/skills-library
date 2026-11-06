@@ -169,6 +169,9 @@ class GateRefusesUnprovenHostTests(unittest.TestCase):
         home = Path(self._tmp.name) / "home"
         home.mkdir()
         os.environ["HOME"] = str(home)
+        # Windows: Path.home() reads USERPROFILE, not HOME.
+        self._profile = os.environ.get("USERPROFILE")
+        os.environ["USERPROFILE"] = str(home)
         # Moving HOME moves the user site-packages too; keep the PyYAML this process
         # imported reachable for the mirror subprocess.
         self._pypath = os.environ.get("PYTHONPATH")
@@ -181,6 +184,10 @@ class GateRefusesUnprovenHostTests(unittest.TestCase):
             os.environ.pop("PYTHONPATH", None)
         else:
             os.environ["PYTHONPATH"] = self._pypath
+        if self._profile is None:
+            os.environ.pop("USERPROFILE", None)
+        else:
+            os.environ["USERPROFILE"] = self._profile
         if self._home is None:
             os.environ.pop("HOME", None)
         else:

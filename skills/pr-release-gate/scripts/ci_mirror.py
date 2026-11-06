@@ -20,6 +20,9 @@ Each step ends as exactly one of:
     SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally)
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
+    UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason. NOT a pass and
+                             NOT a failure: this host cannot attempt it, so nothing is known.
+                             Any such step makes the whole run UNPROVEN-HOST, never PASS.
     SKIP-trigger             (retired 28/10/2026) push-only workflows that apply to this branch
                              are now mirrored like pull_request ones; push_unmirrored stays 0
     WARN-runtime             the pinned Node/Python is not installed here; later steps ran on
@@ -29,8 +32,20 @@ A step that cannot run here (a secret, a service container, a third-party action
 expression this runner cannot resolve) is a FAIL until someone exempts it in writing.
 Silence is never a pass.
 
+Exempt and unavailable are different claims and the mirror keeps them apart. "Exempt"
+says: this step is deliberately out of the mirror's scope, the run may still be green.
+"Unavailable" says: THIS host cannot attempt it, so its outcome is unknown and no run
+containing one can be green. Before 02/11/2026 only "exempt" existed, and the exempt
+files were keyed by repository while their contents were host-specific -- so the global
+Unite-Group file, written on a Mac, skipped `ci.yml :: mcp-windows` on the founder's
+WINDOWS PC with the reason "it cannot run on macOS", while having no entry at all for
+the one job that PC genuinely cannot run (a job inside a Playwright container image).
+Both statements were wrong on the host that read them. The missing dimension was the
+host, so entries now take an optional `host`.
+
     python3 ci_mirror.py [--repo DIR] [--base REF] [--json OUT]
-Exit 0 only when no step FAILs. The JSON result is what pr_release_gate binds to the head.
+Exit 0 only when the verdict is PASS: no step FAILed AND no step was unavailable here.
+The JSON result is what pr_release_gate binds to the head.
 """
 from __future__ import annotations
 
@@ -858,18 +873,79 @@ def fresh_venv(need: str, exe: str) -> Path:
     return venv
 
 
+def host_tokens(hostname: str | None = None, platform: str | None = None) -> list[str]:
+    """What this machine answers to, lowercased: its sys.platform and its hostname."""
+    return [(platform if platform is not None else sys.platform).lower(),
+            (socket.gethostname() if hostname is None else hostname).lower()]
+
+
+def host_matches(entry: dict, tokens: list[str] | None = None) -> bool:
+    """Does this entry apply to the machine running the mirror?
+
+    No `host` key means every host, which is what every entry written before
+    02/11/2026 means and how they must keep behaving where they were written. A
+    `host` of "darwin" or "win32" matches sys.platform; anything else is matched as a
+    substring of the hostname, the same way is_mac_mini() already identifies the
+    Mini. A list matches if ANY of its values does.
+    """
+    want = entry.get("host")
+    if want is None:
+        return True
+    platform, hostname = (host_tokens() if tokens is None else tokens)[:2]
+    for one in ([want] if isinstance(want, str) else list(want)):
+        one = str(one).strip().lower()
+        if one and (one == platform or one in hostname):
+            return True
+    return False
+
+
 def load_exemptions(root: Path) -> list[dict]:
+    """Every entry from both files that applies to THIS host, unavailable ones first.
+
+    Unavailable comes first because it is the stronger, non-green claim: where a step
+    is both exempt everywhere and unavailable here, "this host cannot attempt it" is
+    the honest answer and must not be masked by a blanket exemption.
+
+    An unknown key (a `host` read by a mirror too old to know the word) is ignored by
+    that older mirror, which then applies the entry on every host -- exactly its
+    behaviour today. So adding `host` to an existing file cannot change what an
+    un-updated machine does with it.
+    """
     entries: list[dict] = []
-    for path in (root / EXEMPT_FILE, GLOBAL_EXEMPT_DIR / f"{repo_slug(root)}.json"):
-        if not path.is_file():
-            continue
-        for e in json.loads(path.read_text()).get("exempt", []):
-            if not str(e.get("reason", "")).strip():
-                raise SystemExit(f"{path}: every exemption needs a reason: {e}")
-            if e.get("runner_os") and e["runner_os"] != {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"):
+    for kind in ("unavailable", "exempt"):
+        for path in (root / EXEMPT_FILE, GLOBAL_EXEMPT_DIR / f"{repo_slug(root)}.json"):
+            if not path.is_file():
                 continue
-            entries.append({**e, "source": str(path)})
+            for e in json.loads(path.read_text()).get(kind, []):
+                if not str(e.get("reason", "")).strip():
+                    raise SystemExit(f"{path}: every {kind} entry needs a reason: {e}")
+                if kind == "unavailable" and e.get("host") is None:
+                    raise SystemExit(
+                        f"{path}: every unavailable entry needs a `host` saying WHICH "
+                        f"host cannot run it; without one it claims every machine "
+                        f"cannot: {e}")
+                if e.get("runner_os") and e["runner_os"] != {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"):
+                    continue
+                if host_matches(e):
+                    entries.append({**e, "kind": kind, "source": str(path)})
     return entries
+
+
+def mirror_verdict(results: list[dict]) -> str:
+    """FAIL, UNPROVEN-HOST or PASS, in that order of precedence.
+
+    FAIL when any step failed, or when nothing but SKIP-trigger rows were produced (a
+    report that mirrored nothing must not read as PASS). UNPROVEN-HOST when no step failed
+    but at least one was declared unavailable on this host: its outcome is unknown, so the
+    run is not green. pr_release_gate admits only "PASS", so an unavailable check can never
+    be read as a passed one."""
+    if any(r["status"] == "FAIL" for r in results):
+        return "FAIL"
+    if not [r for r in results if r["status"] != "SKIP-trigger"]:
+        return "FAIL"
+    if any(r["status"] == "UNAVAILABLE-host" for r in results):
+        return "UNPROVEN-HOST"
+    return "PASS"
 
 
 def exemption_entry(exempts: list[dict], wf: str, job: str, step: str) -> dict | None:
@@ -1540,6 +1616,11 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     ctx.job_failed = False
     ctx.port_map = {}
     whole = exemption_entry(exempts, wf_name, job_id, "*")
+    if whole and whole.get("kind") == "unavailable":
+        # Unavailable is not a skip: the run cannot be green, so the test-gap
+        # declaration rule -- which exists to stop an exempted test step riding along
+        # inside a PASS -- has nothing left to protect here.
+        return record("*", "UNAVAILABLE-host", whole["reason"])
     if whole:
         steps = [(st, str(st.get("name") or st.get("uses") or "")) for st in job.get("steps") or []]
         problem = exemption_problem(whole, steps)
@@ -1826,6 +1907,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
     for i, step in enumerate(job.get("steps") or []):
         name = str(step.get("name") or step.get("uses") or f"step {i + 1}")
         entry = exemption_entry(exempts, wf_name, job_id, name)
+        if entry and entry.get("kind") == "unavailable":
+            record_step(name, "UNAVAILABLE-host", entry["reason"])
+            continue
         if entry:
             problem = exemption_problem(entry, [(step, name)])
             if problem:
@@ -2358,14 +2442,17 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     fails = [r for r in results if r["status"] == "FAIL"]
     # A report holding only SKIP-trigger rows mirrored nothing; it must not read as PASS.
     mirrored = [r for r in results if r["status"] != "SKIP-trigger"]
-    verdict = "PASS" if not fails and mirrored else "FAIL"
+    unavailable = [r for r in results if r["status"] == "UNAVAILABLE-host"]
+    verdict = mirror_verdict(results)
     if not mirrored:
         fails.append({"workflow": "-", "job": "-", "step": "-", "status": "FAIL",
                       "detail": "no pull_request workflows found: nothing was mirrored"})
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
               "changed_files": len(changed), "verdict": verdict, "results": results,
               "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results),
-              "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results)}
+              "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results),
+              "host_unavailable": len(unavailable),
+              "host": {"platform": sys.platform, "hostname": socket.gethostname()}}
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
     # this, a --json under a fresh directory raised FileNotFoundError after every step had
@@ -2382,8 +2469,12 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         print(line + (f"  ({r['detail'].splitlines()[0]})" if r["detail"] and r["status"] not in ("FAIL", "PASS") else ""))
     for r in fails:
         print(f"\n--- FAIL {r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
+    for r in unavailable:
+        print(f"\n--- UNAVAILABLE on {socket.gethostname()} ({sys.platform}) "
+              f"{r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
     print(f"\nCI_MIRROR_{verdict} head={head} steps={len(results)} fails={len(fails)} "
-          f"test_gaps={report['test_gaps']} push_unmirrored={report['push_unmirrored']} report={out}")
+          f"test_gaps={report['test_gaps']} push_unmirrored={report['push_unmirrored']} "
+          f"host_unavailable={report['host_unavailable']} report={out}")
     return 0 if verdict == "PASS" else 1
 
 

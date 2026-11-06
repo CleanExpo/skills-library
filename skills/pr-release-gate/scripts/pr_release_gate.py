@@ -1716,6 +1716,21 @@ def run_ci_mirror(root: Path, head: str) -> dict:
             f"ci-mirror CRASHED before reaching a verdict on {head}. Nothing is known "
             f"about whether a GitHub check would fail. Fix the mirror, then re-run:\n"
             f"{detail.strip()[-1500:]}")
+    if data.get("verdict") == "UNPROVEN-HOST":
+        # Also checked before the exit code, and for the same reason as the two above:
+        # the mirror exits non-zero here, but no step FAILED. Steps this machine cannot
+        # attempt were declared unavailable on it, so their outcome is UNKNOWN and the
+        # sentence below ("a GitHub PR check would fail") would assert something the
+        # mirror never found. Either way no receipt is issued.
+        detail = "; ".join(
+            f'{r.get("workflow")} :: {r.get("job")} :: {r.get("step")} ({r.get("detail", "").splitlines()[0] if r.get("detail") else ""})'
+            for r in data.get("results", []) if r.get("status") == "UNAVAILABLE-host")
+        raise ValueError(
+            f'ci-mirror could not attempt {data.get("host_unavailable")} step(s) on this '
+            f'host ({(data.get("host") or {}).get("hostname")}, '
+            f'{(data.get("host") or {}).get("platform")}), so whether a GitHub check would '
+            f'fail on {head} is UNKNOWN, not failing. Nothing else FAILED. Run the mirror '
+            f'on a host that can attempt them, or have the founder decide the gap: {detail}')
     if proc.returncode != 0:
         raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
     if data.get("head_sha") != head or data.get("verdict") != "PASS":

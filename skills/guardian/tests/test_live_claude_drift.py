@@ -188,6 +188,15 @@ def test_backup_not_installed_and_no_status_is_quiet(tmp):
     assert rc == 0 and BACKUP_ROW not in rows(ops) and not note, (rc, out, rows(ops))
 
 
+def test_backup_malformed_lines_are_unknown_not_healthy(tmp):
+    # review P2 on 9fcb1f69: "OK <fresh ts> garbage" read as a healthy backup
+    for line in ("OK %s garbage\n" % ts(60), "FAIL %s no exit code\n" % ts(60), "FAIL %s exit=x err\n" % ts(60)):
+        target, ops = setup(os.path.join(tmp, str(abs(hash(line)))))
+        rc, out, _ = run(tmp, target, ops, status=line, installed=True)
+        assert rc == 2, (line, rc, out)
+        assert rows(ops)[BACKUP_ROW]["check_state"] == "UNKNOWN", (line, rows(ops))
+
+
 def test_backup_unreadable_status_is_unknown(tmp):
     target, ops = setup(tmp)
     rc, out, _ = run(tmp, target, ops, status="garbage\n", installed=True)

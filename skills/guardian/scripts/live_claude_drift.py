@@ -98,7 +98,9 @@ def check_backup():
         when = datetime.datetime.strptime(parts[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
     except (IndexError, ValueError):
         when = None
-    if parts[0] not in (OK, FAIL) or when is None:
+    shape_ok = (parts[0] == OK and len(parts) == 2) or (
+        parts[0] == FAIL and len(parts) == 3 and re.match(r"exit=\d+(\s|$)", parts[2]) is not None)
+    if not shape_ok or when is None:
         return UNKNOWN, "memory backup status %s not in 'OK <ts>' / 'FAIL <ts> exit=N <error>' form: %r" % (
             BACKUP_STATUS, line[:80]), {}
     if parts[0] == FAIL:

@@ -102,3 +102,20 @@ Synthex is the INTERNAL AI-driven marketing agency for Unite-Group Nexus. It is 
 - A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the non-convergence stop above: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
 - Codex reviews the BUILT thing, not repeated plan versions.
 - Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
+
+<!-- HARD RULE: REPEAT-FINDING STOP (Phill, 04/11/2026) -->
+## HARD RULE - a repeated finding means fix the design, not the instance (Phill, 04/11/2026)
+
+Phill: "doing the same thing 9 times and not thinking to dive deeper and actually find the source to resolve and fix is the real issue ... This needs to stop."
+
+Trigger: the same work fails a review, test or gate a second time, or a finding appears that is the same KIND as an earlier one (same defect class, any line).
+
+1. **Stop patching.** Do not fix the new instance first.
+2. **List every finding from every round in one table,** grouped by kind (the defect class, not the file or line).
+3. **For each kind seen twice, name the design choice that lets the kind exist, and change that design so the kind cannot occur.** Typical moves: one owner for a rule (call it, never copy it); generated output compared byte for byte instead of parsed; allow-list instead of deny-list; test a copy, never mutate the real file. Patching another instance of a repeated kind is forbidden.
+4. If the design change is not possible or not authorised, record the kind as a named limit and stop testing for it.
+5. **No third review round on the same work until the kind table and the design change are written in the handover.** Any request for a third round carries that table.
+6. Review rounds count as attempts under RELIABILITY-RULE: a second finding of the same kind disproves the strategy "patch the instance", so pivot.
+
+Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 findings, but only about four kinds. Each instance was patched alone: the guard grew to 1089 lines, the selftest to 111 cases, the mutation check passed 2 hours, and its timeout kill left a broken guard in the real file.
+<!-- /HARD RULE: REPEAT-FINDING STOP -->

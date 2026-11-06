@@ -2020,6 +2020,10 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     # head" -- a mirror that passed, reported as a red PR.
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2) + "\n")
+    if os.environ.get("ESTATE_TEST_LOG_DIR"):
+        retained = Path(os.environ["ESTATE_TEST_LOG_DIR"]) / "mirrors"
+        retained.mkdir(parents=True, exist_ok=True)
+        (retained / f"{head}-{os.getpid()}.json").write_text(json.dumps(report, indent=2) + "\n")
     for r in results:
         line = f"{r['status']:<12} {r['workflow']} :: {r['job']} :: {r['step']}"
         print(line + (f"  ({r['detail'].splitlines()[0]})" if r["detail"] and r["status"] not in ("FAIL", "PASS") else ""))

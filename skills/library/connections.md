@@ -17,6 +17,7 @@ Check-out card for external systems. Read on demand, never @include. One line pe
 | Stripe (claude.ai mcp.stripe.com) | claude.ai connector | **NEEDS AUTH** | 3rd Stripe registration; auth on first use |
 | Margot | local | HEALTHY | deep_research, image_generate, corpus_status |
 | Exa | claude.ai connector | HEALTHY | `web_search_exa` / `web_fetch_exa` — preferred internet/web-data lookup lane (feedback memory 2026-06). Previously undocumented; catalogued 2026-07-06 |
+| Exa (local stdio) | `exa-local` MCP, user scope (added 14/10/2026) | NEEDS KEY | `~/.claude/bin/exa-mcp` runs pinned `exa-mcp-server@3.4.1` via npx and reads `EXA_API_KEY` from the macOS keychain (service `EXA_API_KEY`) at launch. It fails closed (exit 78) when absent. Store it once: `security add-generic-password -a "$USER" -s EXA_API_KEY -w`. Exa via Composio returned 401 on 14/10 |
 | Vercel | claude.ai connector | HEALTHY | deployments, build/runtime logs, projects; distinct from the `plugin:vercel` lane below |
 | chrome-devtools | local | HEALTHY | Prefer `browser` skill (browser-harness) for general automation |
 | vibetest | local | HEALTHY | UI swarm testing |

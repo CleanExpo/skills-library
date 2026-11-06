@@ -20,8 +20,8 @@ Each step ends as exactly one of:
     SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally)
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
-    SKIP-trigger             a workflow GitHub runs on `push` of this branch but not on
-                             pull_request: NOT mirrored, named and counted (push_unmirrored)
+    SKIP-trigger             (retired 28/10/2026) push-only workflows that apply to this branch
+                             are now mirrored like pull_request ones; push_unmirrored stays 0
     WARN-runtime             the pinned Node/Python is not installed here; later steps ran on
                              the local version, and the report names both
 
@@ -1974,14 +1974,16 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
             # guard) runs on `push` only. This loop skipped it without a line, the mirror said
             # PASS on 3 steps, and GitHub failed the branch. A push workflow is still not run
             # here, but it is named and counted so nobody reads the PASS as covering it.
+            # 28/10/2026, Unite-Group #1315: counting it was not enough. A receipt was issued
+            # with push_unmirrored=1, the PR was opened, and GitHub's ci.yml failed two jobs
+            # (route-smoke coverage, gitleaks) that this mirror never ran. A push workflow that
+            # GitHub will run for this branch is now mirrored job by job, like pull_request.
             push = push_trigger(wf)
-            if push is not None and push_applies(push, changed, branch):
-                results.append({"workflow": path.name, "job": "*", "step": "*",
-                                "status": "SKIP-trigger", "seconds": 0,
-                                "detail": "runs on push, not pull_request: NOT mirrored. "
-                                          "GitHub runs its jobs on every push of this branch."})
-            continue
-        why_not = workflow_applies(trig, changed, base_branch)
+            if push is None or not push_applies(push, changed, branch):
+                continue
+            why_not = None
+        else:
+            why_not = workflow_applies(trig, changed, base_branch)
         if why_not:
             results.append({"workflow": path.name, "job": "*", "step": "*", "status": "SKIP-filter",
                             "detail": why_not, "seconds": 0})

@@ -34,6 +34,23 @@ python3 "$D" explain                   # plain-language account of the contract
 Contracts live under `.claude/done/` in the worktree. A missing interpreter or script is
 `ENFORCEMENT_UNPROVEN`, never a pass.
 
+- **The verifier is locked too (20/10/2026).** `lock` pins every file in the work item's
+  directory and every path a recipe names under `.claude/done`. Editing, adding or creating
+  any of them after the lock makes the contract `STALE`, and `verify` refuses. Write
+  `checks.sh` and its helpers *before* `lock`; to change them, `revise` and lock again.
+  Write recipe outputs outside `.claude/done`. A lock made before this rule whose work
+  directory holds scripts reads `STALE` until it is revised and re-locked.
+- **A second work item on the same branch:** one contract is active per branch and
+  worktree, by design — the gate asks one question. When item A is verified, run
+  `revise "<goal B>"`; A's contract, lock and evidence stay on disk under `work/<A-id>`.
+  A new branch is not needed.
+- **Progress notes:** `python3 "$D" note "<what happened>"` appends to `notes.jsonl`
+  with the clock time and HEAD stamped for you. Never type a timestamp by hand. A note
+  proves nothing and changes no state.
+- **Enforcement on this machine:** `doctor` reports whether a PreToolUse hook actually
+  consults `preflight`. When it says `hook_wired: false`, the gate is a discipline, not a
+  block — nothing stops a Write while the contract is DRAFT.
+
 # Done gate — always loaded
 
 Before any mutation-capable project work, run the Done status preflight:

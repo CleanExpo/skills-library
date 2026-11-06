@@ -53,17 +53,20 @@ def _run(workflows: dict) -> dict:
 
 
 class PushOnlyTests(unittest.TestCase):
-    def test_a_push_only_workflow_is_named_and_counted(self):
+    def test_a_failing_push_only_workflow_fails_the_mirror(self):
+        # #1315 (28/10/2026): a counted-but-unrun ci.yml let a red PR through.
         r = _run({"ci.yml": PUSH_ONLY, "pr.yml": PR})
         rows = [x for x in r["results"] if x["workflow"] == "ci.yml"]
-        self.assertEqual([x["status"] for x in rows], ["SKIP-trigger"])
-        self.assertEqual(r["push_unmirrored"], 1)
-        self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
-
-    def test_only_push_workflows_is_not_a_pass(self):
-        r = _run({"ci.yml": PUSH_ONLY})
+        self.assertIn("FAIL", [x["status"] for x in rows])
+        self.assertEqual(r["push_unmirrored"], 0)
         self.assertEqual((r["verdict"], r["exit"]), ("FAIL", 1))
-        self.assertEqual(r["push_unmirrored"], 1)
+
+    def test_a_passing_push_only_workflow_is_run_and_passes(self):
+        body = PUSH_ONLY.replace("run: exit 1", "name: ok\n        run: \"true\"")
+        r = _run({"ci.yml": body})
+        rows = [x for x in r["results"] if x["workflow"] == "ci.yml"]
+        self.assertEqual([x["status"] for x in rows], ["PASS"])
+        self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
 
     def test_push_branch_filter_that_excludes_the_branch_is_not_reported(self):
         body = PUSH_ONLY.replace("  push:\n", "  push:\n    branches: [main]\n")

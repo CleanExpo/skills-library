@@ -51,6 +51,9 @@ run  skills/cloudroom-router/tests/test_docs.py
 run  skills/done-harness/install/test_done_mutation_gate.py
 run  skills/done-harness/install/test_kill_switch.py
 run  skills/done-harness/scripts/test_donectl_contract_write.py
+run  skills/done-harness/scripts/test_donectl_identity_cwd.py
+run  skills/done-harness/scripts/test_donectl_note.py
+run  skills/done-harness/scripts/test_donectl_recipe_pins.py
 run  skills/done-harness/scripts/test_donectl_verify.py
 run  skills/done-harness/tests/test_recipe_path_hardening.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
@@ -87,6 +90,9 @@ run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_push_only.py
+run  skills/pr-release-gate/tests/test_codex_receives_contract.py
+run  skills/pr-release-gate/tests/test_pr_merge_ready.py
+run  skills/pr-release-gate/tests/test_reviewer_fail_rule.py
 run  skills/pr-release-gate/tests/test_ci_mirror_queue.py
 run  skills/pr-release-gate/tests/test_ci_mirror_reap.py
 run  skills/pr-release-gate/tests/test_ci_mirror_runtime.py

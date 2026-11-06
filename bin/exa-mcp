@@ -1,0 +1,12 @@
+#!/bin/zsh
+# Local Exa MCP server (exa-labs/exa-mcp-server, pinned). Reads the API key from the macOS keychain
+# at launch so it never sits in a config file. Store it once with:
+#   security add-generic-password -a "$USER" -s EXA_API_KEY -w
+# Fails closed (exit 78) with a clear message if the key is missing.
+key=$(security find-generic-password -a "$USER" -s EXA_API_KEY -w 2>/dev/null)
+if [[ -z "$key" ]]; then
+  print -u2 "exa-mcp: no EXA_API_KEY in the keychain. Run: security add-generic-password -a \"\$USER\" -s EXA_API_KEY -w"
+  exit 78
+fi
+export EXA_API_KEY="$key"
+exec /opt/homebrew/bin/npx -y exa-mcp-server@3.4.1 "$@"

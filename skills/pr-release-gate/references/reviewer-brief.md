@@ -8,7 +8,8 @@ this template is the interface that prevents that.
 ## Template — fill the {slots}, delete nothing else
 
 ```
-INDEPENDENT REVIEWER, PR release gate. REFUTE, do not bless. Default FAIL when uncertain.
+INDEPENDENT REVIEWER, PR release gate. REFUTE, do not bless. Uncertain about a DEFECT:
+dig until you can cite it (then FAIL) or discharge it. Unable to RUN an item: N/A + reason.
 
 Repo: {org/repo}. Your cwd is a disposable review worktree at the candidate head.
 base_sha: {40-char base}
@@ -29,7 +30,7 @@ releasing the change, and `issue` rejects any other value.
 WHAT PASS MEANS — it is a checklist, not an absence of objections. You may return PASS
 only when BOTH hold: every item below is answered PASS or N/A with the evidence that
 discharged it, AND there are zero unresolved P0/P1 findings. An item you did not do is
-not a PASS; say N/A with a reason, or return FAIL. Emit all eight, by these exact ids:
+not a PASS: answer it N/A with the reason. Emit all eight, by these exact ids:
 
   coverage-ledger          Every file in the two-dot diff appears in `coverage`, each
                            not-reviewed entry carrying a reason. The gate computes the
@@ -52,6 +53,13 @@ not a PASS; say N/A with a reason, or return FAIL. Emit all eight, by these exac
   outbound-actions         Nothing in the diff creates an account, sends a message,
                            publishes, purchases, or pushes.
 
+WHAT FAIL MEANS — A FAIL must name at least one P0/P1 in `blocking_findings`, each citing
+file:line and quoting a diff line. A FAIL with an empty `blocking_findings` is rejected by the
+recorder unread and the round is lost (independent_review.py refuses it). An item you could
+not run — the suite would not finish in your sandbox, the copy was not provisioned, there is
+no shell — is N/A with that reason, NOT a FAIL. So: any P0/P1 → FAIL; otherwise every item
+PASS or N/A-with-reason → PASS. The receipt prints every N/A, so an N/A is visible, not hidden.
+
 COVERAGE — `coverage.reviewed` plus `coverage.not_reviewed` must account for every file in
 the two-dot diff, and for nothing outside it. If the diff is larger than your budget, that
 is a real answer: list what you did not read, with the reason. An under-covered review that
@@ -62,13 +70,25 @@ RUBRIC — every review, regardless of scope:
   or its direct blast radius.
 
 KNOWN FACTS (verified this session — do not re-derive):
-{facts: pre-existing failures with proof location, suite counts at this head, scope rulings}
+{facts: pre-existing failures with proof location, scope rulings}
+DISPATCHER CLEAN-ENV SUITE at head_sha (run by the dispatcher, not by you):
+{dispatcher clean-env suite: exact command, passed/failed/skipped counts, full output path}
+If your own run of a suite cannot finish, cite these counts in `clean-environment-suite`
+evidence and answer it N/A with the reason; do not FAIL for it.
 
 {scope-specific attack list, if any}
 ```
 
 ## Rules for the dispatching agent
 
+- Provision the review copy BEFORE dispatch, at the candidate head:
+  `python3 ~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py provision --repo-path <review copy>`.
+  `independent_review.py` does this for shell lanes when it is the runner, but only for a
+  `package.json` repo — `provision` does nothing for a Python-only repo, so create its venv
+  the way CI's install step does and record that in KNOWN FACTS. An unprovisioned copy makes
+  every suite item unrunnable, which is how reviewers were pushed into FAIL with no finding.
+- Fill the DISPATCHER CLEAN-ENV SUITE slot from your own `env -i` run at this exact head:
+  the command, the counts, and the absolute path of the full output.
 - Pipe the brief via stdin with a trailing `-` (`codex exec --sandbox workspace-write - < brief`);
   a positional prompt hangs in background runs.
 - One brief per SHA. A new commit means a new brief with the new head — never ask a

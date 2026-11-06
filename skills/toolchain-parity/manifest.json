@@ -1,0 +1,35 @@
+{
+  "_comment": "The toolchain every Unite Group machine must carry, so code behaves the same on the Mac Mini, the MacBook and the Windows PC. Node and Python are kept SIDE BY SIDE: repos pin different majors, so no single global default is correct; each repo selects its own via .nvmrc / engines / CI. Every pin names the file that demands it. Observed 16/10/2026.",
+  "schema": 1,
+  "node": {
+    "versions": ["20.20.2", "22.22.3", "24.14.1"],
+    "manager": "nvm (macOS) / nvm-windows (Windows)",
+    "sources": {
+      "20": "CI node-version in ATO, CCW-CRM, DR-NRPG, ITR-Button, NodeJS-Starter-V1, Disaster-Recovery, Pi-Dev-Ops ci.yml (dashboard); DR-NRPG Dockerfile node:20-alpine",
+      "22": "RestoreAssist .nvmrc 22.22.3; CARSI engines 22.x; Synthex .nvmrc 22; CCW-CRM engines 22.x",
+      "24": "Unite-Group engines >=24.14.1 <25; Pi-Dev-Ops live smoke CI"
+    },
+    "forbidden_default_majors": ["26"],
+    "forbidden_reason": "No repo targets Node 26; Unite-Group requires <25 and RestoreAssist vitest localStorage breaks under 26"
+  },
+  "corepack": {"required": true, "reason": "enforces each repo's packageManager pin (pnpm 9.15.0 / 9.15.9 / 10.33.0)"},
+  "python": {
+    "versions": ["3.11", "3.12"],
+    "manager": "uv (uv python install)",
+    "sources": {"3.11": "Pi-Dev-Ops 17 workflows; Synthex", "3.12": "Pi-Dev-Ops 7 workflows + Dockerfiles python:3.12-slim; CARSI; Starter; Synthex"},
+    "minimum_for_pi_dev_ops": "3.11"
+  },
+  "tools": {
+    "uv": {"min": "0.11.8"},
+    "ruff": {"exact": "0.15.10", "source": "Pi-Dev-Ops ci.yml", "install": "uv tool install ruff==0.15.10"},
+    "git": {"min": "2.50.0"},
+    "gh": {"min": "2.92.0"},
+    "docker": {"min": "29.7.0"},
+    "claude": {"min": "2.1.301"},
+    "codex": {"min": "0.162.1"}
+  },
+  "containers": {
+    "_comment": "CI service images. Pull with docker pull; versions are per repo, so all are kept.",
+    "images": ["postgres:15", "postgres:16", "postgres:17", "pgvector/pgvector:pg15", "pgvector/pgvector:pg16", "redis:7-alpine"]
+  }
+}

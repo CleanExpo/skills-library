@@ -11,6 +11,20 @@ because implementation stopped.
 
 ## Gate
 
+## Linear tracking (hard rule, Phill 28/10/2026 18:23; adds a requirement, loosens nothing)
+
+Separate agents must not pick up the same work. Linear is the shared claim record.
+
+- **Before any work:** the Linear issue (UNI-NNNN) must exist. Search first; create one only if
+  none covers the work. Set it **In Progress** and add a claim comment: agent, machine, branch.
+  If it is already In Progress with someone else's claim, stop and report; do not double-handle.
+  Branch name: `uni-NNNN-<slug>` (or Linear's `phillmcgurk/uni-NNNN-...`). The board job
+  (ops/jobs.json) carries `"linear": "UNI-NNNN"`; pc-board.py refuses claims without it.
+- **At gate pass (receipt issued, PR ready):** set the issue **In Review** and attach the PR link.
+- **After merge:** set **Done** with a comment giving the merge commit SHA and what shipped. A
+  superseded PR is closed and noted on the issue.
+**Complete when:** the issue state matches reality at each of these three points.
+
 1. **Refresh.** Fetch the target branch. Start from current `origin/main`; never reuse a
    closed, merged or superseded PR branch. Check existing open and closed PRs for the head
    branch before creating another.
@@ -52,9 +66,10 @@ because implementation stopped.
    `issue` runs it and binds the PASS into the receipt, `verify` refuses a receipt without it,
    and `gh pr ready` is refused until GitHub's own checks on the head are all green. Phill gets
    a PR link only after that, never while checks are pending. A workflow that runs on `push`
-   but not `pull_request` is NOT mirrored: it appears as `SKIP-trigger` and in
-   `push_unmirrored=N` on the summary line (Unite-Group's whole `ci.yml`, 26/10/2026). When N
-   is above 0, the PASS does not cover those jobs; read GitHub's checks before calling it green.
+   but not `pull_request` (Unite-Group's whole `ci.yml`) IS mirrored too, job by job, when its
+   push filters match the branch (28/10/2026, after #1315 got a receipt with ci.yml unrun and
+   went red on route-smoke coverage and gitleaks). Never open a PR, or hand Phill a link, while
+   GitHub's checks on the head are red or pending.
 
 4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
    agent or its subagents. **Subscription accounts only, never API keys** (founder,
@@ -165,6 +180,26 @@ because implementation stopped.
    never "green". Every status report names three things: the PR's draft or ready state as
    GitHub shows it, the pushed head SHA, and GitHub's result for that SHA. Name any unpushed
    commit as unpushed. Twice on 25/09 the local mirror passed while GitHub failed the same head.
+
+   **Merge-ready rule (founder, 16/10/2026).** Never tell Phill "press Merge" until
+   `python3 scripts/pr_merge_ready.py --repo <owner/repo> --pr <n> --head <sha> --wait 900`
+   prints `PR_MERGE_READY`. It waits for CodeRabbit to finish on the head, then requires zero
+   open review threads and `mergeStateStatus` CLEAN. DR-NRPG requires conversation
+   resolution, so one open CodeRabbit thread leaves a PR BLOCKED with every check green.
+   An open thread is work: fix it (new head, back through this gate) or reply with evidence
+   and resolve it, then run the check again.
+
+## Visual handoff (hard rule, Phill 28/10/2026 19:38; adds a requirement, loosens nothing)
+
+Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/headers) MUST pass the visual check before a PR is opened, marked ready, or any link is sent to Phill.
+
+1. Start the app (dev or preview) and run:
+   `~/.local/share/visual-handoff-venv/bin/python ~/.claude/skills/pr-release-gate/scripts/visual_handoff.py --base http://HOST:PORT --routes /route1 /route2 --video-route /main-route --out ~/visual-handoff/<UNI-xxxx>`
+   (Setup if missing: `python3 -m venv ~/.local/share/visual-handoff-venv && ~/.local/share/visual-handoff-venv/bin/pip install playwright && ~/.local/share/visual-handoff-venv/bin/playwright install chromium`.)
+2. It captures desktop 1440x900 + mobile 390x844 full-page PNGs per route, a ~10s webm+mp4 of the video route, and checks HTTP status, console/page errors, failed same-origin/image/media requests, broken images and videos that never play. Exit non-zero = FAIL = stop and fix.
+3. Test the URL Phill will actually open (e.g. the LAN IP, not only localhost). LAN http can break assets (CSP upgrade-insecure-requests did this on 28/10).
+4. Look at the screenshots yourself before handoff. A PASS on an unstyled/bare-HTML page is a fail.
+5. NO BOT HANDS PHILL A URL WITHOUT THESE CAPTURES ATTACHED: send the screenshots + video (and REPORT.md result) with the link, and post REPORT.md to the Linear issue.
 
 ## Absolute stops
 

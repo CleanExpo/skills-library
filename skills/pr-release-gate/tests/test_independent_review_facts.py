@@ -61,7 +61,7 @@ class RunFactsTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertTrue(why.startswith("report written but rejected:"), why)
 
-    def _codex_without_report(self, reached, used):
+    def _codex_without_report(self, reached, used, *, fresh=True):
         """A codex that writes no report, says "quota" in its output (as a brief about quota
         readers does), and records the given rate limits in its own session file."""
         import json
@@ -73,17 +73,29 @@ class RunFactsTests(unittest.TestCase):
         record = json.dumps({"type": "event_msg", "payload": {"type": "token_count", "rate_limits": {
             "primary": {"used_percent": used, "window_minutes": 10080, "resets_at": 1793599756},
             "rate_limit_reached_type": reached}}})
+        # Control both wall-clock admission and fixture mtime. On a fast Linux
+        # filesystem an immediate write can have a coarse mtime before lane startup.
+        # Keep the real freshness reader; a stale-record control below must reject it.
+        from shlex import quote
+        now = 1_800_000_000.0
+        recorded = now + 60 if fresh else now - 60
+        record_path = day / "rollout-2026-10-27T08-06-41-x.jsonl"
+        code = ("import os, sys; from pathlib import Path; sys.stdin.read(); "
+                f"p=Path({str(record_path)!r}); p.write_text({record!r}); "
+                f"os.utime(p, ({recorded!r}, {recorded!r})); "
+                "print('reviewing quota_statusline.py'); "
+                "print('The pre-tool scope check timed out; no report written.')")
         fake = root / "fake-codex"
-        fake.write_text("#!/bin/sh\ncat > /dev/null\n"
-                        f"echo '{record}' > '{day}/rollout-2026-10-27T08-06-41-x.jsonl'\n"
-                        'echo "reviewing quota_statusline.py"\n'
-                        'echo "The pre-tool scope check timed out; no report written."\nexit 0\n')
+        fake.write_text("#!/bin/sh\nexec " + quote(sys.executable) + " -c " + quote(code) + "\n")
         fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
         old, old_home = runner.which, os.environ.get("CODEX_HOME")
         runner.which = lambda name: str(fake)
         os.environ["CODEX_HOME"] = str(home)
         try:
-            return runner.lane_codex("review", work, root / "out.json", BASE, HEAD)
+            instant = runner.datetime.fromtimestamp(now)
+            with patch.object(runner, "datetime", wraps=runner.datetime) as clock:
+                clock.now.return_value = instant
+                return runner.lane_codex("review", work, root / "out.json", BASE, HEAD)
         finally:
             runner.which = old
             if old_home is None:
@@ -103,6 +115,12 @@ class RunFactsTests(unittest.TestCase):
         ok, why = self._codex_without_report(reached="primary", used=100.0)
         self.assertFalse(ok)
         self.assertTrue(why.startswith("quota exhausted (primary 100.0% used, resets 2026-11-"), why)
+
+    def test_a_stale_reached_limit_is_not_this_runs_quota(self):
+        ok, why = self._codex_without_report(reached="primary", used=100.0, fresh=False)
+        self.assertFalse(ok)
+        self.assertNotIn("quota exhausted", why)
+        self.assertIn("pre-tool scope check timed out", why)
 
     def test_each_shell_lane_ends_with_the_runs_own_facts(self):
         for lane in ("cursor", "codex", "minimax"):

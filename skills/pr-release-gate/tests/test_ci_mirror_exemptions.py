@@ -158,6 +158,30 @@ class DefaultShellTests(unittest.TestCase):
 class RunnerEnvironmentTests(unittest.TestCase):
     """This Mac mirrors a self-hosted runner: github-hosted-only steps skip (25/09/2026)."""
 
+    def test_runner_os_matches_the_execution_host_in_context_and_environment(self):
+        import tempfile
+        from unittest.mock import patch
+        root = Path(tempfile.mkdtemp())
+        for platform, expected in (("linux", "Linux"), ("darwin", "macOS"), ("win32", "Windows")):
+            with patch.object(mirror.sys, "platform", platform):
+                ctx = mirror.Ctx(root, "b", "h", "br", "main")
+                self.assertEqual(ctx.values["runner.os"], expected)
+                self.assertEqual(mirror.base_env(root, ctx, {})["RUNNER_OS"], expected)
+
+    def test_platform_scoped_exemptions_do_not_hide_linux_steps(self):
+        import tempfile
+        from unittest.mock import patch
+        root = Path(tempfile.mkdtemp())
+        config = root / mirror.EXEMPT_FILE
+        config.parent.mkdir()
+        config.write_text(json.dumps({"exempt": [
+            {"reason": "macOS provisioning", "runner_os": "macOS", "step": "mac"},
+            {"reason": "declared cross-platform gap", "test_gap": True, "step": "gap"}]}))
+        with patch.object(mirror, "GLOBAL_EXEMPT_DIR", root / "absent"):
+            for platform, names in (("linux", ["gap"]), ("darwin", ["mac", "gap"])):
+                with patch.object(mirror.sys, "platform", platform):
+                    self.assertEqual([e["step"] for e in mirror.load_exemptions(root)], names)
+
     def test_hosted_only_steps_skip_and_self_hosted_steps_run(self):
         import tempfile
         ctx = mirror.Ctx(Path(tempfile.mkdtemp()), "b", "h", "br", "main")

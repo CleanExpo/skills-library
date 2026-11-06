@@ -1585,7 +1585,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         git(repo, "config", "user.name", "Test")
         (repo / "base.txt").write_text("base\n")
         (repo / ".github" / "workflows").mkdir(parents=True)
-        (repo / ".github" / "workflows" / "fixture.yml").write_text(self.WORKFLOW.format(run=run))
+        (repo / ".github" / "workflows" / "fixture.yml").write_text(self.WORKFLOW.format(run=json.dumps(run)))
         git(repo, "add", ".")
         git(repo, "commit", "-qm", "base")
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")

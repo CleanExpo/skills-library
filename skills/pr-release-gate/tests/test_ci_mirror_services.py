@@ -206,7 +206,7 @@ class FastScratchTests(unittest.TestCase):
 
     def test_job_home_lives_on_the_ssd(self):
         ctx = SimpleNamespace(values={"github.sha": "a" * 40, "github.base_ref": "main",
-                                      "github.head_ref": "b", "runner.temp": "/tmp",
+                                      "github.head_ref": "b", "runner.temp": "/tmp", "runner.os": "macOS",
                                       "github.repository": "o/r", "github.actor": "x",
                                       "github.ref": "refs/pull/0/merge"})
         self.addCleanup(mirror.discard_scratch)

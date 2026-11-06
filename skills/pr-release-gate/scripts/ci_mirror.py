@@ -503,8 +503,8 @@ class Ctx:
             "github.workspace": str(root), "github.event.pull_request.base.sha": base,
             "github.event.pull_request.head.sha": head,
             "github.event.pull_request.head.ref": branch,
-            "github.event.pull_request.base.ref": base_branch, "runner.os": "macOS",
-            "runner.environment": "self-hosted",  # this Mac is one; github-hosted steps skip
+            "github.event.pull_request.base.ref": base_branch, "runner.os": {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"),
+            "runner.environment": "self-hosted",  # local execution; github-hosted steps skip
             # runner.temp is fresh per run, as each GitHub job's is
             "runner.temp": scratch_dir("ci-mirror-runner-temp-"),
             "github.repository_owner": "CleanExpo",
@@ -772,6 +772,8 @@ def load_exemptions(root: Path) -> list[dict]:
         for e in json.loads(path.read_text()).get("exempt", []):
             if not str(e.get("reason", "")).strip():
                 raise SystemExit(f"{path}: every exemption needs a reason: {e}")
+            if e.get("runner_os") and e["runner_os"] != {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"):
+                continue
             entries.append({**e, "source": str(path)})
     return entries
 
@@ -1157,7 +1159,7 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
            "GITHUB_EVENT_NAME": "pull_request", "GITHUB_SHA": ctx.values["github.sha"],
            "GITHUB_BASE_REF": ctx.values["github.base_ref"],
            "GITHUB_HEAD_REF": ctx.values["github.head_ref"],
-           "RUNNER_TEMP": ctx.values["runner.temp"], "RUNNER_OS": "macOS",
+           "RUNNER_TEMP": ctx.values["runner.temp"], "RUNNER_OS": ctx.values["runner.os"],
            "GITHUB_REPOSITORY": ctx.values["github.repository"],
            "GITHUB_REPOSITORY_OWNER": ctx.values["github.repository"].split("/")[0],
            "GITHUB_ACTOR": ctx.values["github.actor"], "GITHUB_REF": ctx.values["github.ref"],
@@ -1172,6 +1174,8 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     # Not runner.temp: on the Mini that path holds spaces ("Mini Mini 2T Storage"), and
     # Unite-Group's autonomy-hook symlink test then failed instead.
     env["TMPDIR"] = os.path.realpath("/tmp")
+    if os.environ.get("ESTATE_TEST_LOG_DIR"):
+        env["ESTATE_TEST_LOG_DIR"] = os.environ["ESTATE_TEST_LOG_DIR"]
     env.update({k: str(v) for k, v in files.items()})
     return env
 
@@ -2016,6 +2020,10 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     # head" -- a mirror that passed, reported as a red PR.
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2) + "\n")
+    if os.environ.get("ESTATE_TEST_LOG_DIR"):
+        retained = Path(os.environ["ESTATE_TEST_LOG_DIR"]) / "mirrors"
+        retained.mkdir(parents=True, exist_ok=True)
+        (retained / f"{head}-{os.getpid()}.json").write_text(json.dumps(report, indent=2) + "\n")
     for r in results:
         line = f"{r['status']:<12} {r['workflow']} :: {r['job']} :: {r['step']}"
         print(line + (f"  ({r['detail'].splitlines()[0]})" if r["detail"] and r["status"] not in ("FAIL", "PASS") else ""))

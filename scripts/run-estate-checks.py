@@ -106,6 +106,10 @@ def run_suite(rel: str) -> tuple[bool, float, str]:
         ok, output = r.returncode == 0, (r.stdout + r.stderr)
     except subprocess.TimeoutExpired:
         ok, output = False, f"TIMED OUT after {TIMEOUT}s"
+    if os.environ.get("ESTATE_TEST_LOG_DIR"):
+        log = Path(os.environ["ESTATE_TEST_LOG_DIR"]) / (rel + ".log")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(output)
     return ok, time.monotonic() - start, output
 
 

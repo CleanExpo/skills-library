@@ -1041,8 +1041,45 @@ except subprocess.TimeoutExpired:
 """
 
 
+def gnu_timeout_on_path(path: str | None = None) -> bool:
+    """True when the `timeout` a job would find on `path` is GNU coreutils' timeout.
+
+    This replaces `subprocess.run(["which", "timeout"])`, which was wrong on Windows
+    TWICE over, and the two were easy to confuse for each other:
+
+    1. `which` is not a Windows command. Launched from PowerShell the mirror died in
+       base_env with FileNotFoundError [WinError 2] before a single job ran, and the
+       release gate reads a crash as "nothing is known about this head" -- while the
+       SAME commit mirrored fine from Git Bash, which has /usr/bin/which. One host,
+       two verdicts, decided by the shell that happened to start it (02/11/2026,
+       founder's PC).
+
+    2. Windows ships its OWN C:/Windows/System32/timeout.exe, which sleeps or waits
+       for a keypress and CANNOT run a command. So `shutil.which("timeout")` alone --
+       the obvious repair -- would have found that file, reported the host already has
+       `timeout`, installed no shim, and handed every `timeout 300 <cmd>` step a program
+       that ignores <cmd>. A loud crash would have become a quiet wrong answer.
+
+    Hence the probe: found, and it says it is GNU. Observed on the founder's PC --
+    System32/timeout.exe --version exits 1 with "ERROR: Invalid value for timeout
+    (/T)"; Git's /usr/bin/timeout.exe exits 0 with "timeout (GNU coreutils) 8.32".
+    A `timeout` that is neither (BSD, busybox) now gets the shim rather than being
+    trusted, which is the safe direction: the shim implements the GNU semantics the
+    workflow asked for.
+    """
+    exe = shutil.which("timeout", path=path)
+    if not exe:
+        return False
+    try:
+        got = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                             errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False  # unreadable or hung: treat as absent and shim it
+    return got.returncode == 0 and "GNU coreutils" in (got.stdout or "")
+
+
 def timeout_shim() -> Path | None:
-    if subprocess.run(["which", "timeout"], capture_output=True).returncode == 0:
+    if gnu_timeout_on_path():
         return None
     d = Path(scratch_dir("ci-mirror-timeout-"))
     (d / "timeout").write_text(TIMEOUT_SHIM)
@@ -1239,7 +1276,10 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     path = os.environ.get("PATH", "/usr/bin:/bin")
     shim = timeout_shim()
     if shim:
-        path = f"{shim}:{path}"
+        # os.pathsep, not ":". Before gnu_timeout_on_path this branch was unreachable on
+        # Windows (the mirror had already crashed in `which`); reaching it with ":" would
+        # have fused the shim dir and the first real PATH entry into one unusable element.
+        path = f"{shim}{os.pathsep}{path}"
     venv = root / ".venv" / "bin"
     if venv.is_dir():
         path = f"{venv}:{path}"

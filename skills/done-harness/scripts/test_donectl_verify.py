@@ -252,8 +252,50 @@ def test_status_has_no_default_fallback(repo):
     assert donectl.status()["work_id"] is None
 
 
+def with_git(fake, fn):
+    """Run fn with each git subprocess donectl starts answered by fake(argv); None passes through."""
+    real = donectl.subprocess.run
+
+    def run(argv, *a, **kw):
+        got = fake(argv) if argv and argv[0] == "git" else None
+        return real(argv, *a, **kw) if got is None else got
+
+    donectl.subprocess.run = run
+    try:
+        return fn()
+    finally:
+        donectl.subprocess.run = real
+
+
+def git_times_out(argv):
+    raise subprocess.TimeoutExpired(argv, 30)
+
+
+def test_a_timed_out_git_probe_fails_closed(repo):
+    # 12/10/2026, load 17-21: a 30 s timeout read as "not a repository" -> ALLOW.
+    d = with_git(git_times_out, lambda: donectl.preflight("Bash", {"command": "rm -rf build"}, repo))
+    assert d["decision"] == "DENY" and "UNPROVEN" in d["reason"], d
+
+
+def test_a_genuine_non_repo_stays_out_of_scope(repo):
+    def not_a_repo(argv):
+        return subprocess.CompletedProcess(argv, 128, "", "fatal: not a git repository (or any of the parent directories): .git\n")
+    d = with_git(not_a_repo, lambda: donectl.preflight("Bash", {"command": "rm -rf build"}, repo))
+    assert d["decision"] == "ALLOW" and "out of scope" in d["reason"], d
+
+
+def test_a_selftest_whose_fixture_fails_is_unproven_not_a_defect(repo):
+    def init_times_out(argv):
+        if argv[1:2] == ["init"]:
+            raise subprocess.TimeoutExpired(argv, 30)
+    out, rc = with_git(init_times_out, donectl.selftest)
+    assert rc == 1 and out["enforcement"] == "ENFORCEMENT_UNPROVEN", out
+    assert out["probe_setup"].startswith("FAILED"), out
+    assert not [c for c in out["checks"] if c["ok"] is False], out  # nothing reported as a gate defect
+
+
 def main():
-    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    tests =[(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     home, cwd, failed = os.environ.get("HOME"), os.getcwd(), 0
     for name, fn in tests:
         tmp = tempfile.mkdtemp(prefix="donectl-test-")

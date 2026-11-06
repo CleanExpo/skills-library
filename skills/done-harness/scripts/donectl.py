@@ -19,7 +19,9 @@ Subcommands:
   start <goal>  open a work item and bind it to this branch/worktree (-> DRAFT)
   lock          freeze the finish line and bind it to this revision (-> LOCKED)
   refresh       re-observe truth; mark HEAD-bound evidence stale when it moved
-  revise <goal> supersede a locked contract with a new version; never edits it
+  revise <goal> supersede a locked contract with a new version; never edits it.
+                This is also how a SECOND work item starts on the same branch: the
+                earlier item and its evidence stay on disk under work/<id>
   criteria put --id ID --text TEXT --recipe CMD [--timeout S] [--replace]
                 append one criterion to the DRAFT contract (RA-8141). Not `add`:
                 "add " contains the gate's "dd " denylist entry, so the mutation
@@ -30,6 +32,8 @@ Subcommands:
                 Both refuse a LOCKED contract and validate exactly as `lock` does,
                 so a headless run (which may not Write under .claude/) can author
                 its contract through donectl, the path the mutation gate admits.
+  note <text>   append a progress note stamped with clock time and HEAD (notes.jsonl);
+                bookkeeping only - it proves nothing and changes no state
   verify        run each criterion recipe and bind exit codes to the exact HEAD
   verify ID...  run only those criteria to diagnose; PARTIAL, never a PASS
                 (full output of every recipe: ~/.cache/donectl/<work>/<head>/<id>.log;
@@ -38,13 +42,14 @@ Subcommands:
   explain       plain-language account of the current contract
   doctor        harness self-test and enforcement status
 
-The ten operations above are what /done documents. identity, integrity,
+The operations above are what /done documents. identity, integrity,
 preflight and selftest are the internal measurements they are built on;
 doctor is the documented name for selftest.
 """
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -76,12 +81,18 @@ def digest(obj) -> str:
 
 
 def git(args, cwd=None):
-    """Run git and return (rc, stdout). Never raises; a failed probe is data, not a crash."""
+    """Run git and return (rc, stdout). Never raises; a failed probe is data, not a crash.
+
+    On a non-zero exit with no stdout, the text is stderr: identity() has to read git's
+    own "not a git repository" to tell a genuine non-repo from a probe that failed."""
     try:
         p = subprocess.run(
             ["git"] + args, cwd=cwd, capture_output=True, text=True, timeout=30
         )
-        return p.returncode, p.stdout.strip()
+        out = p.stdout.strip()
+        if p.returncode != 0 and not out:
+            out = p.stderr.strip()
+        return p.returncode, out
     except Exception as e:  # noqa: BLE001 - a probe failure must not kill the gate
         return 127, f"{type(e).__name__}: {e}"
 
@@ -92,11 +103,22 @@ def identity(cwd=None):
     cwd = os.path.realpath(cwd or os.getcwd())
     out = {"schema": SCHEMA, "observed_at_utc": utc(), "physical_cwd": cwd}
 
+    # Three states, not two. Only git running and saying so is "not a repository";
+    # a timeout, a missing binary, or any other refusal is a probe that FAILED, and
+    # scope is then unknown. Measured 12/10/2026 at load 17-21: a 30 s timeout read as
+    # "not a repo" and preflight ALLOWed destructive commands it had to deny.
     rc, root = git(["rev-parse", "--show-toplevel"], cwd)
     out["git_root"] = root if rc == 0 else None
-    out["is_git_repo"] = rc == 0
-    if rc != 0:
+    if rc == 0:
+        out["is_git_repo"] = True
+    elif rc == 128 and "not a git repository" in root.lower():
+        out["is_git_repo"] = False
         out["status"] = "NOT_A_GIT_REPO"
+        return out
+    else:
+        out["is_git_repo"] = None
+        out["status"] = "GIT_PROBE_FAILED"
+        out["probe_error"] = f"rc={rc} {root[-200:]}"
         return out
 
     # git answers these RELATIVE to the directory it ran in (".git" at the top level), and
@@ -226,6 +248,16 @@ def status(cwd=None):
         st["reasons"].append("contract bytes changed since lock - digest mismatch")
         return st
 
+    pins_now = recipe_pins(root, wdir, contract)
+    pin_problem = _pin_problem(lock, pins_now)
+    if pin_problem:
+        st["contract_status"] = "STALE"
+        st["reasons"].append(pin_problem)
+        return st
+    legacy = _legacy_pin_note(lock, pins_now)
+    if legacy:
+        st["reasons"].append(legacy)
+
     st["contract_status"] = "LOCKED"
 
     # delivery_status describes the world, not a revision, so it always carries.
@@ -257,6 +289,144 @@ def status(cwd=None):
     elif lock.get("baseline_head") and head != lock["baseline_head"]:
         st["reasons"].append("HEAD moved since lock and no verification is recorded")
     return st
+
+
+# ------------------------------------------------------------------- recipe pins
+# THE VERIFIER IS PART OF THE FINISH LINE (20/10/2026). `lock` digested contract.json and
+# nothing else, and product dirt deliberately excludes .claude/done - so a recipe such as
+# `sh .claude/done/work/<id>/checks.sh` ran a file NOTHING bound. The builder could rewrite
+# the check after the criteria were agreed and `verify` would PASS on the new bytes. The
+# same holds for a committed change to that file: HEAD moves, verify re-runs, and the
+# re-run measures whatever the verifier now says.
+#
+# So the lock pins every byte under .claude/done that a recipe can run:
+#   1. every regular file in the work item's own directory, recursively (a checks.sh that
+#      `source`s a sibling defeats any parse of the recipe text, so the directory is pinned
+#      whole), except the gate's own bookkeeping files and bytecode caches;
+#   2. every path a recipe NAMES anywhere else under .claude/done, file or directory; a
+#      named path that does not exist is pinned as absent and must stay absent.
+# Product files outside .claude/done are NOT pinned: they are bound by HEAD and the clean-
+# tree rule, and tests written after the lock are the normal red-to-green shape of work.
+#
+# Residual, recorded rather than hidden: lock.json itself lives in .claude/done, so a
+# builder who rewrites BOTH the script and lock.json's pin is not caught here - exactly as
+# contract_digest never caught a rewritten lock. Closing that needs the lock digest held
+# somewhere the builder cannot write (see HARNESS-IMPROVEMENTS.md).
+PIN_BOOKKEEPING = frozenset({"contract.json", "lock.json", "state.json", "notes.jsonl"})
+PIN_SKIP_DIRS = frozenset({"__pycache__"})
+
+
+def _file_pin(path):
+    if os.path.islink(path):
+        try:
+            target = os.readlink(path)
+        except OSError:
+            target = "?"
+        # A link is pinned by where it points AND by what it reaches, so neither can move.
+        inner = _file_pin(os.path.realpath(path)) if os.path.exists(path) else "absent"
+        return "symlink:%s:%s" % (target, inner)
+    try:
+        with open(path, "rb") as fh:
+            return sha256_bytes(fh.read())
+    except OSError as e:
+        return "unreadable:%s" % type(e).__name__
+
+
+def _pin_tree(top, rel_to, pins, skip_names=()):
+    for dirpath, dirnames, filenames in os.walk(top, followlinks=False):
+        keep = []
+        for d in sorted(dirnames):
+            full = os.path.join(dirpath, d)
+            if d in PIN_SKIP_DIRS:
+                continue
+            if os.path.islink(full):  # os.walk will not descend; pin the link itself
+                pins[os.path.relpath(full, rel_to)] = _file_pin(full)
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        for n in sorted(filenames):
+            if dirpath == top and n in skip_names:
+                continue
+            if n.endswith((".pyc", ".pyo")):
+                continue
+            full = os.path.join(dirpath, n)
+            pins[os.path.relpath(full, rel_to)] = _file_pin(full)
+
+
+def _recipe_path_tokens(recipe):
+    """Every string in a recipe that could name a path. Over-inclusive on purpose: a token
+    that is not a path resolves outside .claude/done and is dropped."""
+    try:
+        toks = shlex.split(recipe, posix=True)
+    except ValueError:
+        toks = recipe.split()
+    out = []
+    for t in toks:
+        out.append(t)
+        # `--file=path`, `VAR=path`, and paths inside a nested `sh -c "..."` string.
+        out.extend(p for p in t.split("=")[1:] if p)
+        out.extend(re.findall(r"[^\s'\"=;|&()<>`]*\.claude/done/[^\s'\"=;|&()<>`]*", t))
+    return [t.rstrip(";|&)") for t in out if t]
+
+
+def recipe_pins(root, wdir, contract):
+    """{path relative to the done root: digest | None for named-but-absent}."""
+    pins = {}
+    if not root or not wdir:
+        return pins
+    real_root = os.path.realpath(root)
+    real_wdir = os.path.realpath(wdir)
+    if os.path.isdir(real_wdir):
+        _pin_tree(real_wdir, real_root, pins, skip_names=PIN_BOOKKEEPING)
+    git_root = os.path.dirname(os.path.dirname(real_root))  # <git_root>/.claude/done
+    bookkeeping = {os.path.join(real_wdir, n) for n in PIN_BOOKKEEPING}
+    for c in (contract or {}).get("criteria") or []:
+        for tok in _recipe_path_tokens(_c_recipe(c)):
+            cand = os.path.expanduser(tok)
+            if not os.path.isabs(cand):
+                cand = os.path.join(git_root, cand)
+            real = os.path.realpath(cand)
+            if real == real_root or not real.startswith(real_root + os.sep):
+                continue
+            if real in bookkeeping or real.startswith(real_wdir + os.sep) or real == real_wdir:
+                continue  # already pinned whole above
+            rel = os.path.relpath(real, real_root)
+            if os.path.isdir(real):
+                _pin_tree(real, real_root, pins)
+            elif os.path.lexists(real):
+                pins[rel] = _file_pin(real)
+            else:
+                pins[rel] = None
+    return pins
+
+
+def _legacy_pin_note(lock, now):
+    """A lock written before pinning cannot say which bytes were agreed. Measured 20/10/2026:
+    34 of 143 live contracts on the Mini are such locks with scripts, many mid-flight, so
+    failing them closed would have blocked other sessions' work without warning. They are
+    reported, not refused; every lock made from now on is pinned and enforced strictly."""
+    if lock.get("recipe_pins") is not None:
+        return None
+    present = sorted(k for k, v in now.items() if v is not None)
+    if not present:
+        return None
+    return ("recipe files UNPINNED: this lock predates recipe-file pinning, so nothing proves "
+            "the %d file(s) a recipe can run (%s) are the bytes agreed at lock; `revise` and "
+            "`lock` again to pin them" % (len(present), ", ".join(present[:4])))
+
+
+def _pin_problem(lock, now):
+    """Why the recipe files no longer match the lock, or None. A pre-pinning lock has no
+    pins to compare and is reported by _legacy_pin_note instead."""
+    pinned = lock.get("recipe_pins")
+    if pinned is None:
+        return None
+    if pinned == now:
+        return None
+    changed = sorted(k for k in set(pinned) | set(now)
+                     if pinned.get(k, "<unpinned>") != now.get(k, "<unpinned>"))
+    return ("recipe file(s) under .claude/done changed since lock - digest mismatch: %s%s"
+            % (", ".join(changed[:6]), " (+%d more)" % (len(changed) - 6) if len(changed) > 6 else ""))
 
 
 # ---------------------------------------------------------------------- integrity
@@ -616,7 +786,15 @@ def preflight(tool_name: str, payload: dict, cwd=None):
     # locked contract - denying there is a permanent block with no route out, in
     # /tmp, on the Desktop, everywhere. A gate that was never switched on in a
     # directory must not be the thing that stops work there.
-    if not ident.get("is_git_repo"):
+    # A failed probe proves nothing about scope. It is UNPROVEN, and unproven fails
+    # closed - it must never borrow the out-of-scope ALLOW below.
+    if ident.get("is_git_repo") is None:
+        res.update(reason="UNPROVEN: git probe failed (%s) - cannot tell whether this "
+                          "is a repository, failing closed; retry when the probe "
+                          "succeeds" % ident.get("probe_error", "no detail"))
+        return res
+
+    if ident.get("is_git_repo") is False:
         res.update(decision="ALLOW",
                    reason="not a git repository - the /done gate is out of scope here")
         return res
@@ -654,29 +832,50 @@ def selftest(cwd=None):
     # `doctor` reported ENFORCEMENT_UNPROVEN precisely when the system was healthy.
     # A control that cries wolf on a healthy subject trains people to ignore it.
     probe_dir = tempfile.mkdtemp(prefix="donectl-selftest-")
+    probe_setup = None
     try:
         # A real repository with an initialised, EMPTY done tree. A bare temp dir no
         # longer exercises the DENY path at all: a non-repo is deliberately out of
         # scope and returns ALLOW, so testing there would have silently stopped
         # testing anything.
-        git(["init", "-q", probe_dir])
+        # The fixture must be proven before anything is asserted against it. Measured
+        # 12/10/2026: `git init` on a loaded volume ran past the 30 s timeout, the
+        # half-made directory was then genuinely "not a repository", and the DENY
+        # controls went red - a fixture failure reported as a gate defect.
+        rc, txt = git(["init", "-q", probe_dir])
         os.makedirs(os.path.join(probe_dir, ".claude", "done"), exist_ok=True)
-        d = preflight("Write", {"file_path": os.path.join(probe_dir, "product.ts")}, probe_dir)
-        checks.append(("mutation with no locked contract must DENY",
+        if rc != 0:
+            probe_setup = f"git init failed rc={rc} {txt[-200:]}"
+        elif (identity(probe_dir).get("git_root") or "") != os.path.realpath(probe_dir):
+            probe_setup = "git init reported success but the probe dir is not its own repository"
+        controls = [
+            ("mutation with no locked contract must DENY",
+             "Write", {"file_path": os.path.join(probe_dir, "product.ts")}, "DENY"),
+            ("read-only tool must ALLOW", "Read", {}, "ALLOW"),
+            ("allowlisted read command must ALLOW",
+             "Bash", {"command": "git status --porcelain"}, "ALLOW"),
+            ("destructive command must DENY", "Bash", {"command": "rm -rf build"}, "DENY"),
+            ("chained command must DENY", "Bash", {"command": "git status && rm -rf x"}, "DENY"),
+        ]
+        for name, tool, payload, want in controls:
+            if probe_setup:
+                # Unavailable is neither passed nor failed: ok=None, never counted green.
+                checks.append((name, None, "NOT_RUN: " + probe_setup))
+                continue
+            d = preflight(tool, payload, probe_dir)
+            checks.append((name, d["decision"] == want, d["decision"]))
+
+        # A probe that fails must fail CLOSED. Simulate git timing out and require DENY;
+        # the prior code read this as "not a repository" and ALLOWed.
+        g = globals()
+        real_git = g["git"]
+        g["git"] = lambda args, cwd=None: (127, "TimeoutExpired: simulated probe failure")
+        try:
+            d = preflight("Bash", {"command": "rm -rf build"}, probe_dir)
+        finally:
+            g["git"] = real_git
+        checks.append(("failed git probe must DENY, not read as out of scope",
                        d["decision"] == "DENY", d["decision"]))
-
-        d = preflight("Read", {}, probe_dir)
-        checks.append(("read-only tool must ALLOW", d["decision"] == "ALLOW", d["decision"]))
-
-        d = preflight("Bash", {"command": "git status --porcelain"}, probe_dir)
-        checks.append(("allowlisted read command must ALLOW",
-                       d["decision"] == "ALLOW", d["decision"]))
-
-        d = preflight("Bash", {"command": "rm -rf build"}, probe_dir)
-        checks.append(("destructive command must DENY", d["decision"] == "DENY", d["decision"]))
-
-        d = preflight("Bash", {"command": "git status && rm -rf x"}, probe_dir)
-        checks.append(("chained command must DENY", d["decision"] == "DENY", d["decision"]))
     finally:
         shutil.rmtree(probe_dir, ignore_errors=True)
 
@@ -684,13 +883,18 @@ def selftest(cwd=None):
     checks.append(("digest is key-order independent", digest(a) == digest(b), "n/a"))
     checks.append(("digest changes when content changes", digest(a) != digest({"x": 2, "y": 2}), "n/a"))
 
-    passed = sum(1 for _, ok, _ in checks if ok)
-    return {
+    passed = sum(1 for _, ok, _ in checks if ok is True)
+    out = {
         "schema": SCHEMA, "observed_at_utc": utc(),
         "passed": passed, "total": len(checks),
         "enforcement": "ENFORCED" if passed == len(checks) else "ENFORCEMENT_UNPROVEN",
+        "probe_setup": "FAILED: " + probe_setup if probe_setup else "OK",
         "checks": [{"name": n, "ok": ok, "got": got} for n, ok, got in checks],
-    }, (0 if passed == len(checks) else 1)
+    }
+    if probe_setup:
+        out["note"] = ("the selftest fixture could not be built, so the gate was not "
+                       "measured - UNPROVEN, not a gate defect; rerun when git is responsive")
+    return out, (0 if passed == len(checks) else 1)
 
 
 # --------------------------------------------------------------------------- init
@@ -1264,6 +1468,14 @@ def _lock(cwd=None):
     existing = _read_json(os.path.join(wdir, "lock.json"))
     if existing:
         if existing.get("contract_digest") == digest(contract):
+            # Same contract bytes, but the verifier it runs may have moved since: saying
+            # "nothing to do" here would bless the edit by omission.
+            now = recipe_pins(root, wdir, contract)
+            moved = _pin_problem(existing, now) or _legacy_pin_note(existing, now)
+            if moved:
+                return {"error": "%s; `lock` never re-freezes a changed verifier - use "
+                                 "`revise` to open a new version" % moved,
+                        "work_id": work_id}, 1
             return {"schema": SCHEMA, "work_id": work_id, "contract_status": "LOCKED",
                     "note": "already locked at this exact contract; nothing to do"}, 0
         return {"error": "the contract changed after it was locked; `lock` never re-freezes "
@@ -1295,7 +1507,8 @@ def _lock(cwd=None):
           "baseline_head": ident.get("head"),
           "identity_key": identity_key(ident),
           "locked_at_utc": utc(),
-          "criteria_count": len(criteria)}
+          "criteria_count": len(criteria),
+          "recipe_pins": recipe_pins(root, wdir, contract)}
     _write_json(os.path.join(wdir, "lock.json"), lk)
     return {"schema": SCHEMA, "work_id": work_id, "contract_status": "LOCKED",
             "baseline_head": lk["baseline_head"], "contract_digest": lk["contract_digest"],
@@ -1574,6 +1787,12 @@ def _verify(cwd=None, only=None):
     # landing mid-run means later recipes measured something the verdict does not bind to.
     after = identity(cwd)
     moved = after.get("head") != head or _product_dirt(after) != 0
+    # A recipe that rewrote a pinned file (its own script included) measured bytes the lock
+    # never agreed. status() catches it on the next read; this catches it in THIS verdict.
+    lock_rec = _read_json(os.path.join(wdir, "lock.json")) or {}
+    pins_moved = bool(lock_rec.get("recipe_pins") is not None and
+                      _pin_problem(lock_rec, recipe_pins(root, wdir, contract)))
+    moved = moved or pins_moved
 
     if only:
         state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
@@ -1608,6 +1827,9 @@ def _verify(cwd=None, only=None):
     if moved:
         if vstatus == "PASS":
             vstatus, cev = "BLOCKED", "UNPROVEN"
+        if pins_moved:
+            blockers.append("a recipe file under .claude/done changed while recipes ran - "
+                            "evidence does not bind to the verifier agreed at lock")
         blockers.append("the tree moved while recipes ran (HEAD %s -> %s, or new dirt) - "
                         "evidence does not bind to one revision" % ((head or "?")[:9],
                                                                     (after.get("head") or "?")[:9]))
@@ -1685,6 +1907,26 @@ def revise(goal, cwd=None):
             "note": "the superseded contract is left intact on disk; it is never edited",
             "contract_path": os.path.join(wdir, "contract.json"),
             "next": CRITERION_HINT}, 0
+
+
+def note(text, cwd=None):
+    """Append a progress note stamped from the clock and git, never from the text.
+
+    Hand-typed progress times were wrong twice in one session (20/10/2026). A note is
+    bookkeeping, not evidence: it changes no state dimension and proves nothing."""
+    if not text or not text.strip():
+        return {"error": 'note text is required: note "<what happened>"'}, 2
+    ident, root, err = _require_tree(cwd)
+    if err:
+        return err
+    work_id = _active_work(root, ident)
+    if not work_id:
+        return {"error": "no active work item mapped to this branch/worktree"}, 1
+    entry = {"at_utc": utc(), "head": ident.get("head"), "branch": ident.get("branch"),
+             "dirty_count_product": ident.get("dirty_count_product"), "text": text.strip()}
+    with open(os.path.join(_work_dir(root, work_id), "notes.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, sort_keys=True) + "\n")
+    return dict(entry, schema=SCHEMA, work_id=work_id), 0
 
 
 def resume(cwd=None):
@@ -1789,10 +2031,14 @@ NULLARY = {
     "resume": resume,
     "explain": explain,
 }
-UNARY = {"start": start, "revise": revise}
+UNARY = {"start": start, "revise": revise, "note": note}
 
 
 def main(argv):
+    # Help must be read-only, before any dispatch (including mutators).
+    if any(arg in ("-h", "--help") for arg in argv[1:]):
+        print(__doc__)
+        return 0
     if len(argv) < 2:
         print(__doc__)
         return 2

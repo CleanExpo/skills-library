@@ -48,6 +48,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "send invoice" / "stripe link" · "onboard {client}" · "SOW" / "draft scope" | `stripe-milestone-invoice` · `client-portal-provision` · `sow-draft` |
 | "deploy" / "CI/CD" / "LaunchAgent" · "scheduled task" / "cron job" · "production is down" | `curator-deployment` · `curator-scheduled-tasks` · `vercel-prod-debug` |
 | "use the fleet" / "use both machines" / "split the work" · "/crew" · "resume the agent" | `fleet-compute` · `crew` · `persistent-subagents` |
+| "router" / "super agent" / "hand these tickets out" / "run the board" · too many parallel threads to track | `cloudroom-router` |
 | "autonomy gate" / "can the agent do X autonomously" · "Browser extension is not connected" | `autonomy-ladder` · `chrome-account-align` |
 | "install this repo/skills" / "are we bloating the context" · "write a skill" · "/forge" · "which skills do I need" | `skill-watch` · `skill-authoring-standard` · `forge` · `skill-selector` |
 | "/context-cockpit" / "why is this session heavy" · Mac Mini disk full | `context-cockpit` · `mac-mini-external-storage` |

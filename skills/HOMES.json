@@ -44,6 +44,7 @@
     "claude-runtime": "pi-dev-ops",
     "client-portal-provision": "library",
     "cloud-node": "library",
+    "cloudroom-router": "library",
     "cmo-growth": "pi-dev-ops",
     "code-structure": "library",
     "composio-cli": "machine-local",

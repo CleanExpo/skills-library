@@ -253,7 +253,7 @@ class Unknown(Setup):
 
     def test_room_cli_happy_path_reaches_the_same_verdict(self):
         self.threads.write_text(json.dumps(healthy()))
-        rc, out, err = self.run_live(self.fake_cli(f"cat {self.threads}"))
+        rc, out, err = self.run_live(self.fake_cli(f"cat {shlex.quote(str(self.threads))}"))
         self.assertEqual(rc, 1, err)
         self.assertIn("ORPHAN", out)
 

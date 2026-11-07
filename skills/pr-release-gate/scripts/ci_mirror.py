@@ -692,12 +692,19 @@ def jobs_in_need_order(jobs: dict) -> list[tuple[str, dict]]:
 
 
 def job_need_result(rows: list[dict]) -> str:
-    """GitHub `needs.<id>.result` for the rows this job just recorded."""
+    """GitHub `needs.<id>.result` for the rows this job just recorded.
+
+    An exemption means GitHub ran the job and we assume it succeeded. SKIP-exempt
+    / SKIP-test-gap are therefore `success`, never `skipped`. Dependents then
+    run; if they need outputs the exempted job did not produce, that is a false
+    block, never a false pass.
+    """
     if any(r["status"] == "FAIL" for r in rows):
         return "failure"
     if any(r["status"] == "UNAVAILABLE-host" for r in rows):
         return "failure"
-    if any(r["status"] in ("PASS", "SKIP-setup", "WARN-runtime") for r in rows):
+    if any(r["status"] in ("PASS", "SKIP-setup", "WARN-runtime",
+                           "SKIP-exempt", "SKIP-test-gap") for r in rows):
         return "success"
     return "skipped"
 
@@ -908,12 +915,6 @@ class Ctx:
         self.outputs: dict[str, dict[str, str]] = {}
         # needs.<job>.result / needs.<job>.outputs.* from jobs already mirrored.
         self.job_needs: dict[str, dict] = {}
-        # Step names skipped (exempt/test-gap) in the current job. An empty
-        # if-no-files-found: error upload SKIPs only when the producer of THAT
-        # artifact path is in this list, not because some other step was skipped.
-        self.skipped_producers: list[str] = []
-        # (name, step) in order for the current job; maps uploads to producers.
-        self.job_steps: list[tuple[str, dict]] = []
         self.job_failed = False
         # Process groups this job's steps started; reaped when the job ends.
         self.step_groups: list[int] = []
@@ -1293,31 +1294,48 @@ def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | No
 # `"test_gap": true` -- and every such gap is counted in the verdict line.
 TEST_STEP = re.compile(r"\b(?:test|tests|jest|vitest|pytest|playwright|mocha|tsc|type-?check"
                        r"|lint|eslint|ruff|e2e)\b", re.IGNORECASE)
+# Kind C: a security / dependency scan is a check, same as a test suite. Exempting
+# one without `"test_gap": true` was a silent hole (CARSI Snyk / Dependency Review /
+# Trivy). Reporting-only "Upload Trivy …" steps are not the scan.
+SECURITY_STEP = re.compile(
+    r"(?:snyk(?:/[\w.-]+)?|dependency[\s-]review(?:-action)?|"
+    r"(?:aquasecurity/)?trivy(?:-action)?|trivy vulnerability)",
+    re.IGNORECASE)
 
 
 def runs_tests(step: dict, name: str) -> bool:
     return bool(TEST_STEP.search(name) or TEST_STEP.search(str(step.get("run") or "")))
 
 
+def runs_security_checks(step: dict, name: str) -> bool:
+    """True when this step is a security/dependency scan GitHub would still run."""
+    if re.search(r"\bupload\b", name, re.I):
+        return False
+    blob = " ".join([name, str(step.get("run") or ""), str(step.get("uses") or "")])
+    return bool(SECURITY_STEP.search(blob))
+
+
 def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
-    """A skip is a counted gap if the entry declares one or the step visibly runs tests.
+    """A skip is a counted gap if the entry declares one or the step is a check.
 
     The declaration counts on its own: the detector is a pattern, and on 24/09/2026 it
     missed `& python ...test_estate_sync.py` inside a pwsh step, so a declared gap was
-    reported as test_gaps=0.
+    reported as test_gaps=0. Security/dependency scans are checks too (Kind C).
     """
-    return entry.get("test_gap") is True or any(runs_tests(st, n) for st, n in steps)
+    return (entry.get("test_gap") is True
+            or any(runs_tests(st, n) or runs_security_checks(st, n) for st, n in steps))
 
 
 def exemption_problem(entry: dict, steps: list[tuple[dict, str]]) -> str | None:
     """Why this exemption may not skip these steps, or None."""
     if entry.get("test_gap") is True:
         return None
-    hit = next((n for st, n in steps if runs_tests(st, n)), None)
+    hit = next((n for st, n in steps if runs_tests(st, n) or runs_security_checks(st, n)), None)
     if hit is None:
         return None
-    return (f"exemption skips {hit!r}, which runs tests; declare it with "
-            f'"test_gap": true or run it ({entry.get("source", "exemption file")})')
+    return (f"exemption skips {hit!r}, which runs tests or a security/dependency scan; "
+            f'declare it with "test_gap": true or run it '
+            f'({entry.get("source", "exemption file")})')
 
 
 def major(version: str) -> str:
@@ -1592,89 +1610,6 @@ def _artifact_dir(ctx: Ctx, wf_name: str, name: str) -> Path:
     return ctx.artifact_store / re.sub(r"[^A-Za-z0-9._-]+", "_", wf_name) / name
 
 
-# Words that identify a layout or the upload action itself, not WHAT was produced.
-_UPLOAD_STOPWORDS = frozenset({
-    "test", "tests", "with", "the", "and", "for", "run", "step", "job",
-    "upload", "artifact", "summary", "report", "file", "files", "json",
-    "xml", "html", "txt", "from", "this", "that", "into", "using",
-    "name", "path", "output", "outputs", "action", "actions",
-    "src", "lib", "app", "apps", "pkg", "packages", "out", "tmp", "temp",
-})
-
-
-def _upload_words(text: str) -> set[str]:
-    return {w for w in re.split(r"[^a-z0-9]+", text.lower())
-            if len(w) >= 4 and w not in _UPLOAD_STOPWORDS}
-
-
-def upload_path_identity(patterns: list[str]) -> set[str]:
-    """Tokens that identify the artifact contents, not the repo layout.
-
-    `apps/web/coverage/coverage-summary.json` → {coverage}. Layout prefixes
-    (`apps`, `web`) and the upload action's own words are ignored so an
-    unrelated skipped "Install web deps" cannot hide a missing coverage file.
-    """
-    ident: set[str] = set()
-    for pat in patterns:
-        p = Path(str(pat).replace("\\", "/"))
-        ident |= _upload_words(p.name)
-        parent = p.parent.name
-        if parent and parent not in {".", ".."}:
-            ident |= _upload_words(parent)
-    return ident
-
-
-def step_writes_upload(step: dict, patterns: list[str]) -> bool:
-    """True when the step's script names an upload path or its basename."""
-    run = str(step.get("run") or "")
-    if not run:
-        return False
-    for pat in patterns:
-        if pat and pat in run:
-            return True
-        base = Path(str(pat).replace("\\", "/")).name
-        if base and len(base) >= 4 and base in run:
-            return True
-    return False
-
-
-def prior_run_steps(ctx: "Ctx", current_step: dict) -> list[tuple[str, dict]]:
-    """Earlier `run:` steps in the current job, stopping at `current_step`."""
-    prior: list[tuple[str, dict]] = []
-    for name, st in getattr(ctx, "job_steps", None) or []:
-        if st is current_step:
-            break
-        if st.get("run"):
-            prior.append((name, st))
-    return prior
-
-
-def producers_for_upload(patterns: list[str],
-                         prior: list[tuple[str, dict]]) -> list[str]:
-    """Names of earlier run steps that produce the upload paths.
-
-    A step is a producer when its script mentions the path (or basename), or
-    when its name shares identity tokens with the path's leaf (e.g. both
-    mention `coverage`). Unrelated skipped steps are not producers.
-    """
-    ident = upload_path_identity(patterns)
-    names: list[str] = []
-    for name, step in prior:
-        if step_writes_upload(step, patterns) or (_upload_words(name) & ident):
-            names.append(name)
-    return names
-
-
-def skipped_producers_for_upload(ctx: "Ctx", current_step: dict,
-                                 patterns: list[str]) -> tuple[list[str], list[str]]:
-    """(skipped producers of this upload, producers that actually ran)."""
-    producers = producers_for_upload(patterns, prior_run_steps(ctx, current_step))
-    skipped = set(getattr(ctx, "skipped_producers", None) or [])
-    skipped_for_this = [p for p in producers if p in skipped]
-    ran_for_this = [p for p in producers if p not in skipped]
-    return skipped_for_this, ran_for_this
-
-
 def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tuple[str, str]:
     """actions/upload-artifact and download-artifact, on this machine.
 
@@ -1732,13 +1667,9 @@ def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tup
     if not files:
         msg = f"upload-artifact {w.get('name', 'artifact')!r}: no files found for {patterns}"
         policy = w.get("if-no-files-found", "warn")
-        skipped_for_this, ran_for_this = skipped_producers_for_upload(ctx, step, patterns)
-        # SKIP only when THIS artifact's producer was skipped and no producer
-        # of this path ran. An unrelated exemption must not hide a real empty
-        # upload (coverage ran, wrote nothing).
-        if skipped_for_this and not ran_for_this:
-            return ("SKIP-filter",
-                    f"{msg}; producing step(s) were not run locally: {skipped_for_this}")
+        # An empty upload is never excused because some other step was exempted.
+        # GitHub still ran the producer. The only local skip is an exact-name
+        # exemption of THIS upload step, applied in run_steps before we get here.
         if policy == "error":
             raise Unrunnable(msg)
         return ("PASS", msg) if policy == "ignore" else ("WARN-runtime", msg)
@@ -2048,8 +1979,6 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     ctx.job_failed = False
     ctx.port_map = {}
     ctx.outputs = {}
-    ctx.skipped_producers = []
-    ctx.job_steps = []
     try:
         _run_job_body(wf_name, wf, job_id, job, root, ctx, exempts, results, record)
     finally:
@@ -2062,6 +1991,10 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
 
 def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
                   exempts: list[dict], results: list[dict], record) -> None:
+    # GitHub's `if:` is the source of truth. An exemption never licenses an
+    # inference about a job GitHub would not run: that is SKIP-filter, not exempt.
+    if not ctx.condition(job.get("if")):
+        return record("*", "SKIP-filter", f"job if: {job.get('if')}")
     whole = exemption_entry(exempts, wf_name, job_id, "*")
     if whole and whole.get("kind") == "unavailable":
         # Unavailable is not a skip: the run cannot be green, so the test-gap
@@ -2082,8 +2015,6 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
             return record("*", "FAIL", problem)
         status = "SKIP-test-gap" if skipped_is_gap(whole, steps) else "SKIP-exempt"
         return record("*", status, whole["reason"])
-    if not ctx.condition(job.get("if")):
-        return record("*", "SKIP-filter", f"job if: {job.get('if')}")
     if job.get("container"):
         return record("*", "FAIL", "job runs inside a container image; exempt it with a reason")
     if job.get("uses"):
@@ -2354,32 +2285,34 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
     ctx.job_failed = False
     ctx.python_venv = None
-    ctx.job_steps = [(step_name(s, i), s) for i, s in enumerate(job.get("steps") or [])]
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True
         record(name, status, detail, secs)
     for i, step in enumerate(job.get("steps") or []):
         name = step_name(step, i)
-        entry = exemption_entry(exempts, wf_name, job_id, name)
-        if entry and entry.get("kind") == "unavailable":
-            record_step(name, "UNAVAILABLE-host", entry["reason"])
-            continue
-        if entry:
-            problem = exemption_problem(entry, [(step, name)])
-            if problem:
-                record_step(name, "FAIL", problem)
-            else:
-                record_step(name, "SKIP-test-gap" if skipped_is_gap(entry, [(step, name)])
-                            else "SKIP-exempt",
-                            entry["reason"])
-                ctx.skipped_producers.append(name)
-            continue
         start = time.time()
         try:
+            # Evaluate GitHub's `if:` before any exemption. A step GitHub would
+            # skip is SKIP-filter; never record it as exempt and never treat it
+            # as a producer of anything downstream.
             if not ctx.condition(step.get("if")):
                 record_step(name, "SKIP-filter", "an earlier step failed" if ctx.job_failed else f"if: {step.get('if')}")
-            elif str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
+                continue
+            entry = exemption_entry(exempts, wf_name, job_id, name)
+            if entry and entry.get("kind") == "unavailable":
+                record_step(name, "UNAVAILABLE-host", entry["reason"])
+                continue
+            if entry:
+                problem = exemption_problem(entry, [(step, name)])
+                if problem:
+                    record_step(name, "FAIL", problem)
+                else:
+                    record_step(name, "SKIP-test-gap" if skipped_is_gap(entry, [(step, name)])
+                                else "SKIP-exempt",
+                                entry["reason"])
+                continue
+            if str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
                 status, detail = emulate_artifact_step(step, wf_name, root, ctx)
                 record_step(name, status, detail, time.time() - start)
             elif step.get("uses"):

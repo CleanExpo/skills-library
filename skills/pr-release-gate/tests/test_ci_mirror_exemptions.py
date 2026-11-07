@@ -43,6 +43,27 @@ class ExemptionProblemTests(unittest.TestCase):
         self.assertFalse(mirror.skipped_is_gap({"reason": "r"},
                                                [({"run": "sudo apt-get install zsh"}, "Install zsh")]))
 
+    def test_exempting_a_security_scan_without_a_declared_gap_is_refused(self):
+        entry = {"reason": "r", "source": "x.json"}
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "snyk/actions/node@master"}, "Run Snyk")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "actions/dependency-review-action@v4"}, "Dependency Review")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "aquasecurity/trivy-action@0.35.0"},
+                     "Run Trivy vulnerability scanner")]))
+
+    def test_every_shipped_security_exemption_declares_the_gap(self):
+        dummy = {"uses": "", "run": ""}
+        for path in sorted(EXEMPT_DIR.glob("*.json")):
+            for e in json.loads(path.read_text())["exempt"]:
+                name = str(e.get("step") or "")
+                job = str(e.get("job") or "")
+                probe = job if name == "*" else name
+                if mirror.runs_security_checks(dummy, probe):
+                    self.assertIs(e.get("test_gap"), True,
+                                  f"{path.name}: {e['workflow']} :: {job} :: {name}")
+
     def test_every_shipped_exemption_file_parses_and_has_reasons(self):
         for path in sorted(EXEMPT_DIR.glob("*.json")):
             for e in json.loads(path.read_text())["exempt"]:

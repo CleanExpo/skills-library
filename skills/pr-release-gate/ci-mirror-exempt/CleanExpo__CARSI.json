@@ -17,19 +17,22 @@
       "workflow": "security.yml",
       "job": "snyk-frontend",
       "step": "Run Snyk to check for vulnerabilities",
-      "reason": "Third-party action snyk/actions/node@master, and SNYK_TOKEN is a repository secret. The job is also gated on vars.SNYK_ENABLED == 'true', which the mirror now evaluates (unset means skip). KNOWN GAP: only GitHub runs Snyk when that variable is on."
+      "reason": "Third-party action snyk/actions/node@master, and SNYK_TOKEN is a repository secret. The job is also gated on vars.SNYK_ENABLED == 'true', which the mirror now evaluates (unset means skip). KNOWN GAP: only GitHub runs Snyk when that variable is on.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "dependency-review",
       "step": "Dependency Review",
-      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push. KNOWN GAP: only GitHub runs it. if: github.event_name == 'pull_request' is honored, so this is not a silent skip of a push-only job."
+      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push. KNOWN GAP: only GitHub runs it. if: github.event_name == 'pull_request' is honored, so this is not a silent skip of a push-only job.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "trivy-scan",
       "step": "Run Trivy vulnerability scanner",
-      "reason": "Third-party aquasecurity/trivy-action cannot run locally. KNOWN GAP: only GitHub runs the fs scan. The following 'Test Trivy severity gate' node --test step still runs against the repo's policy tests."
+      "reason": "Third-party aquasecurity/trivy-action cannot run locally. KNOWN GAP: only GitHub runs the fs scan. The following 'Test Trivy severity gate' node --test step still runs against the repo's policy tests.",
+      "test_gap": true
     }
   ]
 }

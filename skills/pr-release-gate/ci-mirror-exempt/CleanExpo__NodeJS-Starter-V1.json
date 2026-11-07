@@ -35,25 +35,29 @@
       "workflow": "security.yml",
       "job": "snyk-frontend",
       "step": "Run Snyk to check for vulnerabilities",
-      "reason": "Third-party snyk/actions/node needs the SNYK_TOKEN secret and cannot run locally. GitHub marks the job optional."
+      "reason": "Third-party snyk/actions/node needs the SNYK_TOKEN secret and cannot run locally. GitHub marks the job optional.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "snyk-backend",
       "step": "Run Snyk to check Python dependencies",
-      "reason": "Third-party snyk/actions/python needs the SNYK_TOKEN secret and cannot run locally. GitHub marks the job optional."
+      "reason": "Third-party snyk/actions/python needs the SNYK_TOKEN secret and cannot run locally. GitHub marks the job optional.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "dependency-review",
       "step": "Dependency Review",
-      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push."
+      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "trivy-scan",
       "step": "Run Trivy vulnerability scanner",
-      "reason": "Third-party aquasecurity/trivy-action cannot run locally."
+      "reason": "Third-party aquasecurity/trivy-action cannot run locally.",
+      "test_gap": true
     }
   ]
 }

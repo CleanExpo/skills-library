@@ -35,13 +35,15 @@
       "workflow": "security.yml",
       "job": "dependency-review",
       "step": "Dependency Review",
-      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push."
+      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "trivy-scan",
       "step": "Run Trivy vulnerability scanner",
-      "reason": "Third-party aquasecurity/trivy-action cannot run locally."
+      "reason": "Third-party aquasecurity/trivy-action cannot run locally.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
@@ -53,7 +55,8 @@
       "workflow": "security.yml",
       "job": "snyk-frontend",
       "step": "*",
-      "reason": "Every step needs the repository secret SNYK_TOKEN or the third-party snyk/actions/node action; neither can run locally."
+      "reason": "Every step needs the repository secret SNYK_TOKEN or the third-party snyk/actions/node action; neither can run locally.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",

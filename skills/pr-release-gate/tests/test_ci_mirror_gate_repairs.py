@@ -235,7 +235,7 @@ jobs:
 
 
 class CoverageUploadDependencyTests(unittest.TestCase):
-    """B2: Upload coverage summary must not FAIL when its producer was a declared gap."""
+    """B2 / R2: an empty error-upload FAILs unless THAT upload step is exempted by name."""
 
     WF = """on: pull_request
 jobs:
@@ -252,7 +252,13 @@ jobs:
           if-no-files-found: error
 """
 
-    def test_upload_skips_when_the_coverage_step_was_exempted(self):
+    def test_exempted_producer_does_not_excuse_an_empty_upload(self):
+        """R2 / kind P1-b: a local exemption is not GitHub skipping the producer.
+
+        GitHub still runs Test with coverage (and the upload after it). An empty
+        error-upload is FAIL unless the upload step itself is exempted by exact
+        name. Skipping the producer must not SKIP-filter the upload.
+        """
         root, head, _ = _repo({"ci.yml": self.WF})
         (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
             "exempt": [{"workflow": "ci.yml", "job": "web",
@@ -260,8 +266,21 @@ jobs:
                         "reason": "environment coverage gap", "test_gap": True}]}))
         r = _run(root, head)
         upload = [x for x in r["results"] if x["step"] == "Upload coverage summary"][0]
-        self.assertEqual(upload["status"], "SKIP-filter", upload)
-        self.assertIn("producing step", upload["detail"])
+        self.assertEqual(upload["status"], "FAIL", upload)
+        self.assertNotEqual(upload["status"], "SKIP-filter", upload)
+        self.assertEqual(r["verdict"], "FAIL")
+
+    def test_exact_name_exemption_of_the_upload_itself_skips_the_empty_upload(self):
+        """Unite-Group already names Upload coverage summary. That is the only excuse."""
+        root, head, _ = _repo({"ci.yml": self.WF})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "web",
+                        "step": "Upload coverage summary",
+                        "reason": "GitHub uploads the file the coverage step writes",
+                        "test_gap": True}]}))
+        r = _run(root, head)
+        upload = [x for x in r["results"] if x["step"] == "Upload coverage summary"][0]
+        self.assertEqual(upload["status"], "SKIP-test-gap", upload)
         self.assertEqual(r["verdict"], "PASS")
 
     def test_upload_still_fails_when_coverage_ran_and_wrote_nothing(self):
@@ -302,15 +321,12 @@ jobs:
         coverage = [x for x in r["results"] if x["step"] == "Test with coverage"][0]
         self.assertEqual(coverage["status"], "PASS", coverage)
 
-    def test_producers_for_upload_maps_coverage_not_an_unrelated_step(self):
-        patterns = ["apps/web/coverage/coverage-summary.json"]
-        prior = [
-            ("Print versions", {"run": "true"}),
-            ("Test with coverage", {"run": "true"}),
-        ]
-        self.assertEqual(mirror.producers_for_upload(patterns, prior),
-                         ["Test with coverage"])
-        self.assertEqual(mirror.upload_path_identity(patterns), {"coverage"})
+    def test_skipped_producer_helpers_are_gone(self):
+        """The producer-mapping excuse was the same kind as R1 P1-b; it is deleted."""
+        for name in ("producers_for_upload", "skipped_producers_for_upload",
+                     "upload_path_identity", "_upload_words", "step_writes_upload",
+                     "prior_run_steps"):
+            self.assertFalse(hasattr(mirror, name), name)
 
 
 class ReviewBoardEventTests(unittest.TestCase):
@@ -475,12 +491,259 @@ class ExemptionExactnessTests(unittest.TestCase):
             self.assertTrue(str(e.get("reason", "")).strip())
             self.assertNotEqual(e.get("step"), "*")
 
+    def test_carsi_security_scans_declare_the_counted_gap(self):
+        """Kind C: Snyk / Dependency Review / Trivy are checks; exempting them is a gap."""
+        path = SCRIPTS.parent / "ci-mirror-exempt" / "CleanExpo__CARSI.json"
+        by_step = {e["step"]: e for e in json.loads(path.read_text())["exempt"]}
+        for name in ("Run Snyk to check for vulnerabilities",
+                     "Dependency Review",
+                     "Run Trivy vulnerability scanner"):
+            self.assertIs(by_step[name].get("test_gap"), True, name)
+
     def test_unite_group_names_the_coverage_upload_exactly(self):
         path = SCRIPTS.parent / "ci-mirror-exempt" / "CleanExpo__Unite-Group.json"
         data = json.loads(path.read_text())
         steps = {(e["job"], e["step"]) for e in data["exempt"]}
         self.assertIn(("web", "Upload coverage summary"), steps)
         self.assertIn(("web", "Test with coverage"), steps)
+
+
+class IfBeforeExemptionTests(unittest.TestCase):
+    """R2 P1: evaluate `if:` before any exemption. GitHub-skipped is SKIP-filter."""
+
+    def test_a_false_step_if_is_skip_filter_even_when_the_step_is_exempted(self):
+        wf = """on: pull_request
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only on main
+        if: github.ref == 'refs/heads/main'
+        run: "true"
+      - name: ok
+        run: "true"
+"""
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "web",
+                        "step": "Only on main",
+                        "reason": "would be GitHub-only if it ran"}]}))
+        r = _run(root, head)
+        only = [x for x in r["results"] if x["step"] == "Only on main"][0]
+        self.assertEqual(only["status"], "SKIP-filter", only)
+        self.assertNotIn(only["status"], {"SKIP-exempt", "SKIP-test-gap"}, only)
+        self.assertEqual(r["verdict"], "PASS")
+
+    def test_a_false_job_if_is_skip_filter_even_when_the_job_is_exempted(self):
+        wf = """on: pull_request
+jobs:
+  snyk:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Snyk to check for vulnerabilities
+        run: "true"
+  ok:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ok
+        run: "true"
+"""
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "snyk", "step": "*",
+                        "reason": "third-party; GitHub still runs it when the if: is true",
+                        "test_gap": True}]}))
+        r = _run(root, head)
+        snyk = [x for x in r["results"] if x["job"] == "snyk"]
+        self.assertTrue(snyk, r["results"])
+        self.assertEqual(snyk[0]["status"], "SKIP-filter", snyk)
+        self.assertNotIn(snyk[0]["status"], {"SKIP-exempt", "SKIP-test-gap"}, snyk)
+        self.assertEqual(r["verdict"], "PASS")
+
+    def test_a_true_if_still_applies_the_exemption(self):
+        wf = """on: pull_request
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Always named
+        if: github.event_name == 'pull_request'
+        run: "true"
+      - name: ok
+        run: "true"
+"""
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "web",
+                        "step": "Always named",
+                        "reason": "GitHub runs it; we assume success"}]}))
+        r = _run(root, head)
+        named = [x for x in r["results"] if x["step"] == "Always named"][0]
+        self.assertEqual(named["status"], "SKIP-exempt", named)
+        self.assertEqual(r["verdict"], "PASS")
+
+
+class ExemptJobNeedResultTests(unittest.TestCase):
+    """R2 P1: an exempt-only job is needs.*.result success, never skipped."""
+
+    WF = """on: pull_request
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.s.outputs.report }}
+    steps:
+      - id: s
+        name: Run Snyk to check for vulnerabilities
+        uses: snyk/actions/node@master
+  after:
+    needs: scan
+    if: needs.scan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: after-ok
+        run: "true"
+"""
+
+    def test_exempt_only_job_is_success_so_dependents_run(self):
+        root, head, _ = _repo({"ci.yml": self.WF})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "scan",
+                        "step": "Run Snyk to check for vulnerabilities",
+                        "reason": "third-party; GitHub still runs it",
+                        "test_gap": True}]}))
+        r = _run(root, head)
+        after = [x for x in r["results"] if x["step"] == "after-ok"]
+        self.assertTrue(after, r["results"])
+        self.assertEqual(after[0]["status"], "PASS", after)
+        scan = [x for x in r["results"] if x["job"] == "scan"]
+        self.assertIn(scan[0]["status"], {"SKIP-exempt", "SKIP-test-gap"}, scan)
+        self.assertEqual(r["verdict"], "PASS")
+
+    def test_dependent_that_needs_exempt_outputs_is_a_false_block_not_a_pass(self):
+        wf = """on: pull_request
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    outputs:
+      report: ${{ steps.s.outputs.report }}
+    steps:
+      - id: s
+        name: Run Snyk to check for vulnerabilities
+        run: echo "report=ok" >> "$GITHUB_OUTPUT"
+  after:
+    needs: scan
+    if: needs.scan.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: use-output
+        run: test -n "${{ needs.scan.outputs.report }}"
+"""
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "scan",
+                        "step": "Run Snyk to check for vulnerabilities",
+                        "reason": "GitHub produces the output; locally it is missing",
+                        "test_gap": True}]}))
+        r = _run(root, head)
+        use = [x for x in r["results"] if x["step"] == "use-output"]
+        self.assertTrue(use, r["results"])
+        self.assertEqual(use[0]["status"], "FAIL", use)
+        self.assertEqual(r["verdict"], "FAIL")
+
+    def test_job_need_result_treats_exempt_as_success(self):
+        self.assertEqual(mirror.job_need_result([{"status": "SKIP-exempt"}]), "success")
+        self.assertEqual(mirror.job_need_result([{"status": "SKIP-test-gap"}]), "success")
+        self.assertEqual(mirror.job_need_result([{"status": "SKIP-filter"}]), "skipped")
+        self.assertEqual(mirror.job_need_result([{"status": "FAIL"}]), "failure")
+        self.assertEqual(mirror.job_need_result([{"status": "PASS"}]), "success")
+        self.assertEqual(mirror.job_need_result(
+            [{"status": "SKIP-exempt"}, {"status": "FAIL"}]), "failure")
+
+
+class SecurityScanGapTests(unittest.TestCase):
+    """Kind C: exempting a security/dependency scan requires test_gap and is counted."""
+
+    def test_exempting_snyk_without_test_gap_is_refused(self):
+        entry = {"reason": "third-party", "source": "x.json"}
+        problem = mirror.exemption_problem(
+            entry, [({"uses": "snyk/actions/node@master"},
+                     "Run Snyk to check for vulnerabilities")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+
+    def test_exempting_dependency_review_without_test_gap_is_refused(self):
+        entry = {"reason": "r"}
+        problem = mirror.exemption_problem(
+            entry, [({"uses": "actions/dependency-review-action@v4"},
+                     "Dependency Review")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+
+    def test_exempting_trivy_without_test_gap_is_refused(self):
+        entry = {"reason": "r"}
+        problem = mirror.exemption_problem(
+            entry, [({"uses": "aquasecurity/trivy-action@0.35.0"},
+                     "Run Trivy vulnerability scanner")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+
+    def test_a_declared_security_gap_is_allowed_and_counted(self):
+        entry = {"reason": "r", "test_gap": True}
+        step = ({"uses": "snyk/actions/node@master"}, "Run Snyk")
+        self.assertIsNone(mirror.exemption_problem(entry, [step]))
+        self.assertTrue(mirror.skipped_is_gap(entry, [step]))
+
+    def test_upload_of_trivy_results_is_not_the_scan(self):
+        entry = {"reason": "r"}
+        self.assertIsNone(mirror.exemption_problem(
+            entry, [({"uses": "github/codeql-action/upload-sarif@v3"},
+                     "Upload Trivy scan results to GitHub Security tab")]))
+
+    def test_exempting_snyk_without_declaring_the_gap_fails_the_mirror(self):
+        wf = """on: pull_request
+jobs:
+  snyk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Snyk to check for vulnerabilities
+        uses: snyk/actions/node@master
+      - name: ok
+        run: "true"
+"""
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "snyk",
+                        "step": "Run Snyk to check for vulnerabilities",
+                        "reason": "third-party action"}]}))
+        r = _run(root, head)
+        snyk = [x for x in r["results"] if x["step"] == "Run Snyk to check for vulnerabilities"]
+        self.assertEqual(snyk[0]["status"], "FAIL", snyk)
+        self.assertIn("test_gap", snyk[0]["detail"])
+        self.assertEqual(r["verdict"], "FAIL")
+
+    def test_exempting_snyk_with_test_gap_is_counted_not_a_silent_skip(self):
+        wf = """on: pull_request
+jobs:
+  snyk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Snyk to check for vulnerabilities
+        uses: snyk/actions/node@master
+      - name: ok
+        run: "true"
+"""
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "snyk",
+                        "step": "Run Snyk to check for vulnerabilities",
+                        "reason": "third-party action", "test_gap": True}]}))
+        r = _run(root, head)
+        snyk = [x for x in r["results"] if x["step"] == "Run Snyk to check for vulnerabilities"]
+        self.assertEqual(snyk[0]["status"], "SKIP-test-gap", snyk)
+        self.assertGreaterEqual(r["test_gaps"], 1)
+        self.assertEqual(r["verdict"], "PASS")
 
 
 class InvariantFailingStepTests(unittest.TestCase):

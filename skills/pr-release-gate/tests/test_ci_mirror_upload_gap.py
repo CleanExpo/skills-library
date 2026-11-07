@@ -8,7 +8,14 @@ there. The exemption file already carried a hand entry for the identical case
 (`spine :: Upload test-evidence report`). A second hand entry would patch an instance of a
 repeated kind, so the rule lives here instead: the upload inherits its parent's test-gap mark,
 with a reason naming the parent. An upload with missing files and no such parent still fails.
+
+Grill 18 round 6 (08/11/2026): the parent is no longer worked out from the gap step's run line.
+Five review rounds found a new run-line spelling each time (a comment, an echo, a cd, a symlink,
+npm --prefix). Each test-gap entry now DECLARES what the skipped step writes, in an `outputs` list
+of workspace-relative paths, and only those paths excuse an upload.
 """
+import json
+import os
 import shutil
 import sys
 import tempfile
@@ -21,6 +28,8 @@ sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
 GAP_REASON = "declared gap on this host (test fixture)"
+EXEMPT_DIR = Path(__file__).resolve().parents[1] / "ci-mirror-exempt"
+COV = "apps/web/coverage/coverage-summary.json"
 
 
 def upload(name, path):
@@ -37,153 +46,170 @@ class UploadInheritsTestGapTests(unittest.TestCase):
         self.ctx = SimpleNamespace(artifact_store=store, sub=lambda v: v,
                                    condition=lambda c: True, job_failed=False)
 
-    def run_job(self, job, gap_steps):
-        exempts = [{"workflow": "ci.yml", "job": "j", "step": s, "reason": GAP_REASON,
-                    "test_gap": True} for s in gap_steps]
+    def run_job(self, job, gaps):
+        """gaps: {step name: outputs list, or None for an entry with no `outputs` key}."""
+        exempts = []
+        for step, outputs in gaps.items():
+            e = {"workflow": "ci.yml", "job": "j", "step": step, "reason": GAP_REASON,
+                 "test_gap": True}
+            if outputs is not None:
+                e["outputs"] = outputs
+            exempts.append(e)
         results = []
         record = lambda name, status, detail="", secs=0.0: results.append((name, status, detail))
         mirror.run_steps("ci.yml", {}, "j", job, self.root, self.ctx, exempts, {}, {}, 60, record)
         return results
 
-    def test_coverage_upload_after_a_test_gap_coverage_step_is_a_test_gap(self):
-        """The UNI-3289 shape: job working directory apps/web, coverage written under it."""
-        (self.root / "apps/web").mkdir(parents=True)
-        job = {"defaults": {"run": {"working-directory": "apps/web"}},
-               "steps": [{"name": "Test with coverage", "run": "pnpm run test --coverage"},
-                         upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
-        results = self.run_job(job, ["Test with coverage"])
-        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "SKIP-test-gap"], results)
+    def statuses(self, results):
+        return [s for _, s, _ in results]
+
+    def web_job(self, path=COV, run="pnpm run test --coverage"):
+        (self.root / "apps/web").mkdir(parents=True, exist_ok=True)
+        return {"defaults": {"run": {"working-directory": "apps/web"}},
+                "steps": [{"name": "Test with coverage", "run": run},
+                          upload("Upload coverage summary", path)]}
+
+    def test_coverage_upload_under_a_declared_output_folder_is_a_test_gap(self):
+        """The UNI-3289 shape: the entry declares apps/web/coverage, the upload is inside it."""
+        results = self.run_job(self.web_job(), {"Test with coverage": ["apps/web/coverage"]})
+        self.assertEqual(self.statuses(results), ["SKIP-test-gap", "SKIP-test-gap"], results)
         self.assertIn("Test with coverage", results[1][2])
 
-    def test_report_named_by_a_test_gap_step_is_a_test_gap(self):
-        """The spine shape the hand entry covered: the gap step's run line names the file."""
+    def test_report_equal_to_a_declared_output_file_is_a_test_gap(self):
+        """The spine shape the hand entry covered."""
         (self.root / "packages/spine/packages/spine").mkdir(parents=True)
+        report = "packages/spine/packages/spine/vitest-report.json"
         job = {"steps": [{"name": "Test", "working-directory": "packages/spine/packages/spine",
                           "run": "npm test -- --reporter=json --outputFile=vitest-report.json"},
-                         upload("Upload test-evidence report",
-                                "packages/spine/packages/spine/vitest-report.json")]}
-        results = self.run_job(job, ["Test"])
-        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "SKIP-test-gap"], results)
+                         upload("Upload test-evidence report", report)]}
+        results = self.run_job(job, {"Test": [report]})
+        self.assertEqual(self.statuses(results), ["SKIP-test-gap", "SKIP-test-gap"], results)
         self.assertIn("'Test'", results[1][2])
+
+    def test_a_gap_entry_without_outputs_excuses_nothing(self):
+        """Round 6 design: the run line is never read. A runner flag declares nothing."""
+        for run in ("pnpm run test --coverage", "npx vitest --outputFile=coverage/coverage-summary.json"):
+            with self.subTest(run=run):
+                results = self.run_job(self.web_job(run=run), {"Test with coverage": None})
+                self.assertEqual(self.statuses(results), ["SKIP-test-gap", "FAIL"], results)
+
+    def test_the_run_line_does_not_matter_once_outputs_are_declared(self):
+        """Any spelling, a cd included: the declared path decides, not the command text."""
+        results = self.run_job(self.web_job(run="cd pkg && npm --prefix x echo anything"),
+                               {"Test with coverage": ["apps/web/coverage"]})
+        self.assertEqual(self.statuses(results), ["SKIP-test-gap", "SKIP-test-gap"], results)
 
     def test_missing_upload_with_no_earlier_test_gap_still_fails(self):
         (self.root / "apps/web").mkdir(parents=True)
         job = {"defaults": {"run": {"working-directory": "apps/web"}},
-               "steps": [upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
-        results = self.run_job(job, [])
-        self.assertEqual([s for _, s, _ in results], ["FAIL"], results)
+               "steps": [upload("Upload coverage summary", COV)]}
+        results = self.run_job(job, {})
+        self.assertEqual(self.statuses(results), ["FAIL"], results)
         self.assertIn("no files found", results[0][2])
 
-    def test_an_unrelated_test_gap_does_not_excuse_a_missing_upload(self):
-        """A gap step at the workspace root that does not name the file is no parent."""
-        job = {"steps": [{"name": "Lint", "run": "pnpm lint"},
-                         upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
-        results = self.run_job(job, ["Lint"])
-        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+    def test_paths_a_declared_output_does_not_cover_still_fail(self):
+        cases = {
+            "sibling folder": (["apps/web/coverage"], "apps/web/dist/app.js"),
+            "name prefix, not a folder": (["apps/web/cov"], COV),
+            "the folder above a declared file": (["apps/web/coverage/coverage-summary.json"],
+                                                 "apps/web/coverage"),
+            "a different file in the same folder": (["apps/web/coverage/a.json"], COV),
+            "case differs": (["apps/web/Coverage"], COV),
+            "wildcard upload": (["apps/web/coverage"], "apps/web/coverage/*.json"),
+            "upload outside the workspace": (["apps/web/coverage"], "../apps/web/coverage/x.json"),
+            "dot-dot back out of the folder": (["apps/web/coverage"], "apps/web/coverage/../dist/app.js"),
+        }
+        for label, (outputs, path) in cases.items():
+            with self.subTest(label):
+                results = self.run_job(self.web_job(path=path), {"Test with coverage": outputs})
+                self.assertEqual(self.statuses(results), ["SKIP-test-gap", "FAIL"], results)
 
-    def test_review_shapes_a_gap_must_not_excuse(self):
-        """Review of cd4450a2: each was excused when one condition alone was enough."""
-        (self.root / "packages/a").mkdir(parents=True)
+    def test_every_path_of_an_upload_must_be_covered(self):
+        job = self.web_job(path=f"{COV}\napps/web/dist/app.js")
+        results = self.run_job(job, {"Test with coverage": ["apps/web/coverage"]})
+        self.assertEqual(self.statuses(results), ["SKIP-test-gap", "FAIL"], results)
+
+    def test_a_later_gap_step_is_no_parent(self):
         (self.root / "apps/web").mkdir(parents=True)
-        cases = {
-            "basename named by a step in another package": {
-                "steps": [{"name": "Test A", "working-directory": "packages/a",
-                           "run": "vitest --outputFile=vitest-report.json"},
-                          upload("Upload B", "packages/b/vitest-report.json")]},
-            "any file in a shared directory": {
-                "defaults": {"run": {"working-directory": "apps/web"}},
-                "steps": [{"name": "Test A", "run": "pnpm run test --coverage"},
-                          upload("Upload B", "apps/web/dist/app.js")]},
-            "wildcard in a shared directory": {
-                "defaults": {"run": {"working-directory": "apps/web"}},
-                "steps": [{"name": "Test A", "run": "pnpm run build && pnpm test dist"},
-                          upload("Upload B", "apps/web/dist/*")]},
-        }
-        for label, job in cases.items():
-            with self.subTest(label):
-                results = self.run_job(job, ["Test A"])
-                self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+        job = {"steps": [upload("Upload coverage summary", COV),
+                         {"name": "Test with coverage", "run": "pnpm run test --coverage"}]}
+        results = self.run_job(job, {"Test with coverage": ["apps/web/coverage"]})
+        self.assertEqual(self.statuses(results), ["FAIL", "SKIP-test-gap"], results)
 
-    def test_round3_shapes_a_mention_must_not_excuse(self):
-        """Review of 7f1da655: a file named in a comment, an echo, or by an incidental word was
-        excused. Only a test runner's declared output flag makes a parent now."""
+    def test_a_symlink_on_the_upload_path_gives_no_parent(self):
         (self.root / "apps/web").mkdir(parents=True)
-        web = {"run": {"working-directory": "apps/web"}}
-        cov = "apps/web/coverage/coverage-summary.json"
-        cases = {
-            "comment names coverage": (web, "pnpm lint # coverage report is produced by the build step", cov),
-            "echo names coverage": (web, "echo coverage", cov),
-            "echo of the flag": (web, "echo --coverage", cov),
-            "quoted words": (web, 'echo "skipping coverage locally"', cov),
-            "top folder named by a filter": ({"run": {"working-directory": "apps"}},
-                                             "pnpm --filter web test", "apps/web/dist/app.js"),
-            "top folder named by the word test": (web, "pnpm test", "apps/web/test/results.xml"),
-            "outputFile on a non-runner": (web, "cat --outputFile=r.json", "apps/web/r.json"),
-        }
-        for label, (defaults, run, path) in cases.items():
-            with self.subTest(label):
-                job = {"defaults": defaults,
-                       "steps": [{"name": "Test A", "run": run}, upload("Upload B", path)]}
-                results = self.run_job(job, ["Test A"])
-                self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
-
-    def test_round4_an_unknowable_folder_gives_no_parent(self):
-        """Review of a7ea0f3b: a cd joined the coverage folder to every folder the step passed
-        through, and a coverage symlink made the folder reach the whole package."""
-        import os
-        (self.root / "apps/web/pkg").mkdir(parents=True)
-        web = {"run": {"working-directory": "apps/web"}}
-        cases = {
-            "cd before the runner": ("cd pkg && pnpm test --coverage", "apps/web/coverage/coverage-summary.json"),
-            "cd after the runner": ("pnpm test --coverage\ncd pkg", "apps/web/pkg/coverage/coverage-summary.json"),
-            "pushd": ("pushd pkg; pnpm test --coverage", "apps/web/coverage/coverage-summary.json"),
-        }
-        for label, (run, path) in cases.items():
-            with self.subTest(label):
-                job = {"defaults": web, "steps": [{"name": "Test A", "run": run}, upload("Upload B", path)]}
-                results = self.run_job(job, ["Test A"])
-                self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
         try:
             os.symlink(self.root / "apps/web", self.root / "apps/web/coverage", target_is_directory=True)
         except (OSError, NotImplementedError) as exc:
             self.skipTest(f"symlinks unavailable on this host: {exc}")
-        job = {"defaults": web, "steps": [{"name": "Test A", "run": "pnpm test --coverage"},
-                                          upload("Upload B", "apps/web/dist/app.js")]}
-        results = self.run_job(job, ["Test A"])
-        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+        results = self.run_job(self.web_job(path="apps/web/coverage/dist/app.js"),
+                               {"Test with coverage": ["apps/web/coverage"]})
+        self.assertEqual(self.statuses(results), ["SKIP-test-gap", "FAIL"], results)
 
-    def test_declared_outputs_reads_only_runner_flags(self):
-        self.assertEqual(mirror.declared_outputs("pnpm run test --coverage"), [("coverage", True)])
-        self.assertEqual(mirror.declared_outputs("CI=1 npx vitest --outputFile r.json"), [("r.json", False)])
-        self.assertEqual(mirror.declared_outputs(
-            "npm test -- --reporter=default --reporter=json --outputFile=vitest-report.json"),
-            [("vitest-report.json", False)])
-        self.assertEqual(mirror.declared_outputs("pnpm lint # --coverage"), [])
-        # review of db611864: anything outside the runner-shape allow-list declares nothing
-        for run in ("npm --prefix pkg test -- --outputFile=r.json", "pnpm --dir pkg test --coverage",
-                    "pnpm --filter web test --coverage", "npx vitest --outputFile r.json && echo done",
-                    "cd pkg && pnpm test --coverage", "pnpm test --coverage\ncd pkg"):
-            with self.subTest(run=run):
-                self.assertEqual(mirror.declared_outputs(run), [])
+    def test_a_malformed_outputs_field_fails_the_gap_step(self):
+        """A declaration the mirror cannot read exactly is refused, never read loosely."""
+        bad = {
+            "not a list": "apps/web/coverage",
+            "empty list": [],
+            "empty path": [""],
+            "absolute": ["/apps/web/coverage"],
+            "drive letter": ["C:/apps/web/coverage"],
+            "dot-dot": ["apps/web/../web/coverage"],
+            "dot segment": ["./apps/web/coverage"],
+            "backslash": ["apps\\web\\coverage"],
+            "wildcard": ["apps/web/coverage/*"],
+            "expression": ["${{ env.OUT }}/coverage"],
+            "trailing slash": ["apps/web/coverage/"],
+            "not a string": [7],
+            "workspace root": ["."],
+        }
+        for label, outputs in bad.items():
+            with self.subTest(label):
+                results = self.run_job(self.web_job(), {"Test with coverage": outputs})
+                self.assertEqual(results[0][1], "FAIL", results)
+                self.assertIn("outputs", results[0][2])
+
+    def test_outputs_only_on_a_test_gap_entry(self):
+        (self.root / "apps/web").mkdir(parents=True)
+        job = {"steps": [{"name": "Build", "run": "pnpm build"}, upload("Upload", "apps/web/dist/a.js")]}
+        exempts = [{"workflow": "ci.yml", "job": "j", "step": "Build", "reason": GAP_REASON,
+                    "outputs": ["apps/web/dist"]}]
+        results = []
+        mirror.run_steps("ci.yml", {}, "j", job, self.root, self.ctx, exempts, {}, {}, 60,
+                         lambda n, s, d="", t=0.0: results.append((n, s, d)))
+        self.assertEqual(results[0][1], "FAIL", results)
+        self.assertIn("outputs", results[0][2])
 
     def test_a_present_file_is_still_uploaded(self):
         (self.root / "apps/web/coverage").mkdir(parents=True)
-        (self.root / "apps/web/coverage/coverage-summary.json").write_text("{}")
-        job = {"defaults": {"run": {"working-directory": "apps/web"}},
-               "steps": [{"name": "Test with coverage", "run": "pnpm run test --coverage"},
-                         upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
-        results = self.run_job(job, ["Test with coverage"])
-        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "PASS"], results)
+        (self.root / COV).write_text("{}")
+        results = self.run_job(self.web_job(), {"Test with coverage": ["apps/web/coverage"]})
+        self.assertEqual(self.statuses(results), ["SKIP-test-gap", "PASS"], results)
 
 
-class SpineHandEntryRetiredTests(unittest.TestCase):
+class ExemptFilesDeclareOutputsTests(unittest.TestCase):
+    def entries(self):
+        for f in sorted(EXEMPT_DIR.glob("*.json")):
+            for e in json.loads(f.read_text(encoding="utf-8"))["exempt"]:
+                yield f.name, e
+
     def test_no_exemption_file_names_an_upload_step_the_rule_covers(self):
         """The rule replaces the hand entry; a second copy of the rule must not come back."""
-        root = Path(__file__).resolve().parents[1] / "ci-mirror-exempt"
-        import json
-        for f in sorted(root.glob("*.json")):
-            for e in json.loads(f.read_text(encoding="utf-8"))["exempt"]:
-                self.assertNotEqual(e.get("step"), "Upload test-evidence report", f.name)
+        for name, e in self.entries():
+            self.assertNotEqual(e.get("step"), "Upload test-evidence report", name)
+
+    def test_every_outputs_field_in_the_shipped_files_is_valid(self):
+        for name, e in self.entries():
+            if "outputs" in e:
+                with self.subTest(file=name, step=e.get("step")):
+                    self.assertIsNone(mirror.outputs_problem(e))
+
+    def test_unite_group_gap_steps_declare_what_their_uploads_need(self):
+        """The two real uploads in CleanExpo/Unite-Group ci.yml (web line 172, spine line 681)."""
+        got = {(e.get("job"), e.get("step")): e.get("outputs")
+               for name, e in self.entries() if name == "CleanExpo__Unite-Group.json"}
+        self.assertEqual(got[("web", "Test with coverage")], ["apps/web/coverage"])
+        self.assertEqual(got[("spine", "Test")], ["packages/spine/packages/spine/vitest-report.json"])
 
 
 if __name__ == "__main__":

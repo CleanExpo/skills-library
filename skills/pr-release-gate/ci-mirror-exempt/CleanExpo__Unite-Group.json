@@ -58,7 +58,8 @@
       "job": "spine",
       "step": "Test",
       "reason": "Starts the repo's Supabase project on fixed port 54322 (config.toml project unite-spine). On this Mac that project is already running as a long-lived local stack, so 'supabase start' reuses it instead of starting an ephemeral one, and the migrations, seed and destructive idempotency suite would run against a database that is not disposable. KNOWN GAP: spine DB migrations and integration tests are checked on GitHub only; type-check still runs here.",
-      "test_gap": true
+      "test_gap": true,
+      "outputs": ["packages/spine/packages/spine/vitest-report.json"]
     },
     {
       "workflow": "ci.yml",
@@ -85,7 +86,8 @@
       "job": "web",
       "step": "Test with coverage",
       "reason": "Environment gap, not a finding (UNI-3292, 06/11/2026): v8 line coverage measured on this Mac (macOS arm64, Node 24.22.1) reads about 3 points lower than GitHub's ubuntu runner (Node 24.22.2) for the identical suite. Clean main cb4457e5 reads 78.94% here (953 test files, also in a space-free worktree on the internal disk) and 82.06% on GitHub run 42158360573, against an 80% threshold. The same suite still runs: bind `pnpm run test` (no coverage) into the receipt with --test. GitHub's own Test with coverage step on the pushed head must be green before any PR opens or is readied. KNOWN GAP: only GitHub enforces the coverage threshold. Owner: release-gate maintainer; remove this entry once local and CI coverage agree.",
-      "test_gap": true
+      "test_gap": true,
+      "outputs": ["apps/web/coverage"]
     }
   ]
 }

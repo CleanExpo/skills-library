@@ -11,8 +11,10 @@ cloud-secrets-gate.jsonl), whose BLOCK lines carry a reason and sometimes a time
 command. A legacy line with no time cannot be placed in the window: it is counted as UNDATED,
 not dropped and not counted as recent.
 
-Output per (hook, rule): blocks, distinct commands (by digest), first and last time, and up to
-two command heads (shape only: public words, every other word written as _). The weekly read is for a person: sort each rule into "right" (it
+Output per (hook, rule): blocks, distinct commands (by digest), first and last time, and how
+many blocks each program had (the file name of the command's first word; the log stores no other
+command text). A line in the older format, which had a `head` field, counts as "(not recorded)";
+its head is never printed. The weekly read is for a person: sort each rule into "right" (it
 stopped something that should not run) or "wrong" (it refused ordinary work). A rule that is
 mostly wrong is replaced by the platform feature named in hooks/control-register.json, not
 patched with more rules.
@@ -24,7 +26,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -74,7 +75,7 @@ def read(path: Path, legacy_hook: str | None = None) -> tuple[list[dict], int]:
                 continue
             row = {"ts": row.get("at") or row.get("ts"), "hook": legacy_hook,
                    "rule": _rule_from_reason(str(row.get("reason") or "")),
-                   "tool": row.get("tool", ""), "digest": "", "head": "", "legacy": True}
+                   "tool": row.get("tool", ""), "digest": "", "legacy": True}
         records.append(row)
     return records, bad
 
@@ -82,7 +83,7 @@ def read(path: Path, legacy_hook: str | None = None) -> tuple[list[dict], int]:
 def report(records: list[dict], days: float, now: dt.datetime) -> dict:
     since = now - dt.timedelta(days=days)
     groups: dict[tuple[str, str], dict] = defaultdict(
-        lambda: {"blocks": 0, "digests": set(), "first": None, "last": None, "heads": [],
+        lambda: {"blocks": 0, "digests": set(), "first": None, "last": None, "programs": defaultdict(int),
                  "legacy": False})
     undated: dict[str, int] = defaultdict(int)
     in_window = 0
@@ -102,14 +103,13 @@ def report(records: list[dict], days: float, now: dt.datetime) -> dict:
             g["digests"].add(r["digest"])
         g["first"] = min(g["first"] or t, t)
         g["last"] = max(g["last"] or t, t)
-        head = r.get("head")
-        if head and head not in g["heads"] and len(g["heads"]) < 2:
-            g["heads"].append(head)
+        g["programs"][str(r["program"]) if "program" in r else "(not recorded)"] += 1
     # A legacy line never stored its command, so its distinct count is unknown, not zero.
     rows = [{"hook": h, "rule": ru, "blocks": g["blocks"],
              "distinct_commands": None if g["legacy"] else len(g["digests"]),
              "first": g["first"].strftime("%Y-%m-%dT%H:%M:%SZ"),
-             "last": g["last"].strftime("%Y-%m-%dT%H:%M:%SZ"), "heads": g["heads"]}
+             "last": g["last"].strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "programs": dict(sorted(g["programs"].items(), key=lambda kv: (-kv[1], kv[0])))}
             for (h, ru), g in groups.items()]
     rows.sort(key=lambda x: (-x["blocks"], x["hook"], x["rule"]))
     return {"since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "until": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -158,8 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         distinct = ("commands not stored (legacy log)" if r["distinct_commands"] is None
                     else f"{r['distinct_commands']} distinct command(s)")
         print(f"       {distinct}; {r['first']} .. {r['last']}")
-        for h in r["heads"]:
-            print(f"       e.g. {h}")
+        print("       programs: " + ", ".join(f"{p or '(none)'} {n}" for p, n in r["programs"].items()))
     if not out["rules"]:
         print("No dated blocks in this window.")
     return 0

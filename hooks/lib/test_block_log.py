@@ -101,7 +101,8 @@ class EveryWiredHookLogsItsRefusals(Box):
                 got = self.lines()
                 self.assertEqual(len(got), 1, got)
                 self.assertEqual(got[0]["hook"], name)
-                self.assertEqual(set(got[0]), {"ts", "hook", "rule", "tool", "digest", "head", "session"})
+                self.assertEqual(set(got[0]), {"ts", "hook", "rule", "tool", "program", "digest", "length",
+                                               "session"})
                 self.assertTrue(got[0]["rule"] and "BLOCKED" not in got[0]["rule"], got[0]["rule"])
 
     def test_powershell_refusals_are_logged_too(self):
@@ -146,81 +147,103 @@ class WhereTheLineGoes(Box):
 
 
 class WhatTheLineHolds(Box):
-    def test_head_is_80_chars_without_the_password_and_digest_covers_the_whole_command(self):
-        command = (f'psql "postgres://agent:{FAKE_PASSWORD}@db.example.test:5432/app" '
-                   '-c "delete from audit_rows where id > 0"')
-        rc, _ = self.run_hook("supabase_write_gate", bash(command))
-        self.assertEqual(rc, 2)
-        (line,) = self.lines()
-        self.assertNotIn(FAKE_PASSWORD, json.dumps(line))
-        self.assertLessEqual(len(line["head"]), 80)
-        self.assertEqual(line["digest"], hashlib.sha256(command.encode()).hexdigest())
+    def test_no_command_text_reaches_the_log_from_a_real_hook(self):
+        """Grill 18 round 6: the record holds no argument words. A hook's reason can quote the
+        command (pr_release_gate prints the substitution it refused), so the rule is scrubbed too."""
+        cases = (
+            ("supabase_write_gate", f'psql "postgres://agent:{FAKE_PASSWORD}@db.example.test:5432/app" '
+                                    '-c "delete from audit_rows where id > 0"'),
+            ("pr_release_gate", f"echo $(git push origin {FAKE_PASSWORD})"),
+            ("pr_release_gate", f"git push https://agent:{FAKE_PASSWORD}@example.test/r.git HEAD"),
+        )
+        for name, command in cases:
+            with self.subTest(hook=name, command=command[:12]):
+                self.log.unlink(missing_ok=True)
+                rc, err = self.run_hook(name, bash(command))
+                self.assertEqual(rc, 2, err)
+                (line,) = self.lines()
+                text = json.dumps(line)
+                for piece in (FAKE_PASSWORD[:6], FAKE_PASSWORD[6:12], FAKE_PASSWORD[12:], "audit_rows",
+                              "example.test", "origin"):
+                    self.assertNotIn(piece, text)
+                self.assertEqual(line["digest"], hashlib.sha256(command.encode()).hexdigest())
+                self.assertEqual(line["length"], len(command))
 
     def test_an_unreadable_payload_is_logged_by_its_own_digest(self):
         rc, _ = self.run_hook("pr_release_gate", "not json at all")
         self.assertEqual(rc, 2)
         (line,) = self.lines()
-        self.assertEqual(line["head"], "_")
+        self.assertEqual(line["program"], "")
+        self.assertEqual(line["length"], len("not json at all"))
         self.assertEqual(line["digest"], hashlib.sha256(b"not json at all").hexdigest())
 
 
-class HeadIsBuiltFromAnAllowList(unittest.TestCase):
-    """Two review rounds found secret shapes a redaction pattern missed, so the head is no longer
-    redacted: it is built from public words only. These are the shapes that leaked before."""
+class ProgramDigestLengthOnly(unittest.TestCase):
+    """Rounds 2-5 found a new credential shape each time a word of the command was kept (redaction
+    patterns, then a public-word allow-list). The record now keeps no argument words: only the
+    program's own file name, the sha256 of the whole command and its length."""
 
-    def head(self, command):
-        return block_log.entry("t", {"tool_input": {"command": command}}, "r")["head"]
+    def entry(self, command, reason="r"):
+        return block_log.entry("t", {"tool_input": {"command": command}}, reason)
 
-    def test_no_credential_shape_reaches_the_head(self):
+    def test_the_program_is_the_first_words_file_name(self):
+        cases = {
+            "git push origin x": "git",
+            "  /usr/bin/psql -c x": "psql",
+            '"C:\\Program Files\\PostgreSQL\\bin\\psql.exe" -c x': "psql.exe",
+            "'./node_modules/.bin/supabase' db push": "supabase",
+            f"PGPASSWORD={FAKE_PASSWORD} psql x": "_",
+            "& 'C:\\x\\psql.exe' -c x": "_",
+            "$(cat f) push": "_",
+            "": "",
+        }
+        for command, program in cases.items():
+            with self.subTest(command=command[:20]):
+                self.assertEqual(self.entry(command)["program"], program)
+
+    def test_no_argument_word_reaches_the_record(self):
         long_password = "Q" * 150
         cases = {
             "github token": "run --flag " + "gh" + "p_" + "X" * 36,
             "stripe key": "run --flag " + "sk" + "_live_" + "0" * 24,
             "named secret": f"DB_PASSWORD={FAKE_PASSWORD} ./run",
             "bearer": f"curl -H 'Authorization: Bearer {FAKE_PASSWORD}' x",
-            "basic auth (review of 7f1da655)": "curl -H 'Authorization: Basic " + "dXNlcjpw" + "YXNz' x",
-            "url password": f"psql postgres://agent:{FAKE_PASSWORD}@h/db",
+            "basic auth": "curl -H 'Authorization: Basic " + "dXNlcjpw" + "YXNz' x",
             "url password holding @": f"psql postgresql://postgres:x@{FAKE_PASSWORD}@db.example.test/app",
-            "url password, %40 (review of 7f1da655)": f"psql postgresql://agent:{FAKE_PASSWORD}%40db.example.test/app",
+            "url password, %40": f"psql postgresql://agent:{FAKE_PASSWORD}%40db.example.test/app",
             "url with no @": f"psql postgresql://agent:{FAKE_PASSWORD}",
-            "@ after 20000 chars (review of 7f1da655)":
-                f"psql postgresql://postgres:{long_password}{'x' * 20000}@db.example.test/app",
+            "long command": f"psql postgresql://postgres:{long_password}{'x' * 20000}@db.example.test/app",
             "short flag with value": f"mysql -p{FAKE_PASSWORD} -h h",
-            "long flag with value": f"psql --password={FAKE_PASSWORD}",
+            "a public word as the value (review of db611864)": "curl -H 'Authorization: Bearer token' x",
+            "a command word as the value (K3 limit of a2de0e49)": "psql push",
         }
         for name, command in cases.items():
             with self.subTest(shape=name):
-                h = self.head(command)
+                record = self.entry(command)
+                self.assertEqual(set(record), {"ts", "hook", "rule", "tool", "program", "digest",
+                                               "length", "session"})
+                text = json.dumps({k: v for k, v in record.items() if k != "program"})
                 for piece in (FAKE_PASSWORD[:6], FAKE_PASSWORD[6:12], FAKE_PASSWORD[12:], "QQQQ",
-                              "XXXX", "0000", "dXNl", "YXNz"):
-                    self.assertNotIn(piece, h)
+                              "XXXX", "0000", "dXNl", "YXNz", "token", "Bearer", "push"):
+                    self.assertNotIn(piece, text)
+                self.assertEqual(record["length"], len(command))
+                self.assertEqual(record["digest"], hashlib.sha256(command.encode()).hexdigest())
 
-    def test_only_listed_words_operators_flags_and_blanks_appear(self):
-        allowed = {w.lower() for w in block_log._WORDS} | {f.lower() for f in block_log._FLAGS}
-        allowed |= set(block_log._OPERATORS) | {"_", "--_"}
-        command = (f"cd /x && PGPASSWORD={FAKE_PASSWORD} psql 'postgres://u:{FAKE_PASSWORD}@h/db' "
-                   "-c \"drop table audit_rows\" | tee out.txt; gh pr create --draft --body-file b.md")
-        for word in self.head(command).split():
-            ok = word.lower() in allowed or (len(word) == 2 and word[0] == "-" and word[1].isalpha())
-            self.assertTrue(ok, word)
+    def test_a_reason_that_quotes_the_command_loses_the_quoted_text(self):
+        command = f"git push https://agent:{FAKE_PASSWORD}@example.test/r.git HEAD"
+        for reason in (f"PR release gate BLOCKED: refused {command}",
+                       f"PR release gate BLOCKED: password {FAKE_PASSWORD} in a remote URL",
+                       "PR release gate BLOCKED: host example.test is not allowed",
+                       f"PR release gate BLOCKED: lowercased copy {command.lower()}"):
+            with self.subTest(reason=reason[:40]):
+                rule = self.entry(command, reason)["rule"].lower()
+                for piece in (FAKE_PASSWORD[:6], FAKE_PASSWORD[6:12], FAKE_PASSWORD[12:], "example.test"):
+                    self.assertNotIn(piece.lower(), rule)
 
-    def test_the_head_still_shows_the_command_shape(self):
-        self.assertEqual(self.head("git push origin fix/grill18-hook-scope && ls -la apps/web"),
-                         "git push origin _ && ls -l _")
-        self.assertEqual(self.head('psql "$URL" -c "delete from audit_rows where id > 0"'),
-                         "psql _ -c _ > _")
-        self.assertEqual(self.head('gh pr create --draft --title "x y" --body-file b.md'),
-                         "gh pr create --draft --title _ --_ _")
-
-    def test_a_listed_word_used_as_a_value_is_blank(self):
-        """Review of db611864: `token` is a listed word and was kept as the Bearer value."""
-        for command in ("curl -H 'Authorization: Bearer token' https://example.test",
-                        "curl -H \"Authorization: Bearer push\" x", "psql -U main -W token"):
-            with self.subTest(command=command[:20]):
-                h = self.head(command)
-                self.assertNotIn("token", h.replace("--", ""))
-                self.assertNotIn(" push", h)
-                self.assertNotIn(" main", h)
+    def test_a_fixed_reason_stays_whole(self):
+        self.assertEqual(self.entry("git push origin x",
+                                    "PR release gate BLOCKED: malformed hook payload")["rule"],
+                         "malformed hook payload")
 
 
 class RuleIds(unittest.TestCase):

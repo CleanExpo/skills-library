@@ -1011,8 +1011,38 @@ def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
     return entry.get("test_gap") is True or any(runs_tests(st, n) for st, n in steps)
 
 
+# One path segment of an `outputs` entry: a plain name, never empty, `.`, `..`, a wildcard or
+# an expression.
+_OUTPUT_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]*")
+
+
+def outputs_problem(entry: dict) -> str | None:
+    """Why this entry's `outputs` cannot be read exactly, or None (also None when it has none).
+
+    `outputs` (grill 18 round 6) lists what the skipped test-gap step writes, as paths relative to
+    the workspace root, `/`-separated, the same base as upload-artifact's `path`. A missing upload
+    is excused only by these paths (test_gap_parent). Anything not exactly that shape is refused,
+    never read loosely."""
+    if "outputs" not in entry:
+        return None
+    outs = entry["outputs"]
+    where = entry.get("source", "exemption file")
+    if entry.get("test_gap") is not True:
+        return f'`outputs` is allowed only on a "test_gap": true entry ({where})'
+    if not isinstance(outs, list) or not outs:
+        return f"`outputs` must be a non-empty list of paths ({where})"
+    for o in outs:
+        if not isinstance(o, str) or not all(_OUTPUT_SEGMENT.fullmatch(s) for s in o.split("/")):
+            return (f"`outputs` entry {o!r} is not a plain workspace-relative path: use `/`, no "
+                    f"leading or trailing `/`, no `.` or `..`, no wildcard or expression ({where})")
+    return None
+
+
 def exemption_problem(entry: dict, steps: list[tuple[dict, str]]) -> str | None:
     """Why this exemption may not skip these steps, or None."""
+    problem = outputs_problem(entry)
+    if problem:
+        return problem
     if entry.get("test_gap") is True:
         return None
     hit = next((n for st, n in steps if runs_tests(st, n)), None)
@@ -1932,92 +1962,29 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     return left
 
 
-# The only programs whose output flags are trusted, and the only flags. A test-gap step is taken to
-# write a file ONLY through one of these; mentioning the file anywhere else in its run text (a
-# comment, an echo, a word such as `test`) proves nothing. Review of 7f1da655: matching the file's
-# name in the run text excused uploads the step never makes, the same kind as two earlier rounds.
-_TEST_RUNNERS = frozenset({"pnpm", "npm", "npx", "yarn", "bun", "vitest", "jest"})
-# The whole run line must be built from these parts, or the step declares nothing. An allow-list,
-# because a list of folder-changing commands missed runner flags (review of db611864:
-# `npm --prefix pkg test` runs in pkg/). Any other word - cd, echo, --prefix, --dir, a filter -
-# makes the runner's folder or output unknowable from the text, so there is no parent.
-_RUNNER_WORDS = frozenset({"run", "test", "exec", "vitest", "jest", "--", "--run", "--coverage"})
-_RUNNER_VALUE_FLAGS = ("--outputFile", "--reporter")
-
-
-def declared_outputs(run: str) -> list[tuple[str, bool]]:
-    """(path relative to the step's directory, is_directory) for each output a run line declares:
-    `--coverage` declares the folder coverage/; `--outputFile=F` or `--outputFile F` declares F.
-    Only when EVERY command in the run line is a test runner above followed only by the parts
-    above (comments dropped first, NAME=value prefixes allowed); otherwise nothing is declared."""
-    found: list[tuple[str, bool]] = []
-    segments: list[list[str]] = []
-    for line in run.splitlines():
-        try:
-            lex = shlex.shlex(line, posix=True, punctuation_chars=";&|")
-            lex.whitespace_split = True
-            tokens = list(lex)
-        except ValueError:
-            return []
-        segment: list[str] = []
-        for tok in tokens + [";"]:
-            if tok and set(tok) <= set(";&|"):
-                if segment:
-                    segments.append(segment)
-                segment = []
-            else:
-                segment.append(tok)
-    for segment in segments:
-        words = list(segment)
-        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
-            words.pop(0)
-        if not words or re.split(r"[\\/]", words[0])[-1] not in _TEST_RUNNERS:
-            return []
-        k = 1
-        while k < len(words):
-            w = words[k]
-            flag = w.split("=", 1)[0]
-            if w in _RUNNER_WORDS:
-                if w == "--coverage":
-                    found.append(("coverage", True))
-            elif flag in _RUNNER_VALUE_FLAGS:
-                if "=" in w:
-                    value = w.split("=", 1)[1]
-                elif k + 1 < len(words):
-                    k += 1
-                    value = words[k]
-                else:
-                    return []
-                if flag == "--outputFile":
-                    found.append((value, False))
-            else:
-                return []
-            k += 1
-    return found
-
-
-def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict, wf: dict,
-                    root: Path, ctx: "Ctx") -> str | None:
+def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], root: Path) -> str | None:
     """The declared test-gap step(s) whose output an upload's missing files are, or None.
 
     UNI-3289 (07/11/2026): `web :: Upload coverage summary` failed because the step that writes
     the coverage file is a declared test gap on that host, and the exemption file already held a
     hand entry for the same case (`spine :: Upload test-evidence report`). One rule instead of a
     list: a missing upload path belongs to an earlier test-gap step in the same job only when that
-    step DECLARES it as an output (declared_outputs: a test runner's --coverage folder or
-    --outputFile file), resolved from that step's own working directory, never the workspace root.
-    A pattern with a wildcard has no parent. Every pattern must have one; otherwise the upload still
-    fails. Reviews of cd4450a2 and 7f1da655 found that matching names in the run text excused files
-    a non-gap step should have made; the allow-list replaces that matching."""
-    # Paths are compared as written, never through symlinks, and a symlink anywhere on the upload
-    # path gives no parent (review of a7ea0f3b: coverage -> . made --coverage cover the whole
-    # package). Only the step's own declared working directory counts, never a `cd` target.
+    step's exemption entry DECLARES it in `outputs` (outputs_problem): the path equals a declared
+    output, or is inside one. Every pattern must have a parent; a pattern with a wildcard has none.
+
+    Grill 18 round 6 (08/11/2026): the run line is not read. Rounds 2 to 5 worked the output out
+    from the run text (file names, then runner flags, then a runner-shape allow-list) and every
+    round found a spelling that excused the wrong file: a comment, an echo, a cd, a symlink,
+    npm --prefix. A declaration in the exemption file has no spelling to get wrong."""
+    # Paths are compared as written (case included), never through symlinks, and a symlink
+    # anywhere on the upload path gives no parent (review of a7ea0f3b: coverage -> . reached the
+    # whole package).
     top = Path(os.path.normpath(root.absolute()))
     parents = []
     for pat in patterns:
         if any(c in pat for c in "*?["):
             return None
-        target = Path(os.path.normpath(top / ctx.sub(pat)))
+        target = Path(os.path.normpath(top / pat))
         if top not in target.parents:
             return None
         walk = target
@@ -2025,14 +1992,13 @@ def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict
             if walk.is_symlink():
                 return None
             walk = walk.parent
+        # Compared as `/` strings: Windows path objects ignore case, and a declared output names
+        # one exact path.
+        rel_target = target.relative_to(top).as_posix()
         hit = None
-        for name, step in gaps:
-            d = Path(os.path.normpath(top / step_dirs(step, job, wf, root, ctx)[0].relative_to(root)))
-            if d == top:
-                continue
-            for rel, is_dir in declared_outputs(str(step.get("run", ""))):
-                out = Path(os.path.normpath(d / ctx.sub(rel)))
-                if out == target or (is_dir and out in target.parents):
+        for name, entry in gaps:
+            for out in entry.get("outputs") or []:
+                if rel_target == out or rel_target.startswith(out + "/"):
                     hit = name
         if hit is None:
             return None
@@ -2042,7 +2008,7 @@ def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict
 
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
     ctx.job_failed = False
-    gaps: list[tuple[str, dict]] = []  # earlier steps of this job recorded SKIP-test-gap
+    gaps: list[tuple[str, dict]] = []  # (name, exemption entry) of earlier SKIP-test-gap steps
     ctx.python_venv = None
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
@@ -2061,7 +2027,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             else:
                 gap = skipped_is_gap(entry, [(step, name)])
                 if gap:
-                    gaps.append((name, step))
+                    gaps.append((name, entry))
                 record_step(name, "SKIP-test-gap" if gap else "SKIP-exempt", entry["reason"])
             continue
         start = time.time()
@@ -2119,7 +2085,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
                         raise Unrunnable("this step made the clone shallow and --unshallow failed")
         except NoFilesFound as exc:
-            parent = test_gap_parent(exc.patterns, gaps, job, wf, root, ctx)
+            parent = test_gap_parent([ctx.sub(p) for p in exc.patterns], gaps, root)
             if parent:
                 record_step(name, "SKIP-test-gap",
                             f"inherits the test gap of step {parent}: its output {exc.patterns} "

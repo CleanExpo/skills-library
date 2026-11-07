@@ -21,8 +21,9 @@ and this module captures the payload, runs `main` unchanged, and when the hook r
 - digest: sha256 of the whole command (or tool input), so repeats are countable without
   storing the command.
 - head: at most 80 characters that show the command's shape, built from an ALLOW-LIST: shell
-  operators, and words from a fixed public list (command names, git/gh subcommands, SQL verbs,
-  named flags). Every other word is written as `_`. Nothing else of the command is stored.
+  operators, named flags, and words from a fixed public list (command names, git/gh subcommands)
+  only in command position (the program and the subcommands straight after it). Every other word
+  is written as `_`. Nothing else of the command is stored.
   Why an allow-list: two review rounds found credential shapes a redaction pattern missed
   (a password holding @ or %40, an `Authorization: Basic` value, a cut that split a URL from its
   @). A secret can reach the head only if it is one of the listed public words.
@@ -76,24 +77,36 @@ _FLAGS = frozenset("""
 _OPERATORS = frozenset({"&&", "||", "|", ";", "&", "<", ">"})
 _TOKEN = re.compile(r"&&|\|\||[|;&<>]|[^\s|;&<>]+")
 _QUOTES = "\"'`()$"
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*")
 
 
 def safe_head(command: str) -> str:
-    """The command's shape in at most HEAD_CHARS characters, from the allow-list above only."""
+    """The command's shape in at most HEAD_CHARS characters, from the allow-list above only.
+
+    A listed word is kept only in COMMAND POSITION: the program after an operator (or at the
+    start), and the words straight after it, until the first flag or unlisted word. After that,
+    every word is `_` (review of db611864: `Authorization: Bearer token` kept `token`, a listed
+    word used as a value). NAMED LIMIT K3: a credential that is itself a listed command word,
+    written straight after a listed command (`psql push`), is still shown as that word."""
     out: list[str] = []
+    chain = True  # True while the words so far are a program and its subcommands
     for tok in _TOKEN.findall(command[:4000]):
         if tok in _OPERATORS:
-            word = tok
+            word, chain = tok, True
         else:
             bare = tok.strip(_QUOTES)
-            if bare.lower() in _WORDS:
-                word = bare
-            elif bare.startswith("--"):
+            if bare.startswith("--"):
                 word = bare.split("=", 1)[0] if bare.split("=", 1)[0].lower() in _FLAGS else "--_"
+                chain = False
             elif len(bare) >= 2 and bare[0] == "-" and bare[1].isalpha():
-                word = bare[:2]
+                word, chain = bare[:2], False
+            elif chain and bare.lower() in _WORDS:
+                word = bare
+            elif chain and _ASSIGNMENT.fullmatch(bare) and (not out or out[-1] in _OPERATORS
+                                                            or out[-1] == "_"):
+                word = "_"  # NAME=value before the program: blank, and the program may follow
             else:
-                word = "_"
+                word, chain = "_", False
         if not (word == "_" and out and out[-1] == "_"):
             out.append(word)
     return " ".join(out)[:HEAD_CHARS]

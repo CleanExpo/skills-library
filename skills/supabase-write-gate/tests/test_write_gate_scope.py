@@ -267,29 +267,37 @@ class InstallerRegistersEveryMatcher(GateCase):
         got = self.gate_matchers(self.install({}))
         self.assertEqual(sorted(got), sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
 
+    def real_matchers(self, settings: dict, command: str) -> list[str]:
+        return [m.get("matcher") for m in settings["hooks"]["PreToolUse"]
+                if any(h.get("command") == command for h in m.get("hooks", []))]
+
+    def installer_command(self) -> str:
+        fresh = self.install({})
+        return fresh["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
     def test_upgrade_adds_missing_matchers_once(self):
+        command = self.installer_command()
         old = {"hooks": {"PreToolUse": [
-            {"matcher": "mcp__.*[Ss]upabase.*",
-             "hooks": [{"type": "command", "command": "python3 /x/supabase_write_gate.py"}]},
-            {"matcher": "Bash",
-             "hooks": [{"type": "command", "command": "python3 /x/supabase_write_gate.py"}]},
-        ]}}
+            {"matcher": m, "hooks": [{"type": "command", "command": command}]}
+            for m in ("mcp__.*[Ss]upabase.*", "Bash")]}}
         once = self.install(old)
         twice = self.install(once)
-        self.assertEqual(sorted(self.gate_matchers(twice)),
+        self.assertEqual(twice, once)
+        self.assertEqual(sorted(self.real_matchers(twice, command)),
                          sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
 
-    def test_a_lookalike_file_name_is_not_the_gate(self):
-        """Review of a7ea0f3b: not_a_real_supabase_write_gate.py was taken as installed."""
-        old = {"hooks": {"PreToolUse": [
-            {"matcher": "Bash",
-             "hooks": [{"type": "command", "command": "python C:/x/not_a_real_supabase_write_gate.py"}]},
-        ]}}
-        got = self.install(old)
-        real = [m.get("matcher") for m in got["hooks"]["PreToolUse"]
-                if any(h.get("command", "").replace("\\", "/").rstrip('"').endswith(
-                    "/hooks/PreToolUse/supabase_write_gate.py") for h in m.get("hooks", []))]
-        self.assertEqual(sorted(real), sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+    def test_a_command_that_is_not_the_installers_is_not_the_gate(self):
+        """Reviews of a7ea0f3b and db611864: a lookalike file name and an echo naming the file
+        were each taken as installed. Only the installer's own exact command counts."""
+        command = self.installer_command()
+        for fake in ("python C:/x/not_a_real_supabase_write_gate.py", "echo supabase_write_gate.py"):
+            with self.subTest(fake=fake):
+                old = {"hooks": {"PreToolUse": [
+                    {"matcher": m, "hooks": [{"type": "command", "command": fake}]}
+                    for m in ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")]}}
+                got = self.install(old)
+                self.assertEqual(sorted(self.real_matchers(got, command)),
+                                 sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
 
 
 if __name__ == "__main__":

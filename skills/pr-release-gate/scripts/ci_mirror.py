@@ -1937,41 +1937,62 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
 # comment, an echo, a word such as `test`) proves nothing. Review of 7f1da655: matching the file's
 # name in the run text excused uploads the step never makes, the same kind as two earlier rounds.
 _TEST_RUNNERS = frozenset({"pnpm", "npm", "npx", "yarn", "bun", "vitest", "jest"})
-# A run line that changes directory makes the runner's folder unknowable from the text (review of
-# a7ea0f3b: `cd pkg && pnpm test --coverage` was joined to both folders), so it declares nothing.
-_DIR_CHANGERS = frozenset({"cd", "pushd", "popd", "chdir", "set-location", "sl", "push-location"})
+# The whole run line must be built from these parts, or the step declares nothing. An allow-list,
+# because a list of folder-changing commands missed runner flags (review of db611864:
+# `npm --prefix pkg test` runs in pkg/). Any other word - cd, echo, --prefix, --dir, a filter -
+# makes the runner's folder or output unknowable from the text, so there is no parent.
+_RUNNER_WORDS = frozenset({"run", "test", "exec", "vitest", "jest", "--", "--run", "--coverage"})
+_RUNNER_VALUE_FLAGS = ("--outputFile", "--reporter")
 
 
 def declared_outputs(run: str) -> list[tuple[str, bool]]:
     """(path relative to the step's directory, is_directory) for each output a run line declares:
     `--coverage` declares the folder coverage/; `--outputFile=F` or `--outputFile F` declares F.
-    Only on a command whose program is a test runner above; comments are dropped first. A run
-    line that changes directory anywhere declares nothing: the folder is then not known."""
+    Only when EVERY command in the run line is a test runner above followed only by the parts
+    above (comments dropped first, NAME=value prefixes allowed); otherwise nothing is declared."""
     found: list[tuple[str, bool]] = []
+    segments: list[list[str]] = []
     for line in run.splitlines():
         try:
             lex = shlex.shlex(line, posix=True, punctuation_chars=";&|")
             lex.whitespace_split = True
             tokens = list(lex)
         except ValueError:
-            continue
+            return []
         segment: list[str] = []
         for tok in tokens + [";"]:
             if tok and set(tok) <= set(";&|"):
-                words = [w for w in segment if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w)]
-                if words and words[0].lower() in _DIR_CHANGERS:
-                    return []
-                if words and re.split(r"[\\/]", words[0])[-1] in _TEST_RUNNERS:
-                    for k, w in enumerate(words):
-                        if w == "--coverage":
-                            found.append(("coverage", True))
-                        elif w.startswith("--outputFile="):
-                            found.append((w.split("=", 1)[1], False))
-                        elif w == "--outputFile" and k + 1 < len(words):
-                            found.append((words[k + 1], False))
+                if segment:
+                    segments.append(segment)
                 segment = []
             else:
                 segment.append(tok)
+    for segment in segments:
+        words = list(segment)
+        while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+            words.pop(0)
+        if not words or re.split(r"[\\/]", words[0])[-1] not in _TEST_RUNNERS:
+            return []
+        k = 1
+        while k < len(words):
+            w = words[k]
+            flag = w.split("=", 1)[0]
+            if w in _RUNNER_WORDS:
+                if w == "--coverage":
+                    found.append(("coverage", True))
+            elif flag in _RUNNER_VALUE_FLAGS:
+                if "=" in w:
+                    value = w.split("=", 1)[1]
+                elif k + 1 < len(words):
+                    k += 1
+                    value = words[k]
+                else:
+                    return []
+                if flag == "--outputFile":
+                    found.append((value, False))
+            else:
+                return []
+            k += 1
     return found
 
 

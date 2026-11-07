@@ -208,7 +208,19 @@ class HeadIsBuiltFromAnAllowList(unittest.TestCase):
         self.assertEqual(self.head("git push origin fix/grill18-hook-scope && ls -la apps/web"),
                          "git push origin _ && ls -l _")
         self.assertEqual(self.head('psql "$URL" -c "delete from audit_rows where id > 0"'),
-                         "psql _ -c delete from _ where _ > _")
+                         "psql _ -c _ > _")
+        self.assertEqual(self.head('gh pr create --draft --title "x y" --body-file b.md'),
+                         "gh pr create --draft --title _ --_ _")
+
+    def test_a_listed_word_used_as_a_value_is_blank(self):
+        """Review of db611864: `token` is a listed word and was kept as the Bearer value."""
+        for command in ("curl -H 'Authorization: Bearer token' https://example.test",
+                        "curl -H \"Authorization: Bearer push\" x", "psql -U main -W token"):
+            with self.subTest(command=command[:20]):
+                h = self.head(command)
+                self.assertNotIn("token", h.replace("--", ""))
+                self.assertNotIn(" push", h)
+                self.assertNotIn(" main", h)
 
 
 class RuleIds(unittest.TestCase):

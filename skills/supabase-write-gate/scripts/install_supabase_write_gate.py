@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import sys
 import time
@@ -47,16 +46,15 @@ def main() -> int:
     data = json.loads(SETTINGS.read_text(encoding="utf-8"))  # fail fast on a broken file
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
 
-    def runs_gate(command: str) -> bool:
-        # Whole file names only, the rule scripts/check-control-register.py uses: split on
-        # spaces and quotes, keep each piece's last path part. Review of a7ea0f3b: a substring
-        # test took not_a_real_supabase_write_gate.py for the gate and skipped the install.
-        return "supabase_write_gate.py" in {re.split(r"[\\/]", w)[-1]
-                                            for w in re.split(r"[\s\"']+", command) if w}
+    # Installed means: an entry whose command is EXACTLY the command this installer writes.
+    # Reviews of a7ea0f3b and db611864: a name match took not_a_real_supabase_write_gate.py and
+    # `echo supabase_write_gate.py` for the gate. A hand-written entry in another form gets this
+    # installer's entry beside it; the gate then runs twice, which is safe.
+    command = hook_command()
 
     def registered(matcher: str) -> bool:
         return any(item.get("matcher") == matcher
-                   and any(runs_gate(str(h.get("command", ""))) for h in item.get("hooks", []))
+                   and any(str(h.get("command", "")) == command for h in item.get("hooks", []))
                    for item in pre)
 
     missing = [m for m in MATCHERS if not registered(m)]
@@ -68,7 +66,6 @@ def main() -> int:
     shutil.copy2(SETTINGS, backup)
     print(f"backup: {backup}")
 
-    command = hook_command()
     for matcher in missing:
         pre.append({"matcher": matcher, "hooks": [{"type": "command", "command": command}]})
 

@@ -154,9 +154,17 @@ class UploadInheritsTestGapTests(unittest.TestCase):
 
     def test_declared_outputs_reads_only_runner_flags(self):
         self.assertEqual(mirror.declared_outputs("pnpm run test --coverage"), [("coverage", True)])
-        self.assertEqual(mirror.declared_outputs("CI=1 npx vitest --outputFile r.json && echo --coverage"),
-                         [("r.json", False)])
+        self.assertEqual(mirror.declared_outputs("CI=1 npx vitest --outputFile r.json"), [("r.json", False)])
+        self.assertEqual(mirror.declared_outputs(
+            "npm test -- --reporter=default --reporter=json --outputFile=vitest-report.json"),
+            [("vitest-report.json", False)])
         self.assertEqual(mirror.declared_outputs("pnpm lint # --coverage"), [])
+        # review of db611864: anything outside the runner-shape allow-list declares nothing
+        for run in ("npm --prefix pkg test -- --outputFile=r.json", "pnpm --dir pkg test --coverage",
+                    "pnpm --filter web test --coverage", "npx vitest --outputFile r.json && echo done",
+                    "cd pkg && pnpm test --coverage", "pnpm test --coverage\ncd pkg"):
+            with self.subTest(run=run):
+                self.assertEqual(mirror.declared_outputs(run), [])
 
     def test_a_present_file_is_still_uploaded(self):
         (self.root / "apps/web/coverage").mkdir(parents=True)

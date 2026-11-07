@@ -96,6 +96,16 @@ SERVICES: dict[str, dict] = {
     "replicate": {"alias": [], "tokens": ["replicate"], "shape": r"^r8_", "probe": None},
     "hermes": {"alias": ["nous"], "tokens": ["hermes", "nous"], "shape": None, "probe": None},
     "typesafe": {"alias": ["jev"], "tokens": ["typesafe"], "shape": None, "probe": None},
+    # Env names LINEAR_API_KEY / LINEAR_TOKEN. A personal key goes in the header raw;
+    # Linear rejects "Bearer <personal key>".
+    "linear": {"alias": [], "tokens": ["linear"], "shape": r"^lin_(api|oauth)_",
+               "probe": ("https://api.linear.app/graphql", lambda k: {"Authorization": k})},
+}
+
+# Probes that must POST a JSON body. Everything else is a plain GET.
+POST_BODIES: dict[str, dict] = {
+    "perplexity": {"model": "sonar", "messages": [{"role": "user", "content": "hi"}]},
+    "linear": {"query": "{ viewer { id } }"},
 }
 
 SKIP_DIRS = {"Library", "node_modules", ".git", ".venv", "venv", ".Trash", "Applications",
@@ -124,7 +134,7 @@ def state_of(value: str) -> str:
 # answered" would leave a dead key looking untested.
 INVALID_KEY = re.compile(
     r"api key not valid|incorrect api key|invalid api key|api_key_invalid"
-    r"|unauthenticated|invalid authentication", re.I)
+    r"|unauthenticated|invalid authentication|not authenticated", re.I)
 
 
 def classify_http_error(code: int, body: str) -> str:
@@ -471,12 +481,16 @@ def probe(service: str, getter) -> str:
         return "UNTESTED(empty)"
     url = url.replace("{key}", key)
     req = urllib.request.Request(url, headers=headers(key) if headers else {})
-    if service == "perplexity":
-        req.data = json.dumps({"model": "sonar", "messages":
-                               [{"role": "user", "content": "hi"}]}).encode()
+    if service in POST_BODIES:
+        req.data = json.dumps(POST_BODIES[service]).encode()
         req.add_header("Content-Type", "application/json")
     try:
         with urllib.request.urlopen(req, timeout=25) as r:
+            # A GraphQL server can answer 200 with an auth error in the body.
+            if service in POST_BODIES:
+                body = r.read(2048).decode("utf-8", errors="replace")
+                if INVALID_KEY.search(body):
+                    return f"DEAD({r.status} rejected the key)"
             return f"LIVE({r.status})"
     except urllib.error.HTTPError as exc:
         try:

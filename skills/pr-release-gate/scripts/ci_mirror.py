@@ -1294,29 +1294,27 @@ def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | No
 # `"test_gap": true` -- and every such gap is counted in the verdict line.
 TEST_STEP = re.compile(r"\b(?:test|tests|jest|vitest|pytest|playwright|mocha|tsc|type-?check"
                        r"|lint|eslint|ruff|e2e)\b", re.IGNORECASE)
-# Kind C: a security / dependency / secret scan is a check, same as a test suite.
-# Exempting one without `"test_gap": true` was a silent hole (CARSI Snyk /
-# Dependency Review / Trivy, then R3-1: gitleaks / Scan for Secrets / recursive
-# secret-scan grep). The classifier is the class of scans, not a brand list.
-# Reporting-only "Upload Trivy …" steps are not the scan.
-SECURITY_STEP = re.compile(
-    r"(?:snyk(?:/[\w.-]+)?|dependency[\s-]review(?:-action)?|"
-    r"(?:aquasecurity/)?trivy(?:-action)?|trivy vulnerability|"
-    r"gitleaks(?:[/\-][\w.-]+)?|"
-    r"trufflehog|detect-secrets|"
-    r"scan(?:\s+git\s+history)?\s+for\s+secrets|"
-    r"secrets?[\s-]+scan|secret-scan)",
-    re.IGNORECASE)
-# Recursive grep of password/secret/api-key shapes is the same check even when
-# the step is unnamed ("Check working tree"). Non-secret greps (TODO, …) are not.
-SECRET_GREP = re.compile(
-    r"\bgrep\b[\s\S]{0,800}"
-    r"(?:^|\s)-(?:[A-Za-z]*[rR][A-Za-z]*|-recursive|-dereference-recursive)\b"
-    r"[\s\S]{0,800}(?:password|secret|api[_-]?key)"
-    r"|"
-    r"(?:password|secret|api[_-]?key)[\s\S]{0,800}\bgrep\b[\s\S]{0,800}"
-    r"(?:^|\s)-(?:[A-Za-z]*[rR][A-Za-z]*|-recursive|-dereference-recursive)\b",
-    re.IGNORECASE)
+# Kind C: every exemption is a counted gap unless the step's `uses` is a known
+# non-check upload/publish action. A scanner denylist (Snyk/Trivy/gitleaks/grep -r,
+# then a name-contains-"upload" exception) kept missing shapes: R4-1 a gitleaks/grep
+# step named "Scan secrets and upload SARIF"; R4-2 `rg` / `git grep` secret scans.
+# Matched on `uses` only, never the step name. github/codeql-action/init is a check;
+# only upload-sarif is the report.
+NON_CHECK_USES = (
+    "actions/upload-artifact",
+    "actions/download-artifact",
+    "codecov/codecov-action",
+    "github/codeql-action/upload-sarif",
+)
+
+
+def action_id(uses: str) -> str:
+    return str(uses or "").split("@", 1)[0].strip()
+
+
+def is_non_check_action(step: dict) -> bool:
+    """True only for genuine upload/publish actions, matched on `uses` never the name."""
+    return action_id(step.get("uses") or "") in NON_CHECK_USES
 
 
 def runs_tests(step: dict, name: str) -> bool:
@@ -1324,11 +1322,12 @@ def runs_tests(step: dict, name: str) -> bool:
 
 
 def runs_security_checks(step: dict, name: str) -> bool:
-    """True when this step is a security/dependency/secret scan GitHub would still run."""
-    if re.search(r"\bupload\b", name, re.I):
-        return False
-    blob = " ".join([name, str(step.get("run") or ""), str(step.get("uses") or "")])
-    return bool(SECURITY_STEP.search(blob) or SECRET_GREP.search(blob))
+    """True unless this step's `uses` is an allowlisted non-check action.
+
+    `name` is accepted so existing call sites keep working and is ignored: a scan
+    named with "upload" is still a scan (R4-1).
+    """
+    return not is_non_check_action(step)
 
 
 def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
@@ -1336,17 +1335,17 @@ def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
 
     The declaration counts on its own: the detector is a pattern, and on 24/09/2026 it
     missed `& python ...test_estate_sync.py` inside a pwsh step, so a declared gap was
-    reported as test_gaps=0. Security/dependency scans are checks too (Kind C).
+    reported as test_gaps=0. Kind C: every non-allowlisted exemption is a check.
     """
     return (entry.get("test_gap") is True
-            or any(runs_tests(st, n) or runs_security_checks(st, n) for st, n in steps))
+            or any(not is_non_check_action(st) for st, _n in steps))
 
 
 def exemption_problem(entry: dict, steps: list[tuple[dict, str]]) -> str | None:
     """Why this exemption may not skip these steps, or None."""
     if entry.get("test_gap") is True:
         return None
-    hit = next((n for st, n in steps if runs_tests(st, n) or runs_security_checks(st, n)), None)
+    hit = next((n for st, n in steps if not is_non_check_action(st)), None)
     if hit is None:
         return None
     return (f"exemption skips {hit!r}, which runs tests or a security/dependency scan; "

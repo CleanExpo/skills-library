@@ -30,18 +30,21 @@ class ExemptionProblemTests(unittest.TestCase):
         entry = {"reason": "r", "test_gap": True}
         self.assertIsNone(mirror.exemption_problem(entry, [({"run": "npm test"}, "Test")]))
 
-    def test_a_provisioning_step_needs_no_declaration(self):
+    def test_a_provisioning_step_without_a_declared_gap_is_refused(self):
+        """Kind C allowlist is uses-based; a run: install is not a non-check action."""
         entry = {"reason": "r"}
-        self.assertIsNone(mirror.exemption_problem(entry, [({"run": "sudo apt-get install jq"}, "Install jq")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": "sudo apt-get install jq"}, "Install jq")]))
 
     def test_a_declared_gap_is_counted_even_when_the_detector_misses_it(self):
         entry = {"reason": "r", "test_gap": True}
         step = {"run": "& python skills/estate-sync/scripts/test_estate_sync.py", "shell": "pwsh"}
         self.assertTrue(mirror.skipped_is_gap(entry, [(step, "RED — archived path")]))
 
-    def test_a_provisioning_skip_is_not_a_gap(self):
-        self.assertFalse(mirror.skipped_is_gap({"reason": "r"},
-                                               [({"run": "sudo apt-get install zsh"}, "Install zsh")]))
+    def test_a_provisioning_skip_is_a_counted_gap_once_declared(self):
+        self.assertTrue(mirror.skipped_is_gap(
+            {"reason": "r", "test_gap": True},
+            [({"run": "sudo apt-get install zsh"}, "Install zsh")]))
 
     def test_exempting_a_security_scan_without_a_declared_gap_is_refused(self):
         entry = {"reason": "r", "source": "x.json"}
@@ -57,29 +60,48 @@ class ExemptionProblemTests(unittest.TestCase):
         self.assertIn("test_gap", mirror.exemption_problem(
             entry, [({"run": r'grep -r "password\s*=\s*[\'\"]" --include="*.ts" .'},
                      "Scan for Secrets")]))
+        # R4-1: "upload" in the step name must not hide a scan (uses or grep).
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "gitleaks/gitleaks-action@v2"},
+                     "Scan secrets and upload SARIF")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'grep -r "password\s*=\s*[\'\"]" --include="*.ts" .'},
+                     "Scan secrets and upload SARIF")]))
+        # R4-2: rg / git grep secret scans are checks; SECRET_GREP required \bgrep\b -r.
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'rg -n "password\s*=\s*[\'\"]" -g "*.ts" .'},
+                     "Check working tree")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'git grep -nE "password\s*=\s*[\'\"]" -- "*.ts"'},
+                     "Check working tree")]))
 
-    def test_every_shipped_security_exemption_declares_the_gap(self):
-        dummy = {"uses": "", "run": ""}
+    def test_every_undeclared_shipped_exemption_is_an_allowlisted_uses(self):
+        """JSON has no uses field. Entries without test_gap must be known
+        upload/publish step names that correspond to NON_CHECK_USES."""
+        allowed_names = {
+            "Upload coverage",
+            "Upload coverage to Codecov",
+            "Upload Trivy scan results to GitHub Security tab",
+            "Upload Trivy results to GitHub Security tab",
+        }
         for path in sorted(EXEMPT_DIR.glob("*.json")):
             for e in json.loads(path.read_text())["exempt"]:
-                name = str(e.get("step") or "")
-                job = str(e.get("job") or "")
-                probe = job if name == "*" else name
-                if mirror.runs_security_checks(dummy, probe):
-                    self.assertIs(e.get("test_gap"), True,
-                                  f"{path.name}: {e['workflow']} :: {job} :: {name}")
+                if e.get("test_gap") is True:
+                    continue
+                self.assertIn(e.get("step"), allowed_names,
+                              f"{path.name}: {e['workflow']} :: {e.get('job')} :: {e.get('step')}")
 
     def test_every_shipped_exemption_file_parses_and_has_reasons(self):
         for path in sorted(EXEMPT_DIR.glob("*.json")):
             for e in json.loads(path.read_text())["exempt"]:
                 self.assertTrue(str(e.get("reason", "")).strip(), f"{path.name}: {e}")
 
-    # Steps that only report or act. Every other exempted step checks something, so skipping it
-    # is a counted gap: the runs_tests detector misses aliased suites (`npm run rls:adversarial`),
-    # Python threshold guards and scanners, and three review rounds found one each (05/10/2026).
+    # Non-check actions are matched on uses, never the step name. These names are
+    # the shipped JSON stand-ins for NON_CHECK_USES (codecov, upload-sarif).
     NON_CHECK_STEPS = {
-        "Upload coverage", "Upload coverage to Codecov", "Post failure to Slack", "Comment on PR",
-        "Upload Trivy scan results to GitHub Security tab", "Attempt merge (on PR event)",
+        "Upload coverage", "Upload coverage to Codecov",
+        "Upload Trivy scan results to GitHub Security tab",
+        "Upload Trivy results to GitHub Security tab",
     }
 
     def test_every_skipped_check_in_these_lists_is_a_counted_gap(self):

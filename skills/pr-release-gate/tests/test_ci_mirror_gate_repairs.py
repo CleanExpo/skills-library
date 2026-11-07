@@ -312,7 +312,8 @@ jobs:
         (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
             "exempt": [{"workflow": "ci.yml", "job": "web",
                         "step": "Print versions",
-                        "reason": "host probe, not the coverage producer"}]}))
+                        "reason": "host probe, not the coverage producer",
+                        "test_gap": True}]}))
         r = _run(root, head)
         upload = [x for x in r["results"] if x["step"] == "Upload coverage summary"][0]
         self.assertEqual(upload["status"], "FAIL", upload)
@@ -577,10 +578,11 @@ jobs:
         (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
             "exempt": [{"workflow": "ci.yml", "job": "web",
                         "step": "Always named",
-                        "reason": "GitHub runs it; we assume success"}]}))
+                        "reason": "GitHub runs it; we assume success",
+                        "test_gap": True}]}))
         r = _run(root, head)
         named = [x for x in r["results"] if x["step"] == "Always named"][0]
-        self.assertEqual(named["status"], "SKIP-exempt", named)
+        self.assertEqual(named["status"], "SKIP-test-gap", named)
         self.assertEqual(r["verdict"], "PASS")
 
 
@@ -758,7 +760,9 @@ jobs:
             {"uses": "trufflesecurity/trufflehog@main"}, "trufflesecurity/trufflehog@main"))
         grep = {"run": r'''if grep -r "password\s*=\s*['\"]" --include="*.ts" .; then exit 1; fi'''}
         self.assertTrue(mirror.runs_security_checks(grep, "Check working tree"))
-        self.assertFalse(mirror.runs_security_checks(
+        # Kind C no longer classifies by command text. A TODO grep is still a
+        # check: exempting it without test_gap is the same hole as rg/git grep.
+        self.assertTrue(mirror.runs_security_checks(
             {"run": 'grep -r "TODO" --include="*.ts" .'}, "Find leftovers"))
 
     def test_exempting_gitleaks_without_test_gap_is_refused(self):
@@ -809,6 +813,139 @@ jobs:
         self.assertEqual(scan[0]["status"], "SKIP-test-gap", scan)
         self.assertGreaterEqual(r["test_gaps"], 1)
         self.assertEqual(r["verdict"], "PASS")
+
+    # R4-1 fixtures: step *name* contains "upload" plus a real scan (gitleaks / grep).
+    # The denylist returned False on the name before it read uses/run, so an
+    # exact exemption without test_gap was SKIP-exempt. Kind C is now a uses
+    # allowlist; the name must not matter.
+    R4_UPLOAD_NAME = "Scan secrets and upload SARIF"
+    R4_GITLEAKS = {"uses": "gitleaks/gitleaks-action@v2"}
+    R4_GREP = {"run": r'''if grep -r "password\s*=\s*['\"]" --include="*.ts" .; then
+            echo "Hardcoded password detected"
+            exit 1
+          fi'''}
+
+    def test_r4_1_upload_in_the_step_name_does_not_exempt_a_gitleaks_scan(self):
+        """R4-1: name containing 'upload' used to return False before the uses check."""
+        problem = mirror.exemption_problem(
+            {"reason": "r"}, [(self.R4_GITLEAKS, self.R4_UPLOAD_NAME)])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+        self.assertTrue(mirror.runs_security_checks(self.R4_GITLEAKS, self.R4_UPLOAD_NAME))
+        self.assertTrue(mirror.skipped_is_gap({"reason": "r"},
+                                              [(self.R4_GITLEAKS, self.R4_UPLOAD_NAME)]))
+
+    def test_r4_1_upload_in_the_step_name_does_not_exempt_a_secret_grep(self):
+        """R4-1: name containing 'upload' used to return False before the command check."""
+        problem = mirror.exemption_problem(
+            {"reason": "r"}, [(self.R4_GREP, self.R4_UPLOAD_NAME)])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+        self.assertTrue(mirror.runs_security_checks(self.R4_GREP, self.R4_UPLOAD_NAME))
+
+    def test_r4_1_named_upload_scan_without_test_gap_cannot_hide_a_planted_secret(self):
+        wf = f'''on: pull_request
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: {self.R4_UPLOAD_NAME}
+        uses: gitleaks/gitleaks-action@v2
+      - name: ok
+        run: "true"
+'''
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "security-scan",
+                        "step": self.R4_UPLOAD_NAME,
+                        "reason": "name says upload so it looked like a non-scan"}]}))
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == self.R4_UPLOAD_NAME]
+        self.assertEqual(scan[0]["status"], "FAIL", scan)
+        self.assertIn("test_gap", scan[0]["detail"])
+        self.assertEqual(r["verdict"], "FAIL")
+
+    # R4-2 fixtures: SECRET_GREP required \\bgrep\\b plus -r, so rg / git grep
+    # secret scans were not classified. An arbitrary new scan shape must FAIL
+    # without test_gap; do not grow the denylist.
+    R4_RG = {"run": r'''if rg -n "password\s*=\s*['\"]" -g "*.ts" .; then
+            echo "Hardcoded password detected"
+            exit 1
+          fi'''}
+    R4_GIT_GREP = {"run": r'''if git grep -nE "password\s*=\s*['\"]" -- "*.ts"; then
+            echo "Hardcoded password detected"
+            exit 1
+          fi'''}
+
+    def test_r4_2_rg_secret_scan_without_test_gap_is_refused(self):
+        problem = mirror.exemption_problem({"reason": "r"}, [(self.R4_RG, "Check working tree")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+        self.assertTrue(mirror.runs_security_checks(self.R4_RG, "Check working tree"))
+
+    def test_r4_2_git_grep_secret_scan_without_test_gap_is_refused(self):
+        problem = mirror.exemption_problem(
+            {"reason": "r"}, [(self.R4_GIT_GREP, "Check working tree")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+        self.assertTrue(mirror.runs_security_checks(self.R4_GIT_GREP, "Check working tree"))
+
+    def test_r4_2_rg_secret_scan_without_test_gap_fails_the_mirror(self):
+        wf = r'''on: pull_request
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check working tree
+        run: |
+          if rg -n "password\s*=\s*['\"]" -g "*.ts" .; then
+            echo "Hardcoded password detected"
+            exit 1
+          fi
+      - name: ok
+        run: "true"
+'''
+        root, head, _ = _repo({"agent-pr-checks.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "agent-pr-checks.yml", "job": "security-scan",
+                        "step": "Check working tree",
+                        "reason": "rg was not in SECRET_GREP"}]}))
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == "Check working tree"]
+        self.assertEqual(scan[0]["status"], "FAIL", scan)
+        self.assertIn("test_gap", scan[0]["detail"])
+        self.assertEqual(r["verdict"], "FAIL")
+
+    def test_an_arbitrary_new_scanner_shape_without_test_gap_is_refused(self):
+        """The Kind C allowlist is uses-based; an unknown scanner is a gap."""
+        step = {"uses": "acme/corp-inspector@v1"}
+        problem = mirror.exemption_problem(
+            {"reason": "third-party"}, [(step, "Inspect the tree")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+        self.assertTrue(mirror.runs_security_checks(step, "Inspect the tree"))
+
+    def test_allowlisted_upload_uses_are_not_gaps_even_when_the_name_says_scan(self):
+        """Non-check actions are matched on uses, never the step name."""
+        entry = {"reason": "r"}
+        for uses, name in (
+            ("actions/upload-artifact@v4", "Scan secrets and upload SARIF"),
+            ("codecov/codecov-action@v4", "Upload coverage to Codecov"),
+            ("github/codeql-action/upload-sarif@v3",
+             "Upload Trivy scan results to GitHub Security tab"),
+            ("actions/download-artifact@v4", "Download coverage"),
+        ):
+            step = {"uses": uses}
+            self.assertIsNone(mirror.exemption_problem(entry, [(step, name)]), uses)
+            self.assertFalse(mirror.runs_security_checks(step, name), uses)
+            self.assertFalse(mirror.skipped_is_gap(entry, [(step, name)]), uses)
+
+    def test_codeql_init_is_not_the_upload_sarif_allowlist_entry(self):
+        problem = mirror.exemption_problem(
+            {"reason": "r"},
+            [({"uses": "github/codeql-action/init@v3"}, "Initialize CodeQL")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
 
 
 class InvariantFailingStepTests(unittest.TestCase):

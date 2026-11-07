@@ -5,13 +5,15 @@
       "workflow": "lighthouse-agentic.yml",
       "job": "agentic-audit",
       "step": "*",
-      "reason": "Audits the Vercel PREVIEW deployment of the PR; 'Determine target URL' resolves it with github.token from the deployment API. No preview exists before push."
+      "reason": "Audits the Vercel PREVIEW deployment of the PR; 'Determine target URL' resolves it with github.token from the deployment API. No preview exists before push.",
+      "test_gap": true
     },
     {
       "workflow": "pr-review-panel.yml",
       "job": "panel",
       "step": "*",
-      "reason": "Advisory multi-model review that posts a PR comment using the repo's OPENROUTER_API_KEY secret. It exits green when no seat is configured; its verdict is not a build or test outcome."
+      "reason": "Advisory multi-model review that posts a PR comment using the repo's OPENROUTER_API_KEY secret. It exits green when no seat is configured; its verdict is not a build or test outcome.",
+      "test_gap": true
     },
     {
       "workflow": "pr-checks.yml",
@@ -24,7 +26,8 @@
       "workflow": "p0-1-private-buckets.yml",
       "job": "secrets-gate",
       "step": "*",
-      "reason": "Checks that the SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY repository secrets are present on GitHub. Repository secrets do not exist on a local machine, and the mirror must never hold production service-role credentials. GitHub runs this job on the PR."
+      "reason": "Checks that the SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY repository secrets are present on GitHub. Repository secrets do not exist on a local machine, and the mirror must never hold production service-role credentials. GitHub runs this job on the PR.",
+      "test_gap": true
     },
     {
       "workflow": "p0-1-private-buckets.yml",

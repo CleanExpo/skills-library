@@ -4,6 +4,16 @@
 Phill does these steps (or a session he authorises for that one project). Agents never run
 them and never create a login themselves (grill 18 no-go, 07/11/2026).
 
+## Contents
+
+- [Why](#why)
+- [Order](#order)
+- [Steps for one project](#steps-for-one-project-about-10-minutes)
+- [Check it](#check-it-watch-each-refusal-happen)
+- [Undo](#undo)
+- [After it exists](#after-it-exists)
+- [Record per project](#record-per-project)
+
 ## Why
 
 The write gate (`hooks/PreToolUse/supabase_write_gate.py`) reads command text. Text checks

@@ -19,7 +19,8 @@
       "workflow": "ci.yml",
       "job": "gitleaks",
       "step": "Scan git history for secrets",
-      "reason": "Uses the gitleaks/gitleaks-action GitHub Action, which only runs on an Actions runner. KNOWN GAP: git-history secret scanning happens on GitHub only for this repo."
+      "reason": "Uses the gitleaks/gitleaks-action GitHub Action, which only runs on an Actions runner. KNOWN GAP: git-history secret scanning happens on GitHub only for this repo.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",

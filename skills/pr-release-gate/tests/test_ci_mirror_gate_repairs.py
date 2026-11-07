@@ -745,6 +745,71 @@ jobs:
         self.assertGreaterEqual(r["test_gaps"], 1)
         self.assertEqual(r["verdict"], "PASS")
 
+    def test_gitleaks_and_scan_for_secrets_are_security_checks(self):
+        """R3-1: Kind C is the class of scans, not a Snyk/Trivy/DR brand list."""
+        self.assertTrue(mirror.runs_security_checks(
+            {"uses": "gitleaks/gitleaks-action@v2"}, "gitleaks"))
+        self.assertTrue(mirror.runs_security_checks({"run": ""}, "Scan for Secrets"))
+        self.assertTrue(mirror.runs_security_checks({"run": ""}, "Run gitleaks"))
+        self.assertTrue(mirror.runs_security_checks(
+            {"run": "gitleaks detect --source ."}, "Scan git history for secrets"))
+        self.assertTrue(mirror.runs_security_checks({"run": ""}, "Secrets scan (working tree)"))
+        self.assertTrue(mirror.runs_security_checks(
+            {"uses": "trufflesecurity/trufflehog@main"}, "trufflesecurity/trufflehog@main"))
+        grep = {"run": r'''if grep -r "password\s*=\s*['\"]" --include="*.ts" .; then exit 1; fi'''}
+        self.assertTrue(mirror.runs_security_checks(grep, "Check working tree"))
+        self.assertFalse(mirror.runs_security_checks(
+            {"run": 'grep -r "TODO" --include="*.ts" .'}, "Find leftovers"))
+
+    def test_exempting_gitleaks_without_test_gap_is_refused(self):
+        problem = mirror.exemption_problem(
+            {"reason": "third-party", "source": "x.json"},
+            [({"uses": "gitleaks/gitleaks-action@v2"}, "gitleaks")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+
+    def test_exempting_recursive_secret_grep_without_test_gap_is_refused(self):
+        step = {"run": r'''if grep -r "password\s*=\s*['\"]" --include="*.ts" .; then
+            echo "Hardcoded password detected"
+            exit 1
+          fi'''}
+        problem = mirror.exemption_problem({"reason": "r"}, [(step, "Scan for Secrets")])
+        self.assertIsNotNone(problem)
+        self.assertIn("test_gap", problem)
+
+    def test_exempting_scan_for_secrets_without_test_gap_cannot_hide_a_planted_secret(self):
+        """R3-1: exact exemption of a secret scan without test_gap used to be CI_MIRROR_PASS."""
+        root, head, _ = _repo(
+            {"agent-pr-checks.yml": SecretScanScopeTests.SCAN},
+            extra_files={"src/leak.ts":
+                         'export const password = "fixture-not-a-real-secret";\n'},
+        )
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "agent-pr-checks.yml", "job": "security-scan",
+                        "step": "Scan for Secrets",
+                        "reason": "local tree differs from GitHub checkout"}]}))
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == "Scan for Secrets"]
+        self.assertEqual(scan[0]["status"], "FAIL", scan)
+        self.assertIn("test_gap", scan[0]["detail"])
+        self.assertEqual(r["verdict"], "FAIL")
+
+    def test_exempting_scan_for_secrets_with_test_gap_is_counted_not_a_silent_skip(self):
+        root, head, _ = _repo(
+            {"agent-pr-checks.yml": SecretScanScopeTests.SCAN},
+            extra_files={"src/leak.ts":
+                         'export const password = "fixture-not-a-real-secret";\n'},
+        )
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "agent-pr-checks.yml", "job": "security-scan",
+                        "step": "Scan for Secrets",
+                        "reason": "declared secret-scan gap", "test_gap": True}]}))
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == "Scan for Secrets"]
+        self.assertEqual(scan[0]["status"], "SKIP-test-gap", scan)
+        self.assertGreaterEqual(r["test_gaps"], 1)
+        self.assertEqual(r["verdict"], "PASS")
+
 
 class InvariantFailingStepTests(unittest.TestCase):
     """A real failing applicable CI step still FAILs after the repairs."""

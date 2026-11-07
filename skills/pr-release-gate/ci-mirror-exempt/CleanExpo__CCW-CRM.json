@@ -17,7 +17,8 @@
       "workflow": "agent-pr-checks.yml",
       "job": "security-scan",
       "step": "Scan for Secrets",
-      "reason": "Runs grep -r over the working tree. On GitHub it runs straight after checkout with no npm install; locally the worktree holds node_modules, whose @types/node docs contain sample 'password = ' strings. Checked 2026-09-21: the same two patterns over git-tracked files only (git grep) return no match, with a positive control that git grep finds 'password' in tracked .ts files."
+      "reason": "Runs grep -r over the working tree. On GitHub it runs straight after checkout with no npm install; locally the worktree holds node_modules, whose @types/node docs contain sample 'password = ' strings. Checked 2026-09-21: the same two patterns over git-tracked files only (git grep) return no match, with a positive control that git grep finds 'password' in tracked .ts files.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
@@ -29,7 +30,8 @@
       "workflow": "gitleaks.yml",
       "job": "gitleaks",
       "step": "gitleaks",
-      "reason": "Third-party gitleaks/gitleaks-action cannot run locally. The repo's own scripts/ci/scan-secrets.js runs in the definition of done."
+      "reason": "Third-party gitleaks/gitleaks-action cannot run locally. The repo's own scripts/ci/scan-secrets.js runs in the definition of done.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",

@@ -1294,12 +1294,28 @@ def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | No
 # `"test_gap": true` -- and every such gap is counted in the verdict line.
 TEST_STEP = re.compile(r"\b(?:test|tests|jest|vitest|pytest|playwright|mocha|tsc|type-?check"
                        r"|lint|eslint|ruff|e2e)\b", re.IGNORECASE)
-# Kind C: a security / dependency scan is a check, same as a test suite. Exempting
-# one without `"test_gap": true` was a silent hole (CARSI Snyk / Dependency Review /
-# Trivy). Reporting-only "Upload Trivy …" steps are not the scan.
+# Kind C: a security / dependency / secret scan is a check, same as a test suite.
+# Exempting one without `"test_gap": true` was a silent hole (CARSI Snyk /
+# Dependency Review / Trivy, then R3-1: gitleaks / Scan for Secrets / recursive
+# secret-scan grep). The classifier is the class of scans, not a brand list.
+# Reporting-only "Upload Trivy …" steps are not the scan.
 SECURITY_STEP = re.compile(
     r"(?:snyk(?:/[\w.-]+)?|dependency[\s-]review(?:-action)?|"
-    r"(?:aquasecurity/)?trivy(?:-action)?|trivy vulnerability)",
+    r"(?:aquasecurity/)?trivy(?:-action)?|trivy vulnerability|"
+    r"gitleaks(?:[/\-][\w.-]+)?|"
+    r"trufflehog|detect-secrets|"
+    r"scan(?:\s+git\s+history)?\s+for\s+secrets|"
+    r"secrets?[\s-]+scan|secret-scan)",
+    re.IGNORECASE)
+# Recursive grep of password/secret/api-key shapes is the same check even when
+# the step is unnamed ("Check working tree"). Non-secret greps (TODO, …) are not.
+SECRET_GREP = re.compile(
+    r"\bgrep\b[\s\S]{0,800}"
+    r"(?:^|\s)-(?:[A-Za-z]*[rR][A-Za-z]*|-recursive|-dereference-recursive)\b"
+    r"[\s\S]{0,800}(?:password|secret|api[_-]?key)"
+    r"|"
+    r"(?:password|secret|api[_-]?key)[\s\S]{0,800}\bgrep\b[\s\S]{0,800}"
+    r"(?:^|\s)-(?:[A-Za-z]*[rR][A-Za-z]*|-recursive|-dereference-recursive)\b",
     re.IGNORECASE)
 
 
@@ -1308,11 +1324,11 @@ def runs_tests(step: dict, name: str) -> bool:
 
 
 def runs_security_checks(step: dict, name: str) -> bool:
-    """True when this step is a security/dependency scan GitHub would still run."""
+    """True when this step is a security/dependency/secret scan GitHub would still run."""
     if re.search(r"\bupload\b", name, re.I):
         return False
     blob = " ".join([name, str(step.get("run") or ""), str(step.get("uses") or "")])
-    return bool(SECURITY_STEP.search(blob))
+    return bool(SECURITY_STEP.search(blob) or SECRET_GREP.search(blob))
 
 
 def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:

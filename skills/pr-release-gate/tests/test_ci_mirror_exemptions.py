@@ -52,6 +52,11 @@ class ExemptionProblemTests(unittest.TestCase):
         self.assertIn("test_gap", mirror.exemption_problem(
             entry, [({"uses": "aquasecurity/trivy-action@0.35.0"},
                      "Run Trivy vulnerability scanner")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "gitleaks/gitleaks-action@v2"}, "gitleaks")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'grep -r "password\s*=\s*[\'\"]" --include="*.ts" .'},
+                     "Scan for Secrets")]))
 
     def test_every_shipped_security_exemption_declares_the_gap(self):
         dummy = {"uses": "", "run": ""}

@@ -17,7 +17,8 @@
       "workflow": "pr-checks.yml",
       "job": "quality",
       "step": "Secrets scan (working tree)",
-      "reason": "Downloads the Linux x64 gitleaks release and verifies it with GNU sha256sum; the binary cannot execute on macOS. KNOWN GAP: secrets in the working tree are only caught by GitHub for this repo until gitleaks is installed locally."
+      "reason": "Downloads the Linux x64 gitleaks release and verifies it with GNU sha256sum; the binary cannot execute on macOS. KNOWN GAP: secrets in the working tree are only caught by GitHub for this repo until gitleaks is installed locally.",
+      "test_gap": true
     },
     {
       "workflow": "p0-1-private-buckets.yml",

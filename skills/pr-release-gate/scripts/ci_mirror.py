@@ -611,14 +611,17 @@ EXECUTED_STATUSES = frozenset({
     "PASS", "FAIL", "SKIP-setup", "SKIP-exempt", "SKIP-test-gap",
     "WARN-runtime", "UNAVAILABLE-host", "REFUSED-DISK", "CRASH",
 })
-# Installed-dependency and VCS trees a GitHub `actions/checkout` workspace does not
-# contain when a scan runs immediately after checkout. Recursive grep of `.` locally
-# otherwise reads sample `password = '...'` strings in node_modules/@types (CARSI
-# GP-689) and reports a secret that GitHub's own step never sees.
+# Installed-dependency and VCS directory *names* a GitHub `actions/checkout`
+# workspace typically lacks. These are candidates only: a committed tree with
+# the same name (vendor/, a tracked dist/) is still scanned. Recursive grep of
+# `.` locally otherwise reads sample `password = '...'` strings in
+# node_modules/@types (CARSI GP-689) and reports a secret GitHub never sees.
+# `.git` is always excluded; it is never first-party source.
 SCAN_EXCLUDE_DIRS = (
     "node_modules", ".git", ".venv", "venv", "dist", "build", ".next",
     "coverage", "vendor", "__pycache__", ".tox", ".mypy_cache", ".turbo",
 )
+SCAN_ALWAYS_EXCLUDE = frozenset({".git"})
 
 
 def github_base_branch(root: Path, args_base: str) -> str:
@@ -820,13 +823,62 @@ def adapt_gitleaks_fetch(script: str) -> str:
     return rewritten
 
 
-def with_first_party_grep_scope(script: str) -> str:
-    """Stop recursive grep seeing installed dependency trees GitHub's checkout lacks."""
+def tracked_dir_names(root: Path) -> frozenset[str] | None:
+    """Directory names that appear as a path component of any git-tracked file.
+
+    None means the index could not be read: callers must fail closed (scan
+    rather than skip). An empty frozenset means a readable repo with no
+    tracked directories yet.
+    """
+    try:
+        raw = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    if raw.returncode != 0:
+        return None
+    names: set[str] = set()
+    for rel in raw.stdout.split("\0"):
+        if not rel:
+            continue
+        names.update(Path(rel.replace("\\", "/")).parts[:-1])
+    return frozenset(names)
+
+
+def scan_exclude_dirs(root: Path | None) -> tuple[str, ...]:
+    """`--exclude-dir` names for a first-party secret scan of `root`.
+
+    Untracked/installed trees (node_modules, .venv, untracked vendor/, …) are
+    skipped so a local worktree does not fail a scan GitHub would pass.
+    Any directory name that git tracks — including committed `vendor/` — is
+    *not* excluded. If the index cannot be read, only `.git` is excluded:
+    missing a committed secret is worse than a node_modules false positive.
+    """
+    always = tuple(d for d in SCAN_EXCLUDE_DIRS if d in SCAN_ALWAYS_EXCLUDE)
+    if root is None:
+        return always
+    tracked = tracked_dir_names(root)
+    if tracked is None:
+        return always
+    return tuple(
+        d for d in SCAN_EXCLUDE_DIRS
+        if d in SCAN_ALWAYS_EXCLUDE or d not in tracked
+    )
+
+
+def with_first_party_grep_scope(script: str, root: Path | None = None) -> str:
+    """Stop recursive grep seeing installed dependency trees GitHub's checkout lacks.
+
+    Committed trees whose names collide with those installed dirs (vendor/,
+    dist/, …) stay in scope: the wrapper only passes `--exclude-dir` for
+    names that are not git-tracked at `root`.
+    """
     if not re.search(r"\bgrep\b", script):
         return script
     if not re.search(r"(?:^|\s)-(?:[A-Za-z]*[rR][A-Za-z]*|-recursive|-dereference-recursive)\b", script):
         return script
-    flags = " ".join(f"--exclude-dir={d}" for d in SCAN_EXCLUDE_DIRS)
+    flags = " ".join(f"--exclude-dir={d}" for d in scan_exclude_dirs(root))
     return "grep() { command grep " + flags + ' "$@"; }\n' + script
 
 
@@ -856,9 +908,12 @@ class Ctx:
         self.outputs: dict[str, dict[str, str]] = {}
         # needs.<job>.result / needs.<job>.outputs.* from jobs already mirrored.
         self.job_needs: dict[str, dict] = {}
-        # Step names skipped (exempt/test-gap) in the current job; artifact uploads
-        # of files those steps would have written must not FAIL the run.
+        # Step names skipped (exempt/test-gap) in the current job. An empty
+        # if-no-files-found: error upload SKIPs only when the producer of THAT
+        # artifact path is in this list, not because some other step was skipped.
         self.skipped_producers: list[str] = []
+        # (name, step) in order for the current job; maps uploads to producers.
+        self.job_steps: list[tuple[str, dict]] = []
         self.job_failed = False
         # Process groups this job's steps started; reaped when the job ends.
         self.step_groups: list[int] = []
@@ -1537,6 +1592,89 @@ def _artifact_dir(ctx: Ctx, wf_name: str, name: str) -> Path:
     return ctx.artifact_store / re.sub(r"[^A-Za-z0-9._-]+", "_", wf_name) / name
 
 
+# Words that identify a layout or the upload action itself, not WHAT was produced.
+_UPLOAD_STOPWORDS = frozenset({
+    "test", "tests", "with", "the", "and", "for", "run", "step", "job",
+    "upload", "artifact", "summary", "report", "file", "files", "json",
+    "xml", "html", "txt", "from", "this", "that", "into", "using",
+    "name", "path", "output", "outputs", "action", "actions",
+    "src", "lib", "app", "apps", "pkg", "packages", "out", "tmp", "temp",
+})
+
+
+def _upload_words(text: str) -> set[str]:
+    return {w for w in re.split(r"[^a-z0-9]+", text.lower())
+            if len(w) >= 4 and w not in _UPLOAD_STOPWORDS}
+
+
+def upload_path_identity(patterns: list[str]) -> set[str]:
+    """Tokens that identify the artifact contents, not the repo layout.
+
+    `apps/web/coverage/coverage-summary.json` → {coverage}. Layout prefixes
+    (`apps`, `web`) and the upload action's own words are ignored so an
+    unrelated skipped "Install web deps" cannot hide a missing coverage file.
+    """
+    ident: set[str] = set()
+    for pat in patterns:
+        p = Path(str(pat).replace("\\", "/"))
+        ident |= _upload_words(p.name)
+        parent = p.parent.name
+        if parent and parent not in {".", ".."}:
+            ident |= _upload_words(parent)
+    return ident
+
+
+def step_writes_upload(step: dict, patterns: list[str]) -> bool:
+    """True when the step's script names an upload path or its basename."""
+    run = str(step.get("run") or "")
+    if not run:
+        return False
+    for pat in patterns:
+        if pat and pat in run:
+            return True
+        base = Path(str(pat).replace("\\", "/")).name
+        if base and len(base) >= 4 and base in run:
+            return True
+    return False
+
+
+def prior_run_steps(ctx: "Ctx", current_step: dict) -> list[tuple[str, dict]]:
+    """Earlier `run:` steps in the current job, stopping at `current_step`."""
+    prior: list[tuple[str, dict]] = []
+    for name, st in getattr(ctx, "job_steps", None) or []:
+        if st is current_step:
+            break
+        if st.get("run"):
+            prior.append((name, st))
+    return prior
+
+
+def producers_for_upload(patterns: list[str],
+                         prior: list[tuple[str, dict]]) -> list[str]:
+    """Names of earlier run steps that produce the upload paths.
+
+    A step is a producer when its script mentions the path (or basename), or
+    when its name shares identity tokens with the path's leaf (e.g. both
+    mention `coverage`). Unrelated skipped steps are not producers.
+    """
+    ident = upload_path_identity(patterns)
+    names: list[str] = []
+    for name, step in prior:
+        if step_writes_upload(step, patterns) or (_upload_words(name) & ident):
+            names.append(name)
+    return names
+
+
+def skipped_producers_for_upload(ctx: "Ctx", current_step: dict,
+                                 patterns: list[str]) -> tuple[list[str], list[str]]:
+    """(skipped producers of this upload, producers that actually ran)."""
+    producers = producers_for_upload(patterns, prior_run_steps(ctx, current_step))
+    skipped = set(getattr(ctx, "skipped_producers", None) or [])
+    skipped_for_this = [p for p in producers if p in skipped]
+    ran_for_this = [p for p in producers if p not in skipped]
+    return skipped_for_this, ran_for_this
+
+
 def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tuple[str, str]:
     """actions/upload-artifact and download-artifact, on this machine.
 
@@ -1594,10 +1732,13 @@ def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tup
     if not files:
         msg = f"upload-artifact {w.get('name', 'artifact')!r}: no files found for {patterns}"
         policy = w.get("if-no-files-found", "warn")
-        skipped = getattr(ctx, "skipped_producers", None) or []
-        if skipped:
+        skipped_for_this, ran_for_this = skipped_producers_for_upload(ctx, step, patterns)
+        # SKIP only when THIS artifact's producer was skipped and no producer
+        # of this path ran. An unrelated exemption must not hide a real empty
+        # upload (coverage ran, wrote nothing).
+        if skipped_for_this and not ran_for_this:
             return ("SKIP-filter",
-                    f"{msg}; producing step(s) were not run locally: {skipped}")
+                    f"{msg}; producing step(s) were not run locally: {skipped_for_this}")
         if policy == "error":
             raise Unrunnable(msg)
         return ("PASS", msg) if policy == "ignore" else ("WARN-runtime", msg)
@@ -1714,7 +1855,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     shell = step_shell(step, job, wf)
     pwsh = shell in ("pwsh", "powershell")
     if not pwsh and shell != "python":
-        script = with_first_party_grep_scope(adapt_gitleaks_fetch(script))
+        script = with_first_party_grep_scope(adapt_gitleaks_fetch(script), root)
     if pwsh:
         # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
         script = ("$ErrorActionPreference = 'stop'\n" + script +
@@ -1908,6 +2049,7 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     ctx.port_map = {}
     ctx.outputs = {}
     ctx.skipped_producers = []
+    ctx.job_steps = []
     try:
         _run_job_body(wf_name, wf, job_id, job, root, ctx, exempts, results, record)
     finally:
@@ -2212,6 +2354,7 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
     ctx.job_failed = False
     ctx.python_venv = None
+    ctx.job_steps = [(step_name(s, i), s) for i, s in enumerate(job.get("steps") or [])]
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
             ctx.job_failed = True

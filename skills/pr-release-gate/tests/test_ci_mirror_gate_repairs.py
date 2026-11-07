@@ -172,6 +172,67 @@ jobs:
         self.assertEqual(scan[0]["status"], "FAIL", scan)
         self.assertEqual(r["verdict"], "FAIL")
 
+    def test_a_tracked_vendor_password_still_fails_the_scan(self):
+        """P1: committed vendor/ must be scanned; --exclude-dir=vendor hid it."""
+        root, head, _ = _repo(
+            {"agent-pr-checks.yml": self.SCAN},
+            extra_files={"vendor/secret.ts":
+                         'export const password = "fixture-not-a-real-secret";\n'},
+        )
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == "Scan for Secrets"]
+        self.assertEqual(scan[0]["status"], "FAIL", scan)
+        self.assertEqual(r["verdict"], "FAIL")
+
+    def test_untracked_vendor_sample_password_does_not_fail_the_scan(self):
+        """Untracked vendor/ is an installed tree; excluding it is still correct."""
+        root, head, _ = _repo(
+            {"agent-pr-checks.yml": self.SCAN},
+            extra_files={"src/ok.ts": "export const n = 1;\n"},
+        )
+        (root / ".gitignore").write_text("vendor/\n")
+        _git(str(root), "add", ".gitignore")
+        _git(str(root), "commit", "-qm", "ignore")
+        (root / "vendor").mkdir()
+        (root / "vendor/secret.ts").write_text(
+            "export const password = 'not-from-this-repo';\n")
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == "Scan for Secrets"]
+        self.assertEqual(scan[0]["status"], "PASS", scan)
+        self.assertEqual(r["verdict"], "PASS")
+
+    def test_wrapper_grep_still_detects_tracked_vendor_password(self):
+        """Codex reproduction: unwrapped grep finds it; the wrapper must too."""
+        root, _, _ = _repo(
+            {"noop.yml": "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n"
+                         "    steps:\n      - name: ok\n        run: 'true'\n"},
+            extra_files={"vendor/secret.ts":
+                         'export const password = "fixture-not-a-real-secret";\n'},
+        )
+        script = r'''grep -r "password\s*=\s*['\"]" --include="*.ts" .'''
+        unwrapped = subprocess.run(["bash", "-c", script], cwd=root,
+                                   capture_output=True, text=True)
+        self.assertEqual(unwrapped.returncode, 0, unwrapped.stderr)
+        wrapped_script = mirror.with_first_party_grep_scope(script, root)
+        self.assertNotIn("--exclude-dir=vendor", wrapped_script)
+        self.assertIn("--exclude-dir=node_modules", wrapped_script)
+        wrapped = subprocess.run(["bash", "-c", wrapped_script], cwd=root,
+                                 capture_output=True, text=True)
+        self.assertEqual(wrapped.returncode, 0, wrapped.stderr)
+
+    def test_scan_exclude_dirs_keeps_tracked_vendor_in_scope(self):
+        root, _, _ = _repo(
+            {"noop.yml": "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n"
+                         "    steps:\n      - name: ok\n        run: 'true'\n"},
+            extra_files={"vendor/secret.ts": "export const n = 1;\n"},
+        )
+        dirs = mirror.scan_exclude_dirs(root)
+        self.assertNotIn("vendor", dirs)
+        self.assertIn("node_modules", dirs)
+        self.assertIn(".git", dirs)
+
 
 class CoverageUploadDependencyTests(unittest.TestCase):
     """B2: Upload coverage summary must not FAIL when its producer was a declared gap."""
@@ -209,6 +270,47 @@ jobs:
         upload = [x for x in r["results"] if x["step"] == "Upload coverage summary"][0]
         self.assertEqual(upload["status"], "FAIL", upload)
         self.assertEqual(r["verdict"], "FAIL")
+
+    def test_unrelated_exemption_does_not_skip_empty_coverage_upload(self):
+        """P1: any skipped step used to SKIP every empty error-upload in the job."""
+        wf = """on: pull_request
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print versions
+        run: "true"
+      - name: Test with coverage
+        run: "true"
+      - name: Upload coverage summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-coverage-summary
+          path: apps/web/coverage/coverage-summary.json
+          if-no-files-found: error
+"""
+        root, head, _ = _repo({"ci.yml": wf})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "web",
+                        "step": "Print versions",
+                        "reason": "host probe, not the coverage producer"}]}))
+        r = _run(root, head)
+        upload = [x for x in r["results"] if x["step"] == "Upload coverage summary"][0]
+        self.assertEqual(upload["status"], "FAIL", upload)
+        self.assertNotEqual(upload["status"], "SKIP-filter", upload)
+        self.assertEqual(r["verdict"], "FAIL")
+        coverage = [x for x in r["results"] if x["step"] == "Test with coverage"][0]
+        self.assertEqual(coverage["status"], "PASS", coverage)
+
+    def test_producers_for_upload_maps_coverage_not_an_unrelated_step(self):
+        patterns = ["apps/web/coverage/coverage-summary.json"]
+        prior = [
+            ("Print versions", {"run": "true"}),
+            ("Test with coverage", {"run": "true"}),
+        ]
+        self.assertEqual(mirror.producers_for_upload(patterns, prior),
+                         ["Test with coverage"])
+        self.assertEqual(mirror.upload_path_identity(patterns), {"coverage"})
 
 
 class ReviewBoardEventTests(unittest.TestCase):

@@ -104,6 +104,35 @@ class UploadInheritsTestGapTests(unittest.TestCase):
                 results = self.run_job(job, ["Test A"])
                 self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
 
+    def test_round3_shapes_a_mention_must_not_excuse(self):
+        """Review of 7f1da655: a file named in a comment, an echo, or by an incidental word was
+        excused. Only a test runner's declared output flag makes a parent now."""
+        (self.root / "apps/web").mkdir(parents=True)
+        web = {"run": {"working-directory": "apps/web"}}
+        cov = "apps/web/coverage/coverage-summary.json"
+        cases = {
+            "comment names coverage": (web, "pnpm lint # coverage report is produced by the build step", cov),
+            "echo names coverage": (web, "echo coverage", cov),
+            "echo of the flag": (web, "echo --coverage", cov),
+            "quoted words": (web, 'echo "skipping coverage locally"', cov),
+            "top folder named by a filter": ({"run": {"working-directory": "apps"}},
+                                             "pnpm --filter web test", "apps/web/dist/app.js"),
+            "top folder named by the word test": (web, "pnpm test", "apps/web/test/results.xml"),
+            "outputFile on a non-runner": (web, "cat --outputFile=r.json", "apps/web/r.json"),
+        }
+        for label, (defaults, run, path) in cases.items():
+            with self.subTest(label):
+                job = {"defaults": defaults,
+                       "steps": [{"name": "Test A", "run": run}, upload("Upload B", path)]}
+                results = self.run_job(job, ["Test A"])
+                self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+
+    def test_declared_outputs_reads_only_runner_flags(self):
+        self.assertEqual(mirror.declared_outputs("pnpm run test --coverage"), [("coverage", True)])
+        self.assertEqual(mirror.declared_outputs("CI=1 npx vitest --outputFile r.json && echo --coverage"),
+                         [("r.json", False)])
+        self.assertEqual(mirror.declared_outputs("pnpm lint # --coverage"), [])
+
     def test_a_present_file_is_still_uploaded(self):
         (self.root / "apps/web/coverage").mkdir(parents=True)
         (self.root / "apps/web/coverage/coverage-summary.json").write_text("{}")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every hook has a register row, and every tool-call blocker writes the shared block log.
+"""Every hook has a register row; every tool-call row names the shared block log.
 
     python3 scripts/check-control-register.py
     python3 scripts/check-control-register.py --settings ~/.claude/settings.json
@@ -9,18 +9,21 @@ Allow-list, not a search for known names: every hook-shaped file under hooks/ (.
 in its "not_hooks" with a reason. A new hook with no row fails, so no control is added
 without its owner, incident, platform replacement and block log being written down.
 
-A row that refuses tool calls and lives in this repo must say "shared" for block_log, and its
-file must call run_logged (hooks/lib/block_log.py). With --settings, every command a host
-registers must name some row's file; an unnamed one is reported (the register is behind that
-host).
+A row that refuses tool calls and lives in this repo must say "shared" for block_log. Whether
+its hook really writes the log is NOT judged here from the source text (review of 7f1da655: a
+run_logged call inside a function nothing calls passed such a check). hooks/lib/test_block_log.py
+reads this register, runs every such row's hook on a refusal and requires one log line naming it;
+a row it has no refusal for fails there. With --settings, every command a host registers must
+name some row's file by its whole file name (not a substring: not_a_real_x.py is not x.py); an
+unnamed one is reported (the register is behind that host).
 
 Exit codes: 0 ok; 1 a finding (each printed).
 """
 from __future__ import annotations
 
 import argparse
-import ast
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -29,22 +32,6 @@ REGISTER = ROOT / "hooks" / "control-register.json"
 FIELDS = ("id", "path", "event", "refuses", "registered_on_pc", "owner", "incident",
           "platform_replacement", "block_log", "status")
 SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ps1", ".psm1"}
-
-
-def calls_run_logged(path: Path) -> bool:
-    """True only for a real call of run_logged in the parsed Python, never a comment, a string
-    or the fallback definition (review of cd4450a2: a comment satisfied a substring search)."""
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-    except (SyntaxError, ValueError):
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            f = node.func
-            if (isinstance(f, ast.Name) and f.id == "run_logged") or (
-                    isinstance(f, ast.Attribute) and f.attr == "run_logged"):
-                return True
-    return False
 
 
 def hook_files(root: Path) -> list[str]:
@@ -84,8 +71,6 @@ def check(root: Path, settings: Path | None = None) -> list[str]:
             elif str(r.get("refuses", "")).startswith("tool-call"):
                 if not str(r.get("block_log", "")).startswith("shared"):
                     problems.append(f"{rid}: refuses tool calls but block_log is not 'shared'")
-                if not calls_run_logged(path):
-                    problems.append(f"{rid}: refuses tool calls but {r['path']} never calls run_logged")
         elif r.get("in_repo") is not False:
             problems.append(f"{rid}: in_repo must be true or false")
     for rel, why in not_hooks.items():
@@ -104,7 +89,10 @@ def check(root: Path, settings: Path | None = None) -> list[str]:
             for g in groups:
                 for h in g.get("hooks", []):
                     cmd = " ".join([str(h.get("command", ""))] + [str(a) for a in h.get("args", [])])
-                    if not any(n and n in cmd for n in names):
+                    # whole file names only: split on spaces and quotes, keep each piece's last
+                    # path part. A path with spaces still ends in the hook's own file name.
+                    words = {re.split(r"[\\/]", w)[-1] for w in re.split(r"[\s\"']+", cmd) if w}
+                    if not any(n and n in words for n in names):
                         problems.append(f"{settings}: {event} runs a program with no row: {cmd[-120:]}")
     return problems
 
@@ -118,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     for p in problems:
         print(p)
     if not problems:
-        print("ok: every hook has a register row; every tool-call blocker writes the block log")
+        print("ok: every hook has a register row; every tool-call row names the shared block log (hooks/lib/test_block_log.py proves each writes it)")
     return 1 if problems else 0
 
 

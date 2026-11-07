@@ -1932,6 +1932,43 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     return left
 
 
+# The only programs whose output flags are trusted, and the only flags. A test-gap step is taken to
+# write a file ONLY through one of these; mentioning the file anywhere else in its run text (a
+# comment, an echo, a word such as `test`) proves nothing. Review of 7f1da655: matching the file's
+# name in the run text excused uploads the step never makes, the same kind as two earlier rounds.
+_TEST_RUNNERS = frozenset({"pnpm", "npm", "npx", "yarn", "bun", "vitest", "jest"})
+
+
+def declared_outputs(run: str) -> list[tuple[str, bool]]:
+    """(path relative to the step's directory, is_directory) for each output a run line declares:
+    `--coverage` declares the folder coverage/; `--outputFile=F` or `--outputFile F` declares F.
+    Only on a command whose program is a test runner above; comments are dropped first."""
+    found: list[tuple[str, bool]] = []
+    for line in run.splitlines():
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+            lex.whitespace_split = True
+            tokens = list(lex)
+        except ValueError:
+            continue
+        segment: list[str] = []
+        for tok in tokens + [";"]:
+            if tok and set(tok) <= set(";&|"):
+                words = [w for w in segment if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w)]
+                if words and re.split(r"[\\/]", words[0])[-1] in _TEST_RUNNERS:
+                    for k, w in enumerate(words):
+                        if w == "--coverage":
+                            found.append(("coverage", True))
+                        elif w.startswith("--outputFile="):
+                            found.append((w.split("=", 1)[1], False))
+                        elif w == "--outputFile" and k + 1 < len(words):
+                            found.append((words[k + 1], False))
+                segment = []
+            else:
+                segment.append(tok)
+    return found
+
+
 def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict, wf: dict,
                     root: Path, ctx: "Ctx") -> str | None:
     """The declared test-gap step(s) whose output an upload's missing files are, or None.
@@ -1939,18 +1976,13 @@ def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict
     UNI-3289 (07/11/2026): `web :: Upload coverage summary` failed because the step that writes
     the coverage file is a declared test gap on that host, and the exemption file already held a
     hand entry for the same case (`spine :: Upload test-evidence report`). One rule instead of a
-    list: a missing upload path belongs to an earlier test-gap step in the same job only when BOTH
-    hold: the path lies inside that step's own working directory (never the workspace root), and
-    that step's run line names the path relative to that directory, or its top folder
-    (`--coverage` names coverage/, `--outputFile=vitest-report.json` names the file). A pattern
-    with a wildcard has no parent. Every pattern must have one; otherwise the upload still fails.
-    Review of cd4450a2: either condition alone excused files a non-gap step should have made (a
-    basename named by a step in another package, any file in a shared directory, `dist/*`)."""
+    list: a missing upload path belongs to an earlier test-gap step in the same job only when that
+    step DECLARES it as an output (declared_outputs: a test runner's --coverage folder or
+    --outputFile file), resolved from that step's own working directory, never the workspace root.
+    A pattern with a wildcard has no parent. Every pattern must have one; otherwise the upload still
+    fails. Reviews of cd4450a2 and 7f1da655 found that matching names in the run text excused files
+    a non-gap step should have made; the allow-list replaces that matching."""
     top = root.resolve()
-
-    def names(run: str, word: str) -> bool:
-        return re.search(r"(?<![\w./])" + re.escape(word) + r"(?![\w./-])", run) is not None
-
     parents = []
     for pat in patterns:
         if any(c in pat for c in "*?["):
@@ -1958,13 +1990,14 @@ def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict
         target = (root / ctx.sub(pat)).resolve()
         hit = None
         for name, step in gaps:
-            run = str(step.get("run", ""))
+            outputs = declared_outputs(str(step.get("run", "")))
             for d in (d.resolve() for d in step_dirs(step, job, wf, root, ctx)):
-                if d == top or d not in target.parents:
+                if d == top:
                     continue
-                rel = target.relative_to(d).as_posix()
-                if names(run, rel) or ("/" in rel and names(run, rel.split("/", 1)[0])):
-                    hit = name
+                for rel, is_dir in outputs:
+                    out = (d / ctx.sub(rel)).resolve()
+                    if out == target or (is_dir and out in target.parents):
+                        hit = name
         if hit is None:
             return None
         parents.append(hit)

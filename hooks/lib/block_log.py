@@ -20,8 +20,12 @@ and this module captures the payload, runs `main` unchanged, and when the hook r
   blocks groups by rule. scripts/control-block-report.py reads it.
 - digest: sha256 of the whole command (or tool input), so repeats are countable without
   storing the command.
-- head: the first 80 characters with credential-shaped text replaced. Nothing else of the
-  command is stored.
+- head: at most 80 characters that show the command's shape, built from an ALLOW-LIST: shell
+  operators, and words from a fixed public list (command names, git/gh subcommands, SQL verbs,
+  named flags). Every other word is written as `_`. Nothing else of the command is stored.
+  Why an allow-list: two review rounds found credential shapes a redaction pattern missed
+  (a password holding @ or %40, an `Authorization: Basic` value, a cut that split a URL from its
+  @). A secret can reach the head only if it is one of the listed public words.
 - session: the payload's session_id.
 
 Logging never changes a decision: any error here is reported on stderr after the hook has
@@ -50,41 +54,49 @@ LOG_ENV = "CONTROL_BLOCK_LOG"
 DEFAULT_LOG = Path.home() / ".claude" / "logs" / "control-blocks.jsonl"
 HEAD_CHARS = 80
 
-# Credential shapes, replaced by name. The value itself is never written anywhere.
-_SECRETS = [(re.compile(p), name) for p, name in (
-    (r"sk-ant-[0-9A-Za-z\-_]{20,}", "anthropic-key"),
-    (r"\bgh[pousr]_[0-9A-Za-z]{20,}", "github-token"),
-    (r"\bgithub_pat_[0-9A-Za-z_]{20,}", "github-token"),
-    (r"\blin_api_[0-9A-Za-z]{20,}", "linear-key"),
-    (r"\bAKIA[0-9A-Z]{16}\b", "aws-key-id"),
-    (r"\b(?:sk|rk|pk)_(?:live|test)_[0-9A-Za-z]{10,}", "stripe-key"),
-    (r"\bsk-[A-Za-z0-9\-_]{20,}", "api-key"),
-    (r"\bxox[abprs]-[0-9A-Za-z-]{10,}", "slack-token"),
-    (r"\b\d{8,10}:AA[0-9A-Za-z_-]{20,}", "telegram-token"),
-    (r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "jwt"),
-    (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private-key"),
-    (r"(?i)\bbearer\s+[0-9A-Za-z\-._~+/=]{12,}", "bearer-token"),
-    # the user part of a URL: scheme://USER:PASSWORD@host. It runs to the LAST @ before the
-    # host, because a password may itself hold @ (review of cd4450a2: `x@Secret@host` kept
-    # "Secret" when the pattern stopped at the first @).
-    (r"(?<=://)[^/\s]+(?=@[^/\s@]*(?:[/\s?#]|$))", "url-credentials"),
-    # NAME=value where NAME looks secret: TOKEN=..., DB_PASSWORD=..., --password=...
-    (r"(?i)\b[\w-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential)s?"
-     r"(?:\s*[=:]\s*|\s+)(?!\[)('[^']*'|\"[^\"]*\"|[^\s;&|]+)", "named-secret"),
-)]
-# Any long opaque run of letters AND digits is treated as a secret too: the patterns above
-# cannot name every vendor, and a head line is not worth a leak.
-_OPAQUE = re.compile(r"(?<![\w/.-])(?=[\w+/=-]*\d)(?=[\w+/=-]*[A-Za-z])[\w+/=-]{24,}")
+# The only words a head may contain. Public vocabulary, never a value: a secret reaches the head
+# only if it is one of these words. Matched case-insensitively.
+_WORDS = frozenset("""
+git gh push pull fetch commit status log diff add checkout switch branch merge rebase reset show
+clone remote worktree tag stash config origin main master pr create ready view list api auth token
+run workflow issue release hook
+psql pg_dump pg_restore pg_dumpall supabase prisma drizzle-kit mysql sqlite3 db migration migrate
+deploy sql query execute select insert update delete drop alter truncate grant revoke table from
+into where values set
+python python3 py node npm npx pnpm yarn bun bash sh zsh pwsh powershell cmd eval iex
+invoke-expression exec source cd pushd ls cat echo printf tee curl wget ssh scp rm mv cp mkdir find
+grep sed awk xargs env sudo
+""".split())
+# Long flags shown by name; any other long flag is written as --_ .
+_FLAGS = frozenset("""
+--force --force-with-lease --no-verify --set-upstream --draft --base --head --title --body --file
+--command --db-url --linked --local --password --host --user --username --dbname --coverage
+--mirror --all --tags --delete --admin --squash --auto --repo --yes --dry-run
+""".split())
+_OPERATORS = frozenset({"&&", "||", "|", ";", "&", "<", ">"})
+_TOKEN = re.compile(r"&&|\|\||[|;&<>]|[^\s|;&<>]+")
+_QUOTES = "\"'`()$"
 
 
-def redact(text: str) -> str:
-    out = text
-    for rx, name in _SECRETS:
-        if name == "named-secret":
-            out = rx.sub(lambda m: m.group(0)[: m.start(1) - m.start(0)] + f"[{name}]", out)
+def safe_head(command: str) -> str:
+    """The command's shape in at most HEAD_CHARS characters, from the allow-list above only."""
+    out: list[str] = []
+    for tok in _TOKEN.findall(command[:4000]):
+        if tok in _OPERATORS:
+            word = tok
         else:
-            out = rx.sub(f"[{name}]", out)
-    return _OPAQUE.sub("[opaque]", out)
+            bare = tok.strip(_QUOTES)
+            if bare.lower() in _WORDS:
+                word = bare
+            elif bare.startswith("--"):
+                word = bare.split("=", 1)[0] if bare.split("=", 1)[0].lower() in _FLAGS else "--_"
+            elif len(bare) >= 2 and bare[0] == "-" and bare[1].isalpha():
+                word = bare[:2]
+            else:
+                word = "_"
+        if not (word == "_" and out and out[-1] == "_"):
+            out.append(word)
+    return " ".join(out)[:HEAD_CHARS]
 
 
 _PREFIX = re.compile(r"^\s*[\w .:-]{0,40}?\bBLOCKED\b\s*[:-]\s*", re.I)
@@ -129,8 +141,7 @@ def entry(hook: str, payload: object, reason: str, rule: str | None = None,
         "rule": rule or rule_from_reason(reason),
         "tool": str(payload.get("tool_name") or payload.get("tool") or ""),
         "digest": hashlib.sha256(command.encode("utf-8", "replace")).hexdigest(),
-        # Redact before cutting: a cut inside a URL could split it from its own @.
-        "head": redact(command[:20_000])[:HEAD_CHARS],
+        "head": safe_head(command),
         "session": str(payload.get("session_id") or ""),
     }
 

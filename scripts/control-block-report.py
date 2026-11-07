@@ -12,7 +12,7 @@ command. A legacy line with no time cannot be placed in the window: it is counte
 not dropped and not counted as recent.
 
 Output per (hook, rule): blocks, distinct commands (by digest), first and last time, and up to
-two redacted command heads. The weekly read is for a person: sort each rule into "right" (it
+two command heads (shape only: public words, every other word written as _). The weekly read is for a person: sort each rule into "right" (it
 stopped something that should not run) or "wrong" (it refused ordinary work). A rule that is
 mostly wrong is replaced by the platform feature named in hooks/control-register.json, not
 patched with more rules.

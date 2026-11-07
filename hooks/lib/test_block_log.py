@@ -22,16 +22,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import block_log  # noqa: E402
 
 PY = sys.executable
-HOOKS = {
-    "supabase_write_gate": [ROOT / "hooks/PreToolUse/supabase_write_gate.py"],
-    "cloud_secrets_gate": [ROOT / "hooks/PreToolUse/cloud_secrets_gate.py"],
-    "standards_claim_egress_gate": [ROOT / "hooks/PreToolUse/standards_claim_egress_gate.py"],
-    "no_cd_in_bash": [ROOT / "hooks/PreToolUse/no_cd_in_bash.py"],
-    "context_ceiling": [ROOT / "hooks/PreToolUse/context-ceiling.py"],
-    "phone_pretooluse_gate": [ROOT / "hooks/phone/pretooluse_gate.py"],
-    "fence": [ROOT / "fence/pretooluse_fence.py"],
-    "pr_release_gate": [ROOT / "skills/pr-release-gate/scripts/pr_release_gate.py", "hook"],
-}
+# The hooks under test come FROM THE REGISTER: every in-repo row that refuses tool calls. This test,
+# not a reading of the hook's source, is what proves a blocker writes the log (review of 7f1da655: a
+# source check passed a run_logged call that never ran). A new blocker row with no refusal probe
+# below fails here; a blocker whose run_logged never runs writes no line and fails here.
+_REGISTER = json.loads((ROOT / "hooks/control-register.json").read_text(encoding="utf-8"))
+_EXTRA_ARGS = {"pr_release_gate": ["hook"]}
+HOOKS = {r["id"]: [ROOT / r["path"], *_EXTRA_ARGS.get(r["id"], [])] for r in _REGISTER["controls"]
+         if str(r.get("refuses", "")).startswith("tool-call") and r.get("in_repo") is True}
 FAKE_PASSWORD = "Q" * 6 + "7" * 6 + "Z" * 6
 
 
@@ -89,7 +87,9 @@ class EveryWiredHookLogsItsRefusals(Box):
             return bash("ls")
         if name == "pr_release_gate":
             return bash("git push origin HEAD")
-        return "not json"  # standards_claim_egress_gate and the phone gate fail closed on it
+        if name in ("standards_claim_egress_gate", "phone_pretooluse_gate"):
+            return "not json"  # both fail closed on it
+        self.fail(f"register row {name!r} refuses tool calls but this test has no refusal probe for it")
 
     def test_one_line_per_refusal_naming_the_hook(self):
         for name in HOOKS:
@@ -155,57 +155,59 @@ class WhatTheLineHolds(Box):
         self.assertLessEqual(len(line["head"]), 80)
         self.assertEqual(line["digest"], hashlib.sha256(command.encode()).hexdigest())
 
-    def test_an_unreadable_payload_keeps_its_own_text(self):
+    def test_an_unreadable_payload_is_logged_by_its_own_digest(self):
         rc, _ = self.run_hook("pr_release_gate", "not json at all")
         self.assertEqual(rc, 2)
         (line,) = self.lines()
-        self.assertEqual(line["head"], "not json at all")
+        self.assertEqual(line["head"], "_")
         self.assertEqual(line["digest"], hashlib.sha256(b"not json at all").hexdigest())
 
 
-class Redaction(unittest.TestCase):
-    def test_credential_shapes_are_replaced(self):
-        pieces = {
-            "github-token": "gh" + "p_" + "X" * 36,
-            "stripe-key": "sk" + "_live_" + "0" * 24,
-            "aws-key-id": "AK" + "IA" + "X" * 16,
-            "jwt": "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + "." + "c" * 24,
+class HeadIsBuiltFromAnAllowList(unittest.TestCase):
+    """Two review rounds found secret shapes a redaction pattern missed, so the head is no longer
+    redacted: it is built from public words only. These are the shapes that leaked before."""
+
+    def head(self, command):
+        return block_log.entry("t", {"tool_input": {"command": command}}, "r")["head"]
+
+    def test_no_credential_shape_reaches_the_head(self):
+        long_password = "Q" * 150
+        cases = {
+            "github token": "run --flag " + "gh" + "p_" + "X" * 36,
+            "stripe key": "run --flag " + "sk" + "_live_" + "0" * 24,
+            "named secret": f"DB_PASSWORD={FAKE_PASSWORD} ./run",
+            "bearer": f"curl -H 'Authorization: Bearer {FAKE_PASSWORD}' x",
+            "basic auth (review of 7f1da655)": "curl -H 'Authorization: Basic " + "dXNlcjpw" + "YXNz' x",
+            "url password": f"psql postgres://agent:{FAKE_PASSWORD}@h/db",
+            "url password holding @": f"psql postgresql://postgres:x@{FAKE_PASSWORD}@db.example.test/app",
+            "url password, %40 (review of 7f1da655)": f"psql postgresql://agent:{FAKE_PASSWORD}%40db.example.test/app",
+            "url with no @": f"psql postgresql://agent:{FAKE_PASSWORD}",
+            "@ after 20000 chars (review of 7f1da655)":
+                f"psql postgresql://postgres:{long_password}{'x' * 20000}@db.example.test/app",
+            "short flag with value": f"mysql -p{FAKE_PASSWORD} -h h",
+            "long flag with value": f"psql --password={FAKE_PASSWORD}",
         }
-        for name, value in pieces.items():
+        for name, command in cases.items():
             with self.subTest(shape=name):
-                out = block_log.redact(f"run --flag {value} now")
-                self.assertNotIn(value, out)
-        for text, secret in ((f"DB_PASSWORD={FAKE_PASSWORD} ./run", FAKE_PASSWORD),
-                             (f"curl -H 'Authorization: Bearer {FAKE_PASSWORD}' x", FAKE_PASSWORD),
-                             (f"postgres://agent:{FAKE_PASSWORD}@h/db", FAKE_PASSWORD),
-                             ("--token " + "a1" * 16, "a1" * 16)):
-            with self.subTest(text=text[:12]):
-                self.assertNotIn(secret, block_log.redact(text))
+                h = self.head(command)
+                for piece in (FAKE_PASSWORD[:6], FAKE_PASSWORD[6:12], FAKE_PASSWORD[12:], "QQQQ",
+                              "XXXX", "0000", "dXNl", "YXNz"):
+                    self.assertNotIn(piece, h)
 
-    def test_a_url_password_holding_at_signs_is_removed_whole(self):
-        """Review of cd4450a2: the old pattern stopped at the first @ and kept the rest."""
-        word = FAKE_PASSWORD
-        for text in (f"psql postgresql://postgres:x@{word}@db.example.test/app",
-                     f"psql postgresql://postgres:{word[:6]}@{word[6:]}@db.example.test/app",
-                     f"psql postgresql://u@{word}@db.example.test:5432"):
-            with self.subTest(text=text[:30]):
-                out = block_log.redact(text)
-                self.assertNotIn(word, out)
-                self.assertNotIn(word[6:], out)
-                self.assertIn("db.example.test", out)
+    def test_only_listed_words_operators_flags_and_blanks_appear(self):
+        allowed = {w.lower() for w in block_log._WORDS} | {f.lower() for f in block_log._FLAGS}
+        allowed |= set(block_log._OPERATORS) | {"_", "--_"}
+        command = (f"cd /x && PGPASSWORD={FAKE_PASSWORD} psql 'postgres://u:{FAKE_PASSWORD}@h/db' "
+                   "-c \"drop table audit_rows\" | tee out.txt; gh pr create --draft --body-file b.md")
+        for word in self.head(command).split():
+            ok = word.lower() in allowed or (len(word) == 2 and word[0] == "-" and word[1].isalpha())
+            self.assertTrue(ok, word)
 
-    def test_a_url_cut_at_the_head_limit_leaks_nothing(self):
-        """A cut made before redaction can drop the URL's @, so the pattern never matches and
-        the start of a long password stays in the head (cd4450a2 cut at 160 characters first)."""
-        long_password = "Q" * 150  # letters only, so the opaque-run rule cannot hide a leak
-        url = f"postgresql://postgres:{long_password}@db.example.test/app"
-        for pad in range(0, 60):
-            line = block_log.entry("t", {"tool_input": {"command": "x" * pad + " " + url}}, "r")
-            self.assertNotIn("QQQQ", line["head"], pad)
-
-    def test_ordinary_text_is_kept(self):
-        text = "git push origin fix/grill18-hook-scope && ls -la apps/web"
-        self.assertEqual(block_log.redact(text), text)
+    def test_the_head_still_shows_the_command_shape(self):
+        self.assertEqual(self.head("git push origin fix/grill18-hook-scope && ls -la apps/web"),
+                         "git push origin _ && ls -l _")
+        self.assertEqual(self.head('psql "$URL" -c "delete from audit_rows where id > 0"'),
+                         "psql _ -c delete from _ where _ > _")
 
 
 class RuleIds(unittest.TestCase):

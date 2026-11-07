@@ -46,18 +46,6 @@ class RegisterCheck(unittest.TestCase):
         self.save()
         self.assertTrue(any("owner" in p for p in ccr.check(self.root)))
 
-    def test_a_tool_blocker_that_does_not_log_fails(self):
-        p = self.root / "hooks/PreToolUse/no_cd_in_bash.py"
-        p.write_text(p.read_text(encoding="utf-8").replace("run_logged(", "run_unlogged("), encoding="utf-8")
-        self.assertTrue(any("never calls run_logged" in x for x in ccr.check(self.root)))
-
-    def test_a_comment_or_the_fallback_definition_is_not_a_call(self):
-        """Review of cd4450a2: a comment naming run_logged( satisfied the substring check."""
-        p = self.root / "hooks/PreToolUse/no_cd_in_bash.py"
-        text = p.read_text(encoding="utf-8").replace("run_logged(\"no_cd_in_bash\", main)", "main()")
-        p.write_text(text + "\n# run_logged(\"no_cd_in_bash\", main)\n", encoding="utf-8")
-        self.assertTrue(any("never calls run_logged" in x for x in ccr.check(self.root)))
-
     def test_an_in_repo_file_cannot_hide_behind_in_repo_false(self):
         row = next(r for r in self.reg["controls"] if r["id"] == "no_cd_in_bash")
         row["in_repo"] = False
@@ -80,6 +68,17 @@ class RegisterCheck(unittest.TestCase):
         found = ccr.check(self.root, settings)
         self.assertEqual(len(found), 1, found)
         self.assertIn("unknown_gate.py", found[0])
+
+    def test_a_host_program_whose_name_only_contains_a_row_name_is_reported(self):
+        """Review of 7f1da655: not_a_real_supabase_write_gate.py matched as a substring."""
+        settings = self.root / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": "python C:/x/not_a_real_supabase_write_gate.py"},
+            {"type": "command", "command": 'python "C:\\Users\\A B\\hooks\\supabase_write_gate.py"'}]}]}}),
+            encoding="utf-8")
+        found = ccr.check(self.root, settings)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("not_a_real_supabase_write_gate.py", found[0])
 
 
 if __name__ == "__main__":

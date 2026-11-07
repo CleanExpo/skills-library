@@ -1016,6 +1016,14 @@ def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
 _OUTPUT_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]*")
 
 
+def plain_path(path) -> bool:
+    """True when `path` is workspace-relative, `/`-separated, with no `.`, `..`, empty segment,
+    backslash, wildcard or expression. The one rule for both a declared `outputs` entry and the
+    upload path it is compared with (review of 2c9e9f3a: the upload side was folded first, so
+    `dist/../coverage/x` matched a declared `coverage`)."""
+    return isinstance(path, str) and all(_OUTPUT_SEGMENT.fullmatch(s) for s in path.split("/"))
+
+
 def outputs_problem(entry: dict) -> str | None:
     """Why this entry's `outputs` cannot be read exactly, or None (also None when it has none).
 
@@ -1032,7 +1040,7 @@ def outputs_problem(entry: dict) -> str | None:
     if not isinstance(outs, list) or not outs:
         return f"`outputs` must be a non-empty list of paths ({where})"
     for o in outs:
-        if not isinstance(o, str) or not all(_OUTPUT_SEGMENT.fullmatch(s) for s in o.split("/")):
+        if not plain_path(o):
             return (f"`outputs` entry {o!r} is not a plain workspace-relative path: use `/`, no "
                     f"leading or trailing `/`, no `.` or `..`, no wildcard or expression ({where})")
     return None
@@ -1982,7 +1990,9 @@ def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], root: Pat
     top = Path(os.path.normpath(root.absolute()))
     parents = []
     for pat in patterns:
-        if any(c in pat for c in "*?["):
+        # Compared as written: a path that is not plain (wildcard, `.`, `..`, empty segment,
+        # backslash, absolute) has no parent, so it is never folded into a declared output.
+        if not plain_path(pat):
             return None
         target = Path(os.path.normpath(top / pat))
         if top not in target.parents:

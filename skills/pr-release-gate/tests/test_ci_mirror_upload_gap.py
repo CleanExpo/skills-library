@@ -118,6 +118,16 @@ class UploadInheritsTestGapTests(unittest.TestCase):
             "wildcard upload": (["apps/web/coverage"], "apps/web/coverage/*.json"),
             "upload outside the workspace": (["apps/web/coverage"], "../apps/web/coverage/x.json"),
             "dot-dot back out of the folder": (["apps/web/coverage"], "apps/web/coverage/../dist/app.js"),
+            # Review round 6 of 2c9e9f3a: the upload path was folded before the compare, so a
+            # spelling that is not the declared path as written still inherited. Paths are now
+            # compared as written: any `.`, `..`, empty or `\` segment gives no parent.
+            "dot-dot into the declared folder": (["apps/web/coverage"],
+                                                 "apps/web/dist/../coverage/coverage-summary.json"),
+            "dot segment": (["apps/web/coverage"], "apps/web/./coverage/coverage-summary.json"),
+            "leading dot segment": (["apps/web/coverage"], "./apps/web/coverage/coverage-summary.json"),
+            "empty segment": (["apps/web/coverage"], "apps/web//coverage/coverage-summary.json"),
+            "backslash separator": (["apps/web/coverage"], "apps\\web\\coverage\\coverage-summary.json"),
+            "absolute path": (["apps/web/coverage"], "/apps/web/coverage/coverage-summary.json"),
         }
         for label, (outputs, path) in cases.items():
             with self.subTest(label):

@@ -17,6 +17,11 @@ a row it has no refusal for fails there. With --settings, every command a host r
 name some row's file by its whole file name (not a substring: not_a_real_x.py is not x.py); an
 unnamed one is reported (the register is behind that host).
 
+NAMED LIMIT K4 (08/11/2026): only files under hooks/ are listed, and a row's `refuses` label is
+trusted. A blocker labelled `refuses: none`, or one outside hooks/ with no row, is not caught.
+The log is a measurement; the fix is a wrapper runner that logs every hook (see the register's
+named_limits).
+
 Exit codes: 0 ok; 1 a finding (each printed).
 """
 from __future__ import annotations

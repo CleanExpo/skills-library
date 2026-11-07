@@ -1937,12 +1937,16 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
 # comment, an echo, a word such as `test`) proves nothing. Review of 7f1da655: matching the file's
 # name in the run text excused uploads the step never makes, the same kind as two earlier rounds.
 _TEST_RUNNERS = frozenset({"pnpm", "npm", "npx", "yarn", "bun", "vitest", "jest"})
+# A run line that changes directory makes the runner's folder unknowable from the text (review of
+# a7ea0f3b: `cd pkg && pnpm test --coverage` was joined to both folders), so it declares nothing.
+_DIR_CHANGERS = frozenset({"cd", "pushd", "popd", "chdir", "set-location", "sl", "push-location"})
 
 
 def declared_outputs(run: str) -> list[tuple[str, bool]]:
     """(path relative to the step's directory, is_directory) for each output a run line declares:
     `--coverage` declares the folder coverage/; `--outputFile=F` or `--outputFile F` declares F.
-    Only on a command whose program is a test runner above; comments are dropped first."""
+    Only on a command whose program is a test runner above; comments are dropped first. A run
+    line that changes directory anywhere declares nothing: the folder is then not known."""
     found: list[tuple[str, bool]] = []
     for line in run.splitlines():
         try:
@@ -1955,6 +1959,8 @@ def declared_outputs(run: str) -> list[tuple[str, bool]]:
         for tok in tokens + [";"]:
             if tok and set(tok) <= set(";&|"):
                 words = [w for w in segment if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w)]
+                if words and words[0].lower() in _DIR_CHANGERS:
+                    return []
                 if words and re.split(r"[\\/]", words[0])[-1] in _TEST_RUNNERS:
                     for k, w in enumerate(words):
                         if w == "--coverage":
@@ -1982,22 +1988,31 @@ def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict
     A pattern with a wildcard has no parent. Every pattern must have one; otherwise the upload still
     fails. Reviews of cd4450a2 and 7f1da655 found that matching names in the run text excused files
     a non-gap step should have made; the allow-list replaces that matching."""
-    top = root.resolve()
+    # Paths are compared as written, never through symlinks, and a symlink anywhere on the upload
+    # path gives no parent (review of a7ea0f3b: coverage -> . made --coverage cover the whole
+    # package). Only the step's own declared working directory counts, never a `cd` target.
+    top = Path(os.path.normpath(root.absolute()))
     parents = []
     for pat in patterns:
         if any(c in pat for c in "*?["):
             return None
-        target = (root / ctx.sub(pat)).resolve()
+        target = Path(os.path.normpath(top / ctx.sub(pat)))
+        if top not in target.parents:
+            return None
+        walk = target
+        while walk != top:
+            if walk.is_symlink():
+                return None
+            walk = walk.parent
         hit = None
         for name, step in gaps:
-            outputs = declared_outputs(str(step.get("run", "")))
-            for d in (d.resolve() for d in step_dirs(step, job, wf, root, ctx)):
-                if d == top:
-                    continue
-                for rel, is_dir in outputs:
-                    out = (d / ctx.sub(rel)).resolve()
-                    if out == target or (is_dir and out in target.parents):
-                        hit = name
+            d = Path(os.path.normpath(top / step_dirs(step, job, wf, root, ctx)[0].relative_to(root)))
+            if d == top:
+                continue
+            for rel, is_dir in declared_outputs(str(step.get("run", ""))):
+                out = Path(os.path.normpath(d / ctx.sub(rel)))
+                if out == target or (is_dir and out in target.parents):
+                    hit = name
         if hit is None:
             return None
         parents.append(hit)

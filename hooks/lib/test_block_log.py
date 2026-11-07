@@ -26,6 +26,7 @@ PY = sys.executable
 # not a reading of the hook's source, is what proves a blocker writes the log (review of 7f1da655: a
 # source check passed a run_logged call that never ran). A new blocker row with no refusal probe
 # below fails here; a blocker whose run_logged never runs writes no line and fails here.
+# NAMED LIMIT K4: a row labelled `refuses: none` is not run here. See hooks/control-register.json.
 _REGISTER = json.loads((ROOT / "hooks/control-register.json").read_text(encoding="utf-8"))
 _EXTRA_ARGS = {"pr_release_gate": ["hook"]}
 HOOKS = {r["id"]: [ROOT / r["path"], *_EXTRA_ARGS.get(r["id"], [])] for r in _REGISTER["controls"]

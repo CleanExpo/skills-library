@@ -127,6 +127,31 @@ class UploadInheritsTestGapTests(unittest.TestCase):
                 results = self.run_job(job, ["Test A"])
                 self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
 
+    def test_round4_an_unknowable_folder_gives_no_parent(self):
+        """Review of a7ea0f3b: a cd joined the coverage folder to every folder the step passed
+        through, and a coverage symlink made the folder reach the whole package."""
+        import os
+        (self.root / "apps/web/pkg").mkdir(parents=True)
+        web = {"run": {"working-directory": "apps/web"}}
+        cases = {
+            "cd before the runner": ("cd pkg && pnpm test --coverage", "apps/web/coverage/coverage-summary.json"),
+            "cd after the runner": ("pnpm test --coverage\ncd pkg", "apps/web/pkg/coverage/coverage-summary.json"),
+            "pushd": ("pushd pkg; pnpm test --coverage", "apps/web/coverage/coverage-summary.json"),
+        }
+        for label, (run, path) in cases.items():
+            with self.subTest(label):
+                job = {"defaults": web, "steps": [{"name": "Test A", "run": run}, upload("Upload B", path)]}
+                results = self.run_job(job, ["Test A"])
+                self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+        try:
+            os.symlink(self.root / "apps/web", self.root / "apps/web/coverage", target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"symlinks unavailable on this host: {exc}")
+        job = {"defaults": web, "steps": [{"name": "Test A", "run": "pnpm test --coverage"},
+                                          upload("Upload B", "apps/web/dist/app.js")]}
+        results = self.run_job(job, ["Test A"])
+        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+
     def test_declared_outputs_reads_only_runner_flags(self):
         self.assertEqual(mirror.declared_outputs("pnpm run test --coverage"), [("coverage", True)])
         self.assertEqual(mirror.declared_outputs("CI=1 npx vitest --outputFile r.json && echo --coverage"),

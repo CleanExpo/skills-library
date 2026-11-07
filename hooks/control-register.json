@@ -582,5 +582,8 @@
     "hooks/selfproof.py": "post-install self-proof tool",
     "hooks/watch_selfproof.py": "scheduled self-proof tool",
     "hooks/Stop/autonomous_arm.py": "operator CLI for 02_autonomous_continue"
-  }
+  },
+  "named_limits": [
+    "NAMED LIMIT K4 (08/11/2026, repeated-finding rule, 3 review rounds): the register and the behaviour test see only what the register declares. A blocker labelled `refuses: none`, or a refusing program outside hooks/ with no row, writes no block line and passes both checks (review of a7ea0f3b findings 3-4). Not tested for again. The block log is a measurement and no decision depends on it, so the cost is an undercount, never a wrong allow. The permanent fix is logging by construction: register every hook through one wrapper runner that logs any exit 2 or JSON deny from outside the hook, so no hook has to call run_logged. That changes every installer; it is a follow-up, not this PR."
+  ]
 }

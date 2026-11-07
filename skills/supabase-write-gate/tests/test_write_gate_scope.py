@@ -279,6 +279,18 @@ class InstallerRegistersEveryMatcher(GateCase):
         self.assertEqual(sorted(self.gate_matchers(twice)),
                          sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
 
+    def test_a_lookalike_file_name_is_not_the_gate(self):
+        """Review of a7ea0f3b: not_a_real_supabase_write_gate.py was taken as installed."""
+        old = {"hooks": {"PreToolUse": [
+            {"matcher": "Bash",
+             "hooks": [{"type": "command", "command": "python C:/x/not_a_real_supabase_write_gate.py"}]},
+        ]}}
+        got = self.install(old)
+        real = [m.get("matcher") for m in got["hooks"]["PreToolUse"]
+                if any(h.get("command", "").replace("\\", "/").rstrip('"').endswith(
+                    "/hooks/PreToolUse/supabase_write_gate.py") for h in m.get("hooks", []))]
+        self.assertEqual(sorted(real), sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+
 
 if __name__ == "__main__":
     unittest.main()

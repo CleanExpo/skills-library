@@ -1,0 +1,232 @@
+"""The database gate acts on database commands only, and the same way for Bash and PowerShell.
+
+Grill 18 (07/11/2026). One resume run hit three refusals of safe, read-only commands
+from this gate, none of which touched a database:
+  * `wsl.exe -e bash -lc '... gh api rate_limit ...'` - "given a command built by substitution"
+  * `wsl.exe -e bash /mnt/c/.../gh-probe.sh`         - "fed a command this gate cannot read"
+and the same command then ran unchecked through the PowerShell tool, because the gate was
+registered on the Bash matcher only. So the gate both over-blocked and had a gap.
+
+The decision: a shell command is checked only when it names a database surface (the
+supabase CLI, a PostgreSQL client, a migration tool, a *.supabase.* host, a postgres URL,
+a database driver), directly or inside a script file it names. Everything else is left to
+Claude Code's own permission system and the auto-mode classifier. Bash and PowerShell
+follow the one rule. The Supabase MCP allow-list is unchanged.
+
+Every block case below must fail on the code before the change only where the change
+fixes something (PowerShell, script bodies), and every pass case reproduces a real refusal.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+GATE = REPO / "hooks" / "PreToolUse" / "supabase_write_gate.py"
+INSTALLER = REPO / "skills" / "supabase-write-gate" / "scripts" / "install_supabase_write_gate.py"
+SHELL_TOOLS = ("Bash", "PowerShell")
+
+# The 07/11 command, byte for byte (orchestrator session 679dbfcf).
+WSL_RATE_LIMIT_LOOP = (
+    "wsl.exe -e bash -lc 'cd ~; for i in 1 2 3 4 5 6 7 8 9 10; do s=$(date +%s.%N); "
+    "if timeout 30 env -i HOME=$HOME PATH=/usr/local/bin:/usr/bin:/bin gh api rate_limit "
+    "-q .resources.core.remaining >/tmp/rl.$i 2>&1; then r=OK; else "
+    "r=\"FAIL($(head -c 120 /tmp/rl.$i))\"; fi; e=$(date +%s.%N); "
+    "printf \"%d %s %.1fs\\n\" $i \"$r\" $(echo \"$e - $s\" | bc); done' 2>&1 "
+    "| tr -d '\\0' | grep -v bogus"
+)
+
+# The 07/11 probe script, byte for byte.
+GH_PROBE = """#!/bin/bash
+# Read-only probe: 10 gh api rate_limit calls from WSL with a clean PATH.
+cd "$HOME" || exit 1
+ok=0
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  s=$(date +%s%N)
+  if timeout 30 env -i HOME="$HOME" PATH=/usr/local/bin:/usr/bin:/bin gh api rate_limit -q .resources.core.remaining >"/tmp/rl.$i" 2>&1; then
+    r=OK; ok=$((ok+1))
+  else
+    r="FAIL: $(head -c 120 "/tmp/rl.$i" | tr '\\n' ' ')"
+  fi
+  e=$(date +%s%N)
+  echo "$i $r $(( (e - s) / 1000000 )) ms"
+done
+echo "TOTAL_OK=$ok/10"
+"""
+
+REMOTE = "db.abcdefghijklmnop.supabase.co"
+
+
+def wsl_path(path: Path) -> str:
+    """How WSL names a Windows file: C:\\x\\y -> /mnt/c/x/y. POSIX paths stay as they are."""
+    text = str(path).replace("\\", "/")
+    if len(text) > 1 and text[1] == ":":
+        return f"/mnt/{text[0].lower()}{text[2:]}"
+    return text
+
+
+class GateCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.env = dict(os.environ, HOME=str(self.dir), USERPROFILE=str(self.dir))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_gate(self, tool: str, tool_input: dict) -> subprocess.CompletedProcess:
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input}
+        return subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload),
+                              capture_output=True, text=True, env=self.env, timeout=60)
+
+    def shell(self, tool: str, command: str) -> subprocess.CompletedProcess:
+        return self.run_gate(tool, {"command": command})
+
+    def script(self, name: str, body: str) -> Path:
+        path = self.dir / name
+        path.write_text(body, encoding="utf-8")
+        return path
+
+
+class DatabaseWritesStayBlocked(GateCase):
+    """A database write is refused through BOTH shell tools."""
+
+    def block_cases(self):
+        deploy_sh = self.script("deploy.sh", "#!/bin/bash\nset -e\nnpx supabase db push\n")
+        deploy_ps1 = self.script("deploy.ps1", "supabase db push --linked\n")
+        drop_sql = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        return [
+            f'psql "postgresql://postgres@{REMOTE}:5432/postgres" -c "DELETE FROM users"',
+            drop_sql,
+            "supabase db push",
+            "npx supabase db reset --linked",
+            "npx prisma migrate deploy",
+            f"curl -X POST https://abcdefghijklmnop.supabase.co/rest/v1/users -d '{{}}'",
+            "curl -X DELETE https://api.supabase.com/v1/projects/abcdefghijklmnop",
+            'psql "$DATABASE_URL" -c "UPDATE users SET admin = true"',
+            f"bash {deploy_sh.as_posix()}",
+            f"wsl.exe -e bash {wsl_path(deploy_sh)}",
+            f"powershell -NoProfile -File {deploy_ps1.as_posix()}",
+            f"pwsh -File \"{deploy_ps1}\"",
+            f"bash -c '{drop_sql}'",
+        ]
+
+    def test_powershell_unquoted_windows_path(self):
+        # PowerShell keeps backslashes; Bash itself would eat them, so this is PowerShell only.
+        ps1 = self.script("deploy.ps1", "supabase db push --linked\n")
+        for command in (f"powershell -NoProfile -File {ps1}", f"& {ps1}"):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell("PowerShell", command).returncode, 2, command)
+
+    def test_writes_blocked_in_bash_and_powershell(self):
+        for tool in SHELL_TOOLS:
+            for command in self.block_cases():
+                with self.subTest(tool=tool, command=command):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+                    self.assertIn("Supabase write gate BLOCKED", result.stderr)
+
+
+class NonDatabaseCommandsPass(GateCase):
+    """Commands that name no database surface are not this gate's business."""
+
+    def pass_cases(self):
+        probe = self.script("gh-probe.sh", GH_PROBE)
+        return [
+            WSL_RATE_LIMIT_LOOP,                                   # 07/11 refusal (a)
+            f'wsl.exe -e bash "{wsl_path(probe)}" 2>&1 | tr -d \'\\0\' | grep -v bogus',  # (b)
+            f"bash {probe.as_posix()}",
+            "git status",
+            'echo "$(date)" && git log --oneline -3',
+            "for i in 1 2 3; do gh api rate_limit -q .rate.remaining; done",
+            "Get-ChildItem -Recurse | Select-Object -First 5",
+            "py -3 donectl.py status",
+            # Undecidable shapes with no database in sight: left to the classifier.
+            'bash -c "$(cat notes.txt)"',
+            "echo hi | bash",
+        ]
+
+    def test_non_database_commands_pass_in_both_tools(self):
+        for tool in SHELL_TOOLS:
+            for command in self.pass_cases():
+                with self.subTest(tool=tool, command=command):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 0, f"REFUSED via {tool}: {command}\n"
+                                                           + result.stderr)
+
+    def test_database_reads_still_pass(self):
+        for tool in SHELL_TOOLS:
+            for command in (
+                "supabase status",
+                'psql -h localhost -c "DROP TABLE scratch"',
+                f'psql -h {REMOTE} -c "SELECT count(*) FROM users"',
+                "curl https://abcdefghijklmnop.supabase.co/rest/v1/users?select=id",
+                "grep -rn psql docs/",
+            ):
+                with self.subTest(tool=tool, command=command):
+                    self.assertEqual(self.shell(tool, command).returncode, 0, command)
+
+
+class McpAllowListUnchanged(GateCase):
+    def test_mcp_behaviour(self):
+        cases = [
+            ("apply_migration", {"project_id": "p", "query": "CREATE TABLE x();"}, 2),
+            ("deploy_edge_function", {"project_id": "p"}, 2),
+            ("obliterate_everything", {"project_id": "p"}, 2),
+            ("execute_sql", {"project_id": "p", "query": "DROP TABLE x;"}, 2),
+            ("execute_sql", {"project_id": "p", "query": "SELECT 1; DROP TABLE x;"}, 2),
+            ("list_tables", {"project_id": "p"}, 0),
+            ("execute_sql", {"project_id": "p", "query": "SELECT count(*) FROM users;"}, 0),
+        ]
+        for bare, tool_input, expected in cases:
+            with self.subTest(tool=bare, tool_input=tool_input):
+                result = self.run_gate(f"mcp__claude_ai_Supabase__{bare}", tool_input)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+    def test_other_tools_untouched(self):
+        self.assertEqual(self.run_gate("Read", {"file_path": "x"}).returncode, 0)
+
+
+class InstallerRegistersEveryMatcher(GateCase):
+    """settings.json is gitignored, so the installer is how a machine gets the matchers."""
+
+    def install(self, settings: dict) -> dict:
+        hook = self.dir / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text("# stand-in\n", encoding="utf-8")
+        path = self.dir / ".claude" / "settings.json"
+        path.write_text(json.dumps(settings), encoding="utf-8")
+        result = subprocess.run([sys.executable, str(INSTALLER)], capture_output=True,
+                                text=True, env=self.env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def gate_matchers(settings: dict) -> list[str]:
+        return [m.get("matcher") for m in settings["hooks"]["PreToolUse"]
+                if any("supabase_write_gate.py" in h.get("command", "") for h in m.get("hooks", []))]
+
+    def test_fresh_install(self):
+        got = self.gate_matchers(self.install({}))
+        self.assertEqual(sorted(got), sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+
+    def test_upgrade_adds_missing_matchers_once(self):
+        old = {"hooks": {"PreToolUse": [
+            {"matcher": "mcp__.*[Ss]upabase.*",
+             "hooks": [{"type": "command", "command": "python3 /x/supabase_write_gate.py"}]},
+            {"matcher": "Bash",
+             "hooks": [{"type": "command", "command": "python3 /x/supabase_write_gate.py"}]},
+        ]}}
+        once = self.install(old)
+        twice = self.install(once)
+        self.assertEqual(sorted(self.gate_matchers(twice)),
+                         sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

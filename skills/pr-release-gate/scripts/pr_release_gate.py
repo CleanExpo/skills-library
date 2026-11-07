@@ -278,7 +278,7 @@ GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exe
 # as data. It is deliberately narrow and returns the command with only the proven-data
 # heredocs removed (so the strict checks see everything else) whenever it cannot prove the
 # single-quoted text is data:
-#   * heredoc bodies only for `cat <<'EOF'` (quoted delimiter, no pipe) and the
+#   * heredoc bodies only for a cat/tee data heredoc (see _data_heredoc) and the
 #     `git commit|tag ... "$(cat <<'EOF' ... EOF )"` idiom; `bash <<'EOF'`, `cat <<EOF | sh`
 #     and python/node heredocs execute their body and stay visible;
 #   * single-quoted strings only, never double-quoted ones (those expand `$(`);
@@ -287,9 +287,65 @@ GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exe
 #     unterminated quote is present.
 # This only feeds the multiline and substitution checks; is_push_invocation and every other
 # check still read the raw command.
-_CAT_HEREDOC = re.compile(
-    r"""^\s*cat(?:\s+(?:>>?\s*)?[\w./~+-]+)*\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)"""
-    r"""\s*(?:>>?\s*[\w./~+-]+\s*)?$""")
+#
+# A DATA HEREDOC IS RECOGNISED BY ITS STRUCTURE, NOT BY A LINE SHAPE (grill 18, 07/11/2026).
+# The 30/10 fix matched one whole-line shape, `^cat [plain-path] <<'EOF'`. A note written as
+# `G="C:/a b/n.md"; cat >> "$G" <<'EOF'` fell outside it twice over (an assignment before
+# `cat`, a quoted target), so its body stayed visible and prose quoting `gh` beside `$(` was
+# refused as a hidden release. Listing more shapes would repeat the defect. The rule now
+# states WHY a body is data: the delimiter is quoted (the shell expands nothing in it), the
+# command receiving it is cat or tee (neither executes its input), and every other word of
+# that command and of the rest of the line is a file name or redirection that cannot run
+# anything (no substitution, no pipe, no separator). Text before that command on the same
+# line stays visible to every check.
+_HEREDOC_OP = re.compile(r"""<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)""")
+_HEREDOC_DATA_OWNERS = {"cat", "tee"}
+# A word that only names a file or a redirection: plain characters, $NAME / ${NAME}, a
+# single-quoted string, or a double-quoted string holding no `$(` or backtick.
+_FILE_WORD = re.compile(
+    r"""(?:>>?|[\w./~+:@%=,\\-]+|\$\w+|\$\{\w+\}|'[^']*'|"(?:[^"\\`$]|\\.|\$(?![(]))*")+""")
+
+
+def _only_file_words(text: str) -> bool:
+    return all(_FILE_WORD.fullmatch(word) for word in _quoted_words(text))
+
+
+def _quoted_words(text: str) -> list[str]:
+    """Split on spaces outside quotes, keeping the quotes. Unbalanced quotes -> one bad word."""
+    words, buf, quote = [], "", None
+    for ch in text:
+        if quote:
+            buf += ch
+            quote = None if ch == quote else quote
+        elif ch in "'\"":
+            buf, quote = buf + ch, ch
+        elif ch in " \t":
+            if buf:
+                words.append(buf)
+            buf = ""
+        else:
+            buf += ch
+    if buf or quote:
+        words.append(buf + ("\0" if quote else ""))
+    return words
+
+
+def _data_heredoc(line: str) -> dict | None:
+    """{'dash', 'd'} when this line opens a heredoc whose body is pure data, else None."""
+    op = _HEREDOC_OP.search(line)
+    if not op or _HEREDOC_OP.search(line, op.end()):
+        return None
+    # An open quote before `<<` means the `<<` is inside a string, there is no heredoc, and
+    # a `$(...)` on the following lines would run. Unbalanced -> not data.
+    if any("\0" in w for w in _quoted_words(line[:op.start()])):
+        return None
+    owner = RAW_SEGMENT_SPLIT.split(line[:op.start()])[-1]
+    words = _quoted_words(owner)
+    if not words or words[0] not in _HEREDOC_DATA_OWNERS:
+        return None
+    if not _only_file_words(" ".join(words[1:])) or not _only_file_words(line[op.end():]):
+        return None
+    return {"dash": op["dash"], "d": op["d"]}
 _COMMIT_HEREDOC = re.compile(
     r"""^(?P<pre>(?:\s*git\s+[^;&|`$()<>\n"']*&&)*\s*git\s+(?:-C\s+\S+\s+)?(?:commit|tag)\b"""
     r"""[^|;&`$()<>\n]*?)"\$\(\s*cat\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)\s*$""")
@@ -413,7 +469,7 @@ def _strip_data_heredocs(command: str) -> str:
     while i < len(lines):
         line = lines[i]
         before = "\n".join(out)
-        plain = _CAT_HEREDOC.match(line)
+        plain = _data_heredoc(line)
         commit = None if plain else _COMMIT_HEREDOC.match(line)
         match = plain or commit
         if (
@@ -441,6 +497,14 @@ def _strip_data_heredocs(command: str) -> str:
     return "\n".join(out)
 
 
+def data_heredocs_removed(command: str) -> str:
+    """The command with only proven-data heredoc bodies blanked; unchanged if names are redefined."""
+    if _REDEFINES.search(command):
+        return command
+    reduced = _strip_data_heredocs(command)
+    return command if _REDEFINES.search(reduced) else reduced
+
+
 def inert_text_removed(command: str) -> str:
     if _REDEFINES.search(_strip_data_heredocs(command)):
         return command
@@ -465,8 +529,49 @@ def substitution_near_git(command: str) -> bool:
     """
     return any(
         GIT_OR_GH.search(segment) and SHELL_SUBSTITUTION.search(segment)
+        and not mention_only(segment, command)
         for segment in RAW_SEGMENT_SPLIT.split(inert_text_removed(command))
     )
+
+
+# MENTION, NOT INVOCATION (grill 18, 07/11/2026). The two raw-text refusals (substitution,
+# multiline) fired on any segment whose TEXT held git, gh or push, so `echo "run $(date) then
+# git status"` was refused like `git p$(echo u)sh`. A segment run by a command that only
+# prints, reads or searches its arguments cannot release, whatever words those arguments
+# hold -- unless a substitution somewhere in the command RUNS git or gh, or the command
+# redefines names. One predicate, called by both refusals, so they cannot drift apart.
+# Positive list: a command not named here is not proven to be a mention.
+_MENTION_COMMANDS = {
+    "echo", "printf", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc", "ls", "cat",
+    "jq", "cut", "sort", "uniq", "tr", "test", "[", "touch", "mkdir", "diff", "cd", "true",
+}
+_LEADING_WORD = re.compile(
+    r"""\s*(?:\w+=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*(?P<w>[^\s;&|()<>]+)""")
+
+
+def _substitution_bodies(command: str) -> list[str]:
+    """Every `$(...)`, `<(...)`, `>(...)` and backtick body, nested ones included."""
+    bodies: list[str] = []
+    for start in [m.start() for m in re.finditer(r"[$<>]\(", command)]:
+        depth, i = 0, start + 1
+        while i < len(command):
+            depth += {"(": 1, ")": -1}.get(command[i], 0)
+            if depth == 0:
+                break
+            i += 1
+        bodies.append(command[start + 2:i])
+    bodies += re.findall(r"`([^`]*)`?", command)
+    return bodies
+
+
+def mention_only(segment: str, command: str) -> bool:
+    """True when this raw segment can only print, read or search text naming git/gh/push."""
+    if _REDEFINES.search(command):
+        return False
+    if any(GIT_OR_GH.search(body) for body in _substitution_bodies(command)):
+        return False
+    lead = _LEADING_WORD.match(segment)
+    return bool(lead) and lead["w"] in _MENTION_COMMANDS
 
 
 def git_subcommand(tokens: list[str]) -> str | None:
@@ -2141,14 +2246,19 @@ def hook() -> int:
         sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
         return 2
     visible = inert_text_removed(command)
-    if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
+    if ("\n" in visible or "\r" in visible) and any(
+            RELEASE_INTENT.search(segment) and not mention_only(segment, command)
+            for segment in RAW_SEGMENT_SPLIT.split(visible)):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
         return 2
     if substitution_near_git(command):
         sys.stderr.write("PR release gate BLOCKED: shell substitution around Git/PR commands is forbidden\n")
         return 2
     typed_command, command = command, normalised_command(command)
-    visible = inert_text_removed(command)
+    # normalised_command flattens newlines, so heredoc structure must be read BEFORE it: the
+    # release decision below sees the command with proven-data heredoc bodies removed.
+    release_view = normalised_command(data_heredocs_removed(typed_command))
+    visible = inert_text_removed(release_view)
     git_run, deq = invokes(command, "git"), dequoted_text(command)
     if git_run and (NO_VERIFY.search(command) or NO_VERIFY.search(deq)):
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
@@ -2159,6 +2269,11 @@ def hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
+    # Segments that only print, read or search (mention_only) are left out: `grep "gh pr" f`
+    # names a PR action without running one (grill 18). Kept whole when none is a mention.
+    segments = RAW_SEGMENT_SPLIT.split(visible)
+    if any(mention_only(segment, command) for segment in segments):
+        visible = "\n".join(s for s in segments if not mention_only(s, command))
     gh_actions = literal_gh_pr_actions(visible)
     if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
         not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
@@ -2172,7 +2287,9 @@ def hook() -> int:
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
-    is_push = is_push_invocation(command)
+    # A data heredoc's body (see _data_heredoc) is text written to a file. A note that
+    # says "git push" is not a push (grill 18). Everything after this still reads `command`.
+    is_push = is_push_invocation(release_view)
     if not is_push and not has_gh_release:
         return 0
     if has_gh_release and (

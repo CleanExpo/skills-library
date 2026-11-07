@@ -920,6 +920,115 @@ def _split_unquoted_newlines(command: str) -> list[str]:
     return parts
 
 
+# ---------------------------------------------------------------------------------------
+# ONLY DATABASE COMMANDS ARE THIS GATE'S BUSINESS (grill 18, 07/11/2026).
+#
+# The shell half used to judge EVERY Bash command and refuse what it could not read. Its
+# own audit log held 573 blocks, 269 of them "cannot read the command" and 50 "built by
+# substitution" - almost all on commands with no database in them, such as a WSL loop of
+# `gh api rate_limit` calls and a probe script on a /mnt/c path. Meanwhile the same command
+# ran unchecked through the PowerShell tool, because only the Bash matcher was registered.
+# So the gate over-blocked and still had a gap, and each round added a rule.
+#
+# The rule now: a shell command (Bash or PowerShell, one rule) is checked only when it, or
+# a script file it names, NAMES A DATABASE SURFACE - a PostgreSQL client, the supabase CLI
+# or a migration tool, a *.supabase.* or api.supabase.com host, a postgres URL, or a
+# database driver. Such a command gets the full check below, unchanged, including its
+# fail-closed refusals. Everything else is left to Claude Code's own permission system and
+# the auto-mode classifier, which read every command with a model.
+#
+# NAMED LIMIT: a database reached with no surface named anywhere this gate can read - a
+# connection string only in an environment variable passed to an unknown program, or a
+# script it cannot open (a path inside WSL's own filesystem) - is not seen here. That was
+# already true of variables; it is now also true of unreadable scripts. The lock that
+# closes both is a read-only database login, so the database itself refuses the write:
+# see ~/.claude/skills/supabase-write-gate/references/read-only-db-login.md.
+#
+# The surface list is BUILT FROM the client sets this file already keeps, so it cannot
+# drift from what the full check knows how to classify.
+SHELL_TOOLS = frozenset({"Bash", "PowerShell"})
+_SURFACE_WORDS = sorted(SQL_CLIENTS | READ_CLIENTS | frozenset(CLI_READ_SUBCOMMANDS),
+                        key=len, reverse=True)
+DB_SURFACE = re.compile(
+    r"(?<![\w-])(?:" + "|".join(re.escape(w) for w in _SURFACE_WORDS) + r")(?![\w-])"
+    + "|" + DB_URL.pattern + "|" + SUPABASE_REST.pattern + "|" + SUPABASE_MGMT.pattern
+    + "|" + FOREIGN_DB_HINT.pattern,
+    re.IGNORECASE)
+# Files whose contents are commands. Shell-family bodies are classified as shell; the code
+# family is classified as foreign code, the same way an inline -c body is.
+_SHELL_SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh", ".ps1", ".psm1", ".cmd", ".bat")
+_CODE_SCRIPT_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php")
+_SCRIPT_MAX_BYTES = 1_000_000
+_PATH_WORD = re.compile(r"\"([^\"]+)\"|'([^']+)'|([^\s\"';&|<>()]+)")
+
+
+def _resolve_local_path(token: str) -> str | None:
+    """An existing file for this token, trying the spellings other shells use for it.
+
+    git-bash writes C:\\x as /c/x and WSL writes it as /mnt/c/x; Windows Python can open
+    neither. The /mnt form was patched once by hand on this PC (a .bak file records it) and
+    came back, because the fix never reached the repo. One resolver, used everywhere.
+    """
+    token = token.strip().strip("\"'")
+    if not token or token.startswith("-") or len(token) > 1024:
+        return None
+    candidates = [token, os.path.expanduser(token)]
+    for pattern in (r"^/mnt/([A-Za-z])/(.*)$", r"^/([A-Za-z])/(.*)$"):
+        match = re.match(pattern, token)
+        if match:
+            candidates.append(match.group(1).upper() + ":/" + match.group(2))
+    for candidate in candidates:
+        try:
+            if Path(candidate).is_file():
+                return candidate
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _script_kind(path: str) -> str | None:
+    """'shell', 'code' or None. A file with no known suffix counts by its #! line."""
+    lower = path.lower()
+    if lower.endswith(_SHELL_SCRIPT_SUFFIXES):
+        return "shell"
+    if lower.endswith(_CODE_SCRIPT_SUFFIXES):
+        return "code"
+    try:
+        with open(path, "rb") as handle:
+            first = handle.readline(200)
+    except (OSError, ValueError):
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    return "code" if re.search(rb"python|node|ruby|perl|php|deno|bun", first) else "shell"
+
+
+def _read_script(path: str) -> str | None:
+    try:
+        if Path(path).stat().st_size > _SCRIPT_MAX_BYTES:
+            return None
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+
+
+def names_database_surface(command: str, depth: int = 0) -> bool:
+    """True when this command, or a script file it names, names a database surface."""
+    if DB_SURFACE.search(command):
+        return True
+    if depth >= 3:
+        return False
+    for match in _PATH_WORD.finditer(command):
+        word = next(group for group in match.groups() if group is not None)
+        path = _resolve_local_path(word)
+        if not path or not _script_kind(path):
+            continue
+        body = _read_script(path)
+        if body is not None and names_database_surface(body, depth + 1):
+            return True
+    return False
+
+
 def _tokenisable(command: str) -> bool:
     """False when shlex cannot split this command at all.
 
@@ -1052,19 +1161,12 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
                 # there is no readable file to look at is the input genuinely undecidable.
                 # 12/10/2026: git-bash spells drive paths `/c/Users/...` and `~/...`, which
                 # Windows Python cannot open, so an existing script read as "no readable file".
-                def _on_disk(t):
-                    if t.startswith("-"):
-                        return None
-                    m = re.match(r"^/([A-Za-z])/(.*)$", t)
-                    cand = [t, os.path.expanduser(t)]
-                    if m:
-                        cand.append(m.group(1).upper() + ":/" + m.group(2))
-                    return next((c for c in cand if Path(c).is_file()), None)
+                # 07/11/2026: WSL spells them /mnt/c/...; _resolve_local_path owns all three.
                 # Only the FIRST operand is the script; later operands are its arguments.
                 # 15/10/2026: `bash "$R" D:/repo brief.md ...` took brief.md (an argument)
                 # for the script, failed to tokenise its markdown, and blocked a release.
                 first = next((t for t in tokens if not t.startswith("-")), None)
-                script = _on_disk(first) if first is not None else None
+                script = _resolve_local_path(first) if first is not None else None
                 if script is not None and depth < 3:
                     try:
                         body = Path(script).read_text(encoding="utf-8", errors="replace")
@@ -1088,12 +1190,22 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
                 continue
             for payload in payloads:
                 if depth < 3:
-                    nested = bash_reason(payload, depth + 1)
+                    # `powershell -File deploy.ps1` names a FILE, not a command: read it.
+                    # Classifying the path as a command found nothing, so a write inside
+                    # the script was permitted (found by the grill 18 tests).
+                    script = _resolve_local_path(payload)
+                    body = _read_script(script) if script else None
+                    nested = bash_reason(body if body is not None else payload, depth + 1)
                     if nested:
                         return nested
             continue
         # A driver never spells a URL: psycopg2.connect(host='10.1.2.3').
         if name in CODE_INTERPRETERS:
+            first = next((t for t in tokens if not t.startswith("-")), None)
+            script = _resolve_local_path(first) if first and not _inline_sqls(tokens) else None
+            body = _read_script(script) if script else None
+            if body is not None and _foreign_body_writes(body):
+                return f"in {script}: a program reaches a database and contains a write statement"
             for payload in _inline_sqls(tokens):
                 if DECODE_THEN_EXECUTE.search(payload) and EXECUTES.search(payload):
                     return ("an inline program decodes text and then executes it; what "
@@ -1101,6 +1213,19 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
                 if _foreign_body_writes(payload):
                     return ("an inline program reaches a database and contains a write "
                             "statement")
+            continue
+
+        # A script run directly (`./deploy.sh`, `& C:\x\deploy.ps1`) is its contents.
+        direct = _resolve_local_path(seg_tokens[0]) if depth < 3 else None
+        kind = _script_kind(direct) if direct else None
+        if kind:
+            body = _read_script(direct)
+            if body is not None:
+                nested = (bash_reason(body, depth + 1) if kind == "shell" else
+                          ("a program reaches a database and contains a write statement"
+                           if _foreign_body_writes(body) else None))
+                if nested:
+                    return f"in {direct}: {nested}"
             continue
 
         read_set = CLI_READ_SUBCOMMANDS.get(name)
@@ -1138,23 +1263,33 @@ def main() -> int:
     # Bash reaches the same databases as the MCP tools and was never checked.
     # Registered on the Bash matcher in settings.json alongside the MCP one, so a
     # single policy covers both transports and writes one audit trail.
-    if tool == "Bash":
-        command = str((payload.get("tool_input") or {}).get("command", ""))
+    # Registered on the PowerShell matcher too (grill 18): one rule for both shell tools.
+    if tool in SHELL_TOOLS:
+        tool_input = payload.get("tool_input")
+        command = str((tool_input if isinstance(tool_input, dict) else {}).get("command", ""))
         try:
-            reason = bash_reason(command)
+            if not names_database_surface(command):
+                return 0  # no database named: Claude Code's permissions and classifier decide
+            # PowerShell has no backslash escape (its escape is the backtick), so
+            # `-File C:\x\deploy.ps1` names a real path. The POSIX lexer below would eat
+            # those backslashes; doubling them first keeps every path intact.
+            reason = bash_reason(command.replace("\\", "\\\\") if tool == "PowerShell"
+                                 else command)
         except Exception as exc:  # noqa: BLE001
             # Deliberately NOT the blanket fail-closed used below. This branch sees
-            # every Bash command in the session, so a bug here that exits 2 blocks the
+            # every shell command in the session, so a bug here that exits 2 blocks the
             # terminal itself -- a self-inflicted outage worse than the risk it guards.
             # Fail closed only when the command is database-adjacent, and never
-            # silently: a check that could not run must say so.
-            db_adjacent = bool(DB_URL.search(command)) or any(
-                client in command for client in SQL_CLIENTS | READ_CLIENTS
-                | set(CLI_READ_SUBCOMMANDS))
+            # silently: a check that could not run must say so. Same surface definition
+            # as the pre-check (DB_SURFACE), so the two cannot disagree.
+            try:
+                db_adjacent = bool(DB_SURFACE.search(command))
+            except Exception:  # noqa: BLE001
+                db_adjacent = True
             audit({"decision": "GATE_ERROR", "tool": tool, "error": repr(exc),
                    "db_adjacent": db_adjacent})
             sys.stderr.write(
-                "Supabase write gate DID NOT RUN on this Bash command "
+                "Supabase write gate DID NOT RUN on this shell command "
                 f"({type(exc).__name__}). "
                 + ("Blocking because it touches a database.\n" if db_adjacent
                    else "Permitting: it does not reference a database.\n")

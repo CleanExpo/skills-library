@@ -6,6 +6,12 @@ Idempotent. Backs up first. Validates the JSON before and after writing.
 This exists because ~/.claude/hooks/ and settings.json are gitignored, so the gate
 does not propagate by syncing the repo. Every machine has to run this, and
 bootstrap.sh calls it so a fresh machine gets it without anyone remembering.
+
+MATCHERS (grill 18, 07/11/2026). The gate reads the Supabase MCP tools AND the two shell
+tools. This installer used to register only the MCP matcher and stop at the first match;
+the Bash matcher was added by hand on some machines and PowerShell on none, so a command
+refused under Bash ran through PowerShell unchecked. Each matcher is now ensured on its
+own, so re-running upgrades a machine that has only some of them.
 """
 from __future__ import annotations
 
@@ -18,8 +24,15 @@ from pathlib import Path
 
 SETTINGS = Path.home() / ".claude" / "settings.json"
 HOOK = Path.home() / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
-MATCHER = "mcp__.*[Ss]upabase.*"
-COMMAND = f"/usr/bin/env python3 {HOOK}"
+MATCHERS = ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")
+
+
+def hook_command() -> str:
+    # Quoted for homes with spaces. On Windows /usr/bin/env resolves to nothing useful
+    # (or the WindowsApps stub), so name this interpreter, as install_pr_release_gate does.
+    if os.name == "nt":
+        return f'"{sys.executable}" "{HOOK}"'
+    return f'/usr/bin/env python3 "{HOOK}"'
 
 
 def main() -> int:
@@ -30,28 +43,36 @@ def main() -> int:
         print(f"FAIL: no settings.json at {SETTINGS}", file=sys.stderr)
         return 1
 
-    data = json.loads(SETTINGS.read_text())  # fail fast on an already-broken file
+    data = json.loads(SETTINGS.read_text(encoding="utf-8"))  # fail fast on a broken file
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
 
-    for matcher in pre:
-        for hook in matcher.get("hooks", []):
-            if "supabase_write_gate.py" in hook.get("command", ""):
-                print(f"ALREADY REGISTERED under matcher: {matcher.get('matcher')}")
-                return 0
+    def registered(matcher: str) -> bool:
+        return any(item.get("matcher") == matcher
+                   and any("supabase_write_gate.py" in str(h.get("command", ""))
+                           for h in item.get("hooks", []))
+                   for item in pre)
+
+    missing = [m for m in MATCHERS if not registered(m)]
+    if not missing:
+        print(f"ALREADY REGISTERED under every matcher: {', '.join(MATCHERS)}")
+        return 0
 
     backup = SETTINGS.with_suffix(f".json.bak.{time.strftime('%Y%m%d-%H%M%S')}")
     shutil.copy2(SETTINGS, backup)
     print(f"backup: {backup}")
 
-    pre.append({"matcher": MATCHER, "hooks": [{"type": "command", "command": COMMAND}]})
+    command = hook_command()
+    for matcher in missing:
+        pre.append({"matcher": matcher, "hooks": [{"type": "command", "command": command}]})
 
-    out = json.dumps(data, indent=2) + "\n"
+    out = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     json.loads(out)  # never write what will not parse
 
     tmp = SETTINGS.with_suffix(".json.tmp")
-    tmp.write_text(out)
+    tmp.write_text(out, encoding="utf-8")
     os.replace(tmp, SETTINGS)
-    print(f"REGISTERED PreToolUse[{MATCHER}] -> supabase_write_gate.py")
+    for matcher in missing:
+        print(f"REGISTERED PreToolUse[{matcher}] -> supabase_write_gate.py")
     return 0
 
 

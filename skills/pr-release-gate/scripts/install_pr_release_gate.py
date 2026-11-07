@@ -60,15 +60,21 @@ def command_argv(command: str) -> list[str]:
         return []
 
 
+# Every shell tool a session can push from. Bash alone left the PowerShell tool unchecked:
+# on 07/11/2026 a command refused under Bash ran through PowerShell with no hook (grill 18).
+SHELL_MATCHERS = ("Bash", "PowerShell")
+
+
 def install_claude_hook() -> None:
     data = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
     command = hook_command()
-    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
     wanted = command_argv(command)
-    if not any(any(command_argv(str(h.get("command", ""))) == wanted for h in item.get("hooks", []))
-               for item in pre if item.get("matcher") == "Bash"):
-        pre.append(entry)
+    for matcher in SHELL_MATCHERS:
+        if not any(any(command_argv(str(h.get("command", ""))) == wanted
+                       for h in item.get("hooks", []))
+                   for item in pre if item.get("matcher") == matcher):
+            pre.append({"matcher": matcher, "hooks": [{"type": "command", "command": command}]})
     # ensure_ascii=False: the default rewrote every "—" in the user's settings as "\u2014".
     SETTINGS.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 

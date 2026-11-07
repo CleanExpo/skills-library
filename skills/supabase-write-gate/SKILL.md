@@ -40,6 +40,22 @@ Unparseable is denied, never allowed.
 
 Every decision is appended to `~/.claude/logs/supabase-write-gate.jsonl`.
 
+## Shell commands (Bash and PowerShell, one rule)
+
+Since grill 18 (07/11/2026) the gate checks a shell command only when it, or a script file
+it names, names a database surface: a PostgreSQL client, the supabase CLI or a migration
+tool, a `*.supabase.*` or `api.supabase.com` host, a postgres URL, or a database driver.
+Such a command gets the full fail-closed check. Any other command passes through to Claude
+Code's own permission system and the auto-mode classifier. Before this, 269 of 573 logged
+blocks were "cannot read the command" on commands with no database in them, while the
+same commands ran unchecked through PowerShell.
+
+Named limit: a database reached with no surface named anywhere the gate can read (a URL only
+in an environment variable, a script inside WSL's own filesystem) is not seen. The lock that
+closes it is a read-only database login per project:
+[references/read-only-db-login.md](references/read-only-db-login.md). Creating one is Phill's
+credential action. Tests: `tests/test_write_gate_scope.py`.
+
 ## Break-glass
 
 `~/.claude/.supabase-write-approved.json`:
@@ -73,7 +89,9 @@ The mandated branch-first validation was not running.
 python3 ~/.claude/skills/supabase-write-gate/scripts/install_supabase_write_gate.py
 ```
 
-Idempotent, backs up `settings.json`, validates the JSON before writing. `bootstrap.sh`
+Registers three matchers, each once: the Supabase MCP tools, `Bash` and `PowerShell`; a
+re-run adds whichever is missing. Idempotent, backs up `settings.json`, validates the JSON
+before writing. `bootstrap.sh`
 calls it, so a fresh machine is covered without anyone remembering — `hooks/` and
 `settings.json` are gitignored and do **not** sync with this repo. Installed and
 proven on the MacBook and the Mac Mini, 19/19 controls each.

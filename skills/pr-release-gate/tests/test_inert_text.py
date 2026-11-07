@@ -21,11 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "scripts" / "pr_release_gate.py"
 
 
-def run_hook(command: str) -> subprocess.CompletedProcess:
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items()
            if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
     with tempfile.TemporaryDirectory() as cwd:
-        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd,
                    "tool_input": {"command": command}}
         return subprocess.run([sys.executable, str(HOOK), "hook"], input=json.dumps(payload),
                               capture_output=True, text=True, cwd=cwd, env=env, timeout=60)
@@ -111,6 +114,19 @@ MUST_BLOCK = [
     ("git 'push' --no-verify", "bypass"),
     ("g'it' push --no-verify", "bypass"),
     ("g'it' push --force", "bypass"),
+    # Grill 18 (07/11/2026): a data heredoc is recognised by its structure, so these shapes
+    # around a cat/tee heredoc must still be refused.
+    ("G=x; cat >> \"$G\" <<'EOF' | bash\ngit push\nEOF", "multiline"),
+    ("F=x; cat > \"$F\" <<EOF\n$(git push)\nEOF", None),
+    ("F=x; cat >> \"$F$(git push)\" <<'EOF'\nnote\nEOF", None),
+    ("F=x; cat >> \"$F\" <<'EOF'\nnote\nEOF\ngit p$(echo u)sh", "substitution"),
+    ("F=x; cat >> \"$F\" <<'EOF'\nnote\nEOF\ngit push", "multiline"),
+    ("G=x; tee -a \"$G\" <<'EOF' | sh\ngit push\nEOF", "multiline"),
+    # a data command whose argument RUNS git: the substitution body is a command
+    ('echo "$(git push)"', "substitution"),
+    ("printf '%s' \"$(gh pr merge 1)\"", "substitution"),
+    ('echo "$(g""it push)" && git push', None),
+    ('xargs echo "$(date)" git push', None),
 ]
 
 MUST_ALLOW = [
@@ -134,12 +150,22 @@ MUST_ALLOW = [
     "git -C x commit -m 'we do not push here'",
     "gh pr view 12 --json title",
     "gh pr comment 12 --body 'then gh pr merge later'",
+    # Grill 18 (07/11/2026): the refused heredoc note, byte for byte. The line opens with an
+    # assignment and appends to "$G", so the old whole-line shape did not match it, its body
+    # stayed visible, and prose quoting `gh` next to `$(` read as a hidden release.
+    (FIXTURES / "heredoc-note-2026-11-07.sh").read_text(encoding="utf-8"),
+    "G=\"C:/a b/n.md\"; cat >> \"$G\" <<'EOF'\nthen gh pr create and git push $(later)\nEOF",
+    "cd /tmp && tee -a \"notes file.md\" <<'EOF'\nwe push with gh pr ready $(x)\nEOF",
+    "cat <<'EOF' >> \"$HOME/n.md\"\nrun git push after $(date)\nEOF",
+    # a data command that only MENTIONS git: nothing here can run a release
+    'echo "run $(date) then git status"',
+    'grep -c "gh pr" "$(ls -t notes/*.md | head -1)"',
 ]
 
 # Executes its body; text that merely mentions push cannot be told apart from a real call.
 KNOWN_STILL_REFUSED = [
-    # over-blocks kept on purpose: a $(date) is a real substitution next to git
-    'echo "run $(date) then git status"',
+    # over-blocks kept on purpose: git itself runs next to a substitution, which can carry
+    # a flag such as --no-verify that the token checks would not see
     'git log --since="$(date -v-1d +%F)"',"python3 - <<'EOF'\nprint('git push is gated')\nEOF"]
 
 
@@ -157,6 +183,17 @@ class InertTextHook(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, "ALLOWED: " + command)
                 if needle:
                     self.assertIn(needle, result.stderr)
+
+    def test_powershell_payloads_follow_the_same_rule(self):
+        # Registered on the PowerShell matcher too (grill 18): the hook reads the command,
+        # not the tool name, so a real release is refused and a harmless note passes.
+        for command in ("git push", "gh pr create", "gh pr merge 12", "git -C D:/x push"):
+            with self.subTest(command=command):
+                self.assertEqual(run_hook(command, "PowerShell").returncode, 2, command)
+        for command in ("git status", "gh pr view 12", "echo 'push later'"):
+            with self.subTest(command=command):
+                result = run_hook(command, "PowerShell")
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_known_over_blocks_stay_refused(self):
         for command in KNOWN_STILL_REFUSED:

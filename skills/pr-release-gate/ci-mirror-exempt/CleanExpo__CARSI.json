@@ -1,0 +1,35 @@
+{
+  "_comment": "Steps GitHub runs on CARSI PRs that cannot be reproduced on a laptop. Every entry is an exact workflow/job/step with a reason. Scan for Secrets is NOT listed: that step greps first-party sources, and the mirror excludes installed dependency trees (node_modules) so it matches GitHub's post-checkout workspace. GitHub still runs every one of these on the PR.",
+  "exempt": [
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "validate-agent-metadata",
+      "step": "Verify Agent Metadata in PR Description",
+      "reason": "Reads the PR description through secrets.GITHUB_TOKEN via `gh pr view`; there is no PR before push. The job also has if: needs.detect-agent-pr.outputs.is_agent_pr == 'true', which the mirror now evaluates, so this entry only applies on feature/agent-* branches where GitHub would run the step."
+    },
+    {
+      "workflow": "agent-pr-checks.yml",
+      "job": "update-pr-status",
+      "step": "Comment on PR",
+      "reason": "Posts a PR comment with secrets.GITHUB_TOKEN; there is no PR before push. Same agent-PR if: as validate-agent-metadata."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "snyk-frontend",
+      "step": "Run Snyk to check for vulnerabilities",
+      "reason": "Third-party action snyk/actions/node@master, and SNYK_TOKEN is a repository secret. The job is also gated on vars.SNYK_ENABLED == 'true', which the mirror now evaluates (unset means skip). KNOWN GAP: only GitHub runs Snyk when that variable is on."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "dependency-review",
+      "step": "Dependency Review",
+      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push. KNOWN GAP: only GitHub runs it. if: github.event_name == 'pull_request' is honored, so this is not a silent skip of a push-only job."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "trivy-scan",
+      "step": "Run Trivy vulnerability scanner",
+      "reason": "Third-party aquasecurity/trivy-action cannot run locally. KNOWN GAP: only GitHub runs the fs scan. The following 'Test Trivy severity gate' node --test step still runs against the repo's policy tests."
+    }
+  ]
+}

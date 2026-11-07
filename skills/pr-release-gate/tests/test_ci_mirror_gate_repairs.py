@@ -1,0 +1,398 @@
+"""Regression tests for the 2026-11-07 release-gate false-block repairs.
+
+Each class is one reproduced defect: the fixture fails on the pre-repair
+behaviour (asserted via the old helper, or by the status that used to fire)
+and passes on the repaired code. Invariants kept here: a genuinely failing
+applicable step still FAILs; a planted first-party secret still FAILs; SHA
+and branch bases select the same applicable checks; zero selected steps is
+not a PASS.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import ci_mirror as mirror  # noqa: E402
+
+
+def tearDownModule():
+    mirror.discard_scratch()
+
+
+def _git(d, *a):
+    subprocess.run(["git", "-C", d, "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                   check=True, capture_output=True)
+
+
+def _repo(workflows: dict, extra_files: dict | None = None, branch: str = "feat/x"):
+    d = tempfile.mkdtemp()
+    subprocess.run(["git", "init", "-q", "-b", "main", d], check=True)
+    root = Path(d)
+    (root / "tracked.txt").write_text("base\n")
+    _git(d, "add", ".")
+    _git(d, "commit", "-qm", "base")
+    _git(d, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(d, "checkout", "-qb", branch)
+    wf = root / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    for name, body in workflows.items():
+        (wf / name).write_text(body)
+    for rel, text in (extra_files or {}).items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(d, "add", ".")
+    _git(d, "commit", "-qm", "change")
+    head = subprocess.run(["git", "-C", d, "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    base = subprocess.run(["git", "-C", d, "merge-base", "main", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    return root, head, base
+
+
+def _run(root: Path, head: str, base: str = "main") -> dict:
+    out = root / "report.json"
+    code = mirror._mirror(SimpleNamespace(base=base, only=None), root, head, out)
+    report = json.loads(out.read_text())
+    report["exit"] = code
+    return report
+
+
+class NeedsConditionTests(unittest.TestCase):
+    """B1: GitHub `needs.*` / job `if:` must be honoured, not fail-open to True.
+
+    CARSI agent-pr-checks jobs are gated on
+    `needs.detect-agent-pr.outputs.is_agent_pr == 'true'`. The old condition()
+    left `needs.*` unresolved, eval failed, returned True, and the gated jobs
+    ran (and failed) on every PR.
+    """
+
+    WF = """on:
+  pull_request:
+    branches: [main]
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      is_agent: ${{ steps.c.outputs.is_agent }}
+    steps:
+      - id: c
+        name: Check if agent PR
+        run: |
+          if [[ "${{ github.head_ref }}" == feature/agent-* ]]; then
+            echo "is_agent=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_agent=false" >> "$GITHUB_OUTPUT"
+          fi
+  gated:
+    needs: detect
+    if: needs.detect.outputs.is_agent == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: would fail if run
+        run: exit 1
+  also:
+    needs: detect
+    if: needs.detect.result == 'success' && needs.detect.outputs.is_agent != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: ok
+        run: "true"
+"""
+
+    def test_a_false_needs_output_skips_the_gated_job(self):
+        root, head, _ = _repo({"agent.yml": self.WF})
+        r = _run(root, head)
+        gated = [x for x in r["results"] if x["job"] == "gated"]
+        ok = [x for x in r["results"] if x["step"] == "ok"]
+        self.assertEqual(gated[0]["status"], "SKIP-filter", gated)
+        self.assertEqual(ok[0]["status"], "PASS", ok)
+        self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
+        self.assertNotIn("FAIL", {x["status"] for x in r["results"]})
+
+    def test_a_true_needs_output_still_runs_the_gated_job_and_can_fail(self):
+        root, head, _ = _repo({"agent.yml": self.WF}, branch="feature/agent-1")
+        r = _run(root, head)
+        gated = [x for x in r["results"] if x["job"] == "gated"]
+        self.assertIn("FAIL", {x["status"] for x in gated})
+        self.assertEqual(r["verdict"], "FAIL")
+
+
+class SecretScanScopeTests(unittest.TestCase):
+    """B1 scan: grep -r must not search node_modules; a first-party hit still FAILs."""
+
+    SCAN = r'''on: pull_request
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Scan for Secrets
+        run: |
+          if grep -r "password\s*=\s*['\"]" --include="*.ts" .; then
+            echo "Hardcoded password detected"
+            exit 1
+          fi
+          echo "No secrets detected"
+'''
+
+    def test_node_modules_sample_password_does_not_fail_the_scan(self):
+        root, head, _ = _repo(
+            {"agent-pr-checks.yml": self.SCAN},
+            extra_files={"src/ok.ts": "export const n = 1;\n"},
+        )
+        (root / ".gitignore").write_text("node_modules/\n")
+        _git(str(root), "add", ".gitignore")
+        _git(str(root), "commit", "-qm", "ignore")
+        (root / "node_modules/@types/node").mkdir(parents=True)
+        (root / "node_modules/@types/node/crypto.d.ts").write_text(
+            "declare const password = 'not-from-this-repo';\n")
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == "Scan for Secrets"]
+        self.assertEqual(scan[0]["status"], "PASS", scan)
+        self.assertEqual(r["verdict"], "PASS")
+
+    def test_a_first_party_password_assignment_still_fails(self):
+        root, head, _ = _repo(
+            {"agent-pr-checks.yml": self.SCAN},
+            extra_files={"src/leak.ts": 'export const password = "fixture-not-a-real-secret";\n'},
+        )
+        r = _run(root, head)
+        scan = [x for x in r["results"] if x["step"] == "Scan for Secrets"]
+        self.assertEqual(scan[0]["status"], "FAIL", scan)
+        self.assertEqual(r["verdict"], "FAIL")
+
+
+class CoverageUploadDependencyTests(unittest.TestCase):
+    """B2: Upload coverage summary must not FAIL when its producer was a declared gap."""
+
+    WF = """on: pull_request
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test with coverage
+        run: "true"
+      - name: Upload coverage summary
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-coverage-summary
+          path: apps/web/coverage/coverage-summary.json
+          if-no-files-found: error
+"""
+
+    def test_upload_skips_when_the_coverage_step_was_exempted(self):
+        root, head, _ = _repo({"ci.yml": self.WF})
+        (root / ".github" / "ci-mirror.exempt.json").write_text(json.dumps({
+            "exempt": [{"workflow": "ci.yml", "job": "web",
+                        "step": "Test with coverage",
+                        "reason": "environment coverage gap", "test_gap": True}]}))
+        r = _run(root, head)
+        upload = [x for x in r["results"] if x["step"] == "Upload coverage summary"][0]
+        self.assertEqual(upload["status"], "SKIP-filter", upload)
+        self.assertIn("producing step", upload["detail"])
+        self.assertEqual(r["verdict"], "PASS")
+
+    def test_upload_still_fails_when_coverage_ran_and_wrote_nothing(self):
+        root, head, _ = _repo({"ci.yml": self.WF})
+        r = _run(root, head)
+        upload = [x for x in r["results"] if x["step"] == "Upload coverage summary"][0]
+        self.assertEqual(upload["status"], "FAIL", upload)
+        self.assertEqual(r["verdict"], "FAIL")
+
+
+class ReviewBoardEventTests(unittest.TestCase):
+    """B4: a push-only review-board job must run, not SKIP-filter, during local CI."""
+
+    WF = """on:
+  push:
+jobs:
+  review-board:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Test the board release verifier
+        run: "true"
+"""
+
+    def test_review_board_runs_when_mirroring_a_push_workflow(self):
+        root, head, _ = _repo({"ci.yml": self.WF})
+        r = _run(root, head)
+        rows = [x for x in r["results"] if x["job"] == "review-board"]
+        self.assertTrue(rows, r["results"])
+        self.assertEqual(rows[-1]["status"], "PASS", rows)
+        self.assertEqual(r["verdict"], "PASS")
+
+    def test_a_failing_review_board_step_still_fails(self):
+        wf = self.WF.replace('run: "true"', "run: exit 1")
+        root, head, _ = _repo({"ci.yml": wf})
+        r = _run(root, head)
+        self.assertEqual(r["verdict"], "FAIL")
+        self.assertIn("FAIL", {x["status"] for x in r["results"]})
+
+
+class ShaBaseEquivalenceTests(unittest.TestCase):
+    """B5: a commit-SHA --base must not silently SKIP-filter branches: [main] workflows."""
+
+    WF = """on:
+  pull_request:
+    branches: [main]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ok
+        run: "true"
+"""
+
+    FAILING = WF.replace('run: "true"', "run: exit 1")
+
+    def test_sha_base_and_branch_base_select_the_same_steps(self):
+        root, head, merge_base = _repo({"pr.yml": self.WF})
+        branch_run = _run(root, head, base="main")
+        sha_run = _run(root, head, base=merge_base)
+        def key(r):
+            return (r["workflow"], r["job"], r["step"], r["status"])
+        self.assertEqual(sorted(map(key, branch_run["results"])),
+                         sorted(map(key, sha_run["results"])))
+        self.assertEqual(branch_run["verdict"], "PASS")
+        self.assertEqual(sha_run["verdict"], "PASS")
+        self.assertEqual(mirror.github_base_branch(root, merge_base), "main")
+
+    def test_a_failing_step_still_fails_under_a_sha_base(self):
+        root, head, merge_base = _repo({"pr.yml": self.FAILING})
+        r = _run(root, head, base=merge_base)
+        self.assertEqual(r["verdict"], "FAIL")
+        self.assertIn("FAIL", {x["status"] for x in r["results"]})
+
+    def test_zero_selected_workflows_is_not_a_pass(self):
+        wf = self.WF.replace("branches: [main]", "branches: [no-such-branch]")
+        root, head, _ = _repo({"pr.yml": wf})
+        r = _run(root, head)
+        self.assertEqual(r["verdict"], "FAIL")
+        self.assertEqual(r["exit"], 1)
+        self.assertTrue(all(x["status"] == "SKIP-filter" for x in r["results"]) or
+                        not [x for x in r["results"] if x["status"] in mirror.EXECUTED_STATUSES])
+
+
+class HostPathAndGitleaksTests(unittest.TestCase):
+    """B3: Windows PATH joins and native gitleaks selection."""
+
+    def test_venv_bindir_is_scripts_on_windows(self):
+        root = Path("r")
+        with mock.patch.object(mirror.os, "name", "nt"):
+            self.assertEqual(mirror.venv_bindir(root), root / ".venv" / "Scripts")
+            self.assertEqual(mirror.venv_scripts_dir(root / ".venv"),
+                             root / ".venv" / "Scripts")
+        with mock.patch.object(mirror.os, "name", "posix"):
+            self.assertEqual(mirror.venv_bindir(root), root / ".venv" / "bin")
+            self.assertEqual(mirror.venv_scripts_dir(root / ".venv"),
+                             root / ".venv" / "bin")
+
+    def test_base_env_joins_path_with_os_pathsep(self):
+        root = Path(tempfile.mkdtemp())
+        bindir = mirror.venv_bindir(root)
+        bindir.mkdir(parents=True)
+        ctx = mirror.Ctx(root, "b", "h", "br", "main")
+        files = {k: root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        env = mirror.base_env(root, ctx, files)
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], str(bindir))
+
+    def test_host_bash_on_posix_is_bash(self):
+        if os.name == "nt":
+            self.skipTest("posix host_bash")
+        self.assertEqual(mirror.host_bash(), "bash")
+
+    def test_linux_x64_gitleaks_fetch_is_kept_on_linux_x64(self):
+        script = (
+            'curl -sSfL -o "$RUNNER_TEMP/gitleaks_8.24.3_linux_x64.tar.gz" '
+            "https://example.invalid/gitleaks_8.24.3_linux_x64.tar.gz\n"
+            'tar -xzf "$RUNNER_TEMP/gitleaks_8.24.3_linux_x64.tar.gz" -C "$RUNNER_TEMP" gitleaks\n'
+            '"$RUNNER_TEMP/gitleaks" git --no-banner .\n'
+        )
+        with mock.patch.object(mirror.sys, "platform", "linux"), \
+             mock.patch.object(mirror.platform, "machine", return_value="x86_64"):
+            self.assertEqual(mirror.adapt_gitleaks_fetch(script), script)
+
+    def test_foreign_gitleaks_fetch_uses_native_binary_when_present(self):
+        script = (
+            'curl -sSfL -o "$RUNNER_TEMP/tarball" https://example.invalid/gitleaks_1_linux_x64.tar.gz\n'
+            'tar -xzf "$RUNNER_TEMP/tarball" -C "$RUNNER_TEMP" gitleaks\n'
+            '"$RUNNER_TEMP/gitleaks" git --no-banner .\n'
+        )
+        with mock.patch.object(mirror, "_host_is_linux_x64", return_value=False), \
+             mock.patch.object(mirror, "usable_native_gitleaks", return_value="/opt/gitleaks"):
+            out = mirror.adapt_gitleaks_fetch(script)
+        self.assertIn("/opt/gitleaks", out)
+        self.assertIn("$RUNNER_TEMP/gitleaks", out)
+        self.assertNotIn("curl", out)
+        self.assertIn("git --no-banner", out)
+
+    def test_foreign_gitleaks_fetch_without_native_binary_fails_closed(self):
+        script = (
+            "curl -sSfL -o t gitleaks_1_linux_x64.tar.gz\n"
+            "tar -xzf t -C /tmp gitleaks\n"
+        )
+        with mock.patch.object(mirror, "_host_is_linux_x64", return_value=False), \
+             mock.patch.object(mirror, "usable_native_gitleaks", return_value=None):
+            with self.assertRaises(mirror.Unrunnable) as caught:
+                mirror.adapt_gitleaks_fetch(script)
+        self.assertIn("native gitleaks", str(caught.exception))
+
+    def test_wrong_arch_gitleaks_on_path_is_not_usable(self):
+        with tempfile.NamedTemporaryFile("wb", delete=False) as fh:
+            fh.write(b"not-a-binary")
+            path = fh.name
+        try:
+            with mock.patch.object(mirror.shutil, "which", return_value=path), \
+                 mock.patch.object(mirror, "gitleaks_arch_ok", return_value=False):
+                self.assertIsNone(mirror.usable_native_gitleaks())
+        finally:
+            os.unlink(path)
+
+
+class ExemptionExactnessTests(unittest.TestCase):
+    def test_carsi_exemption_names_exact_steps_and_not_the_secret_scan(self):
+        path = SCRIPTS.parent / "ci-mirror-exempt" / "CleanExpo__CARSI.json"
+        data = json.loads(path.read_text())
+        steps = {(e["workflow"], e["job"], e["step"]) for e in data["exempt"]}
+        self.assertIn(("security.yml", "dependency-review", "Dependency Review"), steps)
+        self.assertIn(("security.yml", "trivy-scan", "Run Trivy vulnerability scanner"), steps)
+        self.assertNotIn(("agent-pr-checks.yml", "security-scan", "Scan for Secrets"), steps)
+        for e in data["exempt"]:
+            self.assertTrue(str(e.get("reason", "")).strip())
+            self.assertNotEqual(e.get("step"), "*")
+
+    def test_unite_group_names_the_coverage_upload_exactly(self):
+        path = SCRIPTS.parent / "ci-mirror-exempt" / "CleanExpo__Unite-Group.json"
+        data = json.loads(path.read_text())
+        steps = {(e["job"], e["step"]) for e in data["exempt"]}
+        self.assertIn(("web", "Upload coverage summary"), steps)
+        self.assertIn(("web", "Test with coverage"), steps)
+
+
+class InvariantFailingStepTests(unittest.TestCase):
+    """A real failing applicable CI step still FAILs after the repairs."""
+
+    def test_an_unconditional_exit_1_fails_the_mirror(self):
+        root, head, _ = _repo({
+            "pr.yml": "on: pull_request\njobs:\n  j:\n    runs-on: ubuntu-latest\n"
+                      "    steps:\n      - name: red\n        run: exit 1\n",
+        })
+        r = _run(root, head)
+        self.assertEqual(r["verdict"], "FAIL")
+        self.assertEqual([x["status"] for x in r["results"] if x["step"] == "red"], ["FAIL"])
+
+
+if __name__ == "__main__":
+    unittest.main()

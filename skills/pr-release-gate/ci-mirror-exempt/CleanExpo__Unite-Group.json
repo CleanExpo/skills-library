@@ -93,6 +93,13 @@
       "step": "Test with coverage",
       "reason": "Environment gap, not a finding (UNI-3292, 06/11/2026): v8 line coverage measured on this Mac (macOS arm64, Node 24.22.1) reads about 3 points lower than GitHub's ubuntu runner (Node 24.22.2) for the identical suite. Clean main cb4457e5 reads 78.94% here (953 test files, also in a space-free worktree on the internal disk) and 82.06% on GitHub run 42158360573, against an 80% threshold. The same suite still runs: bind `pnpm run test` (no coverage) into the receipt with --test. GitHub's own Test with coverage step on the pushed head must be green before any PR opens or is readied. KNOWN GAP: only GitHub enforces the coverage threshold. Owner: release-gate maintainer; remove this entry once local and CI coverage agree.",
       "test_gap": true
+    },
+    {
+      "workflow": "ci.yml",
+      "job": "web",
+      "step": "Upload coverage summary",
+      "reason": "Uploads apps/web/coverage/coverage-summary.json, which only the web job's Test with coverage step writes. That step is a declared environment gap (UNI-3292: local v8 coverage on macOS arm64 sits under GitHub's 80% threshold for the identical suite). The upload has no `if: always()`, so on GitHub it only runs after coverage produced the file. Locally the file is never written. GitHub's own upload on the pushed head remains the evidence. The same-job `pnpm run test` (no coverage) still runs.",
+      "test_gap": true
     }
   ]
 }

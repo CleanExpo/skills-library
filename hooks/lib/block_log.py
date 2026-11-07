@@ -64,8 +64,10 @@ _SECRETS = [(re.compile(p), name) for p, name in (
     (r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "jwt"),
     (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", "private-key"),
     (r"(?i)\bbearer\s+[0-9A-Za-z\-._~+/=]{12,}", "bearer-token"),
-    # a password inside a connection string: scheme://user:PASSWORD@host
-    (r"(?<=://)[^/\s:@]+:[^@\s]+(?=@)", "url-credentials"),
+    # the user part of a URL: scheme://USER:PASSWORD@host. It runs to the LAST @ before the
+    # host, because a password may itself hold @ (review of cd4450a2: `x@Secret@host` kept
+    # "Secret" when the pattern stopped at the first @).
+    (r"(?<=://)[^/\s]+(?=@[^/\s@]*(?:[/\s?#]|$))", "url-credentials"),
     # NAME=value where NAME looks secret: TOKEN=..., DB_PASSWORD=..., --password=...
     (r"(?i)\b[\w-]*(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential)s?"
      r"(?:\s*[=:]\s*|\s+)(?!\[)('[^']*'|\"[^\"]*\"|[^\s;&|]+)", "named-secret"),
@@ -127,7 +129,8 @@ def entry(hook: str, payload: object, reason: str, rule: str | None = None,
         "rule": rule or rule_from_reason(reason),
         "tool": str(payload.get("tool_name") or payload.get("tool") or ""),
         "digest": hashlib.sha256(command.encode("utf-8", "replace")).hexdigest(),
-        "head": redact(command[:HEAD_CHARS * 2])[:HEAD_CHARS],
+        # Redact before cutting: a cut inside a URL could split it from its own @.
+        "head": redact(command[:20_000])[:HEAD_CHARS],
         "session": str(payload.get("session_id") or ""),
     }
 

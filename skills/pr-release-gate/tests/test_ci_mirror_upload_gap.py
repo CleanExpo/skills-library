@@ -81,6 +81,29 @@ class UploadInheritsTestGapTests(unittest.TestCase):
         results = self.run_job(job, ["Lint"])
         self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
 
+    def test_review_shapes_a_gap_must_not_excuse(self):
+        """Review of cd4450a2: each was excused when one condition alone was enough."""
+        (self.root / "packages/a").mkdir(parents=True)
+        (self.root / "apps/web").mkdir(parents=True)
+        cases = {
+            "basename named by a step in another package": {
+                "steps": [{"name": "Test A", "working-directory": "packages/a",
+                           "run": "vitest --outputFile=vitest-report.json"},
+                          upload("Upload B", "packages/b/vitest-report.json")]},
+            "any file in a shared directory": {
+                "defaults": {"run": {"working-directory": "apps/web"}},
+                "steps": [{"name": "Test A", "run": "pnpm run test --coverage"},
+                          upload("Upload B", "apps/web/dist/app.js")]},
+            "wildcard in a shared directory": {
+                "defaults": {"run": {"working-directory": "apps/web"}},
+                "steps": [{"name": "Test A", "run": "pnpm run build && pnpm test dist"},
+                          upload("Upload B", "apps/web/dist/*")]},
+        }
+        for label, job in cases.items():
+            with self.subTest(label):
+                results = self.run_job(job, ["Test A"])
+                self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+
     def test_a_present_file_is_still_uploaded(self):
         (self.root / "apps/web/coverage").mkdir(parents=True)
         (self.root / "apps/web/coverage/coverage-summary.json").write_text("{}")

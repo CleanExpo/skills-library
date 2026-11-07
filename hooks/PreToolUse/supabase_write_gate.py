@@ -945,6 +945,14 @@ def _split_unquoted_newlines(command: str) -> list[str]:
 # closes both is a read-only database login, so the database itself refuses the write:
 # see ~/.claude/skills/supabase-write-gate/references/read-only-db-login.md.
 #
+# NAMED LIMIT K1 (07/11/2026, repeated-finding rule): the early pass reads shell text, and no
+# reader of shell text is the shell. Review round 2 on cd4450a2 found three more spellings that
+# name a database client only after the shell runs: `ps$''ql` (ANSI-C quotes), PowerShell
+# `& ('ps'+'ql')` (string joining) and `command cd sub && bash write.sh` (cd spelled another
+# way). These are NOT patched one by one and are NOT tested for again. The lock that sees every
+# spelling is the read-only database login above; until Phill creates it per project, this
+# gate refuses the plain spellings only. Recorded in hooks/control-register.json.
+#
 # The surface list is BUILT FROM the client sets this file already keeps, so it cannot
 # drift from what the full check knows how to classify.
 SHELL_TOOLS = frozenset({"Bash", "PowerShell"})

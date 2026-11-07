@@ -51,6 +51,23 @@ class RegisterCheck(unittest.TestCase):
         p.write_text(p.read_text(encoding="utf-8").replace("run_logged(", "run_unlogged("), encoding="utf-8")
         self.assertTrue(any("never calls run_logged" in x for x in ccr.check(self.root)))
 
+    def test_a_comment_or_the_fallback_definition_is_not_a_call(self):
+        """Review of cd4450a2: a comment naming run_logged( satisfied the substring check."""
+        p = self.root / "hooks/PreToolUse/no_cd_in_bash.py"
+        text = p.read_text(encoding="utf-8").replace("run_logged(\"no_cd_in_bash\", main)", "main()")
+        p.write_text(text + "\n# run_logged(\"no_cd_in_bash\", main)\n", encoding="utf-8")
+        self.assertTrue(any("never calls run_logged" in x for x in ccr.check(self.root)))
+
+    def test_an_in_repo_file_cannot_hide_behind_in_repo_false(self):
+        row = next(r for r in self.reg["controls"] if r["id"] == "no_cd_in_bash")
+        row["in_repo"] = False
+        self.save()
+        self.assertTrue(any("in_repo is false" in x for x in ccr.check(self.root)))
+
+    def test_a_powershell_hook_needs_a_row(self):
+        (self.root / "hooks/PreToolUse/new_gate.ps1").write_text("exit 2\n", encoding="utf-8")
+        self.assertTrue(any("new_gate.ps1" in x for x in ccr.check(self.root)))
+
     def test_a_missing_file_fails(self):
         (self.root / "hooks/PreToolUse/no_cd_in_bash.py").unlink()
         self.assertTrue(any("does not exist" in x for x in ccr.check(self.root)))

@@ -182,6 +182,27 @@ class Redaction(unittest.TestCase):
             with self.subTest(text=text[:12]):
                 self.assertNotIn(secret, block_log.redact(text))
 
+    def test_a_url_password_holding_at_signs_is_removed_whole(self):
+        """Review of cd4450a2: the old pattern stopped at the first @ and kept the rest."""
+        word = FAKE_PASSWORD
+        for text in (f"psql postgresql://postgres:x@{word}@db.example.test/app",
+                     f"psql postgresql://postgres:{word[:6]}@{word[6:]}@db.example.test/app",
+                     f"psql postgresql://u@{word}@db.example.test:5432"):
+            with self.subTest(text=text[:30]):
+                out = block_log.redact(text)
+                self.assertNotIn(word, out)
+                self.assertNotIn(word[6:], out)
+                self.assertIn("db.example.test", out)
+
+    def test_a_url_cut_at_the_head_limit_leaks_nothing(self):
+        """A cut made before redaction can drop the URL's @, so the pattern never matches and
+        the start of a long password stays in the head (cd4450a2 cut at 160 characters first)."""
+        long_password = "Q" * 150  # letters only, so the opaque-run rule cannot hide a leak
+        url = f"postgresql://postgres:{long_password}@db.example.test/app"
+        for pad in range(0, 60):
+            line = block_log.entry("t", {"tool_input": {"command": "x" * pad + " " + url}}, "r")
+            self.assertNotIn("QQQQ", line["head"], pad)
+
     def test_ordinary_text_is_kept(self):
         text = "git push origin fix/grill18-hook-scope && ls -la apps/web"
         self.assertEqual(block_log.redact(text), text)

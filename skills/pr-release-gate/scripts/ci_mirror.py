@@ -1939,25 +1939,32 @@ def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict
     UNI-3289 (07/11/2026): `web :: Upload coverage summary` failed because the step that writes
     the coverage file is a declared test gap on that host, and the exemption file already held a
     hand entry for the same case (`spine :: Upload test-evidence report`). One rule instead of a
-    list: a missing upload path belongs to an earlier test-gap step in the same job when it lies
-    inside that step's own working directory (not the workspace root, which holds everything),
-    or when that step's run line names the file. Every pattern must have such a parent;
-    otherwise the upload still fails."""
+    list: a missing upload path belongs to an earlier test-gap step in the same job only when BOTH
+    hold: the path lies inside that step's own working directory (never the workspace root), and
+    that step's run line names the path relative to that directory, or its top folder
+    (`--coverage` names coverage/, `--outputFile=vitest-report.json` names the file). A pattern
+    with a wildcard has no parent. Every pattern must have one; otherwise the upload still fails.
+    Review of cd4450a2: either condition alone excused files a non-gap step should have made (a
+    basename named by a step in another package, any file in a shared directory, `dist/*`)."""
     top = root.resolve()
+
+    def names(run: str, word: str) -> bool:
+        return re.search(r"(?<![\w./])" + re.escape(word) + r"(?![\w./-])", run) is not None
+
     parents = []
     for pat in patterns:
+        if any(c in pat for c in "*?["):
+            return None
         target = (root / ctx.sub(pat)).resolve()
-        base = Path(pat).name
         hit = None
         for name, step in gaps:
-            if "run" not in step:
-                continue
-            dirs = [d.resolve() for d in step_dirs(step, job, wf, root, ctx)]
-            inside = any(d != top and d in target.parents for d in dirs)
-            named = not any(c in base for c in "*?[") and re.search(
-                r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", str(step["run"])) is not None
-            if inside or named:
-                hit = name
+            run = str(step.get("run", ""))
+            for d in (d.resolve() for d in step_dirs(step, job, wf, root, ctx)):
+                if d == top or d not in target.parents:
+                    continue
+                rel = target.relative_to(d).as_posix()
+                if names(run, rel) or ("/" in rel and names(run, rel.split("/", 1)[0])):
+                    hit = name
         if hit is None:
             return None
         parents.append(hit)

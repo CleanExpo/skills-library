@@ -148,9 +148,11 @@ MUST_BLOCK = [
     ("echo \"$(eval 'gi''t push')\"", "substitution hides a release"),
     ("g$(echo i)t push origin main", "variable as the command word"),
     ("git ${P:-pu}sh origin main", "variable as the git subcommand"),
-    # NAMED LIMIT, not tested: `X=git; Y=push; $X $Y` builds the whole command from variables.
-    # The hook cannot know their values without refusing `"$PY" script.py`. GitHub branch
-    # protection (required checks, human merge) is the backstop. See hooks/control-register.json.
+    # NAMED LIMIT K1, not tested: spellings the shell assembles that a text reader misses, for
+    # example `X=git; Y=push; $X $Y`, `echo $'x\\''$(g''it push)`, `bash <<<$'git push'` and
+    # PowerShell `iex 'git push'`. The backstops are the git pre-push hook and GitHub's required
+    # nexus/release-receipt status with human merge. See the comment above substitution_bodies
+    # in scripts/pr_release_gate.py and hooks/control-register.json.
 ]
 
 MUST_ALLOW = [

@@ -19,6 +19,7 @@ Exit codes: 0 ok; 1 a finding (each printed).
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import sys
 from pathlib import Path
@@ -27,7 +28,23 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "hooks" / "control-register.json"
 FIELDS = ("id", "path", "event", "refuses", "registered_on_pc", "owner", "incident",
           "platform_replacement", "block_log", "status")
-SUFFIXES = {".py", ".sh", ".js", ".mjs"}
+SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ps1", ".psm1"}
+
+
+def calls_run_logged(path: Path) -> bool:
+    """True only for a real call of run_logged in the parsed Python, never a comment, a string
+    or the fallback definition (review of cd4450a2: a comment satisfied a substring search)."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            if (isinstance(f, ast.Name) and f.id == "run_logged") or (
+                    isinstance(f, ast.Attribute) and f.attr == "run_logged"):
+                return True
+    return False
 
 
 def hook_files(root: Path) -> list[str]:
@@ -58,14 +75,16 @@ def check(root: Path, settings: Path | None = None) -> list[str]:
         for f in FIELDS:
             if not str(r.get(f) or "").strip():
                 problems.append(f"{rid}: empty field {f!r}")
+        path = root / str(r.get("path"))
+        if r.get("in_repo") is False and path.is_file():
+            problems.append(f"{rid}: in_repo is false but {r.get('path')!r} is in this repo")
         if r.get("in_repo") is True:
-            path = root / str(r.get("path"))
             if not path.is_file():
                 problems.append(f"{rid}: path {r.get('path')!r} does not exist")
             elif str(r.get("refuses", "")).startswith("tool-call"):
                 if not str(r.get("block_log", "")).startswith("shared"):
                     problems.append(f"{rid}: refuses tool calls but block_log is not 'shared'")
-                if "run_logged(" not in path.read_text(encoding="utf-8", errors="replace"):
+                if not calls_run_logged(path):
                     problems.append(f"{rid}: refuses tool calls but {r['path']} never calls run_logged")
         elif r.get("in_repo") is not False:
             problems.append(f"{rid}: in_repo must be true or false")

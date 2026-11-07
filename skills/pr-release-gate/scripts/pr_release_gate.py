@@ -598,6 +598,18 @@ def _closing_paren(text: str, start: int) -> int:
     return n  # unclosed: the rest of the text is the body
 
 
+# NAMED LIMIT K1 (07/11/2026, repeated-finding rule): this hook reads shell text, and no
+# reader of shell text is the shell. Three review rounds found 14 spellings the shell runs and
+# this reader did not see as a release; every fix found more. Round 2 on cd4450a2 found
+# `echo $'x\''$(g''it push)` (an ANSI-C quote the scanner misreads), `bash <<<$'git push'`
+# (a here-string) and PowerShell `iex 'git push'`. These are NOT patched one by one and are NOT
+# tested for again. The checks that see the real action, whatever the spelling:
+#   1. the git pre-push hook from this skill (runs inside git, after the shell is done);
+#   2. GitHub's required nexus/release-receipt status on main, plus human merge only.
+# This hook stays as an early, friendly refusal of the plain spellings, not as the lock.
+# Recorded in hooks/control-register.json (pr_release_gate.named_limits).
+
+
 def substitution_bodies(text: str) -> list[str]:
     """Every command run inside $(...), `...`, <(...) or >(...), nested ones included.
 

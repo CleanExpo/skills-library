@@ -14,7 +14,11 @@
       "platform_replacement": "Shell: a read-only database login per project (skills/supabase-write-gate/references/read-only-db-login.md, Phill's credential action), plus Claude Code permissions and the auto-mode classifier for commands that name no database. MCP: no platform allow-list exists for MCP tools, so the hook stays.",
       "block_log": "shared; legacy ~/.claude/logs/supabase-write-gate.jsonl",
       "status": "narrowed in grill 18: shell commands that name no database surface go to the platform. Remove the shell rules per project once its read-only login is checked.",
-      "measured": "598 BLOCK lines 11/10-07/11/2026 in the legacy log; about 69% 'cannot read / tokenise / substitution'."
+      "measured": "598 BLOCK lines 11/10-07/11/2026 in the legacy log; about 69% 'cannot read / tokenise / substitution'.",
+      "named_limits": [
+        "K1, shell spelling (07/11/2026, repeated-finding rule). The early pass reads shell text; the shell can spell a database client so the text never names one. Not patched one by one, not tested for again. Examples (round 2 findings 1-3 on cd4450a2): ps$''ql (ANSI-C quotes), PowerShell & ('ps'+'ql') (string joining), command cd sub && bash write.sh (cd spelled another way). The lock that sees every spelling is the read-only database login per project (references/read-only-db-login.md), prepared here and created only by Phill.",
+        "A database reached with no surface named anywhere the gate can read (a connection string only in an environment variable, a script inside WSL's own filesystem). Same lock: the read-only login."
+      ]
     },
     {
       "id": "pr_release_gate",
@@ -30,7 +34,7 @@
       "status": "measure: read 7 days of the new log, then move push refusal to the pre-push hook and keep only what git cannot see (--no-verify, hooksPath overrides, gh pr actions).",
       "measured": "no log before 07/11/2026; 5 refusals of this session's own non-release commands seen 07/11.",
       "named_limits": [
-        "A command built wholly from variables (X=git; Y=push; $X $Y) is not refused: the hook cannot know a variable's value without also refusing ordinary commands such as \"$PY\" script.py. Backstop: the git pre-push hook and GitHub branch protection (required checks, human merge). Recorded 07/11/2026 under the repeated-finding rule; not tested for further."
+        "K1, shell spelling (07/11/2026, repeated-finding rule). The hook reads shell text; the shell assembles commands the text reader does not see. Three review rounds found 14 such spellings and each fix found more. Not patched one by one, not tested for again. Examples: X=git; Y=push; $X $Y (variables), echo $'x\\''$(g''it push) (ANSI-C quote), bash <<<$'git push' (here-string), PowerShell iex 'git push' (round 2 findings 4-6 on cd4450a2). Backstops that see the real action: the git pre-push hook (inside git, after the shell) and GitHub's required nexus/release-receipt status on main with human merge only."
       ]
     },
     {
@@ -524,17 +528,17 @@
       "measured": "-"
     },
     {
-      "id": "nexus_portfolio_bootstrap",
-      "path": "hooks/nexus-portfolio-bootstrap.json",
+      "id": "nexus_task_start",
+      "path": "hooks/nexus-task-start.ps1",
       "in_repo": true,
-      "event": "UserPromptSubmit (PowerShell runner, installed only)",
+      "event": "UserPromptSubmit (powershell.exe -File; reads hooks/nexus-portfolio-bootstrap.json as its registry)",
       "refuses": "none",
       "registered_on_pc": "yes",
       "owner": "UNASSIGNED",
       "incident": "Not read.",
       "platform_replacement": "unknown",
       "block_log": "not applicable",
-      "status": "measure cost (runs git on every prompt, 7 s timeout)",
+      "status": "measure cost (runs git on every prompt, 7 s timeout). Row corrected 07/11/2026: it named the registry file, so the runner itself had no row until the register check began listing .ps1 files.",
       "measured": "-"
     },
     {

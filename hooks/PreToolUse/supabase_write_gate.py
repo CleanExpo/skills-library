@@ -939,8 +939,9 @@ def _split_unquoted_newlines(command: str) -> list[str]:
 #
 # NAMED LIMIT: a database reached with no surface named anywhere this gate can read - a
 # connection string only in an environment variable passed to an unknown program, or a
-# script it cannot open (a path inside WSL's own filesystem) - is not seen here. That was
-# already true of variables; it is now also true of unreadable scripts. The lock that
+# script it cannot find at all (a path inside WSL's own filesystem) - is not seen here.
+# A script it finds but cannot read whole (over the size cap) counts as a database
+# surface and gets the full check (independent review of 34a601ae). The lock that
 # closes both is a read-only database login, so the database itself refuses the write:
 # see ~/.claude/skills/supabase-write-gate/references/read-only-db-login.md.
 #
@@ -962,17 +963,21 @@ _SCRIPT_MAX_BYTES = 1_000_000
 _PATH_WORD = re.compile(r"\"([^\"]+)\"|'([^']+)'|([^\s\"';&|<>()]+)")
 
 
-def _resolve_local_path(token: str) -> str | None:
+def _resolve_local_path(token: str, bases: tuple[str, ...] = ()) -> str | None:
     """An existing file for this token, trying the spellings other shells use for it.
 
     git-bash writes C:\\x as /c/x and WSL writes it as /mnt/c/x; Windows Python can open
     neither. The /mnt form was patched once by hand on this PC (a .bak file records it) and
     came back, because the fix never reached the repo. One resolver, used everywhere.
+    `bases` are directories the command `cd`s into first: `cd sub && bash write.sh` runs
+    sub/write.sh (independent review of 34a601ae).
     """
     token = token.strip().strip("\"'")
     if not token or token.startswith("-") or len(token) > 1024:
         return None
     candidates = [token, os.path.expanduser(token)]
+    if not os.path.isabs(token):
+        candidates += [os.path.join(base, token) for base in bases]
     for pattern in (r"^/mnt/([A-Za-z])/(.*)$", r"^/([A-Za-z])/(.*)$"):
         match = re.match(pattern, token)
         if match:
@@ -1012,19 +1017,54 @@ def _read_script(path: str) -> str | None:
         return None
 
 
+# THE EARLY PASS MAY FIRE ONLY WHEN THE GATE IS SURE (independent review of 34a601ae).
+# names_database_surface() lets a command skip the full check, so a wrong "no" is a hole.
+# The review found three: `p"sql"` and `npx s"upabase"` (the shell removes the quotes, the
+# regex did not), PowerShell `ps`ql` (PowerShell removes the backtick), and scripts the
+# pass could not read (no suffix and no #! line, over the size cap, or relative to a `cd`).
+# Each is the same kind as the release hook's: the text was read, not the command the
+# shell runs. So the surface test reads the command as the shell will run it, a file it
+# cannot read counts as a possible database, and PowerShell is translated once, by
+# _powershell_as_posix, for both this pass and the full check.
+_SHELL_GLUE = re.compile(r"[\"'\\`]|\$\(\s*\)")
+_CD_TARGET = re.compile(r"(?:^|[;&|\n]\s*)(?:cd|pushd|Set-Location|sl)\s+(?:-\w+\s+)?"
+                        r"(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", re.IGNORECASE)
+_MAX_NAMED_FILES = 20
+
+
+def _powershell_as_posix(command: str) -> str:
+    """A PowerShell command as the POSIX reader below must see it.
+
+    The backtick is PowerShell's escape (`ps`ql` runs psql), Invoke-Expression and iex run
+    their text the way eval does, and a backslash is a path separator, not an escape.
+    """
+    command = re.sub(r"`(.)", r"\1", command, flags=re.S)
+    command = re.sub(r"(?<![\w-])(?:Invoke-Expression|iex)(?![\w-])", "eval", command,
+                     flags=re.IGNORECASE)
+    return command.replace("\\", "\\\\")
+
+
 def names_database_surface(command: str, depth: int = 0) -> bool:
-    """True when this command, or a script file it names, names a database surface."""
-    if DB_SURFACE.search(command):
+    """True when this command, or a file it names, names (or may name) a database surface."""
+    if DB_SURFACE.search(command) or DB_SURFACE.search(_SHELL_GLUE.sub("", command)):
         return True
     if depth >= 3:
         return False
+    bases = tuple(m.group(1).strip("\"'") for m in _CD_TARGET.finditer(command))
+    seen = 0
     for match in _PATH_WORD.finditer(command):
         word = next(group for group in match.groups() if group is not None)
-        path = _resolve_local_path(word)
-        if not path or not _script_kind(path):
+        path = _resolve_local_path(word, bases)
+        if not path:
             continue
+        seen += 1
+        if seen > _MAX_NAMED_FILES:
+            return True  # more files than this pass reads: let the full check decide
+        # Any named file is read, not only one with a script suffix or a #! line: bash and
+        # python run an extensionless file just the same. One this pass cannot read whole
+        # is a possible database, never a proven absence.
         body = _read_script(path)
-        if body is not None and names_database_surface(body, depth + 1):
+        if body is None or names_database_surface(body, depth + 1):
             return True
     return False
 
@@ -1268,13 +1308,14 @@ def main() -> int:
         tool_input = payload.get("tool_input")
         command = str((tool_input if isinstance(tool_input, dict) else {}).get("command", ""))
         try:
-            if not names_database_surface(command):
-                return 0  # no database named: Claude Code's permissions and classifier decide
             # PowerShell has no backslash escape (its escape is the backtick), so
             # `-File C:\x\deploy.ps1` names a real path. The POSIX lexer below would eat
-            # those backslashes; doubling them first keeps every path intact.
-            reason = bash_reason(command.replace("\\", "\\\\") if tool == "PowerShell"
-                                 else command)
+            # those backslashes; _powershell_as_posix doubles them and decodes backticks
+            # and iex, once, for both the surface pass and the full check.
+            seen = _powershell_as_posix(command) if tool == "PowerShell" else command
+            if not (names_database_surface(command) or names_database_surface(seen)):
+                return 0  # no database named: Claude Code's permissions and classifier decide
+            reason = bash_reason(seen)
         except Exception as exc:  # noqa: BLE001
             # Deliberately NOT the blanket fail-closed used below. This branch sees
             # every shell command in the session, so a bug here that exits 2 blocks the

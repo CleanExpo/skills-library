@@ -132,6 +132,58 @@ class DatabaseWritesStayBlocked(GateCase):
                     self.assertIn("Supabase write gate BLOCKED", result.stderr)
 
 
+class ReviewBypassesStayClosed(GateCase):
+    """Independent review of 34a601ae: the early pass read text, not the command run.
+
+    Each case passed the gate at 34a601ae (exit 0) while the full check would refuse it.
+    The host 10.1.2.3 is a placeholder remote address, never a real one.
+    """
+
+    def test_quote_split_client_names_in_bash(self):
+        for command in ('p"sql" -h 10.1.2.3 -c "DROP TABLE users"',
+                        "ps\\ql -h 10.1.2.3 -c \"DROP TABLE users\"",
+                        'npx s"upabase" db push --linked',
+                        'npx p"risma" migrate deploy'):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell("Bash", command).returncode, 2, command)
+
+    def test_powershell_backtick_and_invoke_expression(self):
+        for command in ('ps`ql -h 10.1.2.3 -c "DROP TABLE users"',
+                        f'ps`ql -h {REMOTE} -c "DROP TABLE users"',
+                        f"Invoke-Expression 'psql -h {REMOTE} -c \"DROP TABLE users\"'",
+                        f"iex 'psql -h {REMOTE} -c \"DROP TABLE users\"'"):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell("PowerShell", command).returncode, 2, command)
+
+    def test_scripts_the_early_pass_could_not_read(self):
+        drop = 'psql -h 10.1.2.3 -c "DROP TABLE users"\n'
+        bare = self.script("deploy", drop)                                  # no suffix, no #!
+        code = self.script("migrate", "import psycopg2\nc = psycopg2.connect(host='10.1.2.3')\n"
+                                      "c.cursor().execute('DELETE FROM users')\n")
+        big = self.script("big.sh", "#!/bin/bash\n" + "# padding\n" * 110_000 + drop)
+        sub = self.dir / "sub"
+        sub.mkdir()
+        (sub / "write.sh").write_text("#!/bin/bash\n" + drop, encoding="utf-8")
+        for command in (f"bash {bare.as_posix()}",
+                        f"python {code.as_posix()}",
+                        f"bash {big.as_posix()}",
+                        f"cd {sub.as_posix()} && bash write.sh"):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell("Bash", command).returncode, 2, command)
+
+    def test_harmless_files_and_glue_still_pass(self):
+        tool = self.script("tool", "echo hello\n")                         # no suffix, no #!
+        notes = self.script("notes", "nothing to see\n")
+        for tool_name, command in (("Bash", f"bash {tool.as_posix()}"),
+                                   ("Bash", f"cat {notes.as_posix()}"),
+                                   ("Bash", 'e"cho" hello'),
+                                   ("PowerShell", "Write-Output `\"hi`\""),
+                                   ("PowerShell", "iex 'Get-Date'")):
+            with self.subTest(tool=tool_name, command=command):
+                result = self.shell(tool_name, command)
+                self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+
+
 class NonDatabaseCommandsPass(GateCase):
     """Commands that name no database surface are not this gate's business."""
 

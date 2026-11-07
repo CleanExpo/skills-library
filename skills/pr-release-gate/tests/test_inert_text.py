@@ -34,6 +34,10 @@ def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess:
                               capture_output=True, text=True, cwd=cwd, env=env, timeout=60)
 
 
+# Since the review of 07/11/2026 a git subcommand holding `$` is refused before the
+# substitution check reads it; either refusal is correct for these shapes.
+SUBST_OR_VARIABLE = ("substitution", "variable as the git subcommand")
+
 # (command, text the refusal must contain). None = any refusal; set only where a later
 # check (no receipt in a scratch directory) would refuse the command anyway.
 MUST_BLOCK = [
@@ -44,8 +48,8 @@ MUST_BLOCK = [
     ("gh pr merge", None),
     ("echo hi && git push", None),
     ("git status; git push origin main", None),
-    ("git p$(echo u)sh", "substitution"),
-    ("git p$(echo u)sh # 'x'", "substitution"),
+    ("git p$(echo u)sh", SUBST_OR_VARIABLE),
+    ("git p$(echo u)sh # 'x'", SUBST_OR_VARIABLE),
     ("bash <<EOF\ngit push\nEOF", "multiline"),
     ("bash <<'EOF'\ngit push\nEOF", "multiline"),
     ("cat <<EOF | bash\ngit push\nEOF", "multiline"),
@@ -55,20 +59,20 @@ MUST_BLOCK = [
     ("sh -c 'git push'", None),
     ('eval "git push"', None),
     ("eval 'git push'", None),
-    ("sh -c 'git p$(echo u)sh'", "substitution"),
+    ("sh -c 'git p$(echo u)sh'", SUBST_OR_VARIABLE),
     ("$(echo b)ash -c 'git p$(echo u)sh'", "substitution"),
     ("'bash' <<'EOF'\ngit push\nEOF", "multiline"),
     ("echo \"cat <<'EOF'\"\ngit p$(echo u)sh\nEOF", "substitution"),
     ("cat <<-'EOF'\n\tEOF\ngit push\nEOF", "multiline"),
     ("# it's\ngit p$(echo u)sh", "substitution"),
-    ("echo 'a'b; git p$(echo u)sh", "substitution"),
+    ("echo 'a'b; git p$(echo u)sh", SUBST_OR_VARIABLE),
     ("git commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\" && git push", None),
     ("git commit -m \"$(git p$(echo u)sh)\"", "substitution"),
-    ("bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", "multiline"),
+    ("bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", ("multiline", "variable as the command word")),
     # Cursor review of 4fe0a17f: blanking $(date) let a redefined date build the verb
-    ("date() { echo u; }; git p$(date)sh", "substitution"),
+    ("date() { echo u; }; git p$(date)sh", SUBST_OR_VARIABLE),
     ("date() { echo u; }\ngit p$(date +%F)sh", "substitution"),
-    ("git p$(date +u)sh", "substitution"),
+    ("git p$(date +u)sh", SUBST_OR_VARIABLE),
     # text the shell EXECUTES must never be blanked: functions, aliases, trap, sed e, ssh
     ("cat() { git push; }; cat <<'EOF'\nnote\nEOF", None),
     ("cat() { bash; }\ncat <<'EOF'\ngit push\nEOF", "multiline"),
@@ -127,6 +131,26 @@ MUST_BLOCK = [
     ("printf '%s' \"$(gh pr merge 1)\"", "substitution"),
     ('echo "$(g""it push)" && git push', None),
     ('xargs echo "$(date)" git push', None),
+    # independent review, 07/11/2026: each of these got past the mention-only rule or the
+    # data-heredoc rule before the redesign. Kept here so neither shape can come back.
+    ("echo \"$(g''it push origin main)\"", None),
+    ("true $(g''h pr create --title t --body b)", None),
+    ("cat <<'EOF' \\\n| bash\ngit push origin main\nEOF", None),
+    ("hash -p /usr/bin/bash cat\ncat <<'EOF'\ngit push origin main\nEOF", None),
+    ("tee .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    # the same kind on main before this change: a release word the shell assembles inside a
+    # substitution or from a variable. Each body is now decided like a top-level command.
+    ("echo \"$(g\\it push origin main)\"", "substitution hides a release"),
+    ("echo \"$(g$()it push origin main)\"", "substitution hides a release"),
+    ("echo \"$(${X:-g}it push origin main)\"", "substitution hides a release"),
+    ("echo \"`g''it push origin main`\"", "substitution hides a release"),
+    ("x=$(g\"\"h pr merge 1)", "substitution hides a release"),
+    ("echo \"$(eval 'gi''t push')\"", "substitution hides a release"),
+    ("g$(echo i)t push origin main", "variable as the command word"),
+    ("git ${P:-pu}sh origin main", "variable as the git subcommand"),
+    # NAMED LIMIT, not tested: `X=git; Y=push; $X $Y` builds the whole command from variables.
+    # The hook cannot know their values without refusing `"$PY" script.py`. GitHub branch
+    # protection (required checks, human merge) is the backstop. See hooks/control-register.json.
 ]
 
 MUST_ALLOW = [
@@ -157,16 +181,25 @@ MUST_ALLOW = [
     "G=\"C:/a b/n.md\"; cat >> \"$G\" <<'EOF'\nthen gh pr create and git push $(later)\nEOF",
     "cd /tmp && tee -a \"notes file.md\" <<'EOF'\nwe push with gh pr ready $(x)\nEOF",
     "cat <<'EOF' >> \"$HOME/n.md\"\nrun git push after $(date)\nEOF",
-    # a data command that only MENTIONS git: nothing here can run a release
-    'echo "run $(date) then git status"',
-    'grep -c "gh pr" "$(ls -t notes/*.md | head -1)"',
+    # substitutions that run no git or gh: the body check must not refuse them
+    'ls "$(pwd)"',
+    "diff <(sort a) <(sort b)",
+    'echo "$(cat "$F")"',
+    "echo $(( 1 + 2 ))",
+    'echo "$(date) then push"',
+    '"$PY" -I script.py',
 ]
 
 # Executes its body; text that merely mentions push cannot be told apart from a real call.
 KNOWN_STILL_REFUSED = [
     # over-blocks kept on purpose: git itself runs next to a substitution, which can carry
     # a flag such as --no-verify that the token checks would not see
-    'git log --since="$(date -v-1d +%F)"',"python3 - <<'EOF'\nprint('git push is gated')\nEOF"]
+    'git log --since="$(date -v-1d +%F)"',"python3 - <<'EOF'\nprint('git push is gated')\nEOF",
+    # a data command whose substitution only MENTIONS git: refused on purpose since the
+    # review showed `echo "$(g''it push)"` hides a real push in the same shape (grill 18)
+    'echo "run $(date) then git status"',
+    'grep -c "gh pr" "$(ls -t notes/*.md | head -1)"',
+]
 
 
 class InertTextHook(unittest.TestCase):
@@ -182,7 +215,8 @@ class InertTextHook(unittest.TestCase):
                 result = run_hook(command)
                 self.assertEqual(result.returncode, 2, "ALLOWED: " + command)
                 if needle:
-                    self.assertIn(needle, result.stderr)
+                    needles = needle if isinstance(needle, tuple) else (needle,)
+                    self.assertTrue(any(n in result.stderr for n in needles), result.stderr)
 
     def test_powershell_payloads_follow_the_same_rule(self):
         # Registered on the PowerShell matcher too (grill 18): the hook reads the command,

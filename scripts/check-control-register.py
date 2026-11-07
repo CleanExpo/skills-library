@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Every hook has a register row, and every tool-call blocker writes the shared block log.
+
+    python3 scripts/check-control-register.py
+    python3 scripts/check-control-register.py --settings ~/.claude/settings.json
+
+Allow-list, not a search for known names: every hook-shaped file under hooks/ (.py .sh .js
+.mjs, not a test, not an installer) must be a row in hooks/control-register.json or be named
+in its "not_hooks" with a reason. A new hook with no row fails, so no control is added
+without its owner, incident, platform replacement and block log being written down.
+
+A row that refuses tool calls and lives in this repo must say "shared" for block_log, and its
+file must call run_logged (hooks/lib/block_log.py). With --settings, every command a host
+registers must name some row's file; an unnamed one is reported (the register is behind that
+host).
+
+Exit codes: 0 ok; 1 a finding (each printed).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+REGISTER = ROOT / "hooks" / "control-register.json"
+FIELDS = ("id", "path", "event", "refuses", "registered_on_pc", "owner", "incident",
+          "platform_replacement", "block_log", "status")
+SUFFIXES = {".py", ".sh", ".js", ".mjs"}
+
+
+def hook_files(root: Path) -> list[str]:
+    out = []
+    for p in (root / "hooks").rglob("*"):
+        rel = p.relative_to(root).as_posix()
+        if not p.is_file() or p.suffix not in SUFFIXES or "__pycache__" in rel:
+            continue
+        if p.name.startswith("test_") or "/install/" in rel or "/tests/" in rel:
+            continue
+        out.append(rel)
+    return sorted(out)
+
+
+def check(root: Path, settings: Path | None = None) -> list[str]:
+    try:
+        reg = json.loads((root / "hooks" / "control-register.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return [f"hooks/control-register.json unreadable: {exc}"]
+    rows, problems = reg.get("controls") or [], []
+    not_hooks = reg.get("not_hooks") or {}
+    seen = set()
+    for i, r in enumerate(rows):
+        rid = r.get("id") or f"row {i + 1}"
+        if rid in seen:
+            problems.append(f"{rid}: duplicate id")
+        seen.add(rid)
+        for f in FIELDS:
+            if not str(r.get(f) or "").strip():
+                problems.append(f"{rid}: empty field {f!r}")
+        if r.get("in_repo") is True:
+            path = root / str(r.get("path"))
+            if not path.is_file():
+                problems.append(f"{rid}: path {r.get('path')!r} does not exist")
+            elif str(r.get("refuses", "")).startswith("tool-call"):
+                if not str(r.get("block_log", "")).startswith("shared"):
+                    problems.append(f"{rid}: refuses tool calls but block_log is not 'shared'")
+                if "run_logged(" not in path.read_text(encoding="utf-8", errors="replace"):
+                    problems.append(f"{rid}: refuses tool calls but {r['path']} never calls run_logged")
+        elif r.get("in_repo") is not False:
+            problems.append(f"{rid}: in_repo must be true or false")
+    for rel, why in not_hooks.items():
+        if not (root / rel).is_file():
+            problems.append(f"not_hooks: {rel} does not exist")
+        if not str(why).strip():
+            problems.append(f"not_hooks: {rel} has no reason")
+    covered = {r.get("path") for r in rows} | set(not_hooks)
+    for rel in hook_files(root):
+        if rel not in covered:
+            problems.append(f"{rel}: hook file with no register row and no not_hooks entry")
+    if settings is not None:
+        names = [Path(str(r.get("path")).split(":")[-1].strip()).name for r in rows]
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        for event, groups in (data.get("hooks") or {}).items():
+            for g in groups:
+                for h in g.get("hooks", []):
+                    cmd = " ".join([str(h.get("command", ""))] + [str(a) for a in h.get("args", [])])
+                    if not any(n and n in cmd for n in names):
+                        problems.append(f"{settings}: {event} runs a program with no row: {cmd[-120:]}")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--settings", type=Path)
+    ap.add_argument("--root", type=Path, default=ROOT, help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    problems = check(a.root, a.settings)
+    for p in problems:
+        print(p)
+    if not problems:
+        print("ok: every hook has a register row; every tool-call blocker writes the block log")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

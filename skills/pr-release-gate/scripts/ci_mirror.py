@@ -103,6 +103,14 @@ class Unrunnable(Exception):
     """This step cannot be executed faithfully here."""
 
 
+class NoFilesFound(Unrunnable):
+    """An upload-artifact step with `if-no-files-found: error` matched nothing."""
+
+    def __init__(self, msg: str, patterns: list[str]):
+        super().__init__(msg)
+        self.patterns = patterns
+
+
 # Scratch directories (12/10/2026). Each job's empty HOME was a mkdtemp that nothing ever
 # removed: 444 `ci-mirror-home-*` at ~1.1 GB each filled the Mac mini's internal disk, and
 # this gate's own free-space floor then refused the D-028 release three times. Every
@@ -1336,7 +1344,7 @@ def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tup
         msg = f"upload-artifact {w.get('name', 'artifact')!r}: no files found for {patterns}"
         policy = w.get("if-no-files-found", "warn")
         if policy == "error":
-            raise Unrunnable(msg)
+            raise NoFilesFound(msg, patterns)
         return ("PASS", msg) if policy == "ignore" else ("WARN-runtime", msg)
     out = _artifact_dir(ctx, wf_name, w.get("name", "artifact"))
     if out.exists():
@@ -1924,8 +1932,41 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     return left
 
 
+def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], job: dict, wf: dict,
+                    root: Path, ctx: "Ctx") -> str | None:
+    """The declared test-gap step(s) whose output an upload's missing files are, or None.
+
+    UNI-3289 (07/11/2026): `web :: Upload coverage summary` failed because the step that writes
+    the coverage file is a declared test gap on that host, and the exemption file already held a
+    hand entry for the same case (`spine :: Upload test-evidence report`). One rule instead of a
+    list: a missing upload path belongs to an earlier test-gap step in the same job when it lies
+    inside that step's own working directory (not the workspace root, which holds everything),
+    or when that step's run line names the file. Every pattern must have such a parent;
+    otherwise the upload still fails."""
+    top = root.resolve()
+    parents = []
+    for pat in patterns:
+        target = (root / ctx.sub(pat)).resolve()
+        base = Path(pat).name
+        hit = None
+        for name, step in gaps:
+            if "run" not in step:
+                continue
+            dirs = [d.resolve() for d in step_dirs(step, job, wf, root, ctx)]
+            inside = any(d != top and d in target.parents for d in dirs)
+            named = not any(c in base for c in "*?[") and re.search(
+                r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", str(step["run"])) is not None
+            if inside or named:
+                hit = name
+        if hit is None:
+            return None
+        parents.append(hit)
+    return ", ".join(repr(n) for n in dict.fromkeys(parents))
+
+
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
     ctx.job_failed = False
+    gaps: list[tuple[str, dict]] = []  # earlier steps of this job recorded SKIP-test-gap
     ctx.python_venv = None
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
@@ -1942,9 +1983,10 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             if problem:
                 record_step(name, "FAIL", problem)
             else:
-                record_step(name, "SKIP-test-gap" if skipped_is_gap(entry, [(step, name)])
-                            else "SKIP-exempt",
-                            entry["reason"])
+                gap = skipped_is_gap(entry, [(step, name)])
+                if gap:
+                    gaps.append((name, step))
+                record_step(name, "SKIP-test-gap" if gap else "SKIP-exempt", entry["reason"])
             continue
         start = time.time()
         try:
@@ -2000,6 +2042,14 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                    capture_output=True, text=True)
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
                         raise Unrunnable("this step made the clone shallow and --unshallow failed")
+        except NoFilesFound as exc:
+            parent = test_gap_parent(exc.patterns, gaps, job, wf, root, ctx)
+            if parent:
+                record_step(name, "SKIP-test-gap",
+                            f"inherits the test gap of step {parent}: its output {exc.patterns} "
+                            f"is never written on this host ({exc})")
+            else:
+                record_step(name, "FAIL", f"cannot run locally: {exc}")
         except Unrunnable as exc:
             record_step(name, "FAIL", f"cannot run locally: {exc}")
 

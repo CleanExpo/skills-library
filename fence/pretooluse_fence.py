@@ -432,9 +432,18 @@ def main() -> None:
     allow()
 
 
+try:  # one block-log format for every blocking hook: hooks/lib/block_log.py
+    import os as _bl_os
+    sys.path.append(_bl_os.path.join(_bl_os.path.dirname(_bl_os.path.realpath(__file__)), '..', 'hooks', 'lib'))
+    from block_log import run_logged
+except ImportError:  # not installed beside this hook: decide exactly as before, unlogged
+    def run_logged(_hook, fn):
+        return fn()
+
+
 if __name__ == "__main__":
     try:
-        main()
+        raise SystemExit(run_logged("fence", main))
     except SystemExit:
         raise
     except Exception as exc:

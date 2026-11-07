@@ -1361,9 +1361,18 @@ def main() -> int:
 #     out of the handler whose whole job is catching exceptions, and exited 1;
 #   * the exit goes through os._exit, because sys.exit runs interpreter shutdown and a
 #     stream that fails to flush there changes the status to 120 - non-2 by another route.
+try:  # one block-log format for every blocking hook: hooks/lib/block_log.py
+    import os as _bl_os
+    sys.path.append(_bl_os.path.join(_bl_os.path.dirname(_bl_os.path.realpath(__file__)), '..', 'lib'))
+    from block_log import run_logged
+except ImportError:  # not installed beside this hook: decide exactly as before, unlogged
+    def run_logged(_hook, fn):
+        return fn()
+
+
 if __name__ == "__main__":
     try:
-        _code = main()
+        _code = run_logged("supabase_write_gate", main)
     except BaseException as _exc:  # noqa: BLE001 - deliberate, see above
         _code = _exc.code if isinstance(_exc, SystemExit) else None
         try:

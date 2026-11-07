@@ -1,0 +1,105 @@
+"""An upload whose only input comes from a declared test-gap step inherits that gap (07/11/2026).
+
+UNI-3289 `issue` on c8ef4715 from the PC WSL host: CI_MIRROR_FAIL, one failure,
+`ci.yml :: web :: Upload coverage summary` - "no files found for
+['apps/web/coverage/coverage-summary.json']". The step that writes that file,
+`web :: Test with coverage`, is a declared test gap on that host, so the file can never exist
+there. The exemption file already carried a hand entry for the identical case
+(`spine :: Upload test-evidence report`). A second hand entry would patch an instance of a
+repeated kind, so the rule lives here instead: the upload inherits its parent's test-gap mark,
+with a reason naming the parent. An upload with missing files and no such parent still fails.
+"""
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import ci_mirror as mirror  # noqa: E402
+
+GAP_REASON = "declared gap on this host (test fixture)"
+
+
+def upload(name, path):
+    return {"name": name, "uses": "actions/upload-artifact@v4",
+            "with": {"name": "evidence", "path": path, "if-no-files-found": "error"}}
+
+
+class UploadInheritsTestGapTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="upload-gap-"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        store = Path(tempfile.mkdtemp(prefix="upload-gap-store-"))
+        self.addCleanup(shutil.rmtree, store, True)
+        self.ctx = SimpleNamespace(artifact_store=store, sub=lambda v: v,
+                                   condition=lambda c: True, job_failed=False)
+
+    def run_job(self, job, gap_steps):
+        exempts = [{"workflow": "ci.yml", "job": "j", "step": s, "reason": GAP_REASON,
+                    "test_gap": True} for s in gap_steps]
+        results = []
+        record = lambda name, status, detail="", secs=0.0: results.append((name, status, detail))
+        mirror.run_steps("ci.yml", {}, "j", job, self.root, self.ctx, exempts, {}, {}, 60, record)
+        return results
+
+    def test_coverage_upload_after_a_test_gap_coverage_step_is_a_test_gap(self):
+        """The UNI-3289 shape: job working directory apps/web, coverage written under it."""
+        (self.root / "apps/web").mkdir(parents=True)
+        job = {"defaults": {"run": {"working-directory": "apps/web"}},
+               "steps": [{"name": "Test with coverage", "run": "pnpm run test --coverage"},
+                         upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
+        results = self.run_job(job, ["Test with coverage"])
+        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "SKIP-test-gap"], results)
+        self.assertIn("Test with coverage", results[1][2])
+
+    def test_report_named_by_a_test_gap_step_is_a_test_gap(self):
+        """The spine shape the hand entry covered: the gap step's run line names the file."""
+        (self.root / "packages/spine/packages/spine").mkdir(parents=True)
+        job = {"steps": [{"name": "Test", "working-directory": "packages/spine/packages/spine",
+                          "run": "npm test -- --reporter=json --outputFile=vitest-report.json"},
+                         upload("Upload test-evidence report",
+                                "packages/spine/packages/spine/vitest-report.json")]}
+        results = self.run_job(job, ["Test"])
+        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "SKIP-test-gap"], results)
+        self.assertIn("'Test'", results[1][2])
+
+    def test_missing_upload_with_no_earlier_test_gap_still_fails(self):
+        (self.root / "apps/web").mkdir(parents=True)
+        job = {"defaults": {"run": {"working-directory": "apps/web"}},
+               "steps": [upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
+        results = self.run_job(job, [])
+        self.assertEqual([s for _, s, _ in results], ["FAIL"], results)
+        self.assertIn("no files found", results[0][2])
+
+    def test_an_unrelated_test_gap_does_not_excuse_a_missing_upload(self):
+        """A gap step at the workspace root that does not name the file is no parent."""
+        job = {"steps": [{"name": "Lint", "run": "pnpm lint"},
+                         upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
+        results = self.run_job(job, ["Lint"])
+        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "FAIL"], results)
+
+    def test_a_present_file_is_still_uploaded(self):
+        (self.root / "apps/web/coverage").mkdir(parents=True)
+        (self.root / "apps/web/coverage/coverage-summary.json").write_text("{}")
+        job = {"defaults": {"run": {"working-directory": "apps/web"}},
+               "steps": [{"name": "Test with coverage", "run": "pnpm run test --coverage"},
+                         upload("Upload coverage summary", "apps/web/coverage/coverage-summary.json")]}
+        results = self.run_job(job, ["Test with coverage"])
+        self.assertEqual([s for _, s, _ in results], ["SKIP-test-gap", "PASS"], results)
+
+
+class SpineHandEntryRetiredTests(unittest.TestCase):
+    def test_no_exemption_file_names_an_upload_step_the_rule_covers(self):
+        """The rule replaces the hand entry; a second copy of the rule must not come back."""
+        root = Path(__file__).resolve().parents[1] / "ci-mirror-exempt"
+        import json
+        for f in sorted(root.glob("*.json")):
+            for e in json.loads(f.read_text(encoding="utf-8"))["exempt"]:
+                self.assertNotEqual(e.get("step"), "Upload test-evidence report", f.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

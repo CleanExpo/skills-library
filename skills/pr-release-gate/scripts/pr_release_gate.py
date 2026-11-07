@@ -297,7 +297,11 @@ GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exe
 # command receiving it is cat or tee (neither executes its input), and every other word of
 # that command and of the rest of the line is a file name or redirection that cannot run
 # anything (no substitution, no pipe, no separator). Text before that command on the same
-# line stays visible to every check.
+# line stays visible to every check. The independent review of 34a601ae added three limits:
+# no trailing backslash (the next line could pipe the body into a shell), no target under
+# .git (git runs hooks from there), and every other segment of the command must pass
+# _safe_surroundings, an allow-list, so nothing can rebind `cat` or `tee` first.
+# The same review removed a "mention only" rule that let `echo "$(g''it push)"` through.
 _HEREDOC_OP = re.compile(r"""<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)""")
 _HEREDOC_DATA_OWNERS = {"cat", "tee"}
 # A word that only names a file or a redirection: plain characters, $NAME / ${NAME}, a
@@ -339,13 +343,43 @@ def _data_heredoc(line: str) -> dict | None:
     # a `$(...)` on the following lines would run. Unbalanced -> not data.
     if any("\0" in w for w in _quoted_words(line[:op.start()])):
         return None
+    # A trailing backslash continues the line, so whatever the next line pipes into would
+    # receive the body (review of 34a601ae: `cat <<'EOF' \` then `| bash`).
+    if line.rstrip().endswith("\\"):
+        return None
     owner = RAW_SEGMENT_SPLIT.split(line[:op.start()])[-1]
     words = _quoted_words(owner)
     if not words or words[0] not in _HEREDOC_DATA_OWNERS:
         return None
     if not _only_file_words(" ".join(words[1:])) or not _only_file_words(line[op.end():]):
         return None
+    # A file under .git can be executed by git itself (hooks), so it is not a note.
+    targets = words[1:] + _quoted_words(line[op.end():])
+    if any(_GIT_DIR_PATH.search(re.sub(r"['\"\\]", "", w)) for w in targets):
+        return None
     return {"dash": op["dash"], "d": op["d"]}
+
+
+_GIT_DIR_PATH = re.compile(r"(?:^|[/\\])\.git(?:[/\\]|$)")
+# What may surround a data heredoc in the same command: only segments led by a command that
+# cannot change how this shell resolves `cat` or `tee` (one list: _DATA_COMMANDS below), or a
+# literal assignment that does not touch PATH. An allow-list, so `hash -p`, `alias`, `enable`,
+# a function definition, `source`, `eval`, `{ ...; }` or a pipe into `bash` all fail it without
+# being named (review of 34a601ae found `hash -p` missing from the old deny pattern).
+_LITERAL_ASSIGNMENT = re.compile(
+    r"""(?P<n>[A-Za-z_]\w*)=(?:'[^']*'|"(?:[^"\\`$]|\\.)*"|[^\s;&|<>()`$'"]*)""")
+
+
+def _safe_surroundings(reduced: str) -> bool:
+    for segment in RAW_SEGMENT_SPLIT.split(reduced):
+        words = _quoted_words(segment)
+        while words and (m := _LITERAL_ASSIGNMENT.fullmatch(words[0])):
+            if "PATH" in m["n"].upper() or m["n"] in ("BASH_ENV", "ENV"):
+                return False
+            words = words[1:]
+        if words and re.sub(r"['\"\\]", "", words[0]) not in _DATA_COMMANDS:
+            return False
+    return True
 _COMMIT_HEREDOC = re.compile(
     r"""^(?P<pre>(?:\s*git\s+[^;&|`$()<>\n"']*&&)*\s*git\s+(?:-C\s+\S+\s+)?(?:commit|tag)\b"""
     r"""[^|;&`$()<>\n]*?)"\$\(\s*cat\s*<<(?P<dash>-?)\s*(?P<q>['"])(?P<d>\w+)(?P=q)\s*$""")
@@ -465,6 +499,7 @@ def _strip_single_quoted(text: str) -> str | None:
 def _strip_data_heredocs(command: str) -> str:
     lines = command.split("\n")
     out: list[str] = []
+    stripped_plain = False
     i = 0
     while i < len(lines):
         line = lines[i]
@@ -491,10 +526,13 @@ def _strip_data_heredocs(command: str) -> str:
                 else:
                     out.append(line)
                     i = end + 1
+                    stripped_plain = True
                 continue
         out.append(line)
         i += 1
-    return "\n".join(out)
+    reduced = "\n".join(out)
+    # cat/tee bodies are data only if nothing around them can rebind cat or tee.
+    return command if stripped_plain and not _safe_surroundings(reduced) else reduced
 
 
 def data_heredocs_removed(command: str) -> str:
@@ -529,49 +567,89 @@ def substitution_near_git(command: str) -> bool:
     """
     return any(
         GIT_OR_GH.search(segment) and SHELL_SUBSTITUTION.search(segment)
-        and not mention_only(segment, command)
         for segment in RAW_SEGMENT_SPLIT.split(inert_text_removed(command))
     )
 
 
-# MENTION, NOT INVOCATION (grill 18, 07/11/2026). The two raw-text refusals (substitution,
-# multiline) fired on any segment whose TEXT held git, gh or push, so `echo "run $(date) then
-# git status"` was refused like `git p$(echo u)sh`. A segment run by a command that only
-# prints, reads or searches its arguments cannot release, whatever words those arguments
-# hold -- unless a substitution somewhere in the command RUNS git or gh, or the command
-# redefines names. One predicate, called by both refusals, so they cannot drift apart.
-# Positive list: a command not named here is not proven to be a mention.
-_MENTION_COMMANDS = {
-    "echo", "printf", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc", "ls", "cat",
-    "jq", "cut", "sort", "uniq", "tr", "test", "[", "touch", "mkdir", "diff", "cd", "true",
-}
-_LEADING_WORD = re.compile(
-    r"""\s*(?:\w+=(?:"[^"]*"|'[^']*'|[^\s;&|]*)\s+)*(?P<w>[^\s;&|()<>]+)""")
-
-
-def _substitution_bodies(command: str) -> list[str]:
-    """Every `$(...)`, `<(...)`, `>(...)` and backtick body, nested ones included."""
-    bodies: list[str] = []
-    for start in [m.start() for m in re.finditer(r"[$<>]\(", command)]:
-        depth, i = 0, start + 1
-        while i < len(command):
-            depth += {"(": 1, ")": -1}.get(command[i], 0)
+# A SUBSTITUTION BODY IS A COMMAND (independent review, 07/11/2026). substitution_near_git looks
+# for the word git/gh in the raw text, so `echo "$(g''it push)"`, `$(g\it push)` and
+# `` `g''it push` `` ran a push the hook never saw: the shell removes the quotes, the regex does
+# not. On main six of eight such spellings were allowed. A list of spellings is never complete,
+# so each body is decided by the same functions that decide a top-level command (shell
+# dequoting, eval/sh -c expansion, aliases, gh api), never by a new pattern.
+def _closing_paren(text: str, start: int) -> int:
+    depth, i, n, quote = 1, start, len(text), ""
+    while i < n:
+        c = text[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
             if depth == 0:
+                return i
+        i += 1
+    return n  # unclosed: the rest of the text is the body
+
+
+def substitution_bodies(text: str) -> list[str]:
+    """Every command run inside $(...), `...`, <(...) or >(...), nested ones included.
+
+    Single-quoted text is skipped (`'$(git push)'` is a literal). Double-quoted text is not:
+    the shell still runs "$(...)" inside double quotes.
+    """
+    bodies: list[str] = []
+    i, n, in_dq = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and not in_dq:
+            j = text.find("'", i + 1)
+            if j < 0:
                 break
+            i = j + 1
+            continue
+        if c == '"':
+            in_dq = not in_dq
             i += 1
-        bodies.append(command[start + 2:i])
-    bodies += re.findall(r"`([^`]*)`?", command)
+            continue
+        if c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            body, i = text[i + 1:j], j + 1
+        elif text.startswith("$(", i) or (not in_dq and text.startswith(("<(", ">("), i)):
+            j = _closing_paren(text, i + 2)
+            body, i = text[i + 2:j], j + 1
+        else:
+            i += 1
+            continue
+        bodies.append(body)
+        bodies.extend(substitution_bodies(body))
     return bodies
 
 
-def mention_only(segment: str, command: str) -> bool:
-    """True when this raw segment can only print, read or search text naming git/gh/push."""
-    if _REDEFINES.search(command):
-        return False
-    if any(GIT_OR_GH.search(body) for body in _substitution_bodies(command)):
-        return False
-    lead = _LEADING_WORD.match(segment)
-    return bool(lead) and lead["w"] in _MENTION_COMMANDS
+def substitution_release_reason(body: str, cwd: str | None = None) -> str | None:
+    """Why this substitution body is (or may be) a release, decided as a top-level command."""
+    # `$()` and an empty backtick pair expand to nothing, so `g$()it` is `git`.
+    body = data_heredocs_removed(re.sub(r"\$\(\s*\)|``", "", body))
+    for view in (body, normalised_command(body)):
+        reason = hidden_release_reason(view, cwd)
+        if reason:
+            return reason
+        if is_push_invocation(view):
+            return "it runs git push"
+        if any(action not in NONRELEASE_ACTIONS for action in literal_gh_pr_actions(view)):
+            return "it runs a gh pr action"
+    return None
 
 
 def git_subcommand(tokens: list[str]) -> str | None:
@@ -871,9 +949,10 @@ _GIT_CONFIG_READ_MODIFIERS = {"--global", "--local", "--system", "--worktree", "
                               "--show-scope", "--name-only", "-z", "--null", "--includes",
                               "--no-includes"}
 _RELEASE_WORDS = {"push", "pr", "api"}
-# `$GIT` / `${GIT}` as the command word: the shell expands it to a name the hook never sees.
-# `$(...)` is command substitution and has its own, stricter rule further down.
-_VARIABLE_WORD = re.compile(r"^\$\{?[A-Za-z_]")
+# `$GIT`, `${GIT}`, `${X:-g}it` or `g$(echo i)t` as the command word: the shell builds a name
+# the hook never sees. Any `$` or backtick in the word counts, not only a leading one (review
+# 07/11/2026). `$(...)` bodies are also decided on their own by substitution_release_reason.
+_VARIABLE_WORD = re.compile(r"[$`]")
 _MAX_ALIAS_DEPTH = 3
 
 
@@ -945,7 +1024,7 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
             continue
         name = os.path.basename(tokens[0])
         rest = tokens[1:]
-        if _VARIABLE_WORD.match(tokens[0]) and _RELEASE_WORDS.intersection(rest):
+        if _VARIABLE_WORD.search(tokens[0]) and _RELEASE_WORDS.intersection(rest):
             return "a variable as the command word can hide git or gh"
         if name == "git":
             if any(a.startswith("GIT_CONFIG") for a in env_assignments):
@@ -954,6 +1033,8 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
             if any(t.lower().startswith(("-calias.", "--config-env=alias.")) for t in rest):
                 return "git alias definitions can hide a push"
             sub = git_subcommand(tokens)
+            if sub and _VARIABLE_WORD.search(sub):
+                return "a variable as the git subcommand can hide push"
             reading = sub == "config" and _git_config_is_read(rest)
             if not reading and any(t.lower().startswith("alias.") for t in rest):
                 return "git alias definitions can hide a push"
@@ -2221,6 +2302,11 @@ def log_human_override(command: str) -> None:
 
 
 def hook() -> int:
+    """The PreToolUse hook; every refusal is written to the shared block log."""
+    return run_logged("pr_release_gate", _hook)
+
+
+def _hook() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception:
@@ -2245,10 +2331,13 @@ def hook() -> int:
     if reason:
         sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
         return 2
+    for body in substitution_bodies(data_heredocs_removed(command)):
+        reason = substitution_release_reason(body, hook_cwd)
+        if reason:
+            sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+            return 2
     visible = inert_text_removed(command)
-    if ("\n" in visible or "\r" in visible) and any(
-            RELEASE_INTENT.search(segment) and not mention_only(segment, command)
-            for segment in RAW_SEGMENT_SPLIT.split(visible)):
+    if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
         return 2
     if substitution_near_git(command):
@@ -2269,11 +2358,6 @@ def hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: bypass/force flags are agent-forbidden\n")
         return 2
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
-    # Segments that only print, read or search (mention_only) are left out: `grep "gh pr" f`
-    # names a PR action without running one (grill 18). Kept whole when none is a mention.
-    segments = RAW_SEGMENT_SPLIT.split(visible)
-    if any(mention_only(segment, command) for segment in segments):
-        visible = "\n".join(s for s in segments if not mention_only(s, command))
     gh_actions = literal_gh_pr_actions(visible)
     if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
         not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
@@ -2750,6 +2834,15 @@ def main() -> int:
     if args.action == "publish":
         return publish(args)
     return hook()
+
+
+try:  # one block-log format for every blocking hook: hooks/lib/block_log.py
+    import os as _bl_os
+    sys.path.append(_bl_os.path.join(_bl_os.path.dirname(_bl_os.path.realpath(__file__)), '..', '..', '..', 'hooks', 'lib'))
+    from block_log import run_logged
+except ImportError:  # not installed beside this hook: decide exactly as before, unlogged
+    def run_logged(_hook, fn):
+        return fn()
 
 
 if __name__ == "__main__":

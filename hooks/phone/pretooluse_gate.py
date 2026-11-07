@@ -180,6 +180,15 @@ def main() -> int:
     return 2
 
 
+try:  # one block-log format for every blocking hook: hooks/lib/block_log.py
+    import os as _bl_os
+    sys.path.append(_bl_os.path.join(_bl_os.path.dirname(_bl_os.path.realpath(__file__)), '..', 'lib'))
+    from block_log import run_logged
+except ImportError:  # not installed beside this hook: decide exactly as before, unlogged
+    def run_logged(_hook, fn):
+        return fn()
+
+
 if __name__ == "__main__":
     # ONE GUARD FOR THE CLASS, not a sixth point-fix.
     #
@@ -211,7 +220,7 @@ if __name__ == "__main__":
     # that fails to flush during shutdown changes the process's exit status to 120 --
     # non-2 again, by a completely different route.
     try:
-        code = main()
+        code = run_logged("phone_pretooluse_gate", main)
     except BaseException as exc:  # noqa: BLE001 - deliberate, see above
         code = exc.code if isinstance(exc, SystemExit) else None
         try:

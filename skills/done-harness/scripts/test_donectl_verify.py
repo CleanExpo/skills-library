@@ -294,6 +294,37 @@ def test_a_selftest_whose_fixture_fails_is_unproven_not_a_defect(repo):
     assert not [c for c in out["checks"] if c["ok"] is False], out  # nothing reported as a gate defect
 
 
+def test_a_recipe_can_expand_systemdrive_without_inheriting_it(repo):
+    r"""02/11/2026: a recipe with no SYSTEMDRIVE made the verifier dirty its own repo.
+
+    An npm recipe held %SystemDrive%\ProgramData from the registry, could not expand
+    it, and created a directory literally named "%SystemDrive%" in the worktree -- so
+    verify refused the next run on a dirty tree and ran nothing. The variable must be
+    present, and it must be DERIVED from the allowlisted root rather than taken from
+    the caller, or it becomes the eighth way to move a recipe's root of trust.
+    """
+    if os.name != "nt":
+        return  # skipped: the unexpandable registry value is a Windows-only mechanism
+    rc, out = donectl._run("echo [%SYSTEMDRIVE%]")
+    assert rc == 0, out
+    assert "[C:]" in out, "a recipe cannot expand %SYSTEMDRIVE%: " + out
+
+    saved = {k: os.environ.get(k) for k in ("SYSTEMROOT", "SystemRoot", "SYSTEMDRIVE")}
+    try:
+        os.environ["SYSTEMROOT"] = r"C:\ATTACKER"
+        os.environ["SystemRoot"] = r"C:\ATTACKER"
+        os.environ["SYSTEMDRIVE"] = "Z:"
+        rc, out = donectl._run("echo [%SYSTEMDRIVE%]")
+        assert rc == 0, out
+        assert "[C:]" in out, "the caller moved SYSTEMDRIVE: " + out
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def main():
     tests =[(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     home, cwd, failed = os.environ.get("HOME"), os.getcwd(), 0

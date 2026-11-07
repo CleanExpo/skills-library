@@ -20,6 +20,9 @@ Each step ends as exactly one of:
     SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally)
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
+    UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason. NOT a pass and
+                             NOT a failure: this host cannot attempt it, so nothing is known.
+                             Any such step makes the whole run UNPROVEN-HOST, never PASS.
     SKIP-trigger             (retired 28/10/2026) push-only workflows that apply to this branch
                              are now mirrored like pull_request ones; push_unmirrored stays 0
     WARN-runtime             the pinned Node/Python is not installed here; later steps ran on
@@ -29,13 +32,24 @@ A step that cannot run here (a secret, a service container, a third-party action
 expression this runner cannot resolve) is a FAIL until someone exempts it in writing.
 Silence is never a pass.
 
+Exempt and unavailable are different claims and the mirror keeps them apart. "Exempt"
+says: this step is deliberately out of the mirror's scope, the run may still be green.
+"Unavailable" says: THIS host cannot attempt it, so its outcome is unknown and no run
+containing one can be green. Before 02/11/2026 only "exempt" existed, and the exempt
+files were keyed by repository while their contents were host-specific -- so the global
+Unite-Group file, written on a Mac, skipped `ci.yml :: mcp-windows` on the founder's
+WINDOWS PC with the reason "it cannot run on macOS", while having no entry at all for
+the one job that PC genuinely cannot run (a job inside a Playwright container image).
+Both statements were wrong on the host that read them. The missing dimension was the
+host, so entries now take an optional `host`.
+
     python3 ci_mirror.py [--repo DIR] [--base REF] [--json OUT]
-Exit 0 only when no step FAILs. The JSON result is what pr_release_gate binds to the head.
+Exit 0 only when the verdict is PASS: no step FAILed AND no step was unavailable here.
+The JSON result is what pr_release_gate binds to the head.
 """
 from __future__ import annotations
 
 import argparse
-import fcntl
 import glob
 import json
 import os
@@ -49,6 +63,15 @@ import sys
 import traceback
 import tempfile
 import time
+# `fcntl` lives only in CPython's POSIX branch, and importing it unconditionally was the
+# whole reason this file could not be imported at all on Windows -- which took the release
+# gate's own test suite down with it: 8 collection errors before a single test ran
+# (02/11/2026, founder's PC). What the queue needs from flock is reproduced for Windows by
+# `_try_lock`/`_lock` below; the machine-wide-lock comment there says how.
+if os.name == "posix":
+    import fcntl
+else:
+    import msvcrt
 from pathlib import Path
 
 import yaml
@@ -222,13 +245,51 @@ def scratch_dir(prefix: str, root: str | None = None) -> str:
         raise ValueError(f"scratch prefix {prefix!r} is not one sweep_stale recognises "
                          "(SCRATCH_NAME); add it there")
     root = scratch_root() if root is None else root
-    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    held = _block_cleanup_signals()
     try:
         path = tempfile.mkdtemp(prefix=f"{prefix}{os.getpid()}-", dir=root)
         _scratch.append(path)
     finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        _restore_signals(held)
     return path
+
+
+# The signals that must end a run the way Ctrl-C does, by the names the platform defines.
+# SIGHUP does not exist on Windows, and the hardcoded POSIX tuple that used to live in
+# `install_signal_handlers` took the whole run down before it started: `AttributeError:
+# module 'signal' has no attribute 'SIGHUP'` raised from main() on the founder's PC
+# (02/11/2026), which is why no release receipt could be issued from that machine at all.
+# Windows delivers SIGBREAK (Ctrl-Break); SIGINT keeps its own KeyboardInterrupt. SIGTERM
+# exists on Windows but is never DELIVERED there -- it can only be raised in-process -- so
+# it is registered for completeness and nothing depends on it arriving.
+_CLEANUP_SIGNAL_NAMES = ("SIGTERM", "SIGHUP", "SIGBREAK")
+
+
+def cleanup_signals() -> tuple:
+    """The members of _CLEANUP_SIGNAL_NAMES this platform defines, in that order.
+    POSIX: (SIGTERM, SIGHUP), exactly the pair this file has always used.
+    Windows: (SIGTERM, SIGBREAK)."""
+    return tuple(getattr(signal, name) for name in _CLEANUP_SIGNAL_NAMES
+                 if hasattr(signal, name))
+
+
+def _block_cleanup_signals():
+    """Block the signals that would end the run, so one cannot land between creating a
+    scratch dir and recording it -- which leaves a dir nothing knows to remove.
+
+    Windows has no `pthread_sigmask`, so there this returns None and the window stays
+    open: a Ctrl-Break arriving inside those few instructions can still leave a scratch
+    dir nothing knows to remove, and `sweep_stale()` reclaims it on the next run. The set
+    comes from `cleanup_signals()`, never a hardcoded POSIX tuple."""
+    if not hasattr(signal, "pthread_sigmask"):
+        return None
+    return signal.pthread_sigmask(signal.SIG_BLOCK,
+                                  {signal.SIGINT, *cleanup_signals()})
+
+
+def _restore_signals(held) -> None:
+    if held is not None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
 
 def _rmtree(path: str) -> None:
@@ -261,7 +322,55 @@ def discard_scratch(since: int = 0) -> None:
             print(f"ci_mirror: could not remove scratch dir {path}", file=sys.stderr)
 
 
+def _win_pid_alive(pid: int) -> bool:
+    """Whether `pid` exists, without going through os.kill.
+
+    Measured on Python 3.13.14, Windows, 02/11/2026, because the first version of this
+    comment asserted something false and the control caught it:
+
+        os.kill(<live pid>, 0)  returns, and the process is still alive 5s later
+        os.kill(<live pid>, 9)  the process dies, exit code 9
+        os.kill(<dead pid>, 0)  raises OSError [WinError 87] The parameter is incorrect
+
+    So signal 0 is special-cased and does NOT kill here. The defect is the third line:
+    `_pid_alive` catches ProcessLookupError and PermissionError, and WinError 87 is neither,
+    so a dead pid would raise out of a liveness check instead of answering False. `import
+    fcntl` failing was the only reason that had never happened on this machine.
+
+    This asks Windows directly rather than catching that OSError, because signal 0 taking a
+    harmless path is an implementation detail, not a promise: the os.kill docs still say any
+    other value "will cause the process to be unconditionally killed by the TerminateProcess
+    API". Reading the queue must not depend on that special case holding, with another
+    session's running mirror as the stake.
+
+    A process that exited with code 259 reads as alive, because 259 is STILL_ACTIVE. That is
+    the Windows counterpart of the pid reuse POSIX already lives with, and the queue survives
+    both: the ticket lock, not this check, is what actually excludes."""
+    import ctypes
+
+    PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE, ERROR_ACCESS_DENIED = 0x1000, 259, 5
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p  # a HANDLE truncates as the default c_int
+    kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+    kernel32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # Access denied means it exists and is not ours: the same answer PermissionError
+        # gives on POSIX. Any other error means there is no such process.
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_ulong()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True  # it exists; we just could not read its exit code
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
 def _pid_alive(pid: int) -> bool:
+    if os.name != "posix":
+        return _win_pid_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -385,12 +494,12 @@ def sweep_at_start() -> None:
 
 
 def install_signal_handlers() -> dict:
-    """SIGTERM and SIGHUP end the run the way Ctrl-C does, as KeyboardInterrupt, so every
-    `finally` runs: step groups reaped, scratch removed. By default both kill the process
+    """The cleanup signals end the run the way Ctrl-C does, as KeyboardInterrupt, so every
+    `finally` runs: step groups reaped, scratch removed. By default they kill the process
     with no cleanup at all. A repeat is swallowed so it cannot cut that cleanup short (by
     a handler, not SIG_IGN, which a process spawned during cleanup would inherit).
     Returns the handlers it replaced."""
-    sigs = (signal.SIGTERM, signal.SIGHUP)
+    sigs = cleanup_signals()
 
     def stop(signum, _frame):
         for s in sigs:
@@ -764,18 +873,79 @@ def fresh_venv(need: str, exe: str) -> Path:
     return venv
 
 
+def host_tokens(hostname: str | None = None, platform: str | None = None) -> list[str]:
+    """What this machine answers to, lowercased: its sys.platform and its hostname."""
+    return [(platform if platform is not None else sys.platform).lower(),
+            (socket.gethostname() if hostname is None else hostname).lower()]
+
+
+def host_matches(entry: dict, tokens: list[str] | None = None) -> bool:
+    """Does this entry apply to the machine running the mirror?
+
+    No `host` key means every host, which is what every entry written before
+    02/11/2026 means and how they must keep behaving where they were written. A
+    `host` of "darwin" or "win32" matches sys.platform; anything else is matched as a
+    substring of the hostname, the same way is_mac_mini() already identifies the
+    Mini. A list matches if ANY of its values does.
+    """
+    want = entry.get("host")
+    if want is None:
+        return True
+    platform, hostname = (host_tokens() if tokens is None else tokens)[:2]
+    for one in ([want] if isinstance(want, str) else list(want)):
+        one = str(one).strip().lower()
+        if one and (one == platform or one in hostname):
+            return True
+    return False
+
+
 def load_exemptions(root: Path) -> list[dict]:
+    """Every entry from both files that applies to THIS host, unavailable ones first.
+
+    Unavailable comes first because it is the stronger, non-green claim: where a step
+    is both exempt everywhere and unavailable here, "this host cannot attempt it" is
+    the honest answer and must not be masked by a blanket exemption.
+
+    An unknown key (a `host` read by a mirror too old to know the word) is ignored by
+    that older mirror, which then applies the entry on every host -- exactly its
+    behaviour today. So adding `host` to an existing file cannot change what an
+    un-updated machine does with it.
+    """
     entries: list[dict] = []
-    for path in (root / EXEMPT_FILE, GLOBAL_EXEMPT_DIR / f"{repo_slug(root)}.json"):
-        if not path.is_file():
-            continue
-        for e in json.loads(path.read_text()).get("exempt", []):
-            if not str(e.get("reason", "")).strip():
-                raise SystemExit(f"{path}: every exemption needs a reason: {e}")
-            if e.get("runner_os") and e["runner_os"] != {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"):
+    for kind in ("unavailable", "exempt"):
+        for path in (root / EXEMPT_FILE, GLOBAL_EXEMPT_DIR / f"{repo_slug(root)}.json"):
+            if not path.is_file():
                 continue
-            entries.append({**e, "source": str(path)})
+            for e in json.loads(path.read_text()).get(kind, []):
+                if not str(e.get("reason", "")).strip():
+                    raise SystemExit(f"{path}: every {kind} entry needs a reason: {e}")
+                if kind == "unavailable" and e.get("host") is None:
+                    raise SystemExit(
+                        f"{path}: every unavailable entry needs a `host` saying WHICH "
+                        f"host cannot run it; without one it claims every machine "
+                        f"cannot: {e}")
+                if e.get("runner_os") and e["runner_os"] != {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"):
+                    continue
+                if host_matches(e):
+                    entries.append({**e, "kind": kind, "source": str(path)})
     return entries
+
+
+def mirror_verdict(results: list[dict]) -> str:
+    """FAIL, UNPROVEN-HOST or PASS, in that order of precedence.
+
+    FAIL when any step failed, or when nothing but SKIP-trigger rows were produced (a
+    report that mirrored nothing must not read as PASS). UNPROVEN-HOST when no step failed
+    but at least one was declared unavailable on this host: its outcome is unknown, so the
+    run is not green. pr_release_gate admits only "PASS", so an unavailable check can never
+    be read as a passed one."""
+    if any(r["status"] == "FAIL" for r in results):
+        return "FAIL"
+    if not [r for r in results if r["status"] != "SKIP-trigger"]:
+        return "FAIL"
+    if any(r["status"] == "UNAVAILABLE-host" for r in results):
+        return "UNPROVEN-HOST"
+    return "PASS"
 
 
 def exemption_entry(exempts: list[dict], wf: str, job: str, step: str) -> dict | None:
@@ -784,6 +954,26 @@ def exemption_entry(exempts: list[dict], wf: str, job: str, step: str) -> dict |
                 e.get("step", "*") in ("*", step):
             return e
     return None
+
+
+def step_name(step: dict, index: int) -> str:
+    """The name a step is recorded and exempted under; run_steps uses the same one."""
+    return str(step.get("name") or step.get("uses") or f"step {index + 1}")
+
+
+def unavailable_steps(exempts: list[dict], wf: str, job_id: str, job: dict) -> list[tuple[str, dict]]:
+    """Every step of `job` that an `unavailable` entry for THIS host names, as (name, entry).
+
+    The one place that answers "which of these steps can this host not attempt", so a
+    job-level skip cannot answer it differently from the step loop."""
+    hits = []
+    for i, step in enumerate(job.get("steps") or []):
+        name = step_name(step, i)
+        entry = next((e for e in exempts if e.get("kind") == "unavailable"
+                      and e is exemption_entry([e], wf, job_id, name)), None)
+        if entry:
+            hits.append((name, entry))
+    return hits
 
 
 def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | None:
@@ -947,8 +1137,45 @@ except subprocess.TimeoutExpired:
 """
 
 
+def gnu_timeout_on_path(path: str | None = None) -> bool:
+    """True when the `timeout` a job would find on `path` is GNU coreutils' timeout.
+
+    This replaces `subprocess.run(["which", "timeout"])`, which was wrong on Windows
+    TWICE over, and the two were easy to confuse for each other:
+
+    1. `which` is not a Windows command. Launched from PowerShell the mirror died in
+       base_env with FileNotFoundError [WinError 2] before a single job ran, and the
+       release gate reads a crash as "nothing is known about this head" -- while the
+       SAME commit mirrored fine from Git Bash, which has /usr/bin/which. One host,
+       two verdicts, decided by the shell that happened to start it (02/11/2026,
+       founder's PC).
+
+    2. Windows ships its OWN C:/Windows/System32/timeout.exe, which sleeps or waits
+       for a keypress and CANNOT run a command. So `shutil.which("timeout")` alone --
+       the obvious repair -- would have found that file, reported the host already has
+       `timeout`, installed no shim, and handed every `timeout 300 <cmd>` step a program
+       that ignores <cmd>. A loud crash would have become a quiet wrong answer.
+
+    Hence the probe: found, and it says it is GNU. Observed on the founder's PC --
+    System32/timeout.exe --version exits 1 with "ERROR: Invalid value for timeout
+    (/T)"; Git's /usr/bin/timeout.exe exits 0 with "timeout (GNU coreutils) 8.32".
+    A `timeout` that is neither (BSD, busybox) now gets the shim rather than being
+    trusted, which is the safe direction: the shim implements the GNU semantics the
+    workflow asked for.
+    """
+    exe = shutil.which("timeout", path=path)
+    if not exe:
+        return False
+    try:
+        got = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                             errors="replace", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False  # unreadable or hung: treat as absent and shim it
+    return got.returncode == 0 and "GNU coreutils" in (got.stdout or "")
+
+
 def timeout_shim() -> Path | None:
-    if subprocess.run(["which", "timeout"], capture_output=True).returncode == 0:
+    if gnu_timeout_on_path():
         return None
     d = Path(scratch_dir("ci-mirror-timeout-"))
     (d / "timeout").write_text(TIMEOUT_SHIM)
@@ -1145,7 +1372,10 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     path = os.environ.get("PATH", "/usr/bin:/bin")
     shim = timeout_shim()
     if shim:
-        path = f"{shim}:{path}"
+        # os.pathsep, not ":". Before gnu_timeout_on_path this branch was unreachable on
+        # Windows (the mirror had already crashed in `which`); reaching it with ":" would
+        # have fused the shim dir and the first real PATH entry into one unusable element.
+        path = f"{shim}{os.pathsep}{path}"
     venv = root / ".venv" / "bin"
     if venv.is_dir():
         path = f"{venv}:{path}"
@@ -1229,38 +1459,13 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     else:
         cmd = (UNSPECIFIED_SHELL if shell is None else DEFAULT_SHELL) + [fh.name]
     try:
-        # Own process group, so whatever the step backgrounds (`npm run dev &`) can be
-        # reaped when the job ends. On GitHub each job's machine is discarded; here the
-        # next job shares this one (CCW-CRM 06/10/2026: security's dev server outlived
-        # its job and Next refused to start smoke-erp's in the same folder).
-        # SIGINT/SIGTERM/SIGHUP (all three end the run, install_signal_handlers) are held
-        # from launch until the group is recorded, so an interrupt cannot land in between
-        # and leave a group nobody reaps (review of 81956f31: SIGHUP was not held); the
-        # child gets the original mask back before exec. It also gets SIGINT at its
-        # default, as a runner step does: a mirror launched with `nohup ... &` inherits SIGINT ignored, which
-        # survives exec, and a step's own Ctrl-C tests then fail (Pi-Dev-Ops, 22/10/2026).
-        held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
-
-        def child_signals() -> None:
-            signal.signal(signal.SIGINT, signal.SIG_DFL)
-            signal.signal(signal.SIGQUIT, signal.SIG_DFL)
-            signal.pthread_sigmask(signal.SIG_SETMASK, held)
-
-        try:
-            child = subprocess.Popen(
-                cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, start_new_session=True, preexec_fn=child_signals)
-            ctx.step_groups.append(child.pid)
-        finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        child = spawn_contained(cmd, cwd, env, ctx.step_groups)
         try:
             out, err = child.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            # The whole group, so no backgrounded child keeps the pipes open; then
+            # The whole container, so no backgrounded child keeps the pipes open; then
             # wait() without draining them, as subprocess.run did.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
+            if not kill_contained(child.pid, hard=True):
                 child.kill()
             child.wait()
             return "FAIL", f"timed out after {timeout_s}s"
@@ -1431,7 +1636,19 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     ctx.job_failed = False
     ctx.port_map = {}
     whole = exemption_entry(exempts, wf_name, job_id, "*")
+    if whole and whole.get("kind") == "unavailable":
+        # Unavailable is not a skip: the run cannot be green, so the test-gap
+        # declaration rule -- which exists to stop an exempted test step riding along
+        # inside a PASS -- has nothing left to protect here.
+        return record("*", "UNAVAILABLE-host", whole["reason"])
     if whole:
+        # Unavailable outranks every skip, at every granularity (review r1 of f214cdd0,
+        # P1-WHOLE-JOB-EXEMPT-MASKS-HOST-UNAVAILABLE): this lookup was keyed by step "*",
+        # so a step-level unavailable entry was never read here, the job was skipped
+        # whole, and the run read PASS. Each step this host cannot attempt is recorded
+        # as such before the exemption is applied, so the run stays UNPROVEN-HOST.
+        for name, entry in unavailable_steps(exempts, wf_name, job_id, job):
+            record(name, "UNAVAILABLE-host", entry["reason"])
         steps = [(st, str(st.get("name") or st.get("uses") or "")) for st in job.get("steps") or []]
         problem = exemption_problem(whole, steps)
         if problem:
@@ -1482,7 +1699,186 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
         drop_copy(ctx.browser_copy)
 
 
+# ---- step containment -------------------------------------------------------------
+# Each step runs inside its own container, so whatever it backgrounds (`npm run dev &`)
+# can be reaped when the job ends. On GitHub each job's machine is discarded; here the
+# next job shares this one (CCW-CRM 06/10/2026: security's dev server outlived its job
+# and Next refused to start smoke-erp's in the same folder).
+#
+# POSIX: a new session, so the child's pid IS its process-group id and killpg reaches
+# every descendant.
+#
+# Windows has nothing of that shape. CREATE_NEW_PROCESS_GROUP only changes where Ctrl-C
+# and Ctrl-Break are delivered, and `taskkill /T` walks parent-child links, so anything
+# whose parent has already exited escapes it. The only containment that holds a whole
+# tree there is a Job Object: a process in a job cannot leave it, every process it
+# creates joins it, and TerminateJobObject ends all of them at once whatever their
+# parentage. That is the ownership RestoreAssist's lane gate names when it refuses win32
+# "without Job Object ownership".
+#
+# RESIDUAL RACE, stated rather than hidden. The job is assigned immediately after
+# CreateProcess returns, not before: Popen does not expose the child's thread handle, so
+# CREATE_SUSPENDED cannot be resumed without reimplementing the spawn. A grandchild
+# started in the microseconds before assignment would be outside the job. The child is a
+# shell that has not finished loading in that window, so this has never been observed --
+# but it is a hole, not a proof.
+#
+# FAIL CLOSED. Every Win32 call here is checked, and a failure raises Unrunnable, which
+# run_steps records as a step FAIL with the reason. A step that cannot be contained is
+# never run uncontained and never reported as a pass.
+_WIN_JOBS: dict[int, int] = {}  # Windows only: child pid -> job object HANDLE
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    _JOB_EXTENDED_LIMIT_INFORMATION = 9
+    _JOB_BASIC_ACCOUNTING_INFORMATION = 1
+    _JOB_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    class _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+        _fields_ = [("TotalUserTime", ctypes.c_int64),
+                    ("TotalKernelTime", ctypes.c_int64),
+                    ("ThisPeriodTotalUserTime", ctypes.c_int64),
+                    ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                    ("TotalPageFaultCount", wintypes.DWORD),
+                    ("TotalProcesses", wintypes.DWORD),
+                    ("ActiveProcesses", wintypes.DWORD),
+                    ("TotalTerminatedProcesses", wintypes.DWORD)]
+
+    def _win_fail(call: str) -> None:
+        raise Unrunnable(f"{call} failed on this Windows host "
+                         f"(GetLastError {ctypes.get_last_error()}); a step that cannot "
+                         "be contained in a Job Object is not run uncontained")
+
+    def _win_new_job() -> int:
+        """A job that kills everything left in it when the last handle closes, so a
+        crashed mirror cannot leak a step's dev server either."""
+        job = _k32.CreateJobObjectW(None, None)
+        if not job:
+            _win_fail("CreateJobObjectW")
+        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = _JOB_LIMIT_KILL_ON_JOB_CLOSE
+        if not _k32.SetInformationJobObject(job, _JOB_EXTENDED_LIMIT_INFORMATION,
+                                            ctypes.byref(info), ctypes.sizeof(info)):
+            _k32.CloseHandle(job)
+            _win_fail("SetInformationJobObject")
+        return job
+
+    def _win_assign(job: int, handle: int) -> None:
+        if not _k32.AssignProcessToJobObject(job, handle):
+            _k32.CloseHandle(job)
+            _win_fail("AssignProcessToJobObject")
+
+    def _win_active(job: int) -> int:
+        acct = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        if not _k32.QueryInformationJobObject(job, _JOB_BASIC_ACCOUNTING_INFORMATION,
+                                              ctypes.byref(acct), ctypes.sizeof(acct), None):
+            # A refused query is not an answer. Reported as still alive, which makes the
+            # job FAIL rather than quietly passing over processes it could not see.
+            return 1
+        return int(acct.ActiveProcesses)
+
+
+def spawn_contained(cmd, cwd, env, step_groups: list[int]):
+    """Start `cmd` inside its own container and record it in `step_groups` before this
+    returns, so no interrupt can leave a container nobody reaps."""
+    if os.name == "nt":
+        job = _win_new_job()
+        try:
+            child = subprocess.Popen(
+                cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+        except BaseException:
+            _k32.CloseHandle(job)
+            raise
+        try:
+            _win_assign(job, int(child._handle))
+        except BaseException:
+            # The child is already running; "never run uncontained" means it does not keep
+            # running either.
+            child.kill()
+            child.wait()
+            raise
+        _WIN_JOBS[child.pid] = job
+        step_groups.append(child.pid)
+        return child
+
+    # SIGINT and every cleanup signal (on POSIX SIGTERM and SIGHUP; all three end the run,
+    # install_signal_handlers) are held from launch until the group is recorded, so an
+    # interrupt cannot land in between and leave a group nobody reaps (review of 81956f31:
+    # SIGHUP was not held); the child gets the original mask back before exec. It also gets
+    # SIGINT at its default, as a runner step does: a mirror launched with `nohup ... &`
+    # inherits SIGINT ignored, which survives exec, and a step's own Ctrl-C tests then fail
+    # (Pi-Dev-Ops, 22/10/2026).
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, *cleanup_signals()})
+
+    def child_signals() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+
+    try:
+        child = subprocess.Popen(
+            cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True, preexec_fn=child_signals)
+        step_groups.append(child.pid)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+    return child
+
+
+def kill_contained(pgid: int, hard: bool) -> bool:
+    """End a recorded container. POSIX: SIGTERM, or SIGKILL when `hard`. Windows: a Job
+    Object has one ending, so the soft pass and the hard pass are the same call. Returns
+    False when the kill could not be delivered, so the caller can fall back to the child
+    alone -- a refused signal never counts as success."""
+    if os.name == "nt":
+        job = _WIN_JOBS.get(pgid)
+        if job is None:
+            return False
+        if not _k32.TerminateJobObject(job, 1):
+            print(f"ci_mirror: TerminateJobObject failed for pid {pgid} "
+                  f"(GetLastError {ctypes.get_last_error()})", file=sys.stderr)
+            return False
+        return True
+    try:
+        os.killpg(pgid, signal.SIGKILL if hard else signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
 def _group_alive(pgid: int) -> bool:
+    if os.name == "nt":
+        job = _WIN_JOBS.get(pgid)
+        return False if job is None else _win_active(job) > 0
     try:  # collect our own exited step shell, so a zombie leader does not read as alive
         os.waitpid(pgid, os.WNOHANG)
     except ChildProcessError:
@@ -1510,17 +1906,20 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     after `grace_s`. Only groups this mirror created are touched. Returns the groups
     still alive afterwards; a signal that was refused does not count as success."""
     for pgid in pgids:
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
+        kill_contained(pgid, hard=False)
     live = _still_alive(list(pgids), grace_s)
     for pgid in live:
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        kill_contained(pgid, hard=True)
     left = _still_alive(live, 2.0)
+    if os.name == "nt":
+        # Close the job of every container that is gone. A job whose processes outlived
+        # the kill keeps its handle open on purpose: KILL_ON_JOB_CLOSE then ends them
+        # when this mirror exits, and `left` still reports them honestly as not stopped.
+        for pgid in list(pgids):
+            if pgid not in left:
+                job = _WIN_JOBS.pop(pgid, None)
+                if job is not None:
+                    _k32.CloseHandle(job)
     pgids.clear()
     return left
 
@@ -1533,8 +1932,11 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             ctx.job_failed = True
         record(name, status, detail, secs)
     for i, step in enumerate(job.get("steps") or []):
-        name = str(step.get("name") or step.get("uses") or f"step {i + 1}")
+        name = step_name(step, i)
         entry = exemption_entry(exempts, wf_name, job_id, name)
+        if entry and entry.get("kind") == "unavailable":
+            record_step(name, "UNAVAILABLE-host", entry["reason"])
+            continue
         if entry:
             problem = exemption_problem(entry, [(step, name)])
             if problem:
@@ -1649,6 +2051,68 @@ QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S = "CI_MIRROR_QUEUE_REFRESH_S", 60.0
 # another session's release, and only that session (or Phill) may stop it.
 WARN_MIN_ENV, DEFAULT_WARN_MIN = "CI_MIRROR_WARN_MIN", 60.0
 _held_lock = None
+# Windows has no flock. `msvcrt.locking` gives the two properties the queue actually needs:
+# one holder at a time, and the kernel drops the lock when that holder dies however it dies,
+# TerminateProcess included -- so a ticket whose lock can be taken still means an owner that
+# is gone. Its locks are per handle, like flock's, so the probe on another waiter's ticket
+# means the same thing on both.
+#
+# The locked byte sits far past any ticket's content on purpose. Windows file locks are
+# MANDATORY, not advisory: a reader gets ERROR_LOCK_VIOLATION on a locked region, so locking
+# byte 0 would have made a live waiter's ticket unreadable and `_queue_ahead` would have
+# reported "{}" instead of the pid and repo it is there to name.
+_LOCK_BYTE = 1 << 30
+
+
+def _try_lock(handle) -> bool:
+    """Take an exclusive lock on `handle` without waiting. True if this process now holds it.
+
+    False means a live process holds it, and the queue reads that two ways: "wait" for the
+    mirror lock, and "its owner is still alive" for another waiter's ticket."""
+    if os.name == "posix":
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    pos = handle.tell()
+    handle.seek(_LOCK_BYTE)
+    try:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        return True
+    except OSError:
+        return False
+    finally:
+        # The lock is on the handle, not on the position, so putting the position back
+        # leaves the lock held and the caller's next read where it expected to be.
+        handle.seek(pos)
+
+
+def _try_lock_shared(handle) -> bool:
+    """`_try_lock`, but taking a shared lock where the platform has one: used only to ask
+    whether a ticket's owner is still alive, never to exclude anyone.
+
+    Windows has no shared mode -- its `LK_RLCK` is documented as the same call as
+    `LK_LOCK` -- so there an exclusive try answers the same question. On POSIX this stays
+    byte-for-byte the `LOCK_SH | LOCK_NB` the queue has always used."""
+    if os.name == "posix":
+        try:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    return _try_lock(handle)
+
+
+def _lock(handle) -> None:
+    """Take an exclusive lock on `handle`, waiting for as long as it takes. Only the queue's
+    own short critical sections wait here. The mirror lock itself never does: a waiter has to
+    stay able to report where it stands and who it is waiting for."""
+    if os.name == "posix":
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        return
+    while not _try_lock(handle):
+        time.sleep(0.05)
 
 
 def _env_float(name: str, default: float) -> float:
@@ -1684,7 +2148,7 @@ def _join_queue(repo: str):
     queue = _queue_dir()
     queue.mkdir(parents=True, exist_ok=True)
     with open(STATE / ".queue.lock", "a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        _lock(guard)
         seq_file = STATE / ".queue.seq"
         try:
             seq = int(seq_file.read_text().strip() or 0)
@@ -1699,7 +2163,7 @@ def _join_queue(repo: str):
         seq_file.write_text(f"{seq}\n")
         path = queue / f"{seq:012d}-{os.getpid()}.json"
         ticket = open(path, "w")
-        fcntl.flock(ticket, fcntl.LOCK_EX)
+        _lock(ticket)
         ticket.write(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
                                  "since": time.time()}))
         ticket.flush()
@@ -1710,16 +2174,14 @@ def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
     """(live tickets ahead of mine, live tickets in all), removing the tickets of the dead."""
     ahead, total, passed = [], 0, False
     with open(STATE / ".queue.lock", "a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        _lock(guard)
         for p in sorted(_queue_dir().glob("*.json")):
             if p == mine:
                 passed, total = True, total + 1
                 continue
             try:
                 with open(p) as other:
-                    try:
-                        fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                    except BlockingIOError:
+                    if not _try_lock_shared(other):
                         total += 1
                         if not passed:
                             try:
@@ -1727,21 +2189,25 @@ def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
                             except ValueError:
                                 ahead.append({})
                         continue
-                    p.unlink(missing_ok=True)  # its owner is gone
+                # Outside the `with`, so the handle is closed first: Windows refuses to
+                # delete a file this process still holds open. On POSIX the order makes no
+                # difference, and either way this still runs under the queue guard.
+                p.unlink(missing_ok=True)  # its owner is gone
             except FileNotFoundError:
                 continue
     return ahead, total
 
 
 def _live_holder() -> dict | None:
+    # Through _pid_alive, not os.kill directly: on Windows a pid that is gone raises an
+    # OSError neither branch below caught (see _win_pid_alive). _pid_alive keeps the old
+    # answers -- a process we may not signal counts as alive, as PermissionError did.
     try:
         holder = json.loads(_holder_file().read_text())
-        os.kill(int(holder["pid"]), 0)
-    except PermissionError:
-        return holder
+        alive = _pid_alive(int(holder["pid"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    return holder
+    return holder if alive else None
 
 
 def _report_wait(position: int, total: int, waited: float, bound_min: float,
@@ -1791,9 +2257,7 @@ def acquire_mirror_lock(repo: str):
     # The marker only matters when the lock is busy: a stray CI_MIRROR_NESTED=1 in an
     # operator's shell still takes a free lock, so it cannot bypass serialisation.
     if os.environ.get("CI_MIRROR_NESTED") == "1":
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not _try_lock(lock):
             print("ci_mirror: nested inside a running mirror; not waiting for its lock", flush=True)
             _held_lock = lock
             return lock
@@ -1808,12 +2272,8 @@ def acquire_mirror_lock(repo: str):
         start, last = time.time(), None
         while True:
             ahead, total = _queue_ahead(path)
-            if not ahead:  # first in line: only now may this run take the lock
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    pass
+            if not ahead and _try_lock(lock):  # first in line: only now may it take the lock
+                break
             now = time.time()
             if last is None or now - last >= refresh:
                 _report_wait(len(ahead) + 1, total, now - start, bound, ahead[0] if ahead else None)
@@ -1823,8 +2283,12 @@ def acquire_mirror_lock(repo: str):
             print(f"ci_mirror: took the mirror lock after waiting {_span(time.time() - start)}",
                   file=sys.stderr, flush=True)
     finally:
-        path.unlink(missing_ok=True)
+        # Close first, then unlink: Windows refuses to delete a file this process still
+        # holds open (WinError 32, hit on 02/11/2026 the first time this ran there). On
+        # POSIX the two orders are equivalent -- in the gap the ticket is unlocked, so a
+        # prober that reads it as dead removes it, which is what this line was about to do.
         ticket.close()
+        path.unlink(missing_ok=True)
     _record_holder(repo)
     _held_lock = lock
     return lock
@@ -2005,14 +2469,17 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     fails = [r for r in results if r["status"] == "FAIL"]
     # A report holding only SKIP-trigger rows mirrored nothing; it must not read as PASS.
     mirrored = [r for r in results if r["status"] != "SKIP-trigger"]
-    verdict = "PASS" if not fails and mirrored else "FAIL"
+    unavailable = [r for r in results if r["status"] == "UNAVAILABLE-host"]
+    verdict = mirror_verdict(results)
     if not mirrored:
         fails.append({"workflow": "-", "job": "-", "step": "-", "status": "FAIL",
                       "detail": "no pull_request workflows found: nothing was mirrored"})
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
               "changed_files": len(changed), "verdict": verdict, "results": results,
               "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results),
-              "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results)}
+              "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results),
+              "host_unavailable": len(unavailable),
+              "host": {"platform": sys.platform, "hostname": socket.gethostname()}}
     STATE.mkdir(parents=True, exist_ok=True)
     # The caller names the path; it does not have to have created the directory. Before
     # this, a --json under a fresh directory raised FileNotFoundError after every step had
@@ -2029,8 +2496,12 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         print(line + (f"  ({r['detail'].splitlines()[0]})" if r["detail"] and r["status"] not in ("FAIL", "PASS") else ""))
     for r in fails:
         print(f"\n--- FAIL {r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
+    for r in unavailable:
+        print(f"\n--- UNAVAILABLE on {socket.gethostname()} ({sys.platform}) "
+              f"{r['workflow']} :: {r['job']} :: {r['step']}\n{r['detail']}")
     print(f"\nCI_MIRROR_{verdict} head={head} steps={len(results)} fails={len(fails)} "
-          f"test_gaps={report['test_gaps']} push_unmirrored={report['push_unmirrored']} report={out}")
+          f"test_gaps={report['test_gaps']} push_unmirrored={report['push_unmirrored']} "
+          f"host_unavailable={report['host_unavailable']} report={out}")
     return 0 if verdict == "PASS" else 1
 
 

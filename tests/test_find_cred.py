@@ -245,5 +245,108 @@ def test_json_output_carries_the_completeness_flag(monkeypatch, capsys):
     assert payload["failed_sources"] == {"keychain": "keychain locked"}
 
 
+# ---------------------------------------------------------------- linear (UNI-3301)
+# 'find-cred linear' used to print 'unknown service', which sessions read as "no
+# Linear key" while a working LINEAR_API_KEY sat in ~/.hermes/.env.
+
+FAKE_LINEAR = "lin_api_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE0000"
+
+
+def test_linear_is_a_known_service_not_unknown(monkeypatch, capsys):
+    assert fc.resolve("linear") == "linear"
+    assert fc.resolve("LINEAR") == "linear"
+    monkeypatch.setattr(fc, "SOURCES", [("environment", lambda spec: ([], ""))])
+    assert fc.main(["linear"]) == 0
+    captured = capsys.readouterr()
+    assert "unknown service" not in captured.err
+    assert "LINEAR - searched" in captured.out
+
+
+def test_linear_env_names_are_found_and_the_value_never_printed(tmp_path, monkeypatch, capsys):
+    _write(tmp_path, ".env", f"LINEAR_API_KEY={FAKE_LINEAR}\nLINEAR_TOKEN={FAKE_LINEAR}\n"
+                             "LINEAR_TEAM_ID=not-a-credential\n")
+    hits, status = fc.src_env_files(fc.SERVICES["linear"], tmp_path)
+    assert status == ""
+    assert sorted(h[2] for h in hits) == ["LINEAR_API_KEY", "LINEAR_TOKEN"]
+    assert all(h[3].startswith("POPULATED(len=") for h in hits)
+
+    monkeypatch.setattr(fc, "SOURCES", [("env files",
+                                         lambda spec: fc.src_env_files(spec, tmp_path))])
+    assert fc.main(["linear", "--all"]) == 0
+    out = capsys.readouterr().out
+    # the store is named (long paths are shown by their tail), the value never is
+    assert "LINEAR_API_KEY" in out and "LINEAR_TOKEN" in out
+    assert f"{tmp_path.name}/.env" in out
+    assert FAKE_LINEAR not in out and "FAKEFAKE" not in out
+
+
+def test_linear_key_shape_fires_on_a_real_shaped_key():
+    import re
+    assert re.match(fc.SERVICES["linear"]["shape"], FAKE_LINEAR)
+    assert not re.match(fc.SERVICES["linear"]["shape"], "sk-ant-api03-xxxx")
+
+
+class _Resp:
+    def __init__(self, status, body):
+        self.status, self._body = status, body
+
+    def read(self, n=-1):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_linear_probe_posts_the_viewer_query_with_the_raw_key(monkeypatch):
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["req"] = req
+        return _Resp(200, b'{"data":{"viewer":{"id":"abc"}}}')
+
+    monkeypatch.setattr(fc.urllib.request, "urlopen", fake_urlopen)
+    assert fc.probe("linear", lambda: FAKE_LINEAR) == "LIVE(200)"
+    req = seen["req"]
+    assert req.full_url == "https://api.linear.app/graphql"
+    assert req.get_method() == "POST"
+    assert json.loads(req.data) == {"query": "{ viewer { id } }"}
+    # Linear takes a personal key raw; "Bearer <key>" is rejected
+    assert req.get_header("Authorization") == FAKE_LINEAR
+    assert req.get_header("Content-type") == "application/json"
+
+
+def test_linear_probe_calls_a_rejected_key_dead(monkeypatch):
+    import io
+    # real body captured 07/11/2026 from api.linear.app with a fake key: HTTP 401
+    body = (b'{"errors":[{"message":"Authentication required, not authenticated",'
+            b'"extensions":{"code":"AUTHENTICATION_ERROR","statusCode":401}}]}')
+
+    def http_401(req, timeout=None):
+        raise fc.urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(fc.urllib.request, "urlopen", http_401)
+    assert fc.probe("linear", lambda: FAKE_LINEAR) == "DEAD(401)"
+
+    # GraphQL servers may answer 200 with an auth error; that is not a live key
+    monkeypatch.setattr(fc.urllib.request, "urlopen", lambda req, timeout=None: _Resp(200, body))
+    assert fc.probe("linear", lambda: FAKE_LINEAR).startswith("DEAD")
+
+
+def test_selftest_covers_the_linear_probe(monkeypatch, capsys):
+    called = []
+
+    def fake_probe(service, getter):
+        called.append(service)
+        return "DEAD(401)"
+
+    monkeypatch.setattr(fc, "probe", fake_probe)
+    assert fc.selftest() == 0
+    assert "linear" in called
+    assert "linear" in capsys.readouterr().out
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))

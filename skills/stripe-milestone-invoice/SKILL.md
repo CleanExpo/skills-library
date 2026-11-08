@@ -1,6 +1,6 @@
 ---
 name: stripe-milestone-invoice
-description: Creates a Stripe Customer + Product + AU GST Tax registration + Payment Link for the deposit milestone, plus draft invoices for the remaining milestones. Reads sow.json from `sow-draft`. Resolves the Stripe key without a paste and proves it belongs to the Unite-Group billing account (GET /v1/account) before any Stripe write; stops when that cannot be proved. Use when the user says "send invoice", "stripe link", "bill {client} deposit", "set up billing", or hands off from sow-draft with milestone $ filled.
+description: Creates a Stripe Customer + Product + AU GST Tax registration + Payment Link for the deposit milestone, plus draft invoices for the remaining milestones. Reads sow.json from `sow-draft`. Proves the key is the Unite-Group account (GET /v1/account) before any Stripe write, else stops. Use when the user says "send invoice", "stripe link", "bill {client} deposit", "set up billing", or hands off from sow-draft with milestone $ filled.
 ---
 
 # Stripe Milestone Invoice
@@ -20,7 +20,7 @@ Mints the **deposit Payment Link** that gates every Unite-Group engagement. The 
 1. **`sow.json` exists** at `~/pi-seo-workspace/unite-group/docs/sows/sow-{client}-{date}.json` AND `total_aud_excl` is populated (Phill filled the numbers).
 2. **Right Stripe account, proved before any Stripe write.** Several Stripe accounts exist and their keys sit side by side. The key in `~/.hermes/.env` is the **Synthex** account (`acct_1SzE5K…`), not Unite-Group (checked 09/11/2026). Using it here would bill a Unite-Group client from Synthex and write a cross-account `stripe_customer_id` into Supabase.
    - The expected account is the `Stripe — Unite-Group` row of `skills/library/connections.md`. Read it there; never copy an account id into this skill.
-   - If that row's location or status says **UNVERIFIED** or UNKNOWN, STOP. Report "Unite-Group Stripe key location unverified" and change nothing. Do not try other keys until one fits.
+   - If that row's location or status says **UNVERIFIED** or UNKNOWN, or the row carries only a shortened account id (ending in `…`), STOP. Prefix matching is not allowed; the full id is recorded in the row when the key location is verified. Report "Unite-Group Stripe key location unverified" and change nothing. Do not try other keys until one fits.
    - Otherwise resolve the key from the location that row names (or `bin/find-cred`), call `GET /v1/account`, and continue only when the returned `id` equals the row's account id. A mismatch is a STOP, not a warning.
    - Verify the prefix is `sk_live_` not `sk_test_` per [[secrets-handling]]. Never ask the user to paste keys.
 3. **Stripe Tax registered for AU GST** — if not, register via `POST /v1/tax/registrations` with `country=AU, country_options[au][type]=standard`. Idempotent.

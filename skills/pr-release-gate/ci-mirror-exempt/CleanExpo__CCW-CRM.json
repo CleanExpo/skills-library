@@ -5,43 +5,50 @@
       "workflow": "agent-pr-checks.yml",
       "job": "validate-agent-metadata",
       "step": "Verify Agent Metadata in PR Description",
-      "reason": "Reads the PR description through secrets.GITHUB_TOKEN; there is no PR before push."
+      "reason": "Reads the PR description through secrets.GITHUB_TOKEN; there is no PR before push.",
+      "test_gap": true
     },
     {
       "workflow": "agent-pr-checks.yml",
       "job": "update-pr-status",
       "step": "Comment on PR",
-      "reason": "Posts a PR comment with secrets.GITHUB_TOKEN; there is no PR before push."
+      "reason": "Posts a PR comment with secrets.GITHUB_TOKEN; there is no PR before push.",
+      "test_gap": true
     },
     {
       "workflow": "agent-pr-checks.yml",
       "job": "security-scan",
       "step": "Scan for Secrets",
-      "reason": "Runs grep -r over the working tree. On GitHub it runs straight after checkout with no npm install; locally the worktree holds node_modules, whose @types/node docs contain sample 'password = ' strings. Checked 2026-09-21: the same two patterns over git-tracked files only (git grep) return no match, with a positive control that git grep finds 'password' in tracked .ts files."
+      "reason": "Runs grep -r over the working tree. On GitHub it runs straight after checkout with no npm install; locally the worktree holds node_modules, whose @types/node docs contain sample 'password = ' strings. Checked 2026-09-21: the same two patterns over git-tracked files only (git grep) return no match, with a positive control that git grep finds 'password' in tracked .ts files.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
       "job": "post-preview-comment",
       "step": "Comment preview URL on PR",
-      "reason": "Third-party actions/github-script posting to a PR that does not exist before push."
+      "reason": "Third-party actions/github-script posting to a PR that does not exist before push.",
+      "test_gap": true
     },
     {
       "workflow": "gitleaks.yml",
       "job": "gitleaks",
       "step": "gitleaks",
-      "reason": "Third-party gitleaks/gitleaks-action cannot run locally. The repo's own scripts/ci/scan-secrets.js runs in the definition of done."
+      "reason": "Third-party gitleaks/gitleaks-action cannot run locally. The repo's own scripts/ci/scan-secrets.js runs in the definition of done.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "dependency-review",
       "step": "Dependency Review",
-      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push."
+      "reason": "Third-party actions/dependency-review-action compares the PR's dependency graph through the GitHub API; no PR before push.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
       "job": "trivy-scan",
       "step": "Run Trivy vulnerability scanner",
-      "reason": "Third-party aquasecurity/trivy-action cannot run locally."
+      "reason": "Third-party aquasecurity/trivy-action cannot run locally.",
+      "test_gap": true
     },
     {
       "workflow": "security.yml",
@@ -53,7 +60,8 @@
       "workflow": "security.yml",
       "job": "snyk-frontend",
       "step": "*",
-      "reason": "Every step needs the repository secret SNYK_TOKEN or the third-party snyk/actions/node action; neither can run locally."
+      "reason": "Every step needs the repository secret SNYK_TOKEN or the third-party snyk/actions/node action; neither can run locally.",
+      "test_gap": true
     },
     {
       "workflow": "ci.yml",
@@ -66,7 +74,8 @@
       "workflow": "lighthouse-agentic.yml",
       "job": "agentic-audit",
       "step": "Determine target URL",
-      "reason": "Looks up the PR's Vercel preview URL through the GitHub deployments API with github.token; before push there is no PR and no preview. The Lighthouse and llms.txt steps after it are gated on that URL and skip when it is empty, so nothing else in the job can run locally either. GitHub runs it on the PR."
+      "reason": "Looks up the PR's Vercel preview URL through the GitHub deployments API with github.token; before push there is no PR and no preview. The Lighthouse and llms.txt steps after it are gated on that URL and skip when it is empty, so nothing else in the job can run locally either. GitHub runs it on the PR.",
+      "test_gap": true
     }
   ]
 }

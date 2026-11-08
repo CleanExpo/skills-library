@@ -231,13 +231,19 @@ class FreshVenvTests(unittest.TestCase):
                 os.symlink(other / "bin" / "python", other / "bin" / f"python{PIN}")
             linked = Path(t) / "linked-bin"
             os.symlink(other / "bin", linked)
+            # Remainder must not contain a system interpreter: this image has
+            # /bin/python3.12, so `/bin` would make the pin resolvable after the
+            # foreign venv is dropped — which is correct, but not what this case
+            # is proving.
+            empty = Path(t) / "empty-bin"
+            empty.mkdir()
             for entry in (other / "bin", linked):
                 ctx = _Ctx()
-                env = {"PATH": f"{entry}:/bin", "GITHUB_WORKSPACE": t}
+                env = {"PATH": f"{entry}:{empty}", "GITHUB_WORKSPACE": t}
                 note = mirror.check_runtime(_job()["steps"][0], ctx, env)
                 self.assertIn("none installed", note or "", entry)
                 self.assertIsNone(ctx.python_venv)
-                self.assertEqual(env["PATH"], "/bin", entry)
+                self.assertEqual(env["PATH"], str(empty), entry)
 
     def test_without_a_job_venv_a_pip_step_keeps_the_old_rule(self):
         with tempfile.TemporaryDirectory() as t:

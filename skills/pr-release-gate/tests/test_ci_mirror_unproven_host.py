@@ -107,8 +107,8 @@ class MirrorVerdictTests(unittest.TestCase):
         # so the run read PASS. Every shape of the job-level skip must keep it UNPROVEN-HOST.
         shapes = {
             "host-scoped whole-job test gap": {"host": sys.platform, "test_gap": True},
-            "unscoped whole-job exemption": {},
-            "whole-job exemption, job wildcard": {"job": "*"},
+            "unscoped whole-job exemption": {"test_gap": True},
+            "whole-job exemption, job wildcard": {"job": "*", "test_gap": True},
         }
         for label, extra in shapes.items():
             with self.subTest(label):

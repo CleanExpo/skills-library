@@ -12,7 +12,8 @@
       "workflow": "accuracy-gate.yml",
       "job": "accuracy-gate",
       "step": "Post failure to Slack",
-      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PIPELINE_SLACK_WEBHOOK. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.PIPELINE_SLACK_WEBHOOK. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "agent-pr-checks.yml",
@@ -32,7 +33,8 @@
       "workflow": "agent-pr-checks.yml",
       "job": "update-pr-status",
       "step": "Comment on PR",
-      "reason": "Cannot run locally: needs a repository secret/variable: secrets.GITHUB_TOKEN. KNOWN GAP: only GitHub checks it."
+      "reason": "Cannot run locally: needs a repository secret/variable: secrets.GITHUB_TOKEN. KNOWN GAP: only GitHub checks it.",
+      "test_gap": true
     },
     {
       "workflow": "agent-pr-checks.yml",
@@ -119,7 +121,7 @@
     {
       "workflow": "accuracy-gate.yml",
       "job": "accuracy-gate",
-      "step": "Preflight — verify Supabase secrets present",
+      "step": "Preflight \u2014 verify Supabase secrets present",
       "reason": "Cannot run locally: needs a repository secret/variable: secrets.NEXT_PUBLIC_SUPABASE_URL. KNOWN GAP: only GitHub checks it.",
       "test_gap": true
     },

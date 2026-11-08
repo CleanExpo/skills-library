@@ -5,7 +5,8 @@
       "workflow": "auto-merge.yml",
       "job": "auto-merge",
       "step": "Attempt merge (on PR event)",
-      "reason": "Cannot run locally: third-party action actions/github-script@v7, and it MERGES a PR through the GitHub API. It only acts on PRs labelled auto-merge; agent PRs are never labelled. Must never run from a laptop. KNOWN GAP: only GitHub runs it."
+      "reason": "Cannot run locally: third-party action actions/github-script@v7, and it MERGES a PR through the GitHub API. It only acts on PRs labelled auto-merge; agent PRs are never labelled. Must never run from a laptop. KNOWN GAP: only GitHub runs it.",
+      "test_gap": true
     },
     {
       "workflow": "lighthouse-agentic.yml",

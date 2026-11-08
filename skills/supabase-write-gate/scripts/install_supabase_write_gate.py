@@ -46,15 +46,16 @@ def main() -> int:
     data = json.loads(SETTINGS.read_text(encoding="utf-8"))  # fail fast on a broken file
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
 
-    # Installed means: an entry whose command is EXACTLY the command this installer writes.
-    # Reviews of a7ea0f3b and db611864: a name match took not_a_real_supabase_write_gate.py and
-    # `echo supabase_write_gate.py` for the gate. A hand-written entry in another form gets this
-    # installer's entry beside it; the gate then runs twice, which is safe.
-    command = hook_command()
+    # Installed means: the hook entry EQUALS the one this installer writes, whole, not a field of
+    # it. Reviews of a7ea0f3b and db611864 found a name match (not_a_real_supabase_write_gate.py,
+    # `echo supabase_write_gate.py`); the review of 5b79b600 found the exact command with
+    # `"async": true` (cannot block) or `"type": "prompt"`. Comparing the whole entry leaves no
+    # field to get wrong. Any other shape gets this installer's entry beside it; the gate then
+    # runs twice, which is safe.
+    written = {"type": "command", "command": hook_command()}
 
     def registered(matcher: str) -> bool:
-        return any(item.get("matcher") == matcher
-                   and any(str(h.get("command", "")) == command for h in item.get("hooks", []))
+        return any(item.get("matcher") == matcher and written in item.get("hooks", [])
                    for item in pre)
 
     missing = [m for m in MATCHERS if not registered(m)]
@@ -67,7 +68,7 @@ def main() -> int:
     print(f"backup: {backup}")
 
     for matcher in missing:
-        pre.append({"matcher": matcher, "hooks": [{"type": "command", "command": command}]})
+        pre.append({"matcher": matcher, "hooks": [dict(written)]})
 
     out = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     json.loads(out)  # never write what will not parse

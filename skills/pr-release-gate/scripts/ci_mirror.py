@@ -2095,7 +2095,10 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
                         raise Unrunnable("this step made the clone shallow and --unshallow failed")
         except NoFilesFound as exc:
-            parent = test_gap_parent([ctx.sub(p) for p in exc.patterns], gaps, root)
+            # exc.patterns are the paths the upload searched for, already expanded once (as
+            # GitHub does). Expanding again let ${{ env.A }} -> ${{ env.B }} -> a declared output
+            # excuse an upload that looked for something else (review of 5b79b600).
+            parent = test_gap_parent(exc.patterns, gaps, root)
             if parent:
                 record_step(name, "SKIP-test-gap",
                             f"inherits the test gap of step {parent}: its output {exc.patterns} "

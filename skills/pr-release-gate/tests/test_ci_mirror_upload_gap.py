@@ -134,6 +134,16 @@ class UploadInheritsTestGapTests(unittest.TestCase):
                 results = self.run_job(self.web_job(path=path), {"Test with coverage": outputs})
                 self.assertEqual(self.statuses(results), ["SKIP-test-gap", "FAIL"], results)
 
+    def test_the_upload_path_is_expanded_once(self):
+        """Review of 5b79b600: the gap check expanded the upload path a second time, so
+        env.A=${{ env.B }} found nothing on upload but matched the declared folder. GitHub
+        expands once; the gap check must compare the path the upload searched for."""
+        once = {"${{ env.A }}": "${{ env.B }}", "${{ env.B }}": COV}
+        self.ctx.sub = lambda v: once.get(v, v)
+        results = self.run_job(self.web_job(path="${{ env.A }}"),
+                               {"Test with coverage": ["apps/web/coverage"]})
+        self.assertEqual(self.statuses(results), ["SKIP-test-gap", "FAIL"], results)
+
     def test_every_path_of_an_upload_must_be_covered(self):
         job = self.web_job(path=f"{COV}\napps/web/dist/app.js")
         results = self.run_job(job, {"Test with coverage": ["apps/web/coverage"]})

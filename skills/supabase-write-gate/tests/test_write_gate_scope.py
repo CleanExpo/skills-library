@@ -299,6 +299,23 @@ class InstallerRegistersEveryMatcher(GateCase):
                 self.assertEqual(sorted(self.real_matchers(got, command)),
                                  sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
 
+    def test_only_the_exact_entry_the_installer_writes_counts(self):
+        """Review of 5b79b600: an entry with the exact command but `"async": true` (which cannot
+        block) or `"type": "prompt"` was taken as installed. Installed now means the whole hook
+        entry equals the one this installer writes; any other shape gets that entry beside it."""
+        command = self.installer_command()
+        written = {"type": "command", "command": command}
+        for label, shape in {"async": {**written, "async": True},
+                             "prompt type": {"type": "prompt", "command": command},
+                             "unknown extra key": {**written, "asyncRewake": True}}.items():
+            with self.subTest(label):
+                old = {"hooks": {"PreToolUse": [{"matcher": m, "hooks": [shape]}
+                                                for m in ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")]}}
+                got = self.install(old)
+                exact = [m.get("matcher") for m in got["hooks"]["PreToolUse"]
+                         if written in m.get("hooks", [])]
+                self.assertEqual(sorted(exact), sorted(["mcp__.*[Ss]upabase.*", "Bash", "PowerShell"]))
+
 
 if __name__ == "__main__":
     unittest.main()

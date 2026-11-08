@@ -45,7 +45,11 @@ Every decision is appended to `~/.claude/logs/supabase-write-gate.jsonl`.
 Since grill 18 (07/11/2026) the gate checks a shell command only when it, or a script file
 it names, names a database surface: a PostgreSQL client, the supabase CLI or a migration
 tool, a `*.supabase.*` or `api.supabase.com` host, a postgres URL, or a database driver.
-The early pass uses the same payload decoders as the full check (PowerShell
+Neither pass reads shell text itself: both take segments from one walker (`_walk`), in
+execution order, with the program, the folder each segment runs in (earlier `cd` /
+`Set-Location` only), the files it names and its payloads. A property test runs every
+shell command the gate tests send through both passes and fails if the early pass lets
+through anything the full check refuses. The early pass uses the same payload decoders as the full check (PowerShell
 `-EncodedCommand` UTF-16LE in every spelling PowerShell accepts: `-e`, `-ec`, and any
 prefix such as `-en` or `-encoded`, decoded by one owner, `_encoded_payloads`, only where
 PowerShell reads it: as the first word, or after `powershell` / `pwsh`. `grep -e` and

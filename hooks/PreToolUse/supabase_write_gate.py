@@ -85,6 +85,7 @@ try:
     import stat
     import time
     from pathlib import Path
+    from typing import NamedTuple
 except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
     try:
         sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
@@ -1025,7 +1026,6 @@ DB_SURFACE = re.compile(
 _SHELL_SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh", ".ksh", ".ps1", ".psm1", ".cmd", ".bat")
 _CODE_SCRIPT_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php")
 _SCRIPT_MAX_BYTES = 1_000_000
-_PATH_WORD = re.compile(r"\"([^\"]+)\"|'([^']+)'|([^\s\"';&|<>()]+)")
 
 
 def _resolve_local_path(token: str, bases: tuple[str, ...] = ()) -> str | None:
@@ -1139,8 +1139,59 @@ def _powershell_as_posix(command: str) -> str:
     return command.replace("\\", "\\\\")
 
 
-def names_database_surface(command: str, depth: int = 0) -> bool:
-    """True when this command, or a file it names, names (or may name) a database surface."""
+class _Segment(NamedTuple):
+    tokens: list[str]       # the words, as the shell splits them
+    text: str               # " ".join(tokens)
+    here: tuple[str, ...]   # the cd stack when THIS segment runs: earlier cds only
+    name: str               # the program, from _segment_command
+    rest: list[str]         # its arguments
+    files: list[str]        # every word naming an existing local file, resolved at `here`
+    payloads: list[str]     # inline (-c, /c, --command=) and PowerShell-encoded payloads
+
+
+def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | None, list[str]]:
+    """THE reader of shell structure for BOTH passes.
+
+    K6 (the early pass and the full check disagree) hit four times on grill 18: encoded
+    payloads, cd bases, -e / -en, and a LATER cd resolving an earlier script (codex review
+    of 2808e67b: `bash write.sh && cd sub` passed). Each time the early pass had its own
+    reader of programs, paths or folders. Now neither pass reads shell text itself:
+    bash_reason and names_database_surface both take segments from here, in execution
+    order, with the folder each one runs in. Returns (None, bodies) when the text cannot
+    be tokenised; the second item is the foreign-language heredoc bodies.
+    """
+    command, foreign = split_heredocs(command)
+    if not _tokenisable(command):
+        return None, foreign
+    cwd = list(bases)
+    segments: list[_Segment] = []
+    for seg_tokens in _shell_segments(command):
+        if not seg_tokens:
+            continue
+        text = " ".join(seg_tokens)
+        for target in _cd_targets(text):
+            if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
+                cwd.append(target)
+            elif cwd:
+                cwd.append(os.path.join(cwd[-1], target))
+            else:
+                cwd.append(target)
+        here = tuple(cwd)
+        name, rest = _segment_command(seg_tokens)
+        files = [path for path in (_resolve_local_path(t, here) for t in seg_tokens) if path]
+        payloads = _inline_sqls(seg_tokens) + _encoded_payloads(seg_tokens)
+        segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads))
+    return segments, foreign
+
+
+def names_database_surface(command: str, depth: int = 0,
+                           bases: tuple[str, ...] = ()) -> bool:
+    """True when this command, or a file it names, names (or may name) a database surface.
+
+    Reads no shell structure itself: programs, folders, files and payloads come from
+    _walk, the reader bash_reason uses. Its one question per segment is "does this, or
+    what it runs, name a database surface?"
+    """
     if DB_SURFACE.search(command) or DB_SURFACE.search(_SHELL_GLUE.sub("", command)):
         return True
     # bash_reason already refuses an inline program that decodes text and then
@@ -1150,30 +1201,23 @@ def names_database_surface(command: str, depth: int = 0) -> bool:
         return True
     if depth >= 3:
         return True  # cannot prove absence; let the full check refuse
-    bases = _cd_targets(command)
-    seen = 0
-    for match in _PATH_WORD.finditer(command):
-        word = next(group for group in match.groups() if group is not None)
-        path = _resolve_local_path(word, bases)
-        if not path:
-            continue
-        seen += 1
-        if seen > _MAX_NAMED_FILES:
-            return True  # more files than this pass reads: let the full check decide
-        # Any named file is read, not only one with a script suffix or a #! line: bash and
-        # python run an extensionless file just the same. One this pass cannot read whole
-        # is a possible database, never a proven absence.
-        body = _read_script(path)
-        if body is None or names_database_surface(body, depth + 1):
-            return True
-    # Same payloads bash_reason inspects: -c / --command= / -EncodedCommand (decoded
-    # UTF-16LE). One owner: _inline_sqls. Recursing on the decoded body is what closes
-    # a write that names no client in the outer command.
-    if _tokenisable(command):
-        for segment in _shell_segments(command):
-            for payload in _inline_sqls(segment) + _encoded_payloads(segment):
-                if names_database_surface(payload, depth + 1):
-                    return True
+    segments, _ = _walk(command, bases)
+    if segments is None:
+        return True  # the full check refuses what it cannot tokenise; never skip it
+    named = 0
+    for seg in segments:
+        for path in seg.files:
+            named += 1
+            if named > _MAX_NAMED_FILES:
+                return True  # more files than this pass reads: let the full check decide
+            # Any named file is read, not only one with a script suffix or a #! line. One
+            # this pass cannot read whole is a possible database, never a proven absence.
+            body = _read_script(path)
+            if body is None or names_database_surface(body, depth + 1, seg.here):
+                return True
+        for payload in seg.payloads:
+            if names_database_surface(payload, depth + 1, seg.here):
+                return True
     return False
 
 
@@ -1199,8 +1243,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
     # message, `cat <<'EOF'`) may hold an apostrophe that shlex reads as an unbalanced
     # quote. Bodies kept by split_heredocs (psql, shells, interpreters) are still
     # present, so a still-untokenisable command fails closed.
-    command, foreign_bodies = split_heredocs(command)
-    if not _tokenisable(command):
+    segments, foreign_bodies = _walk(command, bases)
+    if segments is None:
         return ("the command cannot be tokenised (unbalanced quoting or a trailing "
                 "escape), so this gate cannot tell a read from a write -- refusing "
                 "rather than guessing")
@@ -1208,19 +1252,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         if _foreign_body_writes(body):
             return ("an inline program reaches a database and contains a write "
                     "statement")
-    cwd = list(bases)
-    for seg_tokens in _shell_segments(command):
-        if not seg_tokens:
-            continue
-        segment = " ".join(seg_tokens)
-        for target in _cd_targets(segment):
-            if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
-                cwd.append(target)
-            elif cwd:
-                cwd.append(os.path.join(cwd[-1], target))
-            else:
-                cwd.append(target)
-        here = tuple(cwd)
+    # Segments, folders and programs come from _walk, the reader the early pass uses too.
+    for seg in segments:
+        seg_tokens, segment, here = seg.tokens, seg.text, seg.here
         # Supabase answers writes over HTTPS too. A GET is a read; anything else,
         # or an RPC call carrying a body, changes state.
         if SUPABASE_REST.search(segment) and (
@@ -1232,7 +1266,7 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 _http_call_writes(segment) or FOREIGN_HTTP_WRITE.search(segment)):
             return ("an HTTP call changes a Supabase project through the "
                     "Management API")
-        name, tokens = _segment_command(seg_tokens)
+        name, tokens = seg.name, seg.rest
         # The PowerShell *tool* can send `-EncodedCommand <b64>` with no `powershell`
         # word: the tool already is the interpreter, so no branch below would read
         # the payload (security review of bb6ec299). _encoded_payloads counts a flag

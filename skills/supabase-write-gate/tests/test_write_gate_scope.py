@@ -71,6 +71,9 @@ def wsl_path(path: Path) -> str:
     return text
 
 
+_PARITY = None  # set only by EarlyPassNeverNarrowerOnTheTestCorpus while it runs the suite
+
+
 class GateCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -80,13 +83,17 @@ class GateCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_gate(self, tool: str, tool_input: dict) -> subprocess.CompletedProcess:
+    def run_gate(self, tool: str, tool_input: dict, cwd=None) -> subprocess.CompletedProcess:
+        if _PARITY is not None and tool in ("Bash", "PowerShell") \
+                and not isinstance(self, NonDatabaseCommandsPass):
+            _PARITY.check(tool, str(tool_input.get("command", "")), cwd)
         payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input}
         return subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload),
-                              capture_output=True, text=True, env=self.env, timeout=60)
+                              capture_output=True, text=True, env=self.env, timeout=60,
+                              cwd=cwd)
 
-    def shell(self, tool: str, command: str) -> subprocess.CompletedProcess:
-        return self.run_gate(tool, {"command": command})
+    def shell(self, tool: str, command: str, cwd=None) -> subprocess.CompletedProcess:
+        return self.run_gate(tool, {"command": command}, cwd)
 
     def script(self, name: str, body: str) -> Path:
         path = self.dir / name
@@ -286,6 +293,25 @@ class ReviewBypassesStayClosed(GateCase):
         result = self.shell("Bash", f'psql -e -h {REMOTE} -c "DROP TABLE users"')
         self.assertEqual(result.returncode, 2, result.stderr)
 
+    def test_a_later_cd_does_not_hide_an_earlier_script(self):
+        """Codex review of 2808e67b: `bash write.sh && cd sub` passed; main refuses it.
+
+        The early pass resolved write.sh against the LATER cd and read the harmless decoy
+        in sub/. A script runs in the folder current when its segment runs.
+        """
+        self.script("write.sh", f'psql -h {REMOTE} -c "DROP TABLE users"\n')
+        (self.dir / "sub").mkdir()
+        (self.dir / "sub" / "write.sh").write_text("echo safe\n", encoding="utf-8")
+        for tool, command in (("Bash", "bash write.sh && cd sub"),
+                              ("Bash", "bash ./write.sh; cd sub; ls"),
+                              ("PowerShell", "bash write.sh; Set-Location sub")):
+            with self.subTest(tool=tool, command=command):
+                result = self.shell(tool, command, cwd=str(self.dir))
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+        # The decoy is what runs after the cd: harmless, so it passes.
+        result = self.shell("Bash", "cd sub && bash write.sh", cwd=str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_another_programs_e_flag_is_data(self):
         """Codex review of 7251fea9: `grep -e <base64 of a DROP> notes.txt` was refused.
 
@@ -314,8 +340,7 @@ class ReviewBypassesStayClosed(GateCase):
         for tool_name, command in (("Bash", f"bash {tool.as_posix()}"),
                                    ("Bash", f"cat {notes.as_posix()}"),
                                    ("Bash", 'e"cho" hello'),
-                                   ("PowerShell", "Write-Output `\"hi`\""),
-                                   ("PowerShell", "iex 'Get-Date'")):
+                                   ("PowerShell", "Write-Output `\"hi`\"")):
             with self.subTest(tool=tool_name, command=command):
                 result = self.shell(tool_name, command)
                 self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
@@ -327,6 +352,90 @@ def _load_gate():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class _ParityProbe:
+    """Runs both passes in-process on one command, at the moment a test sends it.
+
+    Called from GateCase.run_gate, so fixture files still exist and the working folder
+    is the test's own. A violation is a command the full check refuses while the early
+    pass lets it skip the full check.
+    """
+
+    def __init__(self, gate):
+        self.gate = gate
+        self.checked = self.refused = 0
+        self.violations: list[str] = []
+
+    def check(self, tool: str, command: str, cwd=None) -> None:
+        old = os.getcwd()
+        try:
+            if cwd:
+                os.chdir(cwd)
+            seen = self.gate._powershell_as_posix(command) if tool == "PowerShell" else command
+            self.checked += 1
+            reason = self.gate.bash_reason(seen)
+            if reason is None:
+                return
+            self.refused += 1
+            if not (self.gate.names_database_surface(command)
+                    or self.gate.names_database_surface(seen)):
+                self.violations.append(f"{tool}: {command[:150]!r} (full check: {reason[:90]})")
+        except Exception as exc:  # noqa: BLE001 -- a crash in either pass is a finding too
+            self.violations.append(f"{tool}: {command[:150]!r} raised {exc!r}")
+        finally:
+            os.chdir(old)
+
+
+def _main_test_commands() -> list[tuple[str, str]]:
+    """Shell commands in main's own gate test (scripts/test_supabase_gate.sh)."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "test_supabase_gate.sh"
+    found = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        start = line.find("'{")
+        if not line.lstrip().startswith("check ") or start < 0:
+            continue
+        try:
+            payload = json.loads(line[start + 1:line.rindex("}'") + 1])
+        except ValueError:
+            continue
+        if payload.get("tool_name") in ("Bash", "PowerShell"):
+            found.append((payload["tool_name"], payload["tool_input"]["command"]))
+    return found
+
+
+class EarlyPassNeverNarrowerOnTheTestCorpus(unittest.TestCase):
+    """K6 as a property: no command any gate test sends may pass the early pass while the
+    full check refuses it. The corpus is every shell command this file's GateCase tests
+    send (Bash and PowerShell) plus main's own gate test, so a new test case is checked
+    here without editing this class. NonDatabaseCommandsPass is left out by name: those
+    are the founder's locked scope cases (07/11 refusals), which pass because they name no
+    database surface even though the full check reads them as undecidable.
+    """
+
+    def test_every_test_command(self):
+        global _PARITY
+        probe = _ParityProbe(_load_gate())
+        classes, todo = [], list(GateCase.__subclasses__())
+        while todo:
+            cls = todo.pop()
+            classes.append(cls)
+            todo.extend(cls.__subclasses__())
+        suite = unittest.TestSuite(unittest.TestLoader().loadTestsFromTestCase(cls)
+                                   for cls in classes)
+        _PARITY = probe
+        try:
+            suite.run(unittest.TestResult())
+            main_commands = _main_test_commands()
+            for tool, command in main_commands:
+                probe.check(tool, command)
+        finally:
+            _PARITY = None
+        self.assertGreaterEqual(len(main_commands), 1, "main's gate test was not read")
+        self.assertGreater(probe.checked, 80, "the corpus no longer reaches the probe")
+        self.assertGreater(probe.refused, 40, "the corpus no longer exercises the full check")
+        self.assertEqual(probe.violations, [], "early pass narrower than the full check:\n"
+                         + "\n".join(probe.violations[:25]))
 
 
 class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
@@ -400,6 +509,7 @@ class NonDatabaseCommandsPass(GateCase):
             # Undecidable shapes with no database in sight: left to the classifier.
             'bash -c "$(cat notes.txt)"',
             "echo hi | bash",
+            "iex 'Get-Date'",  # an opaque eval naming no database (named limit)
         ]
 
     def test_non_database_commands_pass_in_both_tools(self):

@@ -95,6 +95,25 @@ class RegisterCheck(unittest.TestCase):
         self.assertNotIn("PLACEHOLDER_NOT_A_SECRET", found[0])
         self.assertNotIn("--token", found[0])
 
+    def test_an_argument_shaped_like_a_script_is_not_printed(self):
+        """Codex review of 84ef115b (P1): names were picked by shape (a .py suffix), so
+        `--token sentinel.py` printed sentinel.py. Now picked by position: only the script an
+        interpreter runs, and nothing when a flag comes first."""
+        for command, shown in (
+                ("python3 /tmp/unregistered_hook.py --token sentinel.py", "unregistered_hook.py"),
+                ("/usr/bin/env python3 /tmp/unregistered_hook.py --key sentinel.js", "unregistered_hook.py"),
+                ("python3 --token sentinel.py /tmp/unregistered_hook.py", None),
+                ('python "C:\\Users\\A B\\hooks\\unregistered_hook.py" sentinel.py', "unregistered_hook.py")):
+            settings = self.root / "settings.json"
+            settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+                {"type": "command", "command": command}]}]}}), encoding="utf-8")
+            with self.subTest(command=command):
+                found = ccr.check(self.root, settings)
+                self.assertEqual(len(found), 1, found)
+                self.assertNotIn("sentinel", found[0])
+                if shown:
+                    self.assertIn(shown, found[0])
+
 
 if __name__ == "__main__":
     unittest.main()

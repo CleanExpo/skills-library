@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -57,14 +58,35 @@ from block_log import program_of  # noqa: E402  (one rule for a safe program nam
 _PLAIN_NAME = re.compile(r"[A-Za-z0-9._+-]{1,64}")
 
 
-def _safe_label(cmd: str, words: set[str]) -> str:
-    """How an unregistered host command is named in a report: no argument text (Codex review of
-    dcaa6fa5: the last 120 characters carried a hook's --token value into CI output). The same
-    rule as hooks/lib/block_log.py: the program's file name, the hook file names in the command
-    (a hook suffix and plain characters only), and a digest so two reports can be compared."""
-    scripts = sorted(w for w in words if Path(w).suffix in SUFFIXES and _PLAIN_NAME.fullmatch(w))
+_INTERPRETERS = re.compile(r"(?:env|python[\d.]*|py|node|bash|sh|zsh|pwsh|powershell)(?:\.exe)?",
+                           re.IGNORECASE)
+
+
+def _script_in_position(cmd: str) -> str:
+    """The file name of the script the command runs, chosen by POSITION, never by shape: after
+    any leading `env` and interpreter words, the next word. A flag before it (whose value could be
+    anything) or an unparsable command gives `-` (Codex review of 84ef115b: picking every word with
+    a .py suffix printed `--token sentinel.py`)."""
+    try:
+        words = shlex.split(cmd, posix=False)
+    except ValueError:
+        return "-"
+    for word in words:
+        name = re.split(r"[\\/]", word.strip("\"'"))[-1]
+        if word.startswith("-"):
+            return "-"
+        if _INTERPRETERS.fullmatch(name):
+            continue
+        return name if Path(name).suffix in SUFFIXES and _PLAIN_NAME.fullmatch(name) else "-"
+    return "-"
+
+
+def _safe_label(cmd: str) -> str:
+    """How an unregistered host command is named in a report: no argument text (Codex reviews of
+    dcaa6fa5 and 84ef115b: argument text reached CI output). The program's file name by the block
+    log's rule (hooks/lib/block_log.py), the script it runs (by position), and a digest."""
     digest = hashlib.sha256(cmd.encode("utf-8", "replace")).hexdigest()[:12]
-    return f"program={program_of(cmd)} files={','.join(scripts) or '-'} sha256={digest}"
+    return f"program={program_of(cmd)} script={_script_in_position(cmd)} sha256={digest}"
 
 
 def check(root: Path, settings: Path | None = None) -> list[str]:
@@ -115,7 +137,7 @@ def check(root: Path, settings: Path | None = None) -> list[str]:
                     words = {re.split(r"[\\/]", w)[-1] for w in re.split(r"[\s\"']+", cmd) if w}
                     if not any(n and n in words for n in names):
                         problems.append(f"{settings}: {event} runs a program with no row: "
-                                        f"{_safe_label(cmd, words)}")
+                                        f"{_safe_label(cmd)}")
     return problems
 
 

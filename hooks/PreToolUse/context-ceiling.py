@@ -549,9 +549,18 @@ def main() -> int:
     return hook_mode()
 
 
+try:  # one block-log format for every blocking hook: hooks/lib/block_log.py
+    import os as _bl_os
+    sys.path.append(_bl_os.path.join(_bl_os.path.dirname(_bl_os.path.realpath(__file__)), '..', 'lib'))
+    from block_log import run_logged
+except ImportError:  # not installed beside this hook: decide exactly as before, unlogged
+    def run_logged(_hook, fn):
+        return fn()
+
+
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        sys.exit(run_logged("context_ceiling", main))
     except SystemExit:
         raise
     except BaseException as exc:  # noqa: BLE001 -- deliberate catch-all

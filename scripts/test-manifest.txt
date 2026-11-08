@@ -38,12 +38,16 @@ run  hooks/phone/test_tier_classifier.py
 run  hooks/test_stop_autonomous_continue.py
 run  hooks/test_stuck_alert.py
 run  hooks/test_stop_verify_git.py
+run  hooks/lib/test_block_log.py
+run  hooks/lib/test_hook_entry.py
 run  scripts/test_check_memory_index.py
 run  scripts/test_members_index.py
 run  skills/engineering-requirements/harness/test_score_candidate.py
 run  skills/engineering-requirements/harness/test_score_cases.py
 run  skills/engineering-requirements/harness/test_case_set.py
 run  scripts/test_board_pr_check.py
+run  scripts/test_check_control_register.py
+run  scripts/test_control_block_report.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/cloudroom-router/tests/test_board.py
 run  skills/cloudroom-router/tests/test_watchdog.py
@@ -106,6 +110,7 @@ run  skills/pr-release-gate/tests/test_review_report_bom.py
 run  skills/pr-release-gate/tests/test_ollama_lane_removed.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
 run  skills/pr-release-gate/tests/test_inert_text.py
+run  skills/pr-release-gate/tests/test_hook_matchers.py
 run  skills/pr-release-gate/tests/test_wrapper_shapes.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
@@ -118,6 +123,7 @@ run  skills/spm/scripts/test_spm_core.py
 run  skills/spm/scripts/test_preflight.py
 run  skills/spm/scripts/test_journal_event.py
 run  skills/spm/scripts/test_board.py
+run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py

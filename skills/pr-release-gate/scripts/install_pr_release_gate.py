@@ -12,6 +12,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The shared rule for "is this hook entry installed". No fallback: an installer that cannot
+# load the rule must stop, not guess.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+from hook_entry import ensure  # noqa: E402
+
 HOME = Path.home()
 SETTINGS = HOME / ".claude" / "settings.json"
 GATE = HOME / ".claude" / "skills" / "pr-release-gate" / "scripts" / "pr_release_gate.py"
@@ -60,15 +65,21 @@ def command_argv(command: str) -> list[str]:
         return []
 
 
+# Every shell tool a session can push from. Bash alone left the PowerShell tool unchecked:
+# on 07/11/2026 a command refused under Bash ran through PowerShell with no hook (grill 18).
+SHELL_MATCHERS = ("Bash", "PowerShell")
+
+
 def install_claude_hook() -> None:
     data = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
     command = hook_command()
-    entry = {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
     wanted = command_argv(command)
-    if not any(any(command_argv(str(h.get("command", ""))) == wanted for h in item.get("hooks", []))
-               for item in pre if item.get("matcher") == "Bash"):
-        pre.append(entry)
+    # Installed is decided by the one shared rule (hooks/lib/hook_entry.py): the exact entry
+    # shape under the exact matcher. Only the command comparison is this installer's own: argv,
+    # so an entry from before GATE was quoted still counts (RA-7791). Review of 62e07dd6: the
+    # old check counted "async": true and "type": "prompt" entries, which cannot block.
+    ensure(pre, SHELL_MATCHERS, command, lambda c: command_argv(c) == wanted)
     # ensure_ascii=False: the default rewrote every "—" in the user's settings as "\u2014".
     SETTINGS.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 

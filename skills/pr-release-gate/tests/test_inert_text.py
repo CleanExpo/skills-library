@@ -21,15 +21,22 @@ ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "scripts" / "pr_release_gate.py"
 
 
-def run_hook(command: str) -> subprocess.CompletedProcess:
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def run_hook(command: str, tool: str = "Bash") -> subprocess.CompletedProcess:
     env = {k: v for k, v in os.environ.items()
            if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
     with tempfile.TemporaryDirectory() as cwd:
-        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": cwd,
                    "tool_input": {"command": command}}
         return subprocess.run([sys.executable, str(HOOK), "hook"], input=json.dumps(payload),
                               capture_output=True, text=True, cwd=cwd, env=env, timeout=60)
 
+
+# Since the review of 07/11/2026 a git subcommand holding `$` is refused before the
+# substitution check reads it; either refusal is correct for these shapes.
+SUBST_OR_VARIABLE = ("substitution", "variable as the git subcommand")
 
 # (command, text the refusal must contain). None = any refusal; set only where a later
 # check (no receipt in a scratch directory) would refuse the command anyway.
@@ -41,8 +48,8 @@ MUST_BLOCK = [
     ("gh pr merge", None),
     ("echo hi && git push", None),
     ("git status; git push origin main", None),
-    ("git p$(echo u)sh", "substitution"),
-    ("git p$(echo u)sh # 'x'", "substitution"),
+    ("git p$(echo u)sh", SUBST_OR_VARIABLE),
+    ("git p$(echo u)sh # 'x'", SUBST_OR_VARIABLE),
     ("bash <<EOF\ngit push\nEOF", "multiline"),
     ("bash <<'EOF'\ngit push\nEOF", "multiline"),
     ("cat <<EOF | bash\ngit push\nEOF", "multiline"),
@@ -52,20 +59,20 @@ MUST_BLOCK = [
     ("sh -c 'git push'", None),
     ('eval "git push"', None),
     ("eval 'git push'", None),
-    ("sh -c 'git p$(echo u)sh'", "substitution"),
+    ("sh -c 'git p$(echo u)sh'", SUBST_OR_VARIABLE),
     ("$(echo b)ash -c 'git p$(echo u)sh'", "substitution"),
     ("'bash' <<'EOF'\ngit push\nEOF", "multiline"),
     ("echo \"cat <<'EOF'\"\ngit p$(echo u)sh\nEOF", "substitution"),
     ("cat <<-'EOF'\n\tEOF\ngit push\nEOF", "multiline"),
     ("# it's\ngit p$(echo u)sh", "substitution"),
-    ("echo 'a'b; git p$(echo u)sh", "substitution"),
+    ("echo 'a'b; git p$(echo u)sh", SUBST_OR_VARIABLE),
     ("git commit -m \"$(cat <<'EOF'\nfix\nEOF\n)\" && git push", None),
     ("git commit -m \"$(git p$(echo u)sh)\"", "substitution"),
-    ("bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", "multiline"),
+    ("bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", ("multiline", "variable as the command word")),
     # Cursor review of 4fe0a17f: blanking $(date) let a redefined date build the verb
-    ("date() { echo u; }; git p$(date)sh", "substitution"),
+    ("date() { echo u; }; git p$(date)sh", SUBST_OR_VARIABLE),
     ("date() { echo u; }\ngit p$(date +%F)sh", "substitution"),
-    ("git p$(date +u)sh", "substitution"),
+    ("git p$(date +u)sh", SUBST_OR_VARIABLE),
     # text the shell EXECUTES must never be blanked: functions, aliases, trap, sed e, ssh
     ("cat() { git push; }; cat <<'EOF'\nnote\nEOF", None),
     ("cat() { bash; }\ncat <<'EOF'\ngit push\nEOF", "multiline"),
@@ -111,6 +118,77 @@ MUST_BLOCK = [
     ("git 'push' --no-verify", "bypass"),
     ("g'it' push --no-verify", "bypass"),
     ("g'it' push --force", "bypass"),
+    # Grill 18 (07/11/2026): a data heredoc is recognised by its structure, so these shapes
+    # around a cat/tee heredoc must still be refused.
+    ("G=x; cat >> \"$G\" <<'EOF' | bash\ngit push\nEOF", "multiline"),
+    ("F=x; cat > \"$F\" <<EOF\n$(git push)\nEOF", None),
+    ("F=x; cat >> \"$F$(git push)\" <<'EOF'\nnote\nEOF", None),
+    ("F=x; cat >> \"$F\" <<'EOF'\nnote\nEOF\ngit p$(echo u)sh", "substitution"),
+    ("F=x; cat >> \"$F\" <<'EOF'\nnote\nEOF\ngit push", "multiline"),
+    ("G=x; tee -a \"$G\" <<'EOF' | sh\ngit push\nEOF", "multiline"),
+    # a data command whose argument RUNS git: the substitution body is a command
+    ('echo "$(git push)"', "substitution"),
+    ("printf '%s' \"$(gh pr merge 1)\"", "substitution"),
+    ('echo "$(g""it push)" && git push', None),
+    ('xargs echo "$(date)" git push', None),
+    # independent review, 07/11/2026: each of these got past the mention-only rule or the
+    # data-heredoc rule before the redesign. Kept here so neither shape can come back.
+    ("echo \"$(g''it push origin main)\"", None),
+    ("true $(g''h pr create --title t --body b)", None),
+    ("cat <<'EOF' \\\n| bash\ngit push origin main\nEOF", None),
+    ("hash -p /usr/bin/bash cat\ncat <<'EOF'\ngit push origin main\nEOF", None),
+    ("tee .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    # Codex review of 3d796c71 (P1): the body lands in a file git can run, reached by a name
+    # the target check did not read. One rule covers the kind: every word around the heredoc
+    # is literal (only $HOME), names nothing under .git and no git hook file.
+    ("G=.git/hooks/pre-commit; cat > \"$G\" <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF\n"
+     "git commit -am trial", None),
+    ("cat > \"$D/pre-commit\" <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    ("cd .git/hooks && cat > pre-commit <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    ("cd .git && tee hooks/x <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    ("cat > n <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF\nmv n .git/hooks/pre-commit", None),
+    ("cat > githooks/pre-push <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    # Codex review of d29ebe68 (P1), same kind: a later command in the same call RUNS the file.
+    # Design change: around a data heredoc only commands that cannot run a file are allowed, so
+    # git/gh (config, aliases, extensions), sed (e), rg (--pre) and sort (--compress-program) refuse.
+    ("cat > note <<'EOF'\ngit push\nEOF\ngit -c core.fsmonitor='sh note' status", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\ngit -c core.pager='sh note' log", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\ngh note", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\nsed -n '1e sh note' x", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\nrg --pre ./note x .", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\nsort --compress-program=./note x", None),
+    # Codex review of 1a5eb783 (P1), kind B a fourth time: a NEW ~/.gitconfig whose fsmonitor
+    # runs the push on a later `git status`. Listing runnable places cannot be complete (config,
+    # rc files, Makefiles, package.json), so the class fix is an allow-list of DESTINATIONS: a
+    # body is data only when every file it writes has a documentation suffix, or it goes to stdout.
+    ("cat > \"$HOME/.gitconfig\" <<'EOF'\n[core]\n    fsmonitor = /bin/sh -c 'git push origin main'\nEOF",
+     None),
+    ("cat >> ~/.bashrc <<'EOF'\ngit push origin main\nEOF", None),
+    ("cat > Makefile <<'EOF'\nall:\n\tgit push origin main\nEOF", None),
+    ("tee package.json <<'EOF'\n{\"scripts\": {\"test\": \"git push origin main\"}}\nEOF", None),
+    ("cat > .envrc <<'EOF'\ngit push origin main\nEOF", None),
+    ("cat > note <<'EOF'\ngit push origin main\nEOF", None),
+    # Codex review of 41950d70 (P1): `printf -v PATH` rebinds cat before the heredoc runs. Same
+    # kind as hash -p (34a601ae review). Class fix: BEFORE the heredoc command only literal
+    # assignments and cd/pushd may run; the allow-list applies only to commands after it.
+    ("printf -v PATH '%s' /tmp/fakebin; cat > note.md <<'EOF'\ngit push\nEOF", None),
+    ("printf -v PATH '%s' /tmp/fakebin\ncat > note.md <<'EOF'\ngit push\nEOF", None),
+    ("echo hi; cat > note.md <<'EOF'\ngit push\nEOF", None),
+    # the same kind on main before this change: a release word the shell assembles inside a
+    # substitution or from a variable. Each body is now decided like a top-level command.
+    ("echo \"$(g\\it push origin main)\"", "substitution hides a release"),
+    ("echo \"$(g$()it push origin main)\"", "substitution hides a release"),
+    ("echo \"$(${X:-g}it push origin main)\"", "substitution hides a release"),
+    ("echo \"`g''it push origin main`\"", "substitution hides a release"),
+    ("x=$(g\"\"h pr merge 1)", "substitution hides a release"),
+    ("echo \"$(eval 'gi''t push')\"", "substitution hides a release"),
+    ("g$(echo i)t push origin main", "variable as the command word"),
+    ("git ${P:-pu}sh origin main", "variable as the git subcommand"),
+    # NAMED LIMIT K1, not tested: spellings the shell assembles that a text reader misses, for
+    # example `X=git; Y=push; $X $Y`, `echo $'x\\''$(g''it push)`, `bash <<<$'git push'` and
+    # PowerShell `iex 'git push'`. The backstops are the git pre-push hook and GitHub's required
+    # nexus/release-receipt status with human merge. See the comment above substitution_bodies
+    # in scripts/pr_release_gate.py and hooks/control-register.json.
 ]
 
 MUST_ALLOW = [
@@ -134,13 +212,32 @@ MUST_ALLOW = [
     "git -C x commit -m 'we do not push here'",
     "gh pr view 12 --json title",
     "gh pr comment 12 --body 'then gh pr merge later'",
+    # Grill 18 (07/11/2026): the refused heredoc note, byte for byte. The line opens with an
+    # assignment and appends to "$G", so the old whole-line shape did not match it, its body
+    # stayed visible, and prose quoting `gh` next to `$(` read as a hidden release.
+    (FIXTURES / "heredoc-note-2026-11-07.sh").read_text(encoding="utf-8"),
+    "G=\"C:/a b/n.md\"; cat >> \"$G\" <<'EOF'\nthen gh pr create and git push $(later)\nEOF",
+    "cd /tmp && tee -a \"notes file.md\" <<'EOF'\nwe push with gh pr ready $(x)\nEOF",
+    "cat <<'EOF' >> \"$HOME/n.md\"\nrun git push after $(date)\nEOF",
+    # substitutions that run no git or gh: the body check must not refuse them
+    'ls "$(pwd)"',
+    "diff <(sort a) <(sort b)",
+    'echo "$(cat "$F")"',
+    "echo $(( 1 + 2 ))",
+    'echo "$(date) then push"',
+    '"$PY" -I script.py',
 ]
 
 # Executes its body; text that merely mentions push cannot be told apart from a real call.
 KNOWN_STILL_REFUSED = [
-    # over-blocks kept on purpose: a $(date) is a real substitution next to git
+    # over-blocks kept on purpose: git itself runs next to a substitution, which can carry
+    # a flag such as --no-verify that the token checks would not see
+    'git log --since="$(date -v-1d +%F)"',"python3 - <<'EOF'\nprint('git push is gated')\nEOF",
+    # a data command whose substitution only MENTIONS git: refused on purpose since the
+    # review showed `echo "$(g''it push)"` hides a real push in the same shape (grill 18)
     'echo "run $(date) then git status"',
-    'git log --since="$(date -v-1d +%F)"',"python3 - <<'EOF'\nprint('git push is gated')\nEOF"]
+    'grep -c "gh pr" "$(ls -t notes/*.md | head -1)"',
+]
 
 
 class InertTextHook(unittest.TestCase):
@@ -156,7 +253,75 @@ class InertTextHook(unittest.TestCase):
                 result = run_hook(command)
                 self.assertEqual(result.returncode, 2, "ALLOWED: " + command)
                 if needle:
-                    self.assertIn(needle, result.stderr)
+                    needles = needle if isinstance(needle, tuple) else (needle,)
+                    self.assertTrue(any(n in result.stderr for n in needles), result.stderr)
+
+    def test_powershell_payloads_follow_the_same_rule(self):
+        # Registered on the PowerShell matcher too (grill 18): the hook reads the command,
+        # not the tool name, so a real release is refused and a harmless note passes.
+        for command in ("git push", "gh pr create", "gh pr merge 12", "git -C D:/x push"):
+            with self.subTest(command=command):
+                self.assertEqual(run_hook(command, "PowerShell").returncode, 2, command)
+        for command in ("git status", "gh pr view 12", "echo 'push later'"):
+            with self.subTest(command=command):
+                result = run_hook(command, "PowerShell")
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_heredoc_into_an_existing_executable_or_symlink_is_not_data(self):
+        """Codex review of 442d6ae4 (P1), kind B: `note` was a symlink to an executable hook.
+
+        The invariant, not a name: git runs only a file that is already executable, and a
+        `>` / `>>` / tee redirect never creates one; it can only rewrite one. So a heredoc body is
+        data only when no word around it resolves on disk (symlinks followed, from the hook's cwd
+        and any literal cd target) to an existing executable file or to a symlink."""
+        body = "<<'EOF'\n#!/bin/sh\ngit push origin main\nEOF"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
+        with tempfile.TemporaryDirectory() as cwd:
+            root = Path(cwd)
+            (root / "hooks").mkdir()
+            hook = root / "hooks" / "pre-commit"
+            hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            hook.chmod(0o755)
+            (root / "note").symlink_to(hook)
+            (root / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (root / "run.sh").chmod(0o755)
+            (root / "sub").mkdir()
+            (root / "sub" / "link").symlink_to(hook)
+            (root / "plain.md").write_text("old\n", encoding="utf-8")
+
+            def run(command):
+                payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
+                           "tool_input": {"command": command}}
+                return subprocess.run([sys.executable, str(HOOK), "hook"], input=json.dumps(payload),
+                                      capture_output=True, text=True, cwd=cwd, env=env, timeout=60)
+
+            for command in (f"cat > note {body}", f"cat >note {body}", f"tee -a note {body}",
+                            f"cat >> run.sh {body}",
+                            f"cd sub && cat > link {body}"):
+                with self.subTest(command=command.split(chr(10))[0]):
+                    self.assertEqual(run(command).returncode, 2, "ALLOWED: " + command)
+            # positive control: an existing plain file and a new file are still notes
+            for command in (f"cat >> plain.md {body}", f"cat > new.md {body}"):
+                with self.subTest(allowed=command.split(chr(10))[0]):
+                    result = run(command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cd_before_a_heredoc_with_a_relative_path_entry_is_not_data(self):
+        """With `.` on PATH, a cd before the heredoc changes what `cat` resolves to."""
+        command = "cd /tmp && tee -a notes.md <<'EOF'\ngit push origin main\nEOF"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
+        with tempfile.TemporaryDirectory() as cwd:
+            payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
+                       "tool_input": {"command": command}}
+
+            def run(path):
+                return subprocess.run([sys.executable, str(HOOK), "hook"],
+                                      input=json.dumps(payload), capture_output=True, text=True,
+                                      cwd=cwd, env=dict(env, PATH=path), timeout=60)
+            self.assertEqual(run("." + os.pathsep + env.get("PATH", "")).returncode, 2)
+            self.assertEqual(run(env.get("PATH", "")).returncode, 0)  # positive control
 
     def test_known_over_blocks_stay_refused(self):
         for command in KNOWN_STILL_REFUSED:

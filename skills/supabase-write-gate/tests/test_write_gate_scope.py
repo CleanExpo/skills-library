@@ -616,6 +616,9 @@ class NonDatabaseCommandsPass(GateCase):
             "echo base64 | bash",
             "echo openssl | sh",
             "printf 'xxd\\n' | bash",
+            # Review of c8b17482 (K7): a runner's printed argument is not a program either.
+            "docker run --rm alpine echo base64 | bash",
+            "sudo -u root cat base64.txt | sh",
         ]
 
     def test_non_database_commands_pass_in_both_tools(self):

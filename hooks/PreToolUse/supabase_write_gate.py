@@ -717,17 +717,22 @@ def _segment_programs(tokens: list[str]) -> frozenset[str]:
     full check needs. A program set missing from that rescan list was invisible behind a
     wrapper (Codex review of a53e5419: `env -i base64 -d | bash` named the segment "-i"),
     and adding a set to the list could hide another (in `sudo -u base64 bash` the user name
-    would win over bash). So the early pass asks this instead: the head word, plus every
-    word when the rescan rule applies. Over-inclusion here only sends a command to the
-    full check.
+    would win over bash). So the early pass asks this instead.
+
+    THE SAME RULE AT EVERY WORD (Codex review of c8b17482, K7: `docker run --rm alpine echo
+    base64 | bash` counted base64, which echo only prints). Walk the words in order; each one
+    may be a program; move past it only while it could run the words after it (_rescans, and
+    not a printer). So the walk stops at the first program that reads or prints its words:
+    `env -i base64 -d` counts base64, `docker run img echo base64` does not.
     """
     tokens = _strip_wrappers(tokens)
-    if not tokens:
-        return frozenset()
-    name = _cmd_name(tokens[0])
-    if _rescans(name) and name not in _PRINTERS:
-        return frozenset(_cmd_name(token) for token in tokens)
-    return frozenset({name})
+    programs: set[str] = set()
+    for token in tokens:
+        name = _cmd_name(token)
+        programs.add(name)
+        if not _rescans(name) or name in _PRINTERS:
+            break
+    return frozenset(programs)
 
 
 # echo and printf only print their words (`echo base64 | bash` runs no decoder: Codex review of

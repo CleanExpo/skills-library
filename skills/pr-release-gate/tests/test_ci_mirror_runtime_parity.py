@@ -276,6 +276,16 @@ class ScratchSweepTests(unittest.TestCase):
             mirror.sweep_stale([t], 0)
             self.assertFalse(left.exists())
 
+    def test_a_dead_runs_exec_copy_is_swept(self):
+        with tempfile.TemporaryDirectory() as t:
+            dead = subprocess.run([sys.executable, "-c", "import os;print(os.getpid())"],
+                                  capture_output=True, text=True).stdout.strip()
+            left = Path(t) / f"ci-mirror-exec-{dead}-abcd1234"
+            (left / "ms-playwright" / "chromium-1").mkdir(parents=True)
+            os.utime(left, (0, 0))
+            mirror.sweep_stale([t], 0)
+            self.assertFalse(left.exists())
+
     def test_a_prefix_the_sweep_cannot_read_is_refused(self):
         with self.assertRaises(ValueError):
             mirror.scratch_dir("ci-mirror-unknown-")

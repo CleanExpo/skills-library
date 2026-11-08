@@ -275,9 +275,32 @@ class ReviewBypassesStayClosed(GateCase):
                 with self.subTest(pass_cmd=command[:60], tool=tool):
                     result = self.shell(tool, command)
                     self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+        # PowerShell reached through another program still decodes.
+        for tool, command in (("Bash", f"cmd /c powershell -NoProfile -e {encoded}"),
+                              ("Bash", f"sudo pwsh -en {encoded}"),
+                              ("PowerShell", f"cmd /c powershell -encoded {encoded}")):
+            with self.subTest(tool=tool, command=command[:60]):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
         # psql's own -e (echo queries) is not an encoded command and shields nothing.
         result = self.shell("Bash", f'psql -e -h {REMOTE} -c "DROP TABLE users"')
         self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_another_programs_e_flag_is_data(self):
+        """Codex review of 7251fea9: `grep -e <base64 of a DROP> notes.txt` was refused.
+
+        grep reads -e as a pattern; only PowerShell decodes base64 into a command. Main
+        67813918 allows every one of these, in Bash and in the PowerShell tool.
+        """
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        encoded = base64.b64encode(drop.encode("utf-16-le")).decode("ascii")
+        for command in (f"grep -e {encoded} notes.txt", f"grep -ec {encoded} notes.txt",
+                        f"sed -e {encoded} notes.txt", f"echo -e {encoded}",
+                        f"git log -e {encoded}"):
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(tool=tool, command=command[:40]):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 0, f"REFUSED via {tool}: {command}\n{result.stderr}")
 
     def test_harmless_files_and_glue_still_pass(self):
         tool = self.script("tool", "echo hello\n")                         # no suffix, no #!
@@ -319,19 +342,26 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
             "plain": drop,
             "utf16-b64": base64.b64encode(drop.encode("utf-16-le")).decode("ascii"),
         }
-        spellings = sorted(gate._COMMAND_FLAGS) + ["-EncodedCommand", "-enc", "-e", "-en", "-ec",
-                                                   "-encoded", "-encodedc", "--command=X"]
+        # -EncodedCommand belongs to PowerShell only (gate.POWERSHELLS); every other
+        # program gets the generic payload flags. The bare spelling is the PowerShell
+        # tool, which is itself the interpreter.
+        ps_spellings = ["-EncodedCommand", "-enc", "-e", "-en", "-ec", "-encoded", "-encodedc"]
+        generic = sorted(gate._COMMAND_FLAGS) + ["--command=X"]
         programs = sorted(gate.full_check_unwraps() - gate.OPAQUE_EXECUTORS)
         self.assertGreaterEqual(len(programs), 15, programs)
+        self.assertTrue(gate.POWERSHELLS <= set(programs), gate.POWERSHELLS)
+        shapes = [(program, flag) for program in programs for flag in generic]
+        shapes += [(program, flag) for program in sorted(gate.POWERSHELLS) for flag in ps_spellings]
+        shapes += [("", flag) for flag in ps_spellings]
+        shapes += [("cmd /c powershell -NoProfile", flag) for flag in ps_spellings]
         refused = narrower = 0
         failures = []
-        for program in programs:
-            for flag in spellings:
+        for program, flag in shapes:
                 for kind, payload in payloads.items():
                     if flag == "--command=X":
                         command = f"{program} {shlex.quote('--command=' + payload)}"
                     else:
-                        command = f"{program} {flag} {shlex.quote(payload)}"
+                        command = f"{program} {flag} {shlex.quote(payload)}".lstrip()
                     if program == "ssh":
                         command = f"ssh -o BatchMode=yes box {shlex.quote(payload)}"
                     for seen in (command, gate._powershell_as_posix(command)):

@@ -804,45 +804,53 @@ def _inline_sqls(tokens: list[str]) -> list[str]:
     """
     found: list[str] = []
     for index, token in enumerate(tokens):
-        has_payload = index + 1 < len(tokens)
-        if (token.lower() in _COMMAND_FLAGS or _BUNDLED_C.match(token)) and has_payload:
-            payload = tokens[index + 1]
-            if _is_ps_encoded_flag(token):
-                # PowerShell's -EncodedCommand carries the command as UTF-16LE base64.
-                # Base64 matches no rule, so decode it back into a command first. An
-                # undecodable payload is left as-is; it then reads as an unrecognised
-                # blob rather than as a clean command.
-                payload = _decode_ps_b64(payload) or payload
-            found.append(payload)
-        elif _is_ps_encoded_flag(token) and has_payload:
-            # -e, -en, -encoded: no c in the flag, so _BUNDLED_C never matched them.
-            # Taken only when the next word decodes: `psql -e` (echo queries) and
-            # `perl -e` share the spelling, and their next word is not base64.
-            decoded = _decode_ps_b64(tokens[index + 1])
-            if decoded is not None:
-                found.append(decoded)
+        if (token.lower() in _COMMAND_FLAGS or _BUNDLED_C.match(token)) \
+                and index + 1 < len(tokens):
+            found.append(tokens[index + 1])
         elif token.startswith("--command="):
             found.append(token.split("=", 1)[1])
-    return found
+    # PowerShell's -EncodedCommand is decoded by its one owner, _encoded_payloads, and
+    # only where PowerShell runs it. `grep -e <base64>` is a pattern, not a command.
+    return found + _encoded_payloads(tokens)
+
+
+# The programs that read -EncodedCommand. Only these decode base64 into a command.
+POWERSHELLS = frozenset({"powershell", "pwsh"})
 
 
 def _is_ps_encoded_flag(token: str) -> bool:
     """True when PowerShell reads this word as -EncodedCommand.
 
-    ONE OWNER for that spelling. PowerShell accepts any unambiguous prefix of a
-    parameter name and documents -e and -ec as aliases, so -e, -en, -enc, -encoded
-    and -encodedc all mean -EncodedCommand. Three hand lists of spellings drifted
-    apart (K6 in the grill 18 kind table): each new list missed a prefix.
+    PowerShell accepts any unambiguous prefix of a parameter name and documents -e and
+    -ec as aliases, so -e, -en, -enc, -encoded and -encodedc all mean -EncodedCommand.
+    Three hand lists of spellings drifted apart (K6 in the grill 18 kind table).
     """
     word = token.lower()
     return word == "-ec" or (len(word) >= 2 and "-encodedcommand".startswith(word))
 
 
 def _encoded_payloads(tokens: list[str]) -> list[str]:
-    """Decoded text of every -EncodedCommand payload in these words."""
-    return [text for index, token in enumerate(tokens[:-1])
-            if _is_ps_encoded_flag(token)
-            and (text := _decode_ps_b64(tokens[index + 1])) is not None]
+    """Decoded text of every -EncodedCommand payload PowerShell would run in these words.
+
+    ONE OWNER for "this base64 is a command". A flag counts only where PowerShell reads
+    it: as the FIRST word (the PowerShell tool is itself the interpreter, so it can send
+    `-e <b64>` alone) or after a powershell / pwsh word in the same segment, which
+    covers `cmd /c powershell -e ...` and `sudo pwsh -en ...`. Anywhere else -e belongs
+    to another program: `grep -e`, `sed -e`, `psql -e`, `perl -e` (codex review of
+    7251fea9: `grep -e <base64 of a DROP> notes.txt` was refused; main allowed it).
+    """
+    found: list[str] = []
+    in_powershell = False
+    for index, token in enumerate(tokens):
+        if _cmd_name(token) in POWERSHELLS:
+            in_powershell = True
+            continue
+        if ((in_powershell or index == 0) and _is_ps_encoded_flag(token)
+                and index + 1 < len(tokens)):
+            text = _decode_ps_b64(tokens[index + 1])
+            if text is not None:
+                found.append(text)
+    return found
 
 
 def _decode_ps_b64(payload: str) -> str | None:
@@ -1217,8 +1225,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         name, tokens = _segment_command(seg_tokens)
         # The PowerShell *tool* can send `-EncodedCommand <b64>` with no `powershell`
         # word: the tool already is the interpreter, so no branch below would read
-        # the payload (security review of bb6ec299). Only DECODED payloads count, so
-        # `psql -e` (echo) and `grep -e` are not mistaken for one. No `continue`:
+        # the payload (security review of bb6ec299). _encoded_payloads counts a flag
+        # only where PowerShell reads it, so `grep -e` / `psql -e` are not mistaken
+        # for one. No `continue`:
         # the rest of the segment is still classified -- `psql -e -h prod -c DROP`
         # must reach the psql rules below.
         encoded = _encoded_payloads(seg_tokens)
@@ -1299,7 +1308,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                                 "write statement")
             continue
         if name in SHELL_INTERPRETERS:
-            payloads = _inline_sqls(tokens)
+            # The program word goes in too, so `powershell -NoProfile -e <b64>` decodes.
+            payloads = _inline_sqls([name, *tokens])
             for payload in payloads:
                 if SUBSTITUTION.search(payload):
                     return (f"`{name}` is given a command built by substitution; what "

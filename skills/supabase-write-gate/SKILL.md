@@ -47,7 +47,9 @@ it names, names a database surface: a PostgreSQL client, the supabase CLI or a m
 tool, a `*.supabase.*` or `api.supabase.com` host, a postgres URL, or a database driver.
 The early pass uses the same payload decoders as the full check (PowerShell
 `-EncodedCommand` UTF-16LE in every spelling PowerShell accepts: `-e`, `-ec`, and any
-prefix such as `-en` or `-encoded`, all owned by `_is_ps_encoded_flag`; and an inline
+prefix such as `-en` or `-encoded`, decoded by one owner, `_encoded_payloads`, only where
+PowerShell reads it: as the first word, or after `powershell` / `pwsh`. `grep -e` and
+`sed -e` take a pattern, so their argument is data; and an inline
 program that decodes then executes). A parity test takes every program the full check
 unwraps from `full_check_unwraps()` and fails if the early pass ever skips a payload the
 full check refuses.

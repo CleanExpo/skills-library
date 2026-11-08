@@ -38,7 +38,7 @@
       ]
     },
     {
-      "id": "ci_mirror_upload_inherits_test_gap",
+      "id": "ci_mirror_empty_upload_exact_name",
       "path": "skills/pr-release-gate/scripts/ci_mirror.py",
       "in_repo": true,
       "event": "ci_mirror run inside pr_release_gate.py issue (not a Claude Code hook)",
@@ -48,8 +48,8 @@
       "incident": "07/11/2026: the Unite-Group spine 'Upload test-evidence report' step failed the mirror because its file comes only from a step marked as a test gap; it was excused by a hand entry in ci-mirror-exempt/CleanExpo__Unite-Group.json, a repeated kind.",
       "platform_replacement": "none: GitHub runs the real upload; the mirror only predicts it locally.",
       "block_log": "not a tool-call refusal; the verdict and its reason are in the receipt's ci_mirror steps",
-      "status": "rule: an actions/upload-artifact step whose every path is written only by an earlier test-gap step in the same job is SKIP-test-gap naming that parent; a missing file with no such parent still FAILS. The spine hand entry is removed. Tests: skills/pr-release-gate/tests/test_ci_mirror_upload_gap.py.",
-      "measured": "1 hand entry removed (14 to 13 in CleanExpo__Unite-Group.json); no other host's list edited."
+      "status": "rule (main #183): an actions/upload-artifact step that finds no files FAILS unless the exemption file names THAT upload step exactly; an exemption of some other step never excuses it, and no path is read. K2 (excuse by loose text) is closed by this exact-name rule; the grill 18 declared-outputs inheritance was withdrawn. Tests: skills/pr-release-gate/tests/test_ci_mirror_gate_repairs.py (CoverageUploadDependencyTests).",
+      "measured": "CleanExpo__Unite-Group.json holds two hand entries for uploads: spine 'Upload test-evidence report' and web 'Upload coverage summary'."
     },
     {
       "id": "cloud_secrets_gate",

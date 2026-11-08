@@ -231,6 +231,9 @@ class ReviewBypassesStayClosed(GateCase):
             ("Bash", f"echo {b64} | base64 --decode | sh"),
             ("Bash", f"echo {b64} | base64 -di | bash"),
             ("Bash", f"echo {b64} | base64 -id | bash"),
+            ("Bash", f"echo {b64} | base64.exe -d | bash"),
+            ("Bash", f"echo {b64} | xxd.exe -r -p | bash"),
+            ("PowerShell", f"echo {b64} | base64.exe -d | bash"),
             ("Bash", f'eval "$(echo {b64} | base64 -d)"'),
             ("Bash", f"bash <(echo {b64} | base64 -D)"),
             ("Bash", f"printf %s {b64} | openssl base64 -d -A | zsh"),
@@ -541,10 +544,14 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
         b64 = base64.b64encode(f'psql -h {REMOTE} -c "DROP TABLE users"'.encode()).decode()
         spellings = ["-d", "-di", "-id", "-D", "--decode", "--ignore-garbage --decode",
                      "-r -p", "base64 -d -A", ""]
+        # Review of 4715bdaa: `base64.exe` and `xxd.exe` (Git for Windows) slipped past a text
+        # search. The program name comes from _walk, so every spelling of the program counts.
+        programs = [p for d in decoders
+                    for p in (d, f"{d}.exe", f"{d.upper()}.EXE", f"/usr/bin/{d}")]
         failures = []
-        for decoder in decoders:
+        for decoder in programs:
             for spelling in spellings:
-                for runner in ("bash", "sh", "zsh"):
+                for runner in ("bash", "sh", "zsh", "bash.exe"):
                     command = f"echo {shlex.quote(b64)} | {decoder} {spelling} | {runner}"
                     if gate.bash_reason(command) is None:
                         failures.append(f"full check allowed: {command}")
@@ -573,6 +580,9 @@ class NonDatabaseCommandsPass(GateCase):
             'bash -c "$(cat notes.txt)"',
             "echo hi | bash",
             "iex 'Get-Date'",  # an opaque eval naming no database (named limit)
+            # Review of 4715bdaa (K7): a decoder's name as DATA is not a decoder.
+            "echo base64 | bash",
+            "echo openssl | sh",
         ]
 
     def test_non_database_commands_pass_in_both_tools(self):

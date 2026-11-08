@@ -1132,22 +1132,75 @@ _MAX_NAMED_FILES = 20
 # full check that refuses them (a stdin-fed shell, eval, iex). One predicate owns the kind: text
 # is decoded (a code decoder or a shell decoder) and something runs text (a code executor, a
 # shell, eval/source/iex). It only sends the command to the full check; it never refuses alone.
-# A SHELL DECODER IS KNOWN BY ITS PROGRAM NAME, NEVER BY ITS OPTIONS (post-merge Codex review of
-# cdd35fa3, K6 again): matching `-d` / `--decode` as a separate word missed `base64 -di`, `-id`
-# and every spelling not yet listed, while the full check refuses any stdin-fed shell. Reading
-# no option at all leaves no spelling to miss. Over-inclusion only costs a full check.
+# A SHELL DECODER AND A SHELL RUNNER ARE PROGRAMS, NAMED BY _walk (post-merge Codex reviews of
+# cdd35fa3 and 4715bdaa). Searching the raw text for them was a second owner of program identity
+# and failed both ways: K6, a spelling it did not know (`base64 -di`, `base64.exe`, `xxd.exe`), and
+# K7, a word that was only data (`echo base64 | bash`). Now the shell half reads only the program
+# of each segment _walk gives (_segment_command -> _cmd_name: path, .exe/.cmd/.bat and case already
+# handled), including segments inside $( ), <( ) and backtick substitutions. No option is read.
+# The code half (a decoder call inside an inline program's text) stays a text search: that text
+# is a program body, not shell structure.
 SHELL_DECODERS = frozenset({"base64", "base32", "basenc", "openssl", "xxd", "uudecode"})
-_SHELL_DECODE = re.compile(
-    r"(?<![\w.-])(?:" + "|".join(sorted(SHELL_DECODERS)) + r")(?![\w.-])", re.IGNORECASE)
+_TEXT_RUNNERS = SHELL_INTERPRETERS | OPAQUE_EXECUTORS | {"iex", "invoke-expression"}
 _RUNS_TEXT = re.compile(
     r"(?<![\w.-])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|source|iex|"
     r"invoke-expression)(?![\w.-])|(?:^|[;&|(]\s*)\.\s", re.IGNORECASE)
 
 
 def decodes_then_runs(command: str) -> bool:
-    """True when this text decodes something and also runs text (see the note above)."""
-    decodes = DECODE_THEN_EXECUTE.search(command) or _SHELL_DECODE.search(command)
-    return bool(decodes and (EXECUTES.search(command) or _RUNS_TEXT.search(command)))
+    """True when an inline program's text decodes something and something runs text."""
+    return bool(DECODE_THEN_EXECUTE.search(command)
+                and (EXECUTES.search(command) or _RUNS_TEXT.search(command)))
+
+
+def _substitution_bodies(token: str) -> list[str]:
+    """The command text inside each $( ) and backtick substitution in one word."""
+    bodies, i = [], 0
+    while i < len(token):
+        if token.startswith("$(", i) and not token.startswith("$((", i):
+            depth, j = 1, i + 2
+            while j < len(token) and depth:
+                depth += {"(": 1, ")": -1}.get(token[j], 0)
+                j += 1
+            bodies.append(token[i + 2:j - 1] if depth == 0 else token[i + 2:])
+            i = j
+        elif token[i] == "`":
+            j = token.find("`", i + 1)
+            bodies.append(token[i + 1:] if j < 0 else token[i + 1:j])
+            i = len(token) if j < 0 else j + 1
+        else:
+            i += 1
+    return bodies
+
+
+def _program_names(segments: list, depth: int = 0) -> set[str] | None:
+    """Every program _walk names in these segments and in their substitutions.
+
+    None when a substitution cannot be read, so the caller sends the command to the full check.
+    """
+    names: set[str] = set()
+    for seg in segments:
+        names.add(seg.name)
+        for token in seg.tokens:
+            for body in _substitution_bodies(token):
+                if depth >= 3:
+                    return None
+                inner, _ = _walk(body)
+                if inner is None:
+                    return None
+                more = _program_names(inner, depth + 1)
+                if more is None:
+                    return None
+                names |= more
+    return names
+
+
+def shell_decoder_feeds_runner(segments: list) -> bool:
+    """True when a shell decoder program and a program that runs text share this command."""
+    names = _program_names(segments)
+    if names is None:
+        return True
+    return bool(names & SHELL_DECODERS) and bool(names & _TEXT_RUNNERS)
 
 
 def _powershell_as_posix(command: str) -> str:
@@ -1227,6 +1280,8 @@ def names_database_surface(command: str, depth: int = 0,
     segments, _ = _walk(command, bases)
     if segments is None:
         return True  # the full check refuses what it cannot tokenise; never skip it
+    if shell_decoder_feeds_runner(segments):
+        return True  # decoded text reaches a shell, eval or iex: what runs is hidden
     named = 0
     for seg in segments:
         for path in seg.files:

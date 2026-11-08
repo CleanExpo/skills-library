@@ -121,7 +121,55 @@ class Semantics(unittest.TestCase):
         self.assertEqual(ev("'a||b' == 'a||b' && 'ok'"), "ok")
 
 
+class TypedValues(unittest.TestCase):
+    """GitHub's falsy and loose-equality rules act on typed values (review of d51b367c)."""
+
+    def sub_with_matrix(self, expr, **matrix):
+        c = _ctx()
+        c.matrix = matrix
+        return c.sub("${{ " + expr + " }}")
+
+    def test_boolean_matrix_value_keeps_its_type(self):
+        self.assertEqual(self.sub_with_matrix("matrix.flag != false && 'true' || 'false'", flag=False), "false")
+        self.assertEqual(self.sub_with_matrix("matrix.flag && 'a' || 'b'", flag=False), "b")
+        self.assertEqual(self.sub_with_matrix("matrix.flag && 'a' || 'b'", flag=True), "a")
+
+    def test_zero_matrix_value_is_falsy_and_nonzero_truthy(self):
+        self.assertEqual(self.sub_with_matrix("matrix.count && 'false' || 'true'", count=0), "true")
+        self.assertEqual(self.sub_with_matrix("matrix.count && 'yes' || 'no'", count=3), "yes")
+
+    def test_numeric_matrix_value_renders_like_github(self):
+        self.assertEqual(self.sub_with_matrix("matrix.n || 'x'", n=3), "3")
+        self.assertEqual(self.sub_with_matrix("format('{0}', matrix.n)", n=2.5), "2.5")
+
+    def test_string_matrix_value_compares_as_text(self):
+        self.assertEqual(self.sub_with_matrix("matrix.v == 'Linux' && 'y' || 'n'", v="linux"), "y")
+        self.assertEqual(self.sub_with_matrix("matrix.v && 'y' || 'n'", v="0"), "y")  # '0' is a non-empty string
+
+    def test_non_scalar_matrix_value_is_refused(self):
+        with self.assertRaises(mirror.Unrunnable):
+            self.sub_with_matrix("matrix.v == 'x' && 'y' || 'n'", v=["x"])
+
+    def test_mixed_type_equality_follows_the_docs_table(self):
+        # string -> number only when a legal JSON number; '' -> 0; null -> 0; bool -> 0/1
+        cases = [
+            ("'1' == true", "true"), ("'01' == true", "false"), ("'+1' == true", "false"),
+            ("'1.0' == true", "true"), ("'1e0' == true", "true"), ("' 1' == true", "false"),
+            ("'' == null", "true"), ("'' == false", "true"), ("'abc' == false", "false"),
+            ("'0' == false", "true"), ("'x' == true", "false"),
+            ("null == false", "true"), ("null == null", "true"), ("true == true", "true"),
+            ("true != false", "true"),
+        ]
+        for expr, want in cases:
+            with self.subTest(expr):
+                self.assertEqual(ev(expr), want)
+
+
 class UnsupportedStillRefuses(unittest.TestCase):
+    def test_format_needs_a_value_to_substitute(self):
+        with self.assertRaises(mirror.Unrunnable):
+            ev("format('true')")
+
     def check_refuses(self, expr):
         with self.assertRaises(mirror.Unrunnable, msg=expr):
             ev(expr)

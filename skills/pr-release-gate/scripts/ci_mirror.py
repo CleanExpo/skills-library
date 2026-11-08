@@ -938,7 +938,8 @@ def with_first_party_grep_scope(script: str, root: Path | None = None) -> str:
 _EXPR_TOKEN = re.compile(
     r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>==|!=|&&|\|\||[!(),])"
     r"|(?P<name>[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*))")
-_EXPR_NUM = re.compile(r"[+-]?\d+(?:\.\d+)?")
+# A string is a number for comparison only when it is a legal JSON number (Actions docs, "Expressions").
+_EXPR_NUM = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
 
 
 def _expr_tokens(expr: str) -> list[tuple[str, str]]:
@@ -957,29 +958,39 @@ def _expr_tokens(expr: str) -> list[tuple[str, str]]:
 def _expr_number(v) -> float:
     if v is None:
         return 0.0
-    if isinstance(v, bool):
+    if isinstance(v, (bool, float)):
         return float(v)
-    return float(v) if _EXPR_NUM.fullmatch(v.strip()) or not v.strip() else float("nan")
+    if v == "":
+        return 0.0
+    return float(v) if _EXPR_NUM.fullmatch(v) else float("nan")
 
 
 def _expr_truthy(v) -> bool:
-    return not (v is None or v is False or v == "")
+    return not (v is None or v is False or v == "" or v != v or v == 0)
 
 
 def _expr_equal(a, b) -> bool:
     if isinstance(a, str) and isinstance(b, str):
         return a.casefold() == b.casefold()
+    if type(a) is type(b) and not isinstance(a, float):
+        return a == b  # None == None, bool == bool
     return _expr_number(a) == _expr_number(b)
 
 
 def _expr_render(v) -> str:
-    return "" if v is None else ("true" if v is True else "false" if v is False else v)
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        return "NaN" if v != v else str(int(v)) if v == int(v) else repr(v)
+    return v
 
 
 def _expr_format(args: list) -> str:
     """GitHub format(): {n} placeholders, {{ and }} escapes; anything malformed is refused."""
-    if not args or not isinstance(args[0], str):
-        raise Unrunnable("format() needs a string as its first argument")
+    if len(args) < 2 or not isinstance(args[0], str):
+        raise Unrunnable("format() needs a string and at least one value to substitute")
     out: list[str] = []
     for m in re.finditer(r"\{\{|\}\}|\{(\d+)\}|[{}]|[^{}]+", args[0]):
         t = m.group(0)
@@ -999,7 +1010,9 @@ def eval_expression(expr: str, lookup) -> str:
     context names, `==`, `!=`, `!`, `&&`, `||`, parentheses and format(). `&&`/`||` return an
     operand, not a bool, and an operand that is never reached is never looked up. Anything
     else (other functions, numbers, `<`, indexing, a context `lookup` cannot resolve, bad
-    syntax) raises Unrunnable: the mirror never guesses a value.
+    syntax) raises Unrunnable: the mirror never guesses a value. `lookup` must return the
+    context value with its real type (str, bool, float or None): GitHub's falsy and equality
+    rules depend on it, so a value flattened to a string would be judged wrongly.
     """
     toks = _expr_tokens(expr)
     state = {"i": 0}
@@ -1150,6 +1163,18 @@ class Ctx:
             raise Unrunnable(f"cannot resolve ${{{{ {name} }}}} locally")
         raise Unrunnable(f"cannot resolve ${{{{ {name} }}}} locally")
 
+    def typed_lookup(self, name: str):
+        """`lookup` with the value's real type, for the expression evaluator. Only matrix
+        values can be non-strings; every other context here is text."""
+        if name.startswith("matrix.") and name[7:] in self.matrix:
+            v = self.matrix[name[7:]]
+            if v is None or isinstance(v, (bool, str)):
+                return v
+            if isinstance(v, (int, float)):
+                return float(v)
+            raise Unrunnable(f"matrix value {name} is not a scalar: cannot evaluate it in an expression")
+        return self.lookup(name)
+
     def sub(self, text: str) -> str:
         def one(m: re.Match) -> str:
             expr = m.group(1)
@@ -1173,7 +1198,7 @@ class Ctx:
             if re.search(r"\b(secrets|vars)\.", expr):
                 raise Unrunnable(f"needs a repository secret/variable: {expr}")
             if not re.fullmatch(r"[\w.-]+", expr):
-                return eval_expression(expr, self.lookup)
+                return eval_expression(expr, self.typed_lookup)
             return self.lookup(expr)
         return remap_ports(EXPR.sub(one, str(text)), self.port_map)
 

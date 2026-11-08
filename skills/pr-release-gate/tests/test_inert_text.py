@@ -157,6 +157,17 @@ MUST_BLOCK = [
     ("cat > note <<'EOF'\ngit push\nEOF\nsed -n '1e sh note' x", None),
     ("cat > note <<'EOF'\ngit push\nEOF\nrg --pre ./note x .", None),
     ("cat > note <<'EOF'\ngit push\nEOF\nsort --compress-program=./note x", None),
+    # Codex review of 1a5eb783 (P1), kind B a fourth time: a NEW ~/.gitconfig whose fsmonitor
+    # runs the push on a later `git status`. Listing runnable places cannot be complete (config,
+    # rc files, Makefiles, package.json), so the class fix is an allow-list of DESTINATIONS: a
+    # body is data only when every file it writes has a documentation suffix, or it goes to stdout.
+    ("cat > \"$HOME/.gitconfig\" <<'EOF'\n[core]\n    fsmonitor = /bin/sh -c 'git push origin main'\nEOF",
+     None),
+    ("cat >> ~/.bashrc <<'EOF'\ngit push origin main\nEOF", None),
+    ("cat > Makefile <<'EOF'\nall:\n\tgit push origin main\nEOF", None),
+    ("tee package.json <<'EOF'\n{\"scripts\": {\"test\": \"git push origin main\"}}\nEOF", None),
+    ("cat > .envrc <<'EOF'\ngit push origin main\nEOF", None),
+    ("cat > note <<'EOF'\ngit push origin main\nEOF", None),
     # the same kind on main before this change: a release word the shell assembles inside a
     # substitution or from a variable. Each body is now decided like a top-level command.
     ("echo \"$(g\\it push origin main)\"", "substitution hides a release"),

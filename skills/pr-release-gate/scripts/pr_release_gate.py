@@ -357,7 +357,42 @@ def _data_heredoc(line: str) -> dict | None:
     targets = words[1:] + _quoted_words(line[op.end():])
     if any(_GIT_DIR_PATH.search(re.sub(r"['\"\\]", "", w)) for w in targets):
         return None
+    if not _documentation_destinations(targets, line[:op.start()]):
+        return None
     return {"dash": op["dash"], "d": op["d"]}
+
+
+# THE CLASS FIX FOR KIND B (Codex review of 1a5eb783, fourth instance; global 3-attempt rule).
+# Rounds 1, 2, 5 and 6 each found another place a written file is later run from: a .git hook, a
+# same-call runner, a symlinked hook, a new ~/.gitconfig whose fsmonitor runs on `git status`.
+# Shell rc files, Makefiles and package.json scripts are the same kind. A list of runnable places
+# is never complete, so the rule is an allow-list of DESTINATIONS instead: a heredoc body is data
+# only when every file the command writes or reads has a documentation suffix that no tool runs,
+# or it goes to stdout. Literal assignments earlier on the line are expanded first; any other
+# variable means the destination is unknown, so the body stays visible. The name and on-disk rules
+# (_targets_inert) remain as further layers.
+_DOCUMENTATION_SUFFIXES = (".md", ".markdown", ".txt", ".log", ".rst", ".adoc", ".csv")
+
+
+def _documentation_destinations(targets: list[str], prefix: str) -> bool:
+    values: dict[str, str] = {}
+    for segment in RAW_SEGMENT_SPLIT.split(prefix):
+        for word in _quoted_words(segment):
+            m = _LITERAL_ASSIGNMENT.fullmatch(word)
+            if m:
+                values[m["n"]] = re.sub(r"^['\"]|['\"]$", "", word.split("=", 1)[1])
+    for word in targets:
+        path = re.sub(r"^\d*>>?", "", word)
+        path = re.sub(r"^['\"]|['\"]$", "", path)
+        if not path or path == "-" or (path.startswith("-") and path == word):
+            continue  # an operator on its own, stdin, or a flag such as tee -a
+        for name, value in values.items():
+            path = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"\b)", lambda _m: value, path)
+        if "$" in _SAFE_VARIABLE.sub("", path) or "`" in path:
+            return False
+        if not path.lower().endswith(_DOCUMENTATION_SUFFIXES):
+            return False
+    return True
 
 
 _GIT_DIR_PATH = re.compile(r"(?:^|[/\\])\.git(?:[/\\]|$)")

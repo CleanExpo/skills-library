@@ -7,10 +7,19 @@ and marker-gated ... wire it through bootstrap.sh".
 - Counter-capped: at most MAX_CONSECUTIVE blocks in a row per session, so a session whose
   open items all wait on background jobs or on the founder can still stop.
 - Fail-open: any error means "allow the stop", never a trapped session.
+
+Founder, 08/11/2026: nothing writes live-desk.json, so on its own this hook never kept a session
+going. It now also lists this machine's open board items: the jobs `sot_hook.py board` shows
+(status todo or doing), read through sot_hook's own filter, minus any whose blocker names Phill
+or the founder. Off the Mini the board is read over ssh. An unreadable board adds nothing.
 """
 from __future__ import annotations
+import importlib.util
 import json
 import os
+import re
+import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -20,6 +29,60 @@ STATE = HOME / ".claude" / "state"
 MARKER = STATE / "keep-working.on"
 DESK = STATE / "live-desk.json"
 COUNTS = STATE / "keep-working"
+# sot_hook.py holds the job filter (my_jobs). On the Mini it is read locally: the synced skills-library
+# copy first, then ~/.local/bin. Off the Mini the filter runs on the Mini over ssh, because the MacBook's
+# and the PC's own copies predate my_jobs.
+SOT = [Path(os.environ["KEEP_WORKING_SOT"])] if os.environ.get("KEEP_WORKING_SOT") else [
+    HOME / ".claude" / "skills" / "shared-knowledge" / "scripts" / "sot_hook.py", HOME / ".local" / "bin" / "sot_hook.py"]
+OPS = os.environ.get("SOT_OPS", "/Volumes/Mini Mini 2T Storage/ops")
+WAITING_ON_FOUNDER = re.compile(r"\b(phill|founder)\b", re.I)
+REMOTE = """import importlib.util, json, os, sys
+sys.argv = ["keep-working"]
+spec = importlib.util.spec_from_file_location("sot", os.path.expanduser("~/.local/bin/sot_hook.py"))
+sot = importlib.util.module_from_spec(spec); spec.loader.exec_module(sot); sot.MACHINE = %r
+print(json.dumps(sot.my_jobs(json.load(open(sot.OPS + "/jobs.json")))))
+"""
+
+
+def _machine() -> str:
+    """The name sot_hook maps to Mini / Mac / PC (a bare hostname like Phills-Mac-mini maps to none)."""
+    if os.environ.get("KEEP_WORKING_MACHINE"):
+        return os.environ["KEEP_WORKING_MACHINE"]
+    host = socket.gethostname().lower()
+    return "pc" if os.name == "nt" else "mini" if "mini" in host else "macbook" if "macbook" in host else host
+
+
+def _mini_host() -> str:
+    """SOT_MINI, else the --mini this machine's own sot_hook is registered with (the PC uses macmini)."""
+    if os.environ.get("SOT_MINI"):
+        return os.environ["SOT_MINI"]
+    found = re.search(r"sot_hook\.py[^\"]*?--mini\s+([A-Za-z0-9._-]+)", (HOME / ".claude" / "settings.json").read_text(
+        encoding="utf-8")) if (HOME / ".claude" / "settings.json").is_file() else None
+    return found.group(1) if found else "mini"
+
+
+def _rows(machine: str) -> list[dict]:
+    if (Path(OPS) / "jobs.json").is_file():
+        spec = importlib.util.spec_from_file_location("sot_hook_for_keep_working", next(p for p in SOT if p.is_file()))
+        sot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sot)
+        sot.MACHINE = machine
+        return sot.my_jobs(json.loads((Path(OPS) / "jobs.json").read_text(encoding="utf-8")))
+    r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", _mini_host(), "python3 -"],
+                       input=REMOTE % machine, capture_output=True, text=True, timeout=6)
+    if r.returncode != 0:
+        raise RuntimeError("board unreadable")
+    return json.loads(r.stdout)
+
+
+def board_items() -> list[dict]:
+    """This machine's open board items not waiting on the founder; [] when the board cannot be read."""
+    try:
+        rows = _rows(_machine())
+    except Exception:  # noqa: BLE001 - an unreadable board adds nothing; the stop is decided by the desk
+        return []
+    return [{"title": f"board {j.get('id')}", "detail": str(j.get("title") or "")[:90]} for j in rows
+            if j.get("status") in ("todo", "doing") and not WAITING_ON_FOUNDER.search(str(j.get("blocker") or ""))]
 
 
 def decide(event: dict) -> dict | None:
@@ -31,6 +94,7 @@ def decide(event: dict) -> dict | None:
     # stop_hook_active is true when this stop follows a stop this hook already blocked.
     n = int(counter.read_text()) if event.get("stop_hook_active") and counter.exists() else 0
     queue = json.loads(DESK.read_text(encoding="utf-8")).get("queue") or [] if DESK.exists() else []
+    queue = list(queue) + board_items()
     if n >= MAX_CONSECUTIVE or not queue:
         counter.unlink(missing_ok=True)
         return None
@@ -40,9 +104,10 @@ def decide(event: dict) -> dict | None:
     return {
         "decision": "block",
         "reason": (
-            "Keep-working hook (founder directive, CLAUDE.md section 7). The Live Desk still lists "
-            f"open work: {items}. Pick the next safe item and do it now, and update "
-            "~/.claude/state/live-desk.json as items finish. If every remaining item is waiting on "
+            "Keep-working hook (founder directive, CLAUDE.md section 7). The Live Desk and this "
+            f"machine's board still list open work: {items}. Pick the next safe item and do it now, and "
+            "update the board card or ~/.claude/state/live-desk.json as items finish. If every remaining "
+            "item is waiting on "
             "a running background job or on a founder-only action, say which in one line and stop."
         ),
     }

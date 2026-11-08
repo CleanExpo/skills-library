@@ -804,14 +804,20 @@ def _inline_sqls(tokens: list[str]) -> list[str]:
     """
     found: list[str] = []
     for index, token in enumerate(tokens):
+        if token.lower() in ("/c", "/k") and index + 1 < len(tokens):
+            # cmd runs the REST of the line: `cmd /c powershell -e <b64>` runs
+            # powershell with its arguments, not the single word "powershell".
+            rest = tokens[index + 1:]
+            found.append(rest[0] if len(rest) == 1 else shlex.join(rest))
+            break
         if (token.lower() in _COMMAND_FLAGS or _BUNDLED_C.match(token)) \
                 and index + 1 < len(tokens):
             found.append(tokens[index + 1])
         elif token.startswith("--command="):
             found.append(token.split("=", 1)[1])
-    # PowerShell's -EncodedCommand is decoded by its one owner, _encoded_payloads, and
-    # only where PowerShell runs it. `grep -e <base64>` is a pattern, not a command.
-    return found + _encoded_payloads(tokens)
+    # PowerShell's -EncodedCommand is NOT read here: callers pass partial word lists, so
+    # this function cannot know which program runs. _encoded_payloads owns that.
+    return found
 
 
 # The programs that read -EncodedCommand. Only these decode base64 into a command.
@@ -830,24 +836,28 @@ def _is_ps_encoded_flag(token: str) -> bool:
 
 
 def _encoded_payloads(tokens: list[str]) -> list[str]:
-    """Decoded text of every -EncodedCommand payload PowerShell would run in these words.
+    """Decoded text of every -EncodedCommand payload PowerShell would run in ONE segment.
 
-    ONE OWNER for "this base64 is a command". A flag counts only where PowerShell reads
-    it: as the FIRST word (the PowerShell tool is itself the interpreter, so it can send
-    `-e <b64>` alone) or after a powershell / pwsh word in the same segment, which
-    covers `cmd /c powershell -e ...` and `sudo pwsh -en ...`. Anywhere else -e belongs
-    to another program: `grep -e`, `sed -e`, `psql -e`, `perl -e` (codex review of
-    7251fea9: `grep -e <base64 of a DROP> notes.txt` was refused; main allowed it).
+    ONE OWNER for "this base64 is a command", and it does not identify the program by
+    itself: _segment_command does, the same owner every other rule uses (it strips
+    wrappers such as sudo, and leaves the arguments of grep and other DATA_CONSUMERS
+    inert). Decoding happens only when that program is powershell / pwsh, or when the
+    segment starts with the flag (the PowerShell tool is itself the interpreter, so it
+    can send `-e <b64>` alone). Codex reviews of 7251fea9 and 678ca8bc: `grep -e <b64>`
+    and `grep powershell -e <b64>` were refused because a loose word match stood in for
+    program identity (kind K7, data read as a command).
     """
+    name, rest = _segment_command(tokens)
+    if name in POWERSHELLS:
+        words = rest
+    elif tokens and _is_ps_encoded_flag(tokens[0]):
+        words = list(tokens)
+    else:
+        return []
     found: list[str] = []
-    in_powershell = False
-    for index, token in enumerate(tokens):
-        if _cmd_name(token) in POWERSHELLS:
-            in_powershell = True
-            continue
-        if ((in_powershell or index == 0) and _is_ps_encoded_flag(token)
-                and index + 1 < len(tokens)):
-            text = _decode_ps_b64(tokens[index + 1])
+    for index, token in enumerate(words[:-1]):
+        if _is_ps_encoded_flag(token):
+            text = _decode_ps_b64(words[index + 1])
             if text is not None:
                 found.append(text)
     return found
@@ -1161,7 +1171,7 @@ def names_database_surface(command: str, depth: int = 0) -> bool:
     # a write that names no client in the outer command.
     if _tokenisable(command):
         for segment in _shell_segments(command):
-            for payload in _inline_sqls(segment):
+            for payload in _inline_sqls(segment) + _encoded_payloads(segment):
                 if names_database_surface(payload, depth + 1):
                     return True
     return False
@@ -1308,8 +1318,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                                 "write statement")
             continue
         if name in SHELL_INTERPRETERS:
-            # The program word goes in too, so `powershell -NoProfile -e <b64>` decodes.
-            payloads = _inline_sqls([name, *tokens])
+            # _encoded_payloads needs the whole segment to know PowerShell runs it.
+            payloads = _inline_sqls(tokens) + _encoded_payloads([name, *tokens])
             for payload in payloads:
                 if SUBSTITUTION.search(payload):
                     return (f"`{name}` is given a command built by substitution; what "

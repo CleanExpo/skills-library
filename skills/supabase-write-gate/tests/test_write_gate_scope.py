@@ -296,7 +296,13 @@ class ReviewBypassesStayClosed(GateCase):
         encoded = base64.b64encode(drop.encode("utf-16-le")).decode("ascii")
         for command in (f"grep -e {encoded} notes.txt", f"grep -ec {encoded} notes.txt",
                         f"sed -e {encoded} notes.txt", f"echo -e {encoded}",
-                        f"git log -e {encoded}"):
+                        f"git log -e {encoded}",
+                        # Codex review of 678ca8bc: a `powershell` WORD is not PowerShell
+                        # running. The program comes from _segment_command, not a word match.
+                        # (`echo powershell -en <b64>` is left out: main refuses it too,
+                        # because echo is not a DATA_CONSUMER and the rescan finds powershell.)
+                        f"grep powershell -e {encoded} notes.txt",
+                        f"grep -e pwsh -e {encoded} notes.txt"):
             for tool in ("Bash", "PowerShell"):
                 with self.subTest(tool=tool, command=command[:40]):
                     result = self.shell(tool, command)

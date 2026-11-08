@@ -45,8 +45,21 @@ Every decision is appended to `~/.claude/logs/supabase-write-gate.jsonl`.
 Since grill 18 (07/11/2026) the gate checks a shell command only when it, or a script file
 it names, names a database surface: a PostgreSQL client, the supabase CLI or a migration
 tool, a `*.supabase.*` or `api.supabase.com` host, a postgres URL, or a database driver.
-The early pass uses the same payload decoders as the full check (PowerShell
-`-EncodedCommand` / `-enc` UTF-16LE, and an inline program that decodes then executes).
+Neither pass reads shell text itself: both take segments from one walker (`_walk`), in
+execution order, with the program, the folder each segment runs in (earlier `cd` /
+`Set-Location` only), the files it names and its payloads. A property test runs every
+shell command the gate tests send through both passes and fails if the early pass lets
+through anything the full check refuses. The early pass uses the same payload decoders as the full check (PowerShell
+`-EncodedCommand` UTF-16LE in every spelling PowerShell accepts: `-e`, `-ec`, and any
+prefix such as `-en` or `-encoded`, decoded by one owner, `_encoded_payloads`, only where
+PowerShell reads it: as the first word, or after `powershell` / `pwsh`. `grep -e` and
+`sed -e` take a pattern, so their argument is data; and an inline
+program that decodes then executes). A parity test takes every program the full check
+unwraps from `full_check_unwraps()` and fails if the early pass ever skips a payload the
+full check refuses.
+If a named script cannot be read (oversize, IO, or nested deeper than this gate
+reads), the command is blocked rather than permitted; the full check resolves
+relative scripts from the last `cd` / `Set-Location`, same as the early pass.
 Such a command gets the full fail-closed check. Any other command passes through to Claude
 Code's own permission system and the auto-mode classifier. Before this, 269 of 573 logged
 blocks were "cannot read the command" on commands with no database in them, while the

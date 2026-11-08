@@ -71,6 +71,9 @@ def wsl_path(path: Path) -> str:
     return text
 
 
+_PARITY = None  # set only by EarlyPassNeverNarrowerOnTheTestCorpus while it runs the suite
+
+
 class GateCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -80,13 +83,17 @@ class GateCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_gate(self, tool: str, tool_input: dict) -> subprocess.CompletedProcess:
+    def run_gate(self, tool: str, tool_input: dict, cwd=None) -> subprocess.CompletedProcess:
+        if _PARITY is not None and tool in ("Bash", "PowerShell") \
+                and not isinstance(self, NonDatabaseCommandsPass):
+            _PARITY.check(tool, str(tool_input.get("command", "")), cwd)
         payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input}
         return subprocess.run([sys.executable, str(GATE)], input=json.dumps(payload),
-                              capture_output=True, text=True, env=self.env, timeout=60)
+                              capture_output=True, text=True, env=self.env, timeout=60,
+                              cwd=cwd)
 
-    def shell(self, tool: str, command: str) -> subprocess.CompletedProcess:
-        return self.run_gate(tool, {"command": command})
+    def shell(self, tool: str, command: str, cwd=None) -> subprocess.CompletedProcess:
+        return self.run_gate(tool, {"command": command}, cwd)
 
     def script(self, name: str, body: str) -> Path:
         path = self.dir / name
@@ -241,17 +248,281 @@ class ReviewBypassesStayClosed(GateCase):
                 result = self.shell(tool, command)
                 self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
 
+    def test_unreadability_is_not_a_pass(self):
+        """Security review of 59ad0e9: three fail-open paths, one kind.
+
+        If this gate cannot see the script that will run, it must not permit.
+        The early pass already treated an oversize file as a surface, then
+        bash_reason read None and continued. cd bases were collected for the
+        early pass and dropped for the full check. Depth 3 returned False.
+        """
+        drop = 'psql -h 10.1.2.3 -c "DROP TABLE users"\n'
+        py_drop = ("import psycopg2\nc = psycopg2.connect(host='10.1.2.3')\n"
+                   "c.cursor().execute('DELETE FROM users')\n")
+        padding = "# padding\n" * 110_000
+        # Distinct names from the cwd decoys below: the decoys must not overwrite
+        # the oversize files the first three cases invoke by absolute path.
+        big_py = self.script("big_migrate.py", "#!/usr/bin/env python3\n" + padding + py_drop)
+        big_ps1 = self.script("deploy.ps1", padding + "supabase db push --linked\n")
+        big_direct = self.script("deploy.sh", "#!/bin/bash\n" + padding + drop)
+        sub = self.dir / "sub"
+        sub.mkdir()
+        (sub / "migrate.py").write_text(py_drop, encoding="utf-8")
+        (sub / "write.sh").write_text("#!/bin/bash\n" + drop, encoding="utf-8")
+        (self.dir / "migrate.py").write_text("print('cwd decoy')\n", encoding="utf-8")
+        (self.dir / "write.sh").write_text("#!/bin/bash\necho hello\n", encoding="utf-8")
+        d = self.script("d.sh", "#!/bin/bash\n" + drop)
+        c = self.script("c.sh", f"#!/bin/bash\nbash {d.as_posix()}\n")
+        b = self.script("b.sh", f"#!/bin/bash\nbash {c.as_posix()}\n")
+        a = self.script("a.sh", f"#!/bin/bash\nbash {b.as_posix()}\n")
+        cases = [
+            ("Bash", f"python {big_py.as_posix()}"),
+            ("Bash", f"pwsh -File {big_ps1.as_posix()}"),
+            ("Bash", big_direct.as_posix()),
+            ("Bash", f"cd {sub.as_posix()} && python migrate.py"),
+            ("Bash", f"cd {sub.as_posix()} && ./write.sh"),
+            ("PowerShell", f"Set-Location {sub.as_posix()}; python migrate.py"),
+            ("Bash", f"bash {a.as_posix()}"),
+        ]
+        for tool, command in cases:
+            with self.subTest(tool=tool, command=command):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}\n{result.stderr}")
+
+    def test_every_encoded_command_spelling(self):
+        """PowerShell takes any unique prefix of -EncodedCommand, and -e / -ec as aliases.
+
+        Cursor review of b92001c2: `powershell -e <b64>` and `-en` were refused on main
+        (an unreadable shell input) but passed here, because the early pass decoded only
+        -EncodedCommand / -enc. -ec, -encoded and -encodedc reached neither decoder. One
+        owner (_is_ps_encoded_flag) now names the flag for both passes.
+        """
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        encoded = base64.b64encode(drop.encode("utf-16-le")).decode("ascii")
+        hello = base64.b64encode("Get-Date".encode("utf-16-le")).decode("ascii")
+        flags = ("-EncodedCommand", "-encodedcommand", "-enc", "-e", "-E", "-en", "-ec",
+                 "-encoded", "-encodedc", "-EncodedC")
+        for flag in flags:
+            for tool, command in (("Bash", f"powershell -NoProfile {flag} {encoded}"),
+                                  ("Bash", f"pwsh {flag} {encoded}"),
+                                  ("PowerShell", f"powershell {flag} {encoded}"),
+                                  ("PowerShell", f"{flag} {encoded}")):
+                with self.subTest(tool=tool, command=command[:60]):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+            for tool, command in (("Bash", f"pwsh {flag} {hello}"),
+                                  ("PowerShell", f"{flag} {hello}")):
+                with self.subTest(pass_cmd=command[:60], tool=tool):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+        # PowerShell reached through another program still decodes.
+        for tool, command in (("Bash", f"cmd /c powershell -NoProfile -e {encoded}"),
+                              ("Bash", f"sudo pwsh -en {encoded}"),
+                              ("PowerShell", f"cmd /c powershell -encoded {encoded}")):
+            with self.subTest(tool=tool, command=command[:60]):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+        # psql's own -e (echo queries) is not an encoded command and shields nothing.
+        result = self.shell("Bash", f'psql -e -h {REMOTE} -c "DROP TABLE users"')
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_a_later_cd_does_not_hide_an_earlier_script(self):
+        """Codex review of 2808e67b: `bash write.sh && cd sub` passed; main refuses it.
+
+        The early pass resolved write.sh against the LATER cd and read the harmless decoy
+        in sub/. A script runs in the folder current when its segment runs.
+        """
+        self.script("write.sh", f'psql -h {REMOTE} -c "DROP TABLE users"\n')
+        (self.dir / "sub").mkdir()
+        (self.dir / "sub" / "write.sh").write_text("echo safe\n", encoding="utf-8")
+        for tool, command in (("Bash", "bash write.sh && cd sub"),
+                              ("Bash", "bash ./write.sh; cd sub; ls"),
+                              ("PowerShell", "bash write.sh; Set-Location sub")):
+            with self.subTest(tool=tool, command=command):
+                result = self.shell(tool, command, cwd=str(self.dir))
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+        # The decoy is what runs after the cd: harmless, so it passes.
+        result = self.shell("Bash", "cd sub && bash write.sh", cwd=str(self.dir))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_another_programs_e_flag_is_data(self):
+        """Codex review of 7251fea9: `grep -e <base64 of a DROP> notes.txt` was refused.
+
+        grep reads -e as a pattern; only PowerShell decodes base64 into a command. Main
+        67813918 allows every one of these, in Bash and in the PowerShell tool.
+        """
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        encoded = base64.b64encode(drop.encode("utf-16-le")).decode("ascii")
+        for command in (f"grep -e {encoded} notes.txt", f"grep -ec {encoded} notes.txt",
+                        f"sed -e {encoded} notes.txt", f"echo -e {encoded}",
+                        f"git log -e {encoded}",
+                        # Codex review of 678ca8bc: a `powershell` WORD is not PowerShell
+                        # running. The program comes from _segment_command, not a word match.
+                        # (`echo powershell -en <b64>` is left out: main refuses it too,
+                        # because echo is not a DATA_CONSUMER and the rescan finds powershell.)
+                        f"grep powershell -e {encoded} notes.txt",
+                        f"grep -e pwsh -e {encoded} notes.txt"):
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(tool=tool, command=command[:40]):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 0, f"REFUSED via {tool}: {command}\n{result.stderr}")
+
     def test_harmless_files_and_glue_still_pass(self):
         tool = self.script("tool", "echo hello\n")                         # no suffix, no #!
         notes = self.script("notes", "nothing to see\n")
         for tool_name, command in (("Bash", f"bash {tool.as_posix()}"),
                                    ("Bash", f"cat {notes.as_posix()}"),
                                    ("Bash", 'e"cho" hello'),
-                                   ("PowerShell", "Write-Output `\"hi`\""),
-                                   ("PowerShell", "iex 'Get-Date'")):
+                                   ("PowerShell", "Write-Output `\"hi`\"")):
             with self.subTest(tool=tool_name, command=command):
                 result = self.shell(tool_name, command)
                 self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+
+
+def _load_gate():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("supabase_write_gate_under_test", GATE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _ParityProbe:
+    """Runs both passes in-process on one command, at the moment a test sends it.
+
+    Called from GateCase.run_gate, so fixture files still exist and the working folder
+    is the test's own. A violation is a command the full check refuses while the early
+    pass lets it skip the full check.
+    """
+
+    def __init__(self, gate):
+        self.gate = gate
+        self.checked = self.refused = 0
+        self.violations: list[str] = []
+
+    def check(self, tool: str, command: str, cwd=None) -> None:
+        old = os.getcwd()
+        try:
+            if cwd:
+                os.chdir(cwd)
+            seen = self.gate._powershell_as_posix(command) if tool == "PowerShell" else command
+            self.checked += 1
+            reason = self.gate.bash_reason(seen)
+            if reason is None:
+                return
+            self.refused += 1
+            if not (self.gate.names_database_surface(command)
+                    or self.gate.names_database_surface(seen)):
+                self.violations.append(f"{tool}: {command[:150]!r} (full check: {reason[:90]})")
+        except Exception as exc:  # noqa: BLE001 -- a crash in either pass is a finding too
+            self.violations.append(f"{tool}: {command[:150]!r} raised {exc!r}")
+        finally:
+            os.chdir(old)
+
+
+def _main_test_commands() -> list[tuple[str, str]]:
+    """Shell commands in main's own gate test (scripts/test_supabase_gate.sh)."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / "test_supabase_gate.sh"
+    found = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        start = line.find("'{")
+        if not line.lstrip().startswith("check ") or start < 0:
+            continue
+        try:
+            payload = json.loads(line[start + 1:line.rindex("}'") + 1])
+        except ValueError:
+            continue
+        if payload.get("tool_name") in ("Bash", "PowerShell"):
+            found.append((payload["tool_name"], payload["tool_input"]["command"]))
+    return found
+
+
+class EarlyPassNeverNarrowerOnTheTestCorpus(unittest.TestCase):
+    """K6 as a property: no command any gate test sends may pass the early pass while the
+    full check refuses it. The corpus is every shell command this file's GateCase tests
+    send (Bash and PowerShell) plus main's own gate test, so a new test case is checked
+    here without editing this class. NonDatabaseCommandsPass is left out by name: those
+    are the founder's locked scope cases (07/11 refusals), which pass because they name no
+    database surface even though the full check reads them as undecidable.
+    """
+
+    def test_every_test_command(self):
+        global _PARITY
+        probe = _ParityProbe(_load_gate())
+        classes, todo = [], list(GateCase.__subclasses__())
+        while todo:
+            cls = todo.pop()
+            classes.append(cls)
+            todo.extend(cls.__subclasses__())
+        suite = unittest.TestSuite(unittest.TestLoader().loadTestsFromTestCase(cls)
+                                   for cls in classes)
+        _PARITY = probe
+        try:
+            suite.run(unittest.TestResult())
+            main_commands = _main_test_commands()
+            for tool, command in main_commands:
+                probe.check(tool, command)
+        finally:
+            _PARITY = None
+        self.assertGreaterEqual(len(main_commands), 1, "main's gate test was not read")
+        self.assertGreater(probe.checked, 80, "the corpus no longer reaches the probe")
+        self.assertGreater(probe.refused, 40, "the corpus no longer exercises the full check")
+        self.assertEqual(probe.violations, [], "early pass narrower than the full check:\n"
+                         + "\n".join(probe.violations[:25]))
+
+
+class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
+    """K6 parity: the early pass may never let a payload skip a full check that refuses it.
+
+    Three K6 hits (encoded payloads, cd bases and unreadable scripts, -e / -en) were each a
+    payload one pass read and the other did not. Programs come from the full check's own
+    table (full_check_unwraps) and flags from the decoders' own tables, so a program or a
+    spelling added to the full check is tested here without editing this file.
+    OPAQUE_EXECUTORS (eval, source, at) are left out on purpose: they refuse without reading
+    anything, which is the named limit "a database reached with no surface named".
+    """
+
+    def test_no_payload_the_full_check_refuses_skips_it(self):
+        import shlex
+        gate = _load_gate()
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        payloads = {
+            "plain": drop,
+            "utf16-b64": base64.b64encode(drop.encode("utf-16-le")).decode("ascii"),
+        }
+        # -EncodedCommand belongs to PowerShell only (gate.POWERSHELLS); every other
+        # program gets the generic payload flags. The bare spelling is the PowerShell
+        # tool, which is itself the interpreter.
+        ps_spellings = ["-EncodedCommand", "-enc", "-e", "-en", "-ec", "-encoded", "-encodedc"]
+        generic = sorted(gate._COMMAND_FLAGS) + ["--command=X"]
+        programs = sorted(gate.full_check_unwraps() - gate.OPAQUE_EXECUTORS)
+        self.assertGreaterEqual(len(programs), 15, programs)
+        self.assertTrue(gate.POWERSHELLS <= set(programs), gate.POWERSHELLS)
+        shapes = [(program, flag) for program in programs for flag in generic]
+        shapes += [(program, flag) for program in sorted(gate.POWERSHELLS) for flag in ps_spellings]
+        shapes += [("", flag) for flag in ps_spellings]
+        shapes += [("cmd /c powershell -NoProfile", flag) for flag in ps_spellings]
+        refused = narrower = 0
+        failures = []
+        for program, flag in shapes:
+                for kind, payload in payloads.items():
+                    if flag == "--command=X":
+                        command = f"{program} {shlex.quote('--command=' + payload)}"
+                    else:
+                        command = f"{program} {flag} {shlex.quote(payload)}".lstrip()
+                    if program == "ssh":
+                        command = f"ssh -o BatchMode=yes box {shlex.quote(payload)}"
+                    for seen in (command, gate._powershell_as_posix(command)):
+                        if gate.bash_reason(seen) is None:
+                            continue
+                        refused += 1
+                        if not (gate.names_database_surface(command)
+                                or gate.names_database_surface(seen)):
+                            narrower += 1
+                            failures.append(f"{kind}: {seen}")
+        self.assertGreater(refused, 100, "the corpus no longer exercises the full check")
+        self.assertEqual(narrower, 0, "early pass narrower than the full check:\n"
+                         + "\n".join(failures[:20]))
 
 
 class NonDatabaseCommandsPass(GateCase):
@@ -271,6 +542,7 @@ class NonDatabaseCommandsPass(GateCase):
             # Undecidable shapes with no database in sight: left to the classifier.
             'bash -c "$(cat notes.txt)"',
             "echo hi | bash",
+            "iex 'Get-Date'",  # an opaque eval naming no database (named limit)
         ]
 
     def test_non_database_commands_pass_in_both_tools(self):

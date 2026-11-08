@@ -4,15 +4,23 @@ The replay SKIPs setup steps, so a bare pinned interpreter has none of the job's
 packages. Pi-Dev-Ops pins 3.12 in ci.yml and 3.11 in smoke_test.yml.
 """
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+
+
+# tempfile follows TMPDIR, which on the estate Macs is often on an external SSD under
+# /Volumes. clone_browsers refuses an exec root there by design, so a test exec root
+# must come from the boot volume or the suite fails on the machines it protects.
+INTERNAL_TMP = "/private/tmp" if mirror.under_volumes(tempfile.gettempdir()) else None
 
 
 def tearDownModule():
@@ -153,29 +161,185 @@ class PlaywrightBrowserTests(unittest.TestCase):
 
 
 class BrowserCloneTests(unittest.TestCase):
-    """The job gets a COPY inside its own empty HOME, never a path into the real home
-    (review of fdef1e3: the real cache path let a job walk up to the real ~/.claude)."""
+    """The job gets a COPY inside an isolated dir, never a path into the real home
+    (review of fdef1e3: the real cache path let a job walk up to the real ~/.claude).
+    Non-macOS without CI_MIRROR_EXEC_ROOT still places that copy in the job HOME;
+    macOS uses the internal exec root (InternalExecRootTests)."""
 
     def test_the_copy_lives_in_the_job_home_and_names_no_real_path(self):
-        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home:
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
             src = Path(real) / "Library/Caches/ms-playwright"
             (src / "chromium-1").mkdir(parents=True)
             (src / "chromium-1" / "chrome").write_text("bin")
-            copy = mirror.clone_browsers(str(src), job_home, sys.platform)
+            env = {mirror.EXEC_MIN_FREE_ENV: "0"}
+            if sys.platform == "darwin":
+                env[mirror.EXEC_ROOT_ENV] = exec_root
+            copy = mirror.clone_browsers(str(src), job_home, sys.platform, environ=env)
             self.assertIsNotNone(copy)
-            self.assertTrue(Path(copy).resolve().is_relative_to(Path(job_home).resolve()))
+            self.addCleanup(mirror.drop_copy, copy)
+            if mirror.executables_root(env, sys.platform) is None:
+                self.assertTrue(Path(copy).resolve().is_relative_to(Path(job_home).resolve()))
+            else:
+                self.assertTrue(Path(copy).resolve().is_relative_to(Path(exec_root).resolve()))
             self.assertNotIn(real, copy)
             self.assertFalse(Path(copy).is_symlink())
+            self.assertFalse(mirror.under_volumes(copy))
             self.assertEqual((Path(copy) / "chromium-1" / "chrome").read_text(), "bin")
 
     def test_a_failed_copy_gives_no_browser(self):
-        with tempfile.TemporaryDirectory() as job_home:
-            self.assertIsNone(mirror.clone_browsers("/does/not/exist", job_home, sys.platform))
+        with tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
+            env = {mirror.EXEC_MIN_FREE_ENV: "0"}
+            if sys.platform == "darwin":
+                env[mirror.EXEC_ROOT_ENV] = exec_root
+            self.assertIsNone(mirror.clone_browsers("/does/not/exist", job_home, sys.platform,
+                                                    environ=env))
             self.assertFalse((Path(job_home) / "ms-playwright").exists())
 
     def test_only_playwright_jobs_get_browsers(self):
         self.assertTrue(mirror.job_uses_playwright({"steps": [{"run": "npx playwright test"}]}))
         self.assertFalse(mirror.job_uses_playwright({"steps": [{"run": "npm test"}, {"uses": "actions/checkout@v4"}]}))
+
+
+class InternalExecRootTests(unittest.TestCase):
+    """macOS launches Playwright from the internal disk, never from /Volumes (TCC /
+    sandboxd saturation on the Mini, week of 03/11/2026). Scratch stays on the SSD."""
+
+    def _src(self, root: Path) -> Path:
+        src = root / "ms-playwright"
+        (src / "chromium-1").mkdir(parents=True)
+        (src / "chromium-1" / "chrome").write_text("bin")
+        return src
+
+    def _env(self, exec_root: str, **extra) -> dict:
+        env = {mirror.EXEC_ROOT_ENV: exec_root, mirror.EXEC_MIN_FREE_ENV: "0"}
+        env.update(extra)
+        return env
+
+    def test_darwin_default_exec_root_is_the_internal_cache(self):
+        with tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as home:
+            got = mirror.executables_root({}, "darwin", Path(home))
+            self.assertEqual(got, Path(home) / "Library/Caches/ci-mirror-executables")
+            self.assertFalse(mirror.under_volumes(got))
+
+    def test_non_macos_keeps_the_job_home_copy(self):
+        self.assertIsNone(mirror.executables_root({}, "linux"))
+        self.assertIsNone(mirror.executables_root({}, "win32"))
+
+    def test_volumes_is_matched_by_path_components_not_a_prefix(self):
+        self.assertTrue(mirror.under_volumes("/Volumes/Mini Mini 2T Storage/hot"))
+        self.assertTrue(mirror.under_volumes("/volumes/Storage Unit"))
+        self.assertTrue(mirror.under_volumes("/Volumes"))
+        self.assertFalse(mirror.under_volumes("/VolumesFoo"))
+        self.assertFalse(mirror.under_volumes("/tmp/ci-mirror-home-x"))
+
+    def test_initial_clone_goes_to_the_internal_root(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
+            src = self._src(Path(real))
+            copy = mirror.clone_browsers(str(src), job_home, sys.platform,
+                                         environ=self._env(exec_root))
+            self.assertIsNotNone(copy)
+            self.addCleanup(mirror.drop_copy, copy)
+            resolved = Path(copy).resolve()
+            self.assertTrue(resolved.is_relative_to(Path(exec_root).resolve()))
+            self.assertFalse(resolved.is_relative_to(Path(job_home).resolve()))
+            self.assertFalse(mirror.under_volumes(resolved))
+            self.assertEqual((resolved / "chromium-1" / "chrome").read_text(), "bin")
+
+    def test_refresh_goes_to_the_internal_root(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
+            src = self._src(Path(real))
+            env = self._env(exec_root, PLAYWRIGHT_BROWSERS_PATH=str(src))
+            with mock.patch.dict(os.environ, env, clear=False):
+                first = mirror.clone_browsers(str(src), job_home, sys.platform)
+                self.assertIsNotNone(first)
+                ctx = SimpleNamespace(browser_copy=first, job_home=job_home)
+                job_env = {"PLAYWRIGHT_BROWSERS_PATH": first}
+                (src / "chromium-2").mkdir()
+                problem = mirror.refresh_browser_copy(ctx, job_env)
+            self.assertIsNone(problem)
+            self.addCleanup(mirror.drop_copy, ctx.browser_copy)
+            resolved = Path(ctx.browser_copy).resolve()
+            self.assertTrue(resolved.is_relative_to(Path(exec_root).resolve()))
+            self.assertFalse(resolved.is_relative_to(Path(job_home).resolve()))
+            self.assertFalse(Path(first).exists())
+            self.assertTrue((resolved / "chromium-2").is_dir())
+            self.assertEqual(job_env["PLAYWRIGHT_BROWSERS_PATH"], ctx.browser_copy)
+
+    def test_a_refused_refresh_leaves_no_path_to_the_deleted_copy(self):
+        # The old copy is dropped before the re-copy; when the re-copy is refused the
+        # job must not keep naming the deleted dir for its later steps.
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
+            src = self._src(Path(real))
+            first = mirror.clone_browsers(str(src), job_home, sys.platform,
+                                          environ=self._env(exec_root))
+            self.assertIsNotNone(first)
+            self.addCleanup(mirror.drop_copy, first)
+            ctx = SimpleNamespace(browser_copy=first, job_home=job_home)
+            job_env = {"PLAYWRIGHT_BROWSERS_PATH": first}
+            refused = {mirror.EXEC_ROOT_ENV: "/Volumes/Storage Unit/exec",
+                       mirror.EXEC_MIN_FREE_ENV: "0", "PLAYWRIGHT_BROWSERS_PATH": str(src)}
+            with mock.patch.dict(os.environ, refused, clear=False):
+                with self.assertRaises(mirror.Unrunnable):
+                    mirror.refresh_browser_copy(ctx, job_env)
+            self.assertFalse(Path(first).exists())
+            self.assertIsNone(ctx.browser_copy)
+            self.assertNotIn("PLAYWRIGHT_BROWSERS_PATH", job_env)
+
+    def test_cleanup_removes_the_exec_copy(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
+            src = self._src(Path(real))
+            copy = mirror.clone_browsers(str(src), job_home, sys.platform,
+                                         environ=self._env(exec_root))
+            self.assertIsNotNone(copy)
+            self.assertTrue(Path(copy).exists())
+            unique = Path(copy).parent
+            self.assertTrue(unique.name.startswith("ci-mirror-exec-"))
+            mirror.drop_copy(copy)
+            self.assertFalse(Path(copy).exists())
+            self.assertFalse(unique.exists())
+            self.assertEqual(list(Path(exec_root).glob("ci-mirror-exec-*")), [])
+
+    def test_insufficient_space_is_rejected(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home, \
+                tempfile.TemporaryDirectory(dir=INTERNAL_TMP) as exec_root:
+            src = self._src(Path(real))
+            fake = mock.Mock(total=100 * mirror.GIB, used=90 * mirror.GIB, free=10 * mirror.GIB)
+            with mock.patch.object(mirror.shutil, "disk_usage", return_value=fake):
+                with self.assertRaises(mirror.Unrunnable) as cm:
+                    mirror.clone_browsers(str(src), job_home, sys.platform, environ={
+                        mirror.EXEC_ROOT_ENV: exec_root,
+                        mirror.EXEC_MIN_FREE_ENV: "50",
+                    })
+            self.assertIn("GiB", str(cm.exception))
+            self.assertIn(mirror.EXEC_MIN_FREE_ENV, str(cm.exception))
+            self.assertFalse((Path(job_home) / "ms-playwright").exists())
+            self.assertEqual(list(Path(exec_root).glob("ci-mirror-exec-*")), [])
+
+    def test_a_volumes_exec_root_is_rejected(self):
+        with tempfile.TemporaryDirectory() as real, tempfile.TemporaryDirectory() as job_home:
+            src = self._src(Path(real))
+            with self.assertRaises(mirror.Unrunnable) as cm:
+                mirror.clone_browsers(str(src), job_home, sys.platform, environ={
+                    mirror.EXEC_ROOT_ENV: "/Volumes/Mini Mini 2T Storage/hot/exec",
+                    mirror.EXEC_MIN_FREE_ENV: "0",
+                })
+            self.assertIn("/Volumes", str(cm.exception))
+            self.assertIn(mirror.EXEC_ROOT_ENV, str(cm.exception))
+            self.assertFalse((Path(job_home) / "ms-playwright").exists())
+
+    def test_a_volumes_job_home_is_rejected_when_it_would_hold_executables(self):
+        with tempfile.TemporaryDirectory() as real:
+            src = self._src(Path(real))
+            with self.assertRaises(mirror.Unrunnable) as cm:
+                mirror.clone_browsers(str(src), "/Volumes/Storage Unit/ci-mirror-home-x",
+                                      "linux", environ={mirror.EXEC_MIN_FREE_ENV: "0"})
+            self.assertIn("/Volumes", str(cm.exception))
 
 
 def _git_repo(d: str) -> Path:
@@ -191,11 +355,14 @@ class BrowserCopyJobTests(unittest.TestCase):
     """Whole-job regressions for the review of 4915d44."""
 
     def _run(self, root: Path, src: Path, wf: dict, step: str) -> list:
-        from unittest import mock
         results: list = []
         ctx = mirror.Ctx(root, "b", "h", "br", "main")
         job = {"runs-on": "self-hosted", "steps": [{"name": "s", "run": step}]}
-        with mock.patch.object(mirror, "playwright_browsers", return_value=str(src)):
+        exec_root = tempfile.mkdtemp(dir=INTERNAL_TMP)
+        self.addCleanup(shutil.rmtree, exec_root, True)
+        with mock.patch.object(mirror, "playwright_browsers", return_value=str(src)), \
+                mock.patch.dict(os.environ, {mirror.EXEC_ROOT_ENV: exec_root,
+                                             mirror.EXEC_MIN_FREE_ENV: "0"}, clear=False):
             mirror.run_job("w.yml", wf, "j", job, root, ctx, [], results)
         return results
 
@@ -262,6 +429,8 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def setUp(self):
         self.stub = Path(tempfile.mkdtemp()) / "playwright"
         self.bin = Path(tempfile.mkdtemp())
+        self.exec_root = Path(tempfile.mkdtemp(dir=INTERNAL_TMP))
+        self.addCleanup(shutil.rmtree, self.exec_root, True)
         (self.bin / "npx").write_text(self.NPX)
         (self.bin / "npx").chmod(0o755)
 
@@ -285,7 +454,9 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         ctx = mirror.Ctx(root, "b", "h", "br", "main")
         with mock.patch.dict(os.environ, {"PLAYWRIGHT_BROWSERS_PATH": str(cache),
                                           "PATH": f"{self.bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-                                          "CI_MIRROR_TEST_CANARY": "planted-not-a-secret"}):
+                                          "CI_MIRROR_TEST_CANARY": "planted-not-a-secret",
+                                          mirror.EXEC_ROOT_ENV: str(self.exec_root),
+                                          mirror.EXEC_MIN_FREE_ENV: "0"}):
             os.environ.pop("PLAYWRIGHT_DOWNLOAD_HOST", None)
             mirror.run_job("w.yml", {}, "e2e", job, root, ctx, [], results)
         return results, cache, root
@@ -342,6 +513,31 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # exactly as the workflow says: --with-deps is the CLI's to honour, not ours to drop
         self.assertEqual((cache.parent / "args").read_text().split(),
                          ["install", "--with-deps", "chromium"])
+
+    def test_the_launched_executable_is_not_under_volumes(self):
+        launched = Path(tempfile.mkdtemp()) / "launched"
+        res, _, _ = self._run(self.GOOD, steps=[
+            self.INSTALL,
+            {"name": "e2e",
+             "run": f'printf "%s" "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome" > {launched}\n'
+                    f'test -f "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"'},
+        ])
+        self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "PASS"),
+                                               ("e2e", "PASS")], res)
+        chrome = Path(launched.read_text())
+        self.assertTrue(str(chrome).endswith("/chromium-1243/chrome"), chrome)
+        self.assertTrue(chrome.resolve().is_relative_to(self.exec_root.resolve()), chrome)
+        self.assertFalse(mirror.under_volumes(chrome))
+        self.assertFalse(mirror.under_volumes(chrome.parent))
+
+    def test_job_cleanup_removes_the_exec_copy(self):
+        res, _, _ = self._run(self.GOOD)
+        self.assertTrue(all(r["status"] == "PASS" for r in res), res)
+        self.assertEqual(list(self.exec_root.glob("ci-mirror-exec-*")), [])
+
+    def test_job_cleanup_removes_the_exec_copy_on_failure(self):
+        self._run('echo failed >&2\nexit 1\n')
+        self.assertEqual(list(self.exec_root.glob("ci-mirror-exec-*")), [])
 
     def test_the_install_gets_the_jobs_isolation_not_the_gates_env(self):
         # review of b8c1cf40, P1: the CLI saw the real HOME and every gate variable

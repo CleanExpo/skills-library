@@ -104,14 +104,6 @@ class Unrunnable(Exception):
     """This step cannot be executed faithfully here."""
 
 
-class NoFilesFound(Unrunnable):
-    """An upload-artifact step with `if-no-files-found: error` matched nothing."""
-
-    def __init__(self, msg: str, patterns: list[str]):
-        super().__init__(msg)
-        self.patterns = patterns
-
-
 # Scratch directories (12/10/2026). Each job's empty HOME was a mkdtemp that nothing ever
 # removed: 444 `ci-mirror-home-*` at ~1.1 GB each filled the Mac mini's internal disk, and
 # this gate's own free-space floor then refused the D-028 release three times. Every
@@ -128,8 +120,19 @@ DEFAULT_STALE_HOURS = 6.0
 SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-|venv-)?(?:(\d+)-)?[a-z0-9_]{8}")
+# exec- is the per-job Playwright copy on the internal disk (not the scratch volume).
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-|venv-|exec-)?(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
+# Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
+# removable volume triggers TCC kTCCServiceSystemPolicyRemovableVolumes on every exec, and
+# under load that saturated sandboxd (64-thread soft limit) and froze WindowServer on the
+# Mini three times in the week of 03/11/2026. Scratch/worktrees/artifacts stay on the SSD;
+# only the launched executables move. Override with CI_MIRROR_EXEC_ROOT; never a /Volumes path.
+EXEC_ROOT_ENV = "CI_MIRROR_EXEC_ROOT"
+EXEC_MIN_FREE_ENV = "CI_MIRROR_EXEC_MIN_FREE_GB"
+DEFAULT_EXEC_MIN_FREE_GIB = 50.0
+GIB = 1024 ** 3
+DEFAULT_EXEC_CACHE = Path("Library/Caches/ci-mirror-executables")
 
 
 # 30/10/2026: both external volumes stopped answering open() and stat() and every release
@@ -241,6 +244,36 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
     if not _creatable(root):
         return None  # closed to this account, as above
     return str(root)
+
+
+def under_volumes(path: Path | str) -> bool:
+    """True when `path` is at or under /Volumes (macOS removable-volume mounts).
+
+    Compared by resolved path components, not a string prefix: `/VolumesFoo` is not a
+    match. Follows symlinks, so a cache dir that *looks* internal but resolves onto
+    the SSD is refused too. Windows drive paths are not `/Volumes` and return False."""
+    resolved = Path(os.path.expanduser(str(path))).resolve()
+    parts = resolved.parts
+    return len(parts) >= 2 and parts[0] == "/" and parts[1].lower() == "volumes"
+
+
+def executables_root(environ: dict | None = None, platform: str | None = None,
+                     home: Path | None = None) -> Path | None:
+    """Where per-job isolated Playwright copies live, or None to use the job HOME.
+
+    Darwin default: `~/Library/Caches/ci-mirror-executables` on the internal disk.
+    `CI_MIRROR_EXEC_ROOT` overrides on every platform. Non-macOS without an override
+    keeps the historical job-HOME copy. A path under `/Volumes` is not rewritten
+    here; clone_browsers refuses it rather than falling back."""
+    environ = os.environ if environ is None else environ
+    platform = sys.platform if platform is None else platform
+    home = Path.home() if home is None else Path(home)
+    override = environ.get(EXEC_ROOT_ENV)
+    if override:
+        return Path(override).expanduser()
+    if platform == "darwin":
+        return home / DEFAULT_EXEC_CACHE
+    return None
 
 
 def scratch_dir(prefix: str, root: str | None = None) -> str:
@@ -444,7 +477,9 @@ def sweep_stale(roots: list[str], hours: float) -> list[str]:
 def sweep_roots() -> list[str]:
     """Everywhere this file's scratch dirs have been made: the scratch root, tempfile's
     default, /tmp (a nested mirror's step env carries no TMPDIR) and, on macOS, the
-    per-user temp dir that GUI-started processes are given."""
+    per-user temp dir that GUI-started processes are given. Also the internal executable
+    root, so a SIGKILL cannot leave Playwright copies on the internal disk the way the
+    leaked HOMEs did (12/10/2026)."""
     candidates = [tempfile.gettempdir(), "/tmp"]
     if volume_answers(STORAGE_UNIT):
         candidates.append(str(STORAGE_UNIT / "ccw-agent" / "tmp"))
@@ -452,6 +487,9 @@ def sweep_roots() -> list[str]:
         candidates.insert(0, scratch_root())
     except RuntimeError:
         pass
+    exec_root = executables_root()
+    if exec_root is not None:
+        candidates.append(str(exec_root))
     if sys.platform == "darwin":
         r = subprocess.run(["getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True)
         candidates.append(r.stdout.strip() if r.returncode == 0 else None)
@@ -1349,46 +1387,8 @@ def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
             or any(not is_non_check_action(st) for st, _n in steps))
 
 
-# One path segment of an `outputs` entry: a plain name, never empty, `.`, `..`, a wildcard or
-# an expression.
-_OUTPUT_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]*")
-
-
-def plain_path(path) -> bool:
-    """True when `path` is workspace-relative, `/`-separated, with no `.`, `..`, empty segment,
-    backslash, wildcard or expression. The one rule for both a declared `outputs` entry and the
-    upload path it is compared with (review of 2c9e9f3a: the upload side was folded first, so
-    `dist/../coverage/x` matched a declared `coverage`)."""
-    return isinstance(path, str) and all(_OUTPUT_SEGMENT.fullmatch(s) for s in path.split("/"))
-
-
-def outputs_problem(entry: dict) -> str | None:
-    """Why this entry's `outputs` cannot be read exactly, or None (also None when it has none).
-
-    `outputs` (grill 18 round 6) lists what the skipped test-gap step writes, as paths relative to
-    the workspace root, `/`-separated, the same base as upload-artifact's `path`. A missing upload
-    is excused only by these paths (test_gap_parent). Anything not exactly that shape is refused,
-    never read loosely."""
-    if "outputs" not in entry:
-        return None
-    outs = entry["outputs"]
-    where = entry.get("source", "exemption file")
-    if entry.get("test_gap") is not True:
-        return f'`outputs` is allowed only on a "test_gap": true entry ({where})'
-    if not isinstance(outs, list) or not outs:
-        return f"`outputs` must be a non-empty list of paths ({where})"
-    for o in outs:
-        if not plain_path(o):
-            return (f"`outputs` entry {o!r} is not a plain workspace-relative path: use `/`, no "
-                    f"leading or trailing `/`, no `.` or `..`, no wildcard or expression ({where})")
-    return None
-
-
 def exemption_problem(entry: dict, steps: list[tuple[dict, str]]) -> str | None:
     """Why this exemption may not skip these steps, or None."""
-    problem = outputs_problem(entry)
-    if problem:
-        return problem
     if entry.get("test_gap") is True:
         return None
     hit = next((n for st, n in steps if not is_non_check_action(st)), None)
@@ -1627,37 +1627,138 @@ def browser_install_env(ctx: Ctx, job_env: dict) -> dict:
 
 
 def refresh_browser_copy(ctx: Ctx, job_env: dict) -> str | None:
-    """Re-copy the shared cache into the job's HOME after an install changed it. Returns a
-    problem when the re-copy fails: the job would have no browser, and that is the
-    environment's fault, not a test failure. The copy is always <job HOME>/ms-playwright,
-    so the old one must go first; a failure here is reported, never swallowed."""
+    """Re-copy the shared cache into the job's isolated browser dir after an install
+    changed it. Returns a problem when the re-copy fails: the job would have no browser,
+    and that is the environment's fault, not a test failure. The dest is the internal
+    exec root on macOS (clone_browsers), never a path under /Volumes; the old copy must
+    go first. A failure here is reported, never swallowed."""
     old = getattr(ctx, "browser_copy", None)
     drop_copy(old)
+    # Forget the dropped copy before re-copying: clone_browsers may raise Unrunnable
+    # (exec root under /Volumes, space floor), and the job must not keep naming it.
+    ctx.browser_copy = None
+    ours = job_env.get("PLAYWRIGHT_BROWSERS_PATH") in (None, old)
+    if ours:
+        job_env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
     browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform)
     home = getattr(ctx, "job_home", None)
     ctx.browser_copy = clone_browsers(browsers, home, sys.platform) if browsers and home else None
-    if job_env.get("PLAYWRIGHT_BROWSERS_PATH") in (None, old):
-        if ctx.browser_copy:
-            job_env["PLAYWRIGHT_BROWSERS_PATH"] = ctx.browser_copy
-        else:
-            job_env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+    if ours and ctx.browser_copy:
+        job_env["PLAYWRIGHT_BROWSERS_PATH"] = ctx.browser_copy
     if browsers and home and not ctx.browser_copy:
-        return ("environment: re-copying the Playwright browsers into the job HOME failed "
-                "after the install, so the job has no browser")
+        return ("environment: re-copying the Playwright browsers into the job's browser "
+                "dir failed after the install, so the job has no browser")
     return None
 
 
-def clone_browsers(src: str, home: str, platform: str) -> str | None:
-    """Copy the browsers INTO the job's empty HOME and return that copy's path, or None.
+def _require_internal_exec_root(root: Path) -> Path:
+    """Resolve `root` and refuse it when it is (or follows a link onto) /Volumes."""
+    resolved = Path(root).expanduser().resolve()
+    if under_volumes(resolved):
+        raise Unrunnable(
+            f"executable root {resolved} is under /Volumes; Playwright browsers must not "
+            "launch from a removable volume (macOS TCC kTCCServiceSystemPolicyRemovableVolumes "
+            f"saturates sandboxd). Set {EXEC_ROOT_ENV} to a path on the internal disk; "
+            "never falling back to /Volumes."
+        )
+    return resolved
+
+
+def _tree_bytes(path: str) -> int:
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(path):
+        for name in filenames:
+            try:
+                total += os.lstat(os.path.join(dirpath, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def exec_space_problem(src: str, dest_fs: Path, environ: dict, platform: str) -> str | None:
+    """Refuse when copying `src` onto `dest_fs`'s filesystem would leave fewer than the
+    configured floor (default 50 GiB) of free bytes. 0 disables. Never falls back to
+    /Volumes: the caller must fail closed."""
+    raw = environ.get(EXEC_MIN_FREE_ENV)
+    try:
+        floor = DEFAULT_EXEC_MIN_FREE_GIB if raw is None else float(raw)
+    except (TypeError, ValueError):
+        floor = float("nan")
+    if not (floor == floor and floor != float("inf")) or floor < 0:
+        return (f"{EXEC_MIN_FREE_ENV}={raw!r} is not a usable floor (a finite number of "
+                "GiB >= 0; 0 disables). Refusing rather than guessing.")
+    if floor == 0:
+        return None
+    probe = Path(dest_fs).expanduser().resolve()
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        free = shutil.disk_usage(probe).free
+    except OSError as exc:
+        return (f"could not measure free space on {probe}: {exc}. Refusing rather than "
+                "placing browsers under /Volumes.")
+    extra = _tree_bytes(src)
+    try:
+        if platform == "darwin" and os.path.isdir(src) and \
+                os.stat(src).st_dev == os.stat(probe).st_dev:
+            extra = 0  # APFS clonefile (`cp -c`) consumes no extra space
+    except OSError:
+        pass
+    projected = free - extra
+    floor_bytes = floor * GIB
+    if projected < floor_bytes:
+        return (f"copying Playwright browsers onto {dest_fs} would leave "
+                f"{projected / GIB:.1f} GiB free, below the {floor:g} GiB floor "
+                f"({EXEC_MIN_FREE_ENV}). Refusing rather than launching from /Volumes "
+                "or filling the internal disk. Free space first.")
+    return None
+
+
+def clone_browsers(src: str, home: str, platform: str,
+                   environ: dict | None = None) -> str | None:
+    """Copy the browsers into an isolated per-job directory and return that copy's path,
+    or None.
 
     Pointing the job at the real cache would hand it a path into the real home, which the
     empty HOME exists to hide (review of fdef1e3). On APFS `cp -c` clones, so 3.7 GB copies
-    in about 1.5 s and uses no space. A failed copy gives the job no browser: fail closed."""
-    dest = Path(home) / "ms-playwright"
+    in about 1.5 s and uses no space. A failed copy gives the job no browser: fail closed.
+
+    On macOS the copy lives under `~/Library/Caches/ci-mirror-executables/<job-unique>`
+    (overridable by CI_MIRROR_EXEC_ROOT), never under the job HOME on /Volumes. A dest
+    that resolves under /Volumes, or a copy that would leave the exec filesystem below
+    50 GiB free, raises Unrunnable rather than falling back. Non-macOS without an
+    override still copies into the job HOME, unless that HOME is itself under /Volumes."""
+    environ = os.environ if environ is None else environ
+    root = executables_root(environ, platform)
+    if root is not None:
+        dest_home = _require_internal_exec_root(root)
+        problem = exec_space_problem(src, dest_home, environ, platform)
+        if problem:
+            raise Unrunnable(problem)
+        if not _creatable(dest_home):
+            raise Unrunnable(
+                f"executable root {dest_home} is not writable; refusing rather than "
+                "placing browsers under /Volumes"
+            )
+        dest_dir = scratch_dir("ci-mirror-exec-", root=str(dest_home))
+    else:
+        if under_volumes(home):
+            raise Unrunnable(
+                f"job HOME {home} is under /Volumes; Playwright browsers must not launch "
+                f"from a removable volume. Set {EXEC_ROOT_ENV} to a path on the internal disk."
+            )
+        dest_dir = home
+    dest = Path(dest_dir) / "ms-playwright"
     cmd = ["cp", "-cR", src, str(dest)] if platform == "darwin" else ["cp", "-a", "--reflink=auto", src, str(dest)]
     if subprocess.run(cmd, capture_output=True).returncode != 0 or links_escape(dest):
         shutil.rmtree(dest, ignore_errors=True)
         return None
+    if under_volumes(dest):
+        # Belt: a copy that landed on /Volumes anyway is torn down, never launched.
+        shutil.rmtree(dest, ignore_errors=True)
+        raise Unrunnable(
+            f"cloned browser path {dest} resolved under /Volumes; refusing to launch it"
+        )
     return str(dest)
 
 
@@ -1728,13 +1829,11 @@ def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tup
     if not files:
         msg = f"upload-artifact {w.get('name', 'artifact')!r}: no files found for {patterns}"
         policy = w.get("if-no-files-found", "warn")
-        # An empty upload is never excused because some other step was skipped
-        # or exempted. GitHub still ran the producer. Two local skips are
-        # declared, not inferred: an exact-name exemption of THIS upload step
-        # (applied in run_steps before we get here), or a parent test-gap step
-        # that listed this path in `outputs` (caught as NoFilesFound below).
+        # An empty upload is never excused because some other step was exempted.
+        # GitHub still ran the producer. The only local skip is an exact-name
+        # exemption of THIS upload step, applied in run_steps before we get here.
         if policy == "error":
-            raise NoFilesFound(msg, patterns)
+            raise Unrunnable(msg)
         return ("PASS", msg) if policy == "ignore" else ("WARN-runtime", msg)
     out = _artifact_dir(ctx, wf_name, w.get("name", "artifact"))
     if out.exists():
@@ -1748,9 +1847,15 @@ def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tup
 
 def drop_copy(copy: str | None) -> None:
     """Remove only the browser copy this job made, by the path recorded when it was made.
-    A workflow or step may set HOME; cleanup must never follow it (review of 4915d44)."""
-    if copy:
-        shutil.rmtree(copy, ignore_errors=True)
+    A workflow or step may set HOME; cleanup must never follow it (review of 4915d44).
+    When the copy lives under a ci-mirror-exec-* unique dir, that dir goes too, so a
+    refresh or a failed job does not leave executables on the internal disk."""
+    if not copy:
+        return
+    shutil.rmtree(copy, ignore_errors=True)
+    parent = os.path.dirname(os.path.abspath(copy))
+    if os.path.basename(parent).startswith("ci-mirror-exec-"):
+        shutil.rmtree(parent, ignore_errors=True)
 
 
 def links_escape(tree: Path) -> bool:
@@ -2345,55 +2450,8 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     return left
 
 
-def test_gap_parent(patterns: list[str], gaps: list[tuple[str, dict]], root: Path) -> str | None:
-    """The declared test-gap step(s) whose output an upload's missing files are, or None.
-
-    UNI-3289 (07/11/2026): `web :: Upload coverage summary` failed because the step that writes
-    the coverage file is a declared test gap on that host, and the exemption file already held a
-    hand entry for the same case (`spine :: Upload test-evidence report`). One rule instead of a
-    list: a missing upload path belongs to an earlier test-gap step in the same job only when that
-    step's exemption entry DECLARES it in `outputs` (outputs_problem): the path equals a declared
-    output, or is inside one. Every pattern must have a parent; a pattern with a wildcard has none.
-
-    Grill 18 round 6 (08/11/2026): the run line is not read. Rounds 2 to 5 worked the output out
-    from the run text (file names, then runner flags, then a runner-shape allow-list) and every
-    round found a spelling that excused the wrong file: a comment, an echo, a cd, a symlink,
-    npm --prefix. A declaration in the exemption file has no spelling to get wrong."""
-    # Paths are compared as written (case included), never through symlinks, and a symlink
-    # anywhere on the upload path gives no parent (review of a7ea0f3b: coverage -> . reached the
-    # whole package).
-    top = Path(os.path.normpath(root.absolute()))
-    parents = []
-    for pat in patterns:
-        # Compared as written: a path that is not plain (wildcard, `.`, `..`, empty segment,
-        # backslash, absolute) has no parent, so it is never folded into a declared output.
-        if not plain_path(pat):
-            return None
-        target = Path(os.path.normpath(top / pat))
-        if top not in target.parents:
-            return None
-        walk = target
-        while walk != top:
-            if walk.is_symlink():
-                return None
-            walk = walk.parent
-        # Compared as `/` strings: Windows path objects ignore case, and a declared output names
-        # one exact path.
-        rel_target = target.relative_to(top).as_posix()
-        hit = None
-        for name, entry in gaps:
-            for out in entry.get("outputs") or []:
-                if rel_target == out or rel_target.startswith(out + "/"):
-                    hit = name
-        if hit is None:
-            return None
-        parents.append(hit)
-    return ", ".join(repr(n) for n in dict.fromkeys(parents))
-
-
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
     ctx.job_failed = False
-    gaps: list[tuple[str, dict]] = []  # (name, exemption entry) of earlier SKIP-test-gap steps
     ctx.python_venv = None
     def record_step(name, status, detail="", secs=0.0):
         if status == "FAIL":
@@ -2418,10 +2476,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if problem:
                     record_step(name, "FAIL", problem)
                 else:
-                    gap = skipped_is_gap(entry, [(step, name)])
-                    if gap:
-                        gaps.append((name, entry))
-                    record_step(name, "SKIP-test-gap" if gap else "SKIP-exempt",
+                    record_step(name, "SKIP-test-gap" if skipped_is_gap(entry, [(step, name)])
+                                else "SKIP-exempt",
                                 entry["reason"])
                 continue
             if str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
@@ -2474,17 +2530,6 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                    capture_output=True, text=True)
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
                         raise Unrunnable("this step made the clone shallow and --unshallow failed")
-        except NoFilesFound as exc:
-            # exc.patterns are the paths the upload searched for, already expanded once (as
-            # GitHub does). Expanding again let ${{ env.A }} -> ${{ env.B }} -> a declared output
-            # excuse an upload that looked for something else (review of 5b79b600).
-            parent = test_gap_parent(exc.patterns, gaps, root)
-            if parent:
-                record_step(name, "SKIP-test-gap",
-                            f"inherits the test gap of step {parent}: its output {exc.patterns} "
-                            f"is never written on this host ({exc})")
-            else:
-                record_step(name, "FAIL", f"cannot run locally: {exc}")
         except Unrunnable as exc:
             record_step(name, "FAIL", f"cannot run locally: {exc}")
 

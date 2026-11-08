@@ -136,25 +136,30 @@ def compact():
         os.replace(CUR + ".tmp", CUR)
     lk.close()
     print("pending", sum(1 for r in q + new if r.get("status") == "quarantined"))
+def write_auto(entries):
+    """Write (tag, text) lines into the AUTO LESSONS block, newest first, deduped by normalised text, capped.
+    Takes text, never quarantine rows, so a kind rule cannot share an id with a lesson (review r1 P1). Caller holds the lock."""
+    sk = open(SK, encoding="utf-8").read()
+    if A not in sk: sk = sk.rstrip() + "\n\n## AUTO LESSONS (founder-approved lessons from every machine/agent, merged by sot_compact.py; newest first, max %d)\n%s\n%s\n" % (CAP, A, Z)
+    pre, rest = sk.split(A, 1); body, post = rest.split(Z, 1)
+    old = [l for l in body.strip().splitlines() if l.startswith("- ")]
+    seen = set(norm(re.sub(r"^- \[[^\]]*\] ", "", l)) for l in old)
+    seen |= set(norm(l) for l in pre.splitlines())
+    add = []
+    for tag, text in entries:
+        k = norm(text)
+        if k and k not in seen: seen.add(k); add.append("- [%s] %s" % (tag, text))
+    lines = (add[::-1] + old)[:CAP]
+    open(SK + ".tmp", "w", encoding="utf-8").write(pre + A + "\n" + "\n".join(lines) + "\n" + Z + post); os.replace(SK + ".tmp", SK)
+    return len(add)
 def merge(q, ok):
     """Write the pending lessons whose id is in ok into the AUTO LESSONS block; return q with those marked approved.
     Rows are never dropped: a re-read of staging after a crash finds their id and adds nothing. Caller holds the lock."""
     ok = {i for i in ok if any(r.get("id") == i and r.get("status") == "quarantined" for r in q)}
     promote = [r for r in q if r.get("id") in ok]
     if promote:
-        sk = open(SK, encoding="utf-8").read()
-        if A not in sk: sk = sk.rstrip() + "\n\n## AUTO LESSONS (founder-approved lessons from every machine/agent, merged by sot_compact.py; newest first, max %d)\n%s\n%s\n" % (CAP, A, Z)
-        pre, rest = sk.split(A, 1); body, post = rest.split(Z, 1)
-        old = [l for l in body.strip().splitlines() if l.startswith("- ")]
-        seen = set(norm(re.sub(r"^- \[[^\]]*\] ", "", l)) for l in old)
-        seen |= set(norm(l) for l in pre.splitlines())
-        add = []
-        for r in promote:
-            if r["lesson"].endswith("…"): continue
-            k = norm(r["lesson"])
-            if k and k not in seen: seen.add(k); add.append("- [%s %s/%s] %s" % (str(r.get("ts", ""))[:10], r.get("machine"), r.get("tool"), r["lesson"]))
-        lines = (add[::-1] + old)[:CAP]
-        open(SK + ".tmp", "w", encoding="utf-8").write(pre + A + "\n" + "\n".join(lines) + "\n" + Z + post); os.replace(SK + ".tmp", SK)
+        write_auto([("%s %s/%s" % (str(r.get("ts", ""))[:10], r.get("machine"), r.get("tool")), r["lesson"])
+                    for r in promote if not r["lesson"].endswith("…")])
     print("promoted", len(promote))
     return [dict(r, status="approved") if r.get("id") in ok else r for r in q]
 def load_kinds():
@@ -185,10 +190,9 @@ def kind_decision(mode, key):
     q = rows(Q)
     ids = [r.get("id") for r in q if r.get("status") == "quarantined" and assign.get(r.get("id")) == key]
     if mode == "approve-kind":
-        rule = {"id": "kind-" + key, "ts": time.strftime("%Y-%m-%d"), "machine": "kind " + key, "tool": "%d lessons" % len(ids),
-                "lesson": kind_rule(ks[key]), "status": "quarantined"}
-        q = [r for r in merge(q + [rule], {rule["id"]}) if r.get("id") != rule["id"]]
-        print("merged:", rule["lesson"])
+        rule = kind_rule(ks[key])
+        write_auto([("%s kind %s/%d lessons" % (time.strftime("%Y-%m-%d"), key, len(ids)), rule)])
+        print("merged:", rule)
     status = "approved" if mode == "approve-kind" else "rejected"
     members = set(ids)
     q = [dict(r, status=status) if r.get("id") in members else r for r in q]

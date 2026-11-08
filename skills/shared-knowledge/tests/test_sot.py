@@ -588,6 +588,15 @@ def test_approve_kind_merges_one_rule_and_marks_its_lessons_once(tmp):
     assert st == {"h" * 16: "approved", "i" * 16: "approved", "j" * 16: "quarantined"}, st
 
 
+def test_approve_kind_never_touches_a_lesson_that_only_shares_an_id_shape(tmp):
+    kinds_fixture(tmp)
+    stage_rows(tmp, [{"id": "kind-K01", "ts": "2026-11-09T10:00:00+1000", "machine": "X", "tool": "codex", "lesson": "Unassigned, must stay quarantined."}])
+    compact(tmp)
+    assert kind_tty(tmp, "approve-kind", "K01")[0] == 0
+    st = {r["id"]: r["status"] for r in quarantine(tmp)}
+    assert st.get("kind-K01") == "quarantined" and "Unassigned" not in sk(tmp), (st, sk(tmp))
+
+
 def test_kind_decisions_refuse_without_a_terminal_or_for_an_unknown_kind(tmp):
     kinds_fixture(tmp)
     assert compact(tmp, "approve-kind", "K01").returncode == 2

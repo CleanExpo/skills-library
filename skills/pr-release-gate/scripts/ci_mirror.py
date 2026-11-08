@@ -935,6 +935,170 @@ def with_first_party_grep_scope(script: str, root: Path | None = None) -> str:
     return "grep() { command grep " + flags + ' "$@"; }\n' + script
 
 
+_EXPR_TOKEN = re.compile(
+    r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>==|!=|&&|\|\||[!(),])"
+    r"|(?P<name>[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*))")
+# A string is a number for comparison only when it is a legal JSON number (Actions docs, "Expressions").
+_EXPR_NUM = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+
+
+def _expr_tokens(expr: str) -> list[tuple[str, str]]:
+    toks: list[tuple[str, str]] = []
+    pos = 0
+    while expr[pos:].strip():
+        m = _EXPR_TOKEN.match(expr, pos)
+        if not m:
+            raise Unrunnable(f"expression too complex to mirror: {expr}")
+        kind = m.lastgroup
+        toks.append((kind, m.group(kind)))
+        pos = m.end()
+    return toks
+
+
+def _expr_number(v) -> float:
+    if v is None:
+        return 0.0
+    if isinstance(v, (bool, float)):
+        return float(v)
+    if v == "":
+        return 0.0
+    return float(v) if _EXPR_NUM.fullmatch(v) else float("nan")
+
+
+def _expr_truthy(v) -> bool:
+    return not (v is None or v is False or v == "" or v != v or v == 0)
+
+
+def _expr_equal(a, b) -> bool:
+    if isinstance(a, str) and isinstance(b, str):
+        return a.casefold() == b.casefold()
+    if type(a) is type(b) and not isinstance(a, float):
+        return a == b  # None == None, bool == bool
+    return _expr_number(a) == _expr_number(b)
+
+
+def _expr_render(v) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        return "NaN" if v != v else str(int(v)) if v == int(v) else repr(v)
+    return v
+
+
+def _expr_format(args: list) -> str:
+    """GitHub format(): {n} placeholders, {{ and }} escapes; anything malformed is refused."""
+    if len(args) < 2 or not isinstance(args[0], str):
+        raise Unrunnable("format() needs a string and at least one value to substitute")
+    out: list[str] = []
+    for m in re.finditer(r"\{\{|\}\}|\{(\d+)\}|[{}]|[^{}]+", args[0]):
+        t = m.group(0)
+        if m.group(1) is not None:
+            if int(m.group(1)) + 1 >= len(args):
+                raise Unrunnable(f"format() placeholder {t} has no argument")
+            out.append(_expr_render(args[int(m.group(1)) + 1]))
+        elif t in ("{", "}"):
+            raise Unrunnable(f"format() string is malformed: {args[0]!r}")
+        else:
+            out.append({"{{": "{", "}}": "}"}.get(t, t))
+    return "".join(out)
+
+
+def eval_expression(expr: str, lookup) -> str:
+    """Evaluate a GitHub Actions expression made only of string/true/false/null literals,
+    context names, `==`, `!=`, `!`, `&&`, `||`, parentheses and format(). `&&`/`||` return an
+    operand, not a bool, and an operand that is never reached is never looked up. Anything
+    else (other functions, numbers, `<`, indexing, a context `lookup` cannot resolve, bad
+    syntax) raises Unrunnable: the mirror never guesses a value. `lookup` must return the
+    context value with its real type (str, bool, float or None): GitHub's falsy and equality
+    rules depend on it, so a value flattened to a string would be judged wrongly.
+    """
+    toks = _expr_tokens(expr)
+    state = {"i": 0}
+
+    def fail():
+        raise Unrunnable(f"expression too complex to mirror: {expr}")
+
+    def peek():
+        return toks[state["i"]] if state["i"] < len(toks) else (None, None)
+
+    def take(want=None):
+        tok = peek()
+        if tok[0] is None or (want is not None and tok[1] != want):
+            fail()
+        state["i"] += 1
+        return tok
+
+    def parse_or(live):
+        v = parse_and(live)
+        while peek()[1] == "||":
+            take()
+            if live and _expr_truthy(v):
+                parse_and(False)
+            else:
+                v = parse_and(live)
+        return v
+
+    def parse_and(live):
+        v = parse_eq(live)
+        while peek()[1] == "&&":
+            take()
+            if live and not _expr_truthy(v):
+                parse_eq(False)
+            else:
+                v = parse_eq(live)
+        return v
+
+    def parse_eq(live):
+        v = parse_not(live)
+        while peek()[1] in ("==", "!="):
+            op = take()[1]
+            r = parse_not(live)
+            if live:
+                v = _expr_equal(v, r) == (op == "==")
+        return v
+
+    def parse_not(live):
+        if peek()[1] == "!":
+            take()
+            v = parse_not(live)
+            return (not _expr_truthy(v)) if live else None
+        return parse_atom(live)
+
+    def parse_atom(live):
+        kind, text = take()
+        if kind == "str":
+            return text[1:-1].replace("''", "'")
+        if text == "(":
+            v = parse_or(live)
+            take(")")
+            return v
+        if kind != "name":
+            fail()
+        low = text.lower()
+        if peek()[1] == "(":
+            if low != "format":
+                raise Unrunnable(f"function {text}() is not mirrored: {expr}")
+            take()
+            args = [parse_or(live)]
+            while peek()[1] == ",":
+                take()
+                args.append(parse_or(live))
+            take(")")
+            return _expr_format(args) if live else None
+        if low in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[low]
+        if re.match(r"(?:secrets|vars)\.", low):
+            raise Unrunnable(f"needs a repository secret/variable: {expr}")
+        return lookup(text) if live else None
+
+    v = parse_or(True)
+    if state["i"] != len(toks):
+        fail()
+    return _expr_render(v)
+
+
 class Ctx:
     """Resolves `${{ }}` expressions the way a pull_request run would see them."""
 
@@ -999,6 +1163,18 @@ class Ctx:
             raise Unrunnable(f"cannot resolve ${{{{ {name} }}}} locally")
         raise Unrunnable(f"cannot resolve ${{{{ {name} }}}} locally")
 
+    def typed_lookup(self, name: str):
+        """`lookup` with the value's real type, for the expression evaluator. Only matrix
+        values can be non-strings; every other context here is text."""
+        if name.startswith("matrix.") and name[7:] in self.matrix:
+            v = self.matrix[name[7:]]
+            if v is None or isinstance(v, (bool, str)):
+                return v
+            if isinstance(v, (int, float)):
+                return float(v)
+            raise Unrunnable(f"matrix value {name} is not a scalar: cannot evaluate it in an expression")
+        return self.lookup(name)
+
     def sub(self, text: str) -> str:
         def one(m: re.Match) -> str:
             expr = m.group(1)
@@ -1022,7 +1198,7 @@ class Ctx:
             if re.search(r"\b(secrets|vars)\.", expr):
                 raise Unrunnable(f"needs a repository secret/variable: {expr}")
             if not re.fullmatch(r"[\w.-]+", expr):
-                raise Unrunnable(f"expression too complex to mirror: {expr}")
+                return eval_expression(expr, self.typed_lookup)
             return self.lookup(expr)
         return remap_ports(EXPR.sub(one, str(text)), self.port_map)
 

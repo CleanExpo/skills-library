@@ -374,23 +374,74 @@ def _data_heredoc(line: str) -> dict | None:
 _DOCUMENTATION_SUFFIXES = (".md", ".markdown", ".txt", ".log", ".rst", ".adoc", ".csv")
 
 
+# ONE READER FOR "WHAT FILE DOES THIS WORD NAME" (security review threads on #185). Two copies
+# substituted text and then judged the result, which is not what the shell does: an unquoted
+# variable splits and globs (`g='a.md .git/config b.md'; tee $g`), `tee g=a.md` is a file and not
+# an assignment, and an assignment that is repeated, conditional or in a background job has no one
+# value. So a variable counts only when a segment of nothing but assignments sets it exactly once,
+# and only inside a wholly double-quoted word. $HOME alone may stay unquoted. Anything else is an
+# unknown destination, and an unknown destination is never data.
+_VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+_REDIRECT_PREFIX = re.compile(r"^\d*>>?")
+
+
+_SEGMENT_WITH_OPERATOR = re.compile(f"({RAW_SEGMENT_SPLIT.pattern})")
+
+
+def _segments_binding(text: str):
+    """Yield (segment, binds): binds is False when an assignment there may not set the name in
+    this shell. After `&&` or `||` it may not run; before `&` or `|` it runs in a subshell. The
+    name then keeps whatever value it inherited, which this gate cannot read."""
+    parts = _SEGMENT_WITH_OPERATOR.split(text)
+    operators = parts[1::2]
+    for index, segment in enumerate(parts[0::2]):
+        before = operators[index - 1] if index else None
+        after = operators[index] if index < len(operators) else None
+        yield segment, before in (None, ";", "\n", "\r") and after not in ("&", "|")
+
+
+def _record_assignments(words: list[str], values: dict[str, str | None], binds: bool = True) -> bool:
+    """Record a segment made only of literal assignments. A second assignment, or one that may
+    not bind (see _segments_binding), poisons the name."""
+    if not words or not all(_LITERAL_ASSIGNMENT.fullmatch(word) for word in words):
+        return False
+    for word in words:
+        name, raw = word.split("=", 1)
+        values[name] = None if name in values or not binds else re.sub(r"^['\"]|['\"]$", "", raw)
+    return True
+
+
+def _resolved_word(word: str, values: dict[str, str | None]) -> str | None:
+    """The literal text of a word as the shell reads it, or None when that cannot be proven."""
+    body = _REDIRECT_PREFIX.sub("", word)
+    quoted = len(body) >= 2 and body[0] == body[-1] == '"' and '"' not in body[1:-1]
+    unknown = False
+
+    def expand(match: re.Match) -> str:
+        nonlocal unknown
+        name = match[1] or match[2]
+        if name == "HOME" and name not in values:
+            return match[0]
+        if values.get(name) is None or not quoted:
+            unknown = True
+            return ""
+        return values[name]
+
+    path = _VARIABLE_REFERENCE.sub(expand, body)
+    if unknown or "$" in _SAFE_VARIABLE.sub("", path) or "`" in path:
+        return None
+    return re.sub(r"^['\"]|['\"]$", "", path)
+
+
 def _documentation_destinations(targets: list[str], prefix: str) -> bool:
-    values: dict[str, str] = {}
-    for segment in RAW_SEGMENT_SPLIT.split(prefix):
-        for word in _quoted_words(segment):
-            m = _LITERAL_ASSIGNMENT.fullmatch(word)
-            if m:
-                values[m["n"]] = re.sub(r"^['\"]|['\"]$", "", word.split("=", 1)[1])
+    values: dict[str, str | None] = {}
+    for segment, binds in _segments_binding(prefix):
+        _record_assignments(_quoted_words(segment), values, binds)
     for word in targets:
-        path = re.sub(r"^\d*>>?", "", word)
-        path = re.sub(r"^['\"]|['\"]$", "", path)
-        if not path or path == "-" or (path.startswith("-") and path == word):
-            continue  # an operator on its own, stdin, or a flag such as tee -a
-        for name, value in values.items():
-            path = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"\b)", lambda _m: value, path)
-        if "$" in _SAFE_VARIABLE.sub("", path) or "`" in path:
-            return False
-        if not path.lower().endswith(_DOCUMENTATION_SUFFIXES):
+        if not _REDIRECT_PREFIX.sub("", word) or word == "-" or (word.startswith("-") and "$" not in word):
+            continue  # an operator on its own, stdin, or a literal flag such as tee -a
+        path = _resolved_word(word, values)
+        if path is None or not path.lower().endswith(_DOCUMENTATION_SUFFIXES):
             return False
     return True
 
@@ -466,25 +517,21 @@ def _lands_on_runnable(path_word: str, bases: list[str]) -> bool:
 
 
 def _targets_inert(reduced: str) -> bool:
-    values: dict[str, str] = {}
+    values: dict[str, str | None] = {}
     root = _HOOK_CWD or os.getcwd()
     bases = [root]
-    for segment in RAW_SEGMENT_SPLIT.split(reduced):
+    for segment, binds in _segments_binding(reduced):
         words = _quoted_words(segment)
+        if _record_assignments(words, values, binds):
+            continue
         for index, word in enumerate(words):
-            m = _LITERAL_ASSIGNMENT.fullmatch(word)
-            if m:
-                values[m["n"]] = re.sub(r"^['\"]|['\"]$", "", word.split("=", 1)[1])
-                continue
-            for name, value in values.items():
-                word = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"\b)", lambda _m: value, word)
-            if "$" in _SAFE_VARIABLE.sub("", word) or "`" in word:
+            # `>note` and `2>>note` are one word: the target is what follows the operator.
+            unquoted = _resolved_word(word, values)
+            if unquoted is None:
                 return False
-            plain = re.sub(r"['\"\\]", "", word)
+            plain = re.sub(r"['\"\\]", "", unquoted)
             if _GIT_DIR_PATH.search(plain) or re.split(r"[\\/]", plain)[-1] in _GIT_HOOK_NAMES:
                 return False
-            # `>note` and `2>>note` are one word: the target is what follows the operator.
-            unquoted = re.sub(r"^['\"]|['\"]$", "", re.sub(r"^\d*>>?", "", word))
             if index > 0 and words[index - 1] in ("cd", "pushd"):
                 bases.append(os.path.join(root, os.path.expanduser(unquoted)))
             # The command word itself is found on PATH, not in this directory, unless it has a /.
@@ -510,7 +557,7 @@ def _safe_surroundings(reduced: str) -> bool:
     for segment in RAW_SEGMENT_SPLIT.split(reduced):
         words = _quoted_words(segment)
         while words and (m := _LITERAL_ASSIGNMENT.fullmatch(words[0])):
-            if "PATH" in m["n"].upper() or m["n"] in ("BASH_ENV", "ENV"):
+            if "PATH" in m["n"].upper() or m["n"] in ("BASH_ENV", "ENV", "IFS"):
                 return False
             words = words[1:]
         if _HEREDOC_OP.search(segment):

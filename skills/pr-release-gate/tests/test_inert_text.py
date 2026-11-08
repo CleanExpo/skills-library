@@ -367,6 +367,62 @@ class InertTextHook(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(run_hook(command).returncode, 2)
 
+    HOOK_BODY = "#!/bin/sh\ngit push origin main\nEOF"
+
+    def test_thread_reported_hook_spellings_stay_closed(self):
+        """The spellings the #185 security thread reported. Closed since 4a4d21a; kept closed."""
+        for target in ('g=.git/hooks/pre-push; tee "$g"', 'g=.git/hooks/post-commit; cat > "$g"',
+                       'tee "$GIT_DIR/hooks/pre-push"', 'tee "${GIT_DIR}/hooks/pre-push"',
+                       'cat > "$GIT_DIR/hooks/pre-push"',
+                       'tee "$(git rev-parse --git-path hooks/pre-push)"',
+                       "tee .git/hooks/pre-push"):
+            command = f"{target} <<'EOF'\n{self.HOOK_BODY}"
+            with self.subTest(command=command[:60]):
+                self.assertEqual(run_hook(command).returncode, 2, f"ALLOWED: {command}")
+        command = "g=.git/hooks/pre-push; tee \"$g\" <<'EOF'\nexit 0\nEOF"
+        self.assertEqual(run_hook(command).returncode, 2, command)
+
+    def test_issue_185_destination_words(self):
+        """A destination is proven by how the shell reads the word, not by text substitution.
+
+        Each of these resolved to a documentation file in the gate while the shell wrote a git
+        hook or .git/config: an unquoted variable splits and globs, `tee g=a.md` is a file and
+        not an assignment, and an assignment that is repeated or conditional has no one value.
+        """
+        for prefix in ("g='a.md .git/hooks/pre-push b.md'; tee $g",
+                       "g='a.md .git/config b.md'; tee $g",
+                       "g='.gi?/hooks/pre-push a.md'; tee $g",
+                       "g='a .git/config'; tee -$g",
+                       'g=.git/hooks/pre-push; tee g=a.md "$g"',
+                       'g=.git/hooks/pre-push; cat g=a.md > "$g"',
+                       'g=.git/hooks/pre-push; cd g=a.md; tee "$g"',
+                       'g=.git/hooks/pre-push; g=a.md cd .; tee "$g"',
+                       'g=.git/hooks/pre-push; g=a.md & tee "$g"',
+                       'g=.git/hooks/pre-push; cd x || g=a.md; tee "$g"',
+                       "IFS=@; g='a.md@.git/hooks/pre-push@b.md'; tee $g",
+                       # No earlier assignment: the name keeps the value it inherited from the
+                       # environment, because a background or piped assignment runs in a
+                       # subshell and one after && or || may not run at all.
+                       'g=a.md & tee "$g"',
+                       'g=a.md | tee "$g"',
+                       'cd x || g=a.md; tee "$g"',
+                       'cd x && g=a.md; tee "$g"',
+                       'cd x && g=a.md; cat > "$g"'):
+            command = f"{prefix} <<'EOF'\n{self.HOOK_BODY}"
+            with self.subTest(command=command[:60]):
+                self.assertEqual(run_hook(command).returncode, 2, f"ALLOWED: {command}")
+
+    def test_notes_with_a_proven_destination_stay_allowed(self):
+        """The false refusals #185 exists to fix: the destination is provably a note."""
+        body = "we will git push later\nEOF"
+        for prefix in ('G="/tmp/a b/n.md"; cat >> "$G"', 'G=n.md; cat > "${G}"',
+                       'G=n.md && cat > "$G"',
+                       'D="/tmp/a b"; tee "$D/n.md"', "cat > notes.md", "tee -a notes.md"):
+            command = f"{prefix} <<'EOF'\n{body}"
+            with self.subTest(command=command[:60]):
+                result = run_hook(command)
+                self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

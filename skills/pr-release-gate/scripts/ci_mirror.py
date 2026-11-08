@@ -53,6 +53,7 @@ import argparse
 import glob
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -610,6 +611,292 @@ def workflow_applies(trig: dict, changed: list[str], base_branch: str) -> str | 
     return None
 
 
+_SHA_REF = re.compile(r"^[0-9a-f]{7,40}$", re.I)
+# Statuses that mean the mirror actually attempted a step. SKIP-filter / SKIP-trigger
+# rows are "GitHub would not run this for this event", not evidence that the applicable
+# checks passed. A report holding only those must not read as PASS.
+EXECUTED_STATUSES = frozenset({
+    "PASS", "FAIL", "SKIP-setup", "SKIP-exempt", "SKIP-test-gap",
+    "WARN-runtime", "UNAVAILABLE-host", "REFUSED-DISK", "CRASH",
+})
+# Installed-dependency and VCS directory *names* a GitHub `actions/checkout`
+# workspace typically lacks. These are candidates only: a committed tree with
+# the same name (vendor/, a tracked dist/) is still scanned. Recursive grep of
+# `.` locally otherwise reads sample `password = '...'` strings in
+# node_modules/@types (CARSI GP-689) and reports a secret GitHub never sees.
+# `.git` is always excluded; it is never first-party source.
+SCAN_EXCLUDE_DIRS = (
+    "node_modules", ".git", ".venv", "venv", "dist", "build", ".next",
+    "coverage", "vendor", "__pycache__", ".tox", ".mypy_cache", ".turbo",
+)
+SCAN_ALWAYS_EXCLUDE = frozenset({".git"})
+
+
+def github_base_branch(root: Path, args_base: str) -> str:
+    """The branch name GitHub puts in `github.base_ref`.
+
+    `--base origin/main` is `main`. A raw commit SHA is a valid merge-base for
+    `git diff`, but it is not a branch name: feeding it to `pull_request.branches`
+    silently SKIP-filters every workflow that names `main` and the mirror can PASS
+    with the applicable checks unrun. If the SHA is on origin/main (the usual
+    merge-base), use `main` so SHA and branch bases select the same workflows.
+    """
+    raw = args_base.rstrip("/")
+    token = raw.split("/", 1)[-1]
+    sha_part = raw.split("/")[-1]
+    if not _SHA_REF.fullmatch(sha_part):
+        return token
+    try:
+        sha = git(root, "rev-parse", args_base)
+    except subprocess.CalledProcessError:
+        return token
+    for ref in ("refs/remotes/origin/main", "refs/heads/main",
+                "refs/remotes/origin/master", "refs/heads/master"):
+        probe = subprocess.run(
+            ["git", "-C", str(root), "merge-base", "--is-ancestor", sha, ref],
+            capture_output=True, text=True)
+        if probe.returncode == 0:
+            return ref.rsplit("/", 1)[-1]
+    return token
+
+
+def apply_event_context(ctx: "Ctx", kind: str, branch: str) -> None:
+    """Match GitHub's event fields to the trigger actually being mirrored.
+
+    The runner used to stamp every workflow as `pull_request` / `refs/pull/0/merge`,
+    even Unite-Group's push-only `ci.yml`. Jobs whose `if:` reads
+    `github.event_name == 'push'` (or `github.ref == 'refs/heads/...'`) then SKIP-
+    filter locally while GitHub runs them — the review-board / board-verifier class.
+    """
+    if kind == "push":
+        ctx.values["github.event_name"] = "push"
+        ctx.values["github.ref"] = f"refs/heads/{branch}"
+    else:
+        ctx.values["github.event_name"] = "pull_request"
+        ctx.values["github.ref"] = "refs/pull/0/merge"
+
+
+def needs_names(job: dict) -> list[str]:
+    n = (job or {}).get("needs")
+    if n is None:
+        return []
+    if isinstance(n, str):
+        return [n]
+    return [str(x) for x in n]
+
+
+def jobs_in_need_order(jobs: dict) -> list[tuple[str, dict]]:
+    """Job id/body pairs so `needs.X.outputs` is populated before a dependent runs."""
+    remaining = {jid: (job or {}) for jid, job in (jobs or {}).items()}
+    done: list[tuple[str, dict]] = []
+    while remaining:
+        ready = [jid for jid, job in remaining.items()
+                 if all(n not in remaining for n in needs_names(job))]
+        if not ready:
+            ready = list(remaining)
+        jid = ready[0]
+        done.append((jid, remaining.pop(jid)))
+    return done
+
+
+def job_need_result(rows: list[dict]) -> str:
+    """GitHub `needs.<id>.result` for the rows this job just recorded.
+
+    An exemption means GitHub ran the job and we assume it succeeded. SKIP-exempt
+    / SKIP-test-gap are therefore `success`, never `skipped`. Dependents then
+    run; if they need outputs the exempted job did not produce, that is a false
+    block, never a false pass.
+    """
+    if any(r["status"] == "FAIL" for r in rows):
+        return "failure"
+    if any(r["status"] == "UNAVAILABLE-host" for r in rows):
+        return "failure"
+    if any(r["status"] in ("PASS", "SKIP-setup", "WARN-runtime",
+                           "SKIP-exempt", "SKIP-test-gap") for r in rows):
+        return "success"
+    return "skipped"
+
+
+def record_job_need(ctx: "Ctx", job_id: str, job: dict, rows: list[dict]) -> None:
+    result = job_need_result(rows)
+    outs: dict[str, str] = {}
+    if result != "skipped":
+        for key, expr in ((job or {}).get("outputs") or {}).items():
+            try:
+                outs[str(key)] = ctx.sub(str(expr))
+            except Unrunnable:
+                outs[str(key)] = ""
+    ctx.job_needs[job_id] = {"result": result, "outputs": outs}
+
+
+def host_bash() -> str:
+    """The bash a `run:` step should exec.
+
+    On Windows, CreateProcess / list-form Popen finds `C:\\Windows\\System32\\bash.exe`
+    (the WSL launcher) before Git Bash. That launcher cannot run GitHub steps; the
+    containment tests already refuse it by path. Resolve the same way here so a
+    native Windows mirror actually executes shell steps.
+    """
+    if os.name != "nt":
+        return "bash"
+    candidates = []
+    found = shutil.which("bash")
+    if found:
+        candidates.append(found)
+    for root in (os.environ.get("ProgramFiles", r"C:\Program Files"),
+                 os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")):
+        candidates.append(os.path.join(root, "Git", "bin", "bash.exe"))
+    for c in candidates:
+        if not c or not os.path.isfile(c):
+            continue
+        low = os.path.normcase(os.path.abspath(c))
+        if os.path.normcase("\\System32\\") in low or os.path.normcase("\\WindowsApps\\") in low:
+            continue
+        return c
+    raise Unrunnable(
+        "no Git Bash on this Windows host; System32/bash.exe is the WSL launcher "
+        "and cannot run workflow steps. Install Git for Windows so Git\\bin\\bash.exe exists")
+
+
+def venv_scripts_dir(venv: Path) -> Path:
+    """Where a venv puts executables on this OS (`bin` on POSIX, `Scripts` on Windows)."""
+    return venv / ("Scripts" if os.name == "nt" else "bin")
+
+
+def venv_bindir(root: Path) -> Path:
+    return venv_scripts_dir(root / ".venv")
+
+
+def gitleaks_arch_ok(path: str) -> bool:
+    """True when `path` is a real executable for this OS/arch, not a leftover foreign build."""
+    try:
+        out = subprocess.run(["file", "-b", path], capture_output=True, text=True, timeout=5)
+        desc = (out.stdout or "").lower()
+    except (OSError, subprocess.TimeoutExpired):
+        desc = ""
+    machine = platform.machine().lower()
+    arm = machine in ("arm64", "aarch64")
+    if sys.platform == "darwin":
+        want = "arm64" if arm else "x86_64"
+        return "mach-o" in desc and want in desc.replace("x86-64", "x86_64")
+    if sys.platform.startswith("linux"):
+        want = "arm64" if arm else "x86-64"
+        return "elf" in desc and want in desc
+    if sys.platform == "win32":
+        return path.lower().endswith(".exe") or "pe32" in desc
+    return False
+
+
+def usable_native_gitleaks() -> str | None:
+    """A gitleaks binary on PATH that can actually run on this host, or None."""
+    found = shutil.which("gitleaks")
+    if not found or not os.path.isfile(found):
+        return None
+    if not gitleaks_arch_ok(found):
+        return None
+    probe = subprocess.run([found, "version"], capture_output=True, text=True, timeout=10)
+    if probe.returncode != 0:
+        return None
+    return found
+
+
+def _host_is_linux_x64() -> bool:
+    return sys.platform.startswith("linux") and platform.machine().lower() in ("x86_64", "amd64")
+
+
+def adapt_gitleaks_fetch(script: str) -> str:
+    """Keep the scan; do not execute a linux_x64 gitleaks blob on macOS/Windows.
+
+    Unite-Group's branch gitleaks step curls `gitleaks_*_linux_x64.tar.gz` and
+    sha256sums it. GitHub's ubuntu runner can run that binary; this host cannot.
+    If a native gitleaks is on PATH, drop the foreign fetch and use it. If not,
+    raise — a skipped secret scan is not a pass.
+    """
+    if "gitleaks" not in script or "linux_x64" not in script:
+        return script
+    if _host_is_linux_x64():
+        return script
+    native = usable_native_gitleaks()
+    if native is None:
+        raise Unrunnable(
+            "workflow fetches linux_x64 gitleaks, which cannot run on "
+            f"{sys.platform}/{platform.machine()}. Install a native gitleaks on PATH "
+            "(skills/spm/scripts/provision_gitleaks.py on macOS/Linux) so the scan "
+            "still runs here; this is not an exemption")
+    replacement = (
+        f"cp {shlex.quote(native)} \"$RUNNER_TEMP/gitleaks\"\n"
+        "chmod +x \"$RUNNER_TEMP/gitleaks\"\n"
+    )
+    rewritten, n = re.subn(
+        r"(?:curl|wget)\b[\s\S]*?\btar\b[^\n]*\bgitleaks[^\n]*\n",
+        replacement, script, count=1)
+    if n != 1:
+        raise Unrunnable(
+            "workflow fetches linux_x64 gitleaks on a non-Linux-x64 host, and the "
+            "download/extract lines could not be rewritten faithfully; install a "
+            "native gitleaks or exempt the exact step with a reason")
+    return rewritten
+
+
+def tracked_dir_names(root: Path) -> frozenset[str] | None:
+    """Directory names that appear as a path component of any git-tracked file.
+
+    None means the index could not be read: callers must fail closed (scan
+    rather than skip). An empty frozenset means a readable repo with no
+    tracked directories yet.
+    """
+    try:
+        raw = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z"],
+            capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    if raw.returncode != 0:
+        return None
+    names: set[str] = set()
+    for rel in raw.stdout.split("\0"):
+        if not rel:
+            continue
+        names.update(Path(rel.replace("\\", "/")).parts[:-1])
+    return frozenset(names)
+
+
+def scan_exclude_dirs(root: Path | None) -> tuple[str, ...]:
+    """`--exclude-dir` names for a first-party secret scan of `root`.
+
+    Untracked/installed trees (node_modules, .venv, untracked vendor/, …) are
+    skipped so a local worktree does not fail a scan GitHub would pass.
+    Any directory name that git tracks — including committed `vendor/` — is
+    *not* excluded. If the index cannot be read, only `.git` is excluded:
+    missing a committed secret is worse than a node_modules false positive.
+    """
+    always = tuple(d for d in SCAN_EXCLUDE_DIRS if d in SCAN_ALWAYS_EXCLUDE)
+    if root is None:
+        return always
+    tracked = tracked_dir_names(root)
+    if tracked is None:
+        return always
+    return tuple(
+        d for d in SCAN_EXCLUDE_DIRS
+        if d in SCAN_ALWAYS_EXCLUDE or d not in tracked
+    )
+
+
+def with_first_party_grep_scope(script: str, root: Path | None = None) -> str:
+    """Stop recursive grep seeing installed dependency trees GitHub's checkout lacks.
+
+    Committed trees whose names collide with those installed dirs (vendor/,
+    dist/, …) stay in scope: the wrapper only passes `--exclude-dir` for
+    names that are not git-tracked at `root`.
+    """
+    if not re.search(r"\bgrep\b", script):
+        return script
+    if not re.search(r"(?:^|\s)-(?:[A-Za-z]*[rR][A-Za-z]*|-recursive|-dereference-recursive)\b", script):
+        return script
+    flags = " ".join(f"--exclude-dir={d}" for d in scan_exclude_dirs(root))
+    return "grep() { command grep " + flags + ' "$@"; }\n' + script
+
+
 class Ctx:
     """Resolves `${{ }}` expressions the way a pull_request run would see them."""
 
@@ -634,6 +921,8 @@ class Ctx:
         self.env: dict[str, str] = {}
         self.matrix: dict[str, object] = {}
         self.outputs: dict[str, dict[str, str]] = {}
+        # needs.<job>.result / needs.<job>.outputs.* from jobs already mirrored.
+        self.job_needs: dict[str, dict] = {}
         self.job_failed = False
         # Process groups this job's steps started; reaped when the job ends.
         self.step_groups: list[int] = []
@@ -654,6 +943,22 @@ class Ctx:
         m = re.fullmatch(r"steps\.([\w-]+)\.outputs\.([\w-]+)", name)
         if m:
             return self.outputs.get(m.group(1), {}).get(m.group(2), "")
+        need = re.fullmatch(r"needs\.([\w-]+)\.result", name)
+        if need:
+            info = self.job_needs.get(need.group(1))
+            if info is None:
+                raise Unrunnable(f"needs.{need.group(1)}.result has no recorded job")
+            return str(info["result"])
+        need_out = re.fullmatch(r"needs\.([\w-]+)\.outputs\.([\w-]+)", name)
+        if need_out:
+            info = self.job_needs.get(need_out.group(1))
+            if info is None:
+                raise Unrunnable(f"needs.{need_out.group(1)}.outputs has no recorded job")
+            return str(info.get("outputs", {}).get(need_out.group(2), ""))
+        if name.startswith("vars."):
+            if name in self.values or "vars.__listed__" in self.values:
+                return self.values.get(name, "")
+            raise Unrunnable(f"cannot resolve ${{{{ {name} }}}} locally")
         raise Unrunnable(f"cannot resolve ${{{{ {name} }}}} locally")
 
     def sub(self, text: str) -> str:
@@ -700,7 +1005,7 @@ class Ctx:
                 return repr(self.lookup(m.group(0)))
             except Unrunnable:
                 return m.group(0)
-        c = re.sub(r"\b(?:github|steps|env|matrix|runner)(?:\.[\w-]+)+", resolve, c)
+        c = re.sub(r"\b(?:github|steps|env|matrix|runner|needs|vars)(?:\.[\w-]+)+", resolve, c)
         c = c.replace("&&", " and ").replace("||", " or ").replace("!=", " __NE__ ")
         c = re.sub(r"!(?!=)", " not ", c).replace("__NE__", "!=")
         c = re.sub(r"\balways\(\)", "True", c)
@@ -942,14 +1247,16 @@ def load_exemptions(root: Path) -> list[dict]:
 def mirror_verdict(results: list[dict]) -> str:
     """FAIL, UNPROVEN-HOST or PASS, in that order of precedence.
 
-    FAIL when any step failed, or when nothing but SKIP-trigger rows were produced (a
-    report that mirrored nothing must not read as PASS). UNPROVEN-HOST when no step failed
-    but at least one was declared unavailable on this host: its outcome is unknown, so the
-    run is not green. pr_release_gate admits only "PASS", so an unavailable check can never
+    FAIL when any step failed, or when no step was actually attempted (a report of
+    only SKIP-trigger / SKIP-filter rows mirrored nothing applicable and must not
+    read as PASS — a SHA `--base` used to SKIP-filter every `branches: [main]`
+    workflow and still exit 0). UNPROVEN-HOST when no step failed but at least one
+    was declared unavailable on this host: its outcome is unknown, so the run is
+    not green. pr_release_gate admits only "PASS", so an unavailable check can never
     be read as a passed one."""
     if any(r["status"] == "FAIL" for r in results):
         return "FAIL"
-    if not [r for r in results if r["status"] != "SKIP-trigger"]:
+    if not any(r["status"] in EXECUTED_STATUSES for r in results):
         return "FAIL"
     if any(r["status"] == "UNAVAILABLE-host" for r in results):
         return "UNPROVEN-HOST"
@@ -995,20 +1302,51 @@ def exemption_for(exempts: list[dict], wf: str, job: str, step: str) -> str | No
 # `"test_gap": true` -- and every such gap is counted in the verdict line.
 TEST_STEP = re.compile(r"\b(?:test|tests|jest|vitest|pytest|playwright|mocha|tsc|type-?check"
                        r"|lint|eslint|ruff|e2e)\b", re.IGNORECASE)
+# Kind C: every exemption is a counted gap unless the step's `uses` is a known
+# non-check upload/publish action. A scanner denylist (Snyk/Trivy/gitleaks/grep -r,
+# then a name-contains-"upload" exception) kept missing shapes: R4-1 a gitleaks/grep
+# step named "Scan secrets and upload SARIF"; R4-2 `rg` / `git grep` secret scans.
+# Matched on `uses` only, never the step name. github/codeql-action/init is a check;
+# only upload-sarif is the report.
+NON_CHECK_USES = (
+    "actions/upload-artifact",
+    "actions/download-artifact",
+    "codecov/codecov-action",
+    "github/codeql-action/upload-sarif",
+)
+
+
+def action_id(uses: str) -> str:
+    return str(uses or "").split("@", 1)[0].strip()
+
+
+def is_non_check_action(step: dict) -> bool:
+    """True only for genuine upload/publish actions, matched on `uses` never the name."""
+    return action_id(step.get("uses") or "") in NON_CHECK_USES
 
 
 def runs_tests(step: dict, name: str) -> bool:
     return bool(TEST_STEP.search(name) or TEST_STEP.search(str(step.get("run") or "")))
 
 
+def runs_security_checks(step: dict, name: str) -> bool:
+    """True unless this step's `uses` is an allowlisted non-check action.
+
+    `name` is accepted so existing call sites keep working and is ignored: a scan
+    named with "upload" is still a scan (R4-1).
+    """
+    return not is_non_check_action(step)
+
+
 def skipped_is_gap(entry: dict, steps: list[tuple[dict, str]]) -> bool:
-    """A skip is a counted gap if the entry declares one or the step visibly runs tests.
+    """A skip is a counted gap if the entry declares one or the step is a check.
 
     The declaration counts on its own: the detector is a pattern, and on 24/09/2026 it
     missed `& python ...test_estate_sync.py` inside a pwsh step, so a declared gap was
-    reported as test_gaps=0.
+    reported as test_gaps=0. Kind C: every non-allowlisted exemption is a check.
     """
-    return entry.get("test_gap") is True or any(runs_tests(st, n) for st, n in steps)
+    return (entry.get("test_gap") is True
+            or any(not is_non_check_action(st) for st, _n in steps))
 
 
 # One path segment of an `outputs` entry: a plain name, never empty, `.`, `..`, a wildcard or
@@ -1053,11 +1391,12 @@ def exemption_problem(entry: dict, steps: list[tuple[dict, str]]) -> str | None:
         return problem
     if entry.get("test_gap") is True:
         return None
-    hit = next((n for st, n in steps if runs_tests(st, n)), None)
+    hit = next((n for st, n in steps if not is_non_check_action(st)), None)
     if hit is None:
         return None
-    return (f"exemption skips {hit!r}, which runs tests; declare it with "
-            f'"test_gap": true or run it ({entry.get("source", "exemption file")})')
+    return (f"exemption skips {hit!r}, which runs tests or a security/dependency scan; "
+            f'declare it with "test_gap": true or run it '
+            f'({entry.get("source", "exemption file")})')
 
 
 def major(version: str) -> str:
@@ -1112,7 +1451,7 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
             hits = sorted(p for d in NODE_DIRS if d.is_dir() for p in d.glob(f"v{need}.*"))
             if not hits:
                 return f"workflow pins Node {need}; none installed, ran on {have.strip()}"
-            env["PATH"] = f"{hits[-1] / 'bin'}:{env['PATH']}"
+            env["PATH"] = f"{hits[-1] / 'bin'}{os.pathsep}{env['PATH']}"
     if uses == "actions/setup-python" and want.get("python-version"):
         need = str(ctx.sub(want["python-version"])).strip().rstrip(".x")
         # A runner gives each job a fresh interpreter that holds only what the job itself
@@ -1121,12 +1460,13 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
         # or a symlink to either). Left behind the job's venv, one answered for a tool the
         # job forgot to install (review of 4d2d4a57); read before the filter, one built the
         # job's venv (cabcba91) or silently became the job's runtime (cfbf43a6).
-        env["PATH"] = ":".join(d for d in env["PATH"].split(":")
-                               if not (Path(d).resolve().parent / "pyvenv.cfg").exists())
+        env["PATH"] = os.pathsep.join(
+            d for d in env["PATH"].split(os.pathsep)
+            if d and not (Path(d).resolve().parent / "pyvenv.cfg").exists())
         exe = find_python(need, env) if need else None
         if exe:
             ctx.python_venv = fresh_venv(need, exe)
-            env["PATH"] = f"{ctx.python_venv / 'bin'}:{env['PATH']}"
+            env["PATH"] = f"{venv_scripts_dir(ctx.python_venv)}{os.pathsep}{env['PATH']}"
             env["VIRTUAL_ENV"] = str(ctx.python_venv)
             return None
         if not need:
@@ -1134,9 +1474,10 @@ def check_runtime(step: dict, ctx: Ctx, env: dict) -> str | None:
         # No interpreter for the pin. A provisioned `.venv-py<version>` in the repo is the
         # older approved stand-in; its own interpreter must report the pinned version, or a
         # stale or mislabelled venv would stand in for the runtime the workflow asked for.
-        pinned_venv = Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}" / "bin"
+        pinned_venv = venv_scripts_dir(
+            Path(env.get("GITHUB_WORKSPACE", "")) / f".venv-py{need}")
         if all(_reports(pinned_venv / name, need, env) for name in ("python", "python3")):
-            env["PATH"] = f"{pinned_venv}:{env['PATH']}"
+            env["PATH"] = f"{pinned_venv}{os.pathsep}{env['PATH']}"
             return None
         have = _version_of("python3", env)
         have_v = (have.stdout or have.stderr).split()[-1] if (have.stdout or have.stderr) else "nothing"
@@ -1209,7 +1550,13 @@ def gnu_timeout_on_path(path: str | None = None) -> bool:
     trusted, which is the safe direction: the shim implements the GNU semantics the
     workflow asked for.
     """
-    exe = shutil.which("timeout", path=path)
+    try:
+        exe = shutil.which("timeout", path=path)
+    except AttributeError:
+        # shutil.which inspects sys.platform. A win32 platform string on a POSIX
+        # host (tests patch it; a broken embed could too) has no _winapi, so
+        # which raises. Treat timeout as absent and install the GNU shim.
+        return False
     if not exe:
         return False
     try:
@@ -1381,6 +1728,11 @@ def emulate_artifact_step(step: dict, wf_name: str, root: Path, ctx: Ctx) -> tup
     if not files:
         msg = f"upload-artifact {w.get('name', 'artifact')!r}: no files found for {patterns}"
         policy = w.get("if-no-files-found", "warn")
+        # An empty upload is never excused because some other step was skipped
+        # or exempted. GitHub still ran the producer. Two local skips are
+        # declared, not inferred: an exact-name exemption of THIS upload step
+        # (applied in run_steps before we get here), or a parent test-gap step
+        # that listed this path in `outputs` (caught as NoFilesFound below).
         if policy == "error":
             raise NoFilesFound(msg, patterns)
         return ("PASS", msg) if policy == "ignore" else ("WARN-runtime", msg)
@@ -1422,9 +1774,9 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
         # Windows (the mirror had already crashed in `which`); reaching it with ":" would
         # have fused the shim dir and the first real PATH entry into one unusable element.
         path = f"{shim}{os.pathsep}{path}"
-    venv = root / ".venv" / "bin"
+    venv = venv_bindir(root)
     if venv.is_dir():
-        path = f"{venv}:{path}"
+        path = f"{venv}{os.pathsep}{path}"
     # An empty HOME per job, as a runner has. With the real one, a test that read
     # ~/.claude passed here because this Mac's ~/.claude IS the repo, then failed on the
     # Mini runner (25/09/2026: test_find_cred, test_check_memory_index).
@@ -1449,7 +1801,11 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
     # "non_regular_path", 5 contract tests). Steps keep the /tmp they always used, resolved.
     # Not runner.temp: on the Mini that path holds spaces ("Mini Mini 2T Storage"), and
     # Unite-Group's autonomy-hook symlink test then failed instead.
-    env["TMPDIR"] = os.path.realpath("/tmp")
+    if os.name == "nt":
+        tmp = os.environ.get("TEMP") or tempfile.gettempdir()
+        env["TMPDIR"] = env["TEMP"] = env["TMP"] = tmp
+    else:
+        env["TMPDIR"] = os.path.realpath("/tmp")
     if os.environ.get("ESTATE_TEST_LOG_DIR"):
         env["ESTATE_TEST_LOG_DIR"] = os.environ["ESTATE_TEST_LOG_DIR"]
     env.update({k: str(v) for k, v in files.items()})
@@ -1492,6 +1848,8 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     script = ctx.sub(step["run"])
     shell = step_shell(step, job, wf)
     pwsh = shell in ("pwsh", "powershell")
+    if not pwsh and shell != "python":
+        script = with_first_party_grep_scope(adapt_gitleaks_fetch(script), root)
     if pwsh:
         # GitHub's own wrapper for `shell: pwsh`: stop on error, exit with the last code
         script = ("$ErrorActionPreference = 'stop'\n" + script +
@@ -1503,7 +1861,8 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     elif shell == "python":
         cmd = ["python3", fh.name]
     else:
-        cmd = (UNSPECIFIED_SHELL if shell is None else DEFAULT_SHELL) + [fh.name]
+        shell_cmd = UNSPECIFIED_SHELL if shell is None else DEFAULT_SHELL
+        cmd = [host_bash(), *shell_cmd[1:], fh.name]
     try:
         child = spawn_contained(cmd, cwd, env, ctx.step_groups)
         try:
@@ -1526,7 +1885,7 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         # one entry per LINE, as GitHub reads it: the Mini's scratch path has spaces (16/10/2026)
         if not extra.strip():
             continue
-        job_env["PATH"] = f"{extra}:{job_env['PATH']}"
+        job_env["PATH"] = f"{extra}{os.pathsep}{job_env['PATH']}"
     if step.get("id"):
         ctx.outputs[step["id"]] = read_kv_file(files["GITHUB_OUTPUT"])
     files["GITHUB_OUTPUT"].write_text("")
@@ -1679,8 +2038,26 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
     def record(step: str, status: str, detail: str = "", secs: float = 0.0) -> None:
         results.append({"workflow": wf_name, "job": job_id, "step": step, "status": status,
                         "detail": detail, "seconds": round(secs, 1)})
+    start = len(results)
     ctx.job_failed = False
     ctx.port_map = {}
+    ctx.outputs = {}
+    try:
+        _run_job_body(wf_name, wf, job_id, job, root, ctx, exempts, results, record)
+    finally:
+        # Job-level outputs (`needs.<id>.outputs`) are captured here while
+        # steps.*.outputs still live on ctx. The next job resets ctx.outputs
+        # at start; do not wipe them here — callers (and tests) read step
+        # outputs after run_job returns.
+        record_job_need(ctx, job_id, job, results[start:])
+
+
+def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
+                  exempts: list[dict], results: list[dict], record) -> None:
+    # GitHub's `if:` is the source of truth. An exemption never licenses an
+    # inference about a job GitHub would not run: that is SKIP-filter, not exempt.
+    if not ctx.condition(job.get("if")):
+        return record("*", "SKIP-filter", f"job if: {job.get('if')}")
     whole = exemption_entry(exempts, wf_name, job_id, "*")
     if whole and whole.get("kind") == "unavailable":
         # Unavailable is not a skip: the run cannot be green, so the test-gap
@@ -1701,8 +2078,6 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
             return record("*", "FAIL", problem)
         status = "SKIP-test-gap" if skipped_is_gap(whole, steps) else "SKIP-exempt"
         return record("*", status, whole["reason"])
-    if not ctx.condition(job.get("if")):
-        return record("*", "SKIP-filter", f"job if: {job.get('if')}")
     if job.get("container"):
         return record("*", "FAIL", "job runs inside a container image; exempt it with a reason")
     if job.get("uses"):
@@ -2026,25 +2401,30 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
         record(name, status, detail, secs)
     for i, step in enumerate(job.get("steps") or []):
         name = step_name(step, i)
-        entry = exemption_entry(exempts, wf_name, job_id, name)
-        if entry and entry.get("kind") == "unavailable":
-            record_step(name, "UNAVAILABLE-host", entry["reason"])
-            continue
-        if entry:
-            problem = exemption_problem(entry, [(step, name)])
-            if problem:
-                record_step(name, "FAIL", problem)
-            else:
-                gap = skipped_is_gap(entry, [(step, name)])
-                if gap:
-                    gaps.append((name, entry))
-                record_step(name, "SKIP-test-gap" if gap else "SKIP-exempt", entry["reason"])
-            continue
         start = time.time()
         try:
+            # Evaluate GitHub's `if:` before any exemption. A step GitHub would
+            # skip is SKIP-filter; never record it as exempt and never treat it
+            # as a producer of anything downstream.
             if not ctx.condition(step.get("if")):
                 record_step(name, "SKIP-filter", "an earlier step failed" if ctx.job_failed else f"if: {step.get('if')}")
-            elif str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
+                continue
+            entry = exemption_entry(exempts, wf_name, job_id, name)
+            if entry and entry.get("kind") == "unavailable":
+                record_step(name, "UNAVAILABLE-host", entry["reason"])
+                continue
+            if entry:
+                problem = exemption_problem(entry, [(step, name)])
+                if problem:
+                    record_step(name, "FAIL", problem)
+                else:
+                    gap = skipped_is_gap(entry, [(step, name)])
+                    if gap:
+                        gaps.append((name, entry))
+                    record_step(name, "SKIP-test-gap" if gap else "SKIP-exempt",
+                                entry["reason"])
+                continue
+            if str(step.get("uses", "")).split("@")[0] in ARTIFACT_USES:
                 status, detail = emulate_artifact_step(step, wf_name, root, ctx)
                 record_step(name, status, detail, time.time() - start)
             elif step.get("uses"):
@@ -2521,7 +2901,7 @@ def _clean_ignored_since(root: Path, before: set[str]) -> None:
 def _mirror(args, root: Path, head: str, out: Path) -> int:
     base = git(root, "merge-base", args.base, "HEAD")
     branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
-    base_branch = args.base.split("/", 1)[-1]
+    base_branch = github_base_branch(root, args.base)
     changed = [c for c in git(root, "diff", "--name-only", f"{base}...HEAD").splitlines() if c]
     ctx = Ctx(root, base, head, branch, base_branch)
     stat = git(root, "diff", "--numstat", f"{base}...HEAD").splitlines()
@@ -2555,13 +2935,16 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
             if push is None or not push_applies(push, changed, branch):
                 continue
             why_not = None
+            event_kind = "push"
         else:
             why_not = workflow_applies(trig, changed, base_branch)
+            event_kind = "pull_request"
         if why_not:
             results.append({"workflow": path.name, "job": "*", "step": "*", "status": "SKIP-filter",
                             "detail": why_not, "seconds": 0})
             continue
-        for job_id, job in (wf.get("jobs") or {}).items():
+        apply_event_context(ctx, event_kind, branch)
+        for job_id, job in jobs_in_need_order(wf.get("jobs") or {}):
             # GitHub gives every job a fresh checkout. Without this, a gitignored file one
             # job writes (`next build` writes next-env.d.ts) is still on disk for the next
             # job's tests, which fail on a file GitHub's runner never has.
@@ -2572,13 +2955,14 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
         (root / rel).unlink(missing_ok=True)
         print(f"cleaned   {rel} (written by a mirrored step)")
     fails = [r for r in results if r["status"] == "FAIL"]
-    # A report holding only SKIP-trigger rows mirrored nothing; it must not read as PASS.
-    mirrored = [r for r in results if r["status"] != "SKIP-trigger"]
+    executed = [r for r in results if r["status"] in EXECUTED_STATUSES]
     unavailable = [r for r in results if r["status"] == "UNAVAILABLE-host"]
     verdict = mirror_verdict(results)
-    if not mirrored:
+    if not executed:
         fails.append({"workflow": "-", "job": "-", "step": "-", "status": "FAIL",
-                      "detail": "no pull_request workflows found: nothing was mirrored"})
+                      "detail": "no applicable workflow steps ran (branch/path/event "
+                                "filters excluded everything, or nothing was selected). "
+                                "That is not a PASS"})
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
               "changed_files": len(changed), "verdict": verdict, "results": results,
               "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results),

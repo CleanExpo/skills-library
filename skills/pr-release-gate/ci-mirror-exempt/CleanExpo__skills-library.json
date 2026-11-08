@@ -6,14 +6,16 @@
       "job": "checks",
       "step": "Install zsh (estate-sync's suite shells out to it)",
       "reason": "Ubuntu-runner PROVISIONING, not a check. It shells out to apt-get, which does not exist on macOS ('sudo: apt-get: command not found'), and it blocked every following step. The step's purpose is that estate-sync's suite has a zsh to shell out to; that purpose is already met here, verified: /bin/zsh, zsh 5.9 (arm64-apple-darwin25.0). So the suite runs its zsh-backed tests locally exactly as it does on the runner, and nothing is skipped by exempting the installer. NOT a known gap: the thing the step provisions is present.",
-      "runner_os": "macOS"
+      "runner_os": "macOS",
+      "test_gap": true
     },
     {
       "workflow": "enforcement-loop.yml",
       "job": "installer",
       "step": "Install zsh (estate-sync.sh is zsh, not bash)",
       "reason": "The same Ubuntu provisioning step as the estate-checks entry above, in a second workflow: `sudo apt-get install -y -qq zsh`, which fails on macOS with 'sudo: apt-get: command not found' (mirror run on 88d7360, 24/09/2026). It provisions zsh and tests nothing; /bin/zsh (zsh 5.9) is present here, so the installer job's following steps run against a real zsh. NOT a known gap.",
-      "runner_os": "macOS"
+      "runner_os": "macOS",
+      "test_gap": true
     },
     {
       "workflow": "enforcement-loop.yml",

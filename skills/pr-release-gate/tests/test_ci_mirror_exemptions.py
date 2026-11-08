@@ -16,6 +16,40 @@ def tearDownModule():
 
 EXEMPT_DIR = SCRIPTS.parent / "ci-mirror-exempt"
 
+# The `uses` of every shipped exemption that has no test_gap. The exempt JSON stores
+# no `uses`, so this table is the bridge to the Kind C allowlist (NON_CHECK_USES);
+# matching on step names let a scanner named "Upload ..." pass (P2-3, R5 review of
+# ac7167fd). Each value was read from the consumer repo's default-branch workflow on
+# 08/11/2026 (blob SHA in the comment). A new undeclared exemption needs a row here.
+SHIPPED_STEP_USES = {
+    ("CleanExpo__CCW-CRM.json", "security.yml", "trivy-scan",
+     "Upload Trivy results to GitHub Security tab"):
+        "github/codeql-action/upload-sarif@v3",  # CCW-CRM main, blob 04583b0d
+    ("CleanExpo__DR-NRPG.json", "test-all.yml", "unit-tests", "Upload coverage"):
+        "codecov/codecov-action@v4",  # DR-NRPG main, blob 279ac4c3
+    ("CleanExpo__DR-NRPG.json", "test-all.yml", "integration-tests", "Upload coverage"):
+        "codecov/codecov-action@v4",  # DR-NRPG main, blob 279ac4c3
+    ("CleanExpo__Synthex.json", "ci.yml", "test", "Upload coverage to Codecov"):
+        "codecov/codecov-action@v5",  # Synthex main, blob 7ff05e50
+    ("CleanExpo__Synthex.json", "security.yml", "trivy",
+     "Upload Trivy scan results to GitHub Security tab"):
+        "github/codeql-action/upload-sarif@v3",  # Synthex main, blob a6fb4684
+}
+
+
+def undeclared_exemption_violations(paths, step_uses) -> list[str]:
+    """Entries without test_gap whose recorded `uses` is missing or not allowlisted."""
+    bad = []
+    for path in paths:
+        for e in json.loads(Path(path).read_text())["exempt"]:
+            if e.get("test_gap") is True:
+                continue
+            key = (Path(path).name, e["workflow"], e.get("job"), e.get("step"))
+            uses = step_uses.get(key)
+            if uses is None or not mirror.is_non_check_action({"uses": uses}):
+                bad.append(f"{key} uses={uses!r}")
+    return bad
+
 
 class ExemptionProblemTests(unittest.TestCase):
     def test_skipping_a_test_step_without_a_declared_gap_is_refused(self):
@@ -30,36 +64,104 @@ class ExemptionProblemTests(unittest.TestCase):
         entry = {"reason": "r", "test_gap": True}
         self.assertIsNone(mirror.exemption_problem(entry, [({"run": "npm test"}, "Test")]))
 
-    def test_a_provisioning_step_needs_no_declaration(self):
+    def test_a_provisioning_step_without_a_declared_gap_is_refused(self):
+        """Kind C allowlist is uses-based; a run: install is not a non-check action."""
         entry = {"reason": "r"}
-        self.assertIsNone(mirror.exemption_problem(entry, [({"run": "sudo apt-get install jq"}, "Install jq")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": "sudo apt-get install jq"}, "Install jq")]))
 
     def test_a_declared_gap_is_counted_even_when_the_detector_misses_it(self):
         entry = {"reason": "r", "test_gap": True}
         step = {"run": "& python skills/estate-sync/scripts/test_estate_sync.py", "shell": "pwsh"}
         self.assertTrue(mirror.skipped_is_gap(entry, [(step, "RED — archived path")]))
 
-    def test_a_provisioning_skip_is_not_a_gap(self):
-        self.assertFalse(mirror.skipped_is_gap({"reason": "r"},
-                                               [({"run": "sudo apt-get install zsh"}, "Install zsh")]))
+    def test_a_provisioning_skip_is_a_counted_gap_once_declared(self):
+        self.assertTrue(mirror.skipped_is_gap(
+            {"reason": "r", "test_gap": True},
+            [({"run": "sudo apt-get install zsh"}, "Install zsh")]))
+
+    def test_exempting_a_security_scan_without_a_declared_gap_is_refused(self):
+        entry = {"reason": "r", "source": "x.json"}
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "snyk/actions/node@master"}, "Run Snyk")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "actions/dependency-review-action@v4"}, "Dependency Review")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "aquasecurity/trivy-action@0.35.0"},
+                     "Run Trivy vulnerability scanner")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "gitleaks/gitleaks-action@v2"}, "gitleaks")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'grep -r "password\s*=\s*[\'\"]" --include="*.ts" .'},
+                     "Scan for Secrets")]))
+        # R4-1: "upload" in the step name must not hide a scan (uses or grep).
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"uses": "gitleaks/gitleaks-action@v2"},
+                     "Scan secrets and upload SARIF")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'grep -r "password\s*=\s*[\'\"]" --include="*.ts" .'},
+                     "Scan secrets and upload SARIF")]))
+        # R4-2: rg / git grep secret scans are checks; SECRET_GREP required \bgrep\b -r.
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'rg -n "password\s*=\s*[\'\"]" -g "*.ts" .'},
+                     "Check working tree")]))
+        self.assertIn("test_gap", mirror.exemption_problem(
+            entry, [({"run": r'git grep -nE "password\s*=\s*[\'\"]" -- "*.ts"'},
+                     "Check working tree")]))
+
+    def test_every_undeclared_shipped_exemption_is_an_allowlisted_uses(self):
+        """P2-3: entries without test_gap resolve, via their recorded `uses`, to
+        NON_CHECK_USES. The step name is never evidence (R4-1)."""
+        self.assertEqual(undeclared_exemption_violations(
+            sorted(EXEMPT_DIR.glob("*.json")), SHIPPED_STEP_USES), [])
+
+    def test_every_recorded_uses_row_names_a_shipped_undeclared_exemption(self):
+        """A stale row would let a later entry with the same key pass unseen."""
+        live = set()
+        for path in sorted(EXEMPT_DIR.glob("*.json")):
+            for e in json.loads(path.read_text())["exempt"]:
+                if e.get("test_gap") is not True:
+                    live.add((path.name, e["workflow"], e.get("job"), e.get("step")))
+        self.assertEqual(sorted(set(SHIPPED_STEP_USES) - live), [])
+
+    def _one_entry_file(self, step):
+        import tempfile
+        path = Path(tempfile.mkdtemp()) / "CleanExpo__Example.json"
+        path.write_text(json.dumps({"exempt": [
+            {"workflow": "ci.yml", "job": "test", "step": step, "reason": "r"}]}))
+        return path
+
+    def test_an_upload_named_scanner_without_test_gap_is_a_violation(self):
+        """Negative control for P2-3: the old step-name check passed this entry."""
+        path = self._one_entry_file("Upload coverage")
+        key = (path.name, "ci.yml", "test", "Upload coverage")
+        self.assertEqual(len(undeclared_exemption_violations(
+            [path], {key: "gitleaks/gitleaks-action@v2"})), 1)
+        self.assertEqual(len(undeclared_exemption_violations(
+            [path], {key: "github/codeql-action/init@v3"})), 1)
+
+    def test_an_undeclared_exemption_with_no_recorded_uses_is_a_violation(self):
+        path = self._one_entry_file("Upload coverage to Codecov")
+        self.assertEqual(len(undeclared_exemption_violations([path], {})), 1)
+
+    def test_an_allowlisted_recorded_uses_is_not_a_violation(self):
+        """Positive control: the helper does not reject everything."""
+        path = self._one_entry_file("Publish the report")
+        key = (path.name, "ci.yml", "test", "Publish the report")
+        self.assertEqual(undeclared_exemption_violations(
+            [path], {key: "codecov/codecov-action@v5"}), [])
 
     def test_every_shipped_exemption_file_parses_and_has_reasons(self):
         for path in sorted(EXEMPT_DIR.glob("*.json")):
             for e in json.loads(path.read_text())["exempt"]:
                 self.assertTrue(str(e.get("reason", "")).strip(), f"{path.name}: {e}")
 
-    # Steps that only report or act. Every other exempted step checks something, so skipping it
-    # is a counted gap: the runs_tests detector misses aliased suites (`npm run rls:adversarial`),
-    # Python threshold guards and scanners, and three review rounds found one each (05/10/2026).
-    NON_CHECK_STEPS = {
-        "Upload coverage", "Upload coverage to Codecov", "Post failure to Slack", "Comment on PR",
-        "Upload Trivy scan results to GitHub Security tab", "Attempt merge (on PR event)",
-    }
-
     def test_every_skipped_check_in_these_lists_is_a_counted_gap(self):
+        """Matched on the recorded `uses`, never the step name (P2-3)."""
         for name in ("CleanExpo__Synthex.json", "CleanExpo__DR-NRPG.json"):
             for e in json.loads((EXEMPT_DIR / name).read_text())["exempt"]:
-                if e["step"] not in self.NON_CHECK_STEPS:
+                uses = SHIPPED_STEP_USES.get((name, e["workflow"], e.get("job"), e["step"]))
+                if uses is None or not mirror.is_non_check_action({"uses": uses}):
                     self.assertIs(e.get("test_gap"), True, f"{name}: {e['workflow']} :: {e['step']}")
 
 

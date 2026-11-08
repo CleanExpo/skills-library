@@ -414,7 +414,14 @@ def _safe_surroundings(reduced: str) -> bool:
             if "PATH" in m["n"].upper() or m["n"] in ("BASH_ENV", "ENV"):
                 return False
             words = words[1:]
-        if words and re.sub(r"['\"\\]", "", words[0]) not in _DATA_COMMANDS:
+        if not words:
+            continue
+        name = re.sub(r"['\"\\]", "", words[0])
+        # sed runs a command only through `e`; _SED_EXECUTES is the one detector for that.
+        if name == "sed" and not any(_SED_EXECUTES.search(re.sub(r"^['\"]|['\"]$", "", w))
+                                     for w in words[1:]):
+            continue
+        if name not in _HEREDOC_SURROUNDINGS:
             return False
     return True
 _COMMIT_HEREDOC = re.compile(
@@ -432,6 +439,14 @@ _DATA_COMMANDS = {
     "gh", "sed", "jq", "cut", "sort", "uniq", "tr", "test", "[", "true", "false", "touch",
     "mkdir", "cp", "mv", "rm", "cd", "diff", "tee",
 }
+# What may run in the same tool call as a data heredoc: only commands with NO way to run a file
+# (Codex reviews of 3d796c71 and d29ebe68, one kind: the body is written as a note, then something
+# in the same call runs it). _DATA_COMMANDS minus every member that can execute a file through an
+# option or config: git and gh (core.fsmonitor, core.pager, aliases, extensions), rg (--pre) and
+# sort (GNU --compress-program). sed is allowed only with no `e` command or flag (_SED_EXECUTES). An allow-list, so a program not named
+# here refuses without being thought of. The cost: a note and a git command in one call are
+# refused; split them into two calls.
+_HEREDOC_SURROUNDINGS = _DATA_COMMANDS - {"git", "gh", "sed", "rg", "sort"}
 # sed runs text as a shell command with the `e` flag/command (s/x/y/e, 1e cmd).
 _SED_EXECUTES = re.compile(r"/[0-9gIiMmpw]*e[0-9gIiMmpw]*$|(?:^|[;{\s])[0-9$,]*e(?:\s|$)")
 # Functions and aliases defined earlier on the same line can turn `cat` or `date` into

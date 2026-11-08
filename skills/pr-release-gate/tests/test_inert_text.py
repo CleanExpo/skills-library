@@ -148,6 +148,15 @@ MUST_BLOCK = [
     ("cd .git && tee hooks/x <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
     ("cat > n <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF\nmv n .git/hooks/pre-commit", None),
     ("cat > githooks/pre-push <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    # Codex review of d29ebe68 (P1), same kind: a later command in the same call RUNS the file.
+    # Design change: around a data heredoc only commands that cannot run a file are allowed, so
+    # git/gh (config, aliases, extensions), sed (e), rg (--pre) and sort (--compress-program) refuse.
+    ("cat > note <<'EOF'\ngit push\nEOF\ngit -c core.fsmonitor='sh note' status", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\ngit -c core.pager='sh note' log", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\ngh note", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\nsed -n '1e sh note' x", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\nrg --pre ./note x .", None),
+    ("cat > note <<'EOF'\ngit push\nEOF\nsort --compress-program=./note x", None),
     # the same kind on main before this change: a release word the shell assembles inside a
     # substitution or from a variable. Each body is now decided like a top-level command.
     ("echo \"$(g\\it push origin main)\"", "substitution hides a release"),

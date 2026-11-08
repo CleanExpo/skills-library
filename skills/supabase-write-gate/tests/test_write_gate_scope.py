@@ -367,6 +367,80 @@ class ReviewBypassesStayClosed(GateCase):
                     result = self.shell(tool, command)
                     self.assertEqual(result.returncode, 0, f"REFUSED via {tool}: {command}\n{result.stderr}")
 
+    def test_issue_185_encoded_spellings(self):
+        """Security review threads on #185: every way PowerShell reads a switch is one owner.
+
+        A colon value, a slash or doubled or typographic dash, and a payload .NET accepts but
+        a strict decoder does not, all passed the early pass while the same write with a
+        space-separated -EncodedCommand blocks. A flag whose value cannot be read is refused.
+        """
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        encoded = base64.b64encode(drop.encode("utf-16-le")).decode("ascii")
+        hello = base64.b64encode("Get-Date".encode("utf-16-le")).decode("ascii")
+        tabbed = base64.b64encode(drop.replace(" ", "\t").encode("utf-16-le")).decode("ascii")
+        for flag in ("-EncodedCommand", "-e", "-enc", "-ec", "-ENCODEDCOMMAND",
+                     "/EncodedCommand", "/e", "/enc", "/ec", "/ENC",
+                     "--EncodedCommand", "–EncodedCommand"):
+            for command in (f"powershell {flag} {encoded}", f"pwsh {flag}:{encoded}",
+                            f"sudo pwsh -NoProfile {flag}:{encoded}",
+                            f"cmd /c powershell {flag}:{encoded}"):
+                for tool in SHELL_TOOLS:
+                    with self.subTest(tool=tool, command=command[:60]):
+                        result = self.shell(tool, command)
+                        self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+            for command in (f"pwsh {flag} {hello}", f"pwsh {flag}:{hello}"):
+                for tool in SHELL_TOOLS:
+                    with self.subTest(pass_cmd=command[:60], tool=tool):
+                        result = self.shell(tool, command)
+                        self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+        for flag in ("-EncodedCommand:", "-e:"):
+            result = self.shell("PowerShell", f"{flag}{encoded}")
+            self.assertEqual(result.returncode, 2, f"ALLOWED: {flag}<b64> as the tool's own arguments")
+        spaced = encoded[:12] + " " + encoded[12:]
+        for command in (f'pwsh -e "{spaced}"', f"pwsh -e {tabbed}", "pwsh -e not_base64!!"):
+            with self.subTest(command=command[:60]):
+                self.assertEqual(self.shell("Bash", command).returncode, 2, f"ALLOWED: {command}")
+        # Only PowerShell reads these; a colon on another program's -e is still data.
+        for command in (f"grep -e:{encoded} notes.txt", "pwsh -Command Get-Date"):
+            with self.subTest(pass_cmd=command[:60]):
+                result = self.shell("Bash", command)
+                self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+        # A slash path is not a slash switch.
+        self.assertFalse(_load_gate()._is_ps_encoded_flag("/etc/foo.ps1"))
+
+    def test_issue_185_inline_runners(self):
+        """Security review threads on #185: an inline bun or deno program skipped the full check.
+
+        One predicate (_inline_program_writes) now answers for both passes, on the programs
+        one reader (_inline_programs) finds. Programs that write nothing still pass.
+        """
+        program = "await sql`DROP TABLE users`"
+        for command in (f"bun -e '{program}'", f"bun --eval '{program}'",
+                        f"bun --eval='{program}'", f"bun -p '{program}'",
+                        f"bun --print '{program}'", f"bun --silent -e '{program}'",
+                        f"deno eval '{program}'", f"deno -e '{program}'",
+                        f"deno --eval '{program}'", f"deno eval --ts '{program}'",
+                        f"deno eval --ext=ts '{program}'", f"env bun -e '{program}'",
+                        f"timeout 5 bun -e '{program}'",
+                        # Double quotes: PowerShell and bash both act on a backtick there,
+                        # so the nested program is written without one.
+                        "bash -c \"bun -e 'await run(DROP TABLE users)'\"",
+                        "pwsh -com \"bun -e 'await run(DROP TABLE users)'\"",
+                        "pwsh -Command:\"bun -e 'await run(DROP TABLE users)'\"",
+                        "pwsh /Command \"bun -e 'await run(DROP TABLE users)'\""):
+            for tool in SHELL_TOOLS:
+                with self.subTest(tool=tool, command=command):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+        for command in ("bun -e 'console.log(1)'", "deno eval 'console.log(1)'",
+                        "bun x vitest run", "bun run build", "deno run main.ts"):
+            for tool in SHELL_TOOLS:
+                with self.subTest(pass_cmd=command, tool=tool):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+        # A tool stepped over by bun is still classified as itself.
+        self.assertEqual(self.shell("Bash", "bun x supabase db push --linked").returncode, 2)
+
     def test_harmless_files_and_glue_still_pass(self):
         tool = self.script("tool", "echo hello\n")                         # no suffix, no #!
         notes = self.script("notes", "nothing to see\n")
@@ -489,11 +563,13 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
         payloads = {
             "plain": drop,
             "utf16-b64": base64.b64encode(drop.encode("utf-16-le")).decode("ascii"),
+            "inline-write": "await sql`DROP TABLE users`",
         }
         # -EncodedCommand belongs to PowerShell only (gate.POWERSHELLS); every other
         # program gets the generic payload flags. The bare spelling is the PowerShell
         # tool, which is itself the interpreter.
-        ps_spellings = ["-EncodedCommand", "-enc", "-e", "-en", "-ec", "-encoded", "-encodedc"]
+        ps_spellings = ["-EncodedCommand", "-enc", "-e", "-en", "-ec", "-encoded", "-encodedc",
+                        "/EncodedCommand", "/e", "/ec", "--EncodedCommand", "–e"]
         generic = sorted(gate._COMMAND_FLAGS) + ["--command=X"]
         programs = sorted(gate.full_check_unwraps() - gate.OPAQUE_EXECUTORS)
         self.assertGreaterEqual(len(programs), 15, programs)
@@ -502,10 +578,16 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
         shapes += [(program, flag) for program in sorted(gate.POWERSHELLS) for flag in ps_spellings]
         shapes += [("", flag) for flag in ps_spellings]
         shapes += [("cmd /c powershell -NoProfile", flag) for flag in ps_spellings]
+        shapes += [(runner, flag) for runner, flags in sorted(gate.INLINE_RUNNERS.items())
+                   for flag in flags]
         refused = narrower = 0
         failures = []
         for program, flag in shapes:
                 for kind, payload in payloads.items():
+                    # An inline program is only one for a runner; a shell reads its backticks
+                    # as substitution, which is the separate 07/11 scope decision.
+                    if kind == "inline-write" and program not in gate.INLINE_RUNNERS:
+                        continue
                     if flag == "--command=X":
                         command = f"{program} {shlex.quote('--command=' + payload)}"
                     else:

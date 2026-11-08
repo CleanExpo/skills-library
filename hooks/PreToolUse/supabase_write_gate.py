@@ -490,7 +490,7 @@ OPAQUE_EXECUTORS = frozenset({"eval", "source", ".",
 # Runners whose -e / eval flag executes an inline program. `bun` and `deno` sit in
 # WRAPPERS so that `bun x supabase db push` is stepped over, but that same membership
 # meant `bun -e "await sql\`DROP TABLE users\`"` never reached CODE_INTERPRETERS.
-INLINE_RUNNERS = {"bun": ("-e", "--eval"), "deno": ("eval", "-e")}
+INLINE_RUNNERS = {"bun": ("-e", "--eval", "-p", "--print"), "deno": ("eval", "-e", "--eval")}
 # Runs its last argument as a command on another host; bash_reason reads that argument.
 REMOTE_SHELLS = frozenset({"ssh"})
 # A body that decodes text and then executes it cannot be classified: the string that
@@ -689,6 +689,45 @@ def _cmd_name(token: str) -> str:
     return name
 
 
+def _inline_flag(name: str, word: str) -> bool:
+    flags = INLINE_RUNNERS.get(name, ())
+    return word in flags or (word.startswith("--") and "=" in word and word.split("=", 1)[0] in flags)
+
+
+def _runs_inline_program(name: str, words: list[str]) -> bool:
+    """True when this bun or deno call takes a program as text, after any leading options.
+
+    A first plain word is a subcommand or file (`bun x supabase`, `bun run build`), so the
+    program it names is classified as itself.
+    """
+    for word in words:
+        if _inline_flag(name, word):
+            return True
+        if not word.startswith("-"):
+            return False
+    return False
+
+
+def _inline_programs(name: str, words: list[str]) -> list[str]:
+    """ONE READER of inline bun and deno programs, for both passes (K6, threads on #185).
+
+    Every word after the flag counts, because options may sit before the program
+    (`deno eval --ts '...'`) and a word that is not the program contains no write.
+    """
+    if not _runs_inline_program(name, words):
+        return []
+    for index, word in enumerate(words):
+        if _inline_flag(name, word):
+            attached = [word.split("=", 1)[1]] if word.startswith("--") and "=" in word else []
+            return attached + words[index + 1:]
+    return []
+
+
+def _inline_program_writes(body: str) -> bool:
+    """ONE predicate for both passes: a surface word is not needed to refuse an inline write."""
+    return _foreign_body_writes(body) or bool(SQL_WRITE_STATEMENT.search(body))
+
+
 def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
     """Return (command basename, remaining tokens) for one shell segment.
 
@@ -711,8 +750,7 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
             # that same membership stripped `bun` off `bun -e "<program>"` and left the
             # segment named "-e", which is no known client. Keep the name here so the
             # INLINE_RUNNERS branch below can read the program.
-            flags = INLINE_RUNNERS.get(_cmd_name(head))
-            if flags and len(tokens) > 1 and tokens[1] in flags:
+            if _runs_inline_program(_cmd_name(head), tokens[1:]):
                 break
             tokens = tokens[1:]
             saw_wrapper = True
@@ -754,7 +792,7 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
     if name not in known and name not in DATA_CONSUMERS:
         for index, token in enumerate(tokens):
             base = _cmd_name(token)
-            if base in known:
+            if base in known or _runs_inline_program(base, tokens[index + 1:]):
                 return base, tokens[index + 1:]
     return name, rest
 
@@ -825,6 +863,24 @@ def _inline_sqls(tokens: list[str]) -> list[str]:
 POWERSHELLS = frozenset({"powershell", "pwsh"})
 
 
+_PS_DASHES = "-\u2013\u2014\u2015"
+
+
+def _ps_switch(token: str) -> tuple[str, str | None] | None:
+    """(lower-case switch name, value attached with a colon), or None if not a switch.
+
+    ONE READER of a PowerShell switch (security review threads on #185). PowerShell takes a
+    dash, a typographic dash, a doubled dash or a slash, and `name:value` as one word.
+    """
+    if not token or (token[0] not in _PS_DASHES and token[0] != "/"):
+        return None
+    body = token[1:]
+    if token[0] in _PS_DASHES and body[:1] and body[0] in _PS_DASHES:
+        body = body[1:]
+    name, colon, value = body.partition(":")
+    return name.lower(), (value or None) if colon else None
+
+
 def _is_ps_encoded_flag(token: str) -> bool:
     """True when PowerShell reads this word as -EncodedCommand.
 
@@ -832,8 +888,38 @@ def _is_ps_encoded_flag(token: str) -> bool:
     -ec as aliases, so -e, -en, -enc, -encoded and -encodedc all mean -EncodedCommand.
     Three hand lists of spellings drifted apart (K6 in the grill 18 kind table).
     """
-    word = token.lower()
-    return word == "-ec" or (len(word) >= 2 and "-encodedcommand".startswith(word))
+    switch = _ps_switch(token)
+    return bool(switch and switch[0]) and (
+        switch[0] == "ec" or "encodedcommand".startswith(switch[0]))
+
+
+def _is_ps_text_flag(token: str) -> bool:
+    """True when PowerShell reads this word as -Command or -File, in any spelling."""
+    switch = _ps_switch(token)
+    return bool(switch and switch[0]) and (
+        "command".startswith(switch[0]) or "file".startswith(switch[0]))
+
+
+def _ps_switch_values(words: list[str], wanted) -> list[str]:
+    found: list[str] = []
+    for index, token in enumerate(words):
+        if wanted(token):
+            attached = _ps_switch(token)[1]
+            if attached:
+                found.append(attached)
+            elif index + 1 < len(words):
+                found.append(words[index + 1])
+    return found
+
+
+def _powershell_words(tokens: list[str]) -> tuple[bool, list[str]]:
+    """(is a named PowerShell program, the words PowerShell reads as its own arguments)."""
+    name, rest = _segment_command(tokens)
+    if name in POWERSHELLS:
+        return True, rest
+    if tokens and _is_ps_encoded_flag(tokens[0]):
+        return False, list(tokens)
+    return False, []
 
 
 def _encoded_payloads(tokens: list[str]) -> list[str]:
@@ -848,25 +934,25 @@ def _encoded_payloads(tokens: list[str]) -> list[str]:
     and `grep powershell -e <b64>` were refused because a loose word match stood in for
     program identity (kind K7, data read as a command).
     """
-    name, rest = _segment_command(tokens)
-    if name in POWERSHELLS:
-        words = rest
-    elif tokens and _is_ps_encoded_flag(tokens[0]):
-        words = list(tokens)
-    else:
-        return []
-    found: list[str] = []
-    for index, token in enumerate(words[:-1]):
-        if _is_ps_encoded_flag(token):
-            text = _decode_ps_b64(words[index + 1])
-            if text is not None:
-                found.append(text)
+    named, words = _powershell_words(tokens)
+    found = [text for text in map(_decode_ps_b64, _ps_switch_values(words, _is_ps_encoded_flag))
+             if text is not None]
+    if named:
+        found += _ps_switch_values(words, _is_ps_text_flag)
     return found
+
+
+def _encoded_unreadable(tokens: list[str]) -> bool:
+    """True when PowerShell is given an encoded command this gate cannot decode."""
+    _, words = _powershell_words(tokens)
+    return any(_decode_ps_b64(value) is None
+               for value in _ps_switch_values(words, _is_ps_encoded_flag))
 
 
 def _decode_ps_b64(payload: str) -> str | None:
     try:
-        raw = base64.b64decode(payload, validate=True)
+        # .NET ignores whitespace inside base64; a stricter reader here hid the payload.
+        raw = base64.b64decode("".join(payload.split()), validate=True)
     except Exception:  # noqa: BLE001 — any malformed payload is simply not base64
         return None
     for encoding in ("utf-16-le", "utf-8"):
@@ -874,7 +960,7 @@ def _decode_ps_b64(payload: str) -> str | None:
             text = raw.decode(encoding)
         except UnicodeDecodeError:
             continue
-        if text.isprintable() or "\n" in text:
+        if text.isprintable() or any(ch in text for ch in "\t\r\n"):
             return text
     return None
 
@@ -1146,13 +1232,31 @@ def decodes_then_runs(command: str) -> bool:
     return bool(decodes and (EXECUTES.search(command) or _RUNS_TEXT.search(command)))
 
 
+def _decode_ps_backticks(command: str) -> str:
+    """Remove PowerShell's backtick escape, which a single-quoted string does not have."""
+    out: list[str] = []
+    quote = None
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if char == "`" and quote != "'" and index + 1 < len(command):
+            out.append(command[index + 1])
+            index += 2
+            continue
+        if char in "'\"":
+            quote = None if quote == char else (quote or char)
+        out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _powershell_as_posix(command: str) -> str:
     """A PowerShell command as the POSIX reader below must see it.
 
     The backtick is PowerShell's escape (`ps`ql` runs psql), Invoke-Expression and iex run
     their text the way eval does, and a backslash is a path separator, not an escape.
     """
-    command = re.sub(r"`(.)", r"\1", command, flags=re.S)
+    command = _decode_ps_backticks(command)
     command = re.sub(r"(?<![\w-])(?:Invoke-Expression|iex)(?![\w-])", "eval", command,
                      flags=re.IGNORECASE)
     return command.replace("\\", "\\\\")
@@ -1166,6 +1270,7 @@ class _Segment(NamedTuple):
     rest: list[str]         # its arguments
     files: list[str]        # every word naming an existing local file, resolved at `here`
     payloads: list[str]     # inline (-c, /c, --command=) and PowerShell-encoded payloads
+    unread: bool            # PowerShell was given an encoded command that cannot be decoded
 
 
 def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | None, list[str]]:
@@ -1199,7 +1304,8 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         name, rest = _segment_command(seg_tokens)
         files = [path for path in (_resolve_local_path(t, here) for t in seg_tokens) if path]
         payloads = _inline_sqls(seg_tokens) + _encoded_payloads(seg_tokens)
-        segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads))
+        segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads,
+                                 _encoded_unreadable(seg_tokens)))
     return segments, foreign
 
 
@@ -1225,6 +1331,8 @@ def names_database_surface(command: str, depth: int = 0,
         return True  # the full check refuses what it cannot tokenise; never skip it
     named = 0
     for seg in segments:
+        if seg.unread or any(map(_inline_program_writes, _inline_programs(seg.name, seg.rest))):
+            return True  # the full check refuses both; never skip it
         for path in seg.files:
             named += 1
             if named > _MAX_NAMED_FILES:
@@ -1293,6 +1401,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # for one. No `continue`:
         # the rest of the segment is still classified -- `psql -e -h prod -c DROP`
         # must reach the psql rules below.
+        if seg.unread:
+            return ("PowerShell is given an encoded command this gate cannot decode, so a "
+                    "read cannot be told from a write")
         encoded = _encoded_payloads(seg_tokens)
         if encoded:
             if depth >= 3:
@@ -1362,13 +1473,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                     return f"over ssh: {nested}"
             continue
         if name in INLINE_RUNNERS:
-            flags = INLINE_RUNNERS[name]
-            for index, token in enumerate(tokens):
-                if token in flags and index + 1 < len(tokens):
-                    body = tokens[index + 1]
-                    if _foreign_body_writes(body) or SQL_WRITE_STATEMENT.search(body):
-                        return (f"`{name} {token}` runs an inline program containing a "
-                                "write statement")
+            if any(map(_inline_program_writes, _inline_programs(name, tokens))):
+                return f"`{name}` runs an inline program containing a write statement"
             continue
         if name in SHELL_INTERPRETERS:
             # _encoded_payloads needs the whole segment to know PowerShell runs it.

@@ -30,3 +30,18 @@ A Jev alert level is recorded as sent only when Telegram confirmed delivery; two
 ## Review supersede sweep
 
 Each exact-SHA review round adds a card (claimed by worktree `rv-<stream>-<sha>`) and parks it in `review`; nobody closed the older rounds, so on 01/11/2026 19 of 76 `review` cards were stale evidence. `scripts/review_supersede.py` (dry run by default, `--apply` to write through `jobs_lock`) closes every older `review` card in a stream as `done` with `superseded_by` naming the newest round and the reason in `supersede_note` (an existing `closed_note` is never overwritten). Rounds are ranked only by `created` (`updated` is a mutable edit time and once closed the live round). A stream with a missing, unparseable or naive `created`, a tie for newest or a duplicate card id is left alone, as are single rounds and cards with no `rv-` stream. Tests: `python3 tests/test_review_supersede.py`.
+
+
+<!-- SOP: seek-latest-before-task -->
+## Knowledge publish loop (SOP `seek-latest-before-task`)
+
+The brain-1 ingest -> index -> git publish -> SQL/corpus loop is hard-coded in the vault, not in
+a watcher: `2nd Brain/_system/post_ingest.py` in CleanExpo/brain-1, triggered by the vault's
+`post-commit` hook (installed by `2nd Brain/_system/install-post-ingest-hook.sh`; where a global
+`core.hooksPath` is set it also adds a chain stub there, like the managed `pre-push`). Each run
+writes `~/.local/state/brain1-post-ingest/status.json` with the same three-state discipline as
+these watchers (PASS / FAIL / UNAVAILABLE, plus BLOCKED for a merge conflict); an UNAVAILABLE
+corpus sync is never reported as synced. `live_claude_drift.py` covers the skills side: it
+already alarms when the live `~/.claude` falls behind `origin/main`, which is the seek step of the
+same SOP. Orchestrator v1 stays read-only and is not a writer for this loop.
+<!-- /SOP: seek-latest-before-task -->

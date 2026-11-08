@@ -1634,17 +1634,20 @@ def refresh_browser_copy(ctx: Ctx, job_env: dict) -> str | None:
     go first. A failure here is reported, never swallowed."""
     old = getattr(ctx, "browser_copy", None)
     drop_copy(old)
+    # Forget the dropped copy before re-copying: clone_browsers may raise Unrunnable
+    # (exec root under /Volumes, space floor), and the job must not keep naming it.
+    ctx.browser_copy = None
+    ours = job_env.get("PLAYWRIGHT_BROWSERS_PATH") in (None, old)
+    if ours:
+        job_env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
     browsers = playwright_browsers(dict(os.environ), Path.home(), sys.platform)
     home = getattr(ctx, "job_home", None)
     ctx.browser_copy = clone_browsers(browsers, home, sys.platform) if browsers and home else None
-    if job_env.get("PLAYWRIGHT_BROWSERS_PATH") in (None, old):
-        if ctx.browser_copy:
-            job_env["PLAYWRIGHT_BROWSERS_PATH"] = ctx.browser_copy
-        else:
-            job_env.pop("PLAYWRIGHT_BROWSERS_PATH", None)
+    if ours and ctx.browser_copy:
+        job_env["PLAYWRIGHT_BROWSERS_PATH"] = ctx.browser_copy
     if browsers and home and not ctx.browser_copy:
-        return ("environment: re-copying the Playwright browsers into the job HOME failed "
-                "after the install, so the job has no browser")
+        return ("environment: re-copying the Playwright browsers into the job's browser "
+                "dir failed after the install, so the job has no browser")
     return None
 
 

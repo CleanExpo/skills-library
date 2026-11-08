@@ -47,6 +47,9 @@ it names, names a database surface: a PostgreSQL client, the supabase CLI or a m
 tool, a `*.supabase.*` or `api.supabase.com` host, a postgres URL, or a database driver.
 The early pass uses the same payload decoders as the full check (PowerShell
 `-EncodedCommand` / `-enc` UTF-16LE, and an inline program that decodes then executes).
+If a named script cannot be read (oversize, IO, or nested deeper than this gate
+reads), the command is blocked rather than permitted; the full check resolves
+relative scripts from the last `cd` / `Set-Location`, same as the early pass.
 Such a command gets the full fail-closed check. Any other command passes through to Claude
 Code's own permission system and the auto-mode classifier. Before this, 269 of 573 logged
 blocks were "cannot read the command" on commands with no database in them, while the

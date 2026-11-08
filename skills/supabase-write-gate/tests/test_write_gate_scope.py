@@ -208,6 +208,47 @@ class ReviewBypassesStayClosed(GateCase):
                 result = self.shell(tool, command)
                 self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
 
+    def test_unreadability_is_not_a_pass(self):
+        """Security review of 59ad0e9: three fail-open paths, one kind.
+
+        If this gate cannot see the script that will run, it must not permit.
+        The early pass already treated an oversize file as a surface, then
+        bash_reason read None and continued. cd bases were collected for the
+        early pass and dropped for the full check. Depth 3 returned False.
+        """
+        drop = 'psql -h 10.1.2.3 -c "DROP TABLE users"\n'
+        py_drop = ("import psycopg2\nc = psycopg2.connect(host='10.1.2.3')\n"
+                   "c.cursor().execute('DELETE FROM users')\n")
+        padding = "# padding\n" * 110_000
+        # Distinct names from the cwd decoys below: the decoys must not overwrite
+        # the oversize files the first three cases invoke by absolute path.
+        big_py = self.script("big_migrate.py", "#!/usr/bin/env python3\n" + padding + py_drop)
+        big_ps1 = self.script("deploy.ps1", padding + "supabase db push --linked\n")
+        big_direct = self.script("deploy.sh", "#!/bin/bash\n" + padding + drop)
+        sub = self.dir / "sub"
+        sub.mkdir()
+        (sub / "migrate.py").write_text(py_drop, encoding="utf-8")
+        (sub / "write.sh").write_text("#!/bin/bash\n" + drop, encoding="utf-8")
+        (self.dir / "migrate.py").write_text("print('cwd decoy')\n", encoding="utf-8")
+        (self.dir / "write.sh").write_text("#!/bin/bash\necho hello\n", encoding="utf-8")
+        d = self.script("d.sh", "#!/bin/bash\n" + drop)
+        c = self.script("c.sh", f"#!/bin/bash\nbash {d.as_posix()}\n")
+        b = self.script("b.sh", f"#!/bin/bash\nbash {c.as_posix()}\n")
+        a = self.script("a.sh", f"#!/bin/bash\nbash {b.as_posix()}\n")
+        cases = [
+            ("Bash", f"python {big_py.as_posix()}"),
+            ("Bash", f"pwsh -File {big_ps1.as_posix()}"),
+            ("Bash", big_direct.as_posix()),
+            ("Bash", f"cd {sub.as_posix()} && python migrate.py"),
+            ("Bash", f"cd {sub.as_posix()} && ./write.sh"),
+            ("PowerShell", f"Set-Location {sub.as_posix()}; python migrate.py"),
+            ("Bash", f"bash {a.as_posix()}"),
+        ]
+        for tool, command in cases:
+            with self.subTest(tool=tool, command=command):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}\n{result.stderr}")
+
     def test_harmless_files_and_glue_still_pass(self):
         tool = self.script("tool", "echo hello\n")                         # no suffix, no #!
         notes = self.script("notes", "nothing to see\n")

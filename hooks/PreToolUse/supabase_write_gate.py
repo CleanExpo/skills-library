@@ -490,6 +490,8 @@ OPAQUE_EXECUTORS = frozenset({"eval", "source", ".",
 # WRAPPERS so that `bun x supabase db push` is stepped over, but that same membership
 # meant `bun -e "await sql\`DROP TABLE users\`"` never reached CODE_INTERPRETERS.
 INLINE_RUNNERS = {"bun": ("-e", "--eval"), "deno": ("eval", "-e")}
+# Runs its last argument as a command on another host; bash_reason reads that argument.
+REMOTE_SHELLS = frozenset({"ssh"})
 # A body that decodes text and then executes it cannot be classified: the string that
 # would be matched does not exist until run time.
 DECODE_THEN_EXECUTE = re.compile(
@@ -577,6 +579,19 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1[^\n]*\n(.*?)^\s*\2\s*$",
 SHELL_INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "ksh",
                                 "powershell", "pwsh", "cmd"})
 CODE_INTERPRETERS = frozenset({"python", "python3", "node", "ruby", "perl", "php"})
+
+
+def full_check_unwraps() -> frozenset[str]:
+    """Every program whose argument bash_reason reads as another command or program.
+
+    The early pass (names_database_surface) must never skip a payload one of these
+    carries. The parity test builds its cases FROM this set, so a program added to
+    any of these tables is tested against the early pass without a second list.
+    """
+    return (OPAQUE_EXECUTORS | SHELL_INTERPRETERS | CODE_INTERPRETERS
+            | frozenset(INLINE_RUNNERS) | REMOTE_SHELLS)
+
+
 # Commands that consume a heredoc as DATA and will not execute it.
 DATA_CONSUMERS = frozenset({"cat", "tee", "git", "mail", "sendmail", "base64", "gzip",
                             "wc", "head", "tail", "sort", "uniq", "grep", "jq", "less",
@@ -789,21 +804,45 @@ def _inline_sqls(tokens: list[str]) -> list[str]:
     """
     found: list[str] = []
     for index, token in enumerate(tokens):
-        if (token.lower() in _COMMAND_FLAGS or _BUNDLED_C.match(token)) \
-                and index + 1 < len(tokens):
+        has_payload = index + 1 < len(tokens)
+        if (token.lower() in _COMMAND_FLAGS or _BUNDLED_C.match(token)) and has_payload:
             payload = tokens[index + 1]
-            if token.lower() in ("-encodedcommand", "-enc", "-e"):
+            if _is_ps_encoded_flag(token):
                 # PowerShell's -EncodedCommand carries the command as UTF-16LE base64.
-                # This flag already matched _BUNDLED_C, so the payload WAS extracted and
-                # recursed on — it is just base64, so no matcher could ever fire and
-                # every write spelled this way was permitted. Decode it back into a
-                # command first. An undecodable payload is left as-is; it then reads as
-                # an unrecognised blob rather than as a clean command.
+                # Base64 matches no rule, so decode it back into a command first. An
+                # undecodable payload is left as-is; it then reads as an unrecognised
+                # blob rather than as a clean command.
                 payload = _decode_ps_b64(payload) or payload
             found.append(payload)
+        elif _is_ps_encoded_flag(token) and has_payload:
+            # -e, -en, -encoded: no c in the flag, so _BUNDLED_C never matched them.
+            # Taken only when the next word decodes: `psql -e` (echo queries) and
+            # `perl -e` share the spelling, and their next word is not base64.
+            decoded = _decode_ps_b64(tokens[index + 1])
+            if decoded is not None:
+                found.append(decoded)
         elif token.startswith("--command="):
             found.append(token.split("=", 1)[1])
     return found
+
+
+def _is_ps_encoded_flag(token: str) -> bool:
+    """True when PowerShell reads this word as -EncodedCommand.
+
+    ONE OWNER for that spelling. PowerShell accepts any unambiguous prefix of a
+    parameter name and documents -e and -ec as aliases, so -e, -en, -enc, -encoded
+    and -encodedc all mean -EncodedCommand. Three hand lists of spellings drifted
+    apart (K6 in the grill 18 kind table): each new list missed a prefix.
+    """
+    word = token.lower()
+    return word == "-ec" or (len(word) >= 2 and "-encodedcommand".startswith(word))
+
+
+def _encoded_payloads(tokens: list[str]) -> list[str]:
+    """Decoded text of every -EncodedCommand payload in these words."""
+    return [text for index, token in enumerate(tokens[:-1])
+            if _is_ps_encoded_flag(token)
+            and (text := _decode_ps_b64(tokens[index + 1])) is not None]
 
 
 def _decode_ps_b64(payload: str) -> str | None:
@@ -1177,17 +1216,20 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                     "Management API")
         name, tokens = _segment_command(seg_tokens)
         # The PowerShell *tool* can send `-EncodedCommand <b64>` with no `powershell`
-        # word: the tool already is the interpreter. bash_reason otherwise never
-        # reaches _inline_sqls, which is the decoder (security review of bb6ec299).
-        if any(t.lower() in ("-encodedcommand", "-enc") for t in seg_tokens):
+        # word: the tool already is the interpreter, so no branch below would read
+        # the payload (security review of bb6ec299). Only DECODED payloads count, so
+        # `psql -e` (echo) and `grep -e` are not mistaken for one. No `continue`:
+        # the rest of the segment is still classified -- `psql -e -h prod -c DROP`
+        # must reach the psql rules below.
+        encoded = _encoded_payloads(seg_tokens)
+        if encoded:
             if depth >= 3:
                 return ("nested deeper than this gate reads, so a write inside "
                         "an encoded payload cannot be classified")
-            for payload in _inline_sqls(seg_tokens):
+            for payload in encoded:
                 nested = bash_reason(payload, depth + 1, here)
                 if nested:
                     return nested
-            continue
         if not name:
             continue
         if name in READ_CLIENTS:
@@ -1234,7 +1276,7 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
             # `CMD='psql ... DROP ...'; eval "$CMD"` — the string this gate would have to
             # read is built at run time and does not exist yet at decision time.
             return (f"`{name}` runs text this gate cannot read before it executes")
-        if name == "ssh":
+        if name in REMOTE_SHELLS:
             # The command runs on another host, but the payload IS readable: it is the
             # last argument. Classify it rather than shrug -- `ssh box 'psql ... DROP'`
             # reaches the same database this gate is protecting.

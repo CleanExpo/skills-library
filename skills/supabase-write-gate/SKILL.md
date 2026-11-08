@@ -46,7 +46,11 @@ Since grill 18 (07/11/2026) the gate checks a shell command only when it, or a s
 it names, names a database surface: a PostgreSQL client, the supabase CLI or a migration
 tool, a `*.supabase.*` or `api.supabase.com` host, a postgres URL, or a database driver.
 The early pass uses the same payload decoders as the full check (PowerShell
-`-EncodedCommand` / `-enc` UTF-16LE, and an inline program that decodes then executes).
+`-EncodedCommand` UTF-16LE in every spelling PowerShell accepts: `-e`, `-ec`, and any
+prefix such as `-en` or `-encoded`, all owned by `_is_ps_encoded_flag`; and an inline
+program that decodes then executes). A parity test takes every program the full check
+unwraps from `full_check_unwraps()` and fails if the early pass ever skips a payload the
+full check refuses.
 If a named script cannot be read (oversize, IO, or nested deeper than this gate
 reads), the command is blocked rather than permitted; the full check resolves
 relative scripts from the last `cd` / `Set-Location`, same as the early pass.

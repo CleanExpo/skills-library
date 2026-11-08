@@ -249,6 +249,36 @@ class ReviewBypassesStayClosed(GateCase):
                 result = self.shell(tool, command)
                 self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}\n{result.stderr}")
 
+    def test_every_encoded_command_spelling(self):
+        """PowerShell takes any unique prefix of -EncodedCommand, and -e / -ec as aliases.
+
+        Cursor review of b92001c2: `powershell -e <b64>` and `-en` were refused on main
+        (an unreadable shell input) but passed here, because the early pass decoded only
+        -EncodedCommand / -enc. -ec, -encoded and -encodedc reached neither decoder. One
+        owner (_is_ps_encoded_flag) now names the flag for both passes.
+        """
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        encoded = base64.b64encode(drop.encode("utf-16-le")).decode("ascii")
+        hello = base64.b64encode("Get-Date".encode("utf-16-le")).decode("ascii")
+        flags = ("-EncodedCommand", "-encodedcommand", "-enc", "-e", "-E", "-en", "-ec",
+                 "-encoded", "-encodedc", "-EncodedC")
+        for flag in flags:
+            for tool, command in (("Bash", f"powershell -NoProfile {flag} {encoded}"),
+                                  ("Bash", f"pwsh {flag} {encoded}"),
+                                  ("PowerShell", f"powershell {flag} {encoded}"),
+                                  ("PowerShell", f"{flag} {encoded}")):
+                with self.subTest(tool=tool, command=command[:60]):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}")
+            for tool, command in (("Bash", f"pwsh {flag} {hello}"),
+                                  ("PowerShell", f"{flag} {hello}")):
+                with self.subTest(pass_cmd=command[:60], tool=tool):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+        # psql's own -e (echo queries) is not an encoded command and shields nothing.
+        result = self.shell("Bash", f'psql -e -h {REMOTE} -c "DROP TABLE users"')
+        self.assertEqual(result.returncode, 2, result.stderr)
+
     def test_harmless_files_and_glue_still_pass(self):
         tool = self.script("tool", "echo hello\n")                         # no suffix, no #!
         notes = self.script("notes", "nothing to see\n")
@@ -260,6 +290,61 @@ class ReviewBypassesStayClosed(GateCase):
             with self.subTest(tool=tool_name, command=command):
                 result = self.shell(tool_name, command)
                 self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+
+
+def _load_gate():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("supabase_write_gate_under_test", GATE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
+    """K6 parity: the early pass may never let a payload skip a full check that refuses it.
+
+    Three K6 hits (encoded payloads, cd bases and unreadable scripts, -e / -en) were each a
+    payload one pass read and the other did not. Programs come from the full check's own
+    table (full_check_unwraps) and flags from the decoders' own tables, so a program or a
+    spelling added to the full check is tested here without editing this file.
+    OPAQUE_EXECUTORS (eval, source, at) are left out on purpose: they refuse without reading
+    anything, which is the named limit "a database reached with no surface named".
+    """
+
+    def test_no_payload_the_full_check_refuses_skips_it(self):
+        import shlex
+        gate = _load_gate()
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        payloads = {
+            "plain": drop,
+            "utf16-b64": base64.b64encode(drop.encode("utf-16-le")).decode("ascii"),
+        }
+        spellings = sorted(gate._COMMAND_FLAGS) + ["-EncodedCommand", "-enc", "-e", "-en", "-ec",
+                                                   "-encoded", "-encodedc", "--command=X"]
+        programs = sorted(gate.full_check_unwraps() - gate.OPAQUE_EXECUTORS)
+        self.assertGreaterEqual(len(programs), 15, programs)
+        refused = narrower = 0
+        failures = []
+        for program in programs:
+            for flag in spellings:
+                for kind, payload in payloads.items():
+                    if flag == "--command=X":
+                        command = f"{program} {shlex.quote('--command=' + payload)}"
+                    else:
+                        command = f"{program} {flag} {shlex.quote(payload)}"
+                    if program == "ssh":
+                        command = f"ssh -o BatchMode=yes box {shlex.quote(payload)}"
+                    for seen in (command, gate._powershell_as_posix(command)):
+                        if gate.bash_reason(seen) is None:
+                            continue
+                        refused += 1
+                        if not (gate.names_database_surface(command)
+                                or gate.names_database_surface(seen)):
+                            narrower += 1
+                            failures.append(f"{kind}: {seen}")
+        self.assertGreater(refused, 100, "the corpus no longer exercises the full check")
+        self.assertEqual(narrower, 0, "early pass narrower than the full check:\n"
+                         + "\n".join(failures[:20]))
 
 
 class NonDatabaseCommandsPass(GateCase):

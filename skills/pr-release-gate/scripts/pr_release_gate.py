@@ -478,15 +478,30 @@ def _targets_inert(reduced: str) -> bool:
     return True
 
 
+def _path_has_relative() -> bool:
+    return any(not entry or not os.path.isabs(entry)
+               for entry in os.environ.get("PATH", "").split(os.pathsep))
+
+
 def _safe_surroundings(reduced: str) -> bool:
     if not _targets_inert(reduced):
         return False
+    # Only what runs BEFORE the heredoc command can change what `cat` or `tee` resolves to
+    # (`hash -p`, review of 34a601ae; `printf -v PATH`, Codex review of 41950d70). Rather than
+    # list such commands, nothing but literal assignments and cd/pushd may run before it; the
+    # allow-list below applies only to commands after it.
+    heredoc_seen = False
     for segment in RAW_SEGMENT_SPLIT.split(reduced):
         words = _quoted_words(segment)
         while words and (m := _LITERAL_ASSIGNMENT.fullmatch(words[0])):
             if "PATH" in m["n"].upper() or m["n"] in ("BASH_ENV", "ENV"):
                 return False
             words = words[1:]
+        if _HEREDOC_OP.search(segment):
+            heredoc_seen = True
+        elif not heredoc_seen and words and (
+                re.sub(r"['\"\\]", "", words[0]) not in ("cd", "pushd") or _path_has_relative()):
+            return False  # with `.` or an empty entry on PATH, a cd changes what cat resolves to
         if not words:
             continue
         name = re.sub(r"['\"\\]", "", words[0])

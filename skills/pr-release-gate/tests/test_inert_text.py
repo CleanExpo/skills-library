@@ -168,6 +168,12 @@ MUST_BLOCK = [
     ("tee package.json <<'EOF'\n{\"scripts\": {\"test\": \"git push origin main\"}}\nEOF", None),
     ("cat > .envrc <<'EOF'\ngit push origin main\nEOF", None),
     ("cat > note <<'EOF'\ngit push origin main\nEOF", None),
+    # Codex review of 41950d70 (P1): `printf -v PATH` rebinds cat before the heredoc runs. Same
+    # kind as hash -p (34a601ae review). Class fix: BEFORE the heredoc command only literal
+    # assignments and cd/pushd may run; the allow-list applies only to commands after it.
+    ("printf -v PATH '%s' /tmp/fakebin; cat > note.md <<'EOF'\ngit push\nEOF", None),
+    ("printf -v PATH '%s' /tmp/fakebin\ncat > note.md <<'EOF'\ngit push\nEOF", None),
+    ("echo hi; cat > note.md <<'EOF'\ngit push\nEOF", None),
     # the same kind on main before this change: a release word the shell assembles inside a
     # substitution or from a variable. Each body is now decided like a top-level command.
     ("echo \"$(g\\it push origin main)\"", "substitution hides a release"),
@@ -300,6 +306,22 @@ class InertTextHook(unittest.TestCase):
                 with self.subTest(allowed=command.split(chr(10))[0]):
                     result = run(command)
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_cd_before_a_heredoc_with_a_relative_path_entry_is_not_data(self):
+        """With `.` on PATH, a cd before the heredoc changes what `cat` resolves to."""
+        command = "cd /tmp && tee -a notes.md <<'EOF'\ngit push origin main\nEOF"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
+        with tempfile.TemporaryDirectory() as cwd:
+            payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
+                       "tool_input": {"command": command}}
+
+            def run(path):
+                return subprocess.run([sys.executable, str(HOOK), "hook"],
+                                      input=json.dumps(payload), capture_output=True, text=True,
+                                      cwd=cwd, env=dict(env, PATH=path), timeout=60)
+            self.assertEqual(run("." + os.pathsep + env.get("PATH", "")).returncode, 2)
+            self.assertEqual(run(env.get("PATH", "")).returncode, 0)  # positive control
 
     def test_known_over_blocks_stay_refused(self):
         for command in KNOWN_STILL_REFUSED:

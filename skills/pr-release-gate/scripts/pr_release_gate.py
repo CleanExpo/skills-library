@@ -370,7 +370,44 @@ _LITERAL_ASSIGNMENT = re.compile(
     r"""(?P<n>[A-Za-z_]\w*)=(?:'[^']*'|"(?:[^"\\`$]|\\.)*"|[^\s;&|<>()`$'"]*)""")
 
 
+# A DATA HEREDOC MUST LAND IN A FILE GIT CANNOT RUN (Codex review of 3d796c71, P1). The .git
+# check above read the target as written, so `G=.git/hooks/pre-commit; cat > "$G"`, `cd .git/hooks
+# && cat > pre-commit`, a later `mv n .git/hooks/pre-commit` and a hook file under a custom
+# core.hooksPath all wrote a push into a hook. One rule for the kind, over EVERY word left around
+# the heredoc once the bodies are gone: after literal assignments on the same command are
+# expanded, the word is literal (no `$` except $HOME), names nothing under .git, and its file
+# name is not a git hook. Over-blocking a note that mentions a hook name is the accepted cost.
+_GIT_HOOK_NAMES = frozenset({
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+    "prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout",
+    "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive",
+    "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite",
+    "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+    "p4-post-changelist", "p4-pre-submit", "post-index-change"})
+_SAFE_VARIABLE = re.compile(r"\$(?:HOME\b|\{HOME\})")
+
+
+def _targets_inert(reduced: str) -> bool:
+    values: dict[str, str] = {}
+    for segment in RAW_SEGMENT_SPLIT.split(reduced):
+        for word in _quoted_words(segment):
+            m = _LITERAL_ASSIGNMENT.fullmatch(word)
+            if m:
+                values[m["n"]] = re.sub(r"^['\"]|['\"]$", "", word.split("=", 1)[1])
+                continue
+            for name, value in values.items():
+                word = re.sub(r"\$(?:\{" + name + r"\}|" + name + r"\b)", lambda _m: value, word)
+            if "$" in _SAFE_VARIABLE.sub("", word) or "`" in word:
+                return False
+            plain = re.sub(r"['\"\\]", "", word)
+            if _GIT_DIR_PATH.search(plain) or re.split(r"[\\/]", plain)[-1] in _GIT_HOOK_NAMES:
+                return False
+    return True
+
+
 def _safe_surroundings(reduced: str) -> bool:
+    if not _targets_inert(reduced):
+        return False
     for segment in RAW_SEGMENT_SPLIT.split(reduced):
         words = _quoted_words(segment)
         while words and (m := _LITERAL_ASSIGNMENT.fullmatch(words[0])):

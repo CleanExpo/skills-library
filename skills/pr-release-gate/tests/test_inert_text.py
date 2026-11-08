@@ -138,6 +138,16 @@ MUST_BLOCK = [
     ("cat <<'EOF' \\\n| bash\ngit push origin main\nEOF", None),
     ("hash -p /usr/bin/bash cat\ncat <<'EOF'\ngit push origin main\nEOF", None),
     ("tee .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    # Codex review of 3d796c71 (P1): the body lands in a file git can run, reached by a name
+    # the target check did not read. One rule covers the kind: every word around the heredoc
+    # is literal (only $HOME), names nothing under .git and no git hook file.
+    ("G=.git/hooks/pre-commit; cat > \"$G\" <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF\n"
+     "git commit -am trial", None),
+    ("cat > \"$D/pre-commit\" <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    ("cd .git/hooks && cat > pre-commit <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    ("cd .git && tee hooks/x <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
+    ("cat > n <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF\nmv n .git/hooks/pre-commit", None),
+    ("cat > githooks/pre-push <<'EOF'\n#!/bin/sh\ngit push origin main\nEOF", None),
     # the same kind on main before this change: a release word the shell assembles inside a
     # substitution or from a variable. Each body is now decided like a top-level command.
     ("echo \"$(g\\it push origin main)\"", "substitution hides a release"),

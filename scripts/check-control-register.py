@@ -27,6 +27,7 @@ Exit codes: 0 ok; 1 a finding (each printed).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -49,6 +50,21 @@ def hook_files(root: Path) -> list[str]:
             continue
         out.append(rel)
     return sorted(out)
+
+
+sys.path.insert(0, str(ROOT / "hooks" / "lib"))
+from block_log import program_of  # noqa: E402  (one rule for a safe program name)
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9._+-]{1,64}")
+
+
+def _safe_label(cmd: str, words: set[str]) -> str:
+    """How an unregistered host command is named in a report: no argument text (Codex review of
+    dcaa6fa5: the last 120 characters carried a hook's --token value into CI output). The same
+    rule as hooks/lib/block_log.py: the program's file name, the hook file names in the command
+    (a hook suffix and plain characters only), and a digest so two reports can be compared."""
+    scripts = sorted(w for w in words if Path(w).suffix in SUFFIXES and _PLAIN_NAME.fullmatch(w))
+    digest = hashlib.sha256(cmd.encode("utf-8", "replace")).hexdigest()[:12]
+    return f"program={program_of(cmd)} files={','.join(scripts) or '-'} sha256={digest}"
 
 
 def check(root: Path, settings: Path | None = None) -> list[str]:
@@ -98,7 +114,8 @@ def check(root: Path, settings: Path | None = None) -> list[str]:
                     # path part. A path with spaces still ends in the hook's own file name.
                     words = {re.split(r"[\\/]", w)[-1] for w in re.split(r"[\s\"']+", cmd) if w}
                     if not any(n and n in words for n in names):
-                        problems.append(f"{settings}: {event} runs a program with no row: {cmd[-120:]}")
+                        problems.append(f"{settings}: {event} runs a program with no row: "
+                                        f"{_safe_label(cmd, words)}")
     return problems
 
 

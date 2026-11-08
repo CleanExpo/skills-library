@@ -80,6 +80,21 @@ class RegisterCheck(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("not_a_real_supabase_write_gate.py", found[0])
 
+    def test_a_reported_host_command_prints_no_argument_text(self):
+        """Codex review of dcaa6fa5 (P1): the report printed the command's last 120 characters,
+        so a credential passed as a hook argument reached CI output. Same rule as the block log
+        (hooks/lib/block_log.py): file names of the hook and a digest, never argument text."""
+        settings = self.root / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command",
+             "command": "python3 /tmp/unregistered_hook.py --token PLACEHOLDER_NOT_A_SECRET"}]}]}}),
+            encoding="utf-8")
+        found = ccr.check(self.root, settings)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("unregistered_hook.py", found[0])
+        self.assertNotIn("PLACEHOLDER_NOT_A_SECRET", found[0])
+        self.assertNotIn("--token", found[0])
+
 
 if __name__ == "__main__":
     unittest.main()

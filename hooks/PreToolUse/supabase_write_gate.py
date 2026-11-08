@@ -1034,6 +1034,9 @@ def _read_script(path: str) -> str | None:
 # shell runs. So the surface test reads the command as the shell will run it, a file it
 # cannot read counts as a possible database, and PowerShell is translated once, by
 # _powershell_as_posix, for both this pass and the full check.
+# Security review of bb6ec299: the pass also has to run the payload decoders the full
+# check already has (-EncodedCommand UTF-16LE, decode-then-execute inline programs).
+# Opaque wrappers with no decoder (`eval "$(cat …)"`) stay a non-database pass.
 _SHELL_GLUE = re.compile(r"[\"'\\`]|\$\(\s*\)")
 _CD_TARGET = re.compile(r"(?:^|[;&|\n]\s*)(?:cd|pushd|Set-Location|sl)\s+(?:-\w+\s+)?"
                         r"(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", re.IGNORECASE)
@@ -1056,6 +1059,11 @@ def names_database_surface(command: str, depth: int = 0) -> bool:
     """True when this command, or a file it names, names (or may name) a database surface."""
     if DB_SURFACE.search(command) or DB_SURFACE.search(_SHELL_GLUE.sub("", command)):
         return True
+    # bash_reason already refuses an inline program that decodes text and then
+    # executes it. A wrong "no" here skips that check, so the same shape must
+    # count as a surface (security review of bb6ec299).
+    if DECODE_THEN_EXECUTE.search(command) and EXECUTES.search(command):
+        return True
     if depth >= 3:
         return False
     bases = tuple(m.group(1).strip("\"'") for m in _CD_TARGET.finditer(command))
@@ -1074,6 +1082,14 @@ def names_database_surface(command: str, depth: int = 0) -> bool:
         body = _read_script(path)
         if body is None or names_database_surface(body, depth + 1):
             return True
+    # Same payloads bash_reason inspects: -c / --command= / -EncodedCommand (decoded
+    # UTF-16LE). One owner: _inline_sqls. Recursing on the decoded body is what closes
+    # a write that names no client in the outer command.
+    if _tokenisable(command):
+        for segment in _shell_segments(command):
+            for payload in _inline_sqls(segment):
+                if names_database_surface(payload, depth + 1):
+                    return True
     return False
 
 
@@ -1124,6 +1140,15 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
             return ("an HTTP call changes a Supabase project through the "
                     "Management API")
         name, tokens = _segment_command(seg_tokens)
+        # The PowerShell *tool* can send `-EncodedCommand <b64>` with no `powershell`
+        # word: the tool already is the interpreter. bash_reason otherwise never
+        # reaches _inline_sqls, which is the decoder (security review of bb6ec299).
+        if any(t.lower() in ("-encodedcommand", "-enc") for t in seg_tokens) and depth < 3:
+            for payload in _inline_sqls(seg_tokens):
+                nested = bash_reason(payload, depth + 1)
+                if nested:
+                    return nested
+            continue
         if not name:
             continue
         if name in READ_CLIENTS:

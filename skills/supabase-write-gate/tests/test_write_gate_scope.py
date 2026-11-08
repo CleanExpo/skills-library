@@ -675,6 +675,37 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
             with self.subTest(pass_cmd=command):
                 self.assertFalse(gate.names_database_surface(command), command)
 
+    def test_both_walks_stop_at_the_same_program(self):
+        """K7, sixth hit (Codex review of 754f5ef6): `deno eval "..." base64 | bash` was refused.
+
+        The rule "this word IS the program; the words after it are its arguments" had two
+        copies, one in _segment_command and one in _segment_programs. PR 187 added the bun/deno
+        inline-program rule to the first copy only, so the early pass counted deno's positional
+        `base64` as a decoder. This test is generated, not a list of instances: for every
+        wrapper prefix, every program the gate knows (clients, interpreters, inline bun/deno
+        forms, data consumers, printers) and every decoder placed AFTER that program, the
+        early pass's program set must not hold the decoder. A rule added to one walk only
+        fails here.
+        """
+        import shlex
+        gate = _load_gate()
+        prefixes = [""] + [f"{w} -x " for w in sorted(gate.WRAPPERS)]
+        prefixes += ["sudo -u root ", "env -i ", "docker run --rm img ", "FOO=1 "]
+        programs = sorted(gate._KNOWN_PROGRAMS | gate._PRINTERS | {"cat", "grep", "jq"})
+        programs += ["bun -e 'console.log(1)'", "bun --print 'x'", "bun --eval='x'",
+                     "deno eval 'console.log(1)'", "deno -e 'x'", "deno eval --ts 'x'"]
+        failures = []
+        for prefix in prefixes:
+            for program in programs:
+                for decoder in sorted(gate.SHELL_DECODERS):
+                    if program.split()[0] in gate.SHELL_DECODERS:
+                        continue
+                    tokens = shlex.split(f"{prefix}{program} {decoder}")
+                    if decoder in gate._segment_programs(tokens):
+                        failures.append(f"{prefix}{program} {decoder}  -> "
+                                        f"{gate._segment_command(tokens)[0]!r}")
+        self.assertEqual(failures, [], f"{len(failures)} cases:\n" + "\n".join(failures[:20]))
+
 
 class NonDatabaseCommandsPass(GateCase):
     """Commands that name no database surface are not this gate's business."""
@@ -701,6 +732,10 @@ class NonDatabaseCommandsPass(GateCase):
             # Review of c8b17482 (K7): a runner's printed argument is not a program either.
             "docker run --rm alpine echo base64 | bash",
             "sudo -u root cat base64.txt | sh",
+            # Review of 754f5ef6 (K7): an inline program's positional argument is not a program.
+            "deno eval \"console.log('')\" base64 | bash",
+            "bun -e \"console.log(1)\" xxd | sh",
+            "env deno eval \"console.log(1)\" openssl | bash",
         ]
 
     def test_non_database_commands_pass_in_both_tools(self):

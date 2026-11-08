@@ -741,10 +741,10 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
         return "", []
     name = _cmd_name(tokens[0])
     rest = tokens[1:]
-    if _rescans(name):
+    if _rescans(name, rest):
         for index, token in enumerate(tokens):
             base = _cmd_name(token)
-            if base in _KNOWN_PROGRAMS or _runs_inline_program(base, tokens[index + 1:]):
+            if _is_the_program(base, tokens[index + 1:]):
                 return base, tokens[index + 1:]
     return name, rest
 
@@ -766,10 +766,10 @@ def _segment_programs(tokens: list[str]) -> frozenset[str]:
     """
     tokens = _strip_wrappers(tokens)
     programs: set[str] = set()
-    for token in tokens:
+    for index, token in enumerate(tokens):
         name = _cmd_name(token)
         programs.add(name)
-        if not _rescans(name) or name in _PRINTERS:
+        if not _rescans(name, tokens[index + 1:]) or name in _PRINTERS:
             break
     return frozenset(programs)
 
@@ -815,7 +815,20 @@ _KNOWN_PROGRAMS = SQL_CLIENTS | READ_CLIENTS | SHELL_INTERPRETERS | CODE_INTERPR
     | frozenset(CLI_READ_SUBCOMMANDS)
 
 
-def _rescans(name: str) -> bool:
+def _is_the_program(name: str, rest: list[str]) -> bool:
+    """THE one rule for "this word is the program; the words after it are its arguments".
+
+    _segment_command (the full check's one name) and _segment_programs (the early pass's
+    program set) both reach it, only through here and _rescans. It had two copies before:
+    PR 187 added the bun/deno inline-program rule to _segment_command's copy only, and the
+    early pass then counted deno's positional `base64` as a decoder (Codex review of
+    754f5ef6, K7). A new rule for what counts as the program belongs here and nowhere else;
+    test_both_walks_stop_at_the_same_program fails if the two walks disagree.
+    """
+    return name in _KNOWN_PROGRAMS or _runs_inline_program(name, rest)
+
+
+def _rescans(name: str, rest: list[str]) -> bool:
     """THE rule for looking past the head word; _segment_command and _segment_programs share it.
 
     The rescan used to require `saw_wrapper or name.startswith("-")`, meaning it ran
@@ -837,7 +850,7 @@ def _rescans(name: str) -> bool:
     different reason: shlex keeps `echo "psql is the client"` as ONE token, which
     matches no client name. Both are negative controls in the suite.
     """
-    return name not in _KNOWN_PROGRAMS and name not in DATA_CONSUMERS
+    return not _is_the_program(name, rest) and name not in DATA_CONSUMERS
 
 
 def _target_is_local(segment: str, tokens: list[str]) -> bool:

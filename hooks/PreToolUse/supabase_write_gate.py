@@ -697,13 +697,52 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
     command as "-u", so psql was never identified and the write was permitted.
     When a wrapper was stripped, scan on for the first token naming a known client.
     """
+    tokens = _strip_wrappers(tokens)
+    if not tokens:
+        return "", []
+    name = _cmd_name(tokens[0])
+    rest = tokens[1:]
+    if _rescans(name):
+        for index, token in enumerate(tokens):
+            base = _cmd_name(token)
+            if base in _KNOWN_PROGRAMS:
+                return base, tokens[index + 1:]
+    return name, rest
+
+
+def _segment_programs(tokens: list[str]) -> frozenset[str]:
+    """EVERY program this segment may run, under the same rule _segment_command uses.
+
+    _segment_command gives ONE name, the first known one after a wrapper, which is what the
+    full check needs. A program set missing from that rescan list was invisible behind a
+    wrapper (Codex review of a53e5419: `env -i base64 -d | bash` named the segment "-i"),
+    and adding a set to the list could hide another (in `sudo -u base64 bash` the user name
+    would win over bash). So the early pass asks this instead: the head word, plus every
+    word when the rescan rule applies. Over-inclusion here only sends a command to the
+    full check.
+    """
+    tokens = _strip_wrappers(tokens)
+    if not tokens:
+        return frozenset()
+    name = _cmd_name(tokens[0])
+    if _rescans(name) and name not in _PRINTERS:
+        return frozenset(_cmd_name(token) for token in tokens)
+    return frozenset({name})
+
+
+# echo and printf only print their words (`echo base64 | bash` runs no decoder: Codex review of
+# 4715bdaa, K7). They are NOT added to DATA_CONSUMERS, because the full check skips every rule for
+# a DATA_CONSUMERS segment, and `echo $(psql -h <remote> -c "DROP ...")` would then skip it.
+_PRINTERS = frozenset({"echo", "printf"})
+
+
+def _strip_wrappers(tokens: list[str]) -> list[str]:
+    """The segment's words with leading assignments, wrappers and grouping words removed."""
     tokens = list(tokens)
-    saw_wrapper = False
     while tokens:
         head = tokens[0]
         if "=" in head and not head.startswith("-") and "/" not in head.split("=")[0]:
             tokens = tokens[1:]          # VAR=value prefix
-            saw_wrapper = True
             continue
         if _cmd_name(head) in WRAPPERS:
             # ...unless this runner is about to execute an inline program. `bun` and
@@ -715,48 +754,47 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
             if flags and len(tokens) > 1 and tokens[1] in flags:
                 break
             tokens = tokens[1:]
-            saw_wrapper = True
             continue
         # Shell grouping and control words are not commands. `(supabase db push)`
         # named the segment "(" , which is in no client set, so every check below
         # was skipped and the write was permitted -- one character switched this
         # half of the gate off. Same for `{ ...; }`, `if ...; then ...`, `for ...;
-        # do ...`. Stripping them sets saw_wrapper so the known-client scan runs.
+        # do ...`. Stripping them lets the known-client scan run.
         if head in GROUPING:
             tokens = tokens[1:]
-            saw_wrapper = True
             continue
         break
-    if not tokens:
-        return "", []
-    name = _cmd_name(tokens[0])
-    rest = tokens[1:]
-    known = SQL_CLIENTS | READ_CLIENTS | SHELL_INTERPRETERS | CODE_INTERPRETERS \
-        | frozenset(CLI_READ_SUBCOMMANDS)
-    # The rescan used to require `saw_wrapper or name.startswith("-")`, meaning it ran
-    # only when a name already on the enumerated WRAPPERS list had been stripped. So any
-    # runner NOT on that list hid the client behind it: 12 of 12 tried permitted the same
-    # `psql -h <remote> -c "DROP TABLE users"` -- docker, winpty, uvx, pipx, uv, conda,
-    # kubectl, su, strace, chroot, just, task. docker, winpty, uvx, kubectl, chroot and
-    # strace are all installed on this box, so `docker run --rm postgres psql -h <prod>
-    # -c "DROP TABLE users"` was a working remote DROP the gate waved through. Adding
-    # more names cannot fix an enumeration bug; the rescan is unconditional now.
-    #
-    # It is bounded to a COMMAND POSITION so prose does not start gating work: a client
-    # name counts only as the first token or immediately after a token that ends a
-    # command. `echo "psql is the client"` and `grep -rn psql docs/` stay free, and both
-    # are negative controls in the suite.
-    # Not rescanned when the leading command CONSUMES its arguments as text rather than
-    # executing them -- grep, cat, echo, jq and the rest of DATA_CONSUMERS. `grep -rn
-    # psql docs/` names a client without running one. Quoted prose is already safe for a
-    # different reason: shlex keeps `echo "psql is the client"` as ONE token, which
-    # matches no client name. Both are negative controls in the suite.
-    if name not in known and name not in DATA_CONSUMERS:
-        for index, token in enumerate(tokens):
-            base = _cmd_name(token)
-            if base in known:
-                return base, tokens[index + 1:]
-    return name, rest
+    return tokens
+
+
+# The programs _segment_command looks for past a wrapper (the full check's one name).
+_KNOWN_PROGRAMS = SQL_CLIENTS | READ_CLIENTS | SHELL_INTERPRETERS | CODE_INTERPRETERS \
+    | frozenset(CLI_READ_SUBCOMMANDS)
+
+
+def _rescans(name: str) -> bool:
+    """THE rule for looking past the head word; _segment_command and _segment_programs share it.
+
+    The rescan used to require `saw_wrapper or name.startswith("-")`, meaning it ran
+    only when a name already on the enumerated WRAPPERS list had been stripped. So any
+    runner NOT on that list hid the client behind it: 12 of 12 tried permitted the same
+    `psql -h <remote> -c "DROP TABLE users"` -- docker, winpty, uvx, pipx, uv, conda,
+    kubectl, su, strace, chroot, just, task. docker, winpty, uvx, kubectl, chroot and
+    strace are all installed on this box, so `docker run --rm postgres psql -h <prod>
+    -c "DROP TABLE users"` was a working remote DROP the gate waved through. Adding
+    more names cannot fix an enumeration bug; the rescan is unconditional now.
+
+    It is bounded to a COMMAND POSITION so prose does not start gating work: a client
+    name counts only as the first token or immediately after a token that ends a
+    command. `echo "psql is the client"` and `grep -rn psql docs/` stay free, and both
+    are negative controls in the suite.
+    Not rescanned when the leading command CONSUMES its arguments as text rather than
+    executing them -- grep, cat, echo, jq and the rest of DATA_CONSUMERS. `grep -rn
+    psql docs/` names a client without running one. Quoted prose is already safe for a
+    different reason: shlex keeps `echo "psql is the client"` as ONE token, which
+    matches no client name. Both are negative controls in the suite.
+    """
+    return name not in _KNOWN_PROGRAMS and name not in DATA_CONSUMERS
 
 
 def _target_is_local(segment: str, tokens: list[str]) -> bool:
@@ -1174,13 +1212,13 @@ def _substitution_bodies(token: str) -> list[str]:
 
 
 def _program_names(segments: list, depth: int = 0) -> set[str] | None:
-    """Every program _walk names in these segments and in their substitutions.
+    """Every program _walk says these segments, and their substitutions, may run.
 
     None when a substitution cannot be read, so the caller sends the command to the full check.
     """
     names: set[str] = set()
     for seg in segments:
-        names.add(seg.name)
+        names |= seg.programs
         for token in seg.tokens:
             for body in _substitution_bodies(token):
                 if depth >= 3:
@@ -1223,6 +1261,7 @@ class _Segment(NamedTuple):
     rest: list[str]         # its arguments
     files: list[str]        # every word naming an existing local file, resolved at `here`
     payloads: list[str]     # inline (-c, /c, --command=) and PowerShell-encoded payloads
+    programs: frozenset[str] = frozenset()  # every program it may run (_segment_programs)
 
 
 def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | None, list[str]]:
@@ -1256,7 +1295,8 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         name, rest = _segment_command(seg_tokens)
         files = [path for path in (_resolve_local_path(t, here) for t in seg_tokens) if path]
         payloads = _inline_sqls(seg_tokens) + _encoded_payloads(seg_tokens)
-        segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads))
+        segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads,
+                                 _segment_programs(seg_tokens) | {name}))
     return segments, foreign
 
 

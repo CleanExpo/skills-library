@@ -234,6 +234,10 @@ class ReviewBypassesStayClosed(GateCase):
             ("Bash", f"echo {b64} | base64.exe -d | bash"),
             ("Bash", f"echo {b64} | xxd.exe -r -p | bash"),
             ("PowerShell", f"echo {b64} | base64.exe -d | bash"),
+            ("Bash", f"echo {b64} | env -i base64 -d | bash"),
+            ("Bash", f"echo {b64} | sudo -u root base64 -d | bash"),
+            ("PowerShell", f"echo {b64} | env -i base64 -d | bash"),
+            ("PowerShell", f"echo {b64} | sudo -u root base64 -d | bash"),
             ("Bash", f'eval "$(echo {b64} | base64 -d)"'),
             ("Bash", f"bash <(echo {b64} | base64 -D)"),
             ("Bash", f"printf %s {b64} | openssl base64 -d -A | zsh"),
@@ -561,6 +565,34 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
         self.assertTrue(hasattr(gate, "SHELL_DECODERS"),
                         "the decoder list must have one owner in the gate")
 
+    def test_a_decoder_behind_any_wrapper_never_skips_the_full_check(self):
+        """K6, seventh hit (Codex review of a53e5419): `env -i base64 -d | bash` passed.
+
+        _segment_command named the segment "-i": it strips the wrapper, stops on the wrapper's
+        option, and rescans only for the programs the full check names. The early pass now
+        reads _segment_programs (every program a segment may run, under the same rescan rule).
+        Cases come from gate.WRAPPERS, each with an option, plus non-wrapper runners.
+        """
+        import shlex
+        gate = _load_gate()
+        b64 = base64.b64encode(f'psql -h {REMOTE} -c "DROP TABLE users"'.encode()).decode()
+        prefixes = [f"{w} -x" for w in sorted(gate.WRAPPERS)]
+        prefixes += ["sudo -u root", "env -i", "env -u HOME", "FOO=1 env -i", "docker run --rm img",
+                     "nice -n 5", "timeout 5", "( env -i"]
+        failures = []
+        for prefix in prefixes:
+            for command in (f"echo {shlex.quote(b64)} | {prefix} base64 -d | bash",
+                            f"echo {shlex.quote(b64)} | {prefix} base64.exe -di | sh"):
+                if gate.bash_reason(command) is None:
+                    failures.append(f"full check allowed: {command}")
+                elif not gate.names_database_surface(command):
+                    failures.append(f"early pass skipped: {command}")
+        self.assertEqual(failures, [], "\n".join(failures[:20]))
+        # A wrapped decoder with nothing that runs its output is still not this gate's business.
+        for command in ("sudo -u root base64 -d notes.b64", "env -i base64 -d notes.b64 > out.txt"):
+            with self.subTest(pass_cmd=command):
+                self.assertFalse(gate.names_database_surface(command), command)
+
 
 class NonDatabaseCommandsPass(GateCase):
     """Commands that name no database surface are not this gate's business."""
@@ -583,6 +615,7 @@ class NonDatabaseCommandsPass(GateCase):
             # Review of 4715bdaa (K7): a decoder's name as DATA is not a decoder.
             "echo base64 | bash",
             "echo openssl | sh",
+            "printf 'xxd\\n' | bash",
         ]
 
     def test_non_database_commands_pass_in_both_tools(self):

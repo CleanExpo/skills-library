@@ -431,17 +431,33 @@ _SAFE_VARIABLE = re.compile(r"\$(?:HOME\b|\{HOME\})")
 _HOOK_CWD: str | None = None
 
 
+def _git_could_run(real: str) -> bool:
+    """True when git could run this existing file as a hook, on any platform (kind K8).
+
+    Post-merge Codex review of cdd35fa3: `os.access(real, os.X_OK)` is True for every existing
+    file on Windows, so a note appended to an existing README.md was refused on the PC while
+    Linux CI passed. ONE platform-neutral answer instead: execute bits from stat (Windows maps
+    them from the extension), a `#!` first line (how Git for Windows decides a hook runs), or
+    a second name for the same file (a hard link may be a hook under another name).
+    """
+    st = os.stat(real)
+    if st.st_mode & 0o111 or st.st_nlink > 1:
+        return True
+    with open(real, "rb") as handle:
+        return handle.read(2) == b"#!"
+
+
 def _lands_on_runnable(path_word: str, bases: list[str]) -> bool:
     path = os.path.expanduser(path_word.replace("${HOME}", "~").replace("$HOME", "~"))
     for base in bases:
         candidate = os.path.join(base, path)
         try:
             real = os.path.realpath(candidate)
-            # A link to a file, a dangling link, an executable file, or anything that resolves
+            # A link to a file, a dangling link, a file git could run, or anything that resolves
             # under .git. A link to a directory (macOS /tmp -> /private/tmp) is not itself a risk;
             # what it leads to is judged by the same rules through realpath.
             if (os.path.islink(candidate) and not os.path.isdir(real)) \
-                    or (os.path.isfile(real) and os.access(real, os.X_OK)) \
+                    or (os.path.isfile(real) and _git_could_run(real)) \
                     or (os.path.lexists(candidate) and _GIT_DIR_PATH.search(real.replace("\\", "/"))):
                 return True
         except (OSError, ValueError):

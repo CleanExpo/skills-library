@@ -1132,9 +1132,13 @@ _MAX_NAMED_FILES = 20
 # full check that refuses them (a stdin-fed shell, eval, iex). One predicate owns the kind: text
 # is decoded (a code decoder or a shell decoder) and something runs text (a code executor, a
 # shell, eval/source/iex). It only sends the command to the full check; it never refuses alone.
+# A SHELL DECODER IS KNOWN BY ITS PROGRAM NAME, NEVER BY ITS OPTIONS (post-merge Codex review of
+# cdd35fa3, K6 again): matching `-d` / `--decode` as a separate word missed `base64 -di`, `-id`
+# and every spelling not yet listed, while the full check refuses any stdin-fed shell. Reading
+# no option at all leaves no spelling to miss. Over-inclusion only costs a full check.
+SHELL_DECODERS = frozenset({"base64", "base32", "basenc", "openssl", "xxd", "uudecode"})
 _SHELL_DECODE = re.compile(
-    r"(?<![\w-])(?:base64|base32|basenc|openssl)(?![\w-])[^|;&\n]*?\s(?:-d|--decode)(?![\w-])"
-    r"|(?<![\w-])xxd(?![\w-])[^|;&\n]*?\s-r(?![\w-])", re.IGNORECASE)
+    r"(?<![\w.-])(?:" + "|".join(sorted(SHELL_DECODERS)) + r")(?![\w.-])", re.IGNORECASE)
 _RUNS_TEXT = re.compile(
     r"(?<![\w.-])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|source|iex|"
     r"invoke-expression)(?![\w.-])|(?:^|[;&|(]\s*)\.\s", re.IGNORECASE)

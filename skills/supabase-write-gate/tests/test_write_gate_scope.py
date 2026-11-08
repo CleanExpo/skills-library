@@ -229,6 +229,8 @@ class ReviewBypassesStayClosed(GateCase):
         for tool, command in (
             ("Bash", f"echo {b64} | base64 -d | bash"),
             ("Bash", f"echo {b64} | base64 --decode | sh"),
+            ("Bash", f"echo {b64} | base64 -di | bash"),
+            ("Bash", f"echo {b64} | base64 -id | bash"),
             ("Bash", f'eval "$(echo {b64} | base64 -d)"'),
             ("Bash", f"bash <(echo {b64} | base64 -D)"),
             ("Bash", f"printf %s {b64} | openssl base64 -d -A | zsh"),
@@ -523,6 +525,34 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
         self.assertGreater(refused, 100, "the corpus no longer exercises the full check")
         self.assertEqual(narrower, 0, "early pass narrower than the full check:\n"
                          + "\n".join(failures[:20]))
+
+    def test_a_decoder_feeding_a_shell_never_skips_the_full_check(self):
+        """K6 again, post-merge Codex review of cdd35fa3: `base64 -di | bash` skipped the full check.
+
+        The early pass recognised a shell decoder by its option spelling (`-d` or `--decode` as
+        a separate word), so the combined `-di`, `-id`, and xxd's own flags were missed while
+        the full check refuses every stdin-fed shell. The decoder is now known by its program
+        name alone (gate.SHELL_DECODERS); no option is read. Cases come from that one list.
+        """
+        import shlex
+        gate = _load_gate()
+        decoders = sorted(getattr(gate, "SHELL_DECODERS",
+                                  {"base64", "base32", "basenc", "openssl", "xxd"}))
+        b64 = base64.b64encode(f'psql -h {REMOTE} -c "DROP TABLE users"'.encode()).decode()
+        spellings = ["-d", "-di", "-id", "-D", "--decode", "--ignore-garbage --decode",
+                     "-r -p", "base64 -d -A", ""]
+        failures = []
+        for decoder in decoders:
+            for spelling in spellings:
+                for runner in ("bash", "sh", "zsh"):
+                    command = f"echo {shlex.quote(b64)} | {decoder} {spelling} | {runner}"
+                    if gate.bash_reason(command) is None:
+                        failures.append(f"full check allowed: {command}")
+                    elif not gate.names_database_surface(command):
+                        failures.append(f"early pass skipped: {command}")
+        self.assertEqual(failures, [], "\n".join(failures[:20]))
+        self.assertTrue(hasattr(gate, "SHELL_DECODERS"),
+                        "the decoder list must have one owner in the gate")
 
 
 class NonDatabaseCommandsPass(GateCase):

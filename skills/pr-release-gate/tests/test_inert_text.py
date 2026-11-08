@@ -250,6 +250,46 @@ class InertTextHook(unittest.TestCase):
                 result = run_hook(command, "PowerShell")
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_a_heredoc_into_an_existing_executable_or_symlink_is_not_data(self):
+        """Codex review of 442d6ae4 (P1), kind B: `note` was a symlink to an executable hook.
+
+        The invariant, not a name: git runs only a file that is already executable, and a
+        `>` / `>>` / tee redirect never creates one; it can only rewrite one. So a heredoc body is
+        data only when no word around it resolves on disk (symlinks followed, from the hook's cwd
+        and any literal cd target) to an existing executable file or to a symlink."""
+        body = "<<'EOF'\n#!/bin/sh\ngit push origin main\nEOF"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("PR_RELEASE_GATE_HUMAN_OVERRIDE", "GH_REPO", "GIT_DIR", "GIT_WORK_TREE")}
+        with tempfile.TemporaryDirectory() as cwd:
+            root = Path(cwd)
+            (root / "hooks").mkdir()
+            hook = root / "hooks" / "pre-commit"
+            hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            hook.chmod(0o755)
+            (root / "note").symlink_to(hook)
+            (root / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (root / "run.sh").chmod(0o755)
+            (root / "sub").mkdir()
+            (root / "sub" / "link").symlink_to(hook)
+            (root / "plain.md").write_text("old\n", encoding="utf-8")
+
+            def run(command):
+                payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": cwd,
+                           "tool_input": {"command": command}}
+                return subprocess.run([sys.executable, str(HOOK), "hook"], input=json.dumps(payload),
+                                      capture_output=True, text=True, cwd=cwd, env=env, timeout=60)
+
+            for command in (f"cat > note {body}", f"cat >note {body}", f"tee -a note {body}",
+                            f"cat >> run.sh {body}",
+                            f"cd sub && cat > link {body}"):
+                with self.subTest(command=command.split(chr(10))[0]):
+                    self.assertEqual(run(command).returncode, 2, "ALLOWED: " + command)
+            # positive control: an existing plain file and a new file are still notes
+            for command in (f"cat >> plain.md {body}", f"cat > new.md {body}"):
+                with self.subTest(allowed=command.split(chr(10))[0]):
+                    result = run(command)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_known_over_blocks_stay_refused(self):
         for command in KNOWN_STILL_REFUSED:
             with self.subTest(command=command):

@@ -387,10 +387,40 @@ _GIT_HOOK_NAMES = frozenset({
 _SAFE_VARIABLE = re.compile(r"\$(?:HOME\b|\{HOME\})")
 
 
+# THE ON-DISK INVARIANT (Codex review of 442d6ae4, P1: `note` was a symlink to an executable
+# hook). Names cannot say what a write lands on; the disk can. Git runs only a file that is
+# already executable, and a `>` / `>>` / tee redirect never creates one: it can only rewrite one
+# that exists. So no word around the heredoc may resolve, from the hook's cwd or a literal cd
+# target, to an existing symlink or executable file. _HOOK_CWD is set once, by the hook, from
+# the payload, so every pass over the same command reads the same directory.
+_HOOK_CWD: str | None = None
+
+
+def _lands_on_runnable(path_word: str, bases: list[str]) -> bool:
+    path = os.path.expanduser(path_word.replace("${HOME}", "~").replace("$HOME", "~"))
+    for base in bases:
+        candidate = os.path.join(base, path)
+        try:
+            real = os.path.realpath(candidate)
+            # A link to a file, a dangling link, an executable file, or anything that resolves
+            # under .git. A link to a directory (macOS /tmp -> /private/tmp) is not itself a risk;
+            # what it leads to is judged by the same rules through realpath.
+            if (os.path.islink(candidate) and not os.path.isdir(real)) \
+                    or (os.path.isfile(real) and os.access(real, os.X_OK)) \
+                    or (os.path.lexists(candidate) and _GIT_DIR_PATH.search(real.replace("\\", "/"))):
+                return True
+        except (OSError, ValueError):
+            return True
+    return False
+
+
 def _targets_inert(reduced: str) -> bool:
     values: dict[str, str] = {}
+    root = _HOOK_CWD or os.getcwd()
+    bases = [root]
     for segment in RAW_SEGMENT_SPLIT.split(reduced):
-        for word in _quoted_words(segment):
+        words = _quoted_words(segment)
+        for index, word in enumerate(words):
             m = _LITERAL_ASSIGNMENT.fullmatch(word)
             if m:
                 values[m["n"]] = re.sub(r"^['\"]|['\"]$", "", word.split("=", 1)[1])
@@ -401,6 +431,14 @@ def _targets_inert(reduced: str) -> bool:
                 return False
             plain = re.sub(r"['\"\\]", "", word)
             if _GIT_DIR_PATH.search(plain) or re.split(r"[\\/]", plain)[-1] in _GIT_HOOK_NAMES:
+                return False
+            # `>note` and `2>>note` are one word: the target is what follows the operator.
+            unquoted = re.sub(r"^['\"]|['\"]$", "", re.sub(r"^\d*>>?", "", word))
+            if index > 0 and words[index - 1] in ("cd", "pushd"):
+                bases.append(os.path.join(root, os.path.expanduser(unquoted)))
+            # The command word itself is found on PATH, not in this directory, unless it has a /.
+            if (index > 0 or "/" in unquoted) and unquoted not in (">", ">>") \
+                    and _lands_on_runnable(unquoted, bases):
                 return False
     return True
 
@@ -2390,6 +2428,8 @@ def _hook() -> int:
         log_human_override(command)
         return 0
     hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
+    global _HOOK_CWD
+    _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
     reason = (hidden_release_reason(command, hook_cwd)
               or hidden_release_reason(normalised_command(command), hook_cwd))
     if reason:

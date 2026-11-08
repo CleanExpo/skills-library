@@ -70,3 +70,26 @@ The gate used to decide which repositories it applied to by *inspecting* them â€
 - A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the non-convergence stop above: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
 - Codex reviews the BUILT thing, not repeated plan versions.
 - Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
+
+<!-- SOP: seek-latest-before-task -->
+## SOP: Seek latest before task (`seek-latest-before-task`) - founder hard rule, 09/11/2026
+
+The one shared SOP for this; canonical page: brain-1 `2nd Brain/Wiki/seek-latest-before-task.md`. Do not write a competing version; point at this name and id.
+
+Hard rule: do not commit to a task until you have searched for changes made since you last knew the system. Chat memory is not a source of truth.
+
+Before starting a task:
+1. Name the markdown files, git repos, and SQL or knowledge tables the work depends on (skills, wiki pages, SOP docs, and any corpus those files feed).
+2. Seek recent changes from the published source of truth, not only a local checkout or an earlier session. Fetch or otherwise read what was published after you last looked (brain-1: `python3 "$HOME/2nd-brain/2nd Brain/_system/post_ingest.py" --seek`; skills-library: `git -C ~/.claude fetch origin` and compare `HEAD` with `origin/main`).
+3. Search those stores for related learnings, trainings, enhancements, and rule changes.
+4. If a local file, a machine checkout, and the published source disagree, reconcile to the latest clean published data before you plan or start the work.
+5. Only then commit to the task.
+
+After a durable learning, write it back in the same cycle, not later:
+1. Update the relevant .md files in place (the skill, wiki page, or SOP that a future agent will search).
+2. Update the SQL or knowledge corpus those files feed (Supabase `wiki_pages` via the brain-1 post-ingest loop).
+3. Publish to the shared git source of truth (brain-1 `main`; skills-library by PR, `main` is protected).
+4. Do not leave the learning only in chat, a private note, or one machine.
+
+Do not: start from an old checkout, an unpublished local dump, or remembered instructions that were never written into the system; force-push to catch up; treat a finished conversation as already saved; skip the search because the work feels familiar.
+<!-- /SOP: seek-latest-before-task -->

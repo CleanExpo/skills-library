@@ -18,6 +18,7 @@ fixes something (PowerShell, script bodies), and every pass case reproduces a re
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -170,6 +171,42 @@ class ReviewBypassesStayClosed(GateCase):
                         f"cd {sub.as_posix()} && bash write.sh"):
             with self.subTest(command=command):
                 self.assertEqual(self.shell("Bash", command).returncode, 2, command)
+
+    def test_encoded_payloads_the_full_check_already_reads(self):
+        """The early pass must use the same decoders bash_reason already has.
+
+        A PowerShell -EncodedCommand / -enc UTF-16LE body, and a python/node -c
+        program that decodes then executes, name no client in the outer command.
+        Skipping the full check here lets a remote write through (security review
+        of bb6ec299). Harmless encoded payloads still pass.
+        """
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        encoded = base64.b64encode(drop.encode("utf-16-le")).decode("ascii")
+        py_drop = (
+            "import base64,os; os.system(base64.b64decode("
+            + repr(base64.b64encode(drop.encode()).decode("ascii"))
+            + ").decode())"
+        )
+        for tool, command in (
+            ("PowerShell", f"powershell -NoProfile -EncodedCommand {encoded}"),
+            ("PowerShell", f"-EncodedCommand {encoded}"),
+            ("Bash", f"powershell -NoProfile -EncodedCommand {encoded}"),
+            ("Bash", f"pwsh -enc {encoded}"),
+            ("Bash", f"python -c {json.dumps(py_drop)}"),
+            ("PowerShell", f"python -c {json.dumps(py_drop)}"),
+        ):
+            with self.subTest(tool=tool, command=command[:80]):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}\n{result.stderr}")
+
+        hello = base64.b64encode("Get-Date".encode("utf-16-le")).decode("ascii")
+        for tool, command in (
+            ("PowerShell", f"-EncodedCommand {hello}"),
+            ("Bash", f"python -c {json.dumps('print(1)')}"),
+        ):
+            with self.subTest(pass_cmd=command[:80]):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
 
     def test_harmless_files_and_glue_still_pass(self):
         tool = self.script("tool", "echo hello\n")                         # no suffix, no #!

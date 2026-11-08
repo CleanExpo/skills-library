@@ -146,6 +146,7 @@ def context():
 def emit(ctx):
     if TOOL == "cursor": print(json.dumps({"additional_context": ctx}))
     else: print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
+TAG_TAIL = re.compile(r"(\s*</[A-Za-z][\w:-]*>)+\s*$")   # same rule as sot_compact.clean; compact re-applies it for old senders
 def harvest(payload):
     """(final message found, lessons). Only the Stop payload's last_assistant_message is read: the tool sets that
     field to the model's own reply. Tool output, files and subagent reports are never scanned. cursor sends none."""
@@ -154,7 +155,7 @@ def harvest(payload):
         return False, []
     out = []
     for m in re.finditer(r"LESSON:\s*([^\"\\\n]{8,300})", msg):
-        s = m.group(1).strip()
+        s = TAG_TAIL.sub("", m.group(1)).strip()   # Codex closes its reply with </message> on the same line (09/11/2026)
         if s.startswith("<") or s.endswith("\u2026") or s.endswith("...") or s in out: continue
         out.append(s)
     return True, [s for s in out if not any(o != s and o.startswith(s) for o in out)]

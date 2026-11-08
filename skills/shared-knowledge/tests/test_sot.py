@@ -512,6 +512,94 @@ def test_ingest_reports_a_hung_staging_file(tmp):
     assert r.returncode != 0, "ingest must not tell the sender a hung write succeeded"
 
 
+def stage_rows(tmp, rs):
+    with open(os.path.join(tmp, "ops", "lessons-staging.jsonl"), "a") as f:
+        for r in rs: f.write(json.dumps(r) + "\n")
+
+
+def srow(i, lesson, tool="codex", ts="2026-11-09T10:00:00+1000"):
+    return {"id": i * 16, "ts": ts, "machine": "MacBook", "tool": tool, "lesson": lesson}
+
+
+def side(tmp, name):
+    p = os.path.join(tmp, "ops", name)
+    return [json.loads(l) for l in open(p)] if os.path.exists(p) else []
+
+
+def test_intake_strips_tag_residue_and_counts_repeats_inside_14_days(tmp):
+    setup(tmp)
+    stage_rows(tmp, [srow("a", "CI success does not prove hosted enforcement.</message>"),
+                     srow("b", "ci success does not prove HOSTED enforcement!", ts="2026-11-12T10:00+10:00"),
+                     srow("c", "CI success does not prove hosted enforcement.", ts="2026-11-24T10:00:01+1000")])
+    compact(tmp)
+    q = quarantine(tmp)
+    assert [r["id"] for r in q] == ["a" * 16, "c" * 16], q
+    assert q[0]["lesson"] == "CI success does not prove hosted enforcement.", q[0]
+    reps = side(tmp, "lessons-repeats.jsonl")
+    assert [(r["of"], r["id"]) for r in reps] == [("a" * 16, "b" * 16)], reps
+    compact(tmp)
+    assert len(quarantine(tmp)) == 2 and len(side(tmp, "lessons-repeats.jsonl")) == 1
+
+
+def test_intake_sends_site_watch_rows_to_the_nonlesson_file(tmp):
+    setup(tmp)
+    stage_rows(tmp, [srow("d", "Site watch: page did not load.", tool="site-watch"), srow("e", "A guard never made red is not a control.")])
+    compact(tmp)
+    assert [r["id"] for r in quarantine(tmp)] == ["e" * 16]
+    assert [r["id"] for r in side(tmp, "lessons-nonlesson.jsonl")] == ["d" * 16]
+
+
+def test_harvest_strips_a_closing_tag_on_the_lesson_line(tmp):
+    setup(tmp)
+    hook(tmp, "end", {"last_assistant_message": "ok\nLESSON: A stacked branch waits for its parent PR.</message>"}, tool="codex")
+    assert [r["lesson"] for r in staged(tmp)] == ["A stacked branch waits for its parent PR."], staged(tmp)
+
+
+def kinds_fixture(tmp):
+    setup(tmp)
+    stage_rows(tmp, [srow("h", "Empty board output is not a clear board."), srow("i", "A failed scan is not zero findings."),
+                     srow("j", "Exit zero does not prove the deploy.")])
+    compact(tmp)
+    json.dump({"kinds": [{"key": "K01", "name": "Blank input read as clear", "definition": "An empty read is treated as all clear.",
+                          "design_change": "Gates return UNPROVEN on an empty read."},
+                         {"key": "K02", "name": "Proxy taken as proof", "definition": "Exit 0 is taken as the outcome.", "design_change": "Name the outcome."},
+                         {"key": "BAD", "name": "no definition"}],
+               "assign": {"h" * 16: "K01", "i" * 16: "K01", "j" * 16: "K02", "x" * 16: "BAD"}},
+              open(os.path.join(tmp, "ops", "lesson-kinds.json"), "w"))
+
+
+def kind_tty(tmp, *a):
+    master, slave = pty.openpty()
+    try:
+        r = subprocess.run([sys.executable, COMPACT, *a], stdin=slave, stdout=slave, stderr=subprocess.PIPE, text=True, timeout=30, env=env(tmp))
+        return r.returncode, r.stderr
+    finally:
+        os.close(slave); os.close(master)
+
+
+def test_approve_kind_merges_one_rule_and_marks_its_lessons_once(tmp):
+    kinds_fixture(tmp)
+    out = compact(tmp, "kinds").stdout
+    assert "K01" in out and "(2 pending)" in out and "BAD" not in out, out
+    assert kind_tty(tmp, "approve-kind", "K01")[0] == 0
+    assert kind_tty(tmp, "approve-kind", "K01")[0] == 0
+    assert sk(tmp).count("Blank input read as clear") == 1 and "Empty board output" not in sk(tmp), sk(tmp)
+    st = {r["id"]: r["status"] for r in quarantine(tmp)}
+    assert st == {"h" * 16: "approved", "i" * 16: "approved", "j" * 16: "quarantined"}, st
+
+
+def test_kind_decisions_refuse_without_a_terminal_or_for_an_unknown_kind(tmp):
+    kinds_fixture(tmp)
+    assert compact(tmp, "approve-kind", "K01").returncode == 2
+    assert compact(tmp, "reject-kind", "K02").returncode == 2
+    rc, err = kind_tty(tmp, "approve-kind", "BAD")
+    assert rc == 2 and "BAD" in err, err
+    assert all(r["status"] == "quarantined" for r in quarantine(tmp)) and "Blank input" not in sk(tmp)
+    assert kind_tty(tmp, "reject-kind", "K02")[0] == 0
+    st = {r["id"]: r["status"] for r in quarantine(tmp)}
+    assert st["j" * 16] == "rejected" and "Proxy taken as proof" not in sk(tmp), st
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 
 

@@ -208,6 +208,39 @@ class ReviewBypassesStayClosed(GateCase):
                 result = self.shell(tool, command)
                 self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
 
+    def test_shell_decoders_feeding_a_runner(self):
+        """Decode-then-execute is one kind, whatever does the decoding (adoption review of 59ad0e9).
+
+        59ad0e9 taught the early pass the python/node decoders only. A shell decoder piped into
+        a shell, eval, a process substitution or PowerShell's iex hid the same remote write: main
+        refused every Bash case here (the full check refuses a stdin-fed shell and eval), the PR
+        head let them all through. A decode with nothing that runs the result still passes.
+        """
+        drop = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        b64 = base64.b64encode(drop.encode()).decode("ascii")
+        ps_text = f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))"
+        for tool, command in (
+            ("Bash", f"echo {b64} | base64 -d | bash"),
+            ("Bash", f"echo {b64} | base64 --decode | sh"),
+            ("Bash", f'eval "$(echo {b64} | base64 -d)"'),
+            ("Bash", f"bash <(echo {b64} | base64 -D)"),
+            ("Bash", f"printf %s {b64} | openssl base64 -d -A | zsh"),
+            ("PowerShell", f"{ps_text} | iex"),
+            ("PowerShell", f"{ps_text} | Invoke-Expression"),
+        ):
+            with self.subTest(tool=tool, command=command[:80]):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED via {tool}: {command}\n{result.stderr}")
+
+        for tool, command in (
+            ("Bash", "echo aGVsbG8= | base64 -d"),
+            ("Bash", "echo aGVsbG8= | base64 -d > out.txt && cat deploy.sh"),
+            ("PowerShell", "[Convert]::FromBase64String('aGVsbG8=')"),
+        ):
+            with self.subTest(pass_cmd=command):
+                result = self.shell(tool, command)
+                self.assertEqual(result.returncode, 0, f"{command}\n{result.stderr}")
+
     def test_harmless_files_and_glue_still_pass(self):
         tool = self.script("tool", "echo hello\n")                         # no suffix, no #!
         notes = self.script("notes", "nothing to see\n")

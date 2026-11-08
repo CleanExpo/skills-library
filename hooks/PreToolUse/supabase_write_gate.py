@@ -1042,6 +1042,25 @@ _CD_TARGET = re.compile(r"(?:^|[;&|\n]\s*)(?:cd|pushd|Set-Location|sl)\s+(?:-\w+
                         r"(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", re.IGNORECASE)
 _MAX_NAMED_FILES = 20
 
+# DECODE-THEN-EXECUTE IS ONE KIND, WHATEVER DOES THE DECODING (adoption review of 59ad0e9).
+# 59ad0e9 gave the early pass the python/node decoders only, so `echo <b64> | base64 -d | bash`,
+# `eval "$(... | base64 -d)"` and PowerShell `[Convert]::FromBase64String(...) | iex` skipped a
+# full check that refuses them (a stdin-fed shell, eval, iex). One predicate owns the kind: text
+# is decoded (a code decoder or a shell decoder) and something runs text (a code executor, a
+# shell, eval/source/iex). It only sends the command to the full check; it never refuses alone.
+_SHELL_DECODE = re.compile(
+    r"(?<![\w-])(?:base64|base32|basenc|openssl)(?![\w-])[^|;&\n]*?\s(?:-d|--decode)(?![\w-])"
+    r"|(?<![\w-])xxd(?![\w-])[^|;&\n]*?\s-r(?![\w-])", re.IGNORECASE)
+_RUNS_TEXT = re.compile(
+    r"(?<![\w.-])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|source|iex|"
+    r"invoke-expression)(?![\w.-])|(?:^|[;&|(]\s*)\.\s", re.IGNORECASE)
+
+
+def decodes_then_runs(command: str) -> bool:
+    """True when this text decodes something and also runs text (see the note above)."""
+    decodes = DECODE_THEN_EXECUTE.search(command) or _SHELL_DECODE.search(command)
+    return bool(decodes and (EXECUTES.search(command) or _RUNS_TEXT.search(command)))
+
 
 def _powershell_as_posix(command: str) -> str:
     """A PowerShell command as the POSIX reader below must see it.
@@ -1062,7 +1081,7 @@ def names_database_surface(command: str, depth: int = 0) -> bool:
     # bash_reason already refuses an inline program that decodes text and then
     # executes it. A wrong "no" here skips that check, so the same shape must
     # count as a surface (security review of bb6ec299).
-    if DECODE_THEN_EXECUTE.search(command) and EXECUTES.search(command):
+    if decodes_then_runs(command):
         return True
     if depth >= 3:
         return False

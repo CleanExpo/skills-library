@@ -736,13 +736,57 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
     command as "-u", so psql was never identified and the write was permitted.
     When a wrapper was stripped, scan on for the first token naming a known client.
     """
+    tokens = _strip_wrappers(tokens)
+    if not tokens:
+        return "", []
+    name = _cmd_name(tokens[0])
+    rest = tokens[1:]
+    if _rescans(name, rest):
+        for index, token in enumerate(tokens):
+            base = _cmd_name(token)
+            if _is_the_program(base, tokens[index + 1:]):
+                return base, tokens[index + 1:]
+    return name, rest
+
+
+def _segment_programs(tokens: list[str]) -> frozenset[str]:
+    """EVERY program this segment may run, under the same rule _segment_command uses.
+
+    _segment_command gives ONE name, the first known one after a wrapper, which is what the
+    full check needs. A program set missing from that rescan list was invisible behind a
+    wrapper (Codex review of a53e5419: `env -i base64 -d | bash` named the segment "-i"),
+    and adding a set to the list could hide another (in `sudo -u base64 bash` the user name
+    would win over bash). So the early pass asks this instead.
+
+    THE SAME RULE AT EVERY WORD (Codex review of c8b17482, K7: `docker run --rm alpine echo
+    base64 | bash` counted base64, which echo only prints). Walk the words in order; each one
+    may be a program; move past it only while it could run the words after it (_rescans, and
+    not a printer). So the walk stops at the first program that reads or prints its words:
+    `env -i base64 -d` counts base64, `docker run img echo base64` does not.
+    """
+    tokens = _strip_wrappers(tokens)
+    programs: set[str] = set()
+    for index, token in enumerate(tokens):
+        name = _cmd_name(token)
+        programs.add(name)
+        if not _rescans(name, tokens[index + 1:]) or name in _PRINTERS:
+            break
+    return frozenset(programs)
+
+
+# echo and printf only print their words (`echo base64 | bash` runs no decoder: Codex review of
+# 4715bdaa, K7). They are NOT added to DATA_CONSUMERS, because the full check skips every rule for
+# a DATA_CONSUMERS segment, and `echo $(psql -h <remote> -c "DROP ...")` would then skip it.
+_PRINTERS = frozenset({"echo", "printf"})
+
+
+def _strip_wrappers(tokens: list[str]) -> list[str]:
+    """The segment's words with leading assignments, wrappers and grouping words removed."""
     tokens = list(tokens)
-    saw_wrapper = False
     while tokens:
         head = tokens[0]
         if "=" in head and not head.startswith("-") and "/" not in head.split("=")[0]:
             tokens = tokens[1:]          # VAR=value prefix
-            saw_wrapper = True
             continue
         if _cmd_name(head) in WRAPPERS:
             # ...unless this runner is about to execute an inline program. `bun` and
@@ -753,48 +797,60 @@ def _segment_command(tokens: list[str]) -> tuple[str, list[str]]:
             if _runs_inline_program(_cmd_name(head), tokens[1:]):
                 break
             tokens = tokens[1:]
-            saw_wrapper = True
             continue
         # Shell grouping and control words are not commands. `(supabase db push)`
         # named the segment "(" , which is in no client set, so every check below
         # was skipped and the write was permitted -- one character switched this
         # half of the gate off. Same for `{ ...; }`, `if ...; then ...`, `for ...;
-        # do ...`. Stripping them sets saw_wrapper so the known-client scan runs.
+        # do ...`. Stripping them lets the known-client scan run.
         if head in GROUPING:
             tokens = tokens[1:]
-            saw_wrapper = True
             continue
         break
-    if not tokens:
-        return "", []
-    name = _cmd_name(tokens[0])
-    rest = tokens[1:]
-    known = SQL_CLIENTS | READ_CLIENTS | SHELL_INTERPRETERS | CODE_INTERPRETERS \
-        | frozenset(CLI_READ_SUBCOMMANDS)
-    # The rescan used to require `saw_wrapper or name.startswith("-")`, meaning it ran
-    # only when a name already on the enumerated WRAPPERS list had been stripped. So any
-    # runner NOT on that list hid the client behind it: 12 of 12 tried permitted the same
-    # `psql -h <remote> -c "DROP TABLE users"` -- docker, winpty, uvx, pipx, uv, conda,
-    # kubectl, su, strace, chroot, just, task. docker, winpty, uvx, kubectl, chroot and
-    # strace are all installed on this box, so `docker run --rm postgres psql -h <prod>
-    # -c "DROP TABLE users"` was a working remote DROP the gate waved through. Adding
-    # more names cannot fix an enumeration bug; the rescan is unconditional now.
-    #
-    # It is bounded to a COMMAND POSITION so prose does not start gating work: a client
-    # name counts only as the first token or immediately after a token that ends a
-    # command. `echo "psql is the client"` and `grep -rn psql docs/` stay free, and both
-    # are negative controls in the suite.
-    # Not rescanned when the leading command CONSUMES its arguments as text rather than
-    # executing them -- grep, cat, echo, jq and the rest of DATA_CONSUMERS. `grep -rn
-    # psql docs/` names a client without running one. Quoted prose is already safe for a
-    # different reason: shlex keeps `echo "psql is the client"` as ONE token, which
-    # matches no client name. Both are negative controls in the suite.
-    if name not in known and name not in DATA_CONSUMERS:
-        for index, token in enumerate(tokens):
-            base = _cmd_name(token)
-            if base in known or _runs_inline_program(base, tokens[index + 1:]):
-                return base, tokens[index + 1:]
-    return name, rest
+    return tokens
+
+
+# The programs _segment_command looks for past a wrapper (the full check's one name).
+_KNOWN_PROGRAMS = SQL_CLIENTS | READ_CLIENTS | SHELL_INTERPRETERS | CODE_INTERPRETERS \
+    | frozenset(CLI_READ_SUBCOMMANDS)
+
+
+def _is_the_program(name: str, rest: list[str]) -> bool:
+    """THE one rule for "this word is the program; the words after it are its arguments".
+
+    _segment_command (the full check's one name) and _segment_programs (the early pass's
+    program set) both reach it, only through here and _rescans. It had two copies before:
+    PR 187 added the bun/deno inline-program rule to _segment_command's copy only, and the
+    early pass then counted deno's positional `base64` as a decoder (Codex review of
+    754f5ef6, K7). A new rule for what counts as the program belongs here and nowhere else;
+    test_both_walks_stop_at_the_same_program fails if the two walks disagree.
+    """
+    return name in _KNOWN_PROGRAMS or _runs_inline_program(name, rest)
+
+
+def _rescans(name: str, rest: list[str]) -> bool:
+    """THE rule for looking past the head word; _segment_command and _segment_programs share it.
+
+    The rescan used to require `saw_wrapper or name.startswith("-")`, meaning it ran
+    only when a name already on the enumerated WRAPPERS list had been stripped. So any
+    runner NOT on that list hid the client behind it: 12 of 12 tried permitted the same
+    `psql -h <remote> -c "DROP TABLE users"` -- docker, winpty, uvx, pipx, uv, conda,
+    kubectl, su, strace, chroot, just, task. docker, winpty, uvx, kubectl, chroot and
+    strace are all installed on this box, so `docker run --rm postgres psql -h <prod>
+    -c "DROP TABLE users"` was a working remote DROP the gate waved through. Adding
+    more names cannot fix an enumeration bug; the rescan is unconditional now.
+
+    It is bounded to a COMMAND POSITION so prose does not start gating work: a client
+    name counts only as the first token or immediately after a token that ends a
+    command. `echo "psql is the client"` and `grep -rn psql docs/` stay free, and both
+    are negative controls in the suite.
+    Not rescanned when the leading command CONSUMES its arguments as text rather than
+    executing them -- grep, cat, echo, jq and the rest of DATA_CONSUMERS. `grep -rn
+    psql docs/` names a client without running one. Quoted prose is already safe for a
+    different reason: shlex keeps `echo "psql is the client"` as ONE token, which
+    matches no client name. Both are negative controls in the suite.
+    """
+    return not _is_the_program(name, rest) and name not in DATA_CONSUMERS
 
 
 def _target_is_local(segment: str, tokens: list[str]) -> bool:
@@ -1218,18 +1274,75 @@ _MAX_NAMED_FILES = 20
 # full check that refuses them (a stdin-fed shell, eval, iex). One predicate owns the kind: text
 # is decoded (a code decoder or a shell decoder) and something runs text (a code executor, a
 # shell, eval/source/iex). It only sends the command to the full check; it never refuses alone.
-_SHELL_DECODE = re.compile(
-    r"(?<![\w-])(?:base64|base32|basenc|openssl)(?![\w-])[^|;&\n]*?\s(?:-d|--decode)(?![\w-])"
-    r"|(?<![\w-])xxd(?![\w-])[^|;&\n]*?\s-r(?![\w-])", re.IGNORECASE)
+# A SHELL DECODER AND A SHELL RUNNER ARE PROGRAMS, NAMED BY _walk (post-merge Codex reviews of
+# cdd35fa3 and 4715bdaa). Searching the raw text for them was a second owner of program identity
+# and failed both ways: K6, a spelling it did not know (`base64 -di`, `base64.exe`, `xxd.exe`), and
+# K7, a word that was only data (`echo base64 | bash`). Now the shell half reads only the program
+# of each segment _walk gives (_segment_command -> _cmd_name: path, .exe/.cmd/.bat and case already
+# handled), including segments inside $( ), <( ) and backtick substitutions. No option is read.
+# The code half (a decoder call inside an inline program's text) stays a text search: that text
+# is a program body, not shell structure.
+SHELL_DECODERS = frozenset({"base64", "base32", "basenc", "openssl", "xxd", "uudecode"})
+_TEXT_RUNNERS = SHELL_INTERPRETERS | OPAQUE_EXECUTORS | {"iex", "invoke-expression"}
 _RUNS_TEXT = re.compile(
     r"(?<![\w.-])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|source|iex|"
     r"invoke-expression)(?![\w.-])|(?:^|[;&|(]\s*)\.\s", re.IGNORECASE)
 
 
 def decodes_then_runs(command: str) -> bool:
-    """True when this text decodes something and also runs text (see the note above)."""
-    decodes = DECODE_THEN_EXECUTE.search(command) or _SHELL_DECODE.search(command)
-    return bool(decodes and (EXECUTES.search(command) or _RUNS_TEXT.search(command)))
+    """True when an inline program's text decodes something and something runs text."""
+    return bool(DECODE_THEN_EXECUTE.search(command)
+                and (EXECUTES.search(command) or _RUNS_TEXT.search(command)))
+
+
+def _substitution_bodies(token: str) -> list[str]:
+    """The command text inside each $( ) and backtick substitution in one word."""
+    bodies, i = [], 0
+    while i < len(token):
+        if token.startswith("$(", i) and not token.startswith("$((", i):
+            depth, j = 1, i + 2
+            while j < len(token) and depth:
+                depth += {"(": 1, ")": -1}.get(token[j], 0)
+                j += 1
+            bodies.append(token[i + 2:j - 1] if depth == 0 else token[i + 2:])
+            i = j
+        elif token[i] == "`":
+            j = token.find("`", i + 1)
+            bodies.append(token[i + 1:] if j < 0 else token[i + 1:j])
+            i = len(token) if j < 0 else j + 1
+        else:
+            i += 1
+    return bodies
+
+
+def _program_names(segments: list, depth: int = 0) -> set[str] | None:
+    """Every program _walk says these segments, and their substitutions, may run.
+
+    None when a substitution cannot be read, so the caller sends the command to the full check.
+    """
+    names: set[str] = set()
+    for seg in segments:
+        names |= seg.programs
+        for token in seg.tokens:
+            for body in _substitution_bodies(token):
+                if depth >= 3:
+                    return None
+                inner, _ = _walk(body)
+                if inner is None:
+                    return None
+                more = _program_names(inner, depth + 1)
+                if more is None:
+                    return None
+                names |= more
+    return names
+
+
+def shell_decoder_feeds_runner(segments: list) -> bool:
+    """True when a shell decoder program and a program that runs text share this command."""
+    names = _program_names(segments)
+    if names is None:
+        return True
+    return bool(names & SHELL_DECODERS) and bool(names & _TEXT_RUNNERS)
 
 
 def _decode_ps_backticks(command: str) -> str:
@@ -1271,6 +1384,7 @@ class _Segment(NamedTuple):
     files: list[str]        # every word naming an existing local file, resolved at `here`
     payloads: list[str]     # inline (-c, /c, --command=) and PowerShell-encoded payloads
     unread: bool            # PowerShell was given an encoded command that cannot be decoded
+    programs: frozenset[str] = frozenset()  # every program it may run (_segment_programs)
 
 
 def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | None, list[str]]:
@@ -1305,7 +1419,8 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         files = [path for path in (_resolve_local_path(t, here) for t in seg_tokens) if path]
         payloads = _inline_sqls(seg_tokens) + _encoded_payloads(seg_tokens)
         segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads,
-                                 _encoded_unreadable(seg_tokens)))
+                                 _encoded_unreadable(seg_tokens),
+                                 _segment_programs(seg_tokens) | {name}))
     return segments, foreign
 
 
@@ -1329,6 +1444,8 @@ def names_database_surface(command: str, depth: int = 0,
     segments, _ = _walk(command, bases)
     if segments is None:
         return True  # the full check refuses what it cannot tokenise; never skip it
+    if shell_decoder_feeds_runner(segments):
+        return True  # decoded text reaches a shell, eval or iex: what runs is hidden
     named = 0
     for seg in segments:
         if seg.unread or any(map(_inline_program_writes, _inline_programs(seg.name, seg.rest))):

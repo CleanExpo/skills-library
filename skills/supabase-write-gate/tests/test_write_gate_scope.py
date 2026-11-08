@@ -229,6 +229,15 @@ class ReviewBypassesStayClosed(GateCase):
         for tool, command in (
             ("Bash", f"echo {b64} | base64 -d | bash"),
             ("Bash", f"echo {b64} | base64 --decode | sh"),
+            ("Bash", f"echo {b64} | base64 -di | bash"),
+            ("Bash", f"echo {b64} | base64 -id | bash"),
+            ("Bash", f"echo {b64} | base64.exe -d | bash"),
+            ("Bash", f"echo {b64} | xxd.exe -r -p | bash"),
+            ("PowerShell", f"echo {b64} | base64.exe -d | bash"),
+            ("Bash", f"echo {b64} | env -i base64 -d | bash"),
+            ("Bash", f"echo {b64} | sudo -u root base64 -d | bash"),
+            ("PowerShell", f"echo {b64} | env -i base64 -d | bash"),
+            ("PowerShell", f"echo {b64} | sudo -u root base64 -d | bash"),
             ("Bash", f'eval "$(echo {b64} | base64 -d)"'),
             ("Bash", f"bash <(echo {b64} | base64 -D)"),
             ("Bash", f"printf %s {b64} | openssl base64 -d -A | zsh"),
@@ -606,6 +615,97 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
         self.assertEqual(narrower, 0, "early pass narrower than the full check:\n"
                          + "\n".join(failures[:20]))
 
+    def test_a_decoder_feeding_a_shell_never_skips_the_full_check(self):
+        """K6 again, post-merge Codex review of cdd35fa3: `base64 -di | bash` skipped the full check.
+
+        The early pass recognised a shell decoder by its option spelling (`-d` or `--decode` as
+        a separate word), so the combined `-di`, `-id`, and xxd's own flags were missed while
+        the full check refuses every stdin-fed shell. The decoder is now known by its program
+        name alone (gate.SHELL_DECODERS); no option is read. Cases come from that one list.
+        """
+        import shlex
+        gate = _load_gate()
+        decoders = sorted(getattr(gate, "SHELL_DECODERS",
+                                  {"base64", "base32", "basenc", "openssl", "xxd"}))
+        b64 = base64.b64encode(f'psql -h {REMOTE} -c "DROP TABLE users"'.encode()).decode()
+        spellings = ["-d", "-di", "-id", "-D", "--decode", "--ignore-garbage --decode",
+                     "-r -p", "base64 -d -A", ""]
+        # Review of 4715bdaa: `base64.exe` and `xxd.exe` (Git for Windows) slipped past a text
+        # search. The program name comes from _walk, so every spelling of the program counts.
+        programs = [p for d in decoders
+                    for p in (d, f"{d}.exe", f"{d.upper()}.EXE", f"/usr/bin/{d}")]
+        failures = []
+        for decoder in programs:
+            for spelling in spellings:
+                for runner in ("bash", "sh", "zsh", "bash.exe"):
+                    command = f"echo {shlex.quote(b64)} | {decoder} {spelling} | {runner}"
+                    if gate.bash_reason(command) is None:
+                        failures.append(f"full check allowed: {command}")
+                    elif not gate.names_database_surface(command):
+                        failures.append(f"early pass skipped: {command}")
+        self.assertEqual(failures, [], "\n".join(failures[:20]))
+        self.assertTrue(hasattr(gate, "SHELL_DECODERS"),
+                        "the decoder list must have one owner in the gate")
+
+    def test_a_decoder_behind_any_wrapper_never_skips_the_full_check(self):
+        """K6, seventh hit (Codex review of a53e5419): `env -i base64 -d | bash` passed.
+
+        _segment_command named the segment "-i": it strips the wrapper, stops on the wrapper's
+        option, and rescans only for the programs the full check names. The early pass now
+        reads _segment_programs (every program a segment may run, under the same rescan rule).
+        Cases come from gate.WRAPPERS, each with an option, plus non-wrapper runners.
+        """
+        import shlex
+        gate = _load_gate()
+        b64 = base64.b64encode(f'psql -h {REMOTE} -c "DROP TABLE users"'.encode()).decode()
+        prefixes = [f"{w} -x" for w in sorted(gate.WRAPPERS)]
+        prefixes += ["sudo -u root", "env -i", "env -u HOME", "FOO=1 env -i", "docker run --rm img",
+                     "nice -n 5", "timeout 5", "( env -i"]
+        failures = []
+        for prefix in prefixes:
+            for command in (f"echo {shlex.quote(b64)} | {prefix} base64 -d | bash",
+                            f"echo {shlex.quote(b64)} | {prefix} base64.exe -di | sh"):
+                if gate.bash_reason(command) is None:
+                    failures.append(f"full check allowed: {command}")
+                elif not gate.names_database_surface(command):
+                    failures.append(f"early pass skipped: {command}")
+        self.assertEqual(failures, [], "\n".join(failures[:20]))
+        # A wrapped decoder with nothing that runs its output is still not this gate's business.
+        for command in ("sudo -u root base64 -d notes.b64", "env -i base64 -d notes.b64 > out.txt"):
+            with self.subTest(pass_cmd=command):
+                self.assertFalse(gate.names_database_surface(command), command)
+
+    def test_both_walks_stop_at_the_same_program(self):
+        """K7, sixth hit (Codex review of 754f5ef6): `deno eval "..." base64 | bash` was refused.
+
+        The rule "this word IS the program; the words after it are its arguments" had two
+        copies, one in _segment_command and one in _segment_programs. PR 187 added the bun/deno
+        inline-program rule to the first copy only, so the early pass counted deno's positional
+        `base64` as a decoder. This test is generated, not a list of instances: for every
+        wrapper prefix, every program the gate knows (clients, interpreters, inline bun/deno
+        forms, data consumers, printers) and every decoder placed AFTER that program, the
+        early pass's program set must not hold the decoder. A rule added to one walk only
+        fails here.
+        """
+        import shlex
+        gate = _load_gate()
+        prefixes = [""] + [f"{w} -x " for w in sorted(gate.WRAPPERS)]
+        prefixes += ["sudo -u root ", "env -i ", "docker run --rm img ", "FOO=1 "]
+        programs = sorted(gate._KNOWN_PROGRAMS | gate._PRINTERS | {"cat", "grep", "jq"})
+        programs += ["bun -e 'console.log(1)'", "bun --print 'x'", "bun --eval='x'",
+                     "deno eval 'console.log(1)'", "deno -e 'x'", "deno eval --ts 'x'"]
+        failures = []
+        for prefix in prefixes:
+            for program in programs:
+                for decoder in sorted(gate.SHELL_DECODERS):
+                    if program.split()[0] in gate.SHELL_DECODERS:
+                        continue
+                    tokens = shlex.split(f"{prefix}{program} {decoder}")
+                    if decoder in gate._segment_programs(tokens):
+                        failures.append(f"{prefix}{program} {decoder}  -> "
+                                        f"{gate._segment_command(tokens)[0]!r}")
+        self.assertEqual(failures, [], f"{len(failures)} cases:\n" + "\n".join(failures[:20]))
+
 
 class NonDatabaseCommandsPass(GateCase):
     """Commands that name no database surface are not this gate's business."""
@@ -625,6 +725,17 @@ class NonDatabaseCommandsPass(GateCase):
             'bash -c "$(cat notes.txt)"',
             "echo hi | bash",
             "iex 'Get-Date'",  # an opaque eval naming no database (named limit)
+            # Review of 4715bdaa (K7): a decoder's name as DATA is not a decoder.
+            "echo base64 | bash",
+            "echo openssl | sh",
+            "printf 'xxd\\n' | bash",
+            # Review of c8b17482 (K7): a runner's printed argument is not a program either.
+            "docker run --rm alpine echo base64 | bash",
+            "sudo -u root cat base64.txt | sh",
+            # Review of 754f5ef6 (K7): an inline program's positional argument is not a program.
+            "deno eval \"console.log('')\" base64 | bash",
+            "bun -e \"console.log(1)\" xxd | sh",
+            "env deno eval \"console.log(1)\" openssl | bash",
         ]
 
     def test_non_database_commands_pass_in_both_tools(self):

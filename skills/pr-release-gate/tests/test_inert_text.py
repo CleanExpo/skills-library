@@ -307,6 +307,45 @@ class InertTextHook(unittest.TestCase):
                     result = run(command)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_runnable_means_what_git_can_run_on_every_platform(self):
+        """Post-merge Codex review of cdd35fa3, kind K8: a platform-dependent file test.
+
+        `os.access(path, os.X_OK)` is True for EVERY existing file on Windows, so a heredoc
+        note appended to an existing README.md was refused on the PC while Linux CI passed.
+        The rule is now what git itself can run: execute bits from stat (Windows maps them
+        from the extension), a `#!` first line (how Git for Windows decides), or a second
+        name for the same file (a hard link may be a hook). os.access is forced True here,
+        as Windows reports it, so Linux CI proves the decision does not depend on it.
+        """
+        import importlib.util
+        import stat
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("prg_under_test", HOOK)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        with tempfile.TemporaryDirectory() as cwd:
+            root = Path(cwd)
+            (root / "README.md").write_text("notes\n", encoding="utf-8")
+            (root / "README.md").chmod(0o644)
+            (root / "hook-script").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (root / "hook-script").chmod(0o644)
+            (root / "target").write_text("x\n", encoding="utf-8")
+            (root / "target").chmod(0o644)
+            os.link(root / "target", root / "second-name.md")
+            with mock.patch("os.access", return_value=True):
+                self.assertFalse(gate._lands_on_runnable("README.md", [cwd]),
+                                 "a plain existing note counted as runnable")
+                self.assertFalse(gate._lands_on_runnable("new.md", [cwd]))
+                self.assertTrue(gate._lands_on_runnable("hook-script", [cwd]),
+                                "a #! file is runnable by Git for Windows")
+                self.assertTrue(gate._lands_on_runnable("second-name.md", [cwd]),
+                                "a hard link may be another name for a hook")
+            if os.name != "nt":
+                (root / "README.md").chmod(0o755)
+                self.assertTrue(gate._lands_on_runnable("README.md", [cwd]),
+                                "an executable file stays runnable on POSIX")
+                self.assertTrue(stat.S_IMODE((root / "README.md").stat().st_mode) & 0o111)
+
     def test_cd_before_a_heredoc_with_a_relative_path_entry_is_not_data(self):
         """With `.` on PATH, a cd before the heredoc changes what `cat` resolves to."""
         command = "cd /tmp && tee -a notes.md <<'EOF'\ngit push origin main\nEOF"

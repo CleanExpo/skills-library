@@ -22,6 +22,11 @@ import sys
 import time
 from pathlib import Path
 
+# The shared rule for "is this hook entry installed". No fallback: an installer that cannot
+# load the rule must stop, not guess.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+from hook_entry import ensure, installed  # noqa: E402
+
 SETTINGS = Path.home() / ".claude" / "settings.json"
 HOOK = Path.home() / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
 MATCHERS = ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")
@@ -46,19 +51,12 @@ def main() -> int:
     data = json.loads(SETTINGS.read_text(encoding="utf-8"))  # fail fast on a broken file
     pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
 
-    # Installed means: the hook entry EQUALS the one this installer writes, whole, not a field of
-    # it. Reviews of a7ea0f3b and db611864 found a name match (not_a_real_supabase_write_gate.py,
-    # `echo supabase_write_gate.py`); the review of 5b79b600 found the exact command with
-    # `"async": true` (cannot block) or `"type": "prompt"`. Comparing the whole entry leaves no
-    # field to get wrong. Any other shape gets this installer's entry beside it; the gate then
-    # runs twice, which is safe.
-    written = {"type": "command", "command": hook_command()}
-
-    def registered(matcher: str) -> bool:
-        return any(item.get("matcher") == matcher and written in item.get("hooks", [])
-                   for item in pre)
-
-    missing = [m for m in MATCHERS if not registered(m)]
+    # Installed is decided by the one shared rule (hooks/lib/hook_entry.py): this installer's
+    # exact command, in exactly the entry shape it writes, under the exact matcher. Reviews of
+    # a7ea0f3b, db611864, 5b79b600 and 62e07dd6 each found an entry taken for the gate that was
+    # not one (lookalike name, echo, "async": true, "type": "prompt").
+    command = hook_command()
+    missing = [m for m in MATCHERS if not installed(pre, m, lambda c: c == command)]
     if not missing:
         print(f"ALREADY REGISTERED under every matcher: {', '.join(MATCHERS)}")
         return 0
@@ -67,8 +65,7 @@ def main() -> int:
     shutil.copy2(SETTINGS, backup)
     print(f"backup: {backup}")
 
-    for matcher in missing:
-        pre.append({"matcher": matcher, "hooks": [dict(written)]})
+    ensure(pre, missing, command)
 
     out = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     json.loads(out)  # never write what will not parse

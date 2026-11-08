@@ -385,13 +385,29 @@ _VARIABLE_REFERENCE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 _REDIRECT_PREFIX = re.compile(r"^\d*>>?")
 
 
-def _record_assignments(words: list[str], values: dict[str, str | None]) -> bool:
-    """Record a segment made only of literal assignments. A second assignment poisons the name."""
+_SEGMENT_WITH_OPERATOR = re.compile(f"({RAW_SEGMENT_SPLIT.pattern})")
+
+
+def _segments_binding(text: str):
+    """Yield (segment, binds): binds is False when an assignment there may not set the name in
+    this shell. After `&&` or `||` it may not run; before `&` or `|` it runs in a subshell. The
+    name then keeps whatever value it inherited, which this gate cannot read."""
+    parts = _SEGMENT_WITH_OPERATOR.split(text)
+    operators = parts[1::2]
+    for index, segment in enumerate(parts[0::2]):
+        before = operators[index - 1] if index else None
+        after = operators[index] if index < len(operators) else None
+        yield segment, before in (None, ";", "\n", "\r") and after not in ("&", "|")
+
+
+def _record_assignments(words: list[str], values: dict[str, str | None], binds: bool = True) -> bool:
+    """Record a segment made only of literal assignments. A second assignment, or one that may
+    not bind (see _segments_binding), poisons the name."""
     if not words or not all(_LITERAL_ASSIGNMENT.fullmatch(word) for word in words):
         return False
     for word in words:
         name, raw = word.split("=", 1)
-        values[name] = None if name in values else re.sub(r"^['\"]|['\"]$", "", raw)
+        values[name] = None if name in values or not binds else re.sub(r"^['\"]|['\"]$", "", raw)
     return True
 
 
@@ -419,8 +435,8 @@ def _resolved_word(word: str, values: dict[str, str | None]) -> str | None:
 
 def _documentation_destinations(targets: list[str], prefix: str) -> bool:
     values: dict[str, str | None] = {}
-    for segment in RAW_SEGMENT_SPLIT.split(prefix):
-        _record_assignments(_quoted_words(segment), values)
+    for segment, binds in _segments_binding(prefix):
+        _record_assignments(_quoted_words(segment), values, binds)
     for word in targets:
         if not _REDIRECT_PREFIX.sub("", word) or word == "-" or (word.startswith("-") and "$" not in word):
             continue  # an operator on its own, stdin, or a literal flag such as tee -a
@@ -488,9 +504,9 @@ def _targets_inert(reduced: str) -> bool:
     values: dict[str, str | None] = {}
     root = _HOOK_CWD or os.getcwd()
     bases = [root]
-    for segment in RAW_SEGMENT_SPLIT.split(reduced):
+    for segment, binds in _segments_binding(reduced):
         words = _quoted_words(segment)
-        if _record_assignments(words, values):
+        if _record_assignments(words, values, binds):
             continue
         for index, word in enumerate(words):
             # `>note` and `2>>note` are one word: the target is what follows the operator.

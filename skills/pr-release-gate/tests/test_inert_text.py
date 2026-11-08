@@ -360,7 +360,15 @@ class InertTextHook(unittest.TestCase):
                        'g=.git/hooks/pre-push; g=a.md cd .; tee "$g"',
                        'g=.git/hooks/pre-push; g=a.md & tee "$g"',
                        'g=.git/hooks/pre-push; cd x || g=a.md; tee "$g"',
-                       "IFS=@; g='a.md@.git/hooks/pre-push@b.md'; tee $g"):
+                       "IFS=@; g='a.md@.git/hooks/pre-push@b.md'; tee $g",
+                       # No earlier assignment: the name keeps the value it inherited from the
+                       # environment, because a background or piped assignment runs in a
+                       # subshell and one after && or || may not run at all.
+                       'g=a.md & tee "$g"',
+                       'g=a.md | tee "$g"',
+                       'cd x || g=a.md; tee "$g"',
+                       'cd x && g=a.md; tee "$g"',
+                       'cd x && g=a.md; cat > "$g"'):
             command = f"{prefix} <<'EOF'\n{self.HOOK_BODY}"
             with self.subTest(command=command[:60]):
                 self.assertEqual(run_hook(command).returncode, 2, f"ALLOWED: {command}")
@@ -369,6 +377,7 @@ class InertTextHook(unittest.TestCase):
         """The false refusals #185 exists to fix: the destination is provably a note."""
         body = "we will git push later\nEOF"
         for prefix in ('G="/tmp/a b/n.md"; cat >> "$G"', 'G=n.md; cat > "${G}"',
+                       'G=n.md && cat > "$G"',
                        'D="/tmp/a b"; tee "$D/n.md"', "cat > notes.md", "tee -a notes.md"):
             command = f"{prefix} <<'EOF'\n{body}"
             with self.subTest(command=command[:60]):

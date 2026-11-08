@@ -983,9 +983,16 @@ def _resolve_local_path(token: str, bases: tuple[str, ...] = ()) -> str | None:
     token = token.strip().strip("\"'")
     if not token or token.startswith("-") or len(token) > 1024:
         return None
-    candidates = [token, os.path.expanduser(token)]
-    if not os.path.isabs(token):
-        candidates += [os.path.join(base, token) for base in bases]
+    # Last cd is the shell's cwd. Trying the pre-cd path first let a harmless
+    # file in the starting directory hide the script that actually runs
+    # (`cd sub && python migrate.py` with a decoy migrate.py in cwd).
+    abs_token = os.path.isabs(token) or (len(token) > 1 and token[1] == ":")
+    candidates: list[str] = []
+    if not abs_token and bases:
+        candidates.append(os.path.join(bases[-1], token))
+    candidates += [token, os.path.expanduser(token)]
+    if not abs_token:
+        candidates += [os.path.join(base, token) for base in bases[:-1]]
     for pattern in (r"^/mnt/([A-Za-z])/(.*)$", r"^/([A-Za-z])/(.*)$"):
         match = re.match(pattern, token)
         if match:
@@ -1023,6 +1030,26 @@ def _read_script(path: str) -> str | None:
         return Path(path).read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
         return None
+
+
+def _named_script_body(path: str, depth: int) -> tuple[str | None, str | None]:
+    """Body of an invoked script, or a reason it cannot be classified.
+
+    Unreadable (oversize, IO) and depth exhaustion are the same kind: this gate
+    cannot see what will run, so it must not permit (security review of 59ad0e9).
+    """
+    if depth >= 3:
+        return None, (f"in {path}: nested deeper than this gate reads, so a write "
+                      "inside cannot be classified")
+    body = _read_script(path)
+    if body is None:
+        return None, (f"in {path}: a named script this gate cannot read "
+                      f"(unreadable or larger than {_SCRIPT_MAX_BYTES} bytes)")
+    return body, None
+
+
+def _cd_targets(text: str) -> tuple[str, ...]:
+    return tuple(m.group(1).strip("\"'") for m in _CD_TARGET.finditer(text))
 
 
 # THE EARLY PASS MAY FIRE ONLY WHEN THE GATE IS SURE (independent review of 34a601ae).
@@ -1065,8 +1092,8 @@ def names_database_surface(command: str, depth: int = 0) -> bool:
     if DECODE_THEN_EXECUTE.search(command) and EXECUTES.search(command):
         return True
     if depth >= 3:
-        return False
-    bases = tuple(m.group(1).strip("\"'") for m in _CD_TARGET.finditer(command))
+        return True  # cannot prove absence; let the full check refuse
+    bases = _cd_targets(command)
     seen = 0
     for match in _PATH_WORD.finditer(command):
         word = next(group for group in match.groups() if group is not None)
@@ -1109,7 +1136,7 @@ def _tokenisable(command: str) -> bool:
         return False
 
 
-def bash_reason(command: str, depth: int = 0) -> str | None:
+def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> str | None:
     """The reason this Bash command must be blocked, or None to permit."""
     # Split heredocs BEFORE the tokenisability check: a quoted data body (commit
     # message, `cat <<'EOF'`) may hold an apostrophe that shlex reads as an unbalanced
@@ -1124,10 +1151,19 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
         if _foreign_body_writes(body):
             return ("an inline program reaches a database and contains a write "
                     "statement")
+    cwd = list(bases)
     for seg_tokens in _shell_segments(command):
         if not seg_tokens:
             continue
         segment = " ".join(seg_tokens)
+        for target in _cd_targets(segment):
+            if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
+                cwd.append(target)
+            elif cwd:
+                cwd.append(os.path.join(cwd[-1], target))
+            else:
+                cwd.append(target)
+        here = tuple(cwd)
         # Supabase answers writes over HTTPS too. A GET is a read; anything else,
         # or an RPC call carrying a body, changes state.
         if SUPABASE_REST.search(segment) and (
@@ -1143,9 +1179,12 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
         # The PowerShell *tool* can send `-EncodedCommand <b64>` with no `powershell`
         # word: the tool already is the interpreter. bash_reason otherwise never
         # reaches _inline_sqls, which is the decoder (security review of bb6ec299).
-        if any(t.lower() in ("-encodedcommand", "-enc") for t in seg_tokens) and depth < 3:
+        if any(t.lower() in ("-encodedcommand", "-enc") for t in seg_tokens):
+            if depth >= 3:
+                return ("nested deeper than this gate reads, so a write inside "
+                        "an encoded payload cannot be classified")
             for payload in _inline_sqls(seg_tokens):
-                nested = bash_reason(payload, depth + 1)
+                nested = bash_reason(payload, depth + 1, here)
                 if nested:
                     return nested
             continue
@@ -1200,8 +1239,11 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
             # last argument. Classify it rather than shrug -- `ssh box 'psql ... DROP'`
             # reaches the same database this gate is protecting.
             remote = [t for t in tokens if not t.startswith("-")]
-            if len(remote) >= 2 and depth < 3:
-                nested = bash_reason(remote[-1], depth + 1)
+            if len(remote) >= 2:
+                if depth >= 3:
+                    return ("over ssh: nested deeper than this gate reads, so a "
+                            "write in the remote command cannot be classified")
+                nested = bash_reason(remote[-1], depth + 1, here)
                 if nested:
                     return f"over ssh: {nested}"
             continue
@@ -1239,17 +1281,15 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
                 # 15/10/2026: `bash "$R" D:/repo brief.md ...` took brief.md (an argument)
                 # for the script, failed to tokenise its markdown, and blocked a release.
                 first = next((t for t in tokens if not t.startswith("-")), None)
-                script = _resolve_local_path(first) if first is not None else None
-                if script is not None and depth < 3:
-                    try:
-                        body = Path(script).read_text(encoding="utf-8", errors="replace")
-                    except OSError:
-                        body = None
-                    if body is not None:
-                        nested = bash_reason(body, depth + 1)
-                        if nested:
-                            return f"in {script}: {nested}"
-                        continue
+                script = _resolve_local_path(first, here) if first is not None else None
+                if script is not None:
+                    body, unread = _named_script_body(script, depth)
+                    if unread:
+                        return unread
+                    nested = bash_reason(body, depth + 1, here)
+                    if nested:
+                        return f"in {script}: {nested}"
+                    continue
                 if depth == 0:
                     return (f"`{name}` is fed a command this gate cannot read "
                             "(stdin or pipe, with no readable script file named)")
@@ -1262,23 +1302,34 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
                 # command may never even reach.
                 continue
             for payload in payloads:
-                if depth < 3:
-                    # `powershell -File deploy.ps1` names a FILE, not a command: read it.
-                    # Classifying the path as a command found nothing, so a write inside
-                    # the script was permitted (found by the grill 18 tests).
-                    script = _resolve_local_path(payload)
-                    body = _read_script(script) if script else None
-                    nested = bash_reason(body if body is not None else payload, depth + 1)
-                    if nested:
-                        return nested
+                # `powershell -File deploy.ps1` names a FILE, not a command: read it.
+                # Classifying the path as a command found nothing, so a write inside
+                # the script was permitted (found by the grill 18 tests).
+                script = _resolve_local_path(payload, here)
+                if script is not None:
+                    body, unread = _named_script_body(script, depth)
+                    if unread:
+                        return unread
+                    nested = bash_reason(body, depth + 1, here)
+                elif depth >= 3:
+                    return ("nested deeper than this gate reads, so a write in an "
+                            "inline payload cannot be classified")
+                else:
+                    nested = bash_reason(payload, depth + 1, here)
+                if nested:
+                    return nested
             continue
         # A driver never spells a URL: psycopg2.connect(host='10.1.2.3').
         if name in CODE_INTERPRETERS:
             first = next((t for t in tokens if not t.startswith("-")), None)
-            script = _resolve_local_path(first) if first and not _inline_sqls(tokens) else None
-            body = _read_script(script) if script else None
-            if body is not None and _foreign_body_writes(body):
-                return f"in {script}: a program reaches a database and contains a write statement"
+            script = _resolve_local_path(first, here) if first and not _inline_sqls(tokens) else None
+            if script is not None:
+                body, unread = _named_script_body(script, depth)
+                if unread:
+                    return unread
+                if _foreign_body_writes(body):
+                    return (f"in {script}: a program reaches a database and contains "
+                            "a write statement")
             for payload in _inline_sqls(tokens):
                 if DECODE_THEN_EXECUTE.search(payload) and EXECUTES.search(payload):
                     return ("an inline program decodes text and then executes it; what "
@@ -1289,16 +1340,17 @@ def bash_reason(command: str, depth: int = 0) -> str | None:
             continue
 
         # A script run directly (`./deploy.sh`, `& C:\x\deploy.ps1`) is its contents.
-        direct = _resolve_local_path(seg_tokens[0]) if depth < 3 else None
+        direct = _resolve_local_path(seg_tokens[0], here)
         kind = _script_kind(direct) if direct else None
         if kind:
-            body = _read_script(direct)
-            if body is not None:
-                nested = (bash_reason(body, depth + 1) if kind == "shell" else
-                          ("a program reaches a database and contains a write statement"
-                           if _foreign_body_writes(body) else None))
-                if nested:
-                    return f"in {direct}: {nested}"
+            body, unread = _named_script_body(direct, depth)
+            if unread:
+                return unread
+            nested = (bash_reason(body, depth + 1, here) if kind == "shell" else
+                      ("a program reaches a database and contains a write statement"
+                       if _foreign_body_writes(body) else None))
+            if nested:
+                return f"in {direct}: {nested}"
             continue
 
         read_set = CLI_READ_SUBCOMMANDS.get(name)

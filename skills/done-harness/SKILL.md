@@ -45,6 +45,14 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   worktree, by design — the gate asks one question. When item A is verified, run
   `revise "<goal B>"`; A's contract, lock and evidence stay on disk under `work/<A-id>`.
   A new branch is not needed.
+- **Scope criteria diff from the merge base (09/11/2026).** Write "only these files
+  changed" as `git diff --name-only origin/main...HEAD` (three dots), requiring the
+  expected file to be present as well as nothing else. The two-dot form
+  `git diff --name-only origin/main -- .` turns red whenever main moves, with no change
+  on the branch: it failed twice in one day and blocked a release receipt, since
+  `pr_release_gate.py issue` re-runs `verify`. Give the scope criterion a negative control
+  (an older base must exit 1). Do not reach for `$(git merge-base ...)`: the release hook
+  rejects `$()` around git (UNI-3329).
 - **Progress notes:** `python3 "$D" note "<what happened>"` appends to `notes.jsonl`
   with the clock time and HEAD stamped for you. Never type a timestamp by hand. A note
   proves nothing and changes no state.

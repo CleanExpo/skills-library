@@ -50,7 +50,8 @@ def isolate(task, dest):
     for ref in ("FETCH_HEAD", "ORIG_HEAD"):
         (dest / ".git" / ref).unlink(missing_ok=True)
     head = sh(["git", "-C", str(dest), "rev-parse", "HEAD"]).stdout.strip()
-    hidden = [c for c in (task.get("fix_full"), task.get("check_ref")) if c]
+    # A reviewer task with no fix may read its checklist at the parent itself; that is not hidden.
+    hidden = [c for c in (task.get("fix_full"), task.get("check_ref")) if c and c != task["parent_full"]]
     leaked = [c for c in hidden
               if sh(["git", "-C", str(dest), "cat-file", "-e", c + "^{commit}"], check=False).returncode == 0]
     if not head.startswith(task["parent"]) or leaked:

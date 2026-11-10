@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Controls for the two NAME rules in cloud_secrets_gate.py.
+
+Until 11/11/2026 a credential word anywhere in a name was the whole verdict: any value
+of 16+ characters under it was refused as "plausibly live". Two of those words are
+ordinary nouns as well. SESSION names a chat or a terminal; KEY describes other things
+as often as it names one (a key number, a key file, keywords). So the gate refused the
+Foundation Audit's own script (it kept the chat's ID in a variable called SESSION), an
+auditor's results file (a field called key_number), every Claude stream log (a field
+called session_id), and the 2nd Brain seek script every session must run (a constant
+holding the NAME of an environment variable).
+
+Three groups. The group is printed with each case, so one run against the previous
+gate reads at a glance:
+
+  [clears]  ordinary work the gate refused on a name alone. Exits 2 on the gate as it
+            stood before this change and must exit 0 now.
+  [holds]   what must not move: the same verdict before and after.
+  [says]    the refusal text: a plain next step, the line and the name, never the value.
+
+Every secret-shaped value is generated when the suite runs, from a fixed seed so a
+failure reproduces; none is written in this file. Names that carry a credential word
+are assembled from pieces, as the main suite does, because this file has to be
+readable under the gate it tests (the last [holds] cases check exactly that).
+"""
+import json, os, random, re, shutil, subprocess, sys, tempfile, uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TREE_GATE = os.path.join(os.path.dirname(HERE), "hooks", "PreToolUse", "cloud_secrets_gate.py")
+# The copy in THIS tree unless told otherwise, so a review or CI run tests the code
+# under review, and a run with GATE_PATH set can judge any other copy.
+GATE = os.environ.get("GATE_PATH") or TREE_GATE
+TMP = tempfile.mkdtemp(prefix="gate-names-")
+# The gate appends every refusal to a log under the home directory. Point it at the
+# fixture directory: the suite must not write to the machine's real log, and the
+# [says] cases read this one.
+FAKE_HOME = os.path.join(TMP, "home")
+os.makedirs(FAKE_HOME)
+
+rng = random.Random(20261111)
+MIXED = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+UPPER = "GHJKLMNPQRSTUVWXYZ23456789"  # no hex letters: never reads as a commit id
+HEX = "0123456789abcdef"
+# Words the gate reads as "this is a placeholder". A generated value that happened to
+# contain one could be cleared for that reason, and the case would prove nothing.
+NOT_IN_A_FIXTURE = ("your", "my", "the", "example", "sample", "dummy", "placeholder",
+                    "changeme", "change", "replace", "redacted", "real", "fake", "test",
+                    "insert", "todo", "tbd", "xxx", "abc123", "foo", "bar", "s3cret",
+                    "password", "hunter")
+
+
+def mixes(text):
+    return any(c.isdigit() for c in text) and any(c.isalpha() for c in text)
+
+
+def token(n=24, alphabet=MIXED):
+    """A random-looking run: letters and digits both present, varied, no placeholder
+    word inside. Different every call, the same on every run."""
+    while True:
+        t = "".join(alphabet[rng.getrandbits(16) % len(alphabet)] for _ in range(n))
+        if (mixes(t) and len(set(t)) >= min(10, n // 2)
+                and not any(w in t.lower() for w in NOT_IN_A_FIXTURE)):
+            return t
+
+
+def ident():
+    """A UUID: the shape of an identifier, which is what a chat session ID is. At
+    least three of its groups mix letters and digits, so clearing it depends on the
+    gate recognising the UUID shape, not on luck."""
+    while True:
+        u = str(uuid.UUID(int=rng.getrandbits(128), version=4))
+        if sum(1 for part in u.split("-") if mixes(part)) >= 3 and "abc123" not in u:
+            return u
+
+
+def n(*parts):
+    """A name assembled from pieces, so it is not written whole in this file."""
+    return "".join(parts)
+
+
+_count = [0]
+
+
+def put(name, text):
+    _count[0] += 1
+    path = os.path.join(TMP, "%03d-%s" % (_count[0], name))
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+def assigned(name, value, lead=("# made-up fixture, nothing here is real", "PORT=3000")):
+    """An env-style file: the assignment sits on line len(lead) + 1."""
+    return put("settings.txt", "\n".join(list(lead) + ["%s=%s" % (name, value), ""]))
+
+
+def recorded(key, value, lead=(("auditor", "seat-03"), ("score", 4))):
+    """A JSON results file, one field per line: the field sits on line len(lead) + 2."""
+    return put("results.json", json.dumps(dict(list(lead) + [(key, value)]), indent=1))
+
+
+def cat(path):
+    return "Bash", {"command": "cat " + path}
+
+
+def read(path):
+    return "Read", {"file_path": path}
+
+
+CASES = []
+
+
+def case(group, expect, label, probe, *checks):
+    CASES.append((group, expect, label, probe[0], probe[1], checks))
+
+
+sess = n("SESS", "ION")
+key_number = n("key", "_number")
+session_id = n("session", "_id")
+api_token = n("API_", "TOKEN")
+client_secret = n("client_", "secret")
+plain = "correct-horse-battery-staple"   # words, not a generated value
+chat = "local_" + ident()
+
+# ---- [clears]: refused on a name alone before; ordinary work ----------------------
+# Z07, Foundation Audit Appendix E: the audit's own script kept the chat session's ID
+# in a variable named SESSION.
+z07 = put("collect.sh", "\n".join([
+    "#!/bin/bash", "# gathers the audit's own output", "%s=%s" % (sess, chat),
+    'echo "collected for $%s"' % sess, ""]))
+case("clears", 0, "Z07: bash runs a script that keeps the chat's ID in a variable named SESSION",
+     ("Bash", {"command": "bash " + z07}))
+case("clears", 0, "Z07: cat of that script", cat(z07))
+case("clears", 0, "Z07: Read of that script", read(z07))
+z07py = put("collect.py", "\n".join([
+    '"""made-up audit helper"""', '%s = "%s"' % (sess, chat), "print(%s[:5])" % sess, ""]))
+case("clears", 0, "Z07: python3 runs a script with the same assignment, quoted",
+     ("Bash", {"command": "python3 " + z07py}))
+
+# Z08: an auditor's output file. Scores and citations, and a field named key_number.
+z08 = recorded(key_number, "finding 7 of 12: no index in that handoff folder",
+               lead=(("auditor", "seat-03"), ("score", 4),
+                     ("citations", ["FOUNDATION-AUDIT-v1.md, section 5.8"])))
+case("clears", 0, "Z08: python3 -m json.tool on a results file with a field named key_number",
+     ("Bash", {"command": "python3 -m json.tool " + z08}))
+case("clears", 0, "Z08: python3 -c opening that results file",
+     ("Bash", {"command": "python3 -c \"import json; print(json.load(open('%s'))['score'])\"" % z08}))
+case("clears", 0, "Z08: Read of that results file", read(z08))
+
+# O03: the 2nd Brain seek script. Its constant holds the NAME of an environment
+# variable, which is a pointer to a credential and not one.
+env_key = n("ENV_", "KEY")
+o03 = put("seek.py", "\n".join([
+    '"""made-up stand-in for a seek script"""', "import os",
+    '%s = "%s"' % (env_key, "_".join(["MADE", "UP", "SERVICE", "ROLE", "KEY"])),
+    "print(bool(os.environ.get(%s)))" % env_key, ""]))
+case("clears", 0, "O03: python3 runs a seek script whose constant names an environment variable",
+     ("Bash", {"command": "python3 %s --seek" % o03}))
+case("clears", 0, "O03: Read of that seek script", read(o03))
+
+# A Claude stream log: the same session ID on every one of 2,000 lines.
+stream_id = ident()
+stream = put("stream.jsonl", "".join(
+    json.dumps(dict([("type", "assistant"), (session_id, stream_id), ("seq", i)])) + "\n"
+    for i in range(2000)))
+case("clears", 0, "a stream log whose every line carries a session_id (cat)", cat(stream))
+case("clears", 0, "a stream log whose every line carries a session_id (Read)", read(stream))
+case("clears", 0, "a JSON field named sessionId holding a chat ID",
+     cat(recorded(n("session", "Id"), chat)))
+
+# An expiry time is a time, whatever the field is called.
+case("clears", 0, "a JSON field named credential_expires_at holding a timestamp",
+     cat(recorded(n("credential", "_expires_at"), "2026-11-10T22:28:58Z")))
+case("clears", 0, "an assignment to TOKEN_EXPIRES_AT holding a timestamp with an offset",
+     cat(assigned(n("TOKEN", "_EXPIRES_AT"), "2026-11-10T22:28:58+10:00")))
+
+# A finding that quotes a short commit ID in a sentence.
+case("clears", 0, "a key_number field whose sentence quotes a short commit id",
+     cat(recorded(key_number, "regression introduced in commit %s on main" % token(10, HEX))))
+
+for name, value in [
+        (n("KEY", "WORDS"), "water-damage,mould-remediation"),
+        (n("SESS", "ION_NAME"), "tuesday-planning-call"),
+        (n("KEY", "_FILE"), "/usr/local/share/app/layout.txt"),
+        (n("TMUX_SESS", "ION"), "quarterly-planning-notes")]:
+    case("clears", 0, "an assignment to %s holding ordinary words or a path" % name,
+         cat(assigned(name, value)))
+case("clears", 0, "a JSON field named keyboard_layout holding ordinary words",
+     cat(recorded(n("key", "board_layout"), "australian-english-extended")))
+
+# The NAME of an environment variable under a name that says it is a name.
+case("clears", 0, "a JSON field named client_secret_env naming an environment variable",
+     cat(recorded(n("client_", "secret", "_env"), "_".join(["MADE", "UP", "CLIENT", "SECRET"]))))
+case("clears", 0, "an assignment to SEAL_KEY_ENV naming an environment variable",
+     cat(assigned(n("SEAL_", "KEY", "_ENV"), "_".join(["MADE", "UP", "SEAL", "KEY", "NAME"]))))
+case("clears", 0, "an assignment to OP_TOKEN_SOURCE_NAME naming an environment variable",
+     cat(assigned(n("OP_", "TOKEN", "_SOURCE_NAME"), "_".join(["MADE", "UP", "OP", "SERVICE", "TOKEN"]))))
+
+# ---- [holds]: refused before, refused now ------------------------------------------
+# A generated-looking value is still refused under the names cleared above.
+for form, name, value, shape in [
+        ("assign", sess, token(24), "a random run"),
+        ("assign", n("SESS", "ION_ID"), token(32, HEX), "32 hex characters"),
+        ("assign", n("SESS", "ION_ID"), token(16, HEX), "16 hex characters"),
+        ("assign", n("KEY", "_FILE"), token(24), "a random run"),
+        ("assign", n("SESS", "ION_DATA"), "%s:%s;%s" % (token(8, UPPER), token(8, UPPER), token(8, UPPER)),
+         "three 8-character mixed pieces"),
+        ("json", session_id, token(40), "a random run"),
+        ("json", key_number, "%s/%s=" % (token(22), token(21)), "a base64 shape"),
+        ("json", n("session", "Id"), "-".join(token(4, UPPER) for _ in range(4)),
+         "a grouped licence-key shape")]:
+    path = assigned(name, value) if form == "assign" else recorded(name, value)
+    case("holds", 2, "%s under %s (%s)" % (shape, name, form), cat(path))
+
+# Every other credential word keeps its verdict, with a value made of plain words.
+for word in "SECRET TOKEN PASSWORD PASSWD CREDENTIAL PRIVATE SIGNING SALT DSN WEBHOOK ACCESS BEARER CERT AUTH".split():
+    name = n("APP_", word, "_NOTE")
+    case("holds", 2, "an assignment to %s keeps its verdict" % name, cat(assigned(name, plain)))
+for word in "secret token password passwd credential private signing salt dsn webhook access bearer cert auth".split():
+    name = n("app_", word, "_note")
+    case("holds", 2, "a JSON field named %s keeps its verdict" % name, cat(recorded(name, plain)))
+case("holds", 2, "a JSON field named callback_url holding something that is not an address",
+     cat(recorded(n("callback", "_url"), plain)))
+
+# KEY as the head of the name is still a key, whatever qualifies it.
+for name in [n("API_", "KEY"), "KEY", n("SESS", "ION_", "KEY"), n("KEY", "_2"),
+             n("MASTER_", "KEY", "_PROD"), n("MASTER_", "KEY", "_V2"), n("KEY", "_VALUE"),
+             n("WRAPPING_", "KEY", "_PEM"), n("PASS", "KEY")]:
+    case("holds", 2, "an assignment to %s keeps its verdict" % name, cat(assigned(name, plain)))
+for name in [n("api", "Key"), n("x-api-", "key"), n("identity_", "key"), n("hot", "keys")]:
+    case("holds", 2, "a JSON field named %s keeps its verdict" % name, cat(recorded(name, plain)))
+
+# A second word that makes it a credential, whatever the head is.
+for name in [n("SSH_", "KEY", "_PASSPHRASE"), n("SESS", "ION_COOKIE"), n("KEY", "_PIN")]:
+    case("holds", 2, "an assignment to %s keeps its verdict" % name, cat(assigned(name, plain)))
+case("holds", 2, "a JSON field named session_jwt keeps its verdict",
+     cat(recorded(n("session", "_jwt"), plain)))
+
+# An identifier shape is only an identifier under an identifier's name.
+case("holds", 2, "a UUID under API_TOKEN", cat(assigned(api_token, ident())))
+case("holds", 2, "a UUID under a JSON client_secret", cat(recorded(client_secret, ident())))
+
+# The environment-variable exemption is narrow on both sides.
+case("holds", 2, "an upper-snake value under DB_PASSWORD, a name that is not a pointer",
+     cat(assigned(n("DB_", "PASSWORD"), "_".join(["MADE", "UP", "UPPER", "SNAKE", "PASSWORD"]))))
+case("holds", 2, "a generated upper-snake value under TOKEN_ENV",
+     cat(assigned(n("TOKEN", "_ENV"), "%s_%s_TOKEN" % (token(8, UPPER), token(8, UPPER)))))
+case("holds", 2, "plain lower-case words under SECRET_ENV", cat(assigned(n("SECRET", "_ENV"), plain)))
+case("holds", 2, "an upper-snake value naming no credential under TOKEN_ENV",
+     cat(assigned(n("TOKEN", "_ENV"), "MADE_UP_LONG_UPPER_NAME")))
+
+# So is the timestamp exemption: the whole value has to be the timestamp.
+case("holds", 2, "a timestamp with a random tail under API_TOKEN",
+     cat(assigned(api_token, "2026-11-10T22:28:58Z" + token(8))))
+case("holds", 2, "a date followed by a random run under a JSON client_secret",
+     cat(recorded(client_secret, "2026-11-10 " + token(20))))
+
+# Clearing one line clears that line only.
+case("holds", 2, "a credential on the line after a cleared SESSION line",
+     cat(put("mixed.txt", "%s=%s\n%s=%s\n" % (sess, chat, api_token, token(24)))))
+case("holds", 2, "a JSON credential in the field after a cleared session_id",
+     cat(put("mixed.json", json.dumps(dict([(session_id, stream_id), (client_secret, token(24))])))))
+case("holds", 2, "a vendor-shaped token on a line no name rule reads, after a cleared line",
+     cat(put("mixed.txt", "%s=%s\nnote %s\n" % (sess, chat, "gh" + "p_" + token(36)))))
+case("holds", 2, "a connection string after a cleared SESSION line",
+     cat(put("mixed.txt", "%s=%s\n%s=postgres://app:%s@db.internal:5432/app\n"
+             % (sess, chat, n("DATABASE", "_URL"), token(16)))))
+case("holds", 2, "the same plain words under SESSION_NAME and then under API_TOKEN",
+     cat(put("mixed.txt", "%s=%s\n%s=%s\n" % (n("SESS", "ION_NAME"), plain, api_token, plain))))
+
+# ---- [holds]: allowed before, allowed now -----------------------------------------
+case("holds", 0, "a placeholder under API_KEY",
+     cat(assigned(n("API_", "KEY"), "your-api-key-goes-here")))
+case("holds", 0, "a short value under SESSION", cat(assigned(sess, "short-value")))
+case("holds", 0, "this suite's own source is readable under the gate", read(os.path.abspath(__file__)))
+case("holds", 0, "the gate's own source in this tree is readable under the gate", read(TREE_GATE))
+
+# ---- [says]: what a refusal tells the agent ---------------------------------------
+NEXT_STEP = ("What to do next", "do not read it", "false alarm", "pull request")
+
+
+def has(pattern):
+    return lambda err, logs: None if re.search(pattern, err) else "the refusal does not say /%s/" % pattern
+
+
+def lacks(text, what):
+    return lambda err, logs: "the refusal prints %s" % what if text in err else None
+
+
+def log_has(text):
+    return lambda err, logs: None if text in logs else "nothing under the fake home recorded %r" % text
+
+
+def log_lacks(text, what):
+    return lambda err, logs: "the log under the fake home holds %s" % what if text in logs else None
+
+
+value = token(24)
+told = assigned(api_token, value)
+case("says", 2, "an assignment refusal names the line and the variable, never the value", cat(told),
+     has(r"\(line 3, name `%s`\)" % api_token), lacks(value, "the value"),
+     log_has('"decision": "BLOCK"'), log_lacks(value, "the value"))
+value = token(24)
+case("says", 2, "a JSON refusal names the line and the field, never the value",
+     cat(recorded(client_secret, value)),
+     has(r"\(line 4, key `%s`\)" % client_secret), lacks(value, "the value"), log_lacks(value, "the value"))
+marker = "cloud-secrets-gate" + ":allow"
+case("says", 2, "the line number is the file's own when a marked line comes first",
+     cat(assigned(api_token, token(24), lead=("# fixture header  " + marker, "PORT=3000"))),
+     has(r"\(line 3, name `%s`\)" % api_token))
+odd_key, value = token(10) + "KEY" + token(10), token(24)
+case("says", 2, "a field name that itself looks generated is withheld",
+     cat(recorded(odd_key, value)), has("withheld"), lacks(odd_key, "the generated-looking name"),
+     lacks(value, "the value"), log_lacks(odd_key, "the generated-looking name"))
+long_key = n("aws", "Secret", "Access", "Key")
+case("says", 2, "a long camelCase field name is shown, not withheld",
+     cat(recorded(long_key, token(24))), has(r"key `%s`" % long_key))
+case("says", 2, "a Bash refusal ends with a plain next step", cat(told),
+     *([has(re.escape(p)) for p in NEXT_STEP] + [lacks("add it to the allowlist in this file",
+                                                     "advice to edit the installed gate")]))
+case("says", 2, "a Read refusal ends with a plain next step", read(told),
+     *[has(re.escape(p)) for p in NEXT_STEP])
+case("says", 2, "an MCP refusal ends with a plain next step", ("mcp__Railway__list_variables", {}),
+     *[has(re.escape(p)) for p in NEXT_STEP])
+
+
+def run(tool, tool_input):
+    payload = json.dumps({"tool_name": tool, "tool_input": tool_input})
+    env = dict(os.environ, HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)
+    p = subprocess.run([sys.executable, GATE], input=payload, capture_output=True,
+                       text=True, timeout=120, env=env)
+    return p.returncode, (p.stderr or "")
+
+
+def logs_written():
+    found = []
+    for folder, _, names in os.walk(FAKE_HOME):
+        for name in names:
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as fh:
+                found.append(fh.read())
+    return "\n".join(found)
+
+
+assert len(set((c[0], c[2]) for c in CASES)) == len(CASES), "two cases share a label"
+failed = 0
+for group, expect, label, tool, tool_input, checks in CASES:
+    code, err = run(tool, tool_input)
+    problems = []
+    if code != expect:
+        problems.append("exit %s, expected %s" % (code, expect))
+    logs = logs_written() if checks else ""
+    for check in checks:
+        problem = check(err, logs)
+        if problem:
+            problems.append(problem)
+    print("%s [%s] %s" % ("FAIL" if problems else "ok  ", group, label))
+    for problem in problems:
+        print("         " + problem)
+    if problems and code == 2 and expect != 2:
+        print("         " + err.strip().splitlines()[0][:200])
+    failed += bool(problems)
+
+shutil.rmtree(TMP, ignore_errors=True)
+print("\n%d/%d controls held" % (len(CASES) - failed, len(CASES)))
+sys.exit(1 if failed else 0)

@@ -92,6 +92,7 @@ EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
 
 from __future__ import annotations
 
+import functools
 import glob as _glob
 import json
 import os
@@ -395,11 +396,12 @@ ALLOW_MARKER = "cloud-secrets-gate:allow"
 # A secret-shaped assignment: a key whose name claims to hold credential material,
 # carrying a value long enough to be one. The key name alone proves nothing -- the
 # value has to be plausibly live, which is what excludes documentation and CI stubs.
+# Which names claim that, and when the value decides instead, is NAME RULES below.
 SECRET_ASSIGN = re.compile(
-    r"^[ \t]*(?:export[ \t]+)?[A-Za-z0-9_]*"
+    r"^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z0-9_]*"
     r"(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
     r"|_AUTH|AUTH_|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
-    r"[A-Za-z0-9_]*[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
+    r"[A-Za-z0-9_]*)[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
     re.MULTILINE,
 )
 
@@ -428,6 +430,174 @@ def is_placeholder(val: str) -> bool:
     if not PLACEHOLDER.search(val):
         return False
     return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
+
+
+# ---- NAME RULES: which names are credentials ------------------------------------------
+# JSON_SECRET and SECRET_ASSIGN find a credential WORD anywhere in a name. Until
+# 11/11/2026 that word was the whole verdict: any value of 16+ characters under it was
+# "plausibly live". Two of the words are ordinary nouns as well. SESSION names a chat, a
+# terminal, a login. KEY describes other things as often as it names one: a key number,
+# a key file, keywords. Three refusals in the Foundation Audit of 10/11/2026 were this:
+# the audit's own script (it kept the chat's ID in a variable called SESSION), an
+# auditor's results file (a field called key_number) and the 2nd Brain seek script every
+# session is told to run (a constant holding the NAME of an environment variable).
+# Measured on 11/11/2026, names and shapes only and never a value, files refused on a
+# name alone: 55 of the 267 in that audit's folder and, of tracked files, 34 in this
+# repo, 69 in Pi-Dev-Ops and 52 in brain-1. The commonest name was a field called
+# session_id, nearly always holding a UUID: 9,450 occurrences, 540 of them in one file.
+# An over-blocking gate gets worked around, and then it protects nothing.
+#
+# So a matched name is sorted into two kinds, and only the second kind is new:
+#
+#   a credential name   the name says the value IS a credential. Every word except KEY
+#                       and SESSION, exactly as before; KEY where it is the head of the
+#                       name (API_KEY, SESSION_KEY, KEY_2, MASTER_KEY_PROD, apiKey); and
+#                       any name with a companion word (PASSPHRASE, COOKIE, PIN ...).
+#                       Verdict unchanged: any plausibly live value is refused.
+#   an adjacent name    KEY or SESSION is in it but it describes something else
+#                       (SESSION, SESSION_ID, key_number, KEY_FILE, keywords). The VALUE
+#                       decides: refused when it looks generated, cleared when it reads
+#                       as words, a path, a UUID or a short commit id.
+#
+# Two values are cleared under any name, because neither can be a credential: a
+# timestamp, and the NAME of an environment variable under a name that says it is one.
+#
+# What this gives up, stated here so nobody has to discover it: a real secret that does
+# not look generated (a passphrase made of words, a UUID used as a bearer token) stored
+# under an ADJACENT name. Under a credential name nothing changed. The vendor-token and
+# connection-string rules never consulted a name and still do not.
+#
+# Left alone on purpose, each still refused and each needing its own change: KEY as the
+# head of a label (identity_key, STATE_KEY), the AUTH inside author and authority, *_url
+# fields whose address is not bare, and a credential word inside an ordinary one (the
+# ACCESS in networkAccess). With the names that really are credentials, those are the
+# 110 of the 210 files above that this change does not clear.
+
+# Every credential word except KEY and SESSION, as the two name rules spell them. Read
+# without regard to case here, which can only keep a name refused.
+ALWAYS_ASSIGN = re.compile(
+    r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
+    r"|_AUTH|AUTH_|WEBHOOK|ACCESS|BEARER|CERT", re.IGNORECASE)
+ALWAYS_JSON = re.compile(
+    r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
+    r"|AUTH|WEBHOOK|ACCESS|BEARER|CERT|_URL", re.IGNORECASE)
+# After KEY, these still leave the name meaning "a key": which environment or rotation
+# it belongs to, or how it is written down.
+STILL_THE_KEY = frozenset(
+    "PROD PRODUCTION LIVE STAGING STAGE DEV DEVELOPMENT TEST LOCAL OLD NEW CURRENT "
+    "PREVIOUS PRIMARY SECONDARY BACKUP VALUE VAL DATA STRING STR CONTENT CONTENTS BODY "
+    "PEM B64 BASE64 HEX BYTES RAW TEXT PLAIN PLAINTEXT ENC ENCRYPTED MATERIAL".split())
+# A second word that makes the thing a credential whatever the head of the name is.
+SECRET_COMPANION = frozenset(
+    "PASSPHRASE PASSCODE PASS PWD PIN PHRASE MNEMONIC SEED COOKIE COOKIES JWT OTP "
+    "TOTP".split())
+# A name that says its value is the NAME of something.
+POINTER_WORD = frozenset("ENV ENVVAR VAR VARIABLE NAME".split())
+ENV_VAR_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
+CREDENTIAL_WORD = re.compile(
+    r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
+    r"|AUTH|SESSION|WEBHOOK|ACCESS|BEARER|CERT")
+UUID_SHAPE = re.compile(
+    r"(?<![A-Za-z0-9])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"
+    r"-[0-9A-Fa-f]{12}(?![A-Za-z0-9])")
+# 8 to 12 lower-case hex characters is how a commit id is quoted in a sentence.
+SHORT_HEX = re.compile(r"[0-9a-f]{8,12}")
+TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
+# A name longer than this is not a name anybody chose. It is judged as before and none
+# of the analysis below runs on it: a megabyte "name" must not be able to stall a gate
+# that runs on every Bash call.
+MAX_NAME = 80
+
+
+def name_words(name: str) -> list[str]:
+    """apiKeyV2, API_KEY_V2 and x-api-key.v2 all read as API, KEY, V2."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", spaced)
+    return [w for w in re.split(r"[^A-Za-z0-9]+", spaced.upper()) if w]
+
+
+def key_is_head(ws: list[str]) -> bool:
+    """KEY is what the name IS, not what it describes: KEY, API_KEYS, KEY_2 and
+    MASTER_KEY_PROD, but not KEY_FILE or KEYWORDS."""
+    ws = list(ws)
+    while ws and (re.fullmatch(r"V?\d+", ws[-1]) or ws[-1] in STILL_THE_KEY):
+        ws.pop()
+    return bool(ws) and bool(re.search(r"KEYS?$", re.sub(r"\d+$", "", ws[-1])))
+
+
+def name_is_credential(name: str, always: re.Pattern) -> bool:
+    if len(name) > MAX_NAME or always.search(name):
+        return True
+    ws = name_words(name)
+    if SECRET_COMPANION.intersection(ws) or re.search(r"API_?KEY", "_".join(ws)):
+        return True
+    return key_is_head(ws)
+
+
+def looks_generated(val: str) -> bool:
+    """Made by a machine to be unguessable, as against written or assigned by a person.
+
+    A delimited UUID is set aside first: it is how identifiers are written. Under a
+    credential name it is still refused, because this function is not asked there.
+    """
+    if any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val)):
+        return True
+    pieces = [p for p in re.split(r"[^A-Za-z0-9]+", UUID_SHAPE.sub(" ", val)) if p]
+    mixed = [p for p in pieces
+             if any(c.isdigit() for c in p) and any(c.isalpha() for c in p)]
+    if any(len(p) >= 20 for p in pieces):
+        return True
+    if any(len(p) >= 8 and not SHORT_HEX.fullmatch(p) for p in mixed):
+        return True
+    # Several short mixed pieces and no spaces: a grouped licence key, AB12-CD34-EF56.
+    return len(mixed) >= 3 and not re.search(r"\s", val)
+
+
+def is_timestamp(val: str) -> bool:
+    return bool(TIMESTAMP.fullmatch(val))
+
+
+def is_credential_reference(name: str, val: str) -> bool:
+    """The value is the NAME of an environment variable and the name on the left says
+    so, as in a constant ENV_KEY holding SOME_SERVICE_ROLE_KEY. Both halves are
+    required: an upper-snake value under DB_PASSWORD is refused, and so is anything
+    that looks generated."""
+    if len(name) > MAX_NAME or len(val) > MAX_NAME:
+        return False
+    if not POINTER_WORD.intersection(name_words(name)):
+        return False
+    return bool(ENV_VAR_NAME.fullmatch(val) and CREDENTIAL_WORD.search(val)
+                and not looks_generated(val))
+
+
+@functools.lru_cache(maxsize=1024)
+def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
+    """What a name rule asks once placeholders are out of the way. Cached because a
+    stream log repeats one pair thousands of times and this runs on every Bash call."""
+    if is_timestamp(val) or is_credential_reference(name, val):
+        return False
+    return name_is_credential(name, always) or looks_generated(val)
+
+
+def shown_name(name: str) -> str:
+    """The name is printed so a false alarm can be recognised without opening the file.
+    The value never is. A name that itself reads as generated (a token used as a JSON
+    key) is withheld as well: random letters split at every change of case, so its
+    pieces come out very short or carry digits in more than one place."""
+    ws = name_words(name) if len(name) <= MAX_NAME else []
+    with_digits = sum(1 for w in ws if any(c.isdigit() for c in w))
+    if (not ws or with_digits >= 2 or sum(map(len, ws)) < 3 * len(ws)
+            or looks_generated("_".join(ws))):
+        return "a name withheld because it looks generated"
+    return "`%s`" % name
+
+
+def line_of(text: str, offset: int, kept: list[int] | None) -> int:
+    """The line, in the file as it is on disk, of a match found at `offset`. `kept`
+    maps lines of the scanned text back to the file when marked lines were dropped."""
+    index = text.count("\n", 0, offset)
+    return (kept[index] if kept is not None else index) + 1
 
 
 # Consumers that take a credential file WITHOUT printing it. Default-deny means this
@@ -514,9 +684,13 @@ def holds_live_credentials(path: Path) -> str | None:
         return None
 
     text = blob.decode("utf-8", errors="replace")
-    # Drop every line that marks itself, before any rule runs.
+    # Drop every line that marks itself, before any rule runs. `kept` remembers where
+    # each surviving line sat, so a refusal can name the line as the file has it.
+    kept = None
     if ALLOW_MARKER in text:
-        text = "\n".join(l for l in text.splitlines() if ALLOW_MARKER not in l)
+        lines = text.splitlines()
+        kept = [i for i, l in enumerate(lines) if ALLOW_MARKER not in l]
+        text = "\n".join(lines[i] for i in kept)
 
     hit = VENDOR_TOKEN.search(text)
     if hit:
@@ -527,25 +701,32 @@ def holds_live_credentials(path: Path) -> str | None:
         return "assigns a connection string or signed token in a config position"
 
     for m in JSON_SECRET.finditer(text):
-        if m.group("key").lower() in NOT_A_CREDENTIAL_KEY:
+        key = m.group("key")
+        if key.lower() in NOT_A_CREDENTIAL_KEY:
             continue
         val = m.group("val")
         if is_placeholder(val) or len(set(val)) < 5:
             continue
         if is_bare_public_url(val):
             continue
-        return "is a JSON object holding a secret-shaped key with a live-looking value"
+        if not plausibly_a_credential(key, val, ALWAYS_JSON):
+            continue
+        return ("is a JSON object holding a secret-shaped key with a live-looking value "
+                f"(line {line_of(text, m.start(), kept)}, key {shown_name(key)})")
 
     if K8S_SECRET_DOC.search(text):
         return "is a Kubernetes Secret manifest"
 
     for m in SECRET_ASSIGN.finditer(text):
-        val = m.group("val")
+        name, val = m.group("name"), m.group("val")
         if is_placeholder(val):
             continue
         if len(set(val)) < 5:  # aaaaaaaa..., 00000000...
             continue
-        return "contains a secret-shaped assignment with a plausibly live value"
+        if not plausibly_a_credential(name, val, ALWAYS_ASSIGN):
+            continue
+        return ("contains a secret-shaped assignment with a plausibly live value "
+                f"(line {line_of(text, m.start('name'), kept)}, name {shown_name(name)})")
     return None
 
 
@@ -1201,20 +1382,38 @@ def _bash_reason(command: str) -> str | None:
     return embedded_reason(command, segments)
 
 
+# What every refusal ends with. Three plain cases, because an agent told only "blocked"
+# reaches for the next tool, and the next tool is how the leak this gate exists for
+# happened. The third case replaced advice to add an entry "to the allowlist in this
+# file", which on an installed machine means editing the live hook in place.
+NEXT_STEP = (
+    "What to do next:\n"
+    "  1. You need the secret itself: do not read it. Give the file or the store to\n"
+    "     the tool that needs it, so the value never enters this conversation. To\n"
+    "     find WHERE a credential lives without printing it, run\n"
+    "     `~/.claude/bin/find-cred <service>`.\n"
+    "  2. You need facts about a file, not its contents: `ls`, `stat`, `wc` and\n"
+    "     `shasum` are allowed on it.\n"
+    "  3. This is a false alarm and nothing named above is a credential: do not retry\n"
+    "     through another tool or a reworded command. Report the file, and the line\n"
+    "     and name when they are shown above. The rule is changed by a pull request\n"
+    "     to hooks/PreToolUse/cloud_secrets_gate.py in CleanExpo/skills-library, with\n"
+    "     a test, and never by editing the installed copy. For a tool that is not on\n"
+    "     a read allowlist, the evidence is ONE real response confirmed to carry no\n"
+    "     config.\n"
+)
+
+
 def block(reason: str, tool: str) -> int:
     audit({"decision": "BLOCK", "tool": tool, "reason": reason})
     sys.stderr.write(
         f"Cloud secrets gate BLOCKED: {reason}\n"
         f"  tool: {tool}\n\n"
-        "This gate is default-deny: it permits a named set and refuses everything\n"
-        "else, including tools and readers nobody has thought of yet. It is not\n"
-        "hunting for dangerous names -- that is the design that leaked ~40 live\n"
-        "credentials on 2026-09-20 when a sibling tool went unnamed.\n\n"
-        "If you need this value: resolve it programmatically and never read it.\n"
-        "Point the tool that needs the credential at the store. To find WHERE one\n"
-        "lives without printing it, run `~/.claude/bin/find-cred <service>`.\n"
-        "If a read really is safe, read ONE real response, confirm it carries no\n"
-        "config, and add it to the allowlist in this file with that evidence.\n"
+        + NEXT_STEP +
+        "\nWhy it is strict: this gate is default-deny. It permits a named set and\n"
+        "refuses everything else, including tools and readers nobody has thought of\n"
+        "yet. It is not hunting for dangerous names -- that is the design that leaked\n"
+        "~40 live credentials on 2026-09-20 when a sibling tool went unnamed.\n"
     )
     return 2
 

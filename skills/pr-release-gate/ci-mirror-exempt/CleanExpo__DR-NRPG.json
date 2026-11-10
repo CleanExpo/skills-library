@@ -129,7 +129,7 @@
       "workflow": "test-all.yml",
       "job": "test-summary",
       "step": "Generate test summary",
-      "reason": "Writes eight lines of needs.<job>.result to $GITHUB_STEP_SUMMARY and nothing else; it cannot fail a PR. The mirror refuses it ('this setup step is more than plain setup commands') because it appends to a runner file. Each job it reports on runs its own steps in the same replay. The pass or fail decision is the next step, 'Check if all tests passed', already listed here. Seen 04/11/2026 on the MacBook and 11/11/2026 on WSL (workflow blob 279ac4c3).",
+      "reason": "Writes a three-line heading and seven lines of needs.<job>.result to $GITHUB_STEP_SUMMARY and nothing else; it cannot fail a PR. The mirror refuses it ('this setup step is more than plain setup commands') because it appends to a runner file. Each job it reports on runs its own steps in the same replay. The pass or fail decision is the next step, 'Check if all tests passed', already listed here. Seen 04/11/2026 on the MacBook and 11/11/2026 on WSL (workflow blob 279ac4c3).",
       "test_gap": true
     }
   ]

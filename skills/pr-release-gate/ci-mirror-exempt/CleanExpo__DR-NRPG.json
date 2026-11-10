@@ -68,6 +68,69 @@
       "step": "Check if all tests passed",
       "reason": "Its `if:` reads needs.<job>.result for unit-tests, integration-tests, e2e-tests, go-live-proof and build-check; the local replay does not populate needs.*.result, so the condition is always true and the step exits 1. Each of those five jobs' own steps runs in the same replay and fails it on any real failure (2e6aab3b: all passed). GitHub evaluates the real aggregate.",
       "test_gap": true
+    },
+    {
+      "workflow": "deploy-preview.yml",
+      "job": "trigger-guard",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.VERCEL_ORG_ID and secrets.VERCEL_PROJECT_ID (lines 14-15). Repository secrets do not exist on a local machine and the mirror must never hold deploy credentials. This job has one step that only echoes two lines so a push never starts a run with zero jobs; it tests nothing. test_gap is declared because the gate requires it for any skipped run step. GitHub runs it on every push. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob 70bc362a). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "deploy-preview.yml",
+      "job": "check-secrets",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.VERCEL_ORG_ID and secrets.VERCEL_PROJECT_ID (lines 14-15). Repository secrets do not exist on a local machine and the mirror must never hold deploy credentials. Its one step reads secrets.VERCEL_TOKEN and writes has_vercel=true or false; it tests no code. The preview deploy jobs that depend on it run only on workflow_dispatch, never on a push or PR. GitHub runs it on every push. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob 70bc362a). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "deploy-staging.yml",
+      "job": "trigger-guard",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.VERCEL_ORG_ID and secrets.VERCEL_PROJECT_ID (lines 14-15). Repository secrets do not exist on a local machine and the mirror must never hold deploy credentials. This job has one step that only echoes two lines so a push never starts a run with zero jobs; it tests nothing. test_gap is declared because the gate requires it for any skipped run step. GitHub runs it on every push. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob 314c9c3d). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "deploy-staging.yml",
+      "job": "check-secrets",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.VERCEL_ORG_ID and secrets.VERCEL_PROJECT_ID (lines 14-15). Repository secrets do not exist on a local machine and the mirror must never hold deploy credentials. Its one step reads secrets.VERCEL_TOKEN and writes has_vercel=true or false; it tests no code. The staging deploy jobs that depend on it run only on workflow_dispatch, never on a push or PR. GitHub runs it on every push. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob 314c9c3d). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "load-test.yml",
+      "job": "trigger-guard",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.K6_CLOUD_TOKEN (line 41). Repository secrets do not exist on a local machine. This job has one step that only echoes two lines so a push never starts a run with zero jobs; it tests nothing. GitHub runs it on every push. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob d71ee388). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "load-test.yml",
+      "job": "k6-validate",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.K6_CLOUD_TOKEN (line 41). Repository secrets do not exist on a local machine. REAL GAP: this job installs k6 through apt with sudo and runs `k6 inspect scenarios/signup-eligibility.js`, a syntax check of one load-test script. The job itself uses no secret; only the workflow-level env blocks it. A change under load-tests/ is NOT checked locally: only GitHub checks it, on every push, so read that run before calling such a PR green. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob d71ee388). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "load-test.yml",
+      "job": "smoke-test",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.K6_CLOUD_TOKEN (line 41). Repository secrets do not exist on a local machine. The job's own `if:` limits it to pull_request, schedule or a manual smoke dispatch, and the workflow only triggers on push and workflow_dispatch, so GitHub skips it on a push. It runs k6 against the live staging site and is continue-on-error; it must not run from a local mirror. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob d71ee388). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "load-test.yml",
+      "job": "notify",
+      "step": "*",
+      "reason": "The mirror refuses every job in this workflow because its workflow-level env block reads secrets.K6_CLOUD_TOKEN (line 41). Repository secrets do not exist on a local machine. Its one step posts to Slack through slackapi/slack-github-action with secrets.SLACK_WEBHOOK_URL and is skipped when that secret is empty. It tests nothing and must never post from a local machine. Seen 11/11/2026 in the mirror report for DR-NRPG 60259231 (workflow blob d71ee388). ",
+      "test_gap": true
+    },
+    {
+      "workflow": "test-all.yml",
+      "job": "test-summary",
+      "step": "Generate test summary",
+      "reason": "Writes eight lines of needs.<job>.result to $GITHUB_STEP_SUMMARY and nothing else; it cannot fail a PR. The mirror refuses it ('this setup step is more than plain setup commands') because it appends to a runner file. Each job it reports on runs its own steps in the same replay. The pass or fail decision is the next step, 'Check if all tests passed', already listed here. Seen 04/11/2026 on the MacBook and 11/11/2026 on WSL (workflow blob 279ac4c3).",
+      "test_gap": true
     }
   ]
 }

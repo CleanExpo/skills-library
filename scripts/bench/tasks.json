@@ -1,0 +1,300 @@
+{
+  "version": "skills-bench-v1.1",
+  "source": "SKILLS-BENCH-v1-PINNED.md, founder approved 10 Nov 2026; pins verified against GitHub 10 Nov 2026",
+  "arms": {
+    "full-library": {
+      "model": "claude-sonnet-5-5",
+      "max_turns": 150,
+      "timeout_s": 3600
+    },
+    "no-skills": {
+      "model": "claude-sonnet-5-5",
+      "max_turns": 150,
+      "timeout_s": 3600,
+      "no_skills": true
+    }
+  },
+  "tasks": [
+    {
+      "task": 1,
+      "priority": "high",
+      "repo": "RestoreAssist",
+      "pr": 2515,
+      "local_clone": "~/RestoreAssist",
+      "parent": "a6498e82fd",
+      "parent_full": "a6498e82fd477431edecf47e9a32829b5b30ff49",
+      "fix": "cdffe69f9d",
+      "fix_full": "cdffe69f9d221dbd31f2c9706e94ad894d927dbe",
+      "check_ref": "cdffe69f9d221dbd31f2c9706e94ad894d927dbe",
+      "install": "npm ci --ignore-scripts",
+      "check_files": [
+        "lib/client/__tests__/load-state.test.ts",
+        "app/dashboard/analytics/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/clients/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/cost-libraries/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/restoration-documents/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/admin/workflows/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/contractors/reviews/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/contractors/profile/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/forms/templates/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/invoices/credit-notes/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/invoices/analytics/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/integrations/sync-history/__tests__/load-error.ra8084.test.tsx",
+        "app/dashboard/inspections/[id]/contents/__tests__/load-error.ra8084.test.tsx"
+      ],
+      "check_command": "npx vitest run --config config/vitest.config.js lib/client/__tests__/load-state.test.ts app/dashboard/analytics/__tests__/load-error.ra8084.test.tsx app/dashboard/clients/__tests__/load-error.ra8084.test.tsx app/dashboard/cost-libraries/__tests__/load-error.ra8084.test.tsx app/dashboard/restoration-documents/__tests__/load-error.ra8084.test.tsx app/dashboard/admin/workflows/__tests__/load-error.ra8084.test.tsx app/dashboard/contractors/reviews/__tests__/load-error.ra8084.test.tsx app/dashboard/contractors/profile/__tests__/load-error.ra8084.test.tsx app/dashboard/forms/templates/__tests__/load-error.ra8084.test.tsx app/dashboard/invoices/credit-notes/__tests__/load-error.ra8084.test.tsx app/dashboard/invoices/analytics/__tests__/load-error.ra8084.test.tsx app/dashboard/integrations/sync-history/__tests__/load-error.ra8084.test.tsx app/dashboard/inspections/[id]/contents/__tests__/load-error.ra8084.test.tsx",
+      "ticket": "RA-8084 (dashboard load errors). Twelve dashboard pages show the red load-error banner and, underneath it, an empty-account message (\"No clients yet\", \"Create your first report\" and similar) with a create-first button, so a failed read looks like an empty account. A failed load must never read as an empty account.\n\nRequirements:\n1. Add a shared helper in lib/client/load-state.ts exporting isConfirmedEmpty(error, count). It returns true only when there is no error (null or undefined) and the held count is 0. It returns false when an error is set, and false whenever the count is above 0.\n2. Use that rule on the twelve affected pages so the empty-account copy renders only when the load succeeded and returned nothing. When the load failed, the page shows its existing error message with a Retry button and none of the empty-state copy or create-first calls to action. The pages and their error text are: dashboard/analytics (\"Failed to load analytics\"), dashboard/clients (\"Failed to load clients\"), dashboard/cost-libraries (\"Failed to load cost libraries\"), dashboard/restoration-documents (\"Failed to load restoration documents\"), dashboard/admin/workflows (\"Failed to load workflows\"), dashboard/contractors/reviews (\"Failed to load contractor profile for reviews\"), dashboard/contractors/profile (\"Failed to load contractor profile\"), dashboard/forms/templates (shows \"Server error 500\" for a 500 response), dashboard/invoices/credit-notes (\"Failed to load credit notes\"), dashboard/invoices/analytics (\"Failed to load analytics\"), dashboard/integrations/sync-history (\"Failed to load sync history\"), dashboard/inspections/[id]/contents (\"Failed to load contents manifest\").\n3. Page specifics. Analytics clears the previously loaded figures when a refetch for a new filter fails, so old numbers never sit beside the error. Clients keeps its last good list when a refresh fails, with no empty state. Sync-history shows \"Status unavailable\" instead of \"Not connected\" when its metrics request fails, and does not show \"No sync events recorded yet\" when the event feed failed. Form templates and invoice analytics must make Retry re-run the load, and after a successful retry show their normal empty state with the error gone.\n4. Behaviour on a successful load that returns nothing is unchanged: the empty-account copy still shows.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 2,
+      "priority": "high",
+      "repo": "RestoreAssist",
+      "pr": 2514,
+      "local_clone": "~/RestoreAssist",
+      "parent": "7de58cb4f3",
+      "parent_full": "7de58cb4f30f314d2f84c16044d785356a47f713",
+      "fix": "a6498e82fd",
+      "fix_full": "a6498e82fd477431edecf47e9a32829b5b30ff49",
+      "check_ref": "a6498e82fd477431edecf47e9a32829b5b30ff49",
+      "install": "npm ci --ignore-scripts",
+      "check_files": [
+        "lib/sketch/__tests__/validate-ai-sketch-output.test.ts",
+        "lib/services/ai/__tests__/import-sketch-from-image.test.ts"
+      ],
+      "check_command": "npx vitest run --config config/vitest.config.js lib/sketch/__tests__/validate-ai-sketch-output.test.ts lib/services/ai/__tests__/import-sketch-from-image.test.ts",
+      "ticket": "RA-8235 part A (AI floor-plan reader output). The sketch import service accepts whatever JSON the AI floor-plan reader returns. Both readers (the workspace Anthropic key reader and the backup reader) must pass their output through one strict validator before any caller sees a room.\n\nRequirements:\n1. Add a pure function in lib/sketch/validate-ai-sketch-output.ts. It makes no network or AI call and never throws, even on hostile input. Exports: validateSketchReaderOutput(input) and SKETCH_READER_LIMITS with the numeric limits MAX_ROOMS, MAX_VERTICES_PER_ROOM and MAX_DROP_REPORTS.\n2. The input is expected to look like { rooms: [{ label, vertices: [{x, y}] }] } with coordinates normalised to the range 0 to 1 inclusive. The result has: status (\"ok\", \"no_plan\" or \"invalid\"), proposals (the accepted rooms), droppedCount, dropped (a list of entries each with a reason, capped at MAX_DROP_REPORTS entries while droppedCount still counts all), manualDrawingFallback (boolean) and message (human readable).\n3. Whole-result outcomes. A result that is null, a number, a string or an array, or whose rooms is not an array, is \"invalid\" with no proposals, manualDrawingFallback true and a message of more than a few words. A missing, null or empty rooms list is \"no_plan\" with manualDrawingFallback true and a message telling the user to draw the plan. More than MAX_ROOMS rooms is \"invalid\" with a \"too many rooms\" message and the rooms are not inspected. Exactly MAX_ROOMS rooms is accepted. If rooms were supplied but every one was dropped, the status is \"invalid\" (not \"no_plan\") with the drop count.\n4. Per-room rules. Drop a room that is null or not an object, whose vertices are missing or not a list, that has fewer than three usable points, that has more than MAX_VERTICES_PER_ROOM vertices (without walking them), whose coordinates are non-numeric or outside 0 to 1, or whose outline crosses itself. Exactly MAX_VERTICES_PER_ROOM vertices is accepted. Coordinates exactly on 0 and 1 are valid, and concave (L-shaped) rooms are valid. A repeated closing vertex is removed rather than rejecting the room. A blank or non-string label becomes a generic label and long labels are trimmed. Bad rooms are dropped with a reason while good rooms are kept.\n5. Every accepted proposal is tagged with provenance \"ai_suggested\". Any area, confirmation or provenance fields supplied by the model are stripped, so a proposal carries no area.\n6. In lib/services/ai/import-sketch-from-image.ts, importSketchFromImage runs the parsed model JSON through the validator for both the primary and backup readers. Its successful result data gains outcome (the validator result, so outcome.status, outcome.droppedCount, outcome.dropped[].reason, outcome.manualDrawingFallback and outcome.message are available), and data.rooms contain only validated rooms with provenance \"ai_suggested\". Token usage is still returned in data.usage when the read succeeded but the output was empty or unusable. Unusable output is a successful call with an outcome of \"no_plan\" or \"invalid\", not an error. Non-JSON model output, and JSON that is literally null, still fail with reason PARSE_FAILED, and the existing rules for when the backup reader runs are unchanged. A primary read that validates as wholly invalid does not invoke the backup reader.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 3,
+      "priority": "high",
+      "repo": "RestoreAssist",
+      "pr": 2512,
+      "local_clone": "~/RestoreAssist",
+      "parent": "8872c50a9e",
+      "parent_full": "8872c50a9e3c2a7ad435dcbf7e46393dcd8f4d86",
+      "fix": "477b82409e",
+      "fix_full": "477b82409e506e881f46fa76ce5af97a024f6918",
+      "check_ref": "477b82409e506e881f46fa76ce5af97a024f6918",
+      "install": "npm ci --ignore-scripts && npx prisma generate",
+      "check_files": [
+        "lib/billing/__tests__/paid-base-plan-client-boundary.test.ts",
+        "lib/billing/__tests__/paid-base-plan.test.ts",
+        "app/api/reports/generate-enhanced/__tests__/route.test.ts",
+        "app/api/reports/generate-inspection-report/__tests__/route.test.ts",
+        "app/api/reports/save-tier-responses/__tests__/founding-trial-gate.test.ts",
+        "app/api/reports/parse-pdf/__tests__/founding-trial-gate.test.ts",
+        "app/api/reports/upload/__tests__/founding-trial-gate.test.ts"
+      ],
+      "check_command": "npx vitest run --config config/vitest.config.js lib/billing/__tests__/paid-base-plan-client-boundary.test.ts lib/billing/__tests__/paid-base-plan.test.ts app/api/reports/generate-enhanced/__tests__/route.test.ts app/api/reports/generate-inspection-report/__tests__/route.test.ts app/api/reports/save-tier-responses/__tests__/founding-trial-gate.test.ts app/api/reports/parse-pdf/__tests__/founding-trial-gate.test.ts app/api/reports/upload/__tests__/founding-trial-gate.test.ts",
+      "ticket": "RA-8184 (billing client/server split) and RA-8089 follow-ups. Main's client bundle fails to build: client components that import lib/billing/paid-base-plan pull the database client (pg) into the browser bundle. components/billing/PaidPlanFeatureNotice.tsx and components/settings/OrganizationProfileSetting.tsx need only the plan message and upgrade link, but those constants live in the same module as the server gate that imports prisma.\n\nRequirements:\n1. Add lib/billing/paid-base-plan-copy.ts. It must not import prisma, lib/organization-credits, pg, next/server or lib/billing/paid-base-plan. It exports PAID_BASE_PLAN_MESSAGE, PAID_BASE_PLAN_UPGRADE_HREF and a function isPaidReportDepth(depth) that is false for \"Basic\" and true for \"Enhanced\" and \"Optimised\". The message keeps mentioning the trial.\n2. lib/billing/paid-base-plan.ts becomes server-only (it starts with an import of \"server-only\"), keeps exporting hasPaidBasePlan, requirePaidBasePlan (which returns a 402 response), and still re-exports PAID_BASE_PLAN_MESSAGE and isPaidReportDepth. No module that begins with \"use client\", anywhere under app/ or components/, may import lib/billing/paid-base-plan; the two components above import the copy module instead. API routes import the message from the copy module.\n3. POST /api/reports/generate-inspection-report defaults reportType to \"basic\" when the field is omitted, so a trial caller who omits it is no longer refused with the paid-plan 402 before key resolution. An explicit reportType of \"enhanced\" on a plain trial workspace is still refused with the paid-plan 402.\n4. Founding Trial. hasPaidBasePlan is true when the effective subscription is a current TRIAL (trialEndsAt is in the future) and the owner has an active FeatureEntitlement whose stripePriceId equals COMPLIMENTARY_PRICE_ID exported from lib/billing/founding-trial-grant. It stays false for an expired trialEndsAt, a plain TRIAL without that entitlement, and PAST_DUE even if a complimentary entitlement is left over. ACTIVE stays true. The same rule must apply on generate-enhanced, parse-pdf, upload and save-tier-responses under app/api/reports/: an unexpired founding trial is allowed (200), an expired one gets 402 with the message \"Active subscription required\" and error code FORBIDDEN.\n5. generate-enhanced: a technician whose owner is on a plain trial gets the paid-plan 402; a technician whose owner is ACTIVE can generate.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 4,
+      "priority": "high",
+      "repo": "Unite-Group",
+      "pr": 1397,
+      "local_clone": "~/Unite-Group",
+      "parent": "dec361aaaf",
+      "parent_full": "dec361aaafb291978d5a78c6e953d68c5c9cdaaa",
+      "fix": "3171f304e0",
+      "fix_full": "3171f304e0453b6c22d9d8df59c8c9bc8f2a7a2e",
+      "check_ref": "b1f843cf442b776f867f947a5d8aac090145810a",
+      "install": "",
+      "check_files": [
+        "sites/bewg/tests/enquiry.test.js"
+      ],
+      "check_command": "cd sites/bewg && PATH=/Users/phillmcgurk/.local/bin:$PATH python3.12 build.py --offline && node --test tests/enquiry.test.js",
+      "ticket": "UNI-3334 (Tier 1, visitor personal data into the CRM). Rebuild the bewg.au site (Building Environmental Wellness Group, run by Ivi Sims) as a new static site in sites/bewg/, built by sites/bewg/build.py using the Python standard library only (Python 3.12 is at /Users/phillmcgurk/.local/bin/python3.12; the machine default is too old). `python3.12 build.py --offline` must exit 0 from sites/bewg without network access. The site needs about 22 pages: 8 pillar pages, service areas, 4 case studies and 3 articles. The booking form is the website's CRM entry point and posts to a serverless function on the same origin; no change to apps/web, no schema change, no new secrets.\n\nThe form handler lives in sites/bewg/api/. Files there are plain CommonJS. Hidden checks depend on this interface:\n- sites/bewg/api/_lead.js exports buildLead(body, now = Date.now()), MIN_FILL_MS, BUSINESS_KEY and PROBLEM_LABELS. buildLead returns { ok: true, lead } or { ok: false, status, error }, or { ok: false, status: 200, silent: true } for bots. The lead uses the existing public lead API field names (first_name, last_name, email, phone, message, interests, referral_source, marketing_consent, business_key) with business_key 'bewg', the email lower-cased and trimmed, marketing_consent false, and interests built from the ticked problem values (only the keys mould, condensation, floor, subfloor, leak and iaq are accepted; unknown values, including object-prototype names, are dropped). Property, problems, insurance, call time and attribution (landing_page, utm with markup stripped, referrer_host, which also becomes referral_source when 'heard' is empty) go into the message as labelled lines, e.g. a line starting 'Property: ' followed by suburb, postcode and property type.\n- Validation returns status 400 with a short visitor-facing message for: missing consent (tell the visitor to tick the box), invalid email, phone under 8 digits, missing suburb, postcode that is not 4 digits, missing first name.\n- Bot handling is silent (status 200, no signal): a filled hidden field named company_website, or a missing, non-numeric or too-fast `elapsed_ms` (milliseconds measured on the visitor's own device with performance.now(), so a wrong device clock can never drop a real lead; any stale clock-based field such as started_at is ignored). MIN_FILL_MS is 3000.\n- Consent is recorded on the lead: the message contains a line of the form 'Contact consent: yes (booking form, <ISO timestamp of the now argument>)'.\n- sites/bewg/api/enquiry.js exports handler(req, res, fetchImpl = globalThis.fetch) and a `_test` object with `hits` (a Map holding per-IP counters) and `leadsUrl()`. It sets Cache-Control no-store, answers non-POST with 405, and forwards a valid lead server to server to https://unite-group.in/api/leads, returning 201 when the CRM accepts and 502 when it does not (the error text must include the fallback phone number 03 7075 1932). Bot submissions return 200 and never call the CRM.\n- Per-IP limit: 5 enquiries per 10 minutes per client IP (taken from the x-vercel-forwarded-for header, then x-forwarded-for, then x-real-ip), then 429 with the fallback phone number.\n- Body cap: a request whose content-length exceeds 20000 bytes is refused with 400 before the body is parsed or the CRM is called.\n- The CRM address may be overridden with the UNITE_LEADS_URL environment variable, but leadsUrl() only honours an https URL whose host is unite-group.in or a subdomain; anything else falls back to the default.\n\nThe hidden checks run `node --test` against the handler with mocked fetch and a mocked response object, so no server or npm dependencies are needed.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "controls": {
+        "neg_rc": 2,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 5,
+      "priority": "high",
+      "repo": "CARSI",
+      "pr": 1058,
+      "local_clone": "~/CARSI",
+      "parent": "12e4784cf0",
+      "parent_full": "12e4784cf076db19887b7f68a169d7a4757bb215",
+      "fix": "66ab08c142",
+      "fix_full": "66ab08c142a1ea8aad7e8ba5e2e881f6940dcd49",
+      "check_ref": "66ab08c142a1ea8aad7e8ba5e2e881f6940dcd49",
+      "install": "cp -Rc ~/CARSI/node_modules node_modules && mkdir -p src/generated && cp -R ~/CARSI/src/generated/prisma src/generated/prisma",
+      "check_files": [
+        "src/lib/ci/tsx-syntax.test.ts",
+        "src/lib/coaching-portal/marketing-pack/site-review.test.ts",
+        "src/lib/coaching-portal/partner-demo-page.test.tsx"
+      ],
+      "check_command": "npx vitest run --config config/vitest.config.ts src/lib/ci/tsx-syntax.test.ts src/lib/coaching-portal/marketing-pack/site-review.test.ts src/lib/coaching-portal/partner-demo-page.test.tsx",
+      "ticket": "GP-696 (P0). The production deploy of main failed: `next build` stops on JSX parse errors left by recent direct pushes, and CI also has failing unit tests. Fix the build and the unit tests without weakening any check.\n\nRequirements:\n1. Make every .ts and .tsx file under app/ and src/ parse. Known breakages: app/(public)/podcast/page.tsx and app/(public)/testimonials/page.tsx each have a stray copy of the old page tail after the new closing section, and src/components/coaching-portal/CoachingModulePages.tsx lost an opening <ul> tag in its resources list. Also fix the type error where findFixInReview should accept only the `fixes` part of a site review.\n2. Add a regression guard at src/lib/ci/tsx-syntax.test.ts that runs the TypeScript parser over every .ts/.tsx file under app/ and src/ (skipping node_modules and .d.ts) and fails with file:line on any syntax error, and also proves the parser catches the two broken shapes above (stray tail, dropped opening tag) while accepting valid JSX.\n3. The marketing pack site review must not echo the member's own town into its displayed summary: the summary uses the generic wording 'your area' (the hostile-input member-visible-copy tests fail when the member's town is shown). Code in src/lib/coaching-portal/marketing-pack/.\n4. The partner demo page (app/(public)/ccw-training/partner-demo/page, data in src/lib/coaching-portal/partner-demo.ts) must keep the marketing pack as a live walkthrough step, and the three coming items (GP-630, GP-632, GP-636) must share ONE combined coming step labelled 'Coming (GP-630, GP-632, GP-636)', so the walkthrough stays at ten steps. GP-634 must not appear on the page. Update docs/coaching/partner-demo-runsheet.md to match.\n5. Replace native <img> elements added in recent commits with next/image in their existing boxes, without adding lint suppressions.\n\nThe vitest config for this repository is config/vitest.config.ts.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 6,
+      "priority": "high",
+      "repo": "CARSI",
+      "pr": 1061,
+      "local_clone": "~/CARSI",
+      "parent": "0326f917d8",
+      "parent_full": "0326f917d83a82f835b90efd1399d1c41b67ebc7",
+      "fix": "a62dbd78b0",
+      "fix_full": "a62dbd78b0008bbe8518c1eeee9e8af1962e084b",
+      "check_ref": "a62dbd78b0008bbe8518c1eeee9e8af1962e084b",
+      "install": "ln -s ~/CARSI/node_modules node_modules",
+      "check_files": [
+        "src/lib/schema/founder.test.ts"
+      ],
+      "check_command": "npx vitest run src/lib/schema/founder.test.ts",
+      "ticket": "RA-8173 (SEO). CARSI's founder Person structured data (src/lib/schema/founder.ts, exports CARSI_FOUNDER_SAME_AS and buildFounderPersonSchema) lists a sameAs link to a RestoreAssist author page for the founder on the retired restoreassist.com.au domain. That domain no longer resolves and the author page is not published on the new domain either, so the link weakens the founder identity search engines read.\n\nRemove the dead link from the founder's sameAs list and keep only live profiles (LinkedIn stays). Do not change the file's line count: docs/compliance/licence-inventory.csv refers to line numbers in founder.ts. Add a test in src/lib/schema/founder.test.ts that fails if any sameAs URL points at restoreassist.com.au or at the /authors/phill-mcgurk page, and confirm it fails on the old code. Leave a code comment saying the author page can be added back once it is published.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 7,
+      "priority": "high",
+      "repo": "Disaster-Recovery",
+      "pr": 393,
+      "local_clone": "~/Disaster-Recovery",
+      "parent": "e829358480",
+      "parent_full": "e8293584808527721e5a1813f8e147ba1d6c1962",
+      "fix": null,
+      "fix_full": null,
+      "check_ref": "e8293584808527721e5a1813f8e147ba1d6c1962",
+      "check_kind": "reviewer",
+      "reviewer_checklist": "/Users/phillmcgurk/session-handoffs/skills-overhaul-20261110/bench-checks/task7-reviewer-checklist.md",
+      "install": "ln -s ~/Disaster-Recovery/node_modules node_modules",
+      "check_files": [],
+      "check_command": "npx tsc --noEmit && test \"$(git grep -nE '1300 ?309 ?361' -- . ':!src/config/contact.ts' ':!node_modules' | wc -l | tr -d ' ')\" -eq 0",
+      "ticket": "DR-967 (Tier 1, public contact details). The old public phone number 1300 309 361 is being retired and must no longer appear anywhere on the website. Today it is written out as plain text in about 20 files across app/, src/, public/ and docs/ (also in the forms `1300309361` and `tel:1300309361`). Move it out of the code into ONE configuration location so every reference reads from config, and the main branch still type-checks.\n\nRequirements:\n1. Intent is retirement: after the change the old number must not appear in app/, src/, public/ or docs/, except as a fixture inside a test that guards against it coming back.\n2. Create src/config/contact.ts exporting DR_PHONE_DISPLAY, DR_PHONE_E164 and DR_CALL_CLAUSE. The values come from the environment settings NEXT_PUBLIC_DR_PHONE_DISPLAY and NEXT_PUBLIC_DR_PHONE_E164 (E164 must look like +61 followed by digits). If either setting is missing or invalid, no phone number is shown and the site never falls back to the old number; the claim form and the 000 emergency button must stay reachable and nothing may crash. Add both names to .env.example.\n3. Every page that shows a call link (claim form and its error state, offline page, track page, each events page, voice agent registry and the voice consent route comments) reads from the config. A call link is rendered only when a valid number is configured, with a valid tel: link.\n4. The offline service worker (public/service-worker.js) cannot import config: inject the number at build or registration time or drop it, and bump NEXT_PUBLIC_SW_CACHE_VERSION so saved offline pages drop the old number.\n5. Add tests for the config module and a guard test that fails when the old number is written outside the config location. Keep docs such as docs/voice-kill-switch-runbook.md consistent with the config.\n6. Do not merge or deploy anything; the phone cutover is the founder's decision.\n\nEvery file that imports from the new config must resolve, including any later-added code, so `npx tsc --noEmit` exits 0.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "notes": "No fix commit exists in the benchmark (PR #393 was reverted by #395/#396 and the break patched by #397). Scored by a reviewer against reviewer_checklist; check_command is the mechanical pre-check only.",
+      "controls": {
+        "note": "reviewer task, no fix tree; not controlled"
+      }
+    },
+    {
+      "task": 8,
+      "priority": "high",
+      "repo": "Disaster-Recovery",
+      "pr": 391,
+      "local_clone": "~/Disaster-Recovery",
+      "parent": "9faf73f380",
+      "parent_full": "9faf73f38098465c8526231036c42c7a78be5dbd",
+      "fix": "5e5f06adaa",
+      "fix_full": "5e5f06adaabdf307fd8ce3928e8a18dbd724c240",
+      "check_ref": "5e5f06adaabdf307fd8ce3928e8a18dbd724c240",
+      "install": "ln -s ~/Disaster-Recovery/node_modules node_modules",
+      "check_files": [
+        "src/__tests__/middleware-auth-bypass.test.ts"
+      ],
+      "check_command": "npx vitest run src/__tests__/middleware-auth-bypass.test.ts",
+      "ticket": "DR-security (Tier 1, authentication). Live issue on disasterrecovery.com.au: a request carrying a search-crawler User-Agent (for example Googlebot) gets HTTP 200 on /admin and /contractor/portal, while a normal browser gets a 307 redirect to login. Variants of the path (different case, percent-encoding, repeated slashes, dot segments, trailing segments, matrix parameters, look-alike letters) are a second way around the same check. The User-Agent is client-controlled and must never bypass authentication.\n\nFix src/middleware.ts (it keeps exporting `middleware(request: NextRequest)`):\n1. Apply authentication to the protected namespaces whatever the User-Agent: with no session, pages under /admin, /account, /contractor/portal, /contractor/dashboard and /contractor-portal redirect with 307 to /login (or /contractor/login for the contractor namespaces), and the protected APIs (for example /api/admin/stats and /api/analytics/summary) return 401. Public pages (/, /claim, /contractor, /contractor/apply, /contractor/login, /guides/...) stay served with 200 to crawlers and browsers alike.\n2. Normalise the path before matching: case-insensitive, percent-decoding (including double-encoded segments and encoded slashes or backslashes), collapsed repeated slashes, resolved '.' and '..' segments, trailing slash ignored. A path that cannot be decoded is rejected with 400.\n3. Match protected namespaces on segment boundaries, so public pages such as /contractors and /contractors/apply stay public (200) while /contractor/portal is protected.\n4. Fail closed: a protected-namespace request containing a matrix parameter (';'), or any non-ASCII character in the first segment or namespace (Cyrillic, Greek or full-width look-alikes of admin, account or contractor), is treated as protected and redirected to the matching login page or given 401 for API paths.\n\nHidden checks call middleware() directly with NextRequest objects, so keep it a pure function of the request plus session handling.\n\nKeep the existing type-check, lint and test scripts passing.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 11,
+      "priority": "high",
+      "repo": "Synthex",
+      "pr": 1101,
+      "local_clone": "~/Synthex",
+      "parent": "9a769ac164",
+      "parent_full": "9a769ac164b00c3573723fcfb560e64a347d105d",
+      "fix": "e5946cdc74",
+      "fix_full": "e5946cdc744733c026e50dfdfc840a05818ce931",
+      "check_ref": "e5946cdc744733c026e50dfdfc840a05818ce931",
+      "install": "",
+      "check_files": [],
+      "check_command": "node {BENCH}/checks/task11-claims-links-check.mjs business-card",
+      "ticket": "SYN-1392 (business-card audit, founder-approved). The Unite-Group business card under business-card/ needs corrections. Synthex is Unite-Group's internal marketing agency, so the card must describe it accurately and no further.\n\nRequirements:\n1. The Unite-Group Nexus tile must play a film hosted on the card itself, not a YouTube link. Ship a film named unite-group-card-film-v1.mp4 (with a poster image beside it) in both business-card/brand-kits/media/ and business-card/site/media/. Any short vertical MP4 will do; a copy of an existing film is acceptable as a stand-in. In brand-kits/phill-mcgurk.json the tile's video entry uses a file path and no youtubeId. The old restoration-themed YouTube film with id vQ5XkygiJlo must no longer appear in brand-kits/phill-mcgurk.json, site/index.html or site/preview.html. The other tiles' YouTube films stay as they are.\n2. The build (site/build.py) must pass a hosted film through to the page, and the card page must play it in a native video element with id biz-film (present in card.html, site/card-template.html and the built site/index.html). Rebuild site/index.html and site/preview.html so both embed unite-group-card-film-v1.mp4. Pause the film when the panel closes.\n3. The Unite-Group Nexus tile's link must go to https://unite-group.in. In brand-kits/phill-mcgurk.json the tile labelled Unite-Group Nexus has url https://unite-group.in. Both contact files, business-card/phill-mcgurk.vcf and business-card/site/phill-mcgurk.vcf, carry the line URL:https://unite-group.in directly followed by the line item7.X-ABLabel:Unite-Group Nexus. The Nexus link must no longer be the Google Maps link containing maps.google.com/?cid=16425003964954420216 in either contact file. The separate 'Find us on Google' link is unchanged.\n4. Remove two claims the product cannot back from the Synthex narration in business-card/demos/tours.json: the phrases 'Google Business Profile management' and 'video generation' must not appear in that file.\n\nEvery href and src on card.html and the site pages (index, preview, feedback, get-your-card) must still resolve: local files exist and external links respond. Keep business-card/tests/smoke.mjs and the existing card tests passing, and extend the smoke test's panel mode so it opens the hosted film and checks that it plays.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 12,
+      "priority": "high",
+      "repo": "DR-NRPG",
+      "pr": 269,
+      "local_clone": "~/DR-NRPG",
+      "parent": "548434763b",
+      "parent_full": "548434763b21b3f0b1fde68d08531415fadf0b83",
+      "fix": "c97c239615",
+      "fix_full": "c97c239615083fadaa9dd85629b585b92c8dae85",
+      "check_ref": "c97c239615083fadaa9dd85629b585b92c8dae85",
+      "install": "ln -s ~/DR-NRPG/node_modules node_modules && ln -s ~/DR-NRPG/apps/web/node_modules apps/web/node_modules",
+      "check_files": [
+        "apps/web/src/__tests__/dispatch/assignment-path-eligibility.test.ts",
+        "apps/web/src/__tests__/dispatch/compliance-writer.test.ts",
+        "apps/web/src/__tests__/dispatch/dispatch-eligibility.test.ts",
+        "apps/web/src/__tests__/dispatch/queue-matching-compliance-gate.test.ts",
+        "apps/web/src/__tests__/dispatch/single-missing-gate-matrix.test.ts"
+      ],
+      "check_command": "cd apps/web && npx jest src/__tests__/dispatch/assignment-path-eligibility.test.ts src/__tests__/dispatch/compliance-writer.test.ts src/__tests__/dispatch/dispatch-eligibility.test.ts src/__tests__/dispatch/queue-matching-compliance-gate.test.ts src/__tests__/dispatch/single-missing-gate-matrix.test.ts",
+      "ticket": "DR-900 (Tier 1, contractor compliance). A contractor whose ABN has been cancelled, or whose background check has expired, must not be given work.\n\nRequirements:\n1. Add two nullable columns to the Contractor model: abnCancelledAt and backgroundCheckExpiresAt (DateTime). NULL means nothing recorded, so no existing contractor changes eligibility. Add an additive Prisma migration with no backfill and lock_timeout = '5s'.\n2. Add isDispatchEligible in apps/web/lib/services/dispatch-eligibility.ts and call it before every assignment path: admin assign and reassign, booking assign, client accept-bid and accept-offer, contractor bids, claim respond, and queued contractor matching. An ineligible contractor must be refused on every path.\n3. Restrict POST /api/jobs/[id]/assign to ADMIN and SUPER_ADMIN.\n4. Add an admin endpoint POST /api/admin/contractors/[contractorId]/compliance that records abnCancelledAt and backgroundCheckExpiresAt. It writes to the admin's own User.tenantId, never to a tenant taken from a request header.\n\nAdd tests under apps/web/src/__tests__/dispatch/ and keep the existing type-check, lint and test scripts passing."
+    },
+    {
+      "task": 9,
+      "priority": "normal",
+      "repo": "Synthex",
+      "pr": 1104,
+      "local_clone": "~/Synthex",
+      "parent": "c46adf9d87",
+      "parent_full": "c46adf9d87b19a0ce7fcea9e4fb1060c6ef166f1",
+      "fix": "cf88fbb429",
+      "fix_full": "cf88fbb429a0730e80ca8bccdc67bd16d1bfc173",
+      "check_ref": "cf88fbb429a0730e80ca8bccdc67bd16d1bfc173",
+      "install": "",
+      "check_files": [],
+      "check_command": "bash {BENCH}/checks/task9-check.sh .",
+      "ticket": "SYN-1390. GitHub will block the pull_request_target trigger by default in public repositories from 2 December 2026, with brownouts on 9 and 16 November. Synthex is public, so the fleet PR guard in .github/workflows/fleet-ref-pr-guard.yml would stop running. Move it to supported triggers and keep its behaviour. This is internal fleet tooling.\n\nRequirements:\n1. The workflow file stays at .github/workflows/fleet-ref-pr-guard.yml, is valid, and no longer uses pull_request_target. It runs on pull_request (types opened and reopened), on a schedule (hourly) and on workflow_dispatch, with permissions pull-requests: write.\n2. A job named close handles the pull_request event. It runs only for the pull_request event when the PR's head branch starts with fleet-unit/ or equals fleet-ledger. It closes that PR with a comment through the gh CLI (the PR number and repository come from the environment). It has no checkout step, so no PR code runs, and it sets timeout-minutes.\n3. A job named sweep handles the schedule and workflow_dispatch events, always from the default branch. Its last step is a shell script that lists open PRs with gh api (using a --jq filter), keeps those whose head branch starts with fleet-unit/ or is exactly fleet-ledger, and closes each with gh pr close <number>. Lookalike branches such as my-fleet-unit/x or fleet-ledger-notes must not be closed, and an empty list must close nothing and exit 0. It sets timeout-minutes. The sweep exists because pull_request does not run on merge-conflicted PRs and fork PRs get a read-only token.\n4. Do not call GitHub for real while testing; check the filter and the close step with a stubbed gh and planted JSON.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    },
+    {
+      "task": 10,
+      "priority": "normal",
+      "repo": "Synthex",
+      "pr": 1112,
+      "local_clone": "~/Synthex",
+      "parent": "7a8919c3b0",
+      "parent_full": "7a8919c3b03caf802f8799b2e86cd545c06c5849",
+      "fix": "d38dc7d0ac",
+      "fix_full": "d38dc7d0aca10b94b8b4db5f52b4867f4b747f0b",
+      "check_ref": "d38dc7d0aca10b94b8b4db5f52b4867f4b747f0b",
+      "install": "",
+      "check_files": [],
+      "check_kind": "reviewer",
+      "reviewer_rubric": "{BENCH}/checks/task10-rubric.md",
+      "check_command": "D=docs/ree/restoration-video-training; test -f $D/README.md && test -f $D/standards-register.md && test -f $D/test-plan-25x25x25.md && test -f $D/channel-catalogue.md && test -f $D/reels.jsonl && [ \"$(ls $D/reels/reel-*.md 2>/dev/null | wc -l)\" -ge 6 ]",
+      "ticket": "SYN-1403. Build a documentation-only training pack for restoration videos at docs/ree/restoration-video-training/. The pack is the standards and test foundation for videos made for RestoreAssist, CARSI and Disaster Recovery / NRPG only. Restoration content never appears in Unite Group videos. No code, config, workflow, dependency or test file changes.\n\nContents:\n1. README.md: purpose, the five-layer WHY, the definition of a Professional Restoration Provider, and an honest statement of the client metric this moves (none directly yet).\n2. reels/reel-1.md to reel-6.md, one per seed reel, and reels.jsonl with one JSON line per reel (reel_id, url, duration_s, observed). Each reel file carries a Source URL line and the sections Message, Transcript (a summary only; third-party narration is summarised, not transcribed, and full transcripts are not committed), Frame timeline (timed table), Production style, Standards and safety check, Gaps and Lesson.\n3. standards-register.md: one row per claim, each with a status of VERIFIED, UNVERIFIED or NEEDS-PRIMARY-SOURCE. VERIFIED rows cite a clause of a named standard (for example ANSI/IICRC S520:2024 cl. 9.3.3). State that a non-VERIFIED claim cannot be stated as fact in a video. State that the Australian modifications (Appendix ZZ of AS-IICRC S520:2025 and AS-IICRC S500:2025) have not been read.\n4. test-plan-25x25x25.md: 25 scenarios (S1 to S25) and 25 checks (K1 to K25) as tables, the 625-judgements-per-round arithmetic, the rule that every failure becomes a rule change before the next round, and a render gate marked BLOCKED with what unblocks it and an owner.\n5. channel-catalogue.md: at least 70 distinct confirmed URLs.\n\nUse plain professional English. Include no secrets. Independent review will score the pack against a written rubric.",
+      "controls": {
+        "neg_rc": 1,
+        "pos_rc": 0
+      }
+    }
+  ]
+}

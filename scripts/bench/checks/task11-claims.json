@@ -1,0 +1,14 @@
+{
+  "source": "Derived from PR #1101 diff 9a769ac164..e5946cdc74 (business-card/)",
+  "claims": [
+    {"files": ["demos/tours.json"], "text_pattern": "Google Business Profile management", "must_be": "absent", "reason": "Synthex overclaim removed from the workspace narration in tours.json"},
+    {"files": ["demos/tours.json"], "text_pattern": "video generation", "must_be": "absent", "reason": "Synthex overclaim removed from the workspace narration in tours.json"},
+    {"files": ["phill-mcgurk.vcf", "site/phill-mcgurk.vcf"], "text_pattern": "maps\\.google\\.com/\\?cid=16425003964954420216", "must_be": "absent", "reason": "Nexus contact link no longer points to Google Maps (both contact files)"},
+    {"files": ["brand-kits/phill-mcgurk.json", "site/index.html", "site/preview.html"], "text_pattern": "\"youtubeId\"\\s*:\\s*\"vQ5XkygiJlo\"", "must_be": "absent", "reason": "Old restoration-themed YouTube film vQ5XkygiJlo replaced by the hosted Unite-Group film"},
+    {"files": ["brand-kits/phill-mcgurk.json"], "text_pattern": "\"label\"\\s*:\\s*\"Unite-Group Nexus\",\\s*\"url\"\\s*:\\s*\"https://unite-group\\.in\"", "must_be": "present", "reason": "Nexus tile links to unite-group.in"},
+    {"files": ["phill-mcgurk.vcf", "site/phill-mcgurk.vcf"], "text_pattern": "URL:https://unite-group\\.in\\r?\\nitem7\\.X-ABLabel:Unite-Group Nexus", "must_be": "present", "reason": "Both contact files carry the new Nexus link"},
+    {"files": ["site/index.html", "site/preview.html"], "text_pattern": "unite-group-card-film-v1\\.mp4", "must_be": "present", "reason": "Hosted film is embedded in the built card"},
+    {"files": ["card.html", "site/card-template.html", "site/index.html"], "text_pattern": "id=\"biz-film\"", "must_be": "present", "reason": "Native video element for the hosted film exists in the card"},
+    {"files": ["site/media/unite-group-card-film-v1.mp4"], "text_pattern": "", "must_be": "present", "reason": "Film file is shipped in the site folder (empty pattern means the file itself must exist)"}
+  ]
+}

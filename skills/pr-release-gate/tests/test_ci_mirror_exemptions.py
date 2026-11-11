@@ -537,6 +537,53 @@ class PinnedActionExemptionTests(unittest.TestCase):
         hits = mirror.unavailable_steps(ex, "security.yml", "code-scan", job)
         self.assertEqual([n for n, _ in hits], [f"acme/tool@{PINNED}"])
 
+    def test_remote_action_path_accepts_only_strict_remote_references(self):
+        good = {
+            "github/codeql-action/init@v3": "github/codeql-action/init",
+            f"github/codeql-action/init@{PINNED}": "github/codeql-action/init",
+            "org/repo/.github/workflows/x.yml@v1": "org/repo/.github/workflows/x.yml",
+            "actions/checkout@refs/tags/v4": "actions/checkout",
+            "Org/Repo@v1.2-rc_1": "Org/Repo",
+        }
+        for text, path in good.items():
+            with self.subTest(text=text):
+                self.assertEqual(mirror.remote_action_path(text), path)
+        bad = ["./.github/actions/@upload", "./local/action", "./local/action@v1",
+               "docker://alpine@sha256:abc", "org/action", "org/action@v1@v2", "org@v1",
+               "", None, "org/ac tion@v1", "org/action@v 1", "org/../x@v1", "org/./x@v1",
+               "/org/x@v1", "org//x@v1", "org/x@", "org/x@v1:y", "org/x@v1\n"]
+        for text in bad:
+            with self.subTest(text=text):
+                self.assertIsNone(mirror.remote_action_path(text))
+
+    def test_a_different_local_action_with_an_at_in_the_path_does_not_match(self):
+        """Review of 3e9a008f: both sides split to './.github/actions/' at the first @."""
+        ex = self.entries("./.github/actions/@upload")
+        step = {"uses": "./.github/actions/@scan"}
+        self.assertIsNone(self.lookup(ex, step))
+        step = {"uses": "./.github/actions/@upload"}
+        self.assertIs(self.lookup(ex, step), ex[0])  # identical text still matches exactly
+
+    def test_a_local_action_is_exact_only_even_at_another_version(self):
+        ex = self.entries("./.github/actions/up@v1")
+        self.assertIsNone(self.lookup(ex, {"uses": "./.github/actions/up@v2"}))
+
+    def test_docker_and_unversioned_and_double_at_references_are_exact_only(self):
+        ex = self.entries("docker://alpine@sha256:abc")
+        self.assertIsNone(self.lookup(ex, {"uses": "docker://alpine@sha256:def"}))
+        ex = self.entries("org/action@v1@v2")
+        self.assertIsNone(self.lookup(ex, {"uses": "org/action@v1@v3"}))
+        ex = self.entries("org/action@v1")
+        self.assertIsNone(self.lookup(ex, {"uses": "org/action"}))
+
+    def test_reusable_workflow_pin_matches_but_a_different_path_or_case_does_not(self):
+        ex = self.entries("org/repo/.github/workflows/x.yml@v1")
+        self.assertIs(self.lookup(ex, {"uses": f"org/repo/.github/workflows/x.yml@{PINNED}"}), ex[0])
+        ex = self.entries("org/repo@v1")
+        self.assertIsNone(self.lookup(ex, {"uses": f"org/repo/sub@{PINNED}"}))
+        ex = self.entries("Org/Repo@v1")
+        self.assertIsNone(self.lookup(ex, {"uses": f"org/repo@{PINNED}"}))
+
     def test_the_shipped_dr_nrpg_entries_resolve_for_the_pinned_steps(self):
         """Real file, no edits: the @v3 / @main entries must still cover the pinned steps."""
         data = json.loads((EXEMPT_DIR / "CleanExpo__DR-NRPG.json").read_text())

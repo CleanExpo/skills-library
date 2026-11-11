@@ -1477,23 +1477,41 @@ def mirror_verdict(results: list[dict]) -> str:
     return "PASS"
 
 
+REMOTE_ACTION = re.compile(r"([A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)+)@[A-Za-z0-9_./-]+")
+
+
+def remote_action_path(text) -> str | None:
+    """The path of a strictly formed REMOTE action reference (`owner/repo[/sub]@ref`), else None.
+
+    An allow-list: local actions (`./x@y`), `docker://` references, text with no `@`, two
+    `@`, spaces, `:` or `.`/`..` segments all give None, so they are only ever matched by
+    exact text (RA-8310 review: splitting at the first `@` made two different local
+    actions look alike)."""
+    m = REMOTE_ACTION.fullmatch(text) if isinstance(text, str) else None
+    if not m or any(seg in (".", "..") for seg in m.group(1).split("/")):
+        return None
+    return m.group(1)
+
+
 def exemption_entry(exempts: list[dict], wf: str, job: str, step: str,
                     step_def: dict | None = None) -> dict | None:
     """The whole entry that exempts this step, or None.
 
     A step is matched by its name. An UNNAMED `uses:` step is named by its full `uses`
     text, version included, so a dependency bot re-pinning `@v3` to a commit hash would
-    silently drop its exemption (RA-8310). For that case only, an entry naming an action
-    matches the same action at any version. Named steps stay exact; the entry is
-    returned whole so `test_gap` and `kind` still apply."""
-    pinned = "" if step_def is None or step_def.get("name") else str(step_def.get("uses") or "")
+    silently drop its exemption (RA-8310). For that case only, and only when BOTH the
+    entry's step and the step's `uses` are strict remote action references
+    (remote_action_path) with IDENTICAL paths, the entry matches at any version. Everything
+    else stays an exact match. The entry is returned whole so `test_gap` and `kind` apply."""
+    pinned = None if step_def is None or step_def.get("name") else \
+        remote_action_path(step_def.get("uses"))
     for e in exempts:
         if e.get("workflow") != wf or e.get("job", "*") not in ("*", job):
             continue
         want = e.get("step", "*")
         if want in ("*", step):
             return e
-        if pinned and "@" in str(want) and action_id(want) == action_id(pinned):
+        if pinned is not None and remote_action_path(want) == pinned:
             return e
     return None
 

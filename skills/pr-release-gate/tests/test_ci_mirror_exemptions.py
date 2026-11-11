@@ -478,5 +478,98 @@ class OrExpressionTests(unittest.TestCase):
                 self.ctx().sub("${{ %s }}" % expr)
 
 
+PINNED = "9418214df1f2c4b8128c770156c409013b07d6b9"
+
+
+class PinnedActionExemptionTests(unittest.TestCase):
+    """RA-8310: a dependency bot re-pins an action; its exemption must keep matching."""
+
+    def entries(self, *steps):
+        return [{"workflow": "security.yml", "job": "code-scan", "step": s,
+                 "reason": "r", "kind": "exempt"} for s in steps]
+
+    def lookup(self, exempts, step, name=None):
+        """What run_steps does: the step's own name, else its `uses` text."""
+        return mirror.exemption_entry(exempts, "security.yml", "code-scan",
+                                      mirror.step_name(step, 0), step)
+
+    def test_a_pinned_unnamed_uses_step_matches_the_version_in_the_entry(self):
+        ex = self.entries("github/codeql-action/init@v3")
+        step = {"uses": f"github/codeql-action/init@{PINNED}"}
+        self.assertIs(self.lookup(ex, step), ex[0])
+
+    def test_a_different_action_does_not_match(self):
+        ex = self.entries("github/codeql-action/init@v3")
+        step = {"uses": f"github/codeql-action/analyze@{PINNED}"}
+        self.assertIsNone(self.lookup(ex, step))
+
+    def test_a_longer_action_path_with_the_same_prefix_does_not_match(self):
+        ex = self.entries("github/codeql-action@v3")
+        step = {"uses": f"github/codeql-action/init@{PINNED}"}
+        self.assertIsNone(self.lookup(ex, step))
+
+    def test_a_named_step_stays_an_exact_name_match(self):
+        ex = self.entries("github/codeql-action/init@v3")
+        step = {"name": "Start CodeQL", "uses": f"github/codeql-action/init@{PINNED}"}
+        self.assertIsNone(self.lookup(ex, step))
+        ex = self.entries("Start CodeQL")
+        self.assertIs(self.lookup(ex, step), ex[0])
+
+    def test_workflow_and_job_still_have_to_match(self):
+        ex = self.entries("github/codeql-action/init@v3")
+        step = {"uses": f"github/codeql-action/init@{PINNED}"}
+        self.assertIsNone(mirror.exemption_entry(ex, "other.yml", "code-scan",
+                                                 mirror.step_name(step, 0), step))
+        self.assertIsNone(mirror.exemption_entry(ex, "security.yml", "other",
+                                                 mirror.step_name(step, 0), step))
+
+    def test_star_and_exact_name_behave_as_before(self):
+        ex = self.entries("*")
+        self.assertIs(mirror.exemption_entry(ex, "security.yml", "code-scan", "x"), ex[0])
+        ex = self.entries("Upload coverage")
+        self.assertIs(mirror.exemption_entry(ex, "security.yml", "code-scan", "Upload coverage"), ex[0])
+        self.assertIsNone(mirror.exemption_entry(ex, "security.yml", "code-scan", "Other"))
+
+    def test_an_unavailable_pin_is_still_found_as_unavailable(self):
+        ex = [{"workflow": "security.yml", "job": "code-scan", "step": "acme/tool@v1",
+               "reason": "r", "kind": "unavailable", "host": "x"}]
+        job = {"steps": [{"uses": f"acme/tool@{PINNED}"}]}
+        hits = mirror.unavailable_steps(ex, "security.yml", "code-scan", job)
+        self.assertEqual([n for n, _ in hits], [f"acme/tool@{PINNED}"])
+
+    def test_the_shipped_dr_nrpg_entries_resolve_for_the_pinned_steps(self):
+        """Real file, no edits: the @v3 / @main entries must still cover the pinned steps."""
+        data = json.loads((EXEMPT_DIR / "CleanExpo__DR-NRPG.json").read_text())
+        ex = [{**e, "kind": "exempt"} for e in data["exempt"]]
+        cases = [
+            ("code-scan", f"github/codeql-action/init@{PINNED}"),
+            ("code-scan", f"github/codeql-action/autobuild@{PINNED}"),
+            ("code-scan", f"github/codeql-action/analyze@{PINNED}"),
+            ("secrets-scan", "trufflesecurity/trufflehog@" + "a" * 40),
+        ]
+        for job, uses in cases:
+            step = {"uses": uses}
+            with self.subTest(uses=uses):
+                got = mirror.exemption_entry(ex, "security.yml", job, mirror.step_name(step, 0), step)
+                self.assertIsNotNone(got)
+                self.assertEqual(mirror.action_id(got["step"]), mirror.action_id(uses))
+
+    def test_an_in_repo_exemption_file_goes_through_the_same_matcher(self):
+        """Disaster-Recovery keeps .github/ci-mirror.exempt.json in the repo itself."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / mirror.EXEMPT_FILE
+            f.parent.mkdir(parents=True)
+            f.write_text(json.dumps({"exempt": [{
+                "workflow": "gitleaks.yml", "job": "gitleaks",
+                "step": "gitleaks/gitleaks-action@v2", "reason": "r", "test_gap": True}]}))
+            ex = mirror.load_exemptions(Path(d))
+        step = {"uses": "gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7"}
+        got = mirror.exemption_entry(ex, "gitleaks.yml", "gitleaks", mirror.step_name(step, 0), step)
+        self.assertIsNotNone(got)
+        self.assertIs(got.get("test_gap"), True)  # the whole entry, so the flag still applies
+        self.assertIsNone(mirror.exemption_problem(got, [(step, mirror.step_name(step, 0))]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,12 +35,24 @@ MEDIA_JS = """async () => {
   return {brokenImages:imgs, videos:res, iframes};
 }"""
 
+def message_url(location):
+    """The source URL of a console message, from Playwright's `location` dict, else ''."""
+    url = location.get("url") if isinstance(location, dict) else None
+    return url if isinstance(url, str) else ""
+
+def console_error_ignored(text, url):
+    """True when a console error is noise from an IGNORE'd URL (in its text or its source).
+
+    Chromium words a failed load "Failed to load resource: ... 404" and keeps the URL
+    only in the message location, so the text alone never matched (RA-8310)."""
+    return any(s in (text or "") or s in (url or "") for s in IGNORE)
+
 def slug(r): return (r.strip("/").replace("/", "_") or "home")
 
 def check(page, base, route, view, out, issues, settle):
     origin = urlparse(base).netloc
     errs, fails = [], []
-    page.on("console", lambda m: m.type == "error" and not any(s in m.text for s in IGNORE) and errs.append(m.text[:300]))
+    page.on("console", lambda m: m.type == "error" and not console_error_ignored(m.text, message_url(m.location)) and errs.append(m.text[:300]))
     page.on("pageerror", lambda e: errs.append("pageerror: " + str(e)[:300]))
     def onfail(req):
         u = req.url

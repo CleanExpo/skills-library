@@ -1477,10 +1477,23 @@ def mirror_verdict(results: list[dict]) -> str:
     return "PASS"
 
 
-def exemption_entry(exempts: list[dict], wf: str, job: str, step: str) -> dict | None:
+def exemption_entry(exempts: list[dict], wf: str, job: str, step: str,
+                    step_def: dict | None = None) -> dict | None:
+    """The whole entry that exempts this step, or None.
+
+    A step is matched by its name. An UNNAMED `uses:` step is named by its full `uses`
+    text, version included, so a dependency bot re-pinning `@v3` to a commit hash would
+    silently drop its exemption (RA-8310). For that case only, an entry naming an action
+    matches the same action at any version. Named steps stay exact; the entry is
+    returned whole so `test_gap` and `kind` still apply."""
+    pinned = "" if step_def is None or step_def.get("name") else str(step_def.get("uses") or "")
     for e in exempts:
-        if e.get("workflow") == wf and e.get("job", "*") in ("*", job) and \
-                e.get("step", "*") in ("*", step):
+        if e.get("workflow") != wf or e.get("job", "*") not in ("*", job):
+            continue
+        want = e.get("step", "*")
+        if want in ("*", step):
+            return e
+        if pinned and "@" in str(want) and action_id(want) == action_id(pinned):
             return e
     return None
 
@@ -1499,7 +1512,7 @@ def unavailable_steps(exempts: list[dict], wf: str, job_id: str, job: dict) -> l
     for i, step in enumerate(job.get("steps") or []):
         name = step_name(step, i)
         entry = next((e for e in exempts if e.get("kind") == "unavailable"
-                      and e is exemption_entry([e], wf, job_id, name)), None)
+                      and e is exemption_entry([e], wf, job_id, name, step)), None)
         if entry:
             hits.append((name, entry))
     return hits
@@ -2643,7 +2656,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
             if not ctx.condition(step.get("if")):
                 record_step(name, "SKIP-filter", "an earlier step failed" if ctx.job_failed else f"if: {step.get('if')}")
                 continue
-            entry = exemption_entry(exempts, wf_name, job_id, name)
+            entry = exemption_entry(exempts, wf_name, job_id, name, step)
             if entry and entry.get("kind") == "unavailable":
                 record_step(name, "UNAVAILABLE-host", entry["reason"])
                 continue

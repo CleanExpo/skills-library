@@ -1287,30 +1287,41 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
     return None
 
 
-# THE SENTENCE EXEMPTION (UNI-3352, design v2). The word scan above refused a note that
-# only NAMES a vendor tool, passed as one quoted argument ("Hosted services on Railway
-# and Vercel are not involved"). Deciding which quoted text a shell runs failed twice in
-# review: execution positions are open-ended. So nothing is re-parsed and main's rule is
-# unchanged, except that ONE kind of token leaves the scan (replaced by `_`, so its
-# neighbours are not joined). All four must hold:
-#   1. a plain argument: not an assignment or option value, not the word after a
-#      launcher or exec flag, and not in a segment headed by a shell, an interpreter,
-#      eval, ssh, xargs or watch;
+# THE SENTENCE EXEMPTION (UNI-3352, designs v2 and v3). The word scan above refused a
+# note that only NAMES a vendor tool, passed as one quoted argument ("Hosted services on
+# Railway and Vercel are not involved"). Deciding which quoted text a program runs failed
+# three times (kind K1): any program can run its argument as a command, so a deny-list
+# of execution positions is never complete. So nothing is re-parsed, main's rule is
+# unchanged, and ONE kind of token leaves the scan (replaced by `_`, so its neighbours
+# are not joined), chosen by allow-list. All must hold:
+#   1. the token right before it is a note or message flag on PROSE_FLAGS. A positional
+#      argument is never exempt, whatever the program, and `--flag=value` is not either;
 #   2. no shell punctuation or newline in it, so it can hold only one simple command;
 #   3. a sentence: three plain words, first character an upper-case letter;
-#   4. its first word is not a vendor tool, a wrapper, a runner or a launcher.
-# With 2 and 4, a shell that ran the sentence would run an ordinary English word.
-# Limits: prose that is lower case, starts with a tool name, carries shell punctuation or
-# sits inside text a shell runs (`ssh host '... --note "..."'`) is still refused (L1);
-# accidental emission is the threat model (L2); heredoc bodies are unchanged (L3).
+#   4. its first word is not a vendor tool, a wrapper, a runner or a launcher, and no
+#      word names a vendor tool after `:` or `/` (`npm:<tool>`, `/usr/bin/<tool>`);
+#   and, as a second guard only, the segment head is not a shell, a launcher, an
+#   interpreter given inline code, eval, ssh, xargs, watch, tmux or screen.
+# Limits: notes passed positionally, over ssh, with `--flag=`, in lower case, starting
+# with a tool name or carrying shell punctuation are still refused, with the next step
+# (L1); accidental emission is the threat model, and a program that runs the value of
+# its own --message flag is out of scope (L2); heredoc bodies are unchanged (L3).
+PROSE_FLAGS = frozenset({"--note-append", "--note", "--message", "-m", "--body",
+                         "--title", "--comment", "--description", "--summary", "--reason"})
 _SENTENCE_BREAKS = frozenset("$`;|&<>(){}#=\\\n")
-_EXEC_FLAGS = frozenset({"-c", "-e", "-p", "-r", "--eval", "--print", "--command",
-                         "-exec", "-execdir", "-o", "--rsh", "-S"})
-_RUNS_ITS_ARGUMENTS = frozenset({"eval", "ssh", "xargs", "watch"})
+_RUNS_ITS_ARGUMENTS = frozenset({"eval", "ssh", "xargs", "watch", "tmux", "screen"})
 _QUOTED_TEXT_HINT = (
     " (quoted text in this command was read as part of a command. If it is prose, write "
-    "it with the Write tool, or start it with an ordinary capitalised word and leave out "
-    "shell punctuation)")
+    "it with the Write tool, or pass it after a note flag such as --note or --message, "
+    "start it with an ordinary capitalised word and leave out shell punctuation)")
+_EDGE_PUNCTUATION = ".,!?\"'"
+
+
+def _names_a_tool_in_a_path(word: str) -> bool:
+    """`npm:<tool>`, `/opt/bin/<tool>`: a tool spelled as a package or a path. A
+    sentence names a tool by its plain name."""
+    pieces = [p.strip(_EDGE_PUNCTUATION) for p in re.split(r"[:/]", word)[1:]]
+    return any(_canon(p)[0] in CLI_ALLOW for p in pieces if p)
 
 
 def _is_sentence_argument(tokens: list[str], i: int) -> bool:
@@ -1318,18 +1329,14 @@ def _is_sentence_argument(tokens: list[str], i: int) -> bool:
     words = tok.split()
     if len(words) < 2:
         return False
-    # rule 1: a plain argument
-    if _is_assignment(tok) or tok.startswith("-"):
+    # rule 1: the value of a note or message flag, nothing else
+    if i == 0 or tokens[i - 1] not in PROSE_FLAGS:
         return False
-    if i > 0 and (_word(tokens[i - 1]) in _RELAUNCH or tokens[i - 1] in _EXEC_FLAGS):
-        return False
+    # head guard: a program that runs text (second line only)
     real = _strip_wrappers(tokens)
     head = _word(real[0]) if real else ""
-    if head in _SHELLS or head in _RUNS_ITS_ARGUMENTS:
+    if head in _SHELLS or head in _RELAUNCH or head in _RUNS_ITS_ARGUMENTS:
         return False
-    # An interpreter running a script FILE hands it arguments (`python3 board_card.py
-    # --note-append "..."`, the command UNI-3352 was filed on). Given inline code, every
-    # quoted word in the segment stays judged.
     if _INTERP.match(head) and INLINE_CODE_FLAG.search(" " + " ".join(real[1:])):
         return False
     # rule 2: one simple command at most
@@ -1337,6 +1344,9 @@ def _is_sentence_argument(tokens: list[str], i: int) -> bool:
         return False
     # rule 3: a sentence
     if not (reads_as_prose(tok) and tok[0].isalpha() and tok[0].isupper()):
+        return False
+    # rule 4b: no tool spelled as a package or a path
+    if any(_names_a_tool_in_a_path(w) for w in words):
         return False
     # rule 4: an ordinary first word
     first = _word(words[0])

@@ -176,22 +176,57 @@ for v in VENDORS:
          f"node -e 'x()' {shlex.quote('Deno run -A npm:' + cmd)}", ()),
         ("holds", 2, f"{v}: rule 1, sentence after an exec flag",
          f"someprog -c {shlex.quote('Deno run -A npm:' + cmd)}", ()),
+        # From here each row puts the text behind a prose flag, so the rule named in
+        # the label is the only one that keeps it judged.
         # rule 2: shell punctuation or a newline inside the sentence
-        ("holds", 2, f"{v}: rule 2, semicolon", f"tmux new {shlex.quote('Sleep 1; ' + cmd)}", ()),
-        ("holds", 2, f"{v}: rule 2, and-and", f"tmux new {shlex.quote('Sleep 1 && ' + cmd)}", ()),
+        ("holds", 2, f"{v}: rule 2, semicolon",
+         f"unknownprog --message {shlex.quote('Sleep 1; ' + cmd)}", ()),
+        ("holds", 2, f"{v}: rule 2, and-and",
+         f"unknownprog --message {shlex.quote('Sleep 1 && ' + cmd)}", ()),
         ("holds", 2, f"{v}: rule 2, newline",
-         f"tmux new {shlex.quote('Sleep 1' + chr(10) + cmd)}", ()),
+         f"unknownprog --message {shlex.quote('Sleep 1' + chr(10) + cmd)}", ()),
         # rule 3: not sentence case
         ("holds", 2, f"{v}: rule 3, lower case",
-         f"tmux new {shlex.quote('sleep then ' + cmd + ' runs')}", ()),
+         f"unknownprog --message {shlex.quote('sleep then ' + cmd + ' runs')}", ()),
         # rule 4: the first word is the tool, a wrapper or a runner
         ("holds", 2, f"{v}: rule 4, tool first",
-         f"tmux new {shlex.quote(v.capitalize() + ' zzprint now runs here')}", ()),
+         f"unknownprog --message {shlex.quote(v.capitalize() + ' zzprint now runs here')}", ()),
         ("holds", 2, f"{v}: rule 4, wrapper first",
-         f"tmux new {shlex.quote('Sudo ' + cmd + ' now runs')}", ()),
+         f"unknownprog --message {shlex.quote('Sudo ' + cmd + ' now runs')}", ()),
         ("holds", 2, f"{v}: rule 4, runner first",
-         f"tmux new {shlex.quote('Npx ' + cmd + ' now runs')}", ()),
+         f"unknownprog --message {shlex.quote('Npx ' + cmd + ' now runs')}", ()),
+        # rule 4b (v3): a tool named after `:` or `/`, a package-runner spelling
+        ("holds", 2, f"{v}: rule 4b, colon spelling",
+         f"unknownprog --message {shlex.quote('Deno run -A npm:' + cmd + ' now')}", ()),
+        ("holds", 2, f"{v}: rule 4b, slash spelling",
+         f"unknownprog --message {shlex.quote('Then run /opt/bin/' + cmd + ' now')}", ()),
+        # head guard (v3 second line): a prose flag given to a program that runs text
+        ("holds", 2, f"{v}: head guard, tmux",
+         f"tmux new --message {shlex.quote('Then ' + cmd + ' runs now')}", ()),
+        ("holds", 2, f"{v}: head guard, screen",
+         f"screen -dm --message {shlex.quote('Then ' + cmd + ' runs now')}", ()),
+        ("holds", 2, f"{v}: head guard, ssh",
+         f"ssh h --message {shlex.quote('Then ' + cmd + ' runs now')}", ()),
+        ("holds", 2, f"{v}: head guard, interpreter given inline code",
+         f"node -e 'x()' --message {shlex.quote('Then ' + cmd + ' runs now')}", ()),
     ]
+    # Design v3 must-stay rows (K1, third instance): a program that may run its
+    # argument, given a sentence-case package-runner string, with and without a
+    # prose flag in front.
+    # Only the flag allow-list refuses these: a positional sentence, ordinary first word,
+    # no package spelling, given to a program no guard names.
+    plain = shlex.quote("Then " + cmd + " runs now")
+    CASES += [
+        ("holds", 2, f"{v}: allow-list only, unknownprog positional", f"unknownprog {plain}", ()),
+        ("holds", 2, f"{v}: allow-list only, script positional", f"python3 x.py {plain}", ()),
+        ("holds", 2, f"{v}: allow-list, --message= form", f"unknownprog --message={plain}", ()),
+    ]
+    runner = shlex.quote("Deno run -A npm:" + cmd + " now")
+    for prog in ("tmux new", "screen -dm", "unknownprog"):
+        CASES += [
+            ("holds", 2, f"{v}: allow-list, {prog} positional", f"{prog} {runner}", ()),
+            ("holds", 2, f"{v}: allow-list, {prog} --message", f"{prog} --message {runner}", ()),
+        ]
 
 TOKEN = "gh auth token"
 CASES += [

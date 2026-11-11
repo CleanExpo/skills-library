@@ -335,6 +335,10 @@ def validate_report(path: Path, base: str, head: str, reviewer: str,
 # mutants, which the API-only lanes cannot. Like codex, it writes
 # ./reviewer-report.json itself, and like codex it is judged on that file only.
 CURSOR_TIMEOUT_S = 2400
+# Named on every call (11/11/2026): without --model, cursor-agent uses the saved default,
+# which Cursor overwrites with the last model any session used. A saved model that was out
+# of usage failed this lane three times while the plan's included Auto model answered.
+CURSOR_MODEL = "auto"
 
 
 def _shell_run_facts(base: str, head: str, reviewer: str) -> str:
@@ -377,7 +381,7 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
     start = _head_state(workdir)
     try:
         proc = subprocess.run(
-            [exe, "--print", "--force", "--output-format", "text",
+            [exe, "--print", "--force", "--model", CURSOR_MODEL, "--output-format", "text",
              brief + _shell_run_facts(base, head, "cursor")],
             cwd=str(workdir), text=True, stdin=subprocess.DEVNULL,
             capture_output=True, timeout=CURSOR_TIMEOUT_S,

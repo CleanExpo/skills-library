@@ -15,7 +15,8 @@ the Board. Internal tooling nobody outside the build sees is out of scope.
 ## Steps (in order; nothing is shown before step D passes)
 
 A. **House-system brief, before the first pixel.** Write `design-brief.md` beside the spec:
-   - `## Tokens`: `path:line` of the target product's real colour and type tokens.
+   - `## Tokens`: `path:line` of the target product's real colour and type tokens, always in
+     backticks (prose such as "5.4:1 contrast" is never read as a citation).
    - `## Shell`: `path:line` of the page frame the screen sits inside.
    - `## Images`: owned image files only (reference library, product photos, the product's own hero).
      No placeholders, no stock. No owned image for a subject means BLOCKED, never a grey box.

@@ -26,8 +26,12 @@ import re
 import sys
 from pathlib import Path
 
-CITE = re.compile(r"`?([~\w./ -]+\.[A-Za-z0-9]+):(\d+)`?")
+# A citation is only ever a backtick-quoted `path:line`. Free prose ("5.4:1 contrast", "- tokens.css:1"
+# without backticks) is never read as a citation: an allow-list shape, not a guess at what prose means.
+CITE = re.compile(r"`([^`\s][^`]*\.[A-Za-z0-9]+):(\d+)`")
 HEX = re.compile(r"^#?([0-9a-fA-F]{6})$")
+DATE = re.compile(r"\b\d{2}/\d{2}/\d{4}\b")
+ASCII_INT = re.compile(r"^[0-9]+$")
 MIN_GROUND_LUMINANCE = 0.6  # WCAG relative luminance; #F6F5F1 is about 0.91, #0d1020 about 0.006
 MIN_CRITIC_SCORE = 85
 PLACEHOLDER_WORDS = ("placeholder", "lorem", "todo", "tbd", "stock")
@@ -76,7 +80,8 @@ def check(brief_path, root=None):
     for name in ("tokens", "shell"):
         cites = CITE.findall(s.get(name, ""))
         if not cites:
-            errs.append(f"{name}: no path:line citation of the target product's real {name}")
+            errs.append(f"{name}: no path:line citation of the target product's real {name} "
+                        "(write it in backticks: `path:line`)")
         for path, line in cites:
             f = resolve(path, root)
             if not f.is_file():
@@ -97,9 +102,9 @@ def check(brief_path, root=None):
     lum = luminance(ground) if ground else None
     if lum is None:
         errs.append("ground: no `ground: #rrggbb` page background stated")
-    elif lum < MIN_GROUND_LUMINANCE and not field(s.get("ground", ""), "dark-approved"):
-        errs.append(f"ground: {ground} is dark (luminance {lum:.3f} < {MIN_GROUND_LUMINANCE}); "
-                    "client screens are bright (Open Horizon) unless `dark-approved: <who> <date>` is recorded")
+    elif lum < MIN_GROUND_LUMINANCE and not DATE.search(field(s.get("ground", ""), "dark-approved") or ""):
+        errs.append(f"ground: {ground} is dark (luminance {lum:.3f} < {MIN_GROUND_LUMINANCE}); client screens "
+                    "are bright (Open Horizon) unless `dark-approved: <who> <DD/MM/YYYY>` is recorded")
 
     for size in ("desktop", "phone"):
         shot = field(s.get("renders", ""), size)
@@ -112,7 +117,7 @@ def check(brief_path, root=None):
     score = field(s.get("critic", ""), "score")
     if verdict != "PASS":
         errs.append("critic: no blind design-critic PASS recorded")
-    if not (score and score.isdigit() and int(score) >= MIN_CRITIC_SCORE):
+    if not (score and ASCII_INT.match(score) and int(score) >= MIN_CRITIC_SCORE):
         errs.append(f"critic: score missing or below {MIN_CRITIC_SCORE}")
     return errs
 

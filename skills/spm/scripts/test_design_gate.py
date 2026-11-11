@@ -124,6 +124,27 @@ class DesignGateTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         self.assertIn("REFUSED", bad.stderr)
 
+    def test_placeholder_image_is_named_as_placeholder(self):
+        (self.fx.root / "placeholder-ccw.jpg").write_bytes(b"x")  # exists, so only the word rule can catch it
+        errs = dg.check(self.fx.brief(GREEN.replace("- hero.jpg", "- placeholder-ccw.jpg")))
+        self.assertIn("images: placeholder or stock entry: placeholder-ccw.jpg", errs)
+
+    def test_prose_ratios_are_not_citations(self):
+        # The CCW console brief of 12/11/2026 wrote "muted text (5.4:1)"; the gate read 5.4 as a file.
+        body = GREEN.replace("- `tokens.css:3` copper accent", "- `tokens.css:3` muted text (5.4:1), copper 2.5:1")
+        self.assertEqual(dg.check(self.fx.brief(body)), [])
+
+    def test_bare_citation_without_backticks_is_refused(self):
+        errs = " ".join(dg.check(self.fx.brief(GREEN.replace("`tokens.css:3`", "tokens.css:3"))))
+        self.assertIn("tokens: no path:line", errs)
+
+    def test_dark_approval_needs_a_date(self):
+        body = GREEN.replace("ground: #F6F5F1", "ground: #0d1020\ndark-approved: no")
+        self.assertIn("is dark", " ".join(dg.check(self.fx.brief(body))))
+
+    def test_non_ascii_score_is_refused_not_crashed(self):
+        self.assertTrue(dg.check(self.fx.brief(GREEN.replace("score: 90", "score: ⁸⁵"))))
+
     def test_luminance_anchors(self):
         self.assertGreater(dg.luminance("#F6F5F1"), dg.MIN_GROUND_LUMINANCE)
         self.assertLess(dg.luminance("#0d1020"), 0.05)

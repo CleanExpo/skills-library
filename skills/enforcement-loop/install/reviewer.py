@@ -23,6 +23,15 @@ import sys
 import tempfile
 import time
 
+# The reporter must never take the hook down with it: if hook_failure.py is
+# missing, fall back to stderr rather than raising.
+try:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from hook_failure import record_failure
+except Exception:  # noqa: BLE001
+    def record_failure(hook, where, exc=None, note=None):
+        sys.stderr.write(f"[hook-failure:no-module] {hook} {where} {exc!r} {note!r}\n")
+
 REVIEWER_PROMPTS = {
     "qa-lead": """You are the QA Lead reviewer for Unite-Group. Per the wiki page
 QA Lead, you hold every deliverable against a pass/fail rubric. Review the
@@ -80,8 +89,30 @@ Reply with ONLY a JSON object on a single line:
 }
 
 
+def _degraded(role: str, reason: str, error: str, *, where: str,
+              exc: BaseException | None = None, raw: str | None = None) -> dict:
+    """A default-safe NO, recorded rather than only returned.
+
+    Every path here is the reviewer FAILING, not the reviewer disagreeing. Both
+    shapes look identical to a caller reading `verdict` — a NO from a timed-out
+    subprocess and a NO from a reviewer that read the draft are the same string.
+    Without this record the failure is invisible: the gate reports "reviewed" and
+    nothing anywhere says the review never happened.
+    """
+    record_failure("discipline/reviewer.py", f"{where}:{role}", exc,
+                   note=f"{error}: {reason}")
+    out = {"reviewer": role, "verdict": "NO", "confidence": "low",
+           "reason": reason, "_error": error}
+    if raw is not None:
+        out["_raw"] = raw
+    return out
+
+
 def review(role: str, draft: str, timeout_s: int = 60) -> dict:
-    """Run a single reviewer pass via `claude --print --model haiku-4-5`.
+    """Run a single reviewer pass via `claude --print --model haiku` (the current Haiku).
+
+    The model is the CLI alias, never a dated ID: the alias follows the current
+    generation, a pinned dated Haiku 4.5 ID went stale (replaced 11/11/2026).
 
     Returns dict matching the verdict schema. On any subprocess error,
     returns a default-safe NO with low confidence (favours blocking)."""
@@ -101,37 +132,48 @@ def review(role: str, draft: str, timeout_s: int = 60) -> dict:
             prompt_file.flush()
             prompt_file.seek(0)
             result = subprocess.run(
-                ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001"],
+                # Minimal startup: no hooks, settings, MCP servers, plugins, tools or
+                # project dir (UNI-3113). A full boot loads the estate's user hooks
+                # (~370k tokens of context, and the keep-working Stop hook pushes the
+                # judge into board work: 6-8 turns and a timeout instead of 1 turn in
+                # ~5 s, measured 11/11/2026). --bare drops OAuth, so it is not used.
+                ["claude", "--print", "--no-session-persistence", "--model", "haiku",
+                 "--settings", '{"disableAllHooks": true}',
+                 "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                 "--tools", "", "--no-chrome", "--disable-slash-commands"],
                 stdin=prompt_file, capture_output=True, text=True,
-                timeout=timeout_s,
-                env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1"},
+                timeout=timeout_s, cwd=tempfile.gettempdir(),
+                # No console window per reviewer on Windows; 0 (the default) elsewhere.
+                creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+                # PI_REVIEWER_CHILD marks this session as a reviewer. Without it the child
+                # `claude --print` loads the same Stop hooks, its own verdict (>200 chars)
+                # triggers 03_quality_gate, which spawns 3 more reviewers: a self-sustaining
+                # loop measured at 1,847 sessions / 5,547 verdicts in 2h on 15/09/2026.
+                env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1", "PI_REVIEWER_CHILD": "1"},
             )
-    except subprocess.TimeoutExpired:
-        return {"reviewer": role, "verdict": "NO", "confidence": "low",
-                "reason": f"reviewer timeout after {timeout_s}s", "_error": "timeout"}
+    except subprocess.TimeoutExpired as e:
+        return _degraded(role, f"reviewer timeout after {timeout_s}s", "timeout",
+                         where="subprocess", exc=e)
     except (OSError, subprocess.SubprocessError) as e:
-        return {"reviewer": role, "verdict": "NO", "confidence": "low",
-                "reason": f"reviewer subprocess error: {type(e).__name__}", "_error": str(e)[:200]}
+        return _degraded(role, f"reviewer subprocess error: {type(e).__name__}",
+                         str(e)[:200], where="subprocess", exc=e)
 
     out = (result.stdout or "").strip()
     # Find the JSON line — model may add prose before/after
     import re
     m = re.search(r"\{[^{}\n]*\"reviewer\"[^{}\n]*\}", out)
     if not m:
-        return {"reviewer": role, "verdict": "NO", "confidence": "low",
-                "reason": "reviewer returned non-JSON output",
-                "_error": "non-json", "_raw": out[:400]}
+        return _degraded(role, "reviewer returned non-JSON output", "non-json",
+                         where="parse", raw=out[:400])
     try:
         parsed = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return {"reviewer": role, "verdict": "NO", "confidence": "low",
-                "reason": "reviewer JSON parse failed",
-                "_error": "json-parse", "_raw": m.group(0)[:400]}
+    except json.JSONDecodeError as e:
+        return _degraded(role, "reviewer JSON parse failed", "json-parse",
+                         where="parse", exc=e, raw=m.group(0)[:400])
 
     if parsed.get("verdict") not in ("PASS", "NO"):
-        return {"reviewer": role, "verdict": "NO", "confidence": "low",
-                "reason": "reviewer returned invalid verdict",
-                "_error": "invalid-verdict", "_raw": json.dumps(parsed)[:400]}
+        return _degraded(role, "reviewer returned invalid verdict", "invalid-verdict",
+                         where="verdict", raw=json.dumps(parsed)[:400])
     return parsed
 
 

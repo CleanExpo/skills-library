@@ -62,14 +62,22 @@ The gate used to decide which repositories it applied to by *inspecting* them â€
 ## Review rounds and Claude allowance (founder rule, 24/10/2026)
 
 - Plans and config: max 2 Codex review rounds. If it still fails after round 2, park the findings in the status file (PAIR-STATUS.md), tell Phill in one line, and keep building.
-- Built code (founder change, 25/10/2026): no 2-round cap and no asking for "round 3". Fix every valid finding and re-review the new head, until PASS. Stop only when the process is going round in circles: a round finds no fewer P1s than the round before, or the same P1 comes back after a fix. Then park in PAIR-STATUS.md and tell Phill in one line. Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
+- Built code (founder rule, 27/10/2026, replaces the 25/10 non-convergence stop): the fix loop runs on its own; Phill is never asked whether to continue. For each finding: find the root cause (trace back to what created it, not the symptom), write a guard test and watch it fail on the old code, apply the true fix, rerun the checks, re-review the new head. Loop until PASS.
+  - 3-attempt limit per problem: a "problem" is one root cause, including its variants (the same leak found one layer further along counts as the same problem). After 3 fix attempts at one problem that still fail review or tests, stop patching. Re-adjust the steps: widen the root-cause search to every reader and writer of the affected data, fix the whole class in one change with tests for each path, then resume the loop with a fresh count of 3.
+  - Only if the re-adjusted approach also uses its 3 attempts without resolving the problem: park it in PAIR-STATUS.md naming the lead lane as owner, tell Phill in one line what is stuck and why, and keep working on everything else. That is a report, not a request for permission.
+  - Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
 - Review tiers (founder, 25/10/2026, "yes"; extends the RestoreAssist tiering of 23/09 to every repo):
   - Tier 1 (full review until PASS, as above): auth, sessions, roles and permissions, tenancy and RLS, billing and payments, database migrations, customer or personal data, secrets, and AI in insurance claims.
   - Tier 2 (everything else: internal tooling and gate scripts, page copy, look and layout, docs, tests, dependency bumps): local checks, GitHub CI green on the exact head, and ONE independent review round. The review brief must say: "Tier 2 change. Block (P1) only for security exposure, data loss or corruption, or a broken build or test suite. Report every other finding as P2, non-blocking." P2 findings become one Linear ticket, linked in the PR body, and the PR goes ahead. If that round returns a blocking P1 (security exposure, data loss or corruption, broken build or tests), fix it and re-review the new head; that is the only case that adds a round.
   - The lane picks the tier from the diff. If any file touches a Tier 1 area, the whole PR is Tier 1. Never lower a tier to get a PASS.
-- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the non-convergence stop above: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
+- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the 3-attempt limit above after a re-adjusted approach has also used its 3 attempts: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
 - Codex reviews the BUILT thing, not repeated plan versions.
 - Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
+
+<!-- TRD-INTEGRATION-START -->
+## Mandatory Truth, Research & Deliver gate
+Before declaring factual reports, training, scopes, reviews or research verified, invoke the `trd-truth-research-deliver` skill in this repository. Collect original evidence, independently challenge with Claude and JEV, and obtain a PASS from the trusted executable gate before release. HOLD/BLOCK is not release-ready. Do not invent source facts or reviewer attestations. See `.trd/README.md`.
+<!-- TRD-INTEGRATION-END -->
 
 <!-- SOP: seek-latest-before-task -->
 ## SOP: Seek latest before task (`seek-latest-before-task`) - founder hard rule, 09/11/2026

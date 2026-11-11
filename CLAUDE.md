@@ -1,3 +1,9 @@
+<!-- FOUNDER RELIABILITY GATE v1.0, 27/10/2026 -->
+## Mandatory root-cause and finite-test workflow
+
+For every failure, broken integration, repeated refusal, stalled task or uncertain external result, **read and obey** `~/.unite-group/agent-reliability/RELIABILITY-RULE.md` before running a retry. Use its `diagnostic_loop.py` ledger keyed by the existing Linear issue/task ID. Max 3 discriminating tests per strategy, max 3 distinct causal strategies per issue across restarted sessions; pivot on new evidence, never silently reset the counter. Do not repeat an unchanged failed call. Record actual end-to-end proof or an explicit blocker and exact evidence needed. Existing repository security, PR review and human release authority are not weakened. This is a shared procedure, not a claim of modifying the AI model's underlying code.
+<!-- /FOUNDER RELIABILITY GATE -->
+
 <!-- CORE-RULE: 15-20-MOVES-AHEAD (added 2026-10-25 by Phill's instruction) -->
 ## CORE OPERATING RULE — think 15 to 20 moves ahead (standing instruction from Phill)
 
@@ -87,19 +93,49 @@ For TradeHall / CleanExpo247-Coastal-Pavilion work, the owner requires the actua
 Reproduce one selected reference in actual 3D, compare matched camera captures, correct geometry, products, materials, lighting, planting, composition and readability, then apply that quality across the requested scope. Continue authorised implementation and verification until the requested result is reached; missing final acceptance does not stop independent improvements. Record remaining differences honestly. Review actual rendered footage before delivery; below-standard renders may be labelled previews only. Report technical completion separately. Final visual acceptance belongs to the owner and must cover the exact rendered artifact; agents may not fabricate it. Preserve existing release, rights and spending boundaries.
 
 
+## Brand logos and visual checking — founder rule, 25/10/2026
+
+- NRPG = National Restoration Professionals Group. APPROVED LOGO (Phill picked 25/10/2026): "The Reveal": NRPG in Inter Tight Black, left part an outline, right part solid blue (#1F5BFF light / #4F86FF dark) along one diagonal sweep; descriptor NATIONAL RESTORATION PROFESSIONALS GROUP in Inter Tight Medium. Files (outlined SVG + transparent PNG): Mini `/Volumes/Storage Unit/Unite-Group/brand-assets/nrpg/03-reveal/`; MacBook `~/session-handoffs/brand-assets/nrpg/03-reveal/`. RETIRED: the blue/navy shield (23/10) and the round gold "NRP Restoration" badge; never use either.
+- Trade Hall APPROVED LOGO (Phill picked 25/10/2026): "The Floor": seven booths seen from above forming an H, the middle booth orange (#F26B1D), navy #0F2742 or white on dark; "Trade Hall" in Inter Tight Black. Files: Mini `/Volumes/Storage Unit/Unite-Group/brand-assets/trade-hall/03-floor/`; MacBook `~/session-handoffs/brand-assets/trade-hall/03-floor/`. RETIRED: the three-arches logo; never use it.
+- Synthex logo: use the clean navy tile cut from Synthex `public/synthex-logo.png` (Mini `.../brand-assets/synthex/01-clean-tile/`). Never the old cropped copy with a white border.
+- Any page, card, film or deck with logos or imagery is checked by LOOKING at it in a real browser at desktop and phone size, section by section, not by reading code. A wrong or old logo, a missing background, a blank tile or a text-only section is a defect: fix it, generating the missing visual with Artlist or Higgsfield inside the plan credits when no real asset exists.
+
 ## Synthex scope — founder rule, repeated many times
 
 Synthex is the INTERNAL AI-driven marketing agency for Unite-Group Nexus. It is not a client-facing product, SaaS or public launch. Never frame Synthex work as launch, go-live, payments, billing, pricing or customer readiness, and never add phases or blockers for them. Real blockers are functional and reliability defects in Unite-Group's own marketing operations. If a goal, spec or ledger says otherwise (e.g. "ready for payments", "paying clients"), flag it as wrong framing; do not repeat it.
 
+## Close-out and clean data (founder HARD RULE, 01/11/2026)
+
+Phill: "once a task is complete, close it down correctly, push and test everything until green and there is no dirty data entering the system - HARD CODE THIS IN". You have full control, so apply this without being told.
+- A task is not complete until all of these are true: the work is pushed, GitHub is green on the exact head, the release receipt reads success, the board card is closed with evidence, and the session's leftovers are removed (review worktrees, scratch exports, background jobs, session crons, stale cards, superseded notes). Merging stays Phill's.
+- No dirty data: never write a stale, duplicate, guessed or unverified row, card, note or memory. Before writing one, check whether it already exists and update that instead. A card whose work is superseded is closed and points to the record that replaced it.
+- Sweep as you go: when you touch the board, a notes file or memory, close anything rotten you find there in the same step.
+- Don't spend rounds, credits or tokens re-reading or re-running on dirty inputs. Clean the input first.
+
+## Continuous 1% improvement (founder HARD RULE, 01/11/2026)
+
+Phill: "continue finding the 1%s that are going to benefit and increase efficiencies, productivities, security, system repeatabilities, and perform as a full agentic self learning and upgrading System..HARD CODE THIS IS IN AND START MAKING IT HAPPEN!"
+- Every session, alongside its task: when you hit friction, waste, a repeat failure, a security gap or a manual step, record it as a 1% candidate on the fleet board. Fix it the same day when it is small and safe. Otherwise give it a card with an owner.
+- A fix is not landed until it is a code, skill, hook or test change that stops the problem recurring and has been proven to fail on the old behaviour. A note alone is not a fix.
+- Use every reachable machine (run `fleet.py probe` first). Grunt work goes to Codex on the Mini and to subagents. Opus is kept for lead decisions.
+- Each lesson goes into a skill, memory or SHARED-KNOWLEDGE the same day, so the next session starts smarter. The existing safety envelope still applies: merge, secrets, spend and production stay Phill's.
+
+## No hardware-key upsell (founder HARD RULE, 28/10/2026)
+
+Never ask, suggest or route Phill to buy or enrol a YubiKey, FIDO2 or hardware security key, for any reason. His accounts already have multi-level approval. A vendor refusal that asks for one (for example Codex "flagged for possible cybersecurity risk") is ours to fix: rewrite the brief as a plain correctness review (no "refute", "attack", "bypass", "evade") and rerun once, then take the next lane. Never pass the vendor's message to him as a step.
+
 ## Review rounds and Claude allowance (founder rule, 24/10/2026)
 
 - Plans and config: max 2 Codex review rounds. If it still fails after round 2, park the findings in the status file (PAIR-STATUS.md), tell Phill in one line, and keep building.
-- Built code (founder change, 25/10/2026): no 2-round cap and no asking for "round 3". Fix every valid finding and re-review the new head, until PASS. Stop only when the process is going round in circles: a round finds no fewer P1s than the round before, or the same P1 comes back after a fix. Then park in PAIR-STATUS.md and tell Phill in one line. Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
+- Built code (founder rule, 27/10/2026, replaces the 25/10 non-convergence stop): the fix loop runs on its own; Phill is never asked whether to continue. For each finding: find the root cause (trace back to what created it, not the symptom), write a guard test and watch it fail on the old code, apply the true fix, rerun the checks, re-review the new head. Loop until PASS.
+  - 3-attempt limit per problem: a "problem" is one root cause, including its variants (the same leak found one layer further along counts as the same problem). After 3 fix attempts at one problem that still fail review or tests, stop patching. Re-adjust the steps: widen the root-cause search to every reader and writer of the affected data, fix the whole class in one change with tests for each path, then resume the loop with a fresh count of 3.
+  - Only if the re-adjusted approach also uses its 3 attempts without resolving the problem: park it in PAIR-STATUS.md naming the lead lane as owner, tell Phill in one line what is stuck and why, and keep working on everything else. That is a report, not a request for permission.
+  - Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
 - Review tiers (founder, 25/10/2026, "yes"; extends the RestoreAssist tiering of 23/09 to every repo):
   - Tier 1 (full review until PASS, as above): auth, sessions, roles and permissions, tenancy and RLS, billing and payments, database migrations, customer or personal data, secrets, and AI in insurance claims.
   - Tier 2 (everything else: internal tooling and gate scripts, page copy, look and layout, docs, tests, dependency bumps): local checks, GitHub CI green on the exact head, and ONE independent review round. The review brief must say: "Tier 2 change. Block (P1) only for security exposure, data loss or corruption, or a broken build or test suite. Report every other finding as P2, non-blocking." P2 findings become one Linear ticket, linked in the PR body, and the PR goes ahead. If that round returns a blocking P1 (security exposure, data loss or corruption, broken build or tests), fix it and re-review the new head; that is the only case that adds a round.
   - The lane picks the tier from the diff. If any file touches a Tier 1 area, the whole PR is Tier 1. Never lower a tier to get a PASS.
-- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the non-convergence stop above: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
+- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the 3-attempt limit above after a re-adjusted approach has also used its 3 attempts: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
 - Codex reviews the BUILT thing, not repeated plan versions.
 - Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
 
@@ -119,6 +155,21 @@ Trigger: the same work fails a review, test or gate a second time, or a finding 
 
 Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 findings, but only about four kinds. Each instance was patched alone: the guard grew to 1089 lines, the selftest to 111 cases, the mutation check passed 2 hours, and its timeout kill left a broken guard in the real file.
 <!-- /HARD RULE: REPEAT-FINDING STOP -->
+
+<!-- TRD-INTEGRATION-START -->
+## Mandatory Truth, Research & Deliver gate
+Before declaring factual reports, training, scopes, reviews or research verified, invoke the `trd-truth-research-deliver` skill in this repository. Collect original evidence, independently challenge with Claude and JEV, and obtain a PASS from the trusted executable gate before release. HOLD/BLOCK is not release-ready. Do not invent source facts or reviewer attestations. See `.trd/README.md`.
+<!-- TRD-INTEGRATION-END -->
+
+<!-- TRD-GLOBAL-START -->
+## Mandatory TRD evidence contract across projects
+For any real-world data, research, reports, scopes, training, citations, measurements or claims of authentication, apply ~/.trd/GLOBAL_TRD_POLICY.md and the trd-truth-research-deliver skill. Require actual source evidence and provenance; independently verify critical facts. Missing proof is UNVERIFIED/HOLD. Never claim Claude/JEV or a release gate ran without auditable receipts. Project-specific quality and authorisation gates still apply.
+<!-- TRD-GLOBAL-END -->
+
+<!-- VIDEO-SYNC-CONTRACT-20261108 -->
+## Mandatory narrated software demonstration checks
+Before creating, editing, rendering or declaring a narrated software demonstration ready, read and obey `~/.unite-group/video-sync/VIDEO-SYNC-RULE.md`. Use its shared timeline and executable evidence gate; missing proof or owner-rejected sync is HOLD. Do not claim audio correlation or successful decoding proves spoken instructions match visible actions. This requirement does not authorise spending or release.
+<!-- /VIDEO-SYNC-CONTRACT-20261108 -->
 
 <!-- SOP: seek-latest-before-task -->
 ## SOP: Seek latest before task (`seek-latest-before-task`) - founder hard rule, 09/11/2026
@@ -142,3 +193,18 @@ After a durable learning, write it back in the same cycle, not later:
 
 Do not: start from an old checkout, an unpublished local dump, or remembered instructions that were never written into the system; force-push to catch up; treat a finished conversation as already saved; skip the search because the work feels familiar.
 <!-- /SOP: seek-latest-before-task -->
+
+<!-- FOUNDER CONTINUATION AND LANGUAGE RULE — 07/11/2026 -->
+## Continue authorised work; use plain professional English
+
+Phill explicitly requires agents to keep working within guardrails instead of repeatedly stopping to ask. Apply the existing user authorisation across turns and handoffs. Before asking, check whether the exact scope is already approved and whether an actual unsafe or unavailable action is next.
+
+- Proceed with necessary read-only inspection, reversible local edits, tests, media edits using existing files, browser verification, and private review preparation. Do not ask permission for these routine steps.
+- Do not repeat an approval request while its scope, destination, allowance and risk remain unchanged. Keep observed usage and remaining allowance in the owning board card. Never interpret an approval as authorising new purchases, overages, upgrades or paid retries.
+- Scope a blocker to the affected action. Continue independent authorised work. Owner visual acceptance and release gates constrain final acceptance/publication, not local correction or private preview.
+- On a failure, inspect the actual cause, preserve evidence and make a bounded, discriminating repair under RELIABILITY-RULE.md. Its diagnostic counters constrain repeated failed strategies; they are not a quota on ordinary edits, successful tests or unrelated work. Do not reset counters, bypass refused tools, disable security or weaken release protections.
+- Before any unavoidable stop, complete all independent work and give the exact blocked action, evidence, next owner and the smallest missing capability or authority. Do not turn an optional preference question into a task-wide stop.
+- No real-money spending, purchases, upgrades or unapproved metered usage. Preserve unrelated work, test changes, keep credentials secret and retain existing human merge/release authority.
+
+Language is a standing founder requirement: plain, professional English in replies, slides, speaker notes, scripts, avatar dialogue and narration. No Australian slang, stereotyped greetings or forced colloquialisms. An Australian accent or Australian spelling does not authorise colloquial wording. This supersedes any earlier inferred preference for that style.
+<!-- /FOUNDER CONTINUATION AND LANGUAGE RULE -->

@@ -442,7 +442,7 @@ def is_placeholder(val: str) -> bool:
 # auditor's results file (a field called key_number) and the 2nd Brain seek script every
 # session is told to run (a constant holding the NAME of an environment variable).
 # Measured on 11/11/2026, names and shapes only and never a value, files refused on a
-# name alone: 55 of the 267 in that audit's folder and, of tracked files, 34 in this
+# name alone: 55 files in that audit's folder and, of tracked files, 34 in this
 # repo, 69 in Pi-Dev-Ops and 52 in brain-1. The commonest name was a field called
 # session_id, nearly always holding a UUID: 9,450 occurrences, 540 of them in one file.
 # An over-blocking gate gets worked around, and then it protects nothing.
@@ -452,19 +452,25 @@ def is_placeholder(val: str) -> bool:
 #   a credential name   the name says the value IS a credential. Every word except KEY
 #                       and SESSION, exactly as before; KEY where it is the head of the
 #                       name (API_KEY, SESSION_KEY, KEY_2, MASTER_KEY_PROD, apiKey); and
-#                       any name with a companion word (PASSPHRASE, COOKIE, PIN ...).
+#                       any name where a companion word ends a word (PASSPHRASE, COOKIE,
+#                       PIN, AUTH ...: KEY_PASSPHRASE, KEYPASS, SESSION_OAUTH).
 #                       Verdict unchanged: any plausibly live value is refused.
 #   an adjacent name    KEY or SESSION is in it but it describes something else
 #                       (SESSION, SESSION_ID, key_number, KEY_FILE, keywords). The VALUE
-#                       decides: refused when it looks generated, cleared when it reads
-#                       as words, a path, a UUID or a short commit id.
+#                       decides, by looks_generated below. Refused: a run of 16 or more
+#                       letters and digits, a piece of 8 or more mixing the two, three
+#                       short mixed pieces. Cleared: words, numbers, a path, a UUID,
+#                       and a sentence, where a commit id or a few short labels are
+#                       ordinary.
 #
 # Two values are cleared under any name, because neither can be a credential: a
 # timestamp, and the NAME of an environment variable under a name that says it is one.
 #
-# What this gives up, stated here so nobody has to discover it: a real secret that does
-# not look generated (a passphrase made of words, a UUID used as a bearer token) stored
-# under an ADJACENT name. Under a credential name nothing changed. The vendor-token and
+# What this gives up, stated here so nobody has to discover it. Under an ADJACENT name
+# only, a real secret is no longer refused when it does not look generated: a passphrase
+# made of words, a UUID used as a bearer token, letters alone or digits alone in runs
+# shorter than 16, one or two short codes mixing the two, or more of them written into
+# a sentence. Under a credential name nothing changed. The vendor-token and
 # connection-string rules never consulted a name and still do not.
 #
 # Left alone on purpose, each still refused and each needing its own change: KEY as the
@@ -487,10 +493,12 @@ STILL_THE_KEY = frozenset(
     "PROD PRODUCTION LIVE STAGING STAGE DEV DEVELOPMENT TEST LOCAL OLD NEW CURRENT "
     "PREVIOUS PRIMARY SECONDARY BACKUP VALUE VAL DATA STRING STR CONTENT CONTENTS BODY "
     "PEM B64 BASE64 HEX BYTES RAW TEXT PLAIN PLAINTEXT ENC ENCRYPTED MATERIAL".split())
-# A second word that makes the thing a credential whatever the head of the name is.
+# A second word that makes the thing a credential whatever the head of the name is. It
+# is read where it ENDS a word, so run together as well (KEYPASS, keystorepass,
+# SESSIONAUTH), and not where it starts one: key_phrases is a list of phrases.
 SECRET_COMPANION = frozenset(
     "PASSPHRASE PASSCODE PASS PWD PIN PHRASE MNEMONIC SEED COOKIE COOKIES JWT OTP "
-    "TOTP".split())
+    "TOTP AUTH".split())
 # A name that says its value is the NAME of something.
 POINTER_WORD = frozenset("ENV ENVVAR VAR VARIABLE NAME".split())
 ENV_VAR_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
@@ -500,14 +508,27 @@ CREDENTIAL_WORD = re.compile(
 UUID_SHAPE = re.compile(
     r"(?<![A-Za-z0-9])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"
     r"-[0-9A-Fa-f]{12}(?![A-Za-z0-9])")
-# 8 to 12 lower-case hex characters is how a commit id is quoted in a sentence.
+# 8 to 12 lower-case hex characters is how a commit id is quoted in a sentence, and it
+# is read as one only there: see looks_generated.
 SHORT_HEX = re.compile(r"[0-9a-f]{8,12}")
+# A word as a sentence writes one, with any punctuation round it.
+PLAIN_WORD = re.compile(r"[^\w\s]*[A-Za-z]{2,}[^\w\s]*")
+# A whole ISO 8601 date and time of day. Every field is range-checked and the fraction
+# stops at nanoseconds, so digits standing in a timestamp's frame are not waved through
+# under a credential name. The year is left open: 9999-12-31 is how "never expires" is
+# written.
 TIMESTAMP = re.compile(
-    r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?")
+    r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+    r"[T ](?:[01]\d|2[0-3]):[0-5]\d(?::(?:[0-5]\d|60)(?:\.\d{1,9})?)?"
+    r"(?:Z|[+-](?:0\d|1[0-4]):?[0-5]\d)?")
 # A name longer than this is not a name anybody chose. It is judged as before and none
 # of the analysis below runs on it: a megabyte "name" must not be able to stall a gate
 # that runs on every Bash call.
 MAX_NAME = 80
+# Printed in place of a name a refusal will not print. Like a printed name it sits in
+# backticks, which the shared block log (hooks/lib/block_log.py) reads as the part that
+# varies, so one rule stays one line of the block report whichever name tripped it.
+WITHHELD_NAME = "`[withheld: not a name anybody chose]`"
 
 
 def name_words(name: str) -> list[str]:
@@ -527,12 +548,18 @@ def key_is_head(ws: list[str]) -> bool:
 
 
 def name_is_credential(name: str, always: re.Pattern) -> bool:
-    if len(name) > MAX_NAME or always.search(name):
+    if always.search(name):
         return True
     ws = name_words(name)
-    if SECRET_COMPANION.intersection(ws) or re.search(r"API_?KEY", "_".join(ws)):
+    if (any(w.endswith(c) for w in ws for c in SECRET_COMPANION)
+            or re.search(r"API_?KEY", "_".join(ws))):
         return True
     return key_is_head(ws)
+
+
+def reads_as_prose(val: str) -> bool:
+    """A sentence: at least three plain words with spaces between them."""
+    return sum(1 for w in val.split() if PLAIN_WORD.fullmatch(w)) >= 3
 
 
 def looks_generated(val: str) -> bool:
@@ -541,17 +568,23 @@ def looks_generated(val: str) -> bool:
     A delimited UUID is set aside first: it is how identifiers are written. Under a
     credential name it is still refused, because this function is not asked there.
     """
-    if any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val)):
-        return True
     pieces = [p for p in re.split(r"[^A-Za-z0-9]+", UUID_SHAPE.sub(" ", val)) if p]
     mixed = [p for p in pieces
              if any(c.isdigit() for c in p) and any(c.isalpha() for c in p)]
-    if any(len(p) >= 20 for p in pieces):
+    # 16 characters is the length the name rules have always gone by. Here it is asked
+    # of each unbroken run, whatever is in it: digits alone, or a few letters repeated.
+    if any(len(p) >= 16 for p in pieces):
         return True
+    # Letters and digits mixed is how a token is written, and 8 of them is enough.
     if any(len(p) >= 8 and not SHORT_HEX.fullmatch(p) for p in mixed):
         return True
-    # Several short mixed pieces and no spaces: a grouped licence key, AB12-CD34-EF56.
-    return len(mixed) >= 3 and not re.search(r"\s", val)
+    # What is left is short: a commit id (the only mixed piece of 8 or more to get this
+    # far), or several pieces such as the groups of a licence key, AB12-CD34-EF56. A
+    # sentence quotes a commit id and names a few versions. Standing alone, behind a
+    # prefix or beside a word or two, the same characters are how a token is written.
+    if any(len(p) >= 8 for p in mixed) or len(mixed) >= 3:
+        return not reads_as_prose(val)
+    return False
 
 
 def is_timestamp(val: str) -> bool:
@@ -563,9 +596,7 @@ def is_credential_reference(name: str, val: str) -> bool:
     so, as in a constant ENV_KEY holding SOME_SERVICE_ROLE_KEY. Both halves are
     required: an upper-snake value under DB_PASSWORD is refused, and so is anything
     that looks generated."""
-    if len(name) > MAX_NAME or len(val) > MAX_NAME:
-        return False
-    if not POINTER_WORD.intersection(name_words(name)):
+    if len(val) > MAX_NAME or not POINTER_WORD.intersection(name_words(name)):
         return False
     return bool(ENV_VAR_NAME.fullmatch(val) and CREDENTIAL_WORD.search(val)
                 and not looks_generated(val))
@@ -575,6 +606,8 @@ def is_credential_reference(name: str, val: str) -> bool:
 def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
     """What a name rule asks once placeholders are out of the way. Cached because a
     stream log repeats one pair thousands of times and this runs on every Bash call."""
+    if len(name) > MAX_NAME:
+        return True
     if is_timestamp(val) or is_credential_reference(name, val):
         return False
     return name_is_credential(name, always) or looks_generated(val)
@@ -584,12 +617,13 @@ def shown_name(name: str) -> str:
     """The name is printed so a false alarm can be recognised without opening the file.
     The value never is. A name that itself reads as generated (a token used as a JSON
     key) is withheld as well: random letters split at every change of case, so its
-    pieces come out very short or carry digits in more than one place."""
+    pieces come out very short or carry digits in more than one place. So is a name
+    over MAX_NAME, which is not analysed at all."""
     ws = name_words(name) if len(name) <= MAX_NAME else []
     with_digits = sum(1 for w in ws if any(c.isdigit() for c in w))
     if (not ws or with_digits >= 2 or sum(map(len, ws)) < 3 * len(ws)
             or looks_generated("_".join(ws))):
-        return "a name withheld because it looks generated"
+        return WITHHELD_NAME
     return "`%s`" % name
 
 

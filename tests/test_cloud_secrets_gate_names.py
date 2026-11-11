@@ -30,6 +30,10 @@ TREE_GATE = os.path.join(os.path.dirname(HERE), "hooks", "PreToolUse", "cloud_se
 # The copy in THIS tree unless told otherwise, so a review or CI run tests the code
 # under review, and a run with GATE_PATH set can judge any other copy.
 GATE = os.environ.get("GATE_PATH") or TREE_GATE
+# The shared block log's own grouping, always from this tree: the last [says] cases ask
+# it which rule a refusal is filed under.
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "hooks", "lib"))
+from block_log import rule_from_reason  # noqa: E402
 TMP = tempfile.mkdtemp(prefix="gate-names-")
 # The gate appends every refusal to a log under the home directory. Point it at the
 # fixture directory: the suite must not write to the machine's real log, and the
@@ -61,6 +65,21 @@ def token(n=24, alphabet=MIXED):
         if (mixes(t) and len(set(t)) >= min(10, n // 2)
                 and not any(w in t.lower() for w in NOT_IN_A_FIXTURE)):
             return t
+
+
+_digit_rng = random.Random(20261112)   # its own stream, so token() values do not move
+
+
+def digits(n):
+    """A run of digits: different every call, the same on every run."""
+    return "".join(str(_digit_rng.getrandbits(16) % 10) for _ in range(n))
+
+
+def sparse(n, alphabet):
+    """An unbroken run with little variety: each character of a short alphabet once,
+    then more of the same. As long as a token, and nothing like a random one."""
+    return alphabet + "".join(alphabet[_digit_rng.getrandbits(16) % len(alphabet)]
+                              for _ in range(n - len(alphabet)))
 
 
 def ident():
@@ -173,10 +192,17 @@ case("clears", 0, "a JSON field named credential_expires_at holding a timestamp"
      cat(recorded(n("credential", "_expires_at"), "2026-11-10T22:28:58Z")))
 case("clears", 0, "an assignment to TOKEN_EXPIRES_AT holding a timestamp with an offset",
      cat(assigned(n("TOKEN", "_EXPIRES_AT"), "2026-11-10T22:28:58+10:00")))
+case("clears", 0, "a JSON field named credential_expires_at holding a timestamp to the nanosecond",
+     cat(recorded(n("credential", "_expires_at"), "2026-11-10T22:28:58.%sZ" % digits(9))))
 
 # A finding that quotes a short commit ID in a sentence.
 case("clears", 0, "a key_number field whose sentence quotes a short commit id",
      cat(recorded(key_number, "regression introduced in commit %s on main" % token(10, HEX))))
+case("clears", 0, "a key_number field whose three-word sentence quotes a short commit id",
+     cat(recorded(key_number, "reverted in commit %s" % token(10, HEX))))
+# Version labels are short mixed pieces too, and a sentence can be full of them.
+case("clears", 0, "a key_number field whose sentence names three versions",
+     cat(recorded(key_number, "upgrade python3 from v2 to v3 on x64 hosts")))
 
 for name, value in [
         (n("KEY", "WORDS"), "water-damage,mould-remediation"),
@@ -187,6 +213,9 @@ for name, value in [
          cat(assigned(name, value)))
 case("clears", 0, "a JSON field named keyboard_layout holding ordinary words",
      cat(recorded(n("key", "board_layout"), "australian-english-extended")))
+# A second word counts where it ENDS a word of the name. key_phrases is a list of phrases.
+case("clears", 0, "a JSON field named key_phrases holding ordinary words",
+     cat(recorded(n("key", "_phrases"), "water damage, mould remediation, drying times")))
 
 # The NAME of an environment variable under a name that says it is a name.
 case("clears", 0, "a JSON field named client_secret_env naming an environment variable",
@@ -211,6 +240,30 @@ for form, name, value, shape in [
          "a grouped licence-key shape")]:
     path = assigned(name, value) if form == "assign" else recorded(name, value)
     case("holds", 2, "%s under %s (%s)" % (shape, name, form), cat(path))
+# A short hex run reads as a commit id only when a sentence quotes it. Standing alone,
+# behind a prefix or beside a word or two, it is how a session token is written. The
+# groups of a licence key are no more ordinary for being spaced out.
+for form, name, value, shape in [
+        ("assign", n("SESS", "ION_ID"), "sess_" + token(12, HEX), "a prefixed 12-character hex run"),
+        ("assign", sess, "%s:%s" % (token(12, HEX), token(12, HEX)), "two short hex runs joined by a colon"),
+        ("json", session_id, "current value %s" % token(12, HEX), "two words and a short hex run"),
+        ("json", n("session", "Id"), " ".join(token(4, UPPER) for _ in range(4)),
+         "a licence-key shape written with spaces")]:
+    path = assigned(name, value) if form == "assign" else recorded(name, value)
+    case("holds", 2, "%s under %s (%s)" % (shape, name, form), cat(path))
+# Sixteen letters and digits with no break is long enough to be a token, however little
+# variety is in it and whether or not a sentence carries it.
+for form, name, value, shape in [
+        ("assign", n("SESS", "ION_ID"), sparse(18, "12345678"), "18 digits with no break"),
+        ("assign", sess, sparse(17, "abcdefg"), "17 letters with no break and little variety"),
+        ("json", key_number, "see record %s for details" % sparse(18, "12345678"),
+         "a sentence carrying 18 digits with no break"),
+        ("assign", sess, sparse(16, "abcdefg"), "16 letters with no break, the shortest that counts")]:
+    path = assigned(name, value) if form == "assign" else recorded(name, value)
+    case("holds", 2, "%s under %s (%s)" % (shape, name, form), cat(path))
+# One short of that, it is not long enough to be one.
+case("clears", 0, "an assignment to %s of 15 letters with no break beside a word" % sess,
+     cat(assigned(sess, sparse(15, "abcdefg") + "-notes")))
 
 # Every other credential word keeps its verdict, with a value made of plain words.
 for word in "SECRET TOKEN PASSWORD PASSWD CREDENTIAL PRIVATE SIGNING SALT DSN WEBHOOK ACCESS BEARER CERT AUTH".split():
@@ -235,6 +288,21 @@ for name in [n("SSH_", "KEY", "_PASSPHRASE"), n("SESS", "ION_COOKIE"), n("KEY", 
     case("holds", 2, "an assignment to %s keeps its verdict" % name, cat(assigned(name, plain)))
 case("holds", 2, "a JSON field named session_jwt keeps its verdict",
      cat(recorded(n("session", "_jwt"), plain)))
+# Run together, the second word still ends the name: KEYPASS, keystorepass. AUTH counts
+# wherever a word ends in it.
+for name in [n("KEY", "PASS"), n("SESS", "ION", "AUTH"), n("SESS", "ION_O", "AUTH")]:
+    case("holds", 2, "an assignment to %s keeps its verdict" % name, cat(assigned(name, plain)))
+case("holds", 2, "a JSON field named keystorepass keeps its verdict",
+     cat(recorded(n("key", "storepass"), plain)))
+# API_KEY inside a longer name is a credential name, whatever the head of the name is.
+case("holds", 2, "an assignment to %s keeps its verdict" % n("API_", "KEY", "_OWNER"),
+     cat(assigned(n("API_", "KEY", "_OWNER"), plain)))
+
+# A name longer than anybody chooses is judged as it always was: no exemption is read.
+long_name = "_".join([sess] + ["LONG"] * 16)
+for value, shape in [(chat, "a chat ID"), ("2026-11-10T22:28:58Z", "a timestamp")]:
+    case("holds", 2, "a %d-character name containing SESSION, holding %s" % (len(long_name), shape),
+         cat(assigned(long_name, value)))
 
 # An identifier shape is only an identifier under an identifier's name.
 case("holds", 2, "a UUID under API_TOKEN", cat(assigned(api_token, ident())))
@@ -248,12 +316,24 @@ case("holds", 2, "a generated upper-snake value under TOKEN_ENV",
 case("holds", 2, "plain lower-case words under SECRET_ENV", cat(assigned(n("SECRET", "_ENV"), plain)))
 case("holds", 2, "an upper-snake value naming no credential under TOKEN_ENV",
      cat(assigned(n("TOKEN", "_ENV"), "MADE_UP_LONG_UPPER_NAME")))
+case("holds", 2, "an upper-snake value longer than any variable name under TOKEN_ENV",
+     cat(assigned(n("TOKEN", "_ENV"),
+                  "_".join(["MADE", "UP", "LONG", "UPPER", "SNAKE"] * 4 + ["TOKEN", "NAME"]))))
 
 # So is the timestamp exemption: the whole value has to be the timestamp.
 case("holds", 2, "a timestamp with a random tail under API_TOKEN",
      cat(assigned(api_token, "2026-11-10T22:28:58Z" + token(8))))
 case("holds", 2, "a date followed by a random run under a JSON client_secret",
      cat(recorded(client_secret, "2026-11-10 " + token(20))))
+case("holds", 2, "a timestamp whose fraction is longer than any clock writes, under API_TOKEN",
+     cat(assigned(api_token, "2026-11-10T22:28:58.%sZ" % digits(10))))
+# And it has to be a time. Digits standing in a timestamp's frame are only digits.
+for wrong, what in [
+        ("2026-13-10T22:28:58Z", "a 13th month"), ("2026-11-32T22:28:58Z", "a 32nd day"),
+        ("2026-11-10T24:28:58Z", "a 24th hour"), ("2026-11-10T22:60:58Z", "a 60th minute"),
+        ("2026-11-10T22:28:61Z", "a 61st second"), ("2026-11-10T22:28:58+15:00", "an offset of 15 hours")]:
+    case("holds", 2, "digits in a timestamp's frame with %s, under API_TOKEN" % what,
+         cat(assigned(api_token, wrong)))
 
 # Clearing one line clears that line only.
 case("holds", 2, "a credential on the line after a cleared SESSION line",
@@ -310,11 +390,15 @@ case("says", 2, "the line number is the file's own when a marked line comes firs
      has(r"\(line 3, name `%s`\)" % api_token))
 odd_key, value = token(10) + "KEY" + token(10), token(24)
 case("says", 2, "a field name that itself looks generated is withheld",
-     cat(recorded(odd_key, value)), has("withheld"), lacks(odd_key, "the generated-looking name"),
+     cat(recorded(odd_key, value)), has(r"\(line 4, key `\[withheld[^`]*`\)"),
+     lacks(odd_key, "the generated-looking name"),
      lacks(value, "the value"), log_lacks(odd_key, "the generated-looking name"))
 long_key = n("aws", "Secret", "Access", "Key")
 case("says", 2, "a long camelCase field name is shown, not withheld",
      cat(recorded(long_key, token(24))), has(r"key `%s`" % long_key))
+case("says", 2, "a name longer than anybody chooses is withheld, and so never printed",
+     cat(assigned(long_name, token(24))), has(r"\(line 3, name `\[withheld[^`]*`\)"),
+     lacks(long_name, "the over-long name"), log_lacks(long_name, "the over-long name"))
 case("says", 2, "a Bash refusal ends with a plain next step", cat(told),
      *([has(re.escape(p)) for p in NEXT_STEP] + [lacks("add it to the allowlist in this file",
                                                      "advice to edit the installed gate")]))
@@ -322,6 +406,32 @@ case("says", 2, "a Read refusal ends with a plain next step", read(told),
      *[has(re.escape(p)) for p in NEXT_STEP])
 case("says", 2, "an MCP refusal ends with a plain next step", ("mcp__Railway__list_variables", {}),
      *[has(re.escape(p)) for p in NEXT_STEP])
+
+
+def one_rule(probe, other, other_says):
+    """The shared block log (hooks/lib/block_log.py) files a refusal under a rule id made
+    from its first line, so a week of blocks can be counted by rule. The line and the
+    name sit in that first line now, and must not split one rule into many."""
+    def check(err, logs):
+        other_err = run(*other)[1]
+        if not re.search(other_says, other_err):
+            return "the second refusal does not say /%s/, so this compares the wrong pair" % other_says
+        mine = rule_from_reason(err, probe[1]["command"])
+        theirs = rule_from_reason(other_err, other[1]["command"])
+        if not re.search(r"\(.{0,12}<n>", mine):
+            return "the rule id stops before the line and the name, so nothing is compared: %r" % mine
+        return None if mine == theirs else "one rule, two ids in the block log: %r / %r" % (mine, theirs)
+    return check
+
+
+first = cat(assigned(api_token, token(24)))
+second = cat(assigned(n("DB_", "PASSWORD"), token(24), lead=("# one", "# two", "# three", "PORT=3000")))
+case("says", 2, "two assignment refusals on different lines and names are one rule in the block log",
+     first, one_rule(first, second, r"\(line 5, name `%s`\)" % n("DB_", "PASSWORD")))
+first = cat(recorded(client_secret, token(24)))
+second = cat(recorded(odd_key, token(24)))
+case("says", 2, "a named field and a withheld one are one rule in the block log",
+     first, one_rule(first, second, "withheld"))
 
 
 def run(tool, tool_input):

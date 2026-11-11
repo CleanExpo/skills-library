@@ -179,3 +179,24 @@ Read references/ci-integration.md when setting up the GitHub Actions visual-regr
   ```
 - **Threshold too loose** — `threshold: 0.5` masks real regressions
 - **No artifact upload on failure** — without the diff report, failures are impossible to debug
+
+
+---
+## SDA commercial visual acceptance
+
+**Design acceptance is NOT a synonym for green tests.** For any paid or public
+creative deliverable, before handing to `design-approve` or calling a render
+a final asset, apply the separate technical evidence and creative gates in
+[references/sda-commercial-acceptance.md](references/sda-commercial-acceptance.md).
+Use actual Playwright Chromium evidence at mobile, tablet and desktop and
+time-coded, actual-video frames. Record named SDA and independent reviewer
+critiques, prior frozen SHA baseline, scoped rights and exact-version founder
+approval. A screenshot without an actual reviewer verdict is a draft.
+
+Run the local fail-closed evidence utility:
+`python3 ~/.claude/skills/visual-qa/scripts/sda_evidence_gate.py /path/to/manifest.json --release`
+
+Never automatically generate a 100-point score from passing browser checks.
+Never auto-promote a screenshot into an approved baseline. Missing/weak creative
+reviews, rights, authentic sources or founder sign-off are explicit HOLD.
+Max three targeted visual iterations before changing creative direction.

@@ -107,6 +107,20 @@ Pi-Dev-Ops/remotion-studio/src/brands/{slug}.md                 (9-section proje
 .research/design/approved/{slug}-{label}-{date}.snapshot.json  (cache)
 ```
 
+### Required SDA visual evidence before canonical approval
+
+For rendered app UI, web screens, business-card films, video art or visual media:
+- Run `visual-qa` with real Playwright captures in three viewports, real asset
+  decode and actual-video frame inspection as applicable.
+- Run `python3 ~/.claude/skills/visual-qa/scripts/sda_evidence_gate.py
+  /path/to/manifest.json --release` against immutable, SHA-verified evidence.
+- A passing automated gate verifies *records*, not aesthetic merit. Require
+  genuine SDA critique, different independent challenger, rights evidence and
+  founder acceptance of the exact master hash.
+- If any item is missing, report **DESIGN REVIEW HOLD**, leave the existing
+  approved variant untouched and stop before step 3's canonical writes.
+- Three targeted iterations maximum; change direction if still rejected.
+
 ## Boundaries
 
 - **Never approve without all validators passing.** No "force-approve" mode.

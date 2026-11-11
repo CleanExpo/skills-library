@@ -92,6 +92,7 @@ EXIT CODES: 0 = permit, 2 = block (stderr is shown to the agent).
 
 from __future__ import annotations
 
+import datetime
 import functools
 import glob as _glob
 import json
@@ -463,8 +464,13 @@ def is_placeholder(val: str) -> bool:
 #                       and a sentence, where a commit id or a few short labels are
 #                       ordinary.
 #
-# Two values are cleared under any name, because neither can be a credential: a
-# timestamp, and the NAME of an environment variable under a name that says it is one.
+# Two values are cleared under any name, because neither can be a credential: a date
+# and time that exists (a day its month has, an offset a clock keeps: is_timestamp), and
+# the NAME of an environment variable under a name that says it is one.
+#
+# A refusal prints the line, and the name unless the name itself reads as generated,
+# which is how a token used as a field name reads (shown_name). It never prints the
+# value.
 #
 # What this gives up, stated here so nobody has to discover it. Under an ADJACENT name
 # only, a real secret is no longer refused when it does not look generated: a passphrase
@@ -513,14 +519,15 @@ UUID_SHAPE = re.compile(
 SHORT_HEX = re.compile(r"[0-9a-f]{8,12}")
 # A word as a sentence writes one, with any punctuation round it.
 PLAIN_WORD = re.compile(r"[^\w\s]*[A-Za-z]{2,}[^\w\s]*")
-# A whole ISO 8601 date and time of day. Every field is range-checked and the fraction
-# stops at nanoseconds, so digits standing in a timestamp's frame are not waved through
-# under a credential name. The year is left open: 9999-12-31 is how "never expires" is
-# written.
+# The frame of a whole ISO 8601 date and time of day: plain digits, and a fraction that
+# stops at nanoseconds. The frame is not the test. is_timestamp below asks the calendar
+# and the clock whether that instant exists, so digits standing in a timestamp's frame
+# are not waved through under a credential name. The year is left open: 9999-12-31 is
+# how "never expires" is written.
 TIMESTAMP = re.compile(
-    r"\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
-    r"[T ](?:[01]\d|2[0-3]):[0-5]\d(?::(?:[0-5]\d|60)(?:\.\d{1,9})?)?"
-    r"(?:Z|[+-](?:0\d|1[0-4]):?[0-5]\d)?")
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})[T ]([0-9]{2}):([0-9]{2})"
+    r"(?::([0-9]{2})(?:\.[0-9]{1,9})?)?"
+    r"(?:Z|([+-])([0-9]{2}):?([0-9]{2}))?")
 # A name longer than this is not a name anybody chose. It is judged as before and none
 # of the analysis below runs on it: a megabyte "name" must not be able to stall a gate
 # that runs on every Bash call.
@@ -588,7 +595,24 @@ def looks_generated(val: str) -> bool:
 
 
 def is_timestamp(val: str) -> bool:
-    return bool(TIMESTAMP.fullmatch(val))
+    """The whole value is a date and time that exists: a day that month has in that
+    year, a time a clock shows, and an offset a clock keeps, which is a quarter of an
+    hour at a time from 12 hours west to 14 hours east. A leap second is refused with
+    the rest, since nothing here can tell whether one happened."""
+    m = TIMESTAMP.fullmatch(val)
+    if not m:
+        return False
+    year, month, day, hour, minute, second, sign, off_hours, off_minutes = m.groups()
+    try:
+        datetime.datetime(int(year), int(month), int(day),
+                          int(hour), int(minute), int(second or 0))
+    except ValueError:
+        return False
+    if sign is None:
+        return True
+    east_or_west = int(off_hours) * 60 + int(off_minutes)
+    return (int(off_minutes) in (0, 15, 30, 45)
+            and east_or_west <= (14 * 60 if sign == "+" else 12 * 60))
 
 
 def is_credential_reference(name: str, val: str) -> bool:
@@ -615,14 +639,19 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
 
 def shown_name(name: str) -> str:
     """The name is printed so a false alarm can be recognised without opening the file.
-    The value never is. A name that itself reads as generated (a token used as a JSON
-    key) is withheld as well: random letters split at every change of case, so its
-    pieces come out very short or carry digits in more than one place. So is a name
-    over MAX_NAME, which is not analysed at all."""
-    ws = name_words(name) if len(name) <= MAX_NAME else []
+    The value never is. A token used as a JSON key is as secret as one used as a value,
+    so the name is put to the test a value gets, and as it stands in the file: split at
+    its changes of case first, 27 random letters read as two ordinary words. A UUID is
+    withheld as well (cleared as a value, but nobody chose it), and so is a name over
+    MAX_NAME and what random letters and digits split into: very short pieces, or
+    digits in more than one place. The line is always printed. A name that gets here
+    holds letters, digits, `_`, `.` and `-` and nothing else, because the two patterns
+    that find one admit nothing else: no space, quote or line break from the file."""
+    if len(name) > MAX_NAME or UUID_SHAPE.search(name) or looks_generated(name):
+        return WITHHELD_NAME
+    ws = name_words(name)
     with_digits = sum(1 for w in ws if any(c.isdigit() for c in w))
-    if (not ws or with_digits >= 2 or sum(map(len, ws)) < 3 * len(ws)
-            or looks_generated("_".join(ws))):
+    if not ws or with_digits >= 2 or sum(map(len, ws)) < 3 * len(ws):
         return WITHHELD_NAME
     return "`%s`" % name
 

@@ -194,6 +194,15 @@ case("clears", 0, "an assignment to TOKEN_EXPIRES_AT holding a timestamp with an
      cat(assigned(n("TOKEN", "_EXPIRES_AT"), "2026-11-10T22:28:58+10:00")))
 case("clears", 0, "a JSON field named credential_expires_at holding a timestamp to the nanosecond",
      cat(recorded(n("credential", "_expires_at"), "2026-11-10T22:28:58.%sZ" % digits(9))))
+# The edges of what is real stay cleared: a leap day, the last year, the furthest offsets.
+for real, what in [
+        ("2024-02-29T22:28:58Z", "a leap day"), ("2000-02-29T22:28:58Z", "the leap day of 2000"),
+        ("9999-12-31T23:59:59Z", "the last second there is"),
+        ("2026-11-10T22:28:58+14:00", "the furthest offset east"),
+        ("2026-11-10T22:28:58-12:00", "the furthest offset west"),
+        ("2026-11-10T22:28:58+05:45", "an offset of a quarter hour")]:
+    case("clears", 0, "a JSON field named credential_expires_at holding %s" % what,
+         cat(recorded(n("credential", "_expires_at"), real)))
 
 # A finding that quotes a short commit ID in a sentence.
 case("clears", 0, "a key_number field whose sentence quotes a short commit id",
@@ -334,6 +343,29 @@ for wrong, what in [
         ("2026-11-10T22:28:61Z", "a 61st second"), ("2026-11-10T22:28:58+15:00", "an offset of 15 hours")]:
     case("holds", 2, "digits in a timestamp's frame with %s, under API_TOKEN" % what,
          cat(assigned(api_token, wrong)))
+# And a real one. 2026-02-31 stands in a timestamp's frame as well as 2026-02-28 does,
+# and so does an offset no clock keeps. Asked of both name rules, through Bash and Read.
+for wrong, what in [
+        ("2026-02-31T22:28:58Z", "the 31st of February"),
+        ("2025-02-29T22:28:58Z", "the 29th of February in a year without one"),
+        ("1900-02-29T22:28:58Z", "the 29th of February 1900"),
+        ("2026-04-31T22:28:58Z", "the 31st of April"),
+        ("0000-11-10T22:28:58Z", "the year 0000"),
+        ("2026-11-10T22:28:60Z", "a 60th second"),
+        ("2026-11-10T22:28:58+14:59", "an offset of 14 hours 59"),
+        ("2026-11-10T22:28:58+14:15", "an offset past 14 hours east"),
+        ("2026-11-10T22:28:58-12:15", "an offset past 12 hours west"),
+        ("2026-11-10T22:28:58-13:00", "an offset of 13 hours west"),
+        ("2026-11-10T22:28:58+05:17", "an offset that is not a quarter hour"),
+        ("2026-11-10T22:28:58+00:60", "an offset of 60 minutes")]:
+    case("holds", 2, "a timestamp that never was, with %s, under API_TOKEN" % what,
+         cat(assigned(api_token, wrong)))
+    case("holds", 2, "a timestamp that never was, with %s, in a JSON client_secret through Read" % what,
+         read(recorded(client_secret, wrong)))
+# Digits are the ten a clock shows. Written here by number, and only as an assignment:
+# a JSON file would spell them as escapes.
+case("holds", 2, "a timestamp whose year is in full-width digits, under API_TOKEN",
+     cat(assigned(api_token, "２０２６-11-10T22:28:58Z")))
 
 # Clearing one line clears that line only.
 case("holds", 2, "a credential on the line after a cleared SESSION line",
@@ -394,8 +426,9 @@ case("says", 2, "a field name that itself looks generated is withheld",
      lacks(odd_key, "the generated-looking name"),
      lacks(value, "the value"), log_lacks(odd_key, "the generated-looking name"))
 long_key = n("aws", "Secret", "Access", "Key")
-case("says", 2, "a long camelCase field name is shown, not withheld",
-     cat(recorded(long_key, token(24))), has(r"key `%s`" % long_key))
+case("says", 2, "a camelCase field name of 16 letters or more is withheld: unbroken, it reads as a token does",
+     cat(recorded(long_key, token(24))), has(r"\(line 4, key `\[withheld[^`]*`\)"),
+     lacks(long_key, "the unbroken name"))
 case("says", 2, "a name longer than anybody chooses is withheld, and so never printed",
      cat(assigned(long_name, token(24))), has(r"\(line 3, name `\[withheld[^`]*`\)"),
      lacks(long_name, "the over-long name"), log_lacks(long_name, "the over-long name"))
@@ -432,6 +465,39 @@ first = cat(recorded(client_secret, token(24)))
 second = cat(recorded(odd_key, token(24)))
 case("says", 2, "a named field and a withheld one are one rule in the block log",
      first, one_rule(first, second, "withheld"))
+
+_name_rng = random.Random(20261113)   # its own stream again, so nothing above moves
+
+
+def letters(count, alphabet="abcdefghijklmnopqrstuvwxyz"):
+    """A run of letters and nothing else: different every call, the same on every run."""
+    return "".join(alphabet[_name_rng.getrandbits(16) % len(alphabet)] for _ in range(count))
+
+
+def withheld(where, name, what):
+    return [has(where + r" `\[withheld[^`]*`\)"), lacks(name, what), log_lacks(name, what)]
+
+
+# A name is put to the test a value gets, as it stands in the file. Split at its changes
+# of case first, a token used as a field name read as two ordinary words and was printed.
+run_key = letters(12) + "KEY" + letters(12)
+case("says", 2, "a field name that is one unbroken run of 27 letters is withheld",
+     cat(recorded(run_key, token(24))), *withheld(r"\(line 4, key", run_key, "the run of letters"))
+case("says", 2, "a variable name that is one unbroken run of 27 letters is withheld",
+     cat(assigned(run_key, token(24))), *withheld(r"\(line 3, name", run_key, "the run of letters"))
+edge_key = n("secret", "Access", "Key")
+case("says", 2, "a camelCase field name of 15 letters is shown",
+     cat(recorded(edge_key, token(24))), has(r"\(line 4, key `%s`\)" % edge_key))
+# A UUID is cleared as a value, because identifiers are written that way. Printing one
+# is another matter: nobody chose it.
+uuid_key = "key-" + "-".join(letters(size, "abcdef") for size in (8, 4, 4, 4, 12))
+case("says", 2, "a field name that carries a UUID is withheld",
+     cat(recorded(uuid_key, token(24))), *withheld(r"\(line 4, key", uuid_key, "the UUID"))
+# Random letters and digits split into short pieces, or carry digits in two places.
+for odd, why in [(n("ab7_", "KEY", "_cd9"), "digits in two places"),
+                 (n("aQz", "KEY", "rTpLm"), "pieces of a letter or two")]:
+    case("says", 2, "a field name with %s is withheld" % why,
+         cat(recorded(odd, token(24))), *withheld(r"\(line 4, key", odd, "the odd name"))
 
 
 def run(tool, tool_input):

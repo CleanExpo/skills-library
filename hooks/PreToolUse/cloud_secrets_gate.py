@@ -1277,11 +1277,73 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
             # GIT_SSH_COMMAND, submodule foreach, credential.helper=!, rg --pre),
             # so only their free text is dropped: a commit message, a search
             # pattern. Everything else is judged (review round 17).
-            text = " ".join(_without_prose(tokens, real, name))
-        reason = _embedded_in(text)
+            tokens = _without_prose(tokens, real, name)
+        kept = ["_" if _is_sentence_argument(tokens, i) else t for i, t in enumerate(tokens)]
+        reason = _embedded_in(" ".join(kept))
         if reason:
+            if any(any(c.isspace() for c in t) for t in kept):
+                reason += _QUOTED_TEXT_HINT
             return reason
     return None
+
+
+# THE SENTENCE EXEMPTION (UNI-3352, design v2). The word scan above refused a note that
+# only NAMES a vendor tool, passed as one quoted argument ("Hosted services on Railway
+# and Vercel are not involved"). Deciding which quoted text a shell runs failed twice in
+# review: execution positions are open-ended. So nothing is re-parsed and main's rule is
+# unchanged, except that ONE kind of token leaves the scan (replaced by `_`, so its
+# neighbours are not joined). All four must hold:
+#   1. a plain argument: not an assignment or option value, not the word after a
+#      launcher or exec flag, and not in a segment headed by a shell, an interpreter,
+#      eval, ssh, xargs or watch;
+#   2. no shell punctuation or newline in it, so it can hold only one simple command;
+#   3. a sentence: three plain words, first character an upper-case letter;
+#   4. its first word is not a vendor tool, a wrapper, a runner or a launcher.
+# With 2 and 4, a shell that ran the sentence would run an ordinary English word.
+# Limits: prose that is lower case, starts with a tool name, carries shell punctuation or
+# sits inside text a shell runs (`ssh host '... --note "..."'`) is still refused (L1);
+# accidental emission is the threat model (L2); heredoc bodies are unchanged (L3).
+_SENTENCE_BREAKS = frozenset("$`;|&<>(){}#=\\\n")
+_EXEC_FLAGS = frozenset({"-c", "-e", "-p", "-r", "--eval", "--print", "--command",
+                         "-exec", "-execdir", "-o", "--rsh", "-S"})
+_RUNS_ITS_ARGUMENTS = frozenset({"eval", "ssh", "xargs", "watch"})
+_QUOTED_TEXT_HINT = (
+    " (quoted text in this command was read as part of a command. If it is prose, write "
+    "it with the Write tool, or start it with an ordinary capitalised word and leave out "
+    "shell punctuation)")
+
+
+def _is_sentence_argument(tokens: list[str], i: int) -> bool:
+    tok = tokens[i]
+    words = tok.split()
+    if len(words) < 2:
+        return False
+    # rule 1: a plain argument
+    if _is_assignment(tok) or tok.startswith("-"):
+        return False
+    if i > 0 and (_word(tokens[i - 1]) in _RELAUNCH or tokens[i - 1] in _EXEC_FLAGS):
+        return False
+    real = _strip_wrappers(tokens)
+    head = _word(real[0]) if real else ""
+    if head in _SHELLS or head in _RUNS_ITS_ARGUMENTS:
+        return False
+    # An interpreter running a script FILE hands it arguments (`python3 board_card.py
+    # --note-append "..."`, the command UNI-3352 was filed on). Given inline code, every
+    # quoted word in the segment stays judged.
+    if _INTERP.match(head) and INLINE_CODE_FLAG.search(" " + " ".join(real[1:])):
+        return False
+    # rule 2: one simple command at most
+    if any(c in _SENTENCE_BREAKS for c in tok):
+        return False
+    # rule 3: a sentence
+    if not (reads_as_prose(tok) and tok[0].isalpha() and tok[0].isupper()):
+        return False
+    # rule 4: an ordinary first word
+    first = _word(words[0])
+    if first in _RELAUNCH or first in _WRAPPERS or first in _RUNNER_VERBS or first == "uvx":
+        return False
+    stripped = _strip_wrappers(words)
+    return bool(stripped) and len(stripped) >= len(words) and stripped[0] not in CLI_ALLOW
 
 
 # THE ENVIRONMENT IS A CREDENTIAL STORE. Every other rule here judges a file or a vendor

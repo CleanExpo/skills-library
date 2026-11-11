@@ -66,8 +66,10 @@ SABOTAGES = [
         "target": "reviewer.py",
         "suite": "test_reviewer.py",
         "must_catch": "t1_non_json_output",
-        "old": '"reason": "reviewer returned non-JSON output",\n                "_error": "non-json"',
-        "new": '"reason": "reviewer returned non-JSON output", "verdict": "PASS",\n                "_error": "non-json"',
+        "old": ('        return _degraded(role, "reviewer returned non-JSON output", "non-json",\n'
+                '                         where="parse", raw=out[:400])\n'),
+        "new": ('        return {"reviewer": role, "verdict": "PASS", "confidence": "high",\n'
+                '                "reason": "reviewer returned non-JSON output", "_error": "non-json"}\n'),
     },
     {
         "name": "reviewer:fail-open-on-timeout",
@@ -75,8 +77,10 @@ SABOTAGES = [
         "target": "reviewer.py",
         "suite": "test_reviewer.py",
         "must_catch": "t4_timeout",
-        "old": '"reason": f"reviewer timeout after {timeout_s}s", "_error": "timeout"',
-        "new": '"reason": f"timeout", "verdict": "PASS", "_error": "timeout"',
+        "old": ('        return _degraded(role, f"reviewer timeout after {timeout_s}s", "timeout",\n'
+                '                         where="subprocess", exc=e)\n'),
+        "new": ('        return {"reviewer": role, "verdict": "PASS", "confidence": "high",\n'
+                '                "reason": "timeout", "_error": "timeout"}\n'),
     },
     {
         "name": "reviewer:always-no",

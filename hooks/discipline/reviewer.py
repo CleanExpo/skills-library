@@ -109,7 +109,10 @@ def _degraded(role: str, reason: str, error: str, *, where: str,
 
 
 def review(role: str, draft: str, timeout_s: int = 60) -> dict:
-    """Run a single reviewer pass via `claude --print --model haiku-4-5`.
+    """Run a single reviewer pass via `claude --print --model haiku` (the current Haiku).
+
+    The model is the CLI alias, never a dated ID: the alias follows the current
+    generation, a pinned dated Haiku 4.5 ID went stale (replaced 11/11/2026).
 
     Returns dict matching the verdict schema. On any subprocess error,
     returns a default-safe NO with low confidence (favours blocking)."""
@@ -118,26 +121,36 @@ def review(role: str, draft: str, timeout_s: int = 60) -> dict:
                 "reason": f"unknown role {role}", "_error": "unknown-role"}
 
     prompt = REVIEWER_PROMPTS[role] + "\n\n--- CANDIDATE DRAFT ---\n\n" + draft[:30000] + "\n\n--- END DRAFT ---"
+    # The prompt goes in through a temp file, never a stdin pipe. A pipe write
+    # blocks once the buffer is full and subprocess's timeout cannot interrupt
+    # it; when macOS is short of pipe memory every new pipe is 512 bytes, so a
+    # child that never reads hung this call for its whole lifetime instead of
+    # timeout_s (03/11/2026, t4/t10/t11).
     try:
-        result = subprocess.run(
-            # Minimal startup: no MCP servers, plugins, tools or project dir (UNI-3113).
-            # A full boot here, 3x per turn, costs 5 child processes and 9.9 s CPU
-            # against 0 children and 0.9 s, and raises the macOS "access data from
-            # other apps" prompt after every Claude update. --bare drops OAuth.
-            ["claude", "--print", "--no-session-persistence", "--model", "claude-haiku-4-5-20251001",
-             "--settings", '{"disableAllHooks": true}',
-             "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-             "--tools", "", "--no-chrome", "--disable-slash-commands"],
-            input=prompt, capture_output=True, text=True,
-            timeout=timeout_s, cwd=tempfile.gettempdir(),
-            # No console window per reviewer on Windows; 0 (the default) elsewhere.
-            creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
-            # PI_REVIEWER_CHILD marks this session as a reviewer. Without it the child
-            # `claude --print` loads the same Stop hooks, its own verdict (>200 chars)
-            # triggers 03_quality_gate, which spawns 3 more reviewers: a self-sustaining
-            # loop measured at 1,847 sessions / 5,547 verdicts in 2h on 15/09/2026.
-            env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1", "PI_REVIEWER_CHILD": "1"},
-        )
+        with tempfile.TemporaryFile("w+", encoding="utf-8") as prompt_file:
+            prompt_file.write(prompt)
+            prompt_file.flush()
+            prompt_file.seek(0)
+            result = subprocess.run(
+                # Minimal startup: no hooks, settings, MCP servers, plugins, tools or
+                # project dir (UNI-3113). A full boot loads the estate's user hooks
+                # (~370k tokens of context, and the keep-working Stop hook pushes the
+                # judge into board work: 6-8 turns and a timeout instead of 1 turn in
+                # ~5 s, measured 11/11/2026). --bare drops OAuth, so it is not used.
+                ["claude", "--print", "--no-session-persistence", "--model", "haiku",
+                 "--settings", '{"disableAllHooks": true}',
+                 "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+                 "--tools", "", "--no-chrome", "--disable-slash-commands"],
+                stdin=prompt_file, capture_output=True, text=True,
+                timeout=timeout_s, cwd=tempfile.gettempdir(),
+                # No console window per reviewer on Windows; 0 (the default) elsewhere.
+                creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+                # PI_REVIEWER_CHILD marks this session as a reviewer. Without it the child
+                # `claude --print` loads the same Stop hooks, its own verdict (>200 chars)
+                # triggers 03_quality_gate, which spawns 3 more reviewers: a self-sustaining
+                # loop measured at 1,847 sessions / 5,547 verdicts in 2h on 15/09/2026.
+                env={**os.environ, "CLAUDE_CODE_DISABLE_TELEMETRY": "1", "PI_REVIEWER_CHILD": "1"},
+            )
     except subprocess.TimeoutExpired as e:
         return _degraded(role, f"reviewer timeout after {timeout_s}s", "timeout",
                          where="subprocess", exc=e)

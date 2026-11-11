@@ -2,7 +2,7 @@
 """Tests for reviewer.py — the fail-closed contract of a single reviewer pass.
 
 WHAT THIS DOES NOT TEST. Whether the reviewer JUDGES WELL. That runs through
-`claude --print --model haiku-4-5` and is non-deterministic; CI has no CLI and no
+`claude --print --model haiku` (the current Haiku) and is non-deterministic; CI has no CLI and no
 credentials. Judgement quality is only observable on real machines (the Mini's
 8,300+ verdicts). Do not read a green here as "the reviewers are good".
 
@@ -182,10 +182,44 @@ def t9_empty_draft_skips(tmp: Path) -> None:
     assert v["confidence"] == "low", f"T9: skip must be low-confidence, got {v}"
 
 
+def t12_one_reviewer_file(tmp: Path) -> None:
+    """The installer copy and the hooks copy are the same bytes.
+
+    install-enforcement-loop.py copies this file to hooks/discipline/reviewer.py on
+    a machine that lacks it (copy-if-absent). Until 11/11/2026 the two drifted: each
+    held a fix the other lacked (#155 hook isolation, #166 stdin file), so a fresh
+    install got a reviewer without the hook isolation. Change one, copy it to the
+    other; this test fails until both match.
+    """
+    live = REVIEWER.resolve().parents[3] / "hooks" / "discipline" / "reviewer.py"
+    assert live.is_file(), f"T12: hooks copy not found at {live}; cannot prove the copies match"
+    assert live.read_bytes() == REVIEWER.read_bytes(), (
+        f"T12: {live} differs from {REVIEWER}; the installer would overwrite the live reviewer")
+
+
+def t13_isolated_current_haiku(tmp: Path) -> None:
+    """The child runs the current Haiku alias with every user hook and tool switched off.
+
+    Without the isolation the child loads the estate's user hooks (~370k tokens) and
+    the keep-working Stop hook drives it into board work instead of a verdict
+    (6-8 turns and a timeout, measured 11/11/2026). A dated model ID goes stale.
+    """
+    env = _stub_claude(
+        tmp,
+        "import sys, json\n"
+        "a = sys.argv[1:]\n"
+        "ok = (a[a.index('--model') + 1] == 'haiku' and 'disableAllHooks' in ' '.join(a)\n"
+        "      and a[a.index('--tools') + 1] == '' and a[a.index('--setting-sources') + 1] == '')\n"
+        "print(json.dumps({'reviewer': 'qa-lead', 'verdict': 'PASS' if ok else 'NO',\n"
+        "                  'confidence': 'high', 'reason': 'argv checked'}))\n")
+    v = _run(env)
+    assert v["verdict"] == "PASS", f"T13: child not isolated or not on the haiku alias: {v}"
+
+
 TESTS = (t1_non_json_output, t2_malformed_json, t3_invalid_verdict, t4_timeout,
          t5_binary_missing, t6_unknown_role, t7_valid_pass_passes,
          t8_json_amid_prose, t9_empty_draft_skips, t10_stdin_is_not_a_pipe,
-         t11_timeout_with_full_draft)
+         t11_timeout_with_full_draft, t12_one_reviewer_file, t13_isolated_current_haiku)
 
 
 def main() -> int:

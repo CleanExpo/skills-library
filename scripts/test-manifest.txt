@@ -129,6 +129,7 @@ run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py
+run  tests/test_cloud_secrets_gate_names.py
 run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
 

@@ -186,3 +186,4 @@ skip skills/engineering-requirements/tests/test_engineering_gate.py  # RED: need
 #      FileNotFoundError before a single case is evaluated. Observed 2026-09-02.
 skip hooks/Stop/test_05_repo_resolver.py  # machine-bound assertions; also exits 0 when red
 run tests/test_reviewer_minimal_boot.py
+run skills/visual-qa/scripts/test_sda_evidence_gate.py

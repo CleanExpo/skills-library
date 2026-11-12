@@ -1,5 +1,16 @@
 # Accepted forms for refused shapes (detail for rules/lessons.md)
 
+## Kind table for the handover checker and weekly review (UNI-3365 review rounds)
+
+K1 "check trusts text shape over structure". Design change: accept one grammar, refuse everything else.
+- r1a weekly review printed the raw rule field -> output allow-list (ids, known hook names, counts, 16-hex digest)
+- r1b guard regex matched anywhere -> exact guard text first, joined by &&
+- r1c tilde only at the start of a value -> ~ or $HOME anywhere in any word
+- r2a newline treated as whitespace, so line 2 ran unguarded -> character allow-list, one line only
+- r2b nested shell word (bash -c) opaque -> first-word allow-list in machines.json, flags -c -e -x --eval --exec refused
+- r2c 8-hex digest ids could collide -> 16 hex
+Grammar: `GUARD && STEP (&& STEP)*`. Text outside the guard is limited to letters, digits, space and `_ . / - = : , + @ % ' " ~`. A shape the grammar does not decide is refused; do not add another refusal for the next shape, widen the allow-list only with a test.
+
 Observed 11-12/11/2026. In every case the safeguard is right: use the accepted form, never reword and retry.
 
 - K-B1: the release hook refuses multiline git or gh commands and `$(...)` around them, even inside a larger command. Put the commands in a script file and run the script.

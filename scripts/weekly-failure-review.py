@@ -41,11 +41,11 @@ STATUSES = {"fixed", "partial", "open", "rule-only"}
 FIELDS = ("fix", "test", "status", "matches")
 # Output allow-list (UNI-3365 review round 1): a record's free-text fields (rule, program, tool,
 # session, digest, hook) can carry command-derived text, so none is ever printed. Output holds
-# lessons ids and titles (repo file), these hook names, counts, and 8 hex characters of a digest.
+# lessons ids and titles (repo file), these hook names, counts, and 16 hex characters of a digest.
 KNOWN_HOOKS = frozenset({"pr_release_gate", "cloud_secrets_gate", "no_cd_in_bash", "context_ceiling",
                          "supabase_write_gate", "standards_claim_egress_gate", "phone_pretooluse_gate"})
 OTHER_HOOK = "(other hook)"
-HEX8 = re.compile(r"[0-9a-f]{8}")
+HEX8 = re.compile(r"[0-9a-f]{16}")
 HEADING = re.compile(r"^###\s+(\S+)\s+(.*)$")
 FIELD = re.compile(r"^-\s+(fix|test|status|matches):\s*(.*)$")
 

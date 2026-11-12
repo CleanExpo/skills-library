@@ -1,5 +1,6 @@
 {
-  "_comment": "The one table of machines a command can be handed to. hostname is what `hostname -s` prints there; user and home are that machine's login; ssh is the alias to reach it from another machine (null = not reachable by a plain alias). Edit here only: check_handover_cmd.py and the fleet test read this file.",
+  "_comment": "The one table of machines a command can be handed to. hostname is what `hostname -s` prints there; user and home are that machine's login; ssh is the alias to reach it from another machine (null = not reachable by a plain alias). Edit here only: check_handover_cmd.py and the fleet test read this file. _allowed_programs: the only first words a handed-over step may start with; no interpreter or launcher belongs there.",
+  "_allowed_programs": ["git", "gh", "ls", "test", "python3", "node", "cat"],
   "macbook": {"hostname": "Phills-MacBook-Pro", "user": "phillmcgurk", "home": "/Users/phillmcgurk", "ssh": null},
   "mini": {"hostname": "Phills-Mac-mini", "user": "phill-mac", "home": "/Users/phill-mac", "ssh": "mini"}
 }

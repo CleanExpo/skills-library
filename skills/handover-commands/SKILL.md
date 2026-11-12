@@ -15,6 +15,6 @@ python3 skills/handover-commands/scripts/check_handover_cmd.py --machine <macboo
 
 Hand it over only when it prints `OK`. Exit 1 means fix what it names; exit 3 means the machine could not be asked (UNKNOWN, not a pass): say so and hand over nothing unchecked. One checked command per step, in plain words, for the machine it names.
 
-Accepted shape: `[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C /Users/phillmcgurk/<path> status`
+Accepted shape: `[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C /Users/phillmcgurk/<path> status`. One line, steps joined by `&&` only, each step starting with an allowed program (list in `machines.json`: no shell or interpreter), absolute paths only. Anything else is refused, not interpreted: put multi-step work in a script file and hand over `python3 /abs/path/script.py`.
 
 The machines (hostname, user, home, ssh alias) are in `machines.json`, the one table. `fleet-compute` keeps its own homes and a test keeps them equal to it. Tests: `python3 skills/handover-commands/scripts/test_check_handover_cmd.py`. Lessons: `rules/lessons.md` (K-A).

@@ -31,6 +31,7 @@ MINI = "Phills-Mac-mini"
 
 GOOD_MB = '[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C /Users/phillmcgurk/Pi-Dev-Ops status'
 GOOD_MINI = '[ "$(hostname -s)" = Phills-Mac-mini ] && ls /Users/phill-mac/ops'
+G = '[ "$(hostname -s)" = Phills-MacBook-Pro ] && '
 BAD = {
     # rule name -> (command, machine)
     "tilde": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C ~/Pi-Dev-Ops status', "macbook"),
@@ -48,6 +49,31 @@ BAD = {
     "tilde_after_colon": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && PATH=/usr/bin:~/bin ls /Users/phillmcgurk', "macbook"),
     "tilde_in_arg_middle": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && ls /Users/phillmcgurk --x=a:~/b', "macbook"),
     "home_var_after_colon": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && PATH=/usr/bin:$HOME/bin ls /Users/phillmcgurk', "macbook"),
+    # round 2: whole-command allow-list; anything the grammar does not decide is refused
+    "newline": (G + "printf a\nprintf SECOND > /Users/phillmcgurk/marker", "macbook"),
+    "newline_ls": (G + "ls /Users/phillmcgurk\nls /Users/phillmcgurk", "macbook"),
+    "carriage_return": (G + "ls /Users/phillmcgurk\rls /Users/phillmcgurk", "macbook"),
+    "tab": (G + "ls\t/Users/phillmcgurk", "macbook"),
+    "comment_newline": (G + "ls /Users/phillmcgurk # c\nls /Users/phill-mac", "macbook"),
+    "bash_c": (G + 'bash -c "ls /Users/phill-mac"', "macbook"),
+    "sh_c": (G + 'sh -c "ls /Users/phill-mac"', "macbook"),
+    "eval": (G + 'eval "ls /Users/phill-mac"', "macbook"),
+    "env_bash": (G + "env bash /Users/phillmcgurk/x.sh", "macbook"),
+    "python_c": (G + 'python3 -c "print(1)"', "macbook"),
+    "python_dash": (G + "python3 -m http.server", "macbook"),
+    "xargs": (G + "xargs ls /Users/phillmcgurk", "macbook"),
+    "redirect": (G + "ls /Users/phillmcgurk > /Users/phillmcgurk/out", "macbook"),
+    "pipe": (G + "ls /Users/phillmcgurk | cat", "macbook"),
+    "backtick": (G + "ls `pwd`", "macbook"),
+    "subst_outside_guard": (G + "ls $(pwd)", "macbook"),
+    "semicolon": (G + "ls /Users/phillmcgurk ; ls /Users/phillmcgurk", "macbook"),
+    "background_amp": (G + "ls /Users/phillmcgurk & ls /Users/phillmcgurk", "macbook"),
+    "backslash": (G + "ls /Users/phillmcgurk\\x", "macbook"),
+    "git_dash_c": (G + "git -c core.pager=x -C /Users/phillmcgurk/Pi-Dev-Ops log", "macbook"),
+    "path_traversal": (G + "ls /Users/phillmcgurk/../phill-mac/x", "macbook"),
+    "relative_path": (G + "ls Pi-Dev-Ops/x", "macbook"),
+    "empty_step": (G + "ls /Users/phillmcgurk && && ls /Users/phillmcgurk", "macbook"),
+    "unlisted_program": (G + "bash /Users/phillmcgurk/x.sh", "macbook"),
 }
 
 
@@ -62,10 +88,12 @@ def test_good_shapes_pass():
 
 
 def test_each_bad_shape_is_refused_with_a_reason():
+    failures = []
     for name, (cmd, machine) in BAD.items():
         code, why = codes(cmd, machine)
-        assert code == 1, f"{name}: expected refusal, got {code}"
-        assert why, f"{name}: refusal gave no reason"
+        if code != 1 or not why:
+            failures.append(f"{name}: code {code}")
+    assert not failures, "; ".join(failures)
 
 
 def test_reasons_name_the_fix():
@@ -160,23 +188,28 @@ def test_one_table_one_place():
         assert table[name]["home"] == "/Users/" + table[name]["user"]
 
 
+# The one shape only this rule refuses. Dropping the rule must let it through.
+PRIMARY = {
+    "chars": ("guard_redirect_only", G + "ls /Users/phillmcgurk > /Users/phillmcgurk/out"),
+    "host_guard": ("no_guard", "ls /Users/phillmcgurk"),
+    "tilde": ("tilde", G + "ls ~/x"),
+    "home_prefix": ("wrong_user", G + "ls /Users/phill-mac/x"),
+    "programs": ("unlisted", G + "bash /Users/phillmcgurk/x.sh"),
+    "flags": ("ls_dash_c", G + "ls -c /Users/phillmcgurk"),
+}
+
+
 def test_every_rule_can_fail():
-    """Planted fault: drop one rule, its bad case must stop being refused. Otherwise the test
+    """Planted fault: drop one rule, its own shape must stop being refused. Otherwise the test
     for that rule cannot fail and proves nothing."""
-    expect_rule = {"tilde": "tilde", "home_var": "tilde", "host_guard": "host_guard",
-                   "wrong_guard": "host_guard", "home_prefix": "home_prefix",
-                   "guard_in_argument": "host_guard", "guard_after_action": "host_guard",
-                   "guard_in_comment": "host_guard", "guard_not_chained": "host_guard",
-                   "guard_or_branch": "host_guard", "second_hostname": "host_guard",
-                   "tilde_after_colon": "tilde", "tilde_in_arg_middle": "tilde",
-                   "home_var_after_colon": "tilde"}
     original = M.RULES
     try:
-        for bad, rule in expect_rule.items():
+        for rule, (label, cmd) in PRIMARY.items():
+            assert M.check(cmd, "macbook")[0] == 1, f"{label}: not refused with all rules on"
             M.RULES = tuple(r for r in original if r[0] != rule)
             assert len(M.RULES) == len(original) - 1, f"no rule named {rule}"
-            cmd, machine = BAD[bad]
-            assert M.check(cmd, machine)[0] == 0, f"{bad}: still refused with {rule} removed"
+            assert M.check(cmd, "macbook")[0] == 0, f"{label}: still refused with {rule} removed"
+            M.RULES = original
         with tempfile.TemporaryDirectory() as d:
             gone = f'[ "$(hostname -s)" = {MB} ] && ls {d}/nope'
             M.RULES = tuple(r for r in original if r[0] != "exists")
@@ -185,6 +218,10 @@ def test_every_rule_can_fail():
     finally:
         M.RULES = original
     assert M.check(*BAD["tilde"])[0] == 1  # restored
+
+
+def test_every_rule_name_is_planted():
+    assert {r[0] for r in M.RULES} == set(PRIMARY) | {"exists"}
 
 
 if __name__ == "__main__":

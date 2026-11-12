@@ -120,7 +120,14 @@ def test_no_free_text_field_reaches_text_or_json_output():
         assert MARKER not in blob, f"{field} leaked: {blob}"
     # an unknown hook name is shown as a fixed label, a hex digest prefix is allowed
     rep = W.report([planted(hook=MARKER, digest="ab12cd34ef567890")], entries(), NOW)
-    assert rep["new"][0]["hook"] == "(other hook)" and rep["new"][0]["digest"] == "ab12cd34"
+    assert rep["new"][0]["hook"] == "(other hook)" and rep["new"][0]["digest"] == "ab12cd34ef567890"
+
+
+def test_digest_ids_do_not_collide_on_a_shared_prefix():
+    a = planted(rule="one", digest="ab12cd34" + "0" * 8)
+    b = planted(rule="two", digest="ab12cd34" + "1" * 8)
+    ids = [n["digest"] for n in W.report([a, b], entries(), NOW)["new"]]
+    assert len(ids) == 2 and len(set(ids)) == 2 and all(len(i) == 16 for i in ids), ids
 
 
 def test_cli_does_not_print_planted_marker():

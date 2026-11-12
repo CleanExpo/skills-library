@@ -261,22 +261,56 @@ class PruneExpiry(unittest.TestCase):
         self.admin = self.repo / ".git" / "worktrees" / "wt"
         self.assertTrue(self.admin.is_dir())
         os.rename(str(self.wt), str(self.tmp / "wt-moved"))  # folder gone: mid-move or unmounted
-        self.R = types.SimpleNamespace(dry=False, agent=None, report={"worktrees": {"pruned": []}})
+        self.errors = []
+        self.R = types.SimpleNamespace(dry=False, agent=None, report={"worktrees": {"pruned": []}},
+                                       err=lambda *a: self.errors.append(a))
 
     def tearDown(self):
         import shutil
         shutil.rmtree(str(self.tmp), ignore_errors=True)
 
+    def age_admin(self, hours=48):
+        for f in self.admin.iterdir():
+            aged(f, hours)
+        aged(self.admin, hours)
+
     def test_recently_missing_worktree_keeps_its_record(self):
         et.prune_worktrees(self.R, self.repo)
         self.assertTrue(self.admin.is_dir(), "record pruned while its folder was only briefly missing")
 
-    def test_long_missing_worktree_is_still_pruned(self):
-        for f in self.admin.iterdir():
-            aged(f, 48)
-        aged(self.admin, 48)
+    def test_old_worktree_freshly_missing_keeps_its_record(self):
+        # Codex review of 05c2660d: --expire reads the admin files' age, so an idle worktree whose
+        # folder vanished a minute ago was pruned at once. The hold must cover it.
+        self.age_admin()
         et.prune_worktrees(self.R, self.repo)
-        self.assertFalse(self.admin.is_dir(), "a record missing for two days must still be cleaned up")
+        self.assertTrue(self.admin.is_dir(), "an idle worktree's record pruned the moment its folder moved")
+        self.assertTrue((self.admin / "locked").is_file())
+        self.assertEqual(self.errors, [])
+
+    def test_record_missing_over_a_day_is_pruned(self):
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        et.prune_worktrees(self.R, self.repo, now=time.time() + 25 * 3600)
+        self.assertFalse(self.admin.is_dir(), "a record missing for over a day must still be cleaned up")
+
+    def test_folder_back_lifts_the_hold(self):
+        et.prune_worktrees(self.R, self.repo)
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        et.prune_worktrees(self.R, self.repo)
+        self.assertFalse((self.admin / "locked").exists(), "hold left on a worktree whose folder came back")
+
+    def test_someone_elses_lock_is_never_lifted(self):
+        g = ["git", "-C", str(self.repo), "worktree", "lock", "--reason", "on the unplugged drive", str(self.wt)]
+        subprocess.run(g, check=True)
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo, now=time.time() + 30 * 24 * 3600)
+        self.assertTrue((self.admin / "locked").is_file(), "the tidy lifted a lock it did not write")
+
+    def test_dry_run_writes_no_lock(self):
+        self.R.dry = True
+        et.prune_worktrees(self.R, self.repo)
+        self.assertFalse((self.admin / "locked").exists(), "a dry run changed git state")
+        self.assertEqual(len(self.R.report["worktrees"]["held"]), 1)
 
 
 class InFileSelftest(unittest.TestCase):

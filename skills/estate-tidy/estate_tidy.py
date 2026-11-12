@@ -101,7 +101,7 @@ class Run:
         self.report = {
             "schema": "estate-tidy/1", "machine": self.machine, "started": ts_local(self.t0),
             "dry_run": self.dry, "sessions": [], "settle": {}, "ledger": {}, "disk_before": {},
-            "disk_after": {}, "worktrees": {"removed": [], "kept": [], "pruned": []}, "processes_killed": [],
+            "disk_after": {}, "worktrees": {"removed": [], "kept": [], "pruned": [], "held": []}, "processes_killed": [],
             "processes_left": [], "disk_actions": [], "fleet": {}, "board": {}, "lost": [], "stalled": [], "errors": [],
         }
         self.log_lines = []
@@ -907,13 +907,66 @@ def decide_worktree(facts):
 
 
 PRUNE_EXPIRE = "24.hours.ago"
+MISSING_LOCK = "estate-tidy: folder missing since "
+MISSING_GRACE_H = 24
 
 
-def prune_worktrees(R, repo):
+def missing_since(reason):
+    """Epoch seconds from a lock reason this tidy wrote, or None for any other lock (or none)."""
+    if not isinstance(reason, str) or not reason.startswith(MISSING_LOCK):
+        return None
+    try:
+        stamp = dt.datetime.strptime(reason[len(MISSING_LOCK):].strip(), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return stamp.replace(tzinfo=dt.timezone.utc).timestamp()
+
+
+def hold_action(wt, gone, now):
+    """Pure decision for one worktree record: (git worktree args, note) or None.
+    Locks written by anyone else are never touched."""
+    locked = wt.get("locked")
+    since = missing_since(locked)
+    if gone and not locked:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        return ["lock", "--reason", MISSING_LOCK + stamp, wt["worktree"]], "folder missing; record held for 24 h"
+    if since is None:
+        return None
+    if not gone:
+        return ["unlock", wt["worktree"]], "folder is back; hold lifted"
+    if now - since >= MISSING_GRACE_H * HOUR:
+        return ["unlock", wt["worktree"]], "folder gone over 24 h; released to the prune"
+    return None
+
+
+def hold_missing_worktrees(R, repo, now=None):
+    """Git's --expire judges a record by the age of its admin files, not by how long the folder
+    has been gone, so an old worktree whose folder vanished a minute ago is pruned at once. The
+    first pass that sees a folder missing locks the record with a dated reason (git never prunes
+    a locked worktree); the lock is lifted when the folder is back or after 24 h missing."""
+    now = time.time() if now is None else now
+    for wt in worktree_list(R, repo)[1:]:
+        if not wt.get("worktree"):
+            continue
+        act = hold_action(wt, not os.path.isdir(wt["worktree"]), now)
+        if act is None:
+            continue
+        args, note = act
+        if not R.dry:
+            rc, o = git(R, repo, "worktree", *args)
+            if rc != 0:
+                R.err("worktree %s %s" % (args[0], wt["worktree"]), o[:200])
+                continue
+        R.report["worktrees"].setdefault("held", []).append(
+            {"repo": str(repo), "path": wt["worktree"], "detail": note})
+
+
+def prune_worktrees(R, repo, now=None):
     """Drop records of worktrees whose folder has been gone for over a day. A plain prune drops
     them at once, which on 12/11/2026 lost 19 records while their folders were being moved to
     another drive. Locked worktrees are never pruned by git."""
-    args = ["worktree", "prune", "-v", "--expire", PRUNE_EXPIRE] + (["--dry-run"] if R.dry else [])
+    hold_missing_worktrees(R, repo, now)
+    args =["worktree", "prune", "-v", "--expire", PRUNE_EXPIRE] + (["--dry-run"] if R.dry else [])
     rc, o = git(R, repo, *args)
     if o.strip():
         R.report["worktrees"]["pruned"].append({"repo": str(repo), "detail": o.strip()[:300]})

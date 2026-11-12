@@ -171,6 +171,10 @@ skip() {
   # thing that gates every release did not run on any release (found while fixing #30 —
   # the same wired-but-never-exercised class as #30 itself, and as t7 before it).
   gate "tests: pr-release-gate"        python3 skills/pr-release-gate/tests/test_pr_release_gate.py
+  # Two gate fixes of 12/11/2026. CI runs them through scripts/test-manifest.txt; they are named
+  # here too so the one receipt command, this script, runs them before every push.
+  gate "tests: done gate admits \$HOME form" python3 skills/done-harness/scripts/test_donectl_home_form.py
+  gate "tests: review lanes temp folder" python3 skills/pr-release-gate/tests/test_review_lane_tmpdir.py
   gate "tests: waterline anchor"       python3 skills/waterline/tests/test_anchor.py
   gate "tests: waterline scripts"      python3 skills/waterline/tests/test_scripts.py
   gate "tests: crew"                   python3 skills/crew/tests/test_crew.py

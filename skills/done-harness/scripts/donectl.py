@@ -620,6 +620,62 @@ def _is_trusted_interpreter(path: str) -> bool:
         os.path.normcase(d) for d in _trusted_interpreter_dirs()}
 
 
+# The form CLAUDE.md and SKILL.md tell every agent to type is
+#   python3 "$HOME/.claude/skills/done-harness/scripts/donectl.py" <sub>
+# and it was refused, because `$`, `{` and `}` are SHELL_SPECIALS (board card
+# 1PCT-DONE-GATE-HOOK-REFUSES-HOME-DONECTL). The gate must not learn to run the shell's expansion
+# on a whole command; that is the door the rule above exists to keep shut. So exactly ONE token is
+# rewritten, and only this shape of it: the first non-flag argument after the interpreter, spelled
+# `$HOME/<plain path>` or `${HOME}/<plain path>`, bare or in double quotes. It is rewritten to the
+# literal home folder, shell-quoted, and the WHOLE command then goes through every check below
+# unchanged, so a `$` anywhere else (a later argument, the interpreter, a substitution) still
+# refuses, and the realpath compare against this file still decides.
+_HOME_TOKEN = re.compile(
+    # The interpreter token is a bare word or a fully quoted one (a path with a space reaches the gate as
+    # '/a b/python3'); none may hold $, a backtick or a backslash, so the head is inert text. Whether that
+    # token IS a trusted python is still decided by the unchanged checks that run on the rewritten command.
+    r"^(?P<head>(?:'[^'\n]*'|\"[^\"$`\\\n]*\"|[^\s$\"'`\\]+)(?:\s+-[A-Za-z]+)*\s+)"
+    r"(?P<q>\"?)(?:\$HOME|\$\{HOME\})"
+    r"(?P<rest>/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*)"  # plain path segments only
+    r"(?P=q)(?P<tail>(?:\s.*)?)$", re.DOTALL)
+_SAFE_BARE_HOME = re.compile(r"^/[A-Za-z0-9._+/-]*$")   # a bare $HOME the shell would not split or glob
+
+
+def _home_for_script_token():
+    """The folder `$HOME` means to the shell that runs the command, or None when it cannot be known.
+
+    The same source the existing `expanduser` handling reads, so the two cannot disagree. If they
+    could (Windows prefers USERPROFILE; an unset or relative HOME), the answer is None and the
+    command is refused rather than guessed.
+    """
+    home = os.environ.get("HOME")
+    if not home or not os.path.isabs(home) or "\n" in home or "\r" in home:
+        return None
+    try:
+        if os.path.normpath(os.path.expanduser("~")) != os.path.normpath(home):
+            return None
+    except (OSError, ValueError):
+        return None
+    return home
+
+
+def _expand_home_on_script_token(c: str) -> str:
+    """`c` with an exact leading `$HOME/` or `${HOME}/` on the script-path token made literal.
+
+    Returns `c` untouched for every other shape, which then meets the `$` refusal as before.
+    """
+    m = _HOME_TOKEN.match(c)
+    if not m or ".." in m.group("rest").split("/"):
+        return c
+    home = _home_for_script_token()
+    if home is None:
+        return c
+    if not m.group("q") and not _SAFE_BARE_HOME.match(home):
+        return c      # the shell would split or glob an unquoted HOME that holds a space
+    literal = shlex.quote(home.rstrip("/") + m.group("rest"))
+    return m.group("head") + literal + m.group("tail")
+
+
 def command_is_donectl(cmd: str) -> bool:
     """True for an invocation of this very file.
 
@@ -655,6 +711,7 @@ def command_is_donectl(cmd: str) -> bool:
     c = (cmd or "").strip()
     if not c:
         return False
+    c = _expand_home_on_script_token(c)    # one token, one shape; see _HOME_TOKEN
 
     # Shell-special characters end the analysis — but ONLY when they are UNQUOTED.
     #

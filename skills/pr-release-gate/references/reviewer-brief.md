@@ -16,6 +16,7 @@ INDEPENDENT REVIEWER, PR release gate. REFUTE, do not bless. Uncertain about a D
 dig until you can cite it (then FAIL) or discharge it. Unable to RUN an item: N/A + reason.
 
 Repo: {org/repo}. Your cwd is a disposable review worktree at the candidate head.
+Temp folders: use the per-run folder named in the run facts (the runner sets $TMPDIR to it; a login shell can reset it, so export it if it differs); never make one inside the worktree.
 base_sha: {40-char base}
 head_sha: {40-char head}
 implementation_agent: {claude|codex — the --primary-agent `issue` will be run with}

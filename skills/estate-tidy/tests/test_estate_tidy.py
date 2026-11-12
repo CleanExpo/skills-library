@@ -560,21 +560,25 @@ class NarrowMergedRule(unittest.TestCase):
 
     def build(self):
         g = ["-c", "user.name=t", "-c", "user.email=t@t"]
-        bare = self.tmp / "origin.git"
+        base = Path(tempfile.mkdtemp(dir=str(self.tmp)))  # one fresh set per call
+        bare = base / "origin.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
-        repo = self.tmp / "repo"
+        repo = base / "repo"
         subprocess.run(["git", "clone", "-q", str(bare), str(repo)], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(repo)] + g + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
         subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "HEAD:main"], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(repo), "remote", "set-head", "origin", "main"], check=True)
-        wt = self.tmp / "wt"
+        wt = base / "wt"
         subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "feat", str(wt)], check=True)
         subprocess.run(["git", "-C", str(wt)] + g + ["commit", "-q", "--allow-empty", "-m", "work"], check=True)
         head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
         admin = repo / ".git" / "worktrees" / "wt"
-        for f in list(admin.iterdir()) + [admin, wt]:
+        for top, dirs, files in os.walk(str(admin)):  # logs/HEAD sits one level down
+            for n in files:
+                aged(os.path.join(top, n), 48)
+        for f in (admin, wt):
             aged(f, 48)
-        return repo, wt, head
+        return repo, Path(os.path.realpath(str(wt))), head
 
     def run_pass(self, answer, dry=True, dirty=False):
         repo, wt, head = self.build()

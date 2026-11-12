@@ -881,9 +881,30 @@ def managed_path(path):
     return None
 
 
+def merged_pr_at_head(R, repo, head):
+    """True only when GitHub lists a MERGED pull request whose head commit is exactly `head` (Phill,
+    12/11/2026: "yes, use the narrow rule only"). False when GitHub answers and no such pull request
+    exists. None when GitHub cannot be asked or answers badly; None is never read as merged."""
+    rc, url = git(R, repo, "remote", "get-url", "origin")
+    m = re.search(r"github\.com[:/]([^/]+/[^/.\s]+)", url) if rc == 0 else None
+    if not m or not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        return None
+    rc, out = run(["gh", "api", "repos/%s/commits/%s/pulls" % (m.group(1), head)], timeout=60, user=R.agent)
+    if rc != 0:
+        return None
+    try:
+        prs = json.loads(out)
+        if not isinstance(prs, list):
+            return None
+        return any(bool(p["merged_at"]) and p["head"]["sha"] == head for p in prs)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def decide_worktree(facts):
     """Pure decision. facts keys: locked, dirty, unsafe_ignored, in_ledger, cwd_busy, recent_h, ancestor_main,
-    remote_branch_exists, contained_remote, pr_merged, fetch_ok. Returns (remove?, reason)."""
+    remote_branch_exists, contained_remote, pr_merged, pr_merged_head, fetch_ok. Returns (remove?, reason).
+    pr_merged_head removes only when it is exactly True, and only after every safety check above it."""
     if not facts.get("fetch_ok"):
         return False, "git fetch failed; cannot prove the work is on GitHub"
     if facts.get("locked"):
@@ -905,6 +926,8 @@ def decide_worktree(facts):
         return True, "clean, head already on origin main"
     if facts.get("contained_remote") and (not facts.get("remote_branch_exists") or facts.get("pr_merged")):
         return True, "clean, branch merged or deleted on GitHub, head contained in a remote branch"
+    if facts.get("pr_merged_head") is True:
+        return True, "clean, GitHub shows a merged pull request at this exact head"
     if not facts.get("contained_remote"):
         return False, "head is not on any remote branch (unpushed or squash-merged; kept)"
     return False, "branch still open on GitHub"
@@ -1094,6 +1117,9 @@ def worktrees_step(R, ledger_text):
                             rc, o = run(["gh", "pr", "list", "--repo", m.group(1), "--head", branch, "--state",
                                          "merged", "--json", "number", "-q", "length"], timeout=60, user=R.agent)
                             facts["pr_merged"] = rc == 0 and o.strip() not in ("", "0")
+                    if not decide_worktree(facts)[0] and decide_worktree(dict(facts, pr_merged_head=True))[0]:
+                        # ask GitHub only when its answer is the one thing left to decide
+                        facts["pr_merged_head"] = merged_pr_at_head(R, repo, head)
                 remove, reason = decide_worktree(facts)
                 entry = {"repo": str(repo), "path": path, "branch": branch, "reason": reason}
                 if remove and not R.dry:
@@ -1842,6 +1868,13 @@ def selftest():
     check("keep open branch", not decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True))[0])
     check("remove deleted branch", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=False))[0])
     check("remove merged pr", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True, pr_merged=True))[0])
+    check("remove pr merged at this head", decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True))[0])
+    check("keep pr not merged at this head", not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=False))[0])
+    check("keep github unknown", not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=None))[0])
+    check("keep dirty even if merged at head",
+          not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True, dirty="1 changed"))[0])
+    check("keep recent even if merged at head",
+          not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True, recent_h=2))[0])
     led = ("| Item | Owner | Repo / branch | Head | PR | Lives at | Next step |\n|---|---|---|---|---|---|---|\n"
            "| A | lead | Unite-Group fix/a-b | 9ee61faf | 1257 | MacBook ~/.claude-worktrees/ug-a | x |\n"
            "| B | helper | Synthex (helper branch) | (helper) | - | MacBook worktree | y |\n"

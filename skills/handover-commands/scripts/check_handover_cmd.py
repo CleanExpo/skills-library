@@ -39,7 +39,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 USERS_PATH = re.compile(r"^/Users/([^/]+)(?:/|$)")
-ABS = r"/[A-Za-z0-9_.@+/-]+"
+# A path is accepted only in the exact form --render writes (shlex.quote): bare, or single-quoted
+# with spaces allowed inside and no quote, $, backtick or backslash.
+ABS = r"/[A-Za-z0-9._@/-]+|'/[A-Za-z0-9._@ /-]+'"
 SLOT_RE = {
     "repo": ABS, "path": ABS, "script": ABS,
     "ref": r"[A-Za-z0-9_](?:[A-Za-z0-9_/-]|\.(?!\.))*(?:[~^][0-9]{1,3})?",
@@ -88,7 +90,7 @@ def match_step(step: str):
     for text in step_templates():
         m = compile_step(text).fullmatch(step)
         if m:
-            return [(slot_type(k), v) for k, v in m.groupdict().items()]
+            return [(slot_type(k), v[1:-1] if v.startswith("'") else v) for k, v in m.groupdict().items()]
     return None
 
 
@@ -212,7 +214,7 @@ def render(machine, name, values):
         v = values.get(slot, values.get(slot_type(slot)))
         if v is None:
             raise ValueError(f"missing value for {slot}")
-        return v
+        return shlex.quote(v) if slot_type(slot) in ABS_TYPES else v
 
     cmd = guard_prefix(known[machine]["hostname"]) + re.sub(r"\{(\w+)\}", fill, text)
     code, msgs = check(cmd, machine)

@@ -104,6 +104,15 @@ BAD = {
     "pr_flag": (G + "gh pr view 5 --web", "macbook"),
     "unknown_slug": (G + "python3 /Users/phillmcgurk/s.py --repo Evil/Repo --pr 1 --head abcdef1 --wait 9", "macbook"),
     "dashdash_path": (G + R + "diff -- /Users/phillmcgurk/x", "macbook"),
+    # r6: spaced paths only in the exact single-quoted rendered form
+    "dq_spaced_path": (G + 'git -C "/Volumes/MacBook SSD EXT/x" status', "macbook"),
+    "unquoted_spaced_path": (G + "git -C /Volumes/MacBook SSD EXT/x status", "macbook"),
+    "quote_inside_quoted": (G + "git -C '/Volumes/a'b' status", "macbook"),
+    "dollar_inside_quoted": (G + "git -C '/Volumes/$X/y' status", "macbook"),
+    "backtick_inside_quoted": (G + "git -C '/Volumes/`x`/y' status", "macbook"),
+    "backslash_inside_quoted": (G + "git -C '/Volumes/a\\b/y' status", "macbook"),
+    "quoted_dotdot": (G + "git -C '/Volumes/MacBook SSD EXT/../x' status", "macbook"),
+    "quoted_wrong_home": (G + "git -C '/Users/phill mac/x' status", "macbook"),
     "double_space_guard_bypass": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] &&  ls /Users/phillmcgurk;ls', "macbook"),
 }
 
@@ -256,6 +265,30 @@ def test_render_mode_prints_a_command_the_checker_accepts():
     assert bad.returncode == 1 and "REFUSED" in bad.stdout
     bad = run_cli(["--machine", "macbook", "--render", "no-such-template"])
     assert bad.returncode == 1
+
+
+def test_spaced_path_renders_quoted_and_passes():
+    p = "/Volumes/MacBook SSD EXT/uni3365-work"
+    r = run_cli(["--machine", "macbook", "--render", "git-status", f"repo={p}"])
+    assert r.returncode == 0 and f"-C '{p}' status" in r.stdout, (r.stdout, r.stderr)
+    assert codes(r.stdout.strip(), "macbook")[0] == 0
+    plain = run_cli(["--machine", "macbook", "--render", "git-status", "repo=/Volumes/x/y"])
+    assert "-C /Volumes/x/y status" in plain.stdout
+    bad = run_cli(["--machine", "macbook", "--render", "git-status", "repo=/Volumes/a'b"])
+    assert bad.returncode == 1
+
+
+def test_widening_the_quoted_form_lets_a_quote_through():
+    bad = G + "git -C '/Volumes/a'b' status"
+    assert M.check(bad, "macbook")[0] == 1
+    real = dict(M.SLOT_RE)
+    try:
+        M.SLOT_RE["repo"] = r"'/[A-Za-z0-9._@ /'-]+'"
+        assert M.check(bad, "macbook")[0] == 0, "a widened quoted form should have let the quote through"
+    finally:
+        M.SLOT_RE.clear()
+        M.SLOT_RE.update(real)
+    assert M.check(bad, "macbook")[0] == 1
 
 
 def test_one_table_one_place():

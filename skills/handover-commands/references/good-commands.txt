@@ -3,6 +3,8 @@
 # Add a line here whenever a real command is refused wrongly. Never remove one to make a run pass.
 macbook git -C /Users/phillmcgurk/pdo-worktrees/pr-990 fetch origin && git -C /Users/phillmcgurk/pdo-worktrees/pr-990 merge --no-edit origin/main
 macbook git -C /Users/phillmcgurk/Pi-Dev-Ops status
+macbook git -C '/Volumes/MacBook SSD EXT/uni3365-work' status
+macbook git -C '/Volumes/MacBook SSD EXT/uni3365-work' fetch origin && git -C '/Volumes/MacBook SSD EXT/uni3365-work' merge --no-edit origin/main
 macbook git -C /Users/phillmcgurk/Pi-Dev-Ops log --oneline -5
 macbook git -C /Users/phillmcgurk/Pi-Dev-Ops diff origin/main...HEAD --stat
 macbook git -C /Users/phillmcgurk/Pi-Dev-Ops show HEAD~1

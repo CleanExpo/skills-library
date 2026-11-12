@@ -49,6 +49,7 @@ run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
 run  scripts/test_control_block_report.py
 run  skills/capture-intent/tests/test_stage_intent.py
+run  skills/estate-tidy/tests/test_move_worktrees.py
 run  skills/cloudroom-router/tests/test_board.py
 run  skills/cloudroom-router/tests/test_watchdog.py
 run  skills/cloudroom-router/tests/test_docs.py

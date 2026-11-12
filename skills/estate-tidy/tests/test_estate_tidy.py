@@ -544,6 +544,12 @@ class NarrowMergedRule(unittest.TestCase):
             self.assertFalse(et.decide_worktree(dict(self.BASE, pr_merged_head=v))[0], repr(v))
         self.assertFalse(et.decide_worktree(dict(self.BASE))[0])
 
+    def test_rule_applies_only_when_the_head_is_on_no_remote_branch(self):
+        # Review round 2 (P2): with the branch still open on GitHub, a merged pull request at this head must not
+        # remove the worktree; the narrow rule covers only a head that is on no remote branch.
+        open_branch = dict(self.BASE, contained_remote=True, remote_branch_exists=True, pr_merged=False)
+        self.assertFalse(et.decide_worktree(dict(open_branch, pr_merged_head=True))[0])
+
     def test_every_safety_check_still_keeps_it(self):
         for k, v in (("fetch_ok", False), ("locked", True), ("managed", "lives in a protected folder"),
                      ("in_ledger", True), ("dirty", "1 changed"), ("unsafe_ignored", [".env"]),

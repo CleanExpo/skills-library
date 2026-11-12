@@ -935,7 +935,7 @@ def decide_worktree(facts):
         return True, "clean, head already on origin main"
     if facts.get("contained_remote") and (not facts.get("remote_branch_exists") or facts.get("pr_merged")):
         return True, "clean, branch merged or deleted on GitHub, head contained in a remote branch"
-    if facts.get("pr_merged_head") is True:
+    if facts.get("pr_merged_head") is True and not facts.get("contained_remote"):
         return True, "clean, GitHub shows a merged pull request at this exact head"
     if not facts.get("contained_remote"):
         return False, "head is not on any remote branch (unpushed or squash-merged; kept)"

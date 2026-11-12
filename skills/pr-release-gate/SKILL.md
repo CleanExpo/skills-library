@@ -171,6 +171,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.
 
+   **Waiting on CI:** run `scripts/ci_wait.py` in the background, never `gh run watch` or a
+   hand-made poll loop; rules in [`references/ci-wait.md`](references/ci-wait.md).
+
    Run each release action as one direct command with the tool working directory set to the
    target repository. Do not chain `cd`, `pushd`, conditionals, pipes, newlines or multiple
    PR actions. Put multiline PR text in a body file.

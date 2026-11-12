@@ -1,0 +1,438 @@
+"""ci_wait.py: wait on GitHub CI for one exact SHA without spending the shared API allowance.
+
+Every test drives main() through a fake `gh` at the subprocess boundary (rc, stdout, stderr)
+and a fake clock, so the 403 test sees the same refusal text the real CLI printed on
+12/11/2026 and asserts on the exit code and the printed line, never on an internal exception.
+"""
+import io
+import json
+import pathlib
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+import ci_wait  # noqa: E402
+import pr_merge_ready  # noqa: E402
+
+REPO = "owner/repo"
+SHA = "f" * 40
+T0 = 1_000_000
+# The text `gh` printed when the account's core allowance ran out (user ID replaced).
+REFUSAL_403 = ("gh: API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, "
+               "please include the request ID EB7D:0000:0000000:0000000:00000000 and timestamp "
+               "2026-11-12 10:10:09 UTC. (HTTP 403)")
+REFUSAL_429 = "gh: You have exceeded a secondary rate limit. Please wait a few minutes. (HTTP 429)"
+
+GREEN_RUN = {"name": "Build", "status": "completed", "conclusion": "success", "check_suite": {"id": 1}}
+RUNNING_RUN = {"name": "Build", "status": "in_progress", "conclusion": None, "check_suite": {"id": 1}}
+FAILED_RUN = {"name": "Build", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1}}
+WF_DONE = {"check_suite_id": 1, "workflow_id": 10, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
+           "conclusion": "success"}
+WF_QUEUED = {"check_suite_id": 2, "workflow_id": 11, "created_at": "2026-11-12T10:00:01Z", "status": "queued"}
+
+
+def ok(obj):
+    return (0, json.dumps(obj), "")
+
+
+def allowance(remaining=4000, reset=T0 + 3600):
+    return ok({"resources": {"core": {"limit": 5000, "remaining": remaining, "reset": reset}}})
+
+
+def checks(runs):
+    return ok({"total_count": len(runs), "check_runs": runs})
+
+
+def statuses(items=()):
+    return ok({"state": "success", "total_count": len(items), "statuses": list(items)})
+
+
+def workflows(items=(WF_DONE,)):
+    return ok({"total_count": len(items), "workflow_runs": list(items)})
+
+
+class FakeGh:
+    """Answers each `gh api <endpoint>` from a per-endpoint queue; the last answer repeats."""
+
+    def __init__(self, **queues):
+        self.queues = {k: list(v) for k, v in queues.items()}
+        self.calls = []
+        self.sleeps = []
+        self.clock = T0
+
+    def kind(self, args):
+        path = args[1] if len(args) > 1 else ""
+        for key, frag in (("rate", "rate_limit"), ("checks", "/check-runs"), ("status", "/status"),
+                          ("workflows", "/actions/runs")):
+            if frag in path:
+                return key
+        raise AssertionError("unexpected gh call: %r" % (args,))
+
+    def run(self, args):
+        assert args[0] == "api", args
+        k = self.kind(args)
+        self.calls.append(k)
+        q = self.queues[k]
+        return q.pop(0) if len(q) > 1 else q[0]
+
+    def sleep(self, s):
+        if len(self.sleeps) >= 50:  # a waiter that never stops fails here instead of hanging the suite
+            raise AssertionError("runaway wait loop: 50 sleeps")
+        self.sleeps.append(s)
+        self.clock += s
+
+    def now(self):
+        return self.clock
+
+
+def go(fake, *extra):
+    req = () if "--require" in extra or "--no-require-default" in extra else ("--require", "Build")
+    extra = tuple(x for x in extra if x != "--no-require-default")
+    argv = ["--repo", REPO, "--sha", SHA, *req, *extra]
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = ci_wait.main(argv, run=fake.run, sleep=fake.sleep, now=fake.now)
+    return code, out.getvalue()
+
+
+def green_fake(**over):
+    q = dict(rate=[allowance()], checks=[checks([GREEN_RUN])], status=[statuses()], workflows=[workflows()])
+    q.update(over)
+    return FakeGh(**q)
+
+
+class RateLimitIsUnknown(unittest.TestCase):
+    def test_403_rate_limit_is_unknown_never_failed_or_green(self):
+        fake = green_fake(checks=[(1, "", REFUSAL_403)])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        self.assertIn("rate limit", out.lower())
+        self.assertNotIn("CI_WAIT_FAILED", out)
+        self.assertNotIn("CI_WAIT_GREEN", out)
+
+    def test_429_secondary_limit_is_unknown(self):
+        fake = green_fake(status=[(1, "", REFUSAL_429)])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_403_on_the_allowance_read_itself_is_unknown(self):
+        fake = green_fake(rate=[(1, "", REFUSAL_403)])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("checks", fake.calls)
+
+    def test_any_other_read_failure_is_unknown(self):
+        fake = green_fake(workflows=[(1, "", "gh: Not Found (HTTP 404)")])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_unparseable_answer_is_unknown(self):
+        fake = green_fake(checks=[(0, "<html>", "")])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+
+
+class StrictShapes(unittest.TestCase):
+    """Green needs positive evidence: an answer whose shape is not exactly what GitHub sends is a read
+    error (UNKNOWN), never an empty list. Round 1 found a failed workflow read as green; round 4 found a
+    status answer with no `statuses` key read as green. Same kind, so every page goes through one
+    strict reader instead of `.get(key, [])` defaults."""
+
+    def assert_unknown(self, fake):
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_status_answer_without_statuses_key_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"state": "failure", "total_count": 0})]))
+
+    def test_combined_failure_with_no_failed_status_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"state": "failure", "total_count": 0, "statuses": []})]))
+
+    def test_answer_without_total_count_is_unknown(self):
+        self.assert_unknown(green_fake(checks=[ok({"check_runs": [GREEN_RUN]})]))
+
+    def test_check_runs_answer_without_its_list_is_unknown(self):
+        self.assert_unknown(green_fake(checks=[ok({"total_count": 0})]))
+
+    def test_workflow_answer_without_its_list_is_unknown(self):
+        self.assert_unknown(green_fake(workflows=[ok({"total_count": 0})]))
+
+    def test_partial_workflow_run_page_is_unknown(self):
+        self.assert_unknown(green_fake(workflows=[ok({"total_count": 101, "workflow_runs": [WF_DONE]})]))
+
+    def test_count_below_the_list_length_is_unknown(self):
+        self.assert_unknown(green_fake(checks=[ok({"total_count": 0, "check_runs": [GREEN_RUN]})]))
+
+    def test_allowance_answer_missing_a_key_is_unknown(self):
+        fake = green_fake(rate=[ok({"resources": {"core": {"limit": 5000}}})])
+        self.assert_unknown(fake)
+        self.assertNotIn("checks", fake.calls)
+
+    def test_merge_ready_reads_through_the_same_strict_reader(self):
+        fake = green_fake(status=[ok({"state": "failure", "total_count": 0})])
+        with self.assertRaises(pr_merge_ready.ReadError):
+            pr_merge_ready.read_checks(REPO, SHA, call=ci_wait.make_call(fake.run))
+
+    def test_status_answer_without_combined_state_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"total_count": 0, "statuses": []})]))
+
+    def test_status_answer_with_an_unknown_combined_state_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"state": "weird", "total_count": 0, "statuses": []})]))
+
+    def test_failed_workflow_missing_its_trigger_time_is_never_superseded_to_green(self):
+        failed = {"check_suite_id": 3, "workflow_id": 10, "status": "completed", "conclusion": "failure"}
+        later = dict(WF_DONE, check_suite_id=4)
+        code, out = go(green_fake(workflows=[workflows((failed, later))]))
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn("CI_WAIT_GREEN", out)
+
+    def test_failed_workflow_missing_its_workflow_id_is_never_superseded_to_green(self):
+        failed = {"check_suite_id": 3, "created_at": "2026-11-12T09:00:00Z", "status": "completed",
+                  "conclusion": "failure"}
+        later = {"check_suite_id": 4, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
+                 "conclusion": "success"}
+        code, out = go(green_fake(workflows=[workflows((failed, later))]))
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn("CI_WAIT_GREEN", out)
+
+    def test_the_strict_reader_raises_read_error_for_every_bad_shape(self):
+        # ReadError is the reader's one contract; a stray KeyError would depend on every caller catching it
+        for bad in ({"check_runs": [GREEN_RUN]}, {"total_count": 1}, [], {"total_count": 2, "check_runs": [GREEN_RUN]}):
+            with self.subTest(bad=bad), self.assertRaises(pr_merge_ready.ReadError):
+                pr_merge_ready.page(bad, "check_runs", SHA)
+
+
+CURSOR_NEUTRAL = {"name": "Cursor Bugbot", "status": "completed", "conclusion": "neutral", "check_suite": {"id": 9}}
+
+
+class RequiredChecks(unittest.TestCase):
+    """Green needs the checks the caller waits for, not just 'everything listed so far'. On 12/11 Cursor's
+    check run finished neutral ('failed to start') seconds after a push, before the Actions workflow was
+    listed: everything listed was green, and the waiter said CI_WAIT_GREEN with estate-checks never started
+    (hot/tmp/claude-501/waiter-red-partial-set-f4c3a243.log)."""
+
+    def test_lone_neutral_robot_run_with_no_workflow_is_never_green(self):
+        fake = green_fake(checks=[checks([CURSOR_NEUTRAL])], workflows=[workflows(())])
+        code, out = go(fake, "--require", "Build", "--timeout", "0")
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        self.assertIn("required check not seen yet: Build", out)
+
+    def test_require_is_mandatory(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            ci_wait.main(["--repo", REPO, "--sha", SHA], run=lambda a: (1, "", "no call expected"),
+                         sleep=lambda s: None, now=lambda: T0)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--require", err.getvalue())
+
+    def test_required_check_present_and_green_is_green(self):
+        code, out = go(green_fake(checks=[checks([GREEN_RUN, CURSOR_NEUTRAL])]), "--require", "Build")
+        self.assertEqual(code, 0, out)
+
+    def test_a_required_commit_status_counts(self):
+        st = ok({"state": "success", "total_count": 1, "statuses": [{"context": "ci/x", "state": "success"}]})
+        code, out = go(green_fake(status=[st]), "--require", "ci/x")
+        self.assertEqual(code, 0, out)
+
+    def test_every_required_name_must_be_present(self):
+        code, out = go(green_fake(), "--require", "Build", "--require", "Lint", "--timeout", "0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("required check not seen yet: Lint", out)
+
+    def test_required_check_finished_neutral_is_unknown_at_once(self):
+        neutral_build = dict(GREEN_RUN, conclusion="neutral")
+        fake = green_fake(checks=[checks([neutral_build])])
+        code, out = go(fake, "--require", "Build")
+        self.assertEqual(code, 3, out)
+        self.assertIn("required check Build finished neutral, not success", out)
+        self.assertEqual(fake.sleeps, [], "a finished required check that is not success needs no more reads")
+
+    def test_check_blockers_needs_the_workflow_runs_argument(self):
+        with self.assertRaises(TypeError):
+            pr_merge_ready.check_blockers([GREEN_RUN], [])  # pylint: disable=no-value-for-parameter
+        with self.assertRaises(TypeError):
+            pr_merge_ready.evaluate({}, [GREEN_RUN], [], None)  # pylint: disable=missing-kwoa
+
+    def test_required_check_still_running_keeps_waiting(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        code, out = go(fake, "--require", "Build")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(fake.sleeps), 1, fake.sleeps)
+
+    def test_required_check_finished_skipped_is_never_green(self):
+        # A required name that never finished success is not evidence, whatever else is listed.
+        skipped = dict(GREEN_RUN, conclusion="skipped")
+        code, out = go(green_fake(checks=[checks([skipped])]), "--require", "Build")
+        self.assertEqual(code, 3, out)
+        self.assertIn("required check Build finished skipped, not success", out)
+
+    def test_empty_require_name_is_refused(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            ci_wait.main(["--repo", REPO, "--sha", SHA, "--require", " "], run=lambda a: (1, "", "x"),
+                         sleep=lambda s: None, now=lambda: T0)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--require needs a check name", err.getvalue())
+
+    def test_merge_ready_reports_a_malformed_answer_as_unreadable_not_not_ready(self):
+        def broken(repo, pr):
+            raise TypeError("'NoneType' object is not subscriptable")
+        old_fetch, old_argv = pr_merge_ready.fetch, sys.argv
+        pr_merge_ready.fetch, sys.argv = broken, ["pr_merge_ready.py", "--repo", REPO, "--pr", "1"]
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = pr_merge_ready.main()
+        finally:
+            pr_merge_ready.fetch, sys.argv = old_fetch, old_argv
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn("PR_MERGE_UNREADABLE", out.getvalue())
+
+
+class Floor(unittest.TestCase):
+    def test_interval_below_the_floor_is_raised_to_it(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        code, out = go(fake, "--interval", "30")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [ci_wait.FLOOR, ci_wait.FLOOR])
+        self.assertIn("raised", out)
+
+    def test_floor_is_at_least_five_minutes(self):
+        self.assertGreaterEqual(ci_wait.FLOOR, 300)
+
+    def test_interval_above_the_floor_is_kept(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        code, out = go(fake, "--interval", "600")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [600])
+
+
+class Allowance(unittest.TestCase):
+    def test_allowance_is_read_before_every_check_read(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        go(fake)
+        reads = [c for c in fake.calls if c in ("rate", "checks")]
+        self.assertEqual(reads, ["rate", "checks", "rate", "checks"])
+
+    def test_spent_allowance_waits_for_the_reset_instead_of_calling(self):
+        fake = green_fake(rate=[allowance(remaining=0, reset=T0 + 600), allowance()])
+        code, out = go(fake)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.calls[:2], ["rate", "rate"])
+        self.assertGreaterEqual(fake.sleeps[0], 600)
+
+    def test_a_reset_time_already_past_does_not_spin(self):
+        # Review round 1 P2: remaining 0 with a reset in the past looped on zero-second sleeps.
+        fake = green_fake(rate=[allowance(remaining=0, reset=T0 - 1)])
+        code, out = go(fake, "--timeout", "900")
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("checks", fake.calls)
+        self.assertTrue(fake.sleeps and min(fake.sleeps) >= ci_wait.MIN_ALLOWANCE_WAIT, fake.sleeps)
+        self.assertLessEqual(sum(fake.sleeps), 900)
+
+    def test_reset_after_the_deadline_is_unknown_without_sleeping_past_it(self):
+        fake = green_fake(rate=[allowance(remaining=0, reset=T0 + 7200)])
+        code, out = go(fake, "--timeout", "3600")
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("checks", fake.calls)
+        self.assertEqual(fake.sleeps, [])
+
+
+class Verdicts(unittest.TestCase):
+    def test_all_finished_green_is_green(self):
+        code, out = go(green_fake())
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("CI_WAIT_GREEN"), out)
+        self.assertIn(SHA[:12], out)
+
+    def test_a_failed_check_is_failed_at_once(self):
+        fake = green_fake(checks=[checks([GREEN_RUN, dict(FAILED_RUN, name="Lint")])])
+        code, out = go(fake)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+        self.assertIn("Lint", out)
+        self.assertEqual(fake.sleeps, [])
+
+    def test_a_failed_commit_status_is_failed(self):
+        fake = green_fake(status=[statuses([{"context": "nexus/release-receipt", "state": "failure"}])])
+        code, out = go(fake)
+        self.assertEqual(code, 1, out)
+
+    def test_green_check_with_a_queued_workflow_keeps_waiting(self):
+        fake = green_fake(workflows=[workflows([WF_DONE, WF_QUEUED]), workflows([WF_DONE])])
+        code, out = go(fake)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [ci_wait.FLOOR])
+
+    def test_a_finished_failed_workflow_is_failed_even_with_green_check_runs(self):
+        # Review round 1 P1: a workflow that fails at startup has no failed check run under it.
+        fake = green_fake(workflows=[workflows([dict(WF_DONE, conclusion="startup_failure")])])
+        code, out = go(fake)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+
+    def test_a_failed_workflow_rerun_green_later_is_superseded(self):
+        old = dict(WF_DONE, conclusion="failure")
+        new = dict(WF_DONE, check_suite_id=3, created_at="2026-11-12T10:05:00Z", conclusion="success")
+        fake = green_fake(workflows=[workflows([old, new])])
+        code, out = go(fake)
+        self.assertEqual(code, 0, out)
+
+    def test_merge_ready_also_blocks_on_a_finished_failed_workflow(self):
+        hard, _ = pr_merge_ready.check_blockers(
+            [GREEN_RUN], [], [dict(WF_DONE, conclusion="startup_failure")])
+        self.assertEqual(len(hard), 1, hard)
+
+    def test_no_check_runs_until_the_timeout_is_unknown(self):
+        fake = green_fake(checks=[checks([])], workflows=[workflows([])])
+        code, out = go(fake, "--timeout", "900")
+        self.assertEqual(code, 3, out)
+        self.assertIn("no check runs", out)
+
+    def test_still_running_at_the_timeout_is_unknown(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN])])
+        code, out = go(fake, "--timeout", "900")
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        self.assertLessEqual(sum(fake.sleeps), 900)
+
+    def test_partial_check_run_page_is_unknown(self):
+        fake = green_fake(checks=[ok({"total_count": 150, "check_runs": [GREEN_RUN]})])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+
+    def test_partial_status_page_is_unknown(self):
+        fake = green_fake(status=[ok({"state": "success", "total_count": 150, "statuses": []})])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+
+
+class Usage(unittest.TestCase):
+    def refused(self, argv, why):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as e, redirect_stdout(io.StringIO()), redirect_stderr(err):
+            ci_wait.main(argv + ["--require", "Build"], run=None, sleep=None, now=None)
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn(why, err.getvalue())
+
+    def test_short_sha_is_refused(self):
+        self.refused(["--repo", REPO, "--sha", "abc123"], "--sha must be")
+
+    def test_repo_without_owner_is_refused(self):
+        self.refused(["--repo", "repo", "--sha", SHA], "--repo must be")
+
+
+class OneOwner(unittest.TestCase):
+    def test_check_rules_come_from_pr_merge_ready(self):
+        self.assertIs(ci_wait.check_blockers, pr_merge_ready.check_blockers)
+        self.assertIs(ci_wait.read_checks, pr_merge_ready.read_checks)
+
+
+if __name__ == "__main__":
+    unittest.main()

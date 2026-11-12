@@ -4,7 +4,7 @@
   python3 pr_merge_ready.py --repo owner/repo --pr N [--head SHA] [--wait SECONDS]
 
 READY needs all of: PR open and not draft, head equals --head when given, every
-check run and commit status on the head finished green, CodeRabbit finished
+check run, commit status and workflow run on the head finished green, CodeRabbit finished
 reviewing the head when it reviews this PR, zero unresolved review threads, and
 GitHub's mergeStateStatus CLEAN. A repo that requires conversation resolution
 stays BLOCKED with every check green while one thread is open; this is the check
@@ -46,19 +46,41 @@ def fetch(repo, pr):
     p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
     if not p:
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
-    sha = p["headRefOid"]
-    runs = gh(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"])
-    if runs.get("total_count", 0) > len(runs.get("check_runs", [])):
-        raise ReadError(f"more than 100 check runs on {sha[:8]}; not all were read")
-    status = gh(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
-    wf = gh(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
-    if wf.get("total_count", 0) > len(wf.get("workflow_runs", [])):
-        raise ReadError(f"more than 100 workflow runs on {sha[:8]}; not all were read")
-    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]}
-                for w in wf["workflow_runs"]}
-    for r in runs["check_runs"]:
+    return (p, *read_checks(repo, p["headRefOid"]))
+
+
+def read_checks(repo, sha, call=None):
+    """Read every check run, commit status and workflow run on one exact SHA.
+
+    The one place a head's checks are read (pr_merge_ready and ci_wait both call it).
+    `call` runs one `gh` argument list and returns parsed JSON; default `gh`.
+    A partial page raises ReadError: an unread check is not a passed check."""
+    call = call or gh
+    runs = page(call(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"]), "check_runs", sha)
+    status = call(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
+    statuses = page(status, "statuses", sha)
+    if status.get("state") not in ("success", "pending", "failure", "error"):
+        raise ReadError(f"combined status on {sha[:8]} has no known state: {json.dumps(status.get('state'))}")
+    if status["state"] in ("failure", "error") and not any(s.get("state") in ("failure", "error")
+                                                           for s in statuses):
+        raise ReadError(f"combined status on {sha[:8]} is {status['state']} but no status failed; not trusted")
+    wf = page(call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]), "workflow_runs", sha)
+    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in wf}
+    for r in runs:
         r["workflow"] = by_suite.get((r.get("check_suite") or {}).get("id"))
-    return p, runs["check_runs"], status.get("statuses", [])
+    return runs, statuses, wf
+
+
+def page(answer, key, sha):
+    """The one strict reader for a GitHub list page. Green needs positive evidence, so an answer that is
+    not exactly {total_count: int, <key>: list} with the count matching the list raises ReadError: a
+    missing key is never an empty list, and a partial page is never the whole set."""
+    if not isinstance(answer, dict) or not isinstance(answer.get(key), list) or "total_count" not in answer:
+        raise ReadError(f"{key} answer for {sha[:8]} is not the expected shape: {json.dumps(answer)[:200]}")
+    if answer["total_count"] != len(answer[key]):
+        raise ReadError(f"{key} on {sha[:8]}: total_count {answer['total_count']} but {len(answer[key])} read; "
+                        "not all were read")
+    return answer[key]
 
 
 def superseded(r, runs):
@@ -75,16 +97,24 @@ def superseded(r, runs):
                for o in runs)
 
 
-def evaluate(p, runs, statuses, want_head=None):
-    """Return (hard, pending): two lists of blocker strings. READY when both are empty."""
+def check_blockers(runs, statuses, workflow_runs):
+    """Return (hard, pending) for a head's check runs, commit statuses and workflow runs.
+
+    The one rule for which check counts as green (pr_merge_ready and ci_wait both call it).
+    A workflow run that finished non-green blocks even when every check run under it is green:
+    a workflow that fails at startup leaves no failed check run behind. It is superseded only
+    by a later-triggered run of the same workflow on this head that finished green."""
     hard, pending = [], []
-    sha = p["headRefOid"]
-    if p["state"] != "OPEN":
-        hard.append(f"PR state is {p['state']}")
-    if p["isDraft"]:
-        hard.append("PR is a draft")
-    if want_head and sha != want_head:
-        hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
+    for w in workflow_runs:
+        name = w.get("name") or f"workflow {w.get('workflow_id')}"
+        if w.get("status") != "completed":
+            pending.append(f"workflow run {w.get('status')}: {name}")
+        elif w.get("conclusion") not in GREEN and not any(
+                o is not w and o.get("workflow_id") == w.get("workflow_id")
+                and o.get("created_at", "") > w.get("created_at", "")
+                and o.get("status") == "completed" and o.get("conclusion") in GREEN
+                for o in workflow_runs):
+            hard.append(f"workflow run {w.get('conclusion')}: {name}")
     for r in runs:
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
@@ -95,6 +125,23 @@ def evaluate(p, runs, statuses, want_head=None):
             pending.append(f"status pending: {s['context']}")
         elif s["state"] != "success":
             hard.append(f"status {s['state']}: {s['context']}")
+    return hard, pending
+
+
+def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
+    """Return (hard, pending): two lists of blocker strings. READY when both are empty.
+    workflow_runs has no default: a caller that forgets it would skip the failed-workflow rule."""
+    hard, pending = [], []
+    sha = p["headRefOid"]
+    if p["state"] != "OPEN":
+        hard.append(f"PR state is {p['state']}")
+    if p["isDraft"]:
+        hard.append("PR is a draft")
+    if want_head and sha != want_head:
+        hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
+    check_hard, check_pending = check_blockers(runs, statuses, workflow_runs)
+    hard += check_hard
+    pending += check_pending
     rabbit_reviews = any("coderabbit" in ((n.get("author") or {}).get("login") or "")
                          for n in p["reviews"]["nodes"])
     rabbit_status = [s for s in statuses if s["context"] == "CodeRabbit"]
@@ -132,11 +179,12 @@ def main():
     deadline = time.time() + a.wait
     while True:
         try:
-            p, runs, statuses = fetch(a.repo, a.pr)
-        except (ReadError, ValueError, KeyError) as e:
+            p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
+        except (ReadError, ValueError, KeyError, TypeError) as e:
+            # TypeError: an answer of the wrong shape (e.g. "repository": null) is unreadable, never a crash.
             print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {e}")
             return 2
-        hard, pending = evaluate(p, runs, statuses, a.head)
+        hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
         if hard or not pending or time.time() >= deadline:
             break
         time.sleep(30)

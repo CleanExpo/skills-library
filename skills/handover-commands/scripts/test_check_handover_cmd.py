@@ -206,13 +206,14 @@ def test_one_table_one_place():
 
 # The one shape only this rule refuses. Dropping the rule must let it through.
 PRIMARY = {
-    "chars": ("guard_redirect_only", G + "ls /Users/phillmcgurk > /Users/phillmcgurk/out"),
+    "chars": ("semicolon_inside_path", G + "ls /Users/phillmcgurk/a;b"),
     "host_guard": ("no_guard", "ls /Users/phillmcgurk"),
     "tilde": ("tilde", G + "ls ~/x"),
     "home_prefix": ("wrong_user", G + "ls /Users/phill-mac/x"),
-    "programs": ("unlisted", G + "bash /Users/phillmcgurk/x.sh"),
+    "programs": ("unlisted", G + "bash status"),
     "flags": ("ls_dash_c", G + "ls -c /Users/phillmcgurk"),
-    "subcommands": ("filter_branch", G + 'git -C /private/tmp/repo filter-branch --tree-filter "echo X" -- --all'),
+    "words": ("abs_path_as_ref", G + "git -C /Users/phillmcgurk/r show /etc/passwd"),
+    "subcommands": ("filter_branch", G + "git -C /private/tmp/repo filter-branch main"),
 }
 
 
@@ -228,6 +229,34 @@ def test_allowed_subcommands_pass():
     for cmd in good:
         code, why = codes(G + cmd, "macbook")
         assert code == 0, (cmd, why)
+
+
+def test_positive_corpus_passes():
+    """Real handover commands must pass on their own machine (r4: the checker refused git refs)."""
+    table = json.loads(TABLE.read_text())
+    lines = [ln for ln in (HERE.parent / "references" / "good-commands.txt").read_text().splitlines()
+             if ln.strip() and not ln.startswith("#")]
+    assert len(lines) >= 10, "the corpus must hold the real commands"
+    seen = set()
+    for ln in lines:
+        machine, cmd = ln.split(" ", 1)
+        seen.add(machine)
+        full = f'[ "$(hostname -s)" = {table[machine]["hostname"]} ] && {cmd}'
+        code, why = codes(full, machine)
+        assert code == 0, (machine, cmd, why)
+    assert seen == {"macbook", "mini"}
+
+
+def test_path_by_position_not_shape():
+    ok = G + "git -C /Users/phillmcgurk/r diff origin/main..HEAD refs/heads/x"
+    assert codes(ok, "macbook")[0] == 0, codes(ok, "macbook")
+    for cmd in ("git -C /Users/phillmcgurk/r show /etc/passwd", "git -C /Users/phillmcgurk/r log ../x",
+                "git -C /Users/phillmcgurk/r log a/../b", "gh pr view /etc/passwd"):
+        assert codes(G + cmd, "macbook")[0] == 1, cmd
+    # after a bare -- the words are paths again, so they must be absolute and under this home
+    assert codes(G + "git -C /Users/phillmcgurk/r diff -- /Users/phillmcgurk/r/a.txt", "macbook")[0] == 0
+    assert codes(G + "git -C /Users/phillmcgurk/r diff -- a.txt", "macbook")[0] == 1
+    assert codes(G + "git -C /Users/phillmcgurk/r diff -- /Users/phill-mac/a.txt", "macbook")[0] == 1
 
 
 def test_every_rule_can_fail():

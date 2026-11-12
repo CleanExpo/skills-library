@@ -9,6 +9,7 @@
     "python3": "script",
     "node": "script"
   },
+  "_path_positions": {"git": "C-and-dashdash", "gh": "dashdash", "ls": "all", "cat": "all", "test": "all", "python3": "first", "node": "first"},
   "macbook": {"hostname": "Phills-MacBook-Pro", "user": "phillmcgurk", "home": "/Users/phillmcgurk", "ssh": null},
   "mini": {"hostname": "Phills-Mac-mini", "user": "phill-mac", "home": "/Users/phill-mac", "ssh": "mini"}
 }

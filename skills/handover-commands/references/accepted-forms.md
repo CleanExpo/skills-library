@@ -14,6 +14,7 @@ K1 "check trusts text shape over structure". Design change: accept one grammar, 
 - r2b nested shell word (bash -c) opaque -> first-word allow-list in machines.json, flags -c -e -x --eval --exec refused
 - r2c 8-hex digest ids could collide -> 16 hex
 - r3 allowed program had code-running subcommands (filter-branch, submodule foreach, gh api, gh alias) -> program+subcommand allow-list (_allowed_commands); residual code execution through repo config/hooks = named limit L1
+- r4 path judged by text shape (any word with a / was a path) -> real git refs like origin/main refused; fix: path-ness by position (machines.json _path_positions) + positive corpus references/good-commands.txt that must pass
 Grammar: `GUARD && STEP (&& STEP)*`. Text outside the guard is limited to letters, digits, space and `_ . / - = : , + @ % ' " ~`. A shape the grammar does not decide is refused; do not add another refusal for the next shape, widen the allow-list only with a test.
 
 Observed 11-12/11/2026. In every case the safeguard is right: use the accepted form, never reword and retry.

@@ -47,6 +47,9 @@ USERS_PATH = re.compile(r"^/Users/([^/]+)(?:/|$)")
 SKIP_PROBE = ("/dev/",)
 ALLOWED_TEXT = re.compile(r"^[A-Za-z0-9 _./=:,+@%'\"~-]*$")
 FLAG_REFUSED = {"-c", "-e", "-x", "--eval", "--exec"}
+PLAIN = re.compile(r"^[A-Za-z0-9._@:][A-Za-z0-9._@:/-]*$")
+OPTION = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9-]*(=[A-Za-z0-9._@:/-]*)?$")
+DASHDASH_MODES = ("C-and-dashdash", "dashdash", "all")
 FLAG_PREFIXES = ("--eval", "--exec", "--config", "--upload-pack", "--receive-pack")
 SCRIPT_RUNNERS = {"python3", "node"}
 
@@ -78,12 +81,35 @@ class Ctx:
         self.probe, self.this_host, self.ssh_cmd = probe, this_host, ssh_cmd
         self.tokens = [t for seg in segments for t in seg]
 
-    def pieces(self):
-        """Every `=` or `:` separated piece of every word, so PATH=/a:/b is read as two paths."""
-        return [p for tok in self.tokens for p in re.split(r"[=:]", tok)]
+    def roles(self):
+        """(path words, other words) by POSITION, as machines.json _path_positions says per program.
+        Never by what a word looks like: origin/main holds a / and is a git ref, not a path."""
+        paths, other = [], []
+        modes = load_table().get("_path_positions", {})
+        for seg in self.segments:
+            mode = modes.get(seg[0]) if seg else None
+            i, after_dd = 1, False
+            if mode == "first" and len(seg) > 1:
+                paths.append(seg[1])
+                i = 2
+            while i < len(seg):
+                w = seg[i]
+                if after_dd and mode in DASHDASH_MODES:
+                    paths.append(w)
+                elif w == "--":
+                    after_dd = True
+                elif mode == "C-and-dashdash" and w == "-C" and i + 1 < len(seg):
+                    paths.append(seg[i + 1])
+                    i += 1
+                elif mode == "all" and not w.startswith("-"):
+                    paths.append(w)
+                else:
+                    other.append(w)
+                i += 1
+        return paths, other
 
     def paths(self):
-        return [p for p in self.pieces() if p.startswith("/") and len(p) > 1 and not p.startswith(SKIP_PROBE)]
+        return [p for p in self.roles()[0] if p.startswith("/") and len(p) > 1 and not p.startswith(SKIP_PROBE)]
 
 
 def rule_chars(ctx):
@@ -117,8 +143,8 @@ def rule_tilde(ctx):
 
 def rule_home_prefix(ctx):
     out = []
-    for p in ctx.pieces():
-        if "/" in p and not p.startswith("/") and "~" not in p:
+    for p in ctx.roles()[0]:
+        if not p.startswith("/") and "~" not in p:
             out.append(("REFUSED", f"'{p}' is a relative path. Write the full absolute path from /."))
     for p in ctx.paths():
         if ".." in p.split("/"):
@@ -140,6 +166,17 @@ def rule_programs(ctx):
         elif seg[0] not in allowed:
             out.append(("REFUSED", f"'{seg[0]}' is not an allowed first word. Allowed: {', '.join(allowed)}. "
                                    "Run scripts through python3 or node with a script path; no shell or launcher."))
+    return out
+
+
+def rule_words(ctx):
+    """Every word outside a path position must be an option or a plain token (ref, name, number)."""
+    out = []
+    for w in ctx.roles()[1]:
+        if OPTION.match(w) or (PLAIN.match(w) and ".." not in w.split("/")):
+            continue
+        out.append(("REFUSED", f"'{w}' is not a plain word. Outside a path position use only letters, "
+                               "digits and . _ - / @ : with no .. part; a path goes after -C or after --."))
     return out
 
 
@@ -226,7 +263,7 @@ def rule_exists(ctx):
 
 RULES = (("chars", rule_chars), ("host_guard", rule_host_guard), ("tilde", rule_tilde),
          ("home_prefix", rule_home_prefix), ("programs", rule_programs),
-         ("subcommands", rule_subcommands), ("flags", rule_flags),
+         ("subcommands", rule_subcommands), ("words", rule_words), ("flags", rule_flags),
          ("exists", rule_exists))
 
 

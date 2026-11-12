@@ -17,6 +17,8 @@ head_sha: {40-char head}
 implementation_agent: {claude|codex — the --primary-agent `issue` will be run with}
 Scope: {full review | drain-verification of findings <ids> | rebind after rebase/merge}
 Budget: ~{N} tool calls.
+Review the touch map and the whole defect class first: grep for any reader or writer of the
+changed data the brief's list misses, and name every way this kind of change can go wrong.
 
 REPORT CONTRACT — non-negotiable field names:
 Write `reviewer-report.json` in your cwd EARLY, then revise. Schema and exact field

@@ -7,6 +7,14 @@ description: Produce the repair as a diff plus a regression test, never applied 
 
 **The output is a proposal, not a change.** A diff and a test, both reviewable, neither applied. Application happens after `adversarial-review` passes and `verify` runs — not here.
 
+## Phase 0 — Touch map first
+
+When the fix changes shared data or a shared rule, build the touch map before any test or diff
+(`map-first` skill): every reader and writer of the affected data, each row decided convert /
+leave (reason) / not-a-reader. Each convert row gets a test in Phase 1; the map travels with the
+proposal to `adversarial-review`. A fix touching one private function with no other reader says so
+in one line instead.
+
 ## Phase 1 — Regression test first
 
 Write the test before the fix, and only if a **correct seam** exists.
@@ -60,6 +68,7 @@ The rules do not overlap. **A denied action was never attempted; a failed repair
 
 ## Completion
 
+- [ ] Touch map built and every row decided, or "no other reader" stated (Phase 0)
 - [ ] Regression test written, **run, and observed failing** (output pasted)
 - [ ] Diff produced, smallest sufficient, every line traced to the cause
 - [ ] Nothing applied — this is a proposal

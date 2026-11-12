@@ -1,6 +1,6 @@
 ---
 type: skill-index
-updated: 2026-11-06
+updated: 2026-11-12
 ---
 
 # Skills Index — Pure-Doc Router
@@ -18,6 +18,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | tidy report shows LOST / STALLED · "why was this worktree / process / temp file removed" · the 2-hourly tidy schedule | `estate-tidy` |
 | factual reports, inspection scopes, training, research · "verify this report" / source authentication before publishing | `trd-truth-research-deliver` |
 | "add a check" / "write a test for" / "gate this" / "guard against" — before the control exists | `control-design` |
+| "touch map" / "who reads this table" / "every reader and writer" — before changing shared data or a shared rule · a second failed review | `map-first` |
 | "already failing" / "pre-existing" / "skipped" — reading a verdict you did not write · "nothing found" / "scanned clean" / "no matches" — what did the check look at | `control-readout` · `control-scope` |
 | "add it to the fixture" / "paste the token" / "so it still boots" — anything that names a credential | `credential-custody` |
 | names an external service, API, MCP connector or credential · "which credential" / "where does the key live" | `library` |

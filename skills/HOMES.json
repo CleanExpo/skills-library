@@ -160,6 +160,7 @@
     "mac-mini-external-storage": "library",
     "maintenance-manager": "pi-dev-ops",
     "make-interfaces-feel-better": "machine-local",
+    "map-first": "library",
     "margot-align": "library",
     "margot-bridge": "pi-dev-ops",
     "margot-routing": "pi-dev-ops",

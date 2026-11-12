@@ -111,12 +111,15 @@ The failure this prevents is specific and seductive: you enumerate ten gaps, not
 
 ## Phase 1 — Assemble the input set
 
-The reviewer receives **exactly these four things** and nothing else:
+The reviewer receives **exactly these five things** and nothing else:
 
 1. **The spec** — the originating issue, requirement, or stated intent
 2. **The failing loop** — the command from `prove-the-failure` and its red output
 3. **The diff** — the proposed change
 4. **The test** — the regression test and its observed failure
+5. **The touch map** — from `propose-fix` Phase 0 (`map-first`): every reader and writer of the
+   affected data with its decision, or the one-line "no other reader" statement. A missing map
+   is a FAIL on the spec axis, not a gap to work around.
 
 **Do not include:** the diagnosis narrative, the ranked hypotheses, the rejected approaches, the attempt number, or any statement of how confident the builder is. Those are exactly the contaminants.
 
@@ -130,7 +133,7 @@ Send one message with two `Agent` calls. They do not see each other's output.
 > Review this diff against the repository's documented coding standards, then against the baseline smells. Cite the source for each documented violation and quote the hunk for each smell. Distinguish hard violations from judgement calls. Skip anything tooling already enforces. Under 400 words.
 
 **Spec sub-agent brief:**
-> Review this diff against the spec and the failing loop. Report: (a) requirements missing or incomplete; (b) behaviour introduced that was not asked for; (c) requirements implemented incorrectly; (d) whether the test would actually catch the failure the loop demonstrates, or merely passes alongside it. Quote the spec for each. Under 400 words.
+> Review this diff against the spec and the failing loop. Report: (a) requirements missing or incomplete; (b) behaviour introduced that was not asked for; (c) requirements implemented incorrectly; (d) whether the test would actually catch the failure the loop demonstrates, or merely passes alongside it; (e) the touch map and the whole defect class: grep for any reader or writer of the affected data the map misses, and name every way this kind of change can go wrong, not only the lines in the diff. Quote the spec for each. Under 450 words.
 
 Item (d) is the one that catches the expensive mistake: a test that passes for the wrong reason and locks in a fix that does not work.
 
@@ -154,7 +157,7 @@ A FAIL consumes an attempt from `propose-fix`'s bound of three.
 ## Completion
 
 - [ ] Reviewer model named, and confirmed different from the builder's
-- [ ] Input set limited to the four items — confirmed, not assumed
+- [ ] Input set limited to the five items, touch map included — confirmed, not assumed
 - [ ] Both sub-agents returned, or the missing one is recorded as a gap
 - [ ] Findings presented per-axis, unmerged
 - [ ] Explicit verdict recorded

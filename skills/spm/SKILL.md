@@ -137,7 +137,9 @@ the defaults, and read his newest pick back before building on any of them.
     `/goal` names only criteria the locked contract actually contains.
 11. **Assign the crew** (§3 below) in §17, then emit the `/goal` (`references/goal-template.md`) and
     the handoff seed (§18).
-12. **Hand to the build.** At APPROVE BUILD with the engineering gate passing, continue into `/goal`
+12. **Hand to the build.** A change to shared data or a shared rule hands over only with its
+    touch map (`map-first`) beside the spec, every reader and writer decided; the builder's first
+    review brief carries it. At APPROVE BUILD with the engineering gate passing, continue into `/goal`
     only when the request already authorises implementation ("build", "fix", "ship it"). A plan-only
     request ("plan this", "spec it") stops at the spec and offers the build. At APPROVE EXPERIMENT, build
     only the named local experiment. Protected actions are queued for Phill in **one batch** (or a signed

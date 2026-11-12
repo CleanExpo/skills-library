@@ -470,6 +470,154 @@ class PruneExpiry(unittest.TestCase):
         self.assertEqual(len(self.R.report["worktrees"]["held"]), 1)
 
 
+class NarrowMergedRule(unittest.TestCase):
+    """Phill, 12/11/2026, on the tidy removal rule: "yes, use the narrow rule only". A worktree whose
+    head is not on any remote branch (its branch was squash-merged and deleted) counts as finished
+    only when GitHub shows a MERGED pull request whose head commit equals the worktree's head.
+    Merged at another head, open, closed unmerged or GitHub unreachable: kept. Every earlier safety
+    check still keeps it. Nothing wider (age, merged under another head, ignored files)."""
+
+    HEAD = "a" * 40
+
+    # ---- the lookup: GitHub's answer, read strictly
+    def lookup(self, gh_rc, gh_out, url="https://github.com/Owner/Repo.git"):
+        calls = []
+
+        def fake_run(cmd, cwd=None, timeout=120, user=None, env=None, inp=None):
+            calls.append(list(cmd))
+            if cmd[0] == "git":
+                return 0, url
+            return gh_rc, gh_out
+
+        R = types.SimpleNamespace(agent=None)
+        with unittest.mock.patch.object(et, "run", fake_run):
+            got = et.merged_pr_at_head(R, "/r", self.HEAD)
+        return got, calls
+
+    @staticmethod
+    def pulls(*prs):
+        import json
+        return json.dumps([{"number": n, "state": st, "merged_at": m, "head": {"sha": sha}} for n, st, m, sha in prs])
+
+    def test_merged_at_the_same_head_is_merged(self):
+        got, calls = self.lookup(0, self.pulls((7, "closed", "2026-11-01T00:00:00Z", self.HEAD)))
+        self.assertIs(got, True)
+        self.assertIn("repos/Owner/Repo/commits/%s/pulls" % self.HEAD, " ".join(calls[-1]))
+
+    def test_merged_at_a_different_head_is_not(self):
+        got, _ = self.lookup(0, self.pulls((7, "closed", "2026-11-01T00:00:00Z", "b" * 40)))
+        self.assertIs(got, False)
+
+    def test_open_pull_request_is_not(self):
+        got, _ = self.lookup(0, self.pulls((7, "open", None, self.HEAD)))
+        self.assertIs(got, False)
+
+    def test_closed_unmerged_pull_request_is_not(self):
+        got, _ = self.lookup(0, self.pulls((7, "closed", None, self.HEAD)))
+        self.assertIs(got, False)
+
+    def test_no_pull_request_is_not(self):
+        got, _ = self.lookup(0, "[]")
+        self.assertIs(got, False)
+
+    def test_github_unreachable_is_unknown_never_merged(self):
+        for rc, out in ((1, "error connecting to api.github.com"), (124, "timeout after 60s"),
+                        (1, '{"message": "No commit found for SHA"}'), (0, "not json"),
+                        (0, '{"message": "Bad credentials"}'), (0, '[{"merged_at": "x"}]')):
+            got, _ = self.lookup(rc, out)
+            self.assertIsNone(got, "rc=%s out=%r must read as unknown" % (rc, out))
+
+    def test_not_a_github_remote_is_unknown(self):
+        got, calls = self.lookup(0, self.pulls((7, "closed", "2026-11-01T00:00:00Z", self.HEAD)),
+                                 url="/srv/git/repo.git")
+        self.assertIsNone(got)
+        self.assertFalse(any(c[0] == "gh" for c in calls), "GitHub asked about a non-GitHub remote")
+
+    # ---- the decision: only after every other safety check
+    BASE = {"fetch_ok": True, "recent_h": 48, "ancestor_main": False, "contained_remote": False}
+
+    def test_decision_removes_only_on_true(self):
+        ok, reason = et.decide_worktree(dict(self.BASE, pr_merged_head=True))
+        self.assertTrue(ok)
+        self.assertIn("merged pull request", reason)
+        for v in (False, None, "1", 1):
+            self.assertFalse(et.decide_worktree(dict(self.BASE, pr_merged_head=v))[0], repr(v))
+        self.assertFalse(et.decide_worktree(dict(self.BASE))[0])
+
+    def test_every_safety_check_still_keeps_it(self):
+        for k, v in (("fetch_ok", False), ("locked", True), ("managed", "lives in a protected folder"),
+                     ("in_ledger", True), ("dirty", "1 changed"), ("unsafe_ignored", [".env"]),
+                     ("cwd_busy", True), ("recent_h", 2)):
+            self.assertFalse(et.decide_worktree(dict(self.BASE, pr_merged_head=True, **{k: v}))[0], k)
+
+    # ---- the pass: a real worktree in a throwaway repo, GitHub's answer faked
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(str(self.tmp), ignore_errors=True)
+
+    def build(self):
+        g = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        bare = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+        repo = self.tmp / "repo"
+        subprocess.run(["git", "clone", "-q", str(bare), str(repo)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo)] + g + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "HEAD:main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "set-head", "origin", "main"], check=True)
+        wt = self.tmp / "wt"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "feat", str(wt)], check=True)
+        subprocess.run(["git", "-C", str(wt)] + g + ["commit", "-q", "--allow-empty", "-m", "work"], check=True)
+        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        admin = repo / ".git" / "worktrees" / "wt"
+        for f in list(admin.iterdir()) + [admin, wt]:
+            aged(f, 48)
+        return repo, wt, head
+
+    def run_pass(self, answer, dry=True, dirty=False):
+        repo, wt, head = self.build()
+        if dirty:
+            (wt / "notes.txt").write_text("local work")
+        asked = []
+
+        def fake_lookup(R, r, h):
+            asked.append(h)
+            return answer
+
+        R = types.SimpleNamespace(dry=dry, agent=None, home=str(self.tmp), log=lambda *a: None,
+                                  err=lambda *a: None,
+                                  report={"worktrees": {"removed": [], "kept": [], "pruned": [], "held": []}})
+        with unittest.mock.patch.object(et, "repo_checkouts", lambda R: {"r": [repo]}), \
+                unittest.mock.patch.object(et, "process_cwds", lambda R: []), \
+                unittest.mock.patch.object(et, "merged_pr_at_head", fake_lookup):
+            et.worktrees_step(R, "")
+        return R.report["worktrees"], wt, head, asked
+
+    def test_pass_removes_a_worktree_merged_at_its_head(self):
+        rep, wt, head, asked = self.run_pass(True)
+        self.assertEqual([e["path"] for e in rep["removed"]], [str(wt)], rep)
+        self.assertEqual(asked, [head], "GitHub must be asked about the worktree's exact head")
+
+    def test_pass_removes_it_for_real_when_not_dry(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False)
+        self.assertEqual(len(rep["removed"]), 1, rep)
+        self.assertFalse(wt.exists(), "a worktree merged at its exact head should be removed")
+
+    def test_pass_keeps_it_when_github_says_no_or_cannot_say(self):
+        for answer in (False, None):
+            rep, wt, _, _ = self.run_pass(answer, dry=False)
+            self.assertEqual(rep["removed"], [], answer)
+            self.assertTrue(wt.exists(), answer)
+            self.assertIn("not on any remote branch", rep["kept"][0]["reason"])
+
+    def test_pass_keeps_a_dirty_worktree_even_when_merged(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, dirty=True)
+        self.assertEqual(rep["removed"], [])
+        self.assertTrue((wt / "notes.txt").exists())
+
+
 class InFileSelftest(unittest.TestCase):
     def test_selftest_passes(self):
         r = subprocess.run([sys.executable, str(HERE / "estate_tidy.py"), "--selftest"],

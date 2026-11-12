@@ -336,6 +336,67 @@ class PruneExpiry(unittest.TestCase):
             et.prune_worktrees(self.R, self.repo)
         self.assertTrue(self.admin.is_dir(), "record pruned when the worktree list could not be read")
 
+    def vanish_at_prune(self):
+        real = et.git
+
+        def fake(R, repo, *a, **kw):
+            if "prune" in a and self.wt.is_dir():
+                os.rename(str(self.wt), str(self.tmp / "wt-moved"))  # folder moves mid-pass
+            return real(R, repo, *a, **kw)
+        return fake
+
+    def test_folder_vanishing_during_the_pass_keeps_its_record(self):
+        # Codex review of 1e85e2e1: a folder present at the safety listing and gone by the
+        # prune itself lost its record. Every record must stay locked through the prune.
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        self.age_admin()
+        with unittest.mock.patch.object(et, "git", self.vanish_at_prune()):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned when its folder moved during the pass")
+        self.assertEqual(self.errors, [])
+
+    def test_gate_refuses_when_a_hold_did_not_land(self):
+        # The gate must read the real lock state, not trust a lock command's exit code.
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        self.age_admin()
+        vanish = self.vanish_at_prune()
+
+        def fake(R, repo, *a, **kw):
+            if "lock" in a and any(str(x).startswith(et.PASS_LOCK) for x in a):
+                return 0, ""  # reports success, writes nothing
+            return vanish(R, repo, *a, **kw)
+        with unittest.mock.patch.object(et, "git", fake):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "prune ran over a record whose hold never landed")
+
+    def test_present_worktree_does_not_block_cleanup(self):
+        g = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(g + ["worktree", "add", "-q", str(self.tmp / "wt2")], check=True)
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        et.prune_worktrees(self.R, self.repo, now=time.time() + 25 * 3600)
+        self.assertFalse(self.admin.is_dir(), "a present worktree stopped the cleanup of a day-old record")
+        self.assertTrue((self.repo / ".git" / "worktrees" / "wt2").is_dir())
+        self.assertFalse((self.repo / ".git" / "worktrees" / "wt2" / "locked").exists())
+        self.assertEqual(self.errors, [])
+
+    def test_present_worktree_is_left_unlocked(self):
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir())
+        self.assertFalse((self.admin / "locked").exists(), "pass hold left on a present worktree")
+        self.assertEqual(self.errors, [])
+
+    def test_leftover_pass_hold_on_missing_folder_becomes_a_dated_hold(self):
+        reason = et.PASS_LOCK + "2026-01-01T00:00:00Z"
+        g = ["git", "-C", str(self.repo), "worktree", "lock", "--reason", reason, str(self.wt)]
+        subprocess.run(g, check=True)
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned after a stopped run left its pass hold")
+        self.assertTrue((self.admin / "locked").read_text().startswith(et.MISSING_LOCK))
+
     def test_dry_run_writes_no_lock(self):
         self.R.dry = True
         et.prune_worktrees(self.R, self.repo)

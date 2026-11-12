@@ -912,11 +912,12 @@ def decide_worktree(facts):
 
 PRUNE_EXPIRE = "24.hours.ago"
 MISSING_LOCK = "estate-tidy: folder missing since "
+PASS_LOCK = "estate-tidy: held during prune "
 MISSING_GRACE_H = 24
 
 
 def missing_since(reason):
-    """Epoch seconds from a lock reason this tidy wrote, or None for any other lock (or none)."""
+    """Epoch seconds from a missing-folder lock this tidy wrote, or None for any other lock (or none)."""
     if not isinstance(reason, str) or not reason.startswith(MISSING_LOCK):
         return None
     try:
@@ -926,30 +927,37 @@ def missing_since(reason):
     return stamp.replace(tzinfo=dt.timezone.utc).timestamp()
 
 
+def utc_stamp(now):
+    # rounded UP to the second: a stamp rounded down would end the 24 h hold up to 1 s early
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(-(-now // 1))))
+
+
 def hold_action(wt, gone, now):
-    """Pure decision for one worktree record: (git worktree args, note) or None.
-    Locks written by anyone else are never touched."""
-    locked = wt.get("locked")
+    """Pure decision for one worktree record before the prune: (list of git worktree arg lists,
+    note) or None. Every record is left locked unless it is released after 24 h missing, so the
+    prune can only ever remove a released record. Locks written by anyone else are never touched."""
+    path, locked = wt["worktree"], wt.get("locked")
+    hold = ["lock", "--reason", MISSING_LOCK + utc_stamp(now), path]
+    if not locked:
+        if gone:
+            return [hold], "folder missing; record held for 24 h"
+        return [["lock", "--reason", PASS_LOCK + utc_stamp(now), path]], None
+    if isinstance(locked, str) and locked.startswith(PASS_LOCK):
+        # left by a run that stopped before releasing it; date the missing hold from now
+        return ([["unlock", path], hold], "folder missing; record held for 24 h") if gone else None
     since = missing_since(locked)
-    if gone and not locked:
-        # rounded UP to the second: a stamp rounded down would end the 24 h hold up to 1 s early
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(-(-now // 1))))
-        return ["lock", "--reason", MISSING_LOCK + stamp, wt["worktree"]], "folder missing; record held for 24 h"
-    if since is None:
-        return None
-    if not gone:
-        return ["unlock", wt["worktree"]], "folder is back; hold lifted"
-    if now - since >= MISSING_GRACE_H * HOUR:
-        return ["unlock", wt["worktree"]], "folder gone over 24 h; released to the prune"
+    if since is not None and gone and now - since >= MISSING_GRACE_H * HOUR:
+        return [["unlock", path]], "folder gone over 24 h; released to the prune"
     return None
 
 
-def hold_missing_worktrees(R, repo, now=None):
+def hold_worktrees(R, repo, now=None):
     """Git's --expire judges a record by the age of its admin files, not by how long the folder
-    has been gone, so an old worktree whose folder vanished a minute ago is pruned at once. The
-    first pass that sees a folder missing locks the record with a dated reason (git never prunes
-    a locked worktree); the lock is lifted when the folder is back or after 24 h missing.
-    Returns the paths released to the prune this pass, or None if any git step failed."""
+    has been gone, and the prune removes every unlocked record whose folder is missing at that
+    instant. So before the prune every record is locked (git never prunes a locked worktree):
+    a missing folder gets a dated hold, a present one a hold for this pass only. A missing-folder
+    hold is lifted after 24 h, which releases that record, and only that record, to the prune.
+    Returns the released paths, or None if any git step failed."""
     now = time.time() if now is None else now
     wts = listed_worktrees(R, repo)
     if wts is None:
@@ -957,21 +965,27 @@ def hold_missing_worktrees(R, repo, now=None):
     released, ok = set(), True
     for wt in wts[1:]:
         path = wt.get("worktree")
-        gone = bool(path) and not os.path.isdir(path)
-        act = hold_action(wt, gone, now) if path else None
+        act = hold_action(wt, not os.path.isdir(path), now) if path else None
         if act is None:
             continue
-        args, note = act
-        if not R.dry:
-            rc, o = git(R, repo, "worktree", *args)
-            if rc != 0:
-                R.err("worktree %s %s" % (args[0], path), o[:200])
-                ok = False
-                continue
-        if args[0] == "unlock" and gone:
+        steps, note = act
+        if not R.dry and not run_worktree_steps(R, repo, steps, path):
+            ok = False
+            continue
+        if steps == [["unlock", path]]:
             released.add(path)
-        R.report["worktrees"].setdefault("held", []).append({"repo": str(repo), "path": path, "detail": note})
+        if note:
+            R.report["worktrees"].setdefault("held", []).append({"repo": str(repo), "path": path, "detail": note})
     return released if ok else None
+
+
+def run_worktree_steps(R, repo, steps, path):
+    for args in steps:
+        rc, o = git(R, repo, "worktree", *args)
+        if rc != 0:
+            R.err("worktree %s %s" % (args[0], path), o[:200])
+            return False
+    return True
 
 
 def listed_worktrees(R, repo):
@@ -984,31 +998,50 @@ def listed_worktrees(R, repo):
 
 
 def prune_is_safe(R, repo, released):
-    """Fail closed. The prune deletes every unlocked record whose folder is missing, so it may run
-    only when a fresh listing shows each such record was released by this pass after 24 h missing.
-    Any failure to hold, or to list, means no prune this pass."""
+    """Fail closed. The prune may run only when a fresh listing shows every record locked or
+    released by this pass after 24 h missing. A folder that vanishes between this listing and the
+    prune then still has a locked record. Any failure to hold, or to list, means no prune."""
     if released is None:
         return False
     wts = listed_worktrees(R, repo)
     if wts is None:
         return False
-    return all(wt.get("locked") or wt.get("worktree") in released
-               for wt in wts[1:] if wt.get("worktree") and not os.path.isdir(wt["worktree"]))
+    return all(wt.get("locked") or wt.get("worktree") in released for wt in wts[1:] if wt.get("worktree"))
+
+
+def release_pass_holds(R, repo):
+    """After the prune: lift this tidy's holds on every record whose folder is present. A record
+    whose folder went missing during the pass stays locked and gets a dated hold next pass."""
+    wts = listed_worktrees(R, repo)
+    for wt in (wts or [])[1:]:
+        path, locked = wt.get("worktree"), wt.get("locked")
+        ours = isinstance(locked, str) and (locked.startswith(PASS_LOCK) or missing_since(locked) is not None)
+        if not path or not ours or not os.path.isdir(path):
+            continue
+        if run_worktree_steps(R, repo, [["unlock", path]], path) and not locked.startswith(PASS_LOCK):
+            R.report["worktrees"].setdefault("held", []).append(
+                {"repo": str(repo), "path": path, "detail": "folder is back; hold lifted"})
 
 
 def prune_worktrees(R, repo, now=None):
     """Drop records of worktrees whose folder has been gone for over a day. A plain prune drops
     them at once, which on 12/11/2026 lost 19 records while their folders were being moved to
-    another drive. Locked worktrees are never pruned by git."""
-    released = hold_missing_worktrees(R, repo, now)
-    if not prune_is_safe(R, repo, released):
-        R.report["worktrees"]["pruned"].append(
-            {"repo": str(repo), "detail": "prune skipped: a missing worktree's record is not held"})
+    another drive."""
+    if R.dry:
+        hold_worktrees(R, repo, now)
+        R.report["worktrees"]["pruned"].append({"repo": str(repo), "detail": "dry run: prune not run"})
         return
-    args = ["worktree", "prune", "-v", "--expire", PRUNE_EXPIRE] + (["--dry-run"] if R.dry else [])
-    rc, o = git(R, repo, *args)
-    if o.strip():
-        R.report["worktrees"]["pruned"].append({"repo": str(repo), "detail": o.strip()[:300]})
+    try:
+        released = hold_worktrees(R, repo, now)
+        if not prune_is_safe(R, repo, released):
+            R.report["worktrees"]["pruned"].append(
+                {"repo": str(repo), "detail": "prune skipped: a worktree record is not held"})
+            return
+        rc, o = git(R, repo, "worktree", "prune", "-v", "--expire", PRUNE_EXPIRE)
+        if o.strip():
+            R.report["worktrees"]["pruned"].append({"repo": str(repo), "detail": o.strip()[:300]})
+    finally:
+        release_pass_holds(R, repo)
 
 
 def worktrees_step(R, ledger_text):

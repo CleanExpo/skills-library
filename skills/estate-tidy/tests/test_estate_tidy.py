@@ -489,6 +489,100 @@ class MainCopyCatchUp(MainCopyBase):
         self.assertEqual(jobs.read_text(), body)
 
 
+class MainCopyStandalone(MainCopyBase):
+    """--main-copies-only: this step alone, in minutes, without the full pass's lock, pause flag or ledger."""
+
+    def kw(self, **extra):
+        kw = dict(code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"), jobs=None,
+                  jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True), known={})
+        kw.update(extra)
+        return kw
+
+    def only(self, *argv, **extra):
+        a = et.build_parser().parse_args(["--machine", "mini", "--main-copies-only"] + list(argv))
+        R = et.Run(a)
+        return et.main_copies_only(R, a, **self.kw(**extra)), R
+
+    def hold(self, name):
+        import fcntl
+        state = self.tmp / "state"
+        state.mkdir(exist_ok=True)
+        f = open(str(state / name), "w")
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+
+    def test_runs_only_this_step(self):
+        rc, R = self.only("--main-copies", "on")
+        self.assertEqual(rc, 0, R.report["errors"])
+        self.assertEqual(self.head(), self.remote_head)
+        state = self.tmp / "state"
+        self.assertEqual(sorted(p.name for p in state.iterdir()),
+                         ["main-copies-mini.json", "main-copies.lock", "main-copies.log"])
+        import json
+        rep = json.loads((state / "main-copies-mini.json").read_text())
+        self.assertEqual([r["state"] for r in rep["main_copies"]["copies"]], ["fast-forwarded"])
+        self.assertIn("minutes", rep)
+
+    def test_global_dry_run_only_reports(self):
+        rc, R = self.only("--main-copies", "on", "--dry-run")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.head(), self.start_head)
+        self.assertTrue((self.tmp / "state" / "main-copies-mini-dryrun.json").exists())
+        self.assertEqual(R.report["main_copies"]["copies"][0]["state"], "would fast-forward")
+
+    def test_off_unless_switched(self):
+        rc, R = self.only()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.head(), self.start_head)
+        self.assertEqual(R.report["main_copies"]["mode"], "off")
+
+    def test_held_tidy_lock_does_not_block_it(self):
+        self.hold("lock")                      # a full pass that has been running for hours
+        rc, R = self.only("--main-copies", "dry")
+        self.assertEqual(rc, 0)
+        self.assertEqual(R.report["main_copies"]["copies"][0]["state"], "would fast-forward")
+
+    def test_second_catch_up_changes_nothing(self):
+        self.hold("main-copies.lock")
+        rc, R = self.only("--main-copies", "on")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.head(), self.start_head)
+        self.assertIn("another main-copy catch-up is running", R.report["main_copies"]["note"])
+
+    def test_full_pass_step_shares_the_lock(self):
+        self.hold("main-copies.lock")
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        et.mains_step(R, "on", **self.kw())
+        self.assertEqual(self.head(), self.start_head)
+        self.assertIn("another main-copy catch-up is running", R.report["main_copies"]["note"])
+
+    def test_time_budget_reports_unchecked_copies(self):
+        self.g(self.copy, "pull", "-q", "--ff-only")     # level: still must not read as level when unchecked
+        level = self.head()
+        rc, R = self.only("--main-copies", "on", budget_s=0)
+        row = R.report["main_copies"]["copies"][0]
+        self.assertEqual((row["state"], row["reason"]), ("reported", "time budget used"), row)
+        self.assertIsNone(row["behind"])
+        self.assertEqual(self.head(), level)
+
+    def test_main_wiring(self):
+        # main() cannot run here without the real Mini paths, so its two wiring rules are pinned in its source:
+        # the standalone run returns before the full pass's lock, and the full pass goes through the shared lock.
+        import inspect
+        src = inspect.getsource(et.main)
+        self.assertLess(src.index("return main_copies_only(R, a)"), src.index("acquire_lock(R)"))
+        self.assertIn("mains_step(R, a.main_copies", src)
+        self.assertNotIn("main_copies_step(", src)
+
+    def test_budget_flag_default_is_minutes(self):
+        self.assertEqual(et.build_parser().parse_args([]).main_copies_budget, 15)
+
+    def test_rows_carry_seconds(self):
+        row, _R = self.step(mode="dry")
+        self.assertIsInstance(row["seconds"], float)
+
+
 class MainCopyMode(unittest.TestCase):
     def test_off_unless_switched(self):
         with tempfile.TemporaryDirectory() as d:

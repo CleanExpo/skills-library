@@ -1304,9 +1304,10 @@ def main_copy_board(R, line, jobs, jobs_lib):
 
 
 def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, jobs=JOBS_MINI, jobs_lib=JOBS_LOCK_LIB,
-                     cwd_scan=None, known=None):
+                     cwd_scan=None, known=None, budget_s=None):
     """Bring each main copy up to GitHub's default branch when provably safe; otherwise change nothing and
-    record why. mode off|dry|on; the global --dry-run makes 'on' act as 'dry'. Mini only."""
+    record why. mode off|dry|on; the global --dry-run makes 'on' act as 'dry'. Mini only. Once budget_s
+    seconds have passed, the remaining copies are not checked and are reported 'time budget used'."""
     out = R.report.setdefault("main_copies", {})
     out.update({"mode": mode, "copies": []})
     if mode not in ("dry", "on"):
@@ -1323,7 +1324,15 @@ def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, j
     out["live_scan"] = "proven" if proven else "UNPROVEN: the scan did not see this pass's own cwd"
     live_paths = [str(R.home / ".claude")]
     rows = []
+    t_start = time.time()
     for path, problem_here, name in main_copy_paths(R, code_root, known):
+        t_copy = time.time()
+        if budget_s is not None and t_copy - t_start >= budget_s:
+            rows.append({"path": path, "name": name, "branch": None, "default": None, "head": None, "remote": None,
+                         "behind": None, "ahead": None, "reason": "time budget used", "reasons": ["time budget used"],
+                         "state": "reported", "seconds": 0.0,
+                         "detail": "not checked: the %d s budget was used before this copy" % budget_s})
+            continue
         f = {"path": path, "unreadable": problem_here, "detail": problem_here} if problem_here else main_copy_facts(R, path)
         f["stop"] = stop
         f["carve"] = problem or main_copy_carve_hit(path, carves, R.home)
@@ -1353,6 +1362,7 @@ def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, j
                            detail=o.strip()[-200:])
                 if git(R, path, "rev-parse", "HEAD", timeout=30)[1].strip() != f["head"]:
                     R.err("main copies", "%s: HEAD moved but is not the fetched sha" % path)
+        row["seconds"] = round(time.time() - t_copy, 1)
         rows.append(row)
     summary = main_copy_summary(rows, mode, acting)
     out.update(copies=rows, summary=summary)
@@ -1360,6 +1370,65 @@ def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, j
     if acting and jobs:
         main_copy_board(R, summary, jobs, jobs_lib)
     return rows
+
+
+def main_copies_lock(R):
+    """The catch-up's own lock, shared by the full pass's step and --main-copies-only, so two never act on the
+    same copy at once. Separate from the full pass's lock, so a long full pass does not block the catch-up."""
+    f = open(str(R.state / "main-copies.lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def mains_step(R, flag, **step_kw):
+    """Resolve the mode, take the catch-up lock, run the step. Used by the full pass and the standalone run."""
+    mode, source = resolve_main_mode(flag, R.state)
+    out = R.report.setdefault("main_copies", {})
+    out["mode_source"] = source
+    lockf = main_copies_lock(R) if mode in ("dry", "on") else None
+    if mode in ("dry", "on") and lockf is None:
+        out.update(mode=mode, copies=[], note="another main-copy catch-up is running; nothing checked or changed")
+        R.log("main copies: " + out["note"])
+        return []
+    try:
+        return main_copies_step(R, mode, **step_kw)
+    finally:
+        if lockf:
+            lockf.close()
+
+
+def main_copies_only(R, a, **step_kw):
+    """--main-copies-only: run step 3b alone, with no full-pass lock, pause flag, ledger or other step, and
+    write its own report. A time budget keeps it to minutes even when a fetch hangs."""
+    step_kw.setdefault("budget_s", max(0, a.main_copies_budget) * 60)
+
+    def write():
+        R.report["finished"] = ts_local()
+        R.report["minutes"] = round((time.time() - R.t0) / 60, 1)
+        name = "main-copies-%s%s.json" % (R.machine, "-dryrun" if R.dry else "")
+        (R.state / name).write_text(json.dumps(R.report, indent=2, ensure_ascii=False))
+        with open(str(R.state / "main-copies.log"), "a") as f:
+            f.write("\n".join(R.log_lines) + "\n")
+
+    def on_signal(sig, _frm):
+        R.err("signal", "received %d; stopping the catch-up" % sig)
+        write()
+        sys.exit(1)
+
+    for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sg, on_signal)
+    R.report["schema"] = "estate-tidy-main-copies/1"
+    try:
+        mains_step(R, a.main_copies, **step_kw)
+    except Exception as e:  # noqa: BLE001 - the report must still be written
+        R.err("main copies", "%s: %s" % (type(e).__name__, e))
+    write()
+    R.log("main copies only: done in %s min" % R.report["minutes"])
+    return 0 if not R.report["errors"] else 2
 
 
 # --------------------------------------------------------------------------- orphan processes
@@ -1933,6 +2002,10 @@ def build_parser():
     ap.add_argument("--main-copies", choices=list(MAIN_MODES), default=None,
                     help="Mini: fast-forward main copies to GitHub's default branch when provably safe. "
                          "Default: the word in <state>/%s, else off" % MAIN_MODE_FILE)
+    ap.add_argument("--main-copies-only", action="store_true",
+                    help="run only the main-copy catch-up (own lock and report; no other step, pause flag or ledger)")
+    ap.add_argument("--main-copies-budget", type=int, default=15,
+                    help="minutes; copies not reached by then are reported 'time budget used', never touched")
     ap.add_argument("--relay", action="store_true", help="Mini: pull PC report, push ledger, raise alerts")
     ap.add_argument("--ledger-only", action="store_true", help="snapshot and check the ledger, nothing else")
     ap.add_argument("--selftest", action="store_true")
@@ -1946,6 +2019,8 @@ def main(argv=None):
     R = Run(a)
     if a.relay:
         return relay(R)
+    if a.main_copies_only:
+        return main_copies_only(R, a)
     lockf = acquire_lock(R)
     skip = set(x for x in a.skip.split(",") if x)
     settle = None
@@ -1958,9 +2033,7 @@ def main(argv=None):
         sys.exit(1)
 
     def mains():
-        mode, source = resolve_main_mode(a.main_copies, R.state)
-        R.report["main_copies"] = {"mode_source": source}
-        main_copies_step(R, mode)
+        mains_step(R, a.main_copies, budget_s=max(0, a.main_copies_budget) * 60)
 
     for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sg, on_signal)

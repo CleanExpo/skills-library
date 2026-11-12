@@ -401,6 +401,21 @@ class MainCopyCatchUp(MainCopyBase):
         row, _ = self.step()
         self.assert_untouched(row, "operation in progress")
 
+    def test_local_ignored_file_is_never_overwritten(self):
+        # git overwrites an IGNORED local file without a word when the incoming commit tracks that path
+        self.commit(self.seed, ".gitignore", ".env\n")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        self.g(self.copy, "pull", "-q", "--ff-only")
+        (self.copy / ".env").write_text("LOCAL ONLY\n")
+        (self.seed / ".env").write_text("from github\n")
+        self.g(self.seed, "add", "-f", ".env")
+        self.g(self.seed, "commit", "-q", "-m", "track .env")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        before = self.head()
+        row, _ = self.step()
+        self.assert_untouched(row, "would overwrite a local file", head=before)
+        self.assertEqual((self.copy / ".env").read_text(), "LOCAL ONLY\n")
+
     def test_repo_hooks_do_not_run(self):
         hook = self.copy / ".git" / "hooks" / "post-merge"
         marker = self.tmp / "hook-ran"

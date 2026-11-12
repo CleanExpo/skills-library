@@ -1177,7 +1177,29 @@ def main_copy_facts(R, path):
         rc, cnt = git(R, path, "rev-list", "--left-right", "--count", "%s...%s" % (f["head"], f["remote_sha"]))
         if rc == 0 and len(cnt.split()) == 2:
             f["ahead"], f["behind"] = [int(x) for x in cnt.split()]
+        if f["ancestor"] and f["head"] != f["remote_sha"]:
+            f["clobber"] = main_copy_clobbers(R, path, f["head"], f["remote_sha"])
     return f
+
+
+def main_copy_clobbers(R, path, head, sha):
+    """Local files the fast-forward would overwrite without asking. git refuses to overwrite an untracked
+    file, but replaces an IGNORED one (a local .env, say) when the incoming commits start tracking its path.
+    Returns up to 3 such paths, or a one-item list naming why the check could not run."""
+    rc, out = git(R, path, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", head, sha, timeout=300)
+    if rc != 0:
+        return ["(could not list incoming files: %s)" % out.strip()[-120:]]
+    hits = []
+    for rel in [x for x in out.split("\0") if x]:
+        parts = rel.split("/")
+        for i in range(1, len(parts) + 1):  # the file itself, or a parent that exists here as a file
+            p = os.path.join(path, *parts[:i])
+            if os.path.lexists(p) and (i == len(parts) or not os.path.isdir(p)):
+                hits.append("/".join(parts[:i]))
+                break
+        if len(hits) >= 3:
+            break
+    return hits
 
 
 def decide_main_copy(f):
@@ -1213,6 +1235,8 @@ def decide_main_copy(f):
                  else "wrong branch")
     if f.get("remote_sha") and f.get("head") and not f.get("ancestor"):
         r.append("unpushed commit")
+    if f.get("clobber"):
+        r.append("would overwrite a local file")
     if r:
         return "report", r
     if not f.get("head") or not f.get("remote_sha"):
@@ -1310,7 +1334,8 @@ def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, j
                "remote": f.get("remote_sha"), "behind": f.get("behind"), "ahead": f.get("ahead"),
                "reason": reasons[0] if reasons else None, "reasons": reasons}
         why = [x for x in (f.get("detail"), f.get("dirty"), f.get("carve"), f.get("live"),
-                           ", ".join(f.get("in_progress") or [])) if x]
+                           ", ".join(f.get("in_progress") or []),
+                           ("local files in the way: " + ", ".join(f["clobber"])) if f.get("clobber") else "") if x]
         if why:
             row["detail"] = "; ".join(why)[:300]
         if action == "report":
@@ -2102,6 +2127,7 @@ def selftest():
     check("main carve-out", decide_main_copy(dict(mc, carve="/x"))[1] == ["carve-out"])
     check("main stop", decide_main_copy(dict(mc, stop=True))[1] == ["estate stop"])
     check("main in progress", decide_main_copy(dict(mc, in_progress=["MERGE_HEAD"]))[1] == ["operation in progress"])
+    check("main clobber", decide_main_copy(dict(mc, clobber=[".env"]))[1] == ["would overwrite a local file"])
     check("main unreadable", decide_main_copy({"unreadable": "x", "head": "b", "remote_sha": "b"})[1] == ["check failed"])
     check("main nested both ways", _nested("/a/b", "/a") and _nested("/a", "/a/b") and not _nested("/a/bc", "/a/b"))
     with tempfile.TemporaryDirectory() as d:

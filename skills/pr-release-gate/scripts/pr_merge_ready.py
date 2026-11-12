@@ -4,7 +4,7 @@
   python3 pr_merge_ready.py --repo owner/repo --pr N [--head SHA] [--wait SECONDS]
 
 READY needs all of: PR open and not draft, head equals --head when given, every
-check run and commit status on the head finished green, CodeRabbit finished
+check run, commit status and workflow run on the head finished green, CodeRabbit finished
 reviewing the head when it reviews this PR, zero unresolved review threads, and
 GitHub's mergeStateStatus CLEAN. A repo that requires conversation resolution
 stays BLOCKED with every check green while one thread is open; this is the check
@@ -46,8 +46,7 @@ def fetch(repo, pr):
     p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
     if not p:
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
-    runs, statuses, _ = read_checks(repo, p["headRefOid"])
-    return p, runs, statuses
+    return (p, *read_checks(repo, p["headRefOid"]))
 
 
 def read_checks(repo, sha, call=None):
@@ -87,11 +86,24 @@ def superseded(r, runs):
                for o in runs)
 
 
-def check_blockers(runs, statuses):
-    """Return (hard, pending) for a head's check runs and commit statuses alone.
+def check_blockers(runs, statuses, workflow_runs=()):
+    """Return (hard, pending) for a head's check runs, commit statuses and workflow runs.
 
-    The one rule for which check counts as green (pr_merge_ready and ci_wait both call it)."""
+    The one rule for which check counts as green (pr_merge_ready and ci_wait both call it).
+    A workflow run that finished non-green blocks even when every check run under it is green:
+    a workflow that fails at startup leaves no failed check run behind. It is superseded only
+    by a later-triggered run of the same workflow on this head that finished green."""
     hard, pending = [], []
+    for w in workflow_runs:
+        name = w.get("name") or f"workflow {w.get('workflow_id')}"
+        if w.get("status") != "completed":
+            pending.append(f"workflow run {w.get('status')}: {name}")
+        elif w.get("conclusion") not in GREEN and not any(
+                o is not w and o.get("workflow_id") == w.get("workflow_id")
+                and o.get("created_at", "") > w.get("created_at", "")
+                and o.get("status") == "completed" and o.get("conclusion") in GREEN
+                for o in workflow_runs):
+            hard.append(f"workflow run {w.get('conclusion')}: {name}")
     for r in runs:
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
@@ -105,7 +117,7 @@ def check_blockers(runs, statuses):
     return hard, pending
 
 
-def evaluate(p, runs, statuses, want_head=None):
+def evaluate(p, runs, statuses, want_head=None, workflow_runs=()):
     """Return (hard, pending): two lists of blocker strings. READY when both are empty."""
     hard, pending = [], []
     sha = p["headRefOid"]
@@ -115,7 +127,7 @@ def evaluate(p, runs, statuses, want_head=None):
         hard.append("PR is a draft")
     if want_head and sha != want_head:
         hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
-    check_hard, check_pending = check_blockers(runs, statuses)
+    check_hard, check_pending = check_blockers(runs, statuses, workflow_runs)
     hard += check_hard
     pending += check_pending
     rabbit_reviews = any("coderabbit" in ((n.get("author") or {}).get("login") or "")
@@ -155,11 +167,11 @@ def main():
     deadline = time.time() + a.wait
     while True:
         try:
-            p, runs, statuses = fetch(a.repo, a.pr)
+            p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
         except (ReadError, ValueError, KeyError) as e:
             print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {e}")
             return 2
-        hard, pending = evaluate(p, runs, statuses, a.head)
+        hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs)
         if hard or not pending or time.time() >= deadline:
             break
         time.sleep(30)

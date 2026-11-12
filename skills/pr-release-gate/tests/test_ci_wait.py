@@ -27,7 +27,8 @@ REFUSAL_429 = "gh: You have exceeded a secondary rate limit. Please wait a few m
 GREEN_RUN = {"name": "Build", "status": "completed", "conclusion": "success", "check_suite": {"id": 1}}
 RUNNING_RUN = {"name": "Build", "status": "in_progress", "conclusion": None, "check_suite": {"id": 1}}
 FAILED_RUN = {"name": "Build", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1}}
-WF_DONE = {"check_suite_id": 1, "workflow_id": 10, "created_at": "2026-11-12T10:00:00Z", "status": "completed"}
+WF_DONE = {"check_suite_id": 1, "workflow_id": 10, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
+           "conclusion": "success"}
 WF_QUEUED = {"check_suite_id": 2, "workflow_id": 11, "created_at": "2026-11-12T10:00:01Z", "status": "queued"}
 
 
@@ -165,6 +166,15 @@ class Allowance(unittest.TestCase):
         self.assertEqual(fake.calls[:2], ["rate", "rate"])
         self.assertGreaterEqual(fake.sleeps[0], 600)
 
+    def test_a_reset_time_already_past_does_not_spin(self):
+        # Review round 1 P2: remaining 0 with a reset in the past looped on zero-second sleeps.
+        fake = green_fake(rate=[allowance(remaining=0, reset=T0 - 1)])
+        code, out = go(fake, "--timeout", "900")
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("checks", fake.calls)
+        self.assertTrue(fake.sleeps and min(fake.sleeps) >= ci_wait.MIN_ALLOWANCE_WAIT, fake.sleeps)
+        self.assertLessEqual(sum(fake.sleeps), 900)
+
     def test_reset_after_the_deadline_is_unknown_without_sleeping_past_it(self):
         fake = green_fake(rate=[allowance(remaining=0, reset=T0 + 7200)])
         code, out = go(fake, "--timeout", "3600")
@@ -198,6 +208,25 @@ class Verdicts(unittest.TestCase):
         code, out = go(fake)
         self.assertEqual(code, 0, out)
         self.assertEqual(fake.sleeps, [ci_wait.FLOOR])
+
+    def test_a_finished_failed_workflow_is_failed_even_with_green_check_runs(self):
+        # Review round 1 P1: a workflow that fails at startup has no failed check run under it.
+        fake = green_fake(workflows=[workflows([dict(WF_DONE, conclusion="startup_failure")])])
+        code, out = go(fake)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+
+    def test_a_failed_workflow_rerun_green_later_is_superseded(self):
+        old = dict(WF_DONE, conclusion="failure")
+        new = dict(WF_DONE, check_suite_id=3, created_at="2026-11-12T10:05:00Z", conclusion="success")
+        fake = green_fake(workflows=[workflows([old, new])])
+        code, out = go(fake)
+        self.assertEqual(code, 0, out)
+
+    def test_merge_ready_also_blocks_on_a_finished_failed_workflow(self):
+        hard, _ = pr_merge_ready.check_blockers(
+            [GREEN_RUN], [], [dict(WF_DONE, conclusion="startup_failure")])
+        self.assertEqual(len(hard), 1, hard)
 
     def test_no_check_runs_until_the_timeout_is_unknown(self):
         fake = green_fake(checks=[checks([])], workflows=[workflows([])])

@@ -19,7 +19,7 @@ What it does, in order, on every read:
 
 Verdicts (one line on stdout, reasons indented under it):
   CI_WAIT_GREEN    exit 0  at least one check run, every check run, status and workflow run finished green
-  CI_WAIT_FAILED   exit 1  a check run or status finished unsuccessfully
+  CI_WAIT_FAILED   exit 1  a check run, status or workflow run finished unsuccessfully
   CI_WAIT_UNKNOWN  exit 3  a rate-limit refusal (HTTP 403/429), any other failed or partial read,
                            nothing started, or still running at --timeout. Never a failure, never
                            a pass: read again later.
@@ -39,6 +39,7 @@ from pr_merge_ready import ReadError, check_blockers, read_checks
 FLOOR = 300           # seconds between reads, at least
 RESERVE = 200         # leave this much of the hourly allowance for other sessions
 RESET_SLACK = 5       # seconds after GitHub's reset time before reading again
+MIN_ALLOWANCE_WAIT = 60  # shortest wait for the allowance, even when the reset time has passed
 GH_TIMEOUT = 120      # seconds for one `gh` call
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
@@ -75,13 +76,11 @@ def allowance(call):
 
 def judge(runs, statuses, workflow_runs):
     """Return ("GREEN" | "FAILED" | "PENDING", reasons)."""
-    hard, pending = check_blockers(runs, statuses)
+    hard, pending = check_blockers(runs, statuses, workflow_runs)
     if hard:
         return "FAILED", hard
     if not runs:
         pending.append("no check runs on this SHA yet")
-    pending += [f"workflow run {w.get('status')}: workflow {w.get('workflow_id')}"
-                for w in workflow_runs if w.get("status") != "completed"]
     return ("PENDING", pending) if pending else ("GREEN", [])
 
 
@@ -95,11 +94,13 @@ def wait(repo, sha, interval, timeout, run, sleep, now):
         except (ReadError, KeyError, TypeError, ValueError) as e:
             return "UNKNOWN", [f"could not read the remaining allowance: {e}"], None
         if remaining < RESERVE:
-            resume = reset + RESET_SLACK
-            if resume > deadline:
-                return "UNKNOWN", [f"API allowance {remaining} left, resets at epoch {reset}, after the "
-                                   f"{timeout}s timeout"], None
-            sleep(max(resume - now(), 0))
+            # Never a zero-second sleep: a reset time already past (clock skew, stale answer) waits
+            # MIN_ALLOWANCE_WAIT, so the loop always moves toward the deadline.
+            pause = max(reset + RESET_SLACK - now(), MIN_ALLOWANCE_WAIT)
+            if now() + pause > deadline:
+                return "UNKNOWN", [f"API allowance {remaining} left, resets at epoch {reset}; waiting for it "
+                                   f"would pass the {timeout}s timeout"], None
+            sleep(pause)
             continue
         try:
             runs, statuses, workflow_runs = read_checks(repo, sha, call)

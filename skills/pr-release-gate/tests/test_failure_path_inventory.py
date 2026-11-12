@@ -39,6 +39,17 @@ class InventoryProblemTests(unittest.TestCase):
         self.assertIsNone(runner._inventory_problem(GOOD))
         self.assertIsNone(runner._inventory_problem(GOOD.replace("FAILURE-PATH", "## FAILURE-PATH")))
 
+    def test_heading_with_a_note_in_brackets_passes(self):
+        # The 12/11 RA-8330 round-4 brief, the one that found four gaps in one round,
+        # used this heading form; the first version of the check refused it.
+        brief = GOOD.replace("FAILURE-PATH INVENTORY\n", "FAILURE-PATH INVENTORY (builder, head a7d2a445e)\n")
+        self.assertIsNone(runner._inventory_problem(brief))
+        self.assertIsNone(runner._inventory_problem(GOOD.replace("INVENTORY\n", "INVENTORY:\n")))
+
+    def test_not_applicable_heading_without_reason_does_not_count_as_a_section(self):
+        brief = "FAILURE-PATH INVENTORY: not applicable - \n- a\n- b\n- c\n"
+        self.assertIsNotNone(runner._inventory_problem(brief))
+
     def test_heading_match_is_case_sensitive(self):
         self.assertIsNotNone(runner._inventory_problem(GOOD.replace("FAILURE-PATH INVENTORY", "Failure-path inventory")))
 

@@ -1162,7 +1162,7 @@ def _probe_credential(row: dict | None) -> str:
 
 INVENTORY_RULE = ("review brief refused: it has no FAILURE-PATH INVENTORY section "
                   "(see SKILL.md, 'Before the first review: failure-path inventory').")
-_INV_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?FAILURE-PATH INVENTORY\s*:?\s*$")
+_INV_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?FAILURE-PATH INVENTORY(?!\s*:\s*not applicable)\s*(?:[:(].*)?$")
 _INV_NA = re.compile(r"^\s*FAILURE-PATH INVENTORY: not applicable - (\S.*)$")
 _CAPS_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?[^a-z\s][^a-z]*$")
 

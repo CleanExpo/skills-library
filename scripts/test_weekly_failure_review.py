@@ -94,11 +94,43 @@ def test_new_kinds_are_refusals_no_entry_claims():
             rec(3, "no_cd_in_bash", "do not cd inside a Bash command"),
             rec(10, "context_ceiling", "old refusal only last week")]
     rep = W.report(recs, entries(), NOW)
-    new = {(n["hook"], n["rule"]): n for n in rep["new"]}
-    assert ("no_cd_in_bash", "do not cd inside a Bash command") in new
-    assert new[("no_cd_in_bash", "do not cd inside a Bash command")]["this"] == 2
-    assert not any(h == "pr_release_gate" for h, _ in new)      # claimed by K-1
-    assert not any(h == "context_ceiling" for h, _ in new)      # nothing this week
+    new = {n["hook"]: n for n in rep["new"]}
+    assert new["no_cd_in_bash"]["this"] == 2
+    assert "pr_release_gate" not in new      # claimed by K-1
+    assert "context_ceiling" not in new      # nothing this week
+
+
+MARKER = "SYNTHETIC_COMMAND_MARKER_7c93"
+
+
+def planted(**over):
+    r = rec(1, "no_cd_in_bash", "refused " + MARKER + " executed")
+    r.update({"program": MARKER, "tool": MARKER, "session": MARKER, "digest": MARKER})
+    r.update(over)
+    return r
+
+
+def test_no_free_text_field_reaches_text_or_json_output():
+    """Design: output holds only lessons ids/titles, allow-listed hook names, counts and a hex
+    digest prefix. A planted marker in any record field must never be printed."""
+    for field in ("rule", "program", "tool", "session", "digest", "hook"):
+        r = planted(**{field: MARKER}) if field != "hook" else planted(hook=MARKER)
+        rep = W.report([r, planted(rule="other " + MARKER)], entries(), NOW)
+        blob = W.render(rep, NOW) + json.dumps(rep)
+        assert MARKER not in blob, f"{field} leaked: {blob}"
+    # an unknown hook name is shown as a fixed label, a hex digest prefix is allowed
+    rep = W.report([planted(hook=MARKER, digest="ab12cd34ef567890")], entries(), NOW)
+    assert rep["new"][0]["hook"] == "(other hook)" and rep["new"][0]["digest"] == "ab12cd34"
+
+
+def test_cli_does_not_print_planted_marker():
+    with tempfile.TemporaryDirectory() as d:
+        log = Path(d) / "log.jsonl"
+        log.write_text(json.dumps(planted()) + "\n")
+        now = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+        for extra in ([], ["--json"]):
+            r = run_cli(["--lessons", str(LESSONS), "--now", now] + extra, log)
+            assert r.returncode == 0 and MARKER not in r.stdout + r.stderr, (extra, r.stdout)
 
 
 def test_a_catch_all_entry_claims_every_rule_of_its_hook():

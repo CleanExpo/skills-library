@@ -37,7 +37,8 @@ from pathlib import Path
 TABLE = Path(__file__).resolve().parent.parent / "machines.json"
 USERS_PATH = re.compile(r"^/Users/([^/]+)(?:/|$)")
 SKIP_PROBE = ("/dev/",)
-HOME_FORMS = ("~", "$HOME", "${HOME}")
+CHAIN_OPS = {"&&", "||", ";", "&", "|"}
+GUARD_JOIN = "&&"
 
 
 def machines() -> dict:
@@ -54,32 +55,42 @@ class Ctx:
         """Absolute paths named in the command, one per word (a --flag=/path value counts)."""
         out = []
         for tok in self.tokens:
-            val = tok.split("=", 1)[1] if tok.startswith("--") and "=" in tok else tok
-            if val.startswith("/") and len(val) > 1 and not val.startswith(SKIP_PROBE):
-                out.append(val)
+            for val in re.split(r"[=:]", tok):
+                if val.startswith("/") and len(val) > 1 and not val.startswith(SKIP_PROBE):
+                    out.append(val)
         return out
 
 
 def rule_tilde(ctx):
-    bad = []
-    for t in ctx.tokens:
-        val = t.split("=", 1)[1] if "=" in t else t
-        if t.startswith(HOME_FORMS) or val.startswith(HOME_FORMS):
-            bad.append(t)
-    return [("REFUSED", f"'{t}' starts with ~ or $HOME, which is a different folder on each machine. "
+    """Allow-list of parsed forms: a `~` or $HOME anywhere in any word is refused."""
+    bad = [t for t in ctx.tokens if "~" in t or "$HOME" in t or "${HOME}" in t]
+    return [("REFUSED", f"'{t}' holds ~ or $HOME, which is a different folder on each machine. "
                         f"Write the full path, for example {ctx.machine['home']}/...") for t in bad]
 
 
+def guard_tokens(host):
+    return ["[", "$(hostname -s)", "=", host, "]", GUARD_JOIN]
+
+
 def rule_host_guard(ctx):
+    """Parsed, not searched: the first words must be exactly the guard for this machine joined to
+    the action by &&. The word `hostname` anywhere else, or a chain that can skip the guard
+    (; || &), is refused."""
     host = ctx.machine["hostname"]
-    guards = re.findall(r"hostname\s+-s\)?\"?\s*=\s*\"?([A-Za-z0-9_.-]+)", ctx.command)
-    if host in guards:
-        return []
-    if guards:
-        return [("REFUSED", f"the host guard names {guards[0]}, but this command is for {ctx.name} "
-                            f"({host}). Guard it with: [ \"$(hostname -s)\" = {host} ] && ...")]
-    return [("REFUSED", f"no host guard. Start with: [ \"$(hostname -s)\" = {host} ] && ... "
-                        f"so it stops if run on the wrong machine ({ctx.name} is {host}).")]
+    want = guard_tokens(host)
+    out = []
+    if ctx.tokens[:len(want)] != want:
+        out.append(("REFUSED", f"the command must START with the host guard: [ \"$(hostname -s)\" = {host} ] && ... "
+                               f"so it stops on the wrong machine ({ctx.name} is {host}). Found no such guard first."))
+        return out
+    rest = ctx.tokens[len(want):]
+    if not rest:
+        out.append(("REFUSED", "the host guard guards nothing: add the action after &&"))
+    if any("hostname" in t for t in rest):
+        out.append(("REFUSED", "the word hostname appears again after the guard; there is exactly one guard, first"))
+    if any(t in CHAIN_OPS - {"&&", "|"} for t in rest):
+        out.append(("REFUSED", "after the guard use only && (and | pipes); ; || and & can run something unguarded"))
+    return out
 
 
 def rule_home_prefix(ctx):
@@ -134,7 +145,10 @@ def check(command, machine, probe=False, this_host=None, ssh_cmd=None):
     if not command.strip():
         return 1, [("REFUSED", "the command is empty")]
     try:
-        tokens = shlex.split(command, comments=False)
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        lex.commenters = ""
+        tokens = list(lex)
     except ValueError as exc:
         return 1, [("REFUSED", f"cannot read the command ({exc}); fix the quoting before handing it over")]
     here = this_host or socket.gethostname().split(".")[0]

@@ -38,6 +38,16 @@ BAD = {
     "host_guard": ("git -C /Users/phillmcgurk/Pi-Dev-Ops status", "macbook"),
     "wrong_guard": ('[ "$(hostname -s)" = Phills-Mac-mini ] && git -C /Users/phillmcgurk/Pi-Dev-Ops status', "macbook"),
     "home_prefix": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C /Users/phill-mac/Pi-Dev-Ops status', "macbook"),
+    # reviewer repros (UNI-3365 round 1): guard text is not a guard unless it is the first command
+    "guard_in_argument": ('echo "hostname -s) = Phills-MacBook-Pro" && ls /Users/phillmcgurk', "macbook"),
+    "guard_after_action": ('ls /Users/phillmcgurk && [ "$(hostname -s)" = Phills-MacBook-Pro ] && ls /Users/phillmcgurk', "macbook"),
+    "guard_in_comment": ('ls /Users/phillmcgurk # [ "$(hostname -s)" = Phills-MacBook-Pro ] &&', "macbook"),
+    "guard_not_chained": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] ; ls /Users/phillmcgurk', "macbook"),
+    "guard_or_branch": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && ls /Users/phillmcgurk || ls /Users/phillmcgurk/x', "macbook"),
+    "second_hostname": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && echo hostname -s && ls /Users/phillmcgurk', "macbook"),
+    "tilde_after_colon": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && PATH=/usr/bin:~/bin ls /Users/phillmcgurk', "macbook"),
+    "tilde_in_arg_middle": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && ls /Users/phillmcgurk --x=a:~/b', "macbook"),
+    "home_var_after_colon": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && PATH=/usr/bin:$HOME/bin ls /Users/phillmcgurk', "macbook"),
 }
 
 
@@ -154,7 +164,12 @@ def test_every_rule_can_fail():
     """Planted fault: drop one rule, its bad case must stop being refused. Otherwise the test
     for that rule cannot fail and proves nothing."""
     expect_rule = {"tilde": "tilde", "home_var": "tilde", "host_guard": "host_guard",
-                   "wrong_guard": "host_guard", "home_prefix": "home_prefix"}
+                   "wrong_guard": "host_guard", "home_prefix": "home_prefix",
+                   "guard_in_argument": "host_guard", "guard_after_action": "host_guard",
+                   "guard_in_comment": "host_guard", "guard_not_chained": "host_guard",
+                   "guard_or_branch": "host_guard", "second_hostname": "host_guard",
+                   "tilde_after_colon": "tilde", "tilde_in_arg_middle": "tilde",
+                   "home_var_after_colon": "tilde"}
     original = M.RULES
     try:
         for bad, rule in expect_rule.items():

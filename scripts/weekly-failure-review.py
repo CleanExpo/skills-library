@@ -39,6 +39,13 @@ DEFAULT_LESSONS = ROOT / "rules" / "lessons.md"
 DEFAULT_LOG = Path.home() / ".claude" / "logs" / "control-blocks.jsonl"
 STATUSES = {"fixed", "partial", "open", "rule-only"}
 FIELDS = ("fix", "test", "status", "matches")
+# Output allow-list (UNI-3365 review round 1): a record's free-text fields (rule, program, tool,
+# session, digest, hook) can carry command-derived text, so none is ever printed. Output holds
+# lessons ids and titles (repo file), these hook names, counts, and 8 hex characters of a digest.
+KNOWN_HOOKS = frozenset({"pr_release_gate", "cloud_secrets_gate", "no_cd_in_bash", "context_ceiling",
+                         "supabase_write_gate", "standards_claim_egress_gate", "phone_pretooluse_gate"})
+OTHER_HOOK = "(other hook)"
+HEX8 = re.compile(r"[0-9a-f]{8}")
 HEADING = re.compile(r"^###\s+(\S+)\s+(.*)$")
 FIELD = re.compile(r"^-\s+(fix|test|status|matches):\s*(.*)$")
 
@@ -154,17 +161,20 @@ def report(records, entries, now, days: float = 7.0):
             verdict = f"open: {this}"
         kinds.append({"id": e["id"], "title": e["title"], "status": e["status"],
                       "this": this, "last": last, "verdict": verdict})
-    this_c, last_c = Counter(), Counter()
+    this_c, last_c, first_digest = Counter(), Counter(), {}
     for r in records:
         t = parse_ts(r.get("ts"))
         if t is None or any(matches(e, r) for e in entries):
             continue
-        key = (str(r.get("hook", "")), str(r.get("rule", ""))[:120])
+        hook = str(r.get("hook", ""))
+        key = (hook if hook in KNOWN_HOOKS else OTHER_HOOK, str(r.get("rule", ""))[:120])
         if this_from < t <= now:
             this_c[key] += 1
+            first_digest.setdefault(key, HEX8.match(str(r.get("digest", ""))))
         elif last_from < t <= this_from:
             last_c[key] += 1
-    new = [{"hook": h, "rule": rule, "this": n, "last": last_c.get((h, rule), 0)}
+    new = [{"hook": h, "digest": first_digest[(h, rule)].group(0) if first_digest[(h, rule)] else "?",
+            "this": n, "last": last_c.get((h, rule), 0)}
            for (h, rule), n in this_c.most_common()]
     return {"kinds": kinds, "new": new, "days": days}
 
@@ -176,12 +186,13 @@ def render(rep, now) -> str:
         a = "-" if k["this"] is None else k["this"]
         b = "-" if k["last"] is None else k["last"]
         out.append(f"{k['id']:<7}{a:>10}{b:>10}  {k['verdict']}  ({k['title']})")
-    out += ["", "NEW KINDS (refusals no lessons entry claims; add each to rules/lessons.md):"]
+    out += ["", "NEW KINDS (refusals no lessons entry claims; add each to rules/lessons.md;",
+            "find one by its example digest in the refusal record; rule text is never printed):"]
     if not rep["new"]:
         out.append("  none")
     for n in rep["new"]:
         flag = "first seen this week" if not n["last"] else f"also {n['last']} last week"
-        out.append(f"  {n['this']:>3}  {n['hook']}: {n['rule']}  ({flag})")
+        out.append(f"  {n['this']:>3}  {n['hook']}  example {n['digest']}  ({flag})")
     return "\n".join(out)
 
 

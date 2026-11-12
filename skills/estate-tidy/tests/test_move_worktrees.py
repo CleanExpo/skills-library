@@ -289,6 +289,53 @@ class Mover(unittest.TestCase):
         self.assertEqual((self.target / "replaced" / "FOREIGN.txt").read_text(), "not ours")
         self.assertFalse(w.is_symlink())
 
+    def test_a_read_failure_after_the_rename_restores_the_original(self):
+        w = self.wt("readfault")
+        mod = self.load()
+        real = mod.listing
+        calls = {"n": 0}
+
+        def flaky(root):
+            calls["n"] += 1
+            if calls["n"] == 3:  # the first read of the renamed-aside original
+                raise OSError("injected read failure")
+            return real(root)
+
+        mod.listing = flaky
+        verdict, msg = mod.move_one(w, self.target, True, time.time())
+        self.assertEqual(verdict, "SKIP", msg)
+        self.assertTrue(w.is_dir() and not w.is_symlink())
+        self.assertTrue((w / "a.txt").exists())
+        self.assertEqual([p.name for p in self.wts.iterdir()], ["readfault"])
+
+    def test_a_read_failure_with_a_failed_restore_names_the_stranded_path(self):
+        w = self.wt("readfault2")
+        mod = self.load()
+        real_listing, real_rename = mod.listing, os.rename
+        calls = {"n": 0}
+
+        def flaky(root):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                raise OSError("injected read failure")
+            return real_listing(root)
+
+        def no_restore(src, dst, *a, **k):
+            if ".moved-" in str(src):
+                raise OSError("injected restore failure")
+            return real_rename(src, dst, *a, **k)
+
+        mod.listing = flaky
+        os.rename = no_restore
+        try:
+            verdict, msg = mod.move_one(w, self.target, True, time.time())
+        finally:
+            os.rename = real_rename
+        self.assertEqual(verdict, "ERROR")
+        aside = [p for p in self.wts.iterdir() if ".moved-" in p.name]
+        self.assertEqual(len(aside), 1)
+        self.assertIn(str(aside[0]), msg)
+
     def test_dry_run_moves_nothing(self):
         w = self.wt("dry")
         self.assertIn("WOULD-MOVE", self.mv(w, apply=False))

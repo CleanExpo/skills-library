@@ -113,6 +113,17 @@ def listing(root: Path) -> dict[str, str]:
     return out
 
 
+def _restore(wt: Path, aside: Path, dest: Path, why: str) -> tuple[str, str]:
+    """Put the renamed-aside original back at its path. Never raises; never deletes."""
+    try:
+        if os.path.lexists(wt):
+            return "ERROR", f"{why}; {wt} is occupied, cannot restore. ORIGINAL IS AT {aside}, copy at {dest}"
+        os.rename(aside, wt)
+    except Exception as back:  # noqa: BLE001
+        return "ERROR", f"{why}; restore failed ({str(back)[:80]}). ORIGINAL IS AT {aside}, copy at {dest}"
+    return "SKIP", f"{why}; original restored; verified copy left at {dest} for a person to remove"
+
+
 def move_one(wt: Path, target: Path, apply: bool, now: float) -> tuple[str, str]:
     dest = target / wt.name
     why = refusal(wt, dest, now)
@@ -147,19 +158,16 @@ def move_one(wt: Path, target: Path, apply: bool, now: float) -> tuple[str, str]
         if os.path.lexists(aside):
             return "SKIP", f"{aside} already exists; original untouched; verified copy left at {dest}"
         os.rename(wt, aside)
-        # A writer can touch the source between the first comparison and the rename. Compare the
-        # original again at its new name and put it back unless it still equals the copy.
-        if listing(aside) != listing(dest):
-            os.rename(aside, wt)
-            return "SKIP", f"source changed during the move; original restored; stale copy left at {dest} for a person to remove"
+        # From here the original lives at `aside`. ANY exception or mismatch must put it back, or
+        # report its exact path; nothing may escape this block with the path left empty.
         try:
+            # A writer can touch the source between the first comparison and the rename.
+            # Compare the original again at its new name; keep it only if it still equals the copy.
+            if listing(aside) != listing(dest):
+                return _restore(wt, aside, dest, "source changed during the move")
             os.symlink(dest, wt)
-        except OSError as exc:
-            try:
-                os.rename(aside, wt)  # restore the original path first; never leave it empty
-            except OSError as back:
-                return "ERROR", f"symlink failed ({exc}) and restore failed ({back}); ORIGINAL IS AT {aside}, copy at {dest}"
-            return "SKIP", f"could not create symlink ({exc}); original restored; verified copy left at {dest} for a person to remove"
+        except Exception as exc:  # noqa: BLE001 - every failure here must restore or report
+            return _restore(wt, aside, dest, f"post-rename step failed ({str(exc)[:80]})")
         return "MOVED", f"{wt} -> {dest}; ORIGINAL KEPT at {aside} (remove it yourself once you are happy)"
     finally:
         un = git(wt, "worktree", "unlock", str(wt))

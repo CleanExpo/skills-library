@@ -337,6 +337,7 @@
     "unite-group-ci-recovery": "pi-dev-ops",
     "unlazy": "library",
     "unslop": "library",
+    "upgrade-system": "library",
     "use-railway": "library",
     "vercel-env-puller": "pi-dev-ops",
     "vercel-prod-debug": "library",

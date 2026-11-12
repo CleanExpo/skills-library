@@ -118,7 +118,7 @@ the defaults, and read his newest pick back before building on any of them.
    Record every deduction below 100 (name, owner, closure action, evidence). Hard floors block any
    approval regardless of score: a security-seat `fail` ≥0.8, a missing rollback for irreversible
    work, unverified authority, or empty evidence.
-8. **Write the spec** (`references/spec-template.md`). In a repo with a `.claude/done/` tree, draft
+8. **Write the spec** (`references/spec-template.md`). When the spec or a builder brief turns a founder decision into instructions, apply `references/founder-decision-briefs.md`. In a repo with a `.claude/done/` tree, draft
    it at `.claude/done/spm/<YYYY-MM-DD>-<slug>/spec.md`: before a contract is locked the Done gate
    allows only contract-building writes there. Otherwise write it to
    `~/.local/state/gs/projects/<repo>/spm/<YYYY-MM-DD>-<slug>/spec.md` unless the project keeps specs

@@ -27,7 +27,7 @@ one component per session.
 2. **Identify the decision tree.** Every place in the sketch that says "TBD", every connection line without a defined protocol, every affordance without a defined trigger, every rabbit hole — these are the leaves to resolve.
 3. **Walk the tree dependency-first.** A decision that gates other decisions is asked first. Never ask a leaf question before its parent is resolved.
 4. **Ask one question at a time.** Never bundle. Never list 5 things and ask the user to address them. One question per turn.
-5. **Recommend an answer.** Every question carries your best recommendation with a one-sentence rationale. The user can take the recommendation by saying "default" or override with their own answer.
+5. **Research, then recommend.** Before the first question, run scouts (parallel where possible) over vendor docs, public guidance, and our own wiki, Linear and repo history. Every recommendation carries a `Source:` line with at least one URL or file path and its date, directly under the recommendation. A recommendation from model memory alone is forbidden: mark it `WITHDRAWN`, run the scouts, and re-ask with the sourced version. The user can take it by saying "default" or override with their own answer. `scripts/check_grill_sources.py <transcript>` fails any recommendation block with no source; run it before the transcript is called resolved.
 6. **Convert ambiguity into one of three terminal states** for each branch:
    - **DECIDED** — the user gave an answer (or accepted your recommendation).
    - **RABBIT HOLE** — known unknown the user explicitly defers ("decide later"). Goes into the sketch's `RABBIT HOLES:` section.
@@ -49,7 +49,8 @@ created: YYYY-MM-DD
 # Grill transcript — <component>
 
 ## Q1: <one-line question>
-**My recommendation:** <one sentence + rationale>
+**My recommendation:** <one sentence + rationale>, or WITHDRAWN (memory only; re-ask after research)
+Source: <URL or file path> (<date seen>)
 **Phill's answer:** <verbatim>
 **Resolution:** DECIDED | RABBIT HOLE | NO-GO
 
@@ -91,7 +92,7 @@ created: YYYY-MM-DD
 1. **Never ask >1 question per turn.** Bundling is the dominant failure mode.
 2. **Never accept "TBD" without a follow-up.** If the user says "TBD," ask "should this be a RABBIT HOLE (defer) or a NO-GO (exclude)?"
 3. **Never write code during a grill.** Code is downstream. The grill's only output is the transcript markdown.
-4. **Always recommend an answer.** "I don't know" is not a valid recommendation. Take a position, then let the user override.
+4. **Always recommend an answer, and always source it.** "I don't know" is not a valid recommendation. Research (step 5), take a position, then let the user override. No source, no recommendation.
 5. **Respect context budget.** The user has a token ceiling. Long-winded preambles burn it. Each Q+A should fit in <300 tokens of agent output.
 6. **Stay out of the dumb zone.** Run grills on a frontier model and keep the session under ~120k tokens of context; past that, question quality degrades. Never `/clear` (or abandon the session) before the transcript is written — the grill's value lives in the transcript, not the chat.
 7. **Prototype what can't be answered in words.** If a question only resolves by seeing something, pause the grill, produce a throwaway prototype, and boomerang back with the answer.

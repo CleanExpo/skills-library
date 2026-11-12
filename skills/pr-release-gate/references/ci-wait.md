@@ -42,6 +42,8 @@ The following are UNKNOWN, never a failed check and never green:
 - a page that came back cut short;
 - an answer that is not the expected shape: a missing list or `total_count`, or a count that
   does not match the list;
+- a combined commit status that is missing, or is not one of success, pending, failure or
+  error;
 - a combined commit status of failure or error with no failed status in the list;
 - a timeout.
 

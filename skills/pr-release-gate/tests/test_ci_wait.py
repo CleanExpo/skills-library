@@ -176,6 +176,28 @@ class StrictShapes(unittest.TestCase):
         with self.assertRaises(pr_merge_ready.ReadError):
             pr_merge_ready.read_checks(REPO, SHA, call=ci_wait.make_call(fake.run))
 
+    def test_status_answer_without_combined_state_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"total_count": 0, "statuses": []})]))
+
+    def test_status_answer_with_an_unknown_combined_state_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"state": "weird", "total_count": 0, "statuses": []})]))
+
+    def test_failed_workflow_missing_its_trigger_time_is_never_superseded_to_green(self):
+        failed = {"check_suite_id": 3, "workflow_id": 10, "status": "completed", "conclusion": "failure"}
+        later = dict(WF_DONE, check_suite_id=4)
+        code, out = go(green_fake(workflows=[workflows((failed, later))]))
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn("CI_WAIT_GREEN", out)
+
+    def test_failed_workflow_missing_its_workflow_id_is_never_superseded_to_green(self):
+        failed = {"check_suite_id": 3, "created_at": "2026-11-12T09:00:00Z", "status": "completed",
+                  "conclusion": "failure"}
+        later = {"check_suite_id": 4, "created_at": "2026-11-12T10:00:00Z", "status": "completed",
+                 "conclusion": "success"}
+        code, out = go(green_fake(workflows=[workflows((failed, later))]))
+        self.assertNotEqual(code, 0, out)
+        self.assertNotIn("CI_WAIT_GREEN", out)
+
     def test_the_strict_reader_raises_read_error_for_every_bad_shape(self):
         # ReadError is the reader's one contract; a stray KeyError would depend on every caller catching it
         for bad in ({"check_runs": [GREEN_RUN]}, {"total_count": 1}, [], {"total_count": 2, "check_runs": [GREEN_RUN]}):

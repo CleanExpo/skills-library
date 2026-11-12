@@ -59,8 +59,10 @@ def read_checks(repo, sha, call=None):
     runs = page(call(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"]), "check_runs", sha)
     status = call(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
     statuses = page(status, "statuses", sha)
-    if status.get("state") in ("failure", "error") and not any(s.get("state") in ("failure", "error")
-                                                               for s in statuses):
+    if status.get("state") not in ("success", "pending", "failure", "error"):
+        raise ReadError(f"combined status on {sha[:8]} has no known state: {json.dumps(status.get('state'))}")
+    if status["state"] in ("failure", "error") and not any(s.get("state") in ("failure", "error")
+                                                           for s in statuses):
         raise ReadError(f"combined status on {sha[:8]} is {status['state']} but no status failed; not trusted")
     wf = page(call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]), "workflow_runs", sha)
     by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in wf}

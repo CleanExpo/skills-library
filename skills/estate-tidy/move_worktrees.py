@@ -27,7 +27,10 @@ NAMED LIMIT: a hostile process that swaps the destination directory between the 
 make the copy write into a directory the mover does not own. Closing that needs inode-bound writes; the tool is run
 by a person on their own machine, not a privileged service, so it is declared rather than defended. A second
 limit: another process can write into the folder between the post-swap comparison and the person removing the
-aside; the idleness checks above are the defence, so do not move a worktree a live agent is using.
+aside; the idleness checks above are the defence, so do not move a worktree a live agent is using. A third limit:
+another process that creates an empty directory at the exact aside path between the collision check and the rename
+can have it replaced by the rename; portable Python has no no-replace rename, the window is microseconds and the
+path carries a timestamp and pid. The original worktree data is not lost.
 
 Exit 0: ran (skips are reported, not errors). Exit 1: at least one ERROR, a worktree needing hand recovery. Exit 2: bad arguments. Stdlib only.
 """

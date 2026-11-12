@@ -96,6 +96,36 @@ check("legacy: settings backed up before change", len(backups) == 1 and backups[
 check("legacy: keep-working.on no longer present", not marker(h).exists())
 check("legacy: marker set aside, not deleted", len(list(marker(h).parent.glob("keep-working.on.removed-*"))) == 1)
 
+# 2b. A hook that only MENTIONS the old filename (an argument, another event) is never removed.
+h2 = home()
+guard = "/usr/bin/env python3 /x/hooks/PreToolUse/security_guard.py --ignore-hook 06_keep_working.py"
+other_stop = "/usr/bin/env python3 /x/hooks/Stop/03_quality_gate.py --skip 06_keep_working.py"
+sp2 = write_settings(h2, {"Stop": [{"hooks": [entry(other_stop)]},
+                                   {"hooks": [entry(f'/usr/bin/env python3 "{h2}/.claude/hooks/Stop/{OLD}"')]}],
+                          "PreToolUse": [{"matcher": "Bash", "hooks": [entry(guard)]}],
+                          "PostToolUse": [{"hooks": [entry(f"/usr/bin/env python3 /x/hooks/PostToolUse/{OLD}")]}]})
+r = run(h2)
+s2 = json.loads(sp2.read_text(encoding="utf-8"))
+check("mention: installer exits 0", r.returncode == 0, r.stdout + r.stderr)
+check("mention: security guard naming the file in an argument kept", cmds(s2, "PreToolUse") == [guard], json.dumps(s2))
+check("mention: Stop hook naming the file in an argument kept", cmds(s2, "Stop") == [other_stop], json.dumps(s2))
+check("mention: same filename under another event kept",
+      cmds(s2, "PostToolUse") == [f"/usr/bin/env python3 /x/hooks/PostToolUse/{OLD}"], json.dumps(s2))
+shutil.rmtree(h2)
+
+# 2c. Command shapes seen on Windows and macOS are recognised; mentions are not.
+sys.path.insert(0, str(HERE))
+import install_keep_working as kw  # noqa: E402
+for cmd, want in [
+        ('"C:/Program Files/Python311/python.exe" "C:/Users/x/.claude/hooks/Stop/06_keep_working.py"', True),
+        ("python C:\\Users\\x\\.claude\\hooks\\Stop\\06_keep_working.py", True),
+        ('python "C:\\Users\\x y\\.claude\\hooks\\Stop\\06_keep_working.py"', True),
+        ('/usr/bin/env python3 "/Users/p q/.claude/hooks/Stop/06_keep_working.py"', True),
+        ("/usr/bin/env python3 /x/guard.py --ignore-hook 06_keep_working.py", False),
+        ("bash /x/hooks/Stop/06_keep_working.sh", False),
+        ("/usr/bin/env python3 /x/hooks/Stop/106_keep_working.py", False)]:
+    check(f"shape: {'matches' if want else 'ignores'} {cmd}", kw.runs_retired(cmd) is want)
+
 # 3. Second run on the same machine changes nothing.
 snapshot = sp.read_text(encoding="utf-8")
 r = run(h)

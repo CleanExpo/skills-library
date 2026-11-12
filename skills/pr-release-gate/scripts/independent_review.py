@@ -46,6 +46,7 @@ import sys
 import tempfile
 import uuid
 import urllib.error
+from contextlib import contextmanager
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -341,10 +342,67 @@ CURSOR_TIMEOUT_S = 2400
 CURSOR_MODEL = "auto"
 
 
-def _shell_run_facts(base: str, head: str, reviewer: str) -> str:
+class ReviewTempError(RuntimeError):
+    """No safe temp folder can be made for the lane, so the lane must not be launched."""
+
+
+def _is_inside(path: Path, root: Path) -> bool:
+    p, r = os.path.realpath(path), os.path.realpath(root)
+    return p == r or p.startswith(r.rstrip(os.sep) + os.sep)
+
+
+@contextmanager
+def lane_environment(workdir: Path, out: Path):
+    """The environment a shell review lane runs in, with a writable temp folder. ONE OWNER for the rule.
+
+    12/11/2026 (board card 1PCT-CODEX-REVIEW-TMPDIR-INSIDE-WORKTREE): a Codex review could not
+    create temp folders, so mutation-control, guard-falsification and clean-env came back N/A.
+    Reproduced against the real sandbox: Codex runs each command through `zsh -lc`, the login
+    profile (~/.zprofile) resets TMPDIR to a folder outside the sandbox's writable roots, and
+    Node's fs.mkdtempSync(os.tmpdir()) fails with EPERM. Setting TMPDIR for the runner is not
+    enough on its own; the Codex command also turns the login shell off (see _codex_cmd).
+
+    The folder is made OUTSIDE the review copy. Inside it, a new untracked folder dirties the
+    tree and the release receipt refuses it (`git status --porcelain` must be empty). It goes
+    next to --out, which the Codex sandbox may already write; when --out sits inside the review
+    copy (the default `reviewer-report.json`), the runner's own temp area is used instead. A
+    result that still lands inside the copy raises, and the lane is not launched.
+
+    Yields (env, tmp): a copy of os.environ with TMPDIR, TMP and TEMP set. The folder is removed
+    when the lane returns, including on timeout or error: it is scratch, never evidence (the
+    reviewer's evidence is moved by _evict_new_untracked).
+    """
+    base = Path(out).resolve().parent
+    if _is_inside(base, workdir):
+        base = Path(tempfile.gettempdir())
+    try:
+        base.mkdir(parents=True, exist_ok=True)     # --out's folder may not exist yet
+        tmp = Path(tempfile.mkdtemp(prefix="review-tmp-", dir=str(base))).resolve()
+    except OSError as exc:
+        raise ReviewTempError(f"cannot create a review temp folder under {base}: {exc}") from exc
+    try:
+        if _is_inside(tmp, workdir):
+            raise ReviewTempError(f"review temp folder {tmp} is inside the review copy {workdir}; "
+                                  "it would dirty the tree the receipt checks")
+        env = dict(os.environ)
+        for key in ("TMPDIR", "TMP", "TEMP"):
+            env[key] = str(tmp)
+        yield env, tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _shell_run_facts(base: str, head: str, reviewer: str, temp_folder: bool = False) -> str:
     """The run's facts, appended LAST so they override the brief (25/09/2026: a brief whose
     top still carried round 1's base cost two reports, and one naming an --out path it never
-    gave cost a Codex round). The API lanes get the same from _report_instruction."""
+    gave cost a Codex round). The API lanes get the same from _report_instruction.
+    temp_folder: the lane runs under lane_environment, so the brief says where temp files go."""
+    temp_line = """
+Temp folders: TMPDIR, TMP and TEMP are set to a writable per-run folder OUTSIDE the repository.
+Use it for anything that needs a temp folder (mkdtemp, mktemp -d, os.tmpdir(), test harnesses).
+Never create a temp folder inside the repository: a new untracked file there dirties the tree and
+the release receipt refuses it. The runner deletes that folder when your run ends.
+""" if temp_folder else ""
     return f"""
 
 ════════ RUN FACTS — THESE OVERRIDE ANY SHA, AGENT OR REPORT PATH ABOVE ════════
@@ -356,7 +414,7 @@ started in. If you cd into a subfolder (for example to run its tests), still wri
 repository root: a report anywhere else is moved away as a leftover and the review fails.
 The runner collects it from there. There is no other location; do not ask for one.
 Any other base, head, reviewer name or report path in the brief above is stale.
-
+{temp_line}
 mutation-control: a PASS must carry `"mutants": [...]` INSIDE the mutation-control checklist
 item, next to its "verdict" and "evidence". A top-level "mutants" key is ignored and the PASS
 is refused (16/10/2026: sec-1016g and sec-1016h were refused for this alone). One object per
@@ -380,12 +438,15 @@ def lane_cursor(brief: str, workdir: Path, out: Path, base: str, head: str) -> t
         return False, "cursor-agent not on PATH"
     start = _head_state(workdir)
     try:
-        proc = subprocess.run(
-            [exe, "--print", "--force", "--model", CURSOR_MODEL, "--output-format", "text",
-             brief + _shell_run_facts(base, head, "cursor")],
-            cwd=str(workdir), text=True, stdin=subprocess.DEVNULL,
-            capture_output=True, timeout=CURSOR_TIMEOUT_S,
-        )
+        with lane_environment(workdir, out) as (env, _tmp):
+            proc = subprocess.run(
+                [exe, "--print", "--force", "--model", CURSOR_MODEL, "--output-format", "text",
+                 brief + _shell_run_facts(base, head, "cursor", temp_folder=True)],
+                cwd=str(workdir), text=True, stdin=subprocess.DEVNULL, env=env,
+                capture_output=True, timeout=CURSOR_TIMEOUT_S,
+            )
+    except ReviewTempError as exc:
+        return False, f"cursor not launched: {exc}"
     except subprocess.TimeoutExpired:
         _restore_head(workdir, start)
         return False, f"cursor timed out after {CURSOR_TIMEOUT_S}s"
@@ -474,16 +535,20 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     exe = which("codex")
     if not exe:
         return False, "codex not on PATH"
-    cmd, last_msg = _codex_cmd(exe, out)
     before = _untracked(workdir)
     start = _head_state(workdir)
     started = datetime.now().timestamp()
     try:
-        proc = subprocess.run(
-            cmd,
-            input=brief + _shell_run_facts(base, head, "codex"), cwd=str(workdir), text=True,
-            capture_output=True, timeout=3600,
-        )
+        with lane_environment(workdir, out) as (env, tmp):
+            cmd, last_msg = _codex_cmd(exe, out, tmp)
+            proc = subprocess.run(
+                cmd,
+                input=brief + _shell_run_facts(base, head, "codex", temp_folder=True),
+                cwd=str(workdir), text=True, env=env,
+                capture_output=True, timeout=3600,
+            )
+    except ReviewTempError as exc:
+        return False, f"codex not launched: {exc}"
     except subprocess.TimeoutExpired:
         _restore_head(workdir, start)
         _evict_new_untracked(workdir, before, out)
@@ -521,8 +586,15 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     return False, f"no valid report (exit {proc.returncode}): {tail}"
 
 
-def _codex_cmd(exe: str, out: Path) -> tuple[list[str], Path]:
+def _codex_cmd(exe: str, out: Path, tmp: Path | None = None) -> tuple[list[str], Path]:
     """The codex argv, plus the file its last message is saved to.
+
+    12/11/2026: with `tmp` (the folder from lane_environment) the sandbox may write it, and the
+    login shell is turned off. Codex otherwise runs every command through `zsh -lc`, whose
+    profile resets TMPDIR to a folder outside the writable roots, so the TMPDIR the runner set
+    never reaches the reviewer's tests (reproduced: node mkdtemp EPERM; fixed by this flag).
+    Proven on codex-cli 0.167.1 only; the runner does not pass --strict-config, so a version
+    that does not know the key is expected to ignore it (not tested).
 
     01/11/2026 stall: the sandbox let codex write only inside the candidate worktree, so a
     report aimed at an --out path outside it was silently refused and the lane ended with
@@ -535,6 +607,8 @@ def _codex_cmd(exe: str, out: Path) -> tuple[list[str], Path]:
     last_msg = out.with_name(out.stem + ".codex-last-message.txt")
     cmd = [exe, "exec", "--sandbox", "workspace-write",
            "--add-dir", str(out.parent), "--output-last-message", str(last_msg)]
+    if tmp is not None:
+        cmd += ["--add-dir", str(Path(tmp).resolve()), "-c", "allow_login_shell=false"]
     if CODEX_REVIEW_MODEL:
         cmd += ["-m", CODEX_REVIEW_MODEL]
     cmd.append("-")

@@ -126,6 +126,7 @@ run  skills/spm/scripts/test_spm_core.py
 run  skills/spm/scripts/test_preflight.py
 run  skills/spm/scripts/test_journal_event.py
 run  skills/spm/scripts/test_board.py
+run  skills/spm/scripts/test_design_gate.py
 run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py

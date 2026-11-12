@@ -145,8 +145,7 @@ the defaults, and read his newest pick back before building on any of them.
 13. **Post-build review** (`references/post-build-review.md`): `crew-reviewer`, `crew-security` and
     `eng-performance` read the built diff in parallel; re-run each high finding's proof yourself. A
     pre-check only: it never replaces the pr-release-gate independent review lane.
-14. **Browser check.** A build touching UI, a route or user-visible web copy ends with one real browser check
-    in the Done contract: `reticle-verify` where the repo has `.reticle.json`, else `playwright-cli`.
+14. **Design gate (client-facing visuals) and browser check.** Any screen, prototype, canvas or mock-up a client or Phill will see is never a micro lane and is never shown until `scripts/design_gate.py <brief>` exits 0: house tokens and shell cited, owned images, a bright ground, desktop and phone renders recorded with `playwright-cli`, blind `design-critic` PASS (`references/design-gate.md`). Other UI work: one real browser check in the Done contract (`reticle-verify` where `.reticle.json` exists, else `playwright-cli`).
 15. **Close** (`references/close.md`): memory (one file per fact, one `MEMORY.md` line), `wiki-ingest` for
     durable learnings, check in by name each skill this run checked out (0b step 5), one journal event.
 

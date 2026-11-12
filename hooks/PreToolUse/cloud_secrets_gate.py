@@ -1277,11 +1277,83 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
             # GIT_SSH_COMMAND, submodule foreach, credential.helper=!, rg --pre),
             # so only their free text is dropped: a commit message, a search
             # pattern. Everything else is judged (review round 17).
-            text = " ".join(_without_prose(tokens, real, name))
-        reason = _embedded_in(text)
+            tokens = _without_prose(tokens, real, name)
+        kept = ["_" if _is_sentence_argument(tokens, i) else t for i, t in enumerate(tokens)]
+        reason = _embedded_in(" ".join(kept))
         if reason:
+            if any(any(c.isspace() for c in t) for t in kept):
+                reason += _QUOTED_TEXT_HINT
             return reason
     return None
+
+
+# THE SENTENCE EXEMPTION (UNI-3352, designs v2 and v3). The word scan above refused a
+# note that only NAMES a vendor tool, passed as one quoted argument ("Hosted services on
+# Railway and Vercel are not involved"). Deciding which quoted text a program runs failed
+# three times (kind K1): any program can run its argument as a command, so a deny-list
+# of execution positions is never complete. So nothing is re-parsed, main's rule is
+# unchanged, and ONE kind of token leaves the scan (replaced by `_`, so its neighbours
+# are not joined), chosen by allow-list. All must hold:
+#   1. the token right before it is a note or message flag on PROSE_FLAGS. A positional
+#      argument is never exempt, whatever the program, and `--flag=value` is not either;
+#   2. no shell punctuation or newline in it, so it can hold only one simple command;
+#   3. a sentence: three plain words, first character an upper-case letter;
+#   4. its first word is not a vendor tool, a wrapper, a runner or a launcher, and no
+#      word names a vendor tool after `:` or `/` (`npm:<tool>`, `/usr/bin/<tool>`);
+#   and, as a second guard only, the segment head is not a shell, a launcher, an
+#   interpreter given inline code, eval, ssh, xargs, watch, tmux or screen.
+# Limits: notes passed positionally, over ssh, with `--flag=`, in lower case, starting
+# with a tool name or carrying shell punctuation are still refused, with the next step
+# (L1); accidental emission is the threat model, and a program that runs the value of
+# its own --message flag is out of scope (L2); heredoc bodies are unchanged (L3).
+PROSE_FLAGS = frozenset({"--note-append", "--note", "--message", "-m", "--body",
+                         "--title", "--comment", "--description", "--summary", "--reason"})
+_SENTENCE_BREAKS = frozenset("$`;|&<>(){}#=\\\n")
+_RUNS_ITS_ARGUMENTS = frozenset({"eval", "ssh", "xargs", "watch", "tmux", "screen"})
+_QUOTED_TEXT_HINT = (
+    " (quoted text in this command was read as part of a command. If it is prose, write "
+    "it with the Write tool, or pass it after a note flag such as --note or --message, "
+    "start it with an ordinary capitalised word and leave out shell punctuation)")
+_EDGE_PUNCTUATION = ".,!?\"'"
+
+
+def _names_a_tool_in_a_path(word: str) -> bool:
+    """`npm:<tool>`, `/opt/bin/<tool>`: a tool spelled as a package or a path. A
+    sentence names a tool by its plain name."""
+    pieces = [p.strip(_EDGE_PUNCTUATION) for p in re.split(r"[:/]", word)[1:]]
+    return any(_canon(p)[0] in CLI_ALLOW for p in pieces if p)
+
+
+def _is_sentence_argument(tokens: list[str], i: int) -> bool:
+    tok = tokens[i]
+    words = tok.split()
+    if len(words) < 2:
+        return False
+    # rule 1: the value of a note or message flag, nothing else
+    if i == 0 or tokens[i - 1] not in PROSE_FLAGS:
+        return False
+    # head guard: a program that runs text (second line only)
+    real = _strip_wrappers(tokens)
+    head = _word(real[0]) if real else ""
+    if head in _SHELLS or head in _RELAUNCH or head in _RUNS_ITS_ARGUMENTS:
+        return False
+    if _INTERP.match(head) and INLINE_CODE_FLAG.search(" " + " ".join(real[1:])):
+        return False
+    # rule 2: one simple command at most
+    if any(c in _SENTENCE_BREAKS for c in tok):
+        return False
+    # rule 3: a sentence
+    if not (reads_as_prose(tok) and tok[0].isalpha() and tok[0].isupper()):
+        return False
+    # rule 4b: no tool spelled as a package or a path
+    if any(_names_a_tool_in_a_path(w) for w in words):
+        return False
+    # rule 4: an ordinary first word
+    first = _word(words[0])
+    if first in _RELAUNCH or first in _WRAPPERS or first in _RUNNER_VERBS or first == "uvx":
+        return False
+    stripped = _strip_wrappers(words)
+    return bool(stripped) and len(stripped) >= len(words) and stripped[0] not in CLI_ALLOW
 
 
 # THE ENVIRONMENT IS A CREDENTIAL STORE. Every other rule here judges a file or a vendor

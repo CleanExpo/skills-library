@@ -1,5 +1,9 @@
 # Reviewer brief template
 
+## Contents
+- [Template — fill the {slots}, delete nothing else](#template--fill-the-slots-delete-nothing-else)
+- [Rules for the dispatching agent](#rules-for-the-dispatching-agent)
+
 The brief carries ONLY what varies per review. Everything stable lives here and in
 [`reviewer-report-schema.md`](reviewer-report-schema.md) — reference them, never restate.
 Seven hand-drifted briefs in one night (95→29 lines) cost two rounds to schema mismatch;

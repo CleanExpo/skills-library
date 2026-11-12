@@ -827,6 +827,10 @@ class Settle:
 # --------------------------------------------------------------------------- worktrees
 def worktree_list(R, repo):
     rc, out = git(R, repo, "worktree", "list", "--porcelain")
+    return parse_worktrees(out)
+
+
+def parse_worktrees(out):
     wts, cur = [], {}
     for line in out.splitlines() + [""]:
         if not line.strip():
@@ -943,30 +947,64 @@ def hold_missing_worktrees(R, repo, now=None):
     """Git's --expire judges a record by the age of its admin files, not by how long the folder
     has been gone, so an old worktree whose folder vanished a minute ago is pruned at once. The
     first pass that sees a folder missing locks the record with a dated reason (git never prunes
-    a locked worktree); the lock is lifted when the folder is back or after 24 h missing."""
+    a locked worktree); the lock is lifted when the folder is back or after 24 h missing.
+    Returns the paths released to the prune this pass, or None if any git step failed."""
     now = time.time() if now is None else now
-    for wt in worktree_list(R, repo)[1:]:
-        if not wt.get("worktree"):
-            continue
-        act = hold_action(wt, not os.path.isdir(wt["worktree"]), now)
+    wts = listed_worktrees(R, repo)
+    if wts is None:
+        return None
+    released, ok = set(), True
+    for wt in wts[1:]:
+        path = wt.get("worktree")
+        gone = bool(path) and not os.path.isdir(path)
+        act = hold_action(wt, gone, now) if path else None
         if act is None:
             continue
         args, note = act
         if not R.dry:
             rc, o = git(R, repo, "worktree", *args)
             if rc != 0:
-                R.err("worktree %s %s" % (args[0], wt["worktree"]), o[:200])
+                R.err("worktree %s %s" % (args[0], path), o[:200])
+                ok = False
                 continue
-        R.report["worktrees"].setdefault("held", []).append(
-            {"repo": str(repo), "path": wt["worktree"], "detail": note})
+        if args[0] == "unlock" and gone:
+            released.add(path)
+        R.report["worktrees"].setdefault("held", []).append({"repo": str(repo), "path": path, "detail": note})
+    return released if ok else None
+
+
+def listed_worktrees(R, repo):
+    """Parsed `git worktree list --porcelain`, or None when git failed (never an empty list)."""
+    rc, out = git(R, repo, "worktree", "list", "--porcelain")
+    if rc != 0:
+        R.err("worktree list %s" % repo, out[:200])
+        return None
+    return parse_worktrees(out)
+
+
+def prune_is_safe(R, repo, released):
+    """Fail closed. The prune deletes every unlocked record whose folder is missing, so it may run
+    only when a fresh listing shows each such record was released by this pass after 24 h missing.
+    Any failure to hold, or to list, means no prune this pass."""
+    if released is None:
+        return False
+    wts = listed_worktrees(R, repo)
+    if wts is None:
+        return False
+    return all(wt.get("locked") or wt.get("worktree") in released
+               for wt in wts[1:] if wt.get("worktree") and not os.path.isdir(wt["worktree"]))
 
 
 def prune_worktrees(R, repo, now=None):
     """Drop records of worktrees whose folder has been gone for over a day. A plain prune drops
     them at once, which on 12/11/2026 lost 19 records while their folders were being moved to
     another drive. Locked worktrees are never pruned by git."""
-    hold_missing_worktrees(R, repo, now)
-    args =["worktree", "prune", "-v", "--expire", PRUNE_EXPIRE] + (["--dry-run"] if R.dry else [])
+    released = hold_missing_worktrees(R, repo, now)
+    if not prune_is_safe(R, repo, released):
+        R.report["worktrees"]["pruned"].append(
+            {"repo": str(repo), "detail": "prune skipped: a missing worktree's record is not held"})
+        return
+    args = ["worktree", "prune", "-v", "--expire", PRUNE_EXPIRE] + (["--dry-run"] if R.dry else [])
     rc, o = git(R, repo, *args)
     if o.strip():
         R.report["worktrees"]["pruned"].append({"repo": str(repo), "detail": o.strip()[:300]})

@@ -18,6 +18,7 @@ import tempfile
 import time
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -305,6 +306,27 @@ class PruneExpiry(unittest.TestCase):
         self.age_admin()
         et.prune_worktrees(self.R, self.repo, now=time.time() + 30 * 24 * 3600)
         self.assertTrue((self.admin / "locked").is_file(), "the tidy lifted a lock it did not write")
+
+    def failing_git(self, word):
+        real = et.git
+
+        def fake(R, repo, *a, **kw):
+            return (1, "planted failure") if word in a else real(R, repo, *a, **kw)
+        return fake
+
+    def test_failed_lock_skips_the_prune(self):
+        # Codex review of 4d061348: a lock that failed was logged and the prune still ran.
+        self.age_admin()
+        with unittest.mock.patch.object(et, "git", self.failing_git("lock")):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned after its hold could not be written")
+        self.assertTrue(self.errors, "the failed lock was not reported")
+
+    def test_failed_listing_skips_the_prune(self):
+        self.age_admin()
+        with unittest.mock.patch.object(et, "git", self.failing_git("list")):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned when the worktree list could not be read")
 
     def test_dry_run_writes_no_lock(self):
         self.R.dry = True

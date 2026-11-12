@@ -1,4 +1,4 @@
-"""Controls for keep_working.py. Run: python keep_working.test.py (exit 0 = all pass)."""
+"""Controls for keep_working.py. Run: python test_keep_working.py (exit 0 = all pass)."""
 import json, os, subprocess, sys, tempfile
 from pathlib import Path
 

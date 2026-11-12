@@ -64,6 +64,7 @@ run  skills/enforcement-loop/install/test_install_enforcement_loop.py
 run  skills/enforcement-loop/install/test_reviewer.py
 run  skills/estate-mailbox/scripts/test_mailbox.py
 run  skills/gauntlet-loop/scripts/test_prove_scripts.py
+run  skills/keep-working/hooks/test_keep_working.py
 run  skills/estate-sync/scripts/test_estate_sync.py
 run  skills/estate-sync/scripts/test_repair_prettier_hooks.py
 run  skills/estate-sync/scripts/test_strip_autogit_hooks.py

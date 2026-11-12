@@ -254,6 +254,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [orchestrator](orchestrator/SKILL.md) — Orchestrator v1 on the Mini: a read-only 30-minute morning page of board, lane logins, stalls and Needs-Phill items, with a 15-minute deadman; never writes the board or dispatches.
 - [guardian](guardian/SKILL.md) — The Mini's site, PR and Jev-spend watchers and the daily live ~/.claude drift alarm, versioned with their installer: three states (OK / FAIL / UNKNOWN), a shared jobs.json lock, and the weekly false-green count that measures the Proof Loop.
 - [done-harness](done-harness/SKILL.md) — The Done gate and `donectl` (status, selftest, start, lock, verify): completion is a locked, revision-bound contract whose recipes pass on this commit. Carries the rule for cloud sandboxes where `rules/done-gate.md` is not loaded.
+- [upgrade-system](upgrade-system/SKILL.md) — Phill's Upgrade System Method: after a failure, try, prove, diagnose, research, fix, review, verify, immunise, rewrite the manual, retire the old cache, publish globally, record and measure the repeat rate.
 - [task-completion-gate](task-completion-gate/SKILL.md) — Invoke before reporting a task "done", "complete", "fixed", "green", or "shipped" — the final gate that blocks a…
 - [readiness-architect](readiness-architect/SKILL.md) — Production-Readiness Architect command (/readiness-architect).
 - [session-handoff](session-handoff/SKILL.md) — Gate the tree green, then generate a precise session handoff before stopping, switching terminals, opening a PR…

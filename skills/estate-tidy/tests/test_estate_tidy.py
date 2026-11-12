@@ -828,5 +828,396 @@ class InFileSelftest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+GUARDIAN_JOBS_LIB = HERE.parent / "guardian" / "scripts" / "jobs_lock.py"
+
+
+class MainCopyBase(unittest.TestCase):
+    """Throwaway origin + clone in a temp folder. Never a real project copy: every root is passed in."""
+
+    def setUp(self):
+        import argparse
+        self.argparse = argparse
+        td = tempfile.TemporaryDirectory(prefix="tidy-main-")
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name)
+        cfg = self.tmp / "gitconfig"
+        cfg.write_text("")
+        env = {"GIT_CONFIG_GLOBAL": str(cfg), "GIT_CONFIG_NOSYSTEM": "1", "ESTATE_TIDY_STATE": str(self.tmp / "state"),
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_TERMINAL_PROMPT": "0"}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+
+        def restore():
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.addCleanup(restore)
+        self.origin = self.tmp / "origin.git"
+        self.g(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
+        self.seed = self.tmp / "seed"
+        self.g(self.tmp, "clone", "-q", str(self.origin), str(self.seed))
+        self.commit(self.seed, "a.txt", "one\n")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        (self.tmp / "code").mkdir()
+        (self.tmp / "manifests").mkdir()
+        self.copy = self.tmp / "code" / "proj"
+        self.g(self.tmp, "clone", "-q", str(self.origin), str(self.copy))
+        self.commit(self.seed, "a.txt", "two\n")          # GitHub moves on; the copy is now one behind
+        self.g(self.seed, "push", "-q", "origin", "main")
+        self.remote_head = self.g(self.seed, "rev-parse", "HEAD")
+        self.start_head = self.head()
+
+    def g(self, cwd, *a):
+        r = subprocess.run(["git"] + list(a), cwd=str(cwd), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, "git %s: %s" % (" ".join(a), r.stdout + r.stderr))
+        return r.stdout.strip()
+
+    def commit(self, repo, name, text):
+        (repo / name).write_text(text)
+        self.g(repo, "add", name)
+        self.g(repo, "commit", "-q", "-m", "edit " + name)
+
+    def head(self):
+        return self.g(self.copy, "rev-parse", "HEAD")
+
+    def step(self, mode="on", cwd_scan=None, dry=False, jobs=None):
+        R = et.Run(self.argparse.Namespace(dry_run=dry, machine="mini"))
+        rows = et.main_copies_step(R, mode, code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=jobs, jobs_lib=str(GUARDIAN_JOBS_LIB),
+                                   cwd_scan=cwd_scan if cwd_scan is not None else (set(), True), known={})
+        by = {os.path.basename(r["path"]): r for r in rows}
+        self.assertIn("proj", by, rows)
+        return by["proj"], R
+
+    def assert_untouched(self, row, reason, head=None):
+        self.assertEqual(row["state"], "reported", row)
+        self.assertEqual(row["reason"], reason, row)
+        self.assertEqual(self.head(), head or self.start_head)
+
+
+class MainCopyCatchUp(MainCopyBase):
+    def test_stale_clean_clone_is_fast_forwarded(self):
+        row, R = self.step()
+        self.assertEqual(row["state"], "fast-forwarded", row)
+        self.assertEqual(row["behind"], 1)
+        self.assertEqual(self.head(), self.remote_head)
+        self.assertEqual((self.copy / "a.txt").read_text(), "two\n")
+        self.assertEqual(R.report["errors"], [])
+
+    def test_dry_mode_changes_nothing(self):
+        row, _ = self.step(mode="dry")
+        self.assertEqual(row["state"], "would fast-forward", row)
+        self.assertEqual(self.head(), self.start_head)
+        row, _ = self.step(mode="on", dry=True)  # global --dry-run wins over an "on" mode
+        self.assertEqual(row["state"], "would fast-forward", row)
+        self.assertEqual(self.head(), self.start_head)
+
+    def test_level_copy_reads_level(self):
+        self.g(self.copy, "pull", "-q", "--ff-only")
+        row, _ = self.step()
+        self.assertEqual(row["state"], "level", row)
+
+    def test_modified_tracked_file_is_untouched(self):
+        (self.copy / "a.txt").write_text("local edit\n")
+        row, _ = self.step()
+        self.assert_untouched(row, "dirty")
+        self.assertEqual((self.copy / "a.txt").read_text(), "local edit\n")
+
+    def test_staged_file_is_untouched(self):
+        (self.copy / "b.txt").write_text("staged\n")
+        self.g(self.copy, "add", "b.txt")
+        row, _ = self.step()
+        self.assert_untouched(row, "dirty")
+
+    def test_unpushed_commit_is_untouched(self):
+        self.commit(self.copy, "c.txt", "mine\n")
+        mine = self.head()
+        row, _ = self.step()
+        self.assert_untouched(row, "unpushed commit", head=mine)
+        self.assertEqual((self.copy / "c.txt").read_text(), "mine\n")
+
+    def test_other_branch_is_untouched(self):
+        self.g(self.copy, "switch", "-q", "-c", "feature")
+        row, _ = self.step()
+        self.assert_untouched(row, "wrong branch")
+        self.assertEqual(self.g(self.copy, "branch", "--show-current"), "feature")
+        self.assertEqual(self.g(self.copy, "rev-parse", "main"), self.start_head)
+
+    def test_fetch_failure_is_reported_as_failed_never_level(self):
+        self.g(self.copy, "remote", "set-url", "origin", str(self.tmp / "missing.git"))
+        row, _ = self.step()
+        self.assert_untouched(row, "fetch failed")
+        self.assertNotEqual(row["state"], "level")
+        self.assertIsNone(row["behind"])
+
+    def test_default_branch_mismatch_is_untouched(self):
+        self.g(self.seed, "push", "-q", "origin", "main:feat-default")
+        self.g(self.origin, "symbolic-ref", "HEAD", "refs/heads/feat-default")
+        row, _ = self.step()
+        self.assert_untouched(row, "default-branch mismatch")
+
+    def test_live_process_is_untouched(self):
+        row, _ = self.step(cwd_scan=({str(self.copy / "src")}, True))
+        self.assert_untouched(row, "live service")
+
+    def test_unproven_live_scan_is_untouched(self):
+        row, _ = self.step(cwd_scan=(set(), False))
+        self.assert_untouched(row, "live check failed")
+
+    def test_carve_out_is_untouched(self):
+        (self.tmp / "manifests" / "X.tsv").write_text(
+            "# canonical: x\nid1\tcarve-out\t%s\t-\tdone\tlive service area\n" % self.copy)
+        row, _ = self.step()
+        self.assert_untouched(row, "carve-out")
+
+    def test_estate_stop_is_untouched(self):
+        (self.tmp / "manifests" / "STOP").write_text("")
+        row, _ = self.step()
+        self.assert_untouched(row, "estate stop")
+
+    def test_merge_in_progress_is_untouched(self):
+        gd = Path(self.g(self.copy, "rev-parse", "--absolute-git-dir"))
+        (gd / "MERGE_HEAD").write_text(self.remote_head + "\n")
+        row, _ = self.step()
+        self.assert_untouched(row, "operation in progress")
+
+    def test_local_ignored_file_is_never_overwritten(self):
+        # git overwrites an IGNORED local file without a word when the incoming commit tracks that path
+        self.commit(self.seed, ".gitignore", ".env\n")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        self.g(self.copy, "pull", "-q", "--ff-only")
+        (self.copy / ".env").write_text("LOCAL ONLY\n")
+        (self.seed / ".env").write_text("from github\n")
+        self.g(self.seed, "add", "-f", ".env")
+        self.g(self.seed, "commit", "-q", "-m", "track .env")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        before = self.head()
+        row, _ = self.step()
+        self.assert_untouched(row, "would overwrite a local file", head=before)
+        self.assertEqual((self.copy / ".env").read_text(), "LOCAL ONLY\n")
+
+    def test_ignored_file_created_after_the_check_is_kept(self):
+        # review round 2: the file appears between the pre-check and the merge. git itself must refuse.
+        self.commit(self.seed, ".gitignore", ".env\n")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        self.g(self.copy, "pull", "-q", "--ff-only")
+        (self.seed / ".env").write_text("from github\n")
+        self.g(self.seed, "add", "-f", ".env")
+        self.g(self.seed, "commit", "-q", "-m", "track .env")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        before = self.head()
+        real = et.main_copy_clobbers
+
+        def check_then_race(*a, **kw):
+            found = real(*a, **kw)
+            (self.copy / ".env").write_text("LOCAL ONLY\n")   # created after the check saw nothing
+            return found
+        et.main_copy_clobbers = check_then_race
+        self.addCleanup(setattr, et, "main_copy_clobbers", real)
+        row, _ = self.step()
+        self.assert_untouched(row, "git refused the fast-forward", head=before)
+        self.assertEqual((self.copy / ".env").read_text(), "LOCAL ONLY\n")
+
+    def test_repo_hooks_do_not_run(self):
+        hook = self.copy / ".git" / "hooks" / "post-merge"
+        marker = self.tmp / "hook-ran"
+        hook.write_text("#!/bin/sh\ntouch '%s'\n" % marker)
+        hook.chmod(0o755)
+        row, _ = self.step()
+        self.assertEqual(row["state"], "fast-forwarded", row)
+        self.assertFalse(marker.exists(), "a repo hook ran during the unattended fast-forward")
+
+    def test_reported_copies_are_not_errors(self):
+        (self.copy / "a.txt").write_text("local edit\n")
+        _, R = self.step()
+        self.assertEqual(R.report["errors"], [])
+        self.assertIn("dirty", R.report["main_copies"]["summary"])
+
+    def test_linked_worktree_resolves_to_its_main_copy_once(self):
+        wt = self.tmp / "wt"
+        self.g(self.copy, "worktree", "add", "-q", "-b", "side", str(wt))
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        rows = et.main_copies_step(R, "dry", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=None, jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True),
+                                   known={"proj": [wt]})
+        self.assertEqual([os.path.realpath(r["path"]) for r in rows], [os.path.realpath(str(self.copy))])
+        self.assertEqual(rows[0]["state"], "would fast-forward", rows)
+        self.assertEqual(rows[0]["name"], "proj", rows)  # the main copy's name, not the worktree's
+
+    def test_linked_name_is_the_name_people_use(self):
+        (self.tmp / "code" / "Pavilion").symlink_to(self.copy)
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        rows = et.main_copies_step(R, "dry", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=None, jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True), known={})
+        self.assertEqual([r["name"] for r in rows], ["Pavilion"], rows)  # one row: the link and its target are one copy
+        self.assertIn("would fast-forward: Pavilion", R.report["main_copies"]["summary"])
+
+    def test_unreadable_copy_is_reported_not_dropped(self):
+        broken = self.tmp / "code" / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: %s\n" % (self.tmp / "nowhere"))
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        rows = et.main_copies_step(R, "on", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=None, jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True), known={})
+        by = {os.path.basename(r["path"]): r for r in rows}
+        self.assertEqual(by["broken"]["state"], "reported", rows)
+        self.assertEqual(by["broken"]["reason"], "check failed", rows)
+        self.assertEqual(by["proj"]["state"], "fast-forwarded", rows)
+
+    def test_other_machines_do_nothing(self):
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="macbook"))
+        rows = et.main_copies_step(R, "on", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=None, jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True), known={})
+        self.assertEqual(rows, [])
+        self.assertEqual(self.head(), self.start_head)
+
+    def test_board_line_is_replaced_in_place(self):
+        jobs = self.tmp / "jobs.json"
+        jobs.write_text('{"jobs": [{"id": "%s", "note": "found it", "status": "todo"}]}' % et.MAIN_CARD)
+        (self.copy / "a.txt").write_text("local edit\n")
+        self.step(jobs=str(jobs))
+        self.step(jobs=str(jobs))
+        import json
+        note = json.loads(jobs.read_text())["jobs"][0]["note"]
+        self.assertTrue(note.startswith("found it | "), note)
+        self.assertEqual(note.count(et.BOARD_MARK), 1, note)
+        self.assertIn("dirty: proj", note)
+
+    def test_dry_mode_writes_no_board_line(self):
+        jobs = self.tmp / "jobs.json"
+        body = '{"jobs": [{"id": "%s", "note": "found it", "status": "todo"}]}' % et.MAIN_CARD
+        jobs.write_text(body)
+        self.step(mode="dry", jobs=str(jobs))
+        self.assertEqual(jobs.read_text(), body)
+
+
+class MainCopyStandalone(MainCopyBase):
+    """--main-copies-only: this step alone, in minutes, without the full pass's lock, pause flag or ledger."""
+
+    def kw(self, **extra):
+        kw = dict(code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"), jobs=None,
+                  jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True), known={})
+        kw.update(extra)
+        return kw
+
+    def only(self, *argv, **extra):
+        a = et.build_parser().parse_args(["--machine", "mini", "--main-copies-only"] + list(argv))
+        R = et.Run(a)
+        return et.main_copies_only(R, a, **self.kw(**extra)), R
+
+    def hold(self, name):
+        import fcntl
+        state = self.tmp / "state"
+        state.mkdir(exist_ok=True)
+        f = open(str(state / name), "w")
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+
+    def test_runs_only_this_step(self):
+        rc, R = self.only("--main-copies", "on")
+        self.assertEqual(rc, 0, R.report["errors"])
+        self.assertEqual(self.head(), self.remote_head)
+        state = self.tmp / "state"
+        self.assertEqual(sorted(p.name for p in state.iterdir()),
+                         ["main-copies-mini.json", "main-copies.lock", "main-copies.log"])
+        import json
+        rep = json.loads((state / "main-copies-mini.json").read_text())
+        self.assertEqual([r["state"] for r in rep["main_copies"]["copies"]], ["fast-forwarded"])
+        self.assertIn("minutes", rep)
+
+    def test_global_dry_run_only_reports(self):
+        rc, R = self.only("--main-copies", "on", "--dry-run")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.head(), self.start_head)
+        self.assertTrue((self.tmp / "state" / "main-copies-mini-dryrun.json").exists())
+        self.assertEqual(R.report["main_copies"]["copies"][0]["state"], "would fast-forward")
+
+    def test_off_unless_switched(self):
+        rc, R = self.only()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.head(), self.start_head)
+        self.assertEqual(R.report["main_copies"]["mode"], "off")
+
+    def test_held_tidy_lock_does_not_block_it(self):
+        self.hold("lock")                      # a full pass that has been running for hours
+        rc, R = self.only("--main-copies", "dry")
+        self.assertEqual(rc, 0)
+        self.assertEqual(R.report["main_copies"]["copies"][0]["state"], "would fast-forward")
+
+    def test_second_catch_up_changes_nothing(self):
+        self.hold("main-copies.lock")
+        rc, R = self.only("--main-copies", "on")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.head(), self.start_head)
+        self.assertIn("another main-copy catch-up is running", R.report["main_copies"]["note"])
+
+    def test_full_pass_step_shares_the_lock(self):
+        self.hold("main-copies.lock")
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        et.mains_step(R, "on", **self.kw())
+        self.assertEqual(self.head(), self.start_head)
+        self.assertIn("another main-copy catch-up is running", R.report["main_copies"]["note"])
+
+    def test_time_budget_reports_unchecked_copies(self):
+        self.g(self.copy, "pull", "-q", "--ff-only")     # level: still must not read as level when unchecked
+        level = self.head()
+        rc, R = self.only("--main-copies", "on", budget_s=0)
+        row = R.report["main_copies"]["copies"][0]
+        self.assertEqual((row["state"], row["reason"]), ("reported", "time budget used"), row)
+        self.assertIsNone(row["behind"])
+        self.assertEqual(self.head(), level)
+
+    def test_main_wiring(self):
+        # main() cannot run here without the real Mini paths, so its two wiring rules are pinned in its source:
+        # the standalone run returns before the full pass's lock, and the full pass goes through the shared lock.
+        import inspect
+        src = inspect.getsource(et.main)
+        self.assertLess(src.index("return main_copies_only(R, a)"), src.index("acquire_lock(R)"))
+        self.assertIn("mains_step(R, a.main_copies", src)
+        self.assertNotIn("main_copies_step(", src)
+
+    def test_budget_flag_default_is_minutes(self):
+        self.assertEqual(et.build_parser().parse_args([]).main_copies_budget, 15)
+
+    def test_rows_carry_seconds(self):
+        row, _R = self.step(mode="dry")
+        self.assertIsInstance(row["seconds"], float)
+
+
+class MainCopyMode(unittest.TestCase):
+    def test_off_unless_switched(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(et.resolve_main_mode(None, Path(d))[0], "off")
+            for bad in ("ON\n", "on \n", "on\non\n", "yes\n", ""):
+                (Path(d) / "main-copies-mode").write_text(bad)
+                self.assertEqual(et.resolve_main_mode(None, Path(d))[0], "off", repr(bad))
+            (Path(d) / "main-copies-mode").write_text("dry\n")
+            self.assertEqual(et.resolve_main_mode(None, Path(d))[0], "dry")
+            self.assertEqual(et.resolve_main_mode("off", Path(d))[0], "off")  # the flag wins over the file
+
+    def test_flag_default_is_unset(self):
+        ap_default = et.build_parser().parse_args([]).main_copies
+        self.assertIsNone(ap_default)
+
+
+class MainCopyStatic(unittest.TestCase):
+    FORBIDDEN = ('"reset"', '"stash"', '"rebase"', '"checkout"', '"switch"', '"clean"', '"push"', '"-D"',
+                 '"--delete"', '"rm"', '"remove"', '"restore"', "unlink(", "rmtree", "os.remove")
+
+    def test_no_destructive_git_verbs(self):
+        import inspect
+        fns = [f for n, f in vars(et).items() if callable(f) and ("main_cop" in n or n in ("carve_outs", "live_cwds"))]
+        self.assertGreaterEqual(len(fns), 3, "main-copy functions not found")
+        src = "\n".join(inspect.getsource(f) for f in fns)
+        for word in self.FORBIDDEN:
+            self.assertNotIn(word, src)
+        self.assertIn('"--ff-only"', src)
+        self.assertIn('"--no-overwrite-ignore"', src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

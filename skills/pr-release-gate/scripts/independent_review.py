@@ -1160,6 +1160,37 @@ def _probe_credential(row: dict | None) -> str:
     return f"unknown probe kind {cred['kind']!r}"
 
 
+INVENTORY_RULE = ("review brief refused: it has no FAILURE-PATH INVENTORY section "
+                  "(see SKILL.md, 'Before the first review: failure-path inventory').")
+_INV_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?FAILURE-PATH INVENTORY(?!\s*:\s*not applicable)\s*(?:[:(].*)?$")
+_INV_NA = re.compile(r"^\s*FAILURE-PATH INVENTORY: not applicable - (\S.*)$")
+_CAPS_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?[^a-z\s][^a-z]*$")
+
+
+def _inventory_problem(brief: str) -> str | None:
+    """None when the brief carries a usable failure-path inventory, else the reason.
+
+    The builder lists every exit, async race and reader/writer of the affected data before
+    the first review, so a reviewer checks the list is complete instead of finding one more
+    variant per round. A docs-only change may say `FAILURE-PATH INVENTORY: not applicable - <why>`."""
+    lines = brief.splitlines()
+    if any(_INV_NA.match(ln) for ln in lines):
+        return None
+    for i, ln in enumerate(lines):
+        if not _INV_HEAD.match(ln):
+            continue
+        body, prev_blank = 0, False
+        for nxt in lines[i + 1:]:
+            if prev_blank and nxt.strip() and _CAPS_HEAD.match(nxt) and sum(c.isalpha() for c in nxt) >= 3:
+                break
+            body += bool(nxt.strip())
+            prev_blank = not nxt.strip()
+        if body >= 3:
+            return None
+        return f"{INVENTORY_RULE} The section has {body} non-empty lines; it needs at least 3."
+    return INVENTORY_RULE
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1204,6 +1235,10 @@ def main() -> int:
             ap.error(f"--{required} is required unless --list-lanes is given")
 
     brief = Path(args.brief).read_text()
+    problem = _inventory_problem(brief)
+    if problem:
+        print(problem)
+        return 3
     SCOPE_PATHS.extend(args.paths)
     workdir = Path(args.repo).resolve()
     out = Path(args.out).resolve()

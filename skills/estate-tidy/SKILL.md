@@ -9,7 +9,7 @@ Phill's ask (26/10/2026): let the system settle for a few minutes every 2 hours,
 
 **The one rule:** nothing is deleted unless it is safely on GitHub or otherwise backed up. When unsure, the pass reports and leaves the thing alone.
 
-Files: `estate_tidy.py` (stdlib, Python 3.9+), `install/install_estate_tidy.py` (idempotent; run by hand on each machine, `bootstrap.sh` does not call it yet). Regression tests: `tests/test_estate_tidy.py` (CI runs it).
+Files: `estate_tidy.py` (stdlib, Python 3.9+), `install/install_estate_tidy.py` (idempotent; run by hand on each machine, `bootstrap.sh` does not call it yet). Regression tests: `tests/test_estate_tidy.py` (CI runs it in `enforcement-loop.yml` since 12/11/2026).
 
 ## Schedule (staggered so the machines never pause together)
 
@@ -37,6 +37,10 @@ Install or update: `python3 ~/.claude/skills/estate-tidy/install/install_estate_
 8. **Must-continue check.** About 10 minutes after each resume: if the session is working, fine. If idle, one nudge: `Continue the standing goal from IN-FLIGHT.md.` If still idle 10 minutes later, it is **STALLED** in the JSON and `NEEDS-PHILL.md`.
 9. **Report.** `/Volumes/Mini Mini 2T Storage/ops-board/systems/tidy-<machine>.json` (dry runs: `tidy-<machine>-dryrun.json`): times, free disk before/after, sessions and handoff paths, ledger checks, worktrees removed/kept with reasons, processes killed, disk actions, board changes, LOST, STALLED, errors. MacBook pushes it over ssh; the PC writes `D:\pc-handoff\status\tidy-pc.json` and the Mini relay pulls it.
 
+## Step 3b, after the worktrees: main copies
+
+**Main copies (Mini only; OFF unless switched).** Fetches each main project copy (the tidy's known main trees plus every clone directly under `/Volumes/Mini Mini 2T Storage/code/`) and fast-forwards it to GitHub's default branch only when every safety check holds: right branch, nothing staged or modified, no operation in progress, no unpushed commit, no local file in the way, not a carve-out, no live process inside, not `~/.claude`. The only change is `git -c core.hooksPath=/dev/null merge --ff-only --no-overwrite-ignore <fetched sha>`; every other copy is reported with one reason and left alone, and a failed fetch is never `level`. Mode: `--main-copies off|dry|on`, else the one word in `<state>/main-copies-mode` (anything else is `off`; writing `on` there is Phill's decision). `--main-copies-only` runs this step alone with its own lock, report and log; `--main-copies-budget` caps it (default 15 minutes). Full contract, reasons and report format: [references/main-copies.md](references/main-copies.md).
+
 ## Ledger rules
 
 Row format: `| Item | Owner | Repo / branch | Head | PR | Lives at | Next step |`. "Lives at" may start with `PC `, `MacBook ` or `Mini `; a bare `~/` path means the MacBook (the lead writes the ledger there), `/Volumes/` means the Mini, `/mnt/` the PC. Each machine checks only its own rows. The PC reads a copy of the ledger the relay pushes every 5 minutes.
@@ -46,12 +50,15 @@ Row format: `| Item | Owner | Repo / branch | Head | PR | Lives at | Next step |
 - `--dry-run`: plan only. Nothing is deleted, paused, killed, sent or written except the dry-run report.
 - `--sessions dry`: list which sessions would get a handoff. `--only-session <name>` limits live handoffs to one tmux session.
 - `--ledger-only`: snapshot and check the ledger, nothing else.
-- `--skip sessions,settle,worktrees,processes,disk,fleet,board,ledger` and `--settle-seconds N` for testing.
+- `--main-copies off|dry|on`: step 3b; overrides the state file `main-copies-mode`. Dry run of just this step: `--main-copies-only --dry-run --main-copies dry`. `--main-copies-budget N` caps the step at N minutes (default 15).
+- `--skip sessions,settle,worktrees,mains,processes,disk,fleet,board,ledger` and `--settle-seconds N` for testing.
 - `--selftest`: the safety predicates (protected names, never-kill list, worktree decision, ledger parser, PAUSE staleness, idle detection). Each was watched failing on a planted defect. `tests/test_estate_tidy.py` adds the destructive paths: a symlinked temp root is skipped, a listening temp service is kept, the installer refuses a symlinked or foreign destination and a sessions-mode file holding anything but `off`, `dry` or `on`.
 
 State: MacBook `~/.estate-tidy/`, Mini `/Volumes/Mini Mini 2T Storage/hot/estate-tidy/`, PC `/home/cloudroom-agent/.estate-tidy/` (`tidy.log`, `runs.jsonl`, `ledger-snapshots/`). launchd stdout/stderr go to `~/Library/Logs/estate-tidy/` on both Macs (launchd cannot open a log on the external SSD: exit 78). PC: `journalctl -u estate-tidy.service`.
 
 ## Known limits
+
+- Main copies (3b): a process counts as live only by its cwd, and on the Mini only this account's processes are seen; a scheduled job that runs from a copy between passes, or a service under another account, is not seen. The step runs on the Mini only; the MacBook and PC would each need their own code root, carve-out source and board path before it is switched on there.
 
 - PC Cloudroom threads and `claude -p` jobs are not tmux sessions, so the PC runs with sessions off.
 - A row in `IN-FLIGHT.md` is only as checkable as its cells: rows with no branch, path or PR are UNVERIFIABLE. Paths may be split by `,` or ` + `; `pc-bundles/...` means `~/session-handoffs/pc-bundles/...`.

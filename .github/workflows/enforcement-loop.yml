@@ -40,6 +40,9 @@ on:
       - 'skills/forge/tests/**'
       - 'hooks/Stop/04_evidence_gate.py'
       - 'hooks/hook_failure.py'
+      # estate-tidy's suite moves real git copies in throwaway clones; it had no CI before 12/11/2026.
+      - 'skills/estate-tidy/**'
+      - 'skills/guardian/scripts/jobs_lock.py'
   pull_request:
     paths:
       - 'skills/enforcement-loop/install/**'
@@ -56,6 +59,9 @@ on:
       - 'skills/forge/tests/**'
       - 'hooks/Stop/04_evidence_gate.py'
       - 'hooks/hook_failure.py'
+      # estate-tidy's suite moves real git copies in throwaway clones; it had no CI before 12/11/2026.
+      - 'skills/estate-tidy/**'
+      - 'skills/guardian/scripts/jobs_lock.py'
   workflow_dispatch:
 
 jobs:
@@ -119,6 +125,12 @@ jobs:
       # out of the suite above so that suite stays relocatable for the sabotage harness.
       - name: Tracked copies of the gate are in step
         run: python3 skills/forge/tests/check_copies_in_step.py
+
+      # estate-tidy runs unattended every 2 hours on all three machines and can remove worktrees, stop
+      # processes and (when switched on) fast-forward main copies. Its suite drives throwaway git
+      # clones only; a real project copy is never touched.
+      - name: estate-tidy safety suite
+        run: python3 skills/estate-tidy/tests/test_estate_tidy.py
 
       # A suite that cannot fail is a green light wired to nothing. This
       # sabotages the code under test and REQUIRES each suite to go red — and

@@ -9,8 +9,10 @@ Stdlib only, Python 3.9 compatible (the MacBook's launchd python is /usr/bin/pyt
 import argparse
 import datetime as dt
 import fcntl
+import importlib.util
 import json
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -63,6 +65,15 @@ LEDGER_REPO_ALIASES = {"Unite-Group": ("Unite-Group", "ug-main"), "Synthex": ("S
                        "CARSI": ("CARSI",), "RestoreAssist": ("RestoreAssist", "ra-main"),
                        "Pi-Dev-Ops": ("Pi-Dev-Ops",), "skills-library": (".claude",)}
 GH_ORG = "CleanExpo"
+# step 3b, main copies: Mini only, OFF unless switched (flag or the state file below). Phill decides when it goes on.
+CODE_ROOT = SSD + "/code"
+ESTATE_MANIFESTS = SSD + "/.migration/estate/manifests"
+JOBS_MINI = SSD + "/ops/jobs.json"
+JOBS_LOCK_LIB = str(Path(__file__).resolve().parent.parent / "guardian" / "scripts" / "jobs_lock.py")
+MAIN_CARD = "1PCT-ESTATE-MAIN-COPIES-BEHIND-GITHUB"
+MAIN_MODES = ("off", "dry", "on")
+MAIN_MODE_FILE = "main-copies-mode"
+BOARD_MARK = "TIDY MAIN COPIES (auto"
 RESUME_TAIL = ("After reconciliation, continue the standing goal and every open row you own in IN-FLIGHT.md; "
                "re-arm your /loop or wakeup if you had one. Do not stop to ask.")
 NUDGE = "Continue the standing goal from IN-FLIGHT.md."
@@ -1171,6 +1182,457 @@ def worktrees_step(R, ledger_text):
                                                 len(R.report["worktrees"]["kept"])))
 
 
+# --------------------------------------------------------------------------- step 3b: main copies
+# A main copy only moves when GitHub's default branch can be fast-forwarded onto it with nothing at risk.
+# The only working-tree change this section ever makes is `git merge --ff-only <fetched sha>`.
+IN_PROGRESS = ("MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
+
+
+def resolve_main_mode(cli, state):
+    """(mode, source). The --main-copies flag wins; otherwise the state file must hold exactly one known word.
+    Missing, unreadable, a symlink or anything else means off: switching the step on is a deliberate act."""
+    if cli:
+        return cli, "flag"
+    p = Path(state) / MAIN_MODE_FILE
+    try:
+        if p.is_symlink():
+            return "off", "mode file is a symlink; off"
+        if not p.exists():
+            return "off", "no mode file; off"
+        text = p.read_text()
+    except (OSError, UnicodeDecodeError) as e:
+        return "off", "mode file unreadable (%s); off" % e
+    s = text.strip()
+    if s in MAIN_MODES and text in (s, s + "\n"):
+        return s, "mode file"
+    return "off", "mode file holds %r, not one of %s; off" % (text[:40], ", ".join(MAIN_MODES))
+
+
+def carve_outs(manifests):
+    """(carve-out source paths, estate STOP set?, problem). Any problem protects every copy."""
+    d = Path(manifests)
+    try:
+        if not d.is_dir():
+            return [], False, "estate manifests folder missing: %s" % d
+        if (d / "STOP").exists():
+            return [], True, None
+        files = sorted(d.glob("*.tsv"))
+    except OSError as e:
+        return [], False, "estate manifests unreadable: %s" % e
+    out = []
+    for f in files:
+        try:
+            lines = f.read_text().splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            return [], False, "manifest %s unreadable: %s" % (f.name, e)
+        for line in lines:
+            cols = line.split("\t")
+            if line.startswith("#") or len(cols) < 3:
+                continue
+            if cols[1].strip() == "carve-out" and cols[2].strip():
+                out.append(cols[2].strip())
+    return out, False, None
+
+
+def _nested(a, b):
+    """True when a is b or either sits inside the other."""
+    a, b = a.rstrip("/"), b.rstrip("/")
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def main_copy_carve_hit(path, carves, home):
+    """The carve-out row that covers this copy (or sits inside it), or None."""
+    mine = {path, os.path.realpath(path)}
+    for c in carves:
+        c = str(home) + c[1:] if c.startswith("~") else c
+        pre = c[:-1] if c.endswith("*") else c
+        for cand in (pre, os.path.realpath(pre) if pre else pre):
+            if any(_nested(m, cand) for m in mine):
+                return c
+    return None
+
+
+def live_cwds(R):
+    """({cwd: [who, ...]}, proven). Proven only when the scan saw this process's own cwd, so a failed or
+    empty scan can never read as 'nothing is running there'."""
+    seen = {}
+    if sys.platform == "darwin":
+        user = os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+        rc, out = run(["lsof", "-a", "-d", "cwd", "-Fpcn", "-u", user], timeout=90)
+        pid = cmd = ""
+        for line in out.splitlines():
+            if line.startswith("p"):
+                pid, cmd = line[1:], ""
+            elif line.startswith("c"):
+                cmd = line[1:]
+            elif line.startswith("n/"):
+                seen.setdefault(line[1:], []).append("%s (pid %s)" % (cmd, pid))
+    else:
+        for d in Path("/proc").iterdir():
+            if d.name.isdigit():
+                try:
+                    cwd = os.readlink(str(d / "cwd"))
+                    comm = (d / "comm").read_text().strip()
+                except OSError:
+                    continue
+                seen.setdefault(cwd, []).append("%s (pid %s)" % (comm, d.name))
+    me = os.path.realpath(os.getcwd())
+    proven = any(os.path.realpath(c) == me for c in seen)
+    return seen, proven
+
+
+def main_copy_live_hit(path, cwds, live_paths):
+    """Why this copy counts as live (a process works inside it, or it is read live by the estate), or None."""
+    for lp in live_paths:
+        if os.path.realpath(path) == os.path.realpath(lp):
+            return "read live by every hook and session on this machine"
+    mine = (path.rstrip("/"), os.path.realpath(path))
+    for c in cwds:
+        for cand in (c, os.path.realpath(c)):
+            if any(cand == m or cand.startswith(m + "/") for m in mine):
+                who = cwds[c] if isinstance(cwds, dict) else []
+                return "process working inside: %s" % (", ".join(who[:3]) or c)
+    return None
+
+
+def main_copy_paths(R, code_root, known=None):
+    """[(main tree path, problem or None, label)]: every copy the tidy already knows plus every clone directly
+    under code_root, one per repository (by git common dir). Linked worktrees resolve to their main tree; bare
+    repos are skipped. A copy that cannot be read is kept with its problem, never dropped from the report.
+    The label is the folder name people use (`~/X` for a copy in the home folder)."""
+    home = str(R.home).rstrip("/") + "/"
+
+    def label(p):
+        return ("~/" + p[len(home):]) if p.startswith(home) else os.path.basename(p.rstrip("/"))
+    cands = []
+    try:  # code_root first, so a home-folder link to a code copy is reported under the code copy's name
+        cands += [str(d) for d in sorted(Path(code_root).iterdir()) if (d / ".git").exists()]
+    except OSError as e:
+        R.err("main copies", "cannot list %s: %s" % (code_root, e))
+    for paths in (repo_checkouts(R) if known is None else known).values():
+        cands += [str(p) for p in paths]
+    seen, out = set(), []
+    for p in cands:
+        rc, common = git(R, p, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=60)
+        common = common.strip()
+        if rc != 0 or not common:
+            key = os.path.realpath(p)
+            if key not in seen:
+                seen.add(key)
+                out.append((p, "git could not read the repository: %s" % (common.splitlines() or ["rc %d" % rc])[-1][:150],
+                            label(p)))
+            continue
+        key = os.path.realpath(common)
+        if key in seen:
+            continue
+        seen.add(key)
+        if os.path.basename(key) == ".git":
+            # the usual layout: the main tree is the folder holding .git (no need to list every worktree,
+            # which takes minutes on a copy with hundreds of them)
+            main = os.path.dirname(key)
+            out.append((main, None, label(p) if os.path.realpath(p) == main else label(main)))
+            continue
+        rc, bare = git(R, p, "rev-parse", "--is-bare-repository", timeout=30)
+        if rc == 0 and bare.strip() == "true":
+            continue
+        wts = worktree_list(R, p)
+        if wts and wts[0].get("worktree") and not wts[0].get("bare"):
+            out.append((wts[0]["worktree"], None, label(p)))
+        else:
+            out.append((p, "main working tree not found (separate git dir; worktree list failed)", label(p)))
+    return out
+
+
+def main_copy_facts(R, path):
+    """Read-only facts about one main copy, after a fetch (no prune)."""
+    f = {"path": path}
+    rc, url = git(R, path, "remote", "get-url", "origin", timeout=30)
+    f["has_origin"] = rc == 0 and bool(url.strip())
+    if f["has_origin"]:
+        rc, o = git(R, path, "fetch", "--quiet", "--no-prune", "--no-recurse-submodules", "origin", timeout=600)
+        f["fetch_ok"] = rc == 0
+        if rc != 0:
+            f["detail"] = (o.strip().splitlines() or ["rc %d" % rc])[-1][:200]
+    if f.get("fetch_ok"):
+        # GitHub's default branch asked live: a locally recorded origin/HEAD can be stale
+        rc, o = git(R, path, "ls-remote", "--symref", "origin", "HEAD", timeout=120)
+        m = re.search(r"^ref: refs/heads/(\S+)\s+HEAD$", o, re.M) if rc == 0 else None
+        f["default"] = m.group(1) if m else None
+        if f["default"]:
+            rc, sha = git(R, path, "rev-parse", "--verify", "-q", "refs/remotes/origin/%s^{commit}" % f["default"])
+            f["remote_sha"] = sha.strip() if rc == 0 and sha.strip() else None
+    rc, br = git(R, path, "symbolic-ref", "--short", "-q", "HEAD", timeout=30)
+    f["branch"] = br.strip() if rc == 0 and br.strip() else None
+    rc, h = git(R, path, "rev-parse", "--verify", "-q", "HEAD", timeout=30)
+    f["head"] = h.strip() if rc == 0 and h.strip() else None
+    rc, oh = git(R, path, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD", timeout=30)
+    f["recorded_default"] = oh.strip()[len("origin/"):] if rc == 0 and oh.strip().startswith("origin/") else None
+    rc, st = git(R, path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", timeout=300)
+    f["dirty"] = ("git status failed" if rc != 0 else
+                  ("%d staged or modified tracked files" % len(st.splitlines())) if st.strip() else "")
+    rc, gd = git(R, path, "rev-parse", "--absolute-git-dir", timeout=30)
+    f["in_progress"] = ([n for n in IN_PROGRESS if (Path(gd.strip()) / n).exists()] if rc == 0 and gd.strip()
+                        else ["git dir unreadable"])
+    if f.get("remote_sha") and f["head"]:
+        f["ancestor"] = git(R, path, "merge-base", "--is-ancestor", f["head"], f["remote_sha"])[0] == 0
+        rc, cnt = git(R, path, "rev-list", "--left-right", "--count", "%s...%s" % (f["head"], f["remote_sha"]))
+        if rc == 0 and len(cnt.split()) == 2:
+            f["ahead"], f["behind"] = [int(x) for x in cnt.split()]
+        if f["ancestor"] and f["head"] != f["remote_sha"]:
+            f["clobber"] = main_copy_clobbers(R, path, f["head"], f["remote_sha"])
+    return f
+
+
+def main_copy_clobbers(R, path, head, sha):
+    """Local files the fast-forward would overwrite without asking. git refuses to overwrite an untracked
+    file, but replaces an IGNORED one (a local .env, say) when the incoming commits start tracking its path.
+    Returns up to 3 such paths, or a one-item list naming why the check could not run."""
+    rc, out = git(R, path, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", head, sha, timeout=300)
+    if rc != 0:
+        return ["(could not list incoming files: %s)" % out.strip()[-120:]]
+    hits = []
+    for rel in [x for x in out.split("\0") if x]:
+        parts = rel.split("/")
+        for i in range(1, len(parts) + 1):  # the file itself, or a parent that exists here as a file
+            p = os.path.join(path, *parts[:i])
+            if os.path.lexists(p) and (i == len(parts) or not os.path.isdir(p)):
+                hits.append("/".join(parts[:i]))
+                break
+        if len(hits) >= 3:
+            break
+    return hits
+
+
+def decide_main_copy(f):
+    """Pure. (action, reasons): action is 'ff', 'level' or 'report'; reasons lists every failed condition, the
+    most fundamental first. A copy is fast-forwarded only when nothing failed and it is behind."""
+    if f.get("unreadable"):
+        return "report", ["check failed"]
+    r = []
+    if not f.get("has_origin"):
+        r.append("no origin remote")
+    elif not f.get("fetch_ok"):
+        r.append("fetch failed")
+    elif not f.get("default"):
+        r.append("default branch unknown")
+    elif not f.get("remote_sha"):
+        r.append("default branch not fetched")
+    if f.get("stop"):
+        r.append("estate stop")
+    if f.get("carve"):
+        r.append("carve-out")
+    if not f.get("live_proven"):
+        r.append("live check failed")
+    if f.get("live"):
+        r.append("live service")
+    if f.get("in_progress"):
+        r.append("operation in progress")
+    if f.get("dirty"):
+        r.append("dirty")
+    if not f.get("branch"):
+        r.append("detached head")
+    elif f.get("default") and f["branch"] != f["default"]:
+        r.append("default-branch mismatch" if f["branch"] in ("main", "master") or f["branch"] == f.get("recorded_default")
+                 else "wrong branch")
+    if f.get("remote_sha") and f.get("head") and not f.get("ancestor"):
+        r.append("unpushed commit")
+    if f.get("clobber"):
+        r.append("would overwrite a local file")
+    if r:
+        return "report", r
+    if not f.get("head") or not f.get("remote_sha"):
+        return "report", ["check failed"]
+    return ("level", []) if f["head"] == f["remote_sha"] else ("ff", [])
+
+
+def main_copy_ff(R, path, sha):
+    """Fast-forward to the exact fetched sha with the repo's own hooks off (an unattended pass must not run
+    repo code). --no-overwrite-ignore makes git itself refuse, at write time, to replace an ignored local file;
+    main_copy_clobbers only reports that case early. Returns (ok, output); ok only when HEAD is then that sha."""
+    rc, o = git(R, path, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-overwrite-ignore", "--quiet",
+                "--no-stat", sha, timeout=600)
+    rc2, h = git(R, path, "rev-parse", "HEAD", timeout=30)
+    return rc == 0 and rc2 == 0 and h.strip() == sha, o
+
+
+def main_copy_summary(rows, mode, acting):
+    """One line for the log, the report and the board card. Never contains ' | ' (the card's separator)."""
+    def name(r):
+        return (r.get("name") or os.path.basename(r["path"].rstrip("/")) or r["path"]).replace("|", "/")
+    states = [r["state"] for r in rows]
+    ffs = [name(r) for r in rows if r["state"] in ("fast-forwarded", "would fast-forward")]
+    groups = {}
+    for r in rows:
+        if r["state"] == "reported":
+            groups.setdefault(r["reason"], []).append(name(r))
+    text = "%d copies: %d level, %d %s, %d reported, not touched" % (
+        len(rows), states.count("level"), len(ffs), "fast-forwarded" if acting else "would fast-forward",
+        states.count("reported"))
+    detail = (["%s: %s" % ("fast-forwarded" if acting else "would fast-forward", ", ".join(ffs))] if ffs else [])
+    detail += ["%s: %s" % (k, ", ".join(v)) for k, v in groups.items()]
+    if detail:
+        text += " (" + "; ".join(detail) + ")"
+    return "%s, %s, mode %s): %s" % (BOARD_MARK, ts_local(), mode, text)
+
+
+def main_copy_board(R, line, jobs, jobs_lib):
+    """Replace this step's one marked line on the board card, through the shared jobs.json lock."""
+    try:
+        spec = importlib.util.spec_from_file_location("tidy_jobs_lock", jobs_lib)
+        jl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(jl)
+    except (OSError, ImportError, AttributeError, SyntaxError) as e:
+        R.err("main copies board", "jobs lock helper unavailable (%s); card not updated" % e)
+        return
+    found = []
+
+    def mutate(d):
+        for j in d.get("jobs", []):
+            if j.get("id") == MAIN_CARD:
+                found.append(True)
+                keep = [s for s in (j.get("note") or "").split(" | ") if s and not s.startswith(BOARD_MARK)]
+                j["note"] = " | ".join(keep + [line])
+                j["updated"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+                return True
+        return False
+
+    try:
+        jl.update_jobs(jobs, mutate)
+    except Exception as e:  # noqa: BLE001 - a board failure must not stop the pass
+        R.err("main copies board", "%s: %s" % (type(e).__name__, e))
+        return
+    if not found:
+        R.err("main copies board", "card %s not on the board; nothing written" % MAIN_CARD)
+
+
+def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, jobs=JOBS_MINI, jobs_lib=JOBS_LOCK_LIB,
+                     cwd_scan=None, known=None, budget_s=None):
+    """Bring each main copy up to GitHub's default branch when provably safe; otherwise change nothing and
+    record why. mode off|dry|on; the global --dry-run makes 'on' act as 'dry'. Mini only. Once budget_s
+    seconds have passed, the remaining copies are not checked and are reported 'time budget used'."""
+    out = R.report.setdefault("main_copies", {})
+    out.update({"mode": mode, "copies": []})
+    if mode not in ("dry", "on"):
+        R.log("main copies: off")
+        return []
+    if R.machine != "mini":
+        out["note"] = "Mini only; not run on %s" % R.machine
+        R.log("main copies: " + out["note"])
+        return []
+    acting = mode == "on" and not R.dry
+    out["acting"] = acting
+    carves, stop, problem = carve_outs(manifests)
+    cwds, proven = cwd_scan if cwd_scan is not None else live_cwds(R)
+    out["live_scan"] = "proven" if proven else "UNPROVEN: the scan did not see this pass's own cwd"
+    live_paths = [str(R.home / ".claude")]
+    rows = []
+    t_start = time.time()
+    for path, problem_here, name in main_copy_paths(R, code_root, known):
+        t_copy = time.time()
+        if budget_s is not None and t_copy - t_start >= budget_s:
+            rows.append({"path": path, "name": name, "branch": None, "default": None, "head": None, "remote": None,
+                         "behind": None, "ahead": None, "reason": "time budget used", "reasons": ["time budget used"],
+                         "state": "reported", "seconds": 0.0,
+                         "detail": "not checked: the %d s budget was used before this copy" % budget_s})
+            continue
+        f = {"path": path, "unreadable": problem_here, "detail": problem_here} if problem_here else main_copy_facts(R, path)
+        f["stop"] = stop
+        f["carve"] = problem or main_copy_carve_hit(path, carves, R.home)
+        f["live_proven"] = proven
+        f["live"] = main_copy_live_hit(path, cwds, live_paths)
+        action, reasons = decide_main_copy(f)
+        row = {"path": path, "name": name, "branch": f.get("branch"), "default": f.get("default"), "head": f.get("head"),
+               "remote": f.get("remote_sha"), "behind": f.get("behind"), "ahead": f.get("ahead"),
+               "reason": reasons[0] if reasons else None, "reasons": reasons}
+        why = [x for x in (f.get("detail"), f.get("dirty"), f.get("carve"), f.get("live"),
+                           ", ".join(f.get("in_progress") or []),
+                           ("local files in the way: " + ", ".join(f["clobber"])) if f.get("clobber") else "") if x]
+        if why:
+            row["detail"] = "; ".join(why)[:300]
+        if action == "report":
+            row["state"] = "reported"
+        elif action == "level":
+            row["state"] = "level"
+        elif not acting:
+            row["state"] = "would fast-forward"
+        else:
+            ok, o = main_copy_ff(R, path, f["remote_sha"])
+            if ok:
+                row["state"] = "fast-forwarded"
+            else:
+                row.update(state="reported", reason="git refused the fast-forward", reasons=["git refused the fast-forward"],
+                           detail=o.strip()[-200:])
+                if git(R, path, "rev-parse", "HEAD", timeout=30)[1].strip() != f["head"]:
+                    R.err("main copies", "%s: HEAD moved but is not the fetched sha" % path)
+        row["seconds"] = round(time.time() - t_copy, 1)
+        rows.append(row)
+    summary = main_copy_summary(rows, mode, acting)
+    out.update(copies=rows, summary=summary)
+    R.log("main copies: " + summary)
+    if acting and jobs:
+        main_copy_board(R, summary, jobs, jobs_lib)
+    return rows
+
+
+def main_copies_lock(R):
+    """The catch-up's own lock, shared by the full pass's step and --main-copies-only, so two never act on the
+    same copy at once. Separate from the full pass's lock, so a long full pass does not block the catch-up."""
+    f = open(str(R.state / "main-copies.lock"), "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def mains_step(R, flag, **step_kw):
+    """Resolve the mode, take the catch-up lock, run the step. Used by the full pass and the standalone run."""
+    mode, source = resolve_main_mode(flag, R.state)
+    out = R.report.setdefault("main_copies", {})
+    out["mode_source"] = source
+    lockf = main_copies_lock(R) if mode in ("dry", "on") else None
+    if mode in ("dry", "on") and lockf is None:
+        out.update(mode=mode, copies=[], note="another main-copy catch-up is running; nothing checked or changed")
+        R.log("main copies: " + out["note"])
+        return []
+    try:
+        return main_copies_step(R, mode, **step_kw)
+    finally:
+        if lockf:
+            lockf.close()
+
+
+def main_copies_only(R, a, **step_kw):
+    """--main-copies-only: run step 3b alone, with no full-pass lock, pause flag, ledger or other step, and
+    write its own report. A time budget keeps it to minutes even when a fetch hangs."""
+    step_kw.setdefault("budget_s", max(0, a.main_copies_budget) * 60)
+
+    def write():
+        R.report["finished"] = ts_local()
+        R.report["minutes"] = round((time.time() - R.t0) / 60, 1)
+        name = "main-copies-%s%s.json" % (R.machine, "-dryrun" if R.dry else "")
+        (R.state / name).write_text(json.dumps(R.report, indent=2, ensure_ascii=False))
+        with open(str(R.state / "main-copies.log"), "a") as f:
+            f.write("\n".join(R.log_lines) + "\n")
+
+    def on_signal(sig, _frm):
+        R.err("signal", "received %d; stopping the catch-up" % sig)
+        write()
+        sys.exit(1)
+
+    for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sg, on_signal)
+    R.report["schema"] = "estate-tidy-main-copies/1"
+    try:
+        mains_step(R, a.main_copies, **step_kw)
+    except Exception as e:  # noqa: BLE001 - the report must still be written
+        R.err("main copies", "%s: %s" % (type(e).__name__, e))
+    write()
+    R.log("main copies only: done in %s min" % R.report["minutes"])
+    return 0 if not R.report["errors"] else 2
+
+
 # --------------------------------------------------------------------------- orphan processes
 def throwaway_kind(cmd):
     """A python/node one-off nothing will ever stop: a stdlib preview server, or a script run from a temp
@@ -1727,7 +2189,7 @@ def acquire_lock(R):
     return f
 
 
-def main(argv=None):
+def build_parser():
     ap = argparse.ArgumentParser(description="estate-tidy pass")
     ap.add_argument("--dry-run", action="store_true", help="plan only: nothing is deleted, paused, killed or sent")
     ap.add_argument("--machine", choices=["macbook", "mini", "pc"])
@@ -1737,16 +2199,30 @@ def main(argv=None):
     ap.add_argument("--pause-max", type=int, default=3600, help="PAUSE flag expiry (crash safety)")
     ap.add_argument("--handoff-timeout", type=int, default=2400)
     ap.add_argument("--verdict-timeout", type=int, default=1800)
-    ap.add_argument("--skip", default="", help="comma list: sessions,ledger,settle,worktrees,processes,disk,fleet,board")
+    ap.add_argument("--skip", default="",
+                    help="comma list: sessions,ledger,settle,worktrees,mains,processes,disk,fleet,board")
+    ap.add_argument("--main-copies", choices=list(MAIN_MODES), default=None,
+                    help="Mini: fast-forward main copies to GitHub's default branch when provably safe. "
+                         "Default: the word in <state>/%s, else off" % MAIN_MODE_FILE)
+    ap.add_argument("--main-copies-only", action="store_true",
+                    help="run only the main-copy catch-up (own lock and report; no other step, pause flag or ledger)")
+    ap.add_argument("--main-copies-budget", type=int, default=15,
+                    help="minutes; copies not reached by then are reported 'time budget used', never touched")
     ap.add_argument("--relay", action="store_true", help="Mini: pull PC report, push ledger, raise alerts")
     ap.add_argument("--ledger-only", action="store_true", help="snapshot and check the ledger, nothing else")
     ap.add_argument("--selftest", action="store_true")
-    a = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None):
+    a = build_parser().parse_args(argv)
     if a.selftest:
         return selftest()
     R = Run(a)
     if a.relay:
         return relay(R)
+    if a.main_copies_only:
+        return main_copies_only(R, a)
     lockf = acquire_lock(R)
     skip = set(x for x in a.skip.split(",") if x)
     settle = None
@@ -1757,6 +2233,9 @@ def main(argv=None):
             settle.release()
         finish(R)
         sys.exit(1)
+
+    def mains():
+        mains_step(R, a.main_copies, budget_s=max(0, a.main_copies_budget) * 60)
 
     for sg in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sg, on_signal)
@@ -1784,7 +2263,8 @@ def main(argv=None):
         if "settle" in skip:
             a.settle_seconds = 0
         with settle:
-            for name, fn in (("worktrees", lambda: worktrees_step(R, ledger_text)), ("processes", lambda: processes_step(R)),
+            for name, fn in (("worktrees", lambda: worktrees_step(R, ledger_text)), ("mains", mains),
+                             ("processes", lambda: processes_step(R)),
                              ("disk", lambda: disk_step(R)),
                              ("fleet", lambda: fleet_step(R)),
                              ("board", lambda: board_step(R) if R.machine == "mini" else None)):
@@ -1911,6 +2391,33 @@ def selftest():
           not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True, recent_h=2))[0])
     check("remove deleted branch", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=False))[0])
     check("remove merged pr", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True, pr_merged=True))[0])
+
+    # main copies: fast-forward only when every condition holds; a failed fetch is never "level"
+    mc = {"has_origin": True, "fetch_ok": True, "default": "main", "remote_sha": "b" * 40, "head": "a" * 40,
+          "branch": "main", "ancestor": True, "live_proven": True, "in_progress": [], "dirty": ""}
+    check("main ff when safe", decide_main_copy(mc) == ("ff", []))
+    check("main level", decide_main_copy(dict(mc, head="b" * 40)) == ("level", []))
+    check("main fetch failed", decide_main_copy(dict(mc, fetch_ok=False, default=None, remote_sha=None))[1][0] == "fetch failed")
+    check("main fetch failed not level", decide_main_copy(dict(mc, fetch_ok=False, head="b" * 40))[0] == "report")
+    check("main dirty", decide_main_copy(dict(mc, dirty="1 changed"))[1] == ["dirty"])
+    check("main unpushed", decide_main_copy(dict(mc, ancestor=False))[1] == ["unpushed commit"])
+    check("main wrong branch", decide_main_copy(dict(mc, branch="feat/x"))[1] == ["wrong branch"])
+    check("main default mismatch", decide_main_copy(dict(mc, default="feat/y"))[1] == ["default-branch mismatch"])
+    check("main detached", decide_main_copy(dict(mc, branch=None))[1] == ["detached head"])
+    check("main live", decide_main_copy(dict(mc, live="pid 1"))[1] == ["live service"])
+    check("main live unproven", decide_main_copy(dict(mc, live_proven=False))[1] == ["live check failed"])
+    check("main carve-out", decide_main_copy(dict(mc, carve="/x"))[1] == ["carve-out"])
+    check("main stop", decide_main_copy(dict(mc, stop=True))[1] == ["estate stop"])
+    check("main in progress", decide_main_copy(dict(mc, in_progress=["MERGE_HEAD"]))[1] == ["operation in progress"])
+    check("main clobber", decide_main_copy(dict(mc, clobber=[".env"]))[1] == ["would overwrite a local file"])
+    check("main unreadable", decide_main_copy({"unreadable": "x", "head": "b", "remote_sha": "b"})[1] == ["check failed"])
+    check("main nested both ways", _nested("/a/b", "/a") and _nested("/a", "/a/b") and not _nested("/a/bc", "/a/b"))
+    with tempfile.TemporaryDirectory() as d:
+        check("main mode off without file", resolve_main_mode(None, d)[0] == "off")
+        Path(d, MAIN_MODE_FILE).write_text("on \n")
+        check("main mode off on garbage", resolve_main_mode(None, d)[0] == "off")
+        Path(d, MAIN_MODE_FILE).write_text("on\n")
+        check("main mode on", resolve_main_mode(None, d)[0] == "on")
     led = ("| Item | Owner | Repo / branch | Head | PR | Lives at | Next step |\n|---|---|---|---|---|---|---|\n"
            "| A | lead | Unite-Group fix/a-b | 9ee61faf | 1257 | MacBook ~/.claude-worktrees/ug-a | x |\n"
            "| B | helper | Synthex (helper branch) | (helper) | - | MacBook worktree | y |\n"

@@ -14,8 +14,10 @@ K1 "check trusts text shape over structure". Design change: accept one grammar, 
 - r2b nested shell word (bash -c) opaque -> first-word allow-list in machines.json, flags -c -e -x --eval --exec refused
 - r2c 8-hex digest ids could collide -> 16 hex
 - r3 allowed program had code-running subcommands (filter-branch, submodule foreach, gh api, gh alias) -> program+subcommand allow-list (_allowed_commands); residual code execution through repo config/hooks = named limit L1
-- r4 path judged by text shape (any word with a / was a path) -> real git refs like origin/main refused; fix: path-ness by position (machines.json _path_positions) + positive corpus references/good-commands.txt that must pass
-Grammar: `GUARD && STEP (&& STEP)*`. Text outside the guard is limited to letters, digits, space and `_ . / - = : , + @ % ' " ~`. A shape the grammar does not decide is refused; do not add another refusal for the next shape, widen the allow-list only with a test.
+- r4 path judged by text shape (any word with a / was a path) -> refs refused; fix: path-ness by position + positive corpus references/good-commands.txt
+- r5 option value classed by shape; `git diff --output=<file>` overwrote a file; `git show HEAD~1` and `gh pr view 990 --json fields` wrongly refused -> strategy change S3 below
+S3 (third distinct strategy): byte-exact templates; parsing other programs' grammar retired. templates.json holds the allowed command forms with typed slots (strict regex each, in SLOT_RE). A step is accepted only if it equals one template once filled; there is no option or flag handling anywhere. Agents build commands with `--render`. A new form is a new template plus a corpus line, never a new refusal rule. Planted-fault test: widening a slot regex to .* lets a bad shape pass.
+Grammar: `GUARD && STEP (&& STEP)*` on one line, runs of spaces folded; anything the templates do not decide is refused.
 
 Observed 11-12/11/2026. In every case the safeguard is right: use the accepted form, never reword and retry.
 

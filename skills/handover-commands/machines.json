@@ -1,15 +1,6 @@
 {
-  "_comment": "The one table of machines a command can be handed to. hostname is what `hostname -s` prints there; user and home are that machine's login; ssh is the alias to reach it from another machine (null = not reachable by a plain alias). Edit here only: check_handover_cmd.py and the fleet test read this file. _allowed_commands maps each program to what may follow it. An object lists the allowed subcommands (a list inside means one of those words must come next, null means options may follow). null means the program takes no subcommand. The word script means a script path must come first. Nothing outside this map passes. This is a correctness lint, not a sandbox: see references/accepted-forms.md, named limit L1.",
-  "_allowed_commands": {
-    "git": {"status": null, "fetch": null, "log": null, "diff": null, "show": null, "rev-parse": null, "branch": null, "merge": null, "pull": null, "worktree": ["list"]},
-    "gh": {"pr": ["view", "checks", "ready", "merge", "list"], "run": ["list", "view"]},
-    "ls": null,
-    "test": null,
-    "cat": null,
-    "python3": "script",
-    "node": "script"
-  },
-  "_path_positions": {"git": "C-and-dashdash", "gh": "dashdash", "ls": "all", "cat": "all", "test": "all", "python3": "first", "node": "first"},
+  "_comment": "The one table of machines a command can be handed to. hostname is what `hostname -s` prints there; user and home are that machine's login; ssh is the alias to reach it from another machine (null = not reachable by a plain alias). Edit here only: check_handover_cmd.py and the fleet test read this file. _slugs is the fixed list of Owner/Repo names the slug slot accepts. Command forms live in templates.json. This is a correctness lint, not a sandbox: see references/accepted-forms.md, named limit L1.",
+  "_slugs": ["CleanExpo/Pi-Dev-Ops", "CleanExpo/skills-library", "CleanExpo/Unite-Group"],
   "macbook": {"hostname": "Phills-MacBook-Pro", "user": "phillmcgurk", "home": "/Users/phillmcgurk", "ssh": null},
   "mini": {"hostname": "Phills-Mac-mini", "user": "phill-mac", "home": "/Users/phill-mac", "ssh": "mini"}
 }

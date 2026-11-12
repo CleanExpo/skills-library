@@ -5,7 +5,9 @@ macbook git -C /Users/phillmcgurk/pdo-worktrees/pr-990 fetch origin && git -C /U
 macbook git -C /Users/phillmcgurk/Pi-Dev-Ops status
 macbook git -C /Users/phillmcgurk/Pi-Dev-Ops log --oneline -5
 macbook git -C /Users/phillmcgurk/Pi-Dev-Ops diff origin/main...HEAD --stat
+macbook git -C /Users/phillmcgurk/Pi-Dev-Ops show HEAD~1
 macbook gh pr view 990
+macbook gh pr view 990 --json state,isDraft,headRefOid
 macbook gh pr checks 990
 macbook ls /Users/phillmcgurk/Pi-Dev-Ops
 macbook test -d /Users/phillmcgurk/Pi-Dev-Ops

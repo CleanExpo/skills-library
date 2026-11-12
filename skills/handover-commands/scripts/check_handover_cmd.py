@@ -2,33 +2,28 @@
 """Check a command before it is handed to Phill to run on a named machine (UNI-3365).
 
     python3 check_handover_cmd.py --machine mini --file cmd.txt [--probe]
+    python3 check_handover_cmd.py --machine macbook --render git-status repo=/Users/phillmcgurk/Pi-Dev-Ops
 
 Why: commands handed to Phill failed repeatedly because they used `~` paths and never said which
 machine they were for. He runs them on the Mac Mini (user phill-mac) while the folders live on the
 MacBook (user phillmcgurk).
 
-DESIGN (UNI-3365 reviews 1 and 2, one kind of fault three times: a check that trusts text shape).
-The checker does not list what to refuse. It accepts ONE grammar and refuses everything else:
+DESIGN (strategy S3, after four review rounds of kind K1: parsing other programs' grammar is open
+ended). The checker does not understand git, gh or any shell. It accepts byte-exact TEMPLATES:
 
-    GUARD && STEP (&& STEP)*          on ONE line
+    GUARD && STEP (&& STEP)*          on ONE line, runs of spaces folded to one
 
-  GUARD  the exact text  [ "$(hostname -s)" = <Host> ] &&  for the named machine, at the start.
-  STEP   words after shlex. The first word must be in _allowed_programs (machines.json): no shell,
-         interpreter or launcher is there. No word may be -c -e -x --eval --exec, and python3 or
-         node must take a script path, not a flag. Every path is absolute, has no .. part, sits
-         under this machine's home when it is under /Users, and no word holds ~ or $HOME.
-  TEXT   outside the guard only letters, digits, space and  _ . / - = : , + @ % ' " ~  and && are
-         allowed. Newline, tab, ; # < > | ` $ ( ) \\ & { } * ? ! are all refused, so nothing can
-         start a second command, redirect, expand or hide one.
+  GUARD  the exact text  [ "$(hostname -s)" = <Host> ] &&  for the named machine, first.
+  STEP   must equal one template in templates.json once its typed slots are filled. Slot values
+         match a strict regex (SLOT_RE below). There is no option or flag handling: a word that is
+         not in a template is refused. Absolute-path slots must sit under this machine's home or
+         /Volumes, have no .. part, and with --probe must exist there.
 
-A shape the grammar does not decide is refused. With --probe each absolute path must exist on the
-machine. Nothing in the command is run; --probe only runs `test -e <path>` here, or over
-`ssh <alias>` for another machine.
+Agents generate commands with --render instead of hand-writing them. Nothing in the command is run;
+--probe only runs `test -e <path>` here, or over `ssh <alias>` for another machine.
 
 Exit codes: 0 fine, 1 refused, 2 usage error (unknown machine, nothing to read), 3 UNKNOWN:
 --probe could not reach the machine, so existence was not checked. 3 is never a pass.
-
-Machines and the program list come from machines.json beside this folder: the one table.
 """
 from __future__ import annotations
 
@@ -42,32 +37,59 @@ import subprocess
 import sys
 from pathlib import Path
 
-TABLE = Path(__file__).resolve().parent.parent / "machines.json"
+ROOT = Path(__file__).resolve().parent.parent
 USERS_PATH = re.compile(r"^/Users/([^/]+)(?:/|$)")
-SKIP_PROBE = ("/dev/",)
-ALLOWED_TEXT = re.compile(r"^[A-Za-z0-9 _./=:,+@%'\"~-]*$")
-FLAG_REFUSED = {"-c", "-e", "-x", "--eval", "--exec"}
-PLAIN = re.compile(r"^[A-Za-z0-9._@:][A-Za-z0-9._@:/-]*$")
-OPTION = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9-]*(=[A-Za-z0-9._@:/-]*)?$")
-DASHDASH_MODES = ("C-and-dashdash", "dashdash", "all")
-FLAG_PREFIXES = ("--eval", "--exec", "--config", "--upload-pack", "--receive-pack")
-SCRIPT_RUNNERS = {"python3", "node"}
+ABS = r"/[A-Za-z0-9_.@+/-]+"
+SLOT_RE = {
+    "repo": ABS, "path": ABS, "script": ABS,
+    "ref": r"[A-Za-z0-9_](?:[A-Za-z0-9_/-]|\.(?!\.))*(?:[~^][0-9]{1,3})?",
+    "pr": r"[0-9]{1,7}", "n": r"[0-9]{1,7}", "sha": r"[0-9a-f]{7,40}",
+    "fields": r"[A-Za-z]+(?:,[A-Za-z]+)*", "slug": r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+}
+ABS_TYPES = ("repo", "path", "script")
 
 
-def load_table() -> dict:
-    return json.loads(TABLE.read_text(encoding="utf-8"))
+def table() -> dict:
+    return json.loads((ROOT / "machines.json").read_text(encoding="utf-8"))
 
 
 def machines() -> dict:
-    return {k: v for k, v in load_table().items() if not k.startswith("_")}
+    return {k: v for k, v in table().items() if not k.startswith("_")}
 
 
-def allowed_commands() -> dict:
-    return dict(load_table().get("_allowed_commands", {}))
+def templates() -> dict:
+    return json.loads((ROOT / "templates.json").read_text(encoding="utf-8"))["templates"]
 
 
-def allowed_programs() -> list:
-    return list(allowed_commands())
+def step_templates() -> list:
+    """Every single step; a composite template contributes each of its steps."""
+    seen, out = set(), []
+    for text in templates().values():
+        for step in text.split(" && "):
+            if step not in seen:
+                seen.add(step)
+                out.append(step)
+    return out
+
+
+def slot_type(slot: str) -> str:
+    return slot.rstrip("0123456789")
+
+
+def compile_step(text: str):
+    parts = re.split(r"\{(\w+)\}", text)
+    rx = "".join(re.escape(p) if i % 2 == 0 else f"(?P<{p}>{SLOT_RE[slot_type(p)]})"
+                 for i, p in enumerate(parts))
+    return re.compile(rx)
+
+
+def match_step(step: str):
+    """[(slot type, value)] for the first template the step equals, or None."""
+    for text in step_templates():
+        m = compile_step(text).fullmatch(step)
+        if m:
+            return [(slot_type(k), v) for k, v in m.groupdict().items()]
+    return None
 
 
 def guard_prefix(host: str) -> str:
@@ -75,51 +97,13 @@ def guard_prefix(host: str) -> str:
 
 
 class Ctx:
-    def __init__(self, command, name, machine, guarded, rest, segments, probe, this_host, ssh_cmd):
-        self.command, self.name, self.machine = command, name, machine
-        self.guarded, self.rest, self.segments = guarded, rest, segments
+    def __init__(self, name, machine, guarded, steps, probe, this_host, ssh_cmd):
+        self.name, self.machine, self.guarded, self.steps = name, machine, guarded, steps
         self.probe, self.this_host, self.ssh_cmd = probe, this_host, ssh_cmd
-        self.tokens = [t for seg in segments for t in seg]
+        self.matches = [match_step(s) for s in steps]
 
-    def roles(self):
-        """(path words, other words) by POSITION, as machines.json _path_positions says per program.
-        Never by what a word looks like: origin/main holds a / and is a git ref, not a path."""
-        paths, other = [], []
-        modes = load_table().get("_path_positions", {})
-        for seg in self.segments:
-            mode = modes.get(seg[0]) if seg else None
-            i, after_dd = 1, False
-            if mode == "first" and len(seg) > 1:
-                paths.append(seg[1])
-                i = 2
-            while i < len(seg):
-                w = seg[i]
-                if after_dd and mode in DASHDASH_MODES:
-                    paths.append(w)
-                elif w == "--":
-                    after_dd = True
-                elif mode == "C-and-dashdash" and w == "-C" and i + 1 < len(seg):
-                    paths.append(seg[i + 1])
-                    i += 1
-                elif mode == "all" and not w.startswith("-"):
-                    paths.append(w)
-                else:
-                    other.append(w)
-                i += 1
-        return paths, other
-
-    def paths(self):
-        return [p for p in self.roles()[0] if p.startswith("/") and len(p) > 1 and not p.startswith(SKIP_PROBE)]
-
-
-def rule_chars(ctx):
-    text = ctx.rest.replace("&&", " ")
-    if ALLOWED_TEXT.match(text):
-        return []
-    odd = sorted({c for c in text if not ALLOWED_TEXT.match(c)})
-    shown = " ".join(repr(c) for c in odd)
-    return [("REFUSED", f"the command holds characters that can start a second command, redirect or expand "
-                        f"({shown}). One line, plain words, steps joined only by &&.")]
+    def values(self, *types):
+        return [v for m in self.matches if m for t, v in m if t in types]
 
 
 def rule_host_guard(ctx):
@@ -127,107 +111,37 @@ def rule_host_guard(ctx):
     if not ctx.guarded:
         return [("REFUSED", f"the command must START with this exact host guard: {guard_prefix(host)}... "
                             f"so it stops on the wrong machine ({ctx.name} is {host}).")]
+    if not ctx.steps:
+        return [("REFUSED", "the host guard guards nothing: add a step after &&")]
+    return []
+
+
+def rule_template(ctx):
     out = []
-    if not ctx.rest.strip():
-        out.append(("REFUSED", "the host guard guards nothing: add a step after &&"))
-    if any("hostname" in t for t in ctx.tokens):
-        out.append(("REFUSED", "the word hostname appears after the guard; there is exactly one guard, first"))
+    for step, m in zip(ctx.steps, ctx.matches):
+        if m is None:
+            hint = ""
+            if "~" in step or "$HOME" in step:
+                hint = (f" '~' and $HOME are a different folder on each machine: write the full path, "
+                        f"for example {ctx.machine['home']}/...")
+            out.append(("REFUSED", f"'{step}' is not one of the allowed command templates "
+                                   f"({', '.join(sorted(templates()))}).{hint} Build it with --render."))
+        else:
+            bad = [v for t, v in m if t == "slug" and v not in table().get("_slugs", [])]
+            out += [("REFUSED", f"'{v}' is not a known repo name (machines.json _slugs)") for v in bad]
     return out
-
-
-def rule_tilde(ctx):
-    bad = [t for t in ctx.tokens if "~" in t or "$HOME" in t or "${HOME}" in t]
-    return [("REFUSED", f"'{t}' holds ~ or $HOME, which is a different folder on each machine. "
-                        f"Write the full path, for example {ctx.machine['home']}/...") for t in bad]
 
 
 def rule_home_prefix(ctx):
-    out = []
-    for p in ctx.roles()[0]:
-        if not p.startswith("/") and "~" not in p:
-            out.append(("REFUSED", f"'{p}' is a relative path. Write the full absolute path from /."))
-    for p in ctx.paths():
+    out, home = [], ctx.machine["home"]
+    for p in ctx.values(*ABS_TYPES):
         if ".." in p.split("/"):
             out.append(("REFUSED", f"{p} contains '..'; write the real absolute path."))
-            continue
-        m = USERS_PATH.match(posixpath.normpath(p))
-        if m and m.group(1) != ctx.machine["user"]:
-            out.append(("REFUSED", f"{p} is under /Users/{m.group(1)}, but {ctx.name}'s user is "
-                                   f"{ctx.machine['user']}. Use {ctx.machine['home']}/..."))
-    return out
-
-
-def rule_programs(ctx):
-    allowed = allowed_programs()
-    out = []
-    for seg in ctx.segments:
-        if not seg:
-            out.append(("REFUSED", "an empty step between && joins"))
-        elif seg[0] not in allowed:
-            out.append(("REFUSED", f"'{seg[0]}' is not an allowed first word. Allowed: {', '.join(allowed)}. "
-                                   "Run scripts through python3 or node with a script path; no shell or launcher."))
-    return out
-
-
-def rule_words(ctx):
-    """Every word outside a path position must be an option or a plain token (ref, name, number)."""
-    out = []
-    for w in ctx.roles()[1]:
-        if OPTION.match(w) or (PLAIN.match(w) and ".." not in w.split("/")):
-            continue
-        out.append(("REFUSED", f"'{w}' is not a plain word. Outside a path position use only letters, "
-                               "digits and . _ - / @ : with no .. part; a path goes after -C or after --."))
-    return out
-
-
-def _after_globals(seg):
-    """(index of the subcommand word, problem or None). git takes only -C <absolute path> first."""
-    i = 1
-    while i < len(seg) and seg[i] == "-C":
-        if i + 1 >= len(seg) or not seg[i + 1].startswith("/"):
-            return i, "-C needs an absolute path after it"
-        i += 2
-    if i < len(seg) and seg[i].startswith("-"):
-        return i, f"'{seg[i]}' is not allowed before the subcommand; only -C <absolute path>"
-    return i, None
-
-
-def rule_subcommands(ctx):
-    table, out = allowed_commands(), []
-    for seg in ctx.segments:
-        if not seg or seg[0] not in table:
-            continue
-        prog, rule = seg[0], table[seg[0]]
-        if not isinstance(rule, dict):
-            continue
-        i, problem = _after_globals(seg) if prog == "git" else (1, None)
-        if problem:
-            out.append(("REFUSED", f"{prog}: {problem}"))
-            continue
-        sub = seg[i] if i < len(seg) else None
-        if sub not in rule:
-            out.append(("REFUSED", f"'{(prog + ' ' + (sub or '')).strip()}' is not an allowed subcommand. "
-                                   f"Allowed: {', '.join(rule)}."))
-            continue
-        need = rule[sub]
-        if need is not None:
-            third = seg[i + 1] if i + 1 < len(seg) else None
-            if third not in need:
-                out.append(("REFUSED", f"'{prog} {sub} {third or ''}' is not allowed. "
-                                       f"After {prog} {sub} only: {', '.join(need)}."))
-    return out
-
-
-def rule_flags(ctx):
-    out = []
-    for seg in ctx.segments:
-        for w in seg[1:]:
-            code_flag = w in FLAG_REFUSED and not (seg[0] == "test" and w == "-e")
-            if code_flag or w.startswith(FLAG_PREFIXES) or w.startswith("!"):
-                out.append(("REFUSED", f"'{w}' can run code or reach another program; put the code in a "
-                                       "script file and use no such option"))
-        if seg and seg[0] in SCRIPT_RUNNERS and (len(seg) < 2 or seg[1].startswith("-")):
-            out.append(("REFUSED", f"{seg[0]} must be given a script path as its first argument, no flags"))
+        elif not (p == home or p.startswith(home + "/") or p.startswith("/Volumes/")):
+            m = USERS_PATH.match(posixpath.normpath(p))
+            who = f" is under /Users/{m.group(1)}, but {ctx.name}'s user is {ctx.machine['user']}." if m \
+                else " is outside this machine's home."
+            out.append(("REFUSED", f"{p}{who} Use {home}/... or /Volumes/..."))
     return out
 
 
@@ -251,7 +165,7 @@ def rule_exists(ctx):
     if not ctx.probe:
         return []
     out = []
-    for p in ctx.paths():
+    for p in ctx.values(*ABS_TYPES):
         found = _exists(ctx, p)
         if found is None:
             out.append(("UNKNOWN", f"UNKNOWN: could not reach {ctx.name} to check that {p} exists, "
@@ -261,34 +175,23 @@ def rule_exists(ctx):
     return out
 
 
-RULES = (("chars", rule_chars), ("host_guard", rule_host_guard), ("tilde", rule_tilde),
-         ("home_prefix", rule_home_prefix), ("programs", rule_programs),
-         ("subcommands", rule_subcommands), ("words", rule_words), ("flags", rule_flags),
-         ("exists", rule_exists))
-
-
-def parse(command, host):
-    """(guarded, rest, segments). Raises ValueError when a step cannot be read as plain words."""
-    prefix = guard_prefix(host)
-    guarded = command.startswith(prefix)
-    rest = command[len(prefix):] if guarded else command
-    segments = [shlex.split(seg) for seg in rest.split("&&")] if rest.strip() else []
-    return guarded, rest, segments
+RULES = (("host_guard", rule_host_guard), ("template", rule_template),
+         ("home_prefix", rule_home_prefix), ("exists", rule_exists))
 
 
 def check(command, machine, probe=False, this_host=None, ssh_cmd=None):
     """Returns (exit code, [(kind, message)])."""
-    table = machines()
-    if machine not in table:
-        return 2, [("REFUSED", f"unknown machine '{machine}'. Known: {', '.join(sorted(table))}")]
+    known = machines()
+    if machine not in known:
+        return 2, [("REFUSED", f"unknown machine '{machine}'. Known: {', '.join(sorted(known))}")]
     if not command.strip():
         return 1, [("REFUSED", "the command is empty")]
-    try:
-        guarded, rest, segments = parse(command, table[machine]["hostname"])
-    except ValueError as exc:
-        return 1, [("REFUSED", f"cannot read the command ({exc}); fix the quoting before handing it over")]
+    prefix = guard_prefix(known[machine]["hostname"])
+    guarded = command.startswith(prefix)
+    rest = re.sub(r" {2,}", " ", command[len(prefix):] if guarded else command)
+    steps = rest.split(" && ") if rest else []
     here = this_host or socket.gethostname().split(".")[0]
-    ctx = Ctx(command, machine, table[machine], guarded, rest, segments, probe, here, ssh_cmd)
+    ctx = Ctx(machine, known[machine], guarded, steps, probe, here, ssh_cmd)
     msgs = [m for _, rule in RULES for m in rule(ctx)]
     if any(k == "REFUSED" for k, _ in msgs):
         return 1, msgs
@@ -297,12 +200,43 @@ def check(command, machine, probe=False, this_host=None, ssh_cmd=None):
     return 0, msgs
 
 
+def render(machine, name, values):
+    """The exact guarded command for template `name`; a refused fill raises ValueError."""
+    known = machines()
+    text = templates().get(name)
+    if machine not in known or text is None:
+        raise ValueError(f"unknown machine or template ({name}); templates: {', '.join(sorted(templates()))}")
+
+    def fill(m):
+        slot = m.group(1)
+        v = values.get(slot, values.get(slot_type(slot)))
+        if v is None:
+            raise ValueError(f"missing value for {slot}")
+        return v
+
+    cmd = guard_prefix(known[machine]["hostname"]) + re.sub(r"\{(\w+)\}", fill, text)
+    code, msgs = check(cmd, machine)
+    if code != 0:
+        raise ValueError("; ".join(m for _, m in msgs))
+    return cmd
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--machine", required=True, help="target machine name from machines.json")
     ap.add_argument("--file", help="read the command from this file (default: standard input)")
     ap.add_argument("--probe", action="store_true", help="also check each absolute path exists there")
+    ap.add_argument("--render", nargs="+", metavar="TEMPLATE [slot=value ...]",
+                    help="print the exact guarded command for a template instead of checking one")
     a = ap.parse_args(argv)
+    if a.render:
+        try:
+            vals = dict(kv.split("=", 1) for kv in a.render[1:])
+            print(render(a.machine, a.render[0], vals))
+        except ValueError as exc:
+            print(f"REFUSED: {exc}")
+            return 1
+        return 0
     try:
         command = Path(a.file).read_text(encoding="utf-8") if a.file else sys.stdin.read()
     except OSError as exc:

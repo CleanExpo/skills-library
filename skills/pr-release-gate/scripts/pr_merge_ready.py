@@ -56,20 +56,29 @@ def read_checks(repo, sha, call=None):
     `call` runs one `gh` argument list and returns parsed JSON; default `gh`.
     A partial page raises ReadError: an unread check is not a passed check."""
     call = call or gh
-    runs = call(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"])
-    if runs.get("total_count", 0) > len(runs.get("check_runs", [])):
-        raise ReadError(f"more than 100 check runs on {sha[:8]}; not all were read")
+    runs = page(call(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"]), "check_runs", sha)
     status = call(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
-    if status.get("total_count", 0) > len(status.get("statuses", [])):
-        raise ReadError(f"more than 100 commit statuses on {sha[:8]}; not all were read")
-    wf = call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
-    if wf.get("total_count", 0) > len(wf.get("workflow_runs", [])):
-        raise ReadError(f"more than 100 workflow runs on {sha[:8]}; not all were read")
-    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]}
-                for w in wf["workflow_runs"]}
-    for r in runs["check_runs"]:
+    statuses = page(status, "statuses", sha)
+    if status.get("state") in ("failure", "error") and not any(s.get("state") in ("failure", "error")
+                                                               for s in statuses):
+        raise ReadError(f"combined status on {sha[:8]} is {status['state']} but no status failed; not trusted")
+    wf = page(call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"]), "workflow_runs", sha)
+    by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]} for w in wf}
+    for r in runs:
         r["workflow"] = by_suite.get((r.get("check_suite") or {}).get("id"))
-    return runs["check_runs"], status.get("statuses", []), wf["workflow_runs"]
+    return runs, statuses, wf
+
+
+def page(answer, key, sha):
+    """The one strict reader for a GitHub list page. Green needs positive evidence, so an answer that is
+    not exactly {total_count: int, <key>: list} with the count matching the list raises ReadError: a
+    missing key is never an empty list, and a partial page is never the whole set."""
+    if not isinstance(answer, dict) or not isinstance(answer.get(key), list) or "total_count" not in answer:
+        raise ReadError(f"{key} answer for {sha[:8]} is not the expected shape: {json.dumps(answer)[:200]}")
+    if answer["total_count"] != len(answer[key]):
+        raise ReadError(f"{key} on {sha[:8]}: total_count {answer['total_count']} but {len(answer[key])} read; "
+                        "not all were read")
+    return answer[key]
 
 
 def superseded(r, runs):

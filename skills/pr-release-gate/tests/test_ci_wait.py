@@ -134,6 +134,55 @@ class RateLimitIsUnknown(unittest.TestCase):
         self.assertEqual(code, 3, out)
 
 
+class StrictShapes(unittest.TestCase):
+    """Green needs positive evidence: an answer whose shape is not exactly what GitHub sends is a read
+    error (UNKNOWN), never an empty list. Round 1 found a failed workflow read as green; round 4 found a
+    status answer with no `statuses` key read as green. Same kind, so every page goes through one
+    strict reader instead of `.get(key, [])` defaults."""
+
+    def assert_unknown(self, fake):
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_status_answer_without_statuses_key_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"state": "failure", "total_count": 0})]))
+
+    def test_combined_failure_with_no_failed_status_is_unknown(self):
+        self.assert_unknown(green_fake(status=[ok({"state": "failure", "total_count": 0, "statuses": []})]))
+
+    def test_answer_without_total_count_is_unknown(self):
+        self.assert_unknown(green_fake(checks=[ok({"check_runs": [GREEN_RUN]})]))
+
+    def test_check_runs_answer_without_its_list_is_unknown(self):
+        self.assert_unknown(green_fake(checks=[ok({"total_count": 0})]))
+
+    def test_workflow_answer_without_its_list_is_unknown(self):
+        self.assert_unknown(green_fake(workflows=[ok({"total_count": 0})]))
+
+    def test_partial_workflow_run_page_is_unknown(self):
+        self.assert_unknown(green_fake(workflows=[ok({"total_count": 101, "workflow_runs": [WF_DONE]})]))
+
+    def test_count_below_the_list_length_is_unknown(self):
+        self.assert_unknown(green_fake(checks=[ok({"total_count": 0, "check_runs": [GREEN_RUN]})]))
+
+    def test_allowance_answer_missing_a_key_is_unknown(self):
+        fake = green_fake(rate=[ok({"resources": {"core": {"limit": 5000}}})])
+        self.assert_unknown(fake)
+        self.assertNotIn("checks", fake.calls)
+
+    def test_merge_ready_reads_through_the_same_strict_reader(self):
+        fake = green_fake(status=[ok({"state": "failure", "total_count": 0})])
+        with self.assertRaises(pr_merge_ready.ReadError):
+            pr_merge_ready.read_checks(REPO, SHA, call=ci_wait.make_call(fake.run))
+
+    def test_the_strict_reader_raises_read_error_for_every_bad_shape(self):
+        # ReadError is the reader's one contract; a stray KeyError would depend on every caller catching it
+        for bad in ({"check_runs": [GREEN_RUN]}, {"total_count": 1}, [], {"total_count": 2, "check_runs": [GREEN_RUN]}):
+            with self.subTest(bad=bad), self.assertRaises(pr_merge_ready.ReadError):
+                pr_merge_ready.page(bad, "check_runs", SHA)
+
+
 class Floor(unittest.TestCase):
     def test_interval_below_the_floor_is_raised_to_it(self):
         fake = green_fake(checks=[checks([RUNNING_RUN]), checks([RUNNING_RUN]), checks([GREEN_RUN])])

@@ -89,6 +89,7 @@ run  skills/nexus-deep/tests/test_nexus_deep_cli.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
 run  skills/pr-release-gate/tests/test_api_key_lanes_disabled.py
 run  skills/pr-release-gate/tests/test_attest.py
+run  skills/pr-release-gate/tests/test_update_branch.py
 run  skills/pr-release-gate/tests/test_bot_receipt.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py

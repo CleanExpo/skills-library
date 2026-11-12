@@ -1095,8 +1095,9 @@ def main_copy_live_hit(path, cwds, live_paths):
 
 
 def main_copy_paths(R, code_root, known=None):
-    """Main working trees: every copy the tidy already knows plus every clone directly under code_root.
-    One per repository (by git common dir); linked worktrees resolve to their main tree, bare repos are skipped."""
+    """[(main tree path, problem or None)]: every copy the tidy already knows plus every clone directly under
+    code_root, one per repository (by git common dir). Linked worktrees resolve to their main tree; bare repos
+    are skipped. A copy that cannot be read is kept with its problem, never dropped from the report."""
     cands = []
     for paths in (repo_checkouts(R) if known is None else known).values():
         cands += [str(p) for p in paths]
@@ -1106,15 +1107,31 @@ def main_copy_paths(R, code_root, known=None):
         R.err("main copies", "cannot list %s: %s" % (code_root, e))
     seen, out = set(), []
     for p in cands:
-        rc, common = git(R, p, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=30)
-        key = os.path.realpath(common.strip()) if rc == 0 and common.strip() else os.path.realpath(p)
+        rc, common = git(R, p, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=60)
+        common = common.strip()
+        if rc != 0 or not common:
+            key = os.path.realpath(p)
+            if key not in seen:
+                seen.add(key)
+                out.append((p, "git could not read the repository: %s" % (common.splitlines() or ["rc %d" % rc])[-1][:150]))
+            continue
+        key = os.path.realpath(common)
         if key in seen:
             continue
         seen.add(key)
-        wts = worktree_list(R, p)
-        if not wts or wts[0].get("bare") or not wts[0].get("worktree"):
+        if os.path.basename(key) == ".git":
+            # the usual layout: the main tree is the folder holding .git (no need to list every worktree,
+            # which takes minutes on a copy with hundreds of them)
+            out.append((os.path.dirname(key), None))
             continue
-        out.append(wts[0]["worktree"])
+        rc, bare = git(R, p, "rev-parse", "--is-bare-repository", timeout=30)
+        if rc == 0 and bare.strip() == "true":
+            continue
+        wts = worktree_list(R, p)
+        if wts and wts[0].get("worktree") and not wts[0].get("bare"):
+            out.append((wts[0]["worktree"], None))
+        else:
+            out.append((p, "main working tree not found (separate git dir; worktree list failed)"))
     return out
 
 
@@ -1159,6 +1176,8 @@ def main_copy_facts(R, path):
 def decide_main_copy(f):
     """Pure. (action, reasons): action is 'ff', 'level' or 'report'; reasons lists every failed condition, the
     most fundamental first. A copy is fast-forwarded only when nothing failed and it is behind."""
+    if f.get("unreadable"):
+        return "report", ["check failed"]
     r = []
     if not f.get("has_origin"):
         r.append("no origin remote")
@@ -1273,8 +1292,8 @@ def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, j
     out["live_scan"] = "proven" if proven else "UNPROVEN: the scan did not see this pass's own cwd"
     live_paths = [str(R.home / ".claude")]
     rows = []
-    for path in main_copy_paths(R, code_root, known):
-        f = main_copy_facts(R, path)
+    for path, problem_here in main_copy_paths(R, code_root, known):
+        f = {"path": path, "unreadable": problem_here, "detail": problem_here} if problem_here else main_copy_facts(R, path)
         f["stop"] = stop
         f["carve"] = problem or main_copy_carve_hit(path, carves, R.home)
         f["live_proven"] = proven
@@ -2076,6 +2095,7 @@ def selftest():
     check("main carve-out", decide_main_copy(dict(mc, carve="/x"))[1] == ["carve-out"])
     check("main stop", decide_main_copy(dict(mc, stop=True))[1] == ["estate stop"])
     check("main in progress", decide_main_copy(dict(mc, in_progress=["MERGE_HEAD"]))[1] == ["operation in progress"])
+    check("main unreadable", decide_main_copy({"unreadable": "x", "head": "b", "remote_sha": "b"})[1] == ["check failed"])
     check("main nested both ways", _nested("/a/b", "/a") and _nested("/a", "/a/b") and not _nested("/a/bc", "/a/b"))
     with tempfile.TemporaryDirectory() as d:
         check("main mode off without file", resolve_main_mode(None, d)[0] == "off")

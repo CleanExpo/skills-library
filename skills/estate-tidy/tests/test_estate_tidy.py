@@ -416,6 +416,28 @@ class MainCopyCatchUp(MainCopyBase):
         self.assertEqual(R.report["errors"], [])
         self.assertIn("dirty", R.report["main_copies"]["summary"])
 
+    def test_linked_worktree_resolves_to_its_main_copy_once(self):
+        wt = self.tmp / "wt"
+        self.g(self.copy, "worktree", "add", "-q", "-b", "side", str(wt))
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        rows = et.main_copies_step(R, "dry", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=None, jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True),
+                                   known={"proj": [wt]})
+        self.assertEqual([os.path.realpath(r["path"]) for r in rows], [os.path.realpath(str(self.copy))])
+        self.assertEqual(rows[0]["state"], "would fast-forward", rows)
+
+    def test_unreadable_copy_is_reported_not_dropped(self):
+        broken = self.tmp / "code" / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: %s\n" % (self.tmp / "nowhere"))
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        rows = et.main_copies_step(R, "on", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=None, jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True), known={})
+        by = {os.path.basename(r["path"]): r for r in rows}
+        self.assertEqual(by["broken"]["state"], "reported", rows)
+        self.assertEqual(by["broken"]["reason"], "check failed", rows)
+        self.assertEqual(by["proj"]["state"], "fast-forwarded", rows)
+
     def test_other_machines_do_nothing(self):
         R = et.Run(self.argparse.Namespace(dry_run=False, machine="macbook"))
         rows = et.main_copies_step(R, "on", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),

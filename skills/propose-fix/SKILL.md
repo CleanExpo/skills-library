@@ -7,6 +7,8 @@ description: Produce the repair as a diff plus a regression test, never applied 
 
 **The output is a proposal, not a change.** A diff and a test, both reviewable, neither applied. Application happens after `adversarial-review` passes and `verify` runs — not here.
 
+When the fix touches shared data or a shared rule, write the FAILURE-PATH INVENTORY first (`skills/pr-release-gate/references/touch-map.md`; `touch_map.py` gives the readers-and-writers rows).
+
 ## Phase 1 — Regression test first
 
 Write the test before the fix, and only if a **correct seam** exists.

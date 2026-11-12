@@ -120,6 +120,8 @@ The reviewer receives **exactly these four things** and nothing else:
 
 **Do not include:** the diagnosis narrative, the ranked hypotheses, the rejected approaches, the attempt number, or any statement of how confident the builder is. Those are exactly the contaminants.
 
+When the change touches shared data or a shared rule, the diff carries its FAILURE-PATH INVENTORY (`skills/pr-release-gate/references/touch-map.md`); the spec sub-agent checks it is complete.
+
 Use a different model from the one that produced the fix. Same model, fresh session, is a weaker control and must be recorded as such.
 
 ## Phase 2 — Two independent sub-agents

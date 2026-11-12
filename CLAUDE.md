@@ -133,28 +133,35 @@ Never ask, suggest or route Phill to buy or enrol a YubiKey, FIDO2 or hardware s
   - Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
 - Review tiers (founder, 25/10/2026, "yes"; extends the RestoreAssist tiering of 23/09 to every repo):
   - Tier 1 (full review until PASS, as above): auth, sessions, roles and permissions, tenancy and RLS, billing and payments, database migrations, customer or personal data, secrets, and AI in insurance claims.
-  - Tier 2 (everything else: internal tooling and gate scripts, page copy, look and layout, docs, tests, dependency bumps): local checks, GitHub CI green on the exact head, and ONE independent review round. The review brief must say: "Tier 2 change. Block (P1) only for security exposure, data loss or corruption, or a broken build or test suite. Report every other finding as P2, non-blocking." P2 findings become one Linear ticket, linked in the PR body, and the PR goes ahead. If that round returns a blocking P1 (security exposure, data loss or corruption, broken build or tests), fix it and re-review the new head; that is the only case that adds a round.
+  - Tier 2 (everything else: internal tooling and gate scripts, page copy, look and layout, docs, tests, dependency bumps): local checks, GitHub CI green on the exact head, and ONE independent review round. The review brief must say: "Tier 2 change. Check the FAILURE-PATH INVENTORY is complete and review the whole defect class first. Block (P1) only for security exposure, data loss or corruption, or a broken build or test suite. Report every other finding as P2, non-blocking." P2 findings become one Linear ticket, linked in the PR body, and the PR goes ahead. If that round returns a blocking P1 (security exposure, data loss or corruption, broken build or tests), fix it and re-review the new head; that is the only case that adds a round.
   - The lane picks the tier from the diff. If any file touches a Tier 1 area, the whole PR is Tier 1. Never lower a tier to get a PASS.
 - A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the 3-attempt limit above after a re-adjusted approach has also used its 3 attempts: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
 - Codex reviews the BUILT thing, not repeated plan versions.
 - Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
 
-<!-- HARD RULE: REPEAT-FINDING STOP (Phill, 04/11/2026) -->
-## HARD RULE - a repeated finding means fix the design, not the instance (Phill, 04/11/2026)
+<!-- HARD RULE: MAP-FIRST (Phill, 04/11/2026 and 12/11/2026) -->
+## HARD RULE - map first; a repeated finding means fix the design, not the instance (Phill, 04/11 and 12/11/2026)
 
-Phill: "doing the same thing 9 times and not thinking to dive deeper and actually find the source to resolve and fix is the real issue ... This needs to stop."
+Phill approved this method on 12/11/2026: understand, discover, test until every issue is found, then build. It absorbs the 04/11 repeated-finding rule, which only fired after a repeat.
 
-Trigger: the same work fails a review, test or gate a second time, or a finding appears that is the same KIND as an earlier one (same defect class, any line).
+**Before code.** Any change to shared data or a shared rule (a table, field, status, list, config key or gate) starts with the `FAILURE-PATH INVENTORY` the review brief requires (skill `pr-release-gate`, `references/failure-path-inventory.md`): every exit, every race, and every reader and writer of the affected data, found across the whole repo, including imperative paths, guards, AI prompts, reports and shared scratch files. `pr-release-gate/scripts/touch_map.py` produces the readers-and-writers rows (`references/touch-map.md`). Mark each row convert, leave (with the reason) or not-a-reader; every converted row gets a test. When several modules judge the same rows, route them through one owner function and add a structural test, seen failing on a planted reader, that only the owner reads them.
 
+**First review.** The first round checks the inventory is complete and reviews the whole defect class ("find every way this kind of thing can go wrong"), not just the diff.
+
+**When the same work fails a review, test or gate a second time, or a finding is the same KIND as an earlier one (same defect class, any line):**
 1. **Stop patching.** Do not fix the new instance first.
 2. **List every finding from every round in one table,** grouped by kind (the defect class, not the file or line).
-3. **For each kind seen twice, name the design choice that lets the kind exist, and change that design so the kind cannot occur.** Typical moves: one owner for a rule (call it, never copy it); generated output compared byte for byte instead of parsed; allow-list instead of deny-list; test a copy, never mutate the real file. Patching another instance of a repeated kind is forbidden.
+3. **Go back to the inventory** and find what it missed. Research how the problem is normally solved, then for each kind seen twice name the design choice that lets it exist and change that design so it cannot occur. Typical moves: one owner for a rule (call it, never copy it); generated output compared byte for byte instead of parsed; allow-list instead of deny-list; test a copy, never mutate the real file.
 4. If the design change is not possible or not authorised, record the kind as a named limit and stop testing for it.
-5. **No third review round on the same work until the kind table and the design change are written in the handover.** Any request for a third round carries that table.
-6. Review rounds count as attempts under RELIABILITY-RULE: a second finding of the same kind disproves the strategy "patch the instance", so pivot.
+5. **No third review round until the kind table and the design change are written in the handover.** Any request for a third round carries that table.
+6. Review rounds count as attempts under RELIABILITY-RULE: a second finding of the same kind disproves "patch the instance", so pivot.
 
-Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 findings, but only about four kinds. Each instance was patched alone: the guard grew to 1089 lines, the selftest to 111 cases, the mutation check passed 2 hours, and its timeout kill left a broken guard in the real file.
-<!-- /HARD RULE: REPEAT-FINDING STOP -->
+**A lesson becomes a check.** It lands as a structural test, lint or hook proven to fail on the old behaviour, not as a note. Skill `upgrade-system` owns the ledger, the rewrite of the instruction that failed, and the weekly same-kind repeat count (`repeat_rate.py`).
+
+**Record and report.** Write the number of review rounds in each PR body; the target is 1 to 2. On any job over an hour, send Phill a short plain progress note at least hourly.
+
+Why: RA-8327 (12/11/2026) took five Codex rounds. Rounds 2, 3 and 4 each found another module reading the same make-safe rows (the submit gate, the applySeed path, the stabilisation guard); it passed once every reader was listed by grep and routed through one owner. Before that, the vendor-routing register (02-04/11/2026) took nine rounds and about 50 findings of only about four kinds.
+<!-- /HARD RULE: MAP-FIRST -->
 
 <!-- TRD-INTEGRATION-START -->
 ## Mandatory Truth, Research & Deliver gate

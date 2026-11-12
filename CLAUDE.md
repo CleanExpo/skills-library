@@ -84,6 +84,7 @@ Before mutation-capable project work, the Done preflight applies. Absent, draft,
 <!-- END done-gate -->
 
 In a cloud sandbox where rules/ is absent, the Done gate is skills/done-harness/SKILL.md, and credentials come from `room-cli secret` / `room-cli mac run` per Cloudroom's built-in cloud-secrets skill (it exists only in cloud sandboxes, not in this repo), never by copying keys.
+@rules/lessons.md
 
 
 ## TradeHall visual acceptance — owner requirement, 12/10/2026

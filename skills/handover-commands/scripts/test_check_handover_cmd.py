@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Tests for check_handover_cmd.py. Plain python3, no pytest needed.
+
+Each known-bad shape has its own case. test_every_rule_can_fail then removes one rule at a time
+and proves the matching bad case stops being refused, so no test here is one that cannot fail.
+"""
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SCRIPT = HERE / "check_handover_cmd.py"
+TABLE = HERE.parent / "machines.json"
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("check_handover_cmd", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+M = load()
+MB = "Phills-MacBook-Pro"
+MINI = "Phills-Mac-mini"
+
+GOOD_MB = '[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C /Users/phillmcgurk/Pi-Dev-Ops status'
+GOOD_MINI = '[ "$(hostname -s)" = Phills-Mac-mini ] && ls /Users/phill-mac/ops'
+BAD = {
+    # rule name -> (command, machine)
+    "tilde": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C ~/Pi-Dev-Ops status', "macbook"),
+    "home_var": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C $HOME/Pi-Dev-Ops status', "macbook"),
+    "host_guard": ("git -C /Users/phillmcgurk/Pi-Dev-Ops status", "macbook"),
+    "wrong_guard": ('[ "$(hostname -s)" = Phills-Mac-mini ] && git -C /Users/phillmcgurk/Pi-Dev-Ops status', "macbook"),
+    "home_prefix": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && git -C /Users/phill-mac/Pi-Dev-Ops status', "macbook"),
+}
+
+
+def codes(command, machine, **kw):
+    code, msgs = M.check(command, machine, **kw)
+    return code, " | ".join(m for _, m in msgs)
+
+
+def test_good_shapes_pass():
+    assert codes(GOOD_MB, "macbook")[0] == 0, codes(GOOD_MB, "macbook")
+    assert codes(GOOD_MINI, "mini")[0] == 0, codes(GOOD_MINI, "mini")
+
+
+def test_each_bad_shape_is_refused_with_a_reason():
+    for name, (cmd, machine) in BAD.items():
+        code, why = codes(cmd, machine)
+        assert code == 1, f"{name}: expected refusal, got {code}"
+        assert why, f"{name}: refusal gave no reason"
+
+
+def test_reasons_name_the_fix():
+    assert "~" in codes(*BAD["tilde"])[1]
+    assert "/Users/phillmcgurk" in codes(*BAD["home_prefix"])[1]
+    assert "Phills-MacBook-Pro" in codes(*BAD["host_guard"])[1]
+
+
+def test_unknown_machine_is_a_usage_error():
+    code, why = codes(GOOD_MB, "toaster")
+    assert code == 2 and "toaster" in why
+
+
+def test_empty_command_is_refused():
+    assert codes("   ", "macbook")[0] == 1
+
+
+def test_unparseable_command_is_refused_not_passed():
+    assert codes('[ "$(hostname -s)" = Phills-MacBook-Pro ] && ls "/Users/phillmcgurk/x', "macbook")[0] == 1
+
+
+def fake_ssh(tmp, exit_code):
+    p = Path(tmp) / f"ssh{exit_code}"
+    p.write_text(f"#!/bin/sh\nexit {exit_code}\n")
+    p.chmod(p.stat().st_mode | stat.S_IXUSR)
+    return [str(p)]
+
+
+def test_probe_local_existing_and_missing():
+    with tempfile.TemporaryDirectory() as d:
+        # the checker's home rule only looks under /Users, so a temp path is allowed
+        ok = f'[ "$(hostname -s)" = {MB} ] && ls {d}'
+        assert codes(ok, "macbook", probe=True, this_host=MB)[0] == 0
+        gone = f'[ "$(hostname -s)" = {MB} ] && ls {d}/nope'
+        code, why = codes(gone, "macbook", probe=True, this_host=MB)
+        assert code == 1 and "nope" in why, (code, why)
+
+
+def test_probe_without_flag_does_not_look():
+    gone = f'[ "$(hostname -s)" = {MB} ] && ls /private/tmp/definitely/not/here'
+    assert codes(gone, "macbook", probe=False)[0] == 0
+
+
+def test_probe_remote_uses_ssh_and_reads_its_answer():
+    cmd = f'[ "$(hostname -s)" = {MINI} ] && ls /Volumes/Storage/x'
+    with tempfile.TemporaryDirectory() as d:
+        assert codes(cmd, "mini", probe=True, this_host=MB, ssh_cmd=fake_ssh(d, 0))[0] == 0
+        code, why = codes(cmd, "mini", probe=True, this_host=MB, ssh_cmd=fake_ssh(d, 1))
+        assert code == 1 and "/Volumes/Storage/x" in why
+
+
+def test_probe_unreachable_is_unknown_never_pass():
+    cmd = f'[ "$(hostname -s)" = {MINI} ] && ls /Volumes/Storage/x'
+    with tempfile.TemporaryDirectory() as d:
+        code, why = codes(cmd, "mini", probe=True, this_host=MB, ssh_cmd=fake_ssh(d, 255))
+        assert code == 3 and "UNKNOWN" in why, (code, why)
+    # the target has no ssh alias and is not this machine: also UNKNOWN
+    cmd2 = f'[ "$(hostname -s)" = {MB} ] && ls /Volumes/x'
+    code, why = codes(cmd2, "macbook", probe=True, this_host=MINI)
+    assert code == 3 and "UNKNOWN" in why, (code, why)
+
+
+def run_cli(args, stdin=""):
+    return subprocess.run([sys.executable, str(SCRIPT)] + args, input=stdin, capture_output=True,
+                          text=True, env={**os.environ, "HOME": tempfile.gettempdir()})
+
+
+def test_cli_exit_codes_and_streams():
+    r = run_cli(["--machine", "macbook"], GOOD_MB)
+    assert r.returncode == 0 and "OK" in r.stdout, (r.returncode, r.stdout, r.stderr)
+    cmd, machine = BAD["tilde"]
+    r = run_cli(["--machine", machine], cmd)
+    assert r.returncode == 1 and "REFUSED" in r.stdout, (r.returncode, r.stdout)
+    r = run_cli(["--machine", "toaster"], GOOD_MB)
+    assert r.returncode == 2
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as f:
+        f.write(GOOD_MINI)
+    r = run_cli(["--machine", "mini", "--file", f.name])
+    os.unlink(f.name)
+    assert r.returncode == 0, (r.stdout, r.stderr)
+
+
+def test_one_table_one_place():
+    """fleet.py keeps its own homes: they must agree with machines.json, not drift from it."""
+    table = json.loads(TABLE.read_text())
+    spec = importlib.util.spec_from_file_location(
+        "fleet", HERE.parents[1] / "fleet-compute" / "scripts" / "fleet.py")
+    fleet = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fleet)
+    for name in ("macbook", "mini"):
+        assert fleet.NODES[name]["home"] == table[name]["home"], (name, fleet.NODES[name]["home"])
+        assert table[name]["home"] == "/Users/" + table[name]["user"]
+
+
+def test_every_rule_can_fail():
+    """Planted fault: drop one rule, its bad case must stop being refused. Otherwise the test
+    for that rule cannot fail and proves nothing."""
+    expect_rule = {"tilde": "tilde", "home_var": "tilde", "host_guard": "host_guard",
+                   "wrong_guard": "host_guard", "home_prefix": "home_prefix"}
+    original = M.RULES
+    try:
+        for bad, rule in expect_rule.items():
+            M.RULES = tuple(r for r in original if r[0] != rule)
+            assert len(M.RULES) == len(original) - 1, f"no rule named {rule}"
+            cmd, machine = BAD[bad]
+            assert M.check(cmd, machine)[0] == 0, f"{bad}: still refused with {rule} removed"
+        with tempfile.TemporaryDirectory() as d:
+            gone = f'[ "$(hostname -s)" = {MB} ] && ls {d}/nope'
+            M.RULES = tuple(r for r in original if r[0] != "exists")
+            assert len(M.RULES) == len(original) - 1
+            assert M.check(gone, "macbook", probe=True, this_host=MB)[0] == 0
+    finally:
+        M.RULES = original
+    assert M.check(*BAD["tilde"])[0] == 1  # restored
+
+
+if __name__ == "__main__":
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print("PASS", name)
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            print("FAIL", name, type(exc).__name__, exc)
+    print(f"{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)

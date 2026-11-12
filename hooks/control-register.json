@@ -477,12 +477,12 @@
       "in_repo": false,
       "event": "Stop",
       "refuses": "turn-end",
-      "registered_on_pc": "yes",
+      "registered_on_pc": "no (removed 12/11/2026)",
       "owner": "UNASSIGNED",
       "incident": "Founder directive 28/09/2026: keep working.",
       "platform_replacement": "none",
       "block_log": "not applicable",
-      "status": "bring into the repo or retire",
+      "status": "REMOVED 12/11/2026 by founder directive: boards never block a session ending; unregistered from settings.json, keep-working.on removed, installer no longer registers it",
       "measured": "-"
     },
     {

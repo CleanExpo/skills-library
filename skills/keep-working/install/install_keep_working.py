@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Idempotently install the keep-working hooks on this machine (Windows or macOS).
 
-- Stop hook keep_working.py -> ~/.claude/hooks/Stop/06_keep_working.py (sends a session back
-  to work while the Live Desk lists open work; armed by ~/.claude/state/keep-working.on).
+- The Stop hook keep_working.py is deliberately NOT installed or registered (founder directive
+  12/11/2026): board cards never prevent a session from ending. On a machine that still has
+  it registered, the registration is removed and ~/.claude/state/keep-working.on is set aside.
 - PostToolUseFailure hook lockout_handoff.py -> ~/.claude/hooks/PostToolUseFailure/10_lockout_handoff.py
   (writes a handoff file when auto mode locks a session, so the next chat resumes by itself).
 
@@ -15,8 +16,10 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
 SKILL = HOME / ".claude" / "skills" / "keep-working" / "hooks"
+# The keep_working.py Stop hook is NOT installed (founder directive 12/11/2026: "open board cards
+# must never prevent a session from ending"). Boards track work; they do not control whether a
+# conversation may end. Do not add it back to this list and do not recreate keep-working.on.
 HOOKS = [  # (source, destination, settings event)
-    (SKILL / "keep_working.py", HOME / ".claude" / "hooks" / "Stop" / "06_keep_working.py", "Stop"),
     (SKILL / "lockout_handoff.py", HOME / ".claude" / "hooks" / "PostToolUseFailure" / "10_lockout_handoff.py",
      "PostToolUseFailure"),
 ]
@@ -43,7 +46,29 @@ def probe(path: Path) -> str | None:
     return None
 
 
+RETIRED = "06_keep_working.py"  # the old Stop hook; any registration of it is removed
+
+
+def retire_registration(s: dict) -> int:
+    """Remove every hook entry that runs the retired Stop hook; drop groups left empty."""
+    removed = 0
+    for event, groups in s.get("hooks", {}).items():
+        kept_groups = []
+        for g in groups:
+            hooks = g.get("hooks", [])
+            kept = [h for h in hooks if RETIRED not in h.get("command", "")]
+            removed += len(hooks) - len(kept)
+            if kept or not hooks:
+                kept_groups.append(dict(g, hooks=kept) if hooks else g)
+        s["hooks"][event] = kept_groups
+    return removed
+
+
 def main() -> int:
+    if MARKER.exists():  # set aside, not deleted, so it can be inspected
+        aside = MARKER.with_name(f"keep-working.on.removed-{time.strftime('%Y%m%d%H%M%S')}")
+        MARKER.rename(aside)
+        print(f"keep-working.on set aside as {aside.name}")
     for src, dst, _ in HOOKS:
         if not src.exists():
             print(f"skip: {src} not found"); return 0
@@ -55,24 +80,26 @@ def main() -> int:
             tmp.unlink(missing_ok=True)
             print(f"FAIL: {reason}; {dst.name} not installed"); return 1
         os.replace(tmp, dst)
-    MARKER.parent.mkdir(parents=True, exist_ok=True)
-    MARKER.touch()
     if not SETTINGS.exists():
         print("note: no settings.json; hooks copied, not registered"); return 0
     s = json.loads(SETTINGS.read_text(encoding="utf-8"))
+    removed = retire_registration(s)
     added = []
     for _, dst, event in HOOKS:
         groups = s.setdefault("hooks", {}).setdefault(event, [])
         if not any(dst.name in h.get("command", "") for g in groups for h in g.get("hooks", [])):
             groups.append({"hooks": [{"type": "command", "command": command(dst), "timeout": 10}]})
             added.append(dst.name)
-    if not added:
-        print("already installed + registered; marker armed"); return 0
+    if not added and not removed:
+        print("already installed + registered"); return 0
     backup = SETTINGS.with_name(f"settings.json.bak-keep-working-{time.strftime('%Y%m%d%H%M%S')}")
     shutil.copyfile(SETTINGS, backup)
     SETTINGS.write_text(json.dumps(s, indent=2) + "\n", encoding="utf-8")
     json.loads(SETTINGS.read_text(encoding="utf-8"))  # validity check
-    print(f"installed + registered {', '.join(added)}; marker armed; backup {backup.name}")
+    done = [f"installed + registered {', '.join(added)}"] if added else []
+    if removed:
+        done.append(f"removed {removed} {RETIRED} registration(s)")
+    print(f"{'; '.join(done)}; backup {backup.name}")
     return 0
 
 

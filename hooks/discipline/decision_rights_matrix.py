@@ -60,10 +60,11 @@ Make the call within those boundaries:
   - Whether to draft an email/document (draft it; surface for Send, don't ask whether to draft)
   - Sequencing of the sub-steps WITHIN the task you were asked to do
 
-Keep working (founder directive 28/09/2026, CLAUDE.md §7). Finishing one item is NOT a
-stop signal: carry straight on to the next safe item already on the handoff, ticket or
-backlog you were given. Stop only when that backlog is exhausted, a real gate blocks
-every remaining thread, or Phill says stop. The safety envelope still binds: merge,
+Keep working within the current authorised task, and stop normally when that task is
+complete, blocked, or Phill says stop (founder directive 12/11/2026, replacing 28/09/2026).
+Boards track work; they do not control whether a conversation may end. Report relevant
+unfinished work briefly. Never force continuation solely because board cards remain open.
+Never start unrelated backlog work to satisfy a Stop hook. The safety envelope still binds: merge,
 production, spend, secrets and destructive actions stay Phill-only. (Owning a decision
 still does not mean inventing new scope nobody asked for.)
 

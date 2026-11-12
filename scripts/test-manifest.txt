@@ -65,6 +65,7 @@ run  skills/done-harness/tests/test_recipe_path_hardening.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
 run  skills/enforcement-loop/install/test_reviewer.py
 run  skills/estate-mailbox/scripts/test_mailbox.py
+run  skills/keep-working/install/test_install_keep_working.py
 run  skills/gauntlet-loop/scripts/test_prove_scripts.py
 run  skills/estate-sync/scripts/test_estate_sync.py
 run  skills/estate-sync/scripts/test_repair_prettier_hooks.py

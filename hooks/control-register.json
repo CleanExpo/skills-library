@@ -239,12 +239,12 @@
       "in_repo": true,
       "event": "Stop",
       "refuses": "turn-end (keeps going)",
-      "registered_on_pc": "no (the PC runs installed-only hooks/Stop/06_keep_working.py)",
+      "registered_on_pc": "no",
       "owner": "UNASSIGNED",
       "incident": "Backlog continuation in an armed session.",
       "platform_replacement": "none",
       "block_log": "not applicable",
-      "status": "reconcile with 06_keep_working.py",
+      "status": "do not register: founder directive 12/11/2026, boards never block a session ending (06_keep_working.py was retired by UNI-3374)",
       "measured": "-"
     },
     {
@@ -477,12 +477,12 @@
       "in_repo": false,
       "event": "Stop",
       "refuses": "turn-end",
-      "registered_on_pc": "yes",
+      "registered_on_pc": "yes until the PC next runs bootstrap.sh (the installer then removes it); Mini removed 12/11/2026 (observed); MacBook removed by hand 12/11/2026 (orchestrator report, not observed here)",
       "owner": "UNASSIGNED",
       "incident": "Founder directive 28/09/2026: keep working.",
       "platform_replacement": "none",
       "block_log": "not applicable",
-      "status": "bring into the repo or retire",
+      "status": "REMOVED 12/11/2026 by founder directive: boards never block a session ending; unregistered from settings.json, keep-working.on removed, installer no longer registers it",
       "measured": "-"
     },
     {

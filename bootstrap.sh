@@ -81,9 +81,9 @@ if [ -f "$DEST/skills/pr-release-gate/install/install-receipt-autopublish.py" ];
     echo "note: receipt-autopublish install skipped (see message above)"
 fi
 
-# Keep-working Stop hook (CLAUDE.md section 7, founder-authorised 15/10/2026): when a
-# session tries to end while the Live Desk still lists open work, it is sent back to work.
-# Marker-gated (~/.claude/state/keep-working.on), capped at 3 blocks in a row, fail-open.
+# Keep-working installer: installs the lockout_handoff hook only. The keep-working Stop hook
+# was removed by founder directive 12/11/2026 (board cards never prevent a session from
+# ending); the installer removes any old registration and sets keep-working.on aside.
 if [ -f "$DEST/skills/keep-working/install/install_keep_working.py" ]; then
   python3 "$DEST/skills/keep-working/install/install_keep_working.py" || \
     echo "note: keep-working hook install skipped (see message above)"

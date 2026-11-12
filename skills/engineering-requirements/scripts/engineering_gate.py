@@ -480,6 +480,68 @@ def check_categories(meta: dict, body: str, spec_text: str, failures: list[str])
 
 CALIBRATION_LEDGER = Path.home() / ".claude" / "engineering-requirements-calibration.jsonl"
 
+# The window counts REVIEWS, not ledger rows. On 2026-11-12 one bench review was re-validated
+# once per spec amendment; each amendment had a new spec hash, so each wrote a row, and 17 of
+# the last 20 rows were that one review. Counted in lines, the window pushed out the N/A review
+# behind it and the gate blocked every spec on the machine. Counted in reviews, that review is
+# one entry and the window still reaches back over 20 distinct reviews.
+CALIBRATION_WINDOW_REVIEWS = 20
+_COMPACT_OFFSET = re.compile(r"([+-]\d{2})(\d{2})\Z")
+
+
+def review_key(reviewer: object, reviewed_at: object) -> tuple[str, str]:
+    """The one identity of a review: who reviewed, and the instant they signed it.
+
+    Used for both what the window counts and whether a run writes a ledger row, so the two
+    can never disagree about what "the same review" means. The spec hash is not part of it:
+    amending a spec without re-reviewing it is not a new review.
+
+    reviewed_at is compared as one instant in UTC, because the same instant reaches the ledger
+    as "2026-11-12T16:14:40+1000" (a quoted string) and "2026-11-12 06:14:40+00:00" (YAML
+    parsed it to a datetime). A reviewed_at that is missing, or is not a timestamp with an
+    offset, is keyed on its raw text: such rows collapse together instead of each minting a
+    review. check_provenance already blocks the artifact that carries one.
+    """
+    who = str(reviewer or "").strip().lower()
+    raw = "" if reviewed_at is None else str(reviewed_at).strip()
+    # Python before 3.11 cannot read a +HHMM offset; normalise it so every interpreter agrees.
+    text = _COMPACT_OFFSET.sub(r"\1:\2", raw.replace("Z", "+00:00"))
+    try:
+        signed = datetime.fromisoformat(text)
+    except ValueError:
+        return who, "raw:" + raw
+    if signed.tzinfo is None:
+        return who, "raw:" + raw
+    return who, signed.astimezone(timezone.utc).isoformat()
+
+
+def recent_reviews(path: Path, current: tuple[str, str],
+                   limit: int = CALIBRATION_WINDOW_REVIEWS) -> dict[tuple[str, str], dict]:
+    """The newest verdict of each review in the window, keyed by review_key.
+
+    Reads newest first and stops once it holds `limit - 1` reviews other than `current`, so the
+    window is the last `limit` distinct reviews with this run counted as one of them. A review's
+    newest row wins: a verdict amended to drop its only N/A no longer has one. Rows older than
+    the window are never parsed, so damage there cannot block a spec; damage inside the window
+    raises ValueError and the caller fails closed.
+    """
+    found: dict[tuple[str, str], dict] = {}
+    if not path.exists():
+        return found
+    for raw in reversed(path.read_bytes().splitlines()):
+        if len(found.keys() - {current}) >= limit - 1:
+            break
+        line = raw.decode("utf-8").strip()
+        if not line:
+            continue
+        entry = json.loads(line)
+        if not isinstance(entry, dict):
+            raise ValueError("a ledger row is not a JSON object")
+        if isinstance(entry.get("distribution"), dict):
+            found.setdefault(review_key(entry.get("reviewer"), entry.get("reviewed_at")),
+                             entry["distribution"])
+    return found
+
 
 def state_distribution(meta: dict) -> dict[str, int]:
     """Count how many categories landed in each state for this run."""
@@ -508,36 +570,31 @@ def record_and_check_calibration(meta: dict, failures: list[str], ledger: Path |
     distribution = state_distribution(meta)
     if not distribution:
         return
-    fingerprint = str(meta.get("spec_sha256", "")).strip()
-    history: list[dict[str, int]] = []
-    seen_fingerprints: set[str] = set()
+    current = review_key(meta.get("reviewer"), meta.get("reviewed_at"))
     try:
-        if path.exists():
-            for line in path.read_text().splitlines()[-20:]:
-                line = line.strip()
-                if line:
-                    entry = json.loads(line)
-                    if isinstance(entry.get("distribution"), dict):
-                        history.append(entry["distribution"])
-                        seen_fingerprints.add(str(entry.get("spec_sha256", "")))
-    except (OSError, json.JSONDecodeError):
-        # A damaged ledger must not silently disable the check — say so instead.
+        reviews = recent_reviews(path, current)
+    except (OSError, ValueError):
+        # A damaged ledger must not silently disable the check — say so instead. ValueError
+        # covers a line that is not JSON, a row that is not an object, and bytes that are
+        # not UTF-8.
         failures.append(f"calibration ledger at {path} is unreadable — cannot verify reviewer variance")
         return
 
-    history.append(distribution)
+    # This run is its own review's newest verdict, so it takes that review's place.
+    history = [seen for key, seen in reviews.items() if key != current] + [distribution]
     if calibration_collapsed(history):
         failures.append(
-            f"reviewer calibration has collapsed: the last {len(history)} runs show no "
+            f"reviewer calibration has collapsed: the last {len(history)} reviews show no "
             "variance, or not one category was ever DEFERRED or N/A. A reviewer that never "
             "says 'this does not apply here' is agreeing with itself. Re-calibrate Boris "
             f"before trusting this verdict (ledger: {path})"
         )
 
-    # Re-validating the same artifact is not a new review. Without this, running the
-    # gate twice on one spec writes two identical rows and manufactures the very
-    # collapse the check exists to detect.
-    if fingerprint and fingerprint[:12] in seen_fingerprints:
+    # Re-validating a review is not a new review: whatever its spec hash, a run whose review
+    # already has this verdict in the window writes nothing. Without this, re-running the gate
+    # manufactures the very collapse the check exists to detect. A changed verdict is written,
+    # so the next run sees it.
+    if reviews.get(current) == distribution:
         return
 
     try:

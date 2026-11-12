@@ -189,6 +189,34 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    An open thread is work: fix it (new head, back through this gate) or reply with evidence
    and resolve it, then run the check again.
 
+## Before the first review: failure-path inventory
+
+Review rounds kept finding new variants of a defect already fixed once: another exit path, timing
+race, or other reader or writer of the same data. The builder fixed only the case the reviewer named.
+So before the first review the builder writes a section headed `FAILURE-PATH INVENTORY` in the
+review brief. It lists, each with the test that covers it:
+
+- every exit of the changed code (return, raise, timeout, kill, early stop);
+- every async or timing race;
+- every reader and every writer of the affected data.
+
+The reviewer is told to check the list is complete and to name each missing row as a finding.
+`independent_review.py` refuses a brief without the section (at least 3 non-empty lines before
+the next ALL-CAPS heading): it prints the rule, exits 3 and runs no lane. A docs-only change may use
+one line: `FAILURE-PATH INVENTORY: not applicable - <reason>` (the reason must not be empty).
+
+If a review finds the same KIND of defect twice, the inventory missed a class. Stop patching
+instances; change the design so the class cannot occur (see the repeated-finding rule).
+
+### Command forms the release hooks accept
+
+| Step | Accepted form |
+|---|---|
+| push | `git -C <worktree> push -u origin <branch>`: one command, nothing chained |
+| pr | run `gh pr create` with the shell already in the PR worktree, never `--repo`, and only after GitHub checks on the pushed head have finished |
+| substitution | no `$(...)` around git or gh |
+| files | no heredoc or inline script containing git words; write files with the editor tools |
+
 ## Visual handoff (hard rule, Phill 28/10/2026 19:38; adds a requirement, loosens nothing)
 
 Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/headers) MUST pass the visual check before a PR is opened, marked ready, or any link is sent to Phill.

@@ -49,6 +49,8 @@ run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
 run  scripts/test_control_block_report.py
 run  skills/capture-intent/tests/test_stage_intent.py
+run  skills/upgrade-system/tests/test_repeat_rate.py
+run  skills/grill-me/tests/test_check_grill_sources.py
 run  skills/cloudroom-router/tests/test_board.py
 run  skills/cloudroom-router/tests/test_watchdog.py
 run  skills/cloudroom-router/tests/test_docs.py
@@ -111,6 +113,7 @@ run  skills/pr-release-gate/tests/test_codex_lane_writable_out.py
 run  skills/pr-release-gate/tests/test_independent_review_facts.py
 run  skills/pr-release-gate/tests/test_independent_review_reviewed_at.py
 run  skills/pr-release-gate/tests/test_review_lane_tmpdir.py
+run  skills/pr-release-gate/tests/test_failure_path_inventory.py
 run  skills/pr-release-gate/tests/test_review_report_bom.py
 run  skills/pr-release-gate/tests/test_ollama_lane_removed.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py

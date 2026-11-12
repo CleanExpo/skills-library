@@ -368,7 +368,7 @@ class MutantRecordTests(unittest.TestCase):
 
         root = Path(tempfile.mkdtemp())
         brief = root / "brief.md"
-        brief.write_text("review")
+        brief.write_text("FAILURE-PATH INVENTORY: not applicable - test fixture brief")
         subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(root), "-c", "user.name=Review Test",
                         "-c", "user.email=review@example.invalid", "commit",
@@ -409,7 +409,7 @@ class CommitShaTests(unittest.TestCase):
                  "commit", "--allow-empty", "-qm", "head")
         self.head = self.git("rev-parse", "HEAD")
         self.brief = self.root / "brief.md"
-        self.brief.write_text("Review this diff.")
+        self.brief.write_text("Review this diff.\nFAILURE-PATH INVENTORY: not applicable - test fixture brief")
         self.out = self.root / "report.json"
 
     def git(self, *args):

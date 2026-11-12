@@ -43,7 +43,7 @@ class ApiKeyLanesDisabledTests(unittest.TestCase):
     def test_selecting_an_api_key_lane_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             brief = Path(d) / "brief.md"
-            brief.write_text("x")
+            brief.write_text("FAILURE-PATH INVENTORY: not applicable - test fixture brief")
             out = Path(d) / "report.json"
             r = _run("--lane", "openrouter", "--brief", str(brief), "--base", "a" * 40,
                      "--head", "b" * 40, "--repo", d, "--out", str(out))

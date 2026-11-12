@@ -11,7 +11,7 @@ Probes each copy before registering it and backs up settings.json before changin
 Run by bootstrap.sh, or directly: python3 ~/.claude/skills/keep-working/install/install_keep_working.py
 """
 from __future__ import annotations
-import json, os, shlex, shutil, subprocess, sys, time
+import json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
 HOME = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
@@ -46,34 +46,29 @@ def probe(path: Path) -> str | None:
     return None
 
 
-RETIRED = "06_keep_working.py"  # the old Stop hook; any registration of it is removed
+RETIRED = "06_keep_working.py"
+# Allow-list, not a parser: the only Stop entry removed is the exact command this installer
+# used to write for the retired hook. A command that differs in any byte (another hook, or one
+# that merely names the file as an argument) is never removed; it is reported for a person.
+RETIRED_COMMAND = command(HOME / ".claude" / "hooks" / "Stop" / RETIRED)
 
 
-def runs_retired(command: str) -> bool:
-    """True only when the script this command runs is the retired hook itself. A command that
-    merely mentions the filename (for example as an argument to another hook) is not matched."""
-    try:  # non-POSIX split keeps Windows backslashes; quotes are stripped below
-        parts = [p.strip("\"'") for p in shlex.split(command, posix=False)]
-    except ValueError:
-        parts = command.split()
-    script = next((p for p in parts if p.lower().endswith(".py")), "")
-    return Path(script.replace("\\", "/")).name == RETIRED
-
-
-def retire_registration(s: dict) -> int:
-    """Remove Stop entries that run the retired hook; drop Stop groups left empty."""
+def retire_registration(s: dict) -> tuple[int, list[str]]:
+    """Remove Stop entries whose command is exactly RETIRED_COMMAND; drop Stop groups left
+    empty. Returns (removed count, other Stop commands that mention the retired filename)."""
     groups = s.get("hooks", {}).get("Stop")
     if not groups:
-        return 0
-    removed, kept_groups = 0, []
+        return 0, []
+    removed, kept_groups, unsure = 0, [], []
     for g in groups:
         hooks = g.get("hooks", [])
-        kept = [h for h in hooks if not runs_retired(h.get("command", ""))]
+        kept = [h for h in hooks if h.get("command") != RETIRED_COMMAND]
         removed += len(hooks) - len(kept)
+        unsure += [h.get("command", "") for h in kept if RETIRED in h.get("command", "")]
         if kept or not hooks:
             kept_groups.append(dict(g, hooks=kept) if hooks else g)
     s["hooks"]["Stop"] = kept_groups
-    return removed
+    return removed, unsure
 
 
 def main() -> int:
@@ -95,7 +90,9 @@ def main() -> int:
     if not SETTINGS.exists():
         print("note: no settings.json; hooks copied, not registered"); return 0
     s = json.loads(SETTINGS.read_text(encoding="utf-8"))
-    removed = retire_registration(s)
+    removed, unsure = retire_registration(s)
+    for c in unsure:
+        print(f"note: left in place, not an exact match; check by hand: {c}")
     added = []
     for _, dst, event in HOOKS:
         groups = s.setdefault("hooks", {}).setdefault(event, [])

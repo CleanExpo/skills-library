@@ -142,4 +142,15 @@ check("(c) a card claimed by this session is not listed to another session",
       UNCLAIMED[0] + ":" not in run(setup(True, None), {"session_id": "99999999-0000"}, mine))
 check("no session id: claimed cards are never treated as mine",
       UNCLAIMED[0] + ":" not in run(setup(True, None), {}, mine))
+
+# The block message prints at most 8 items, so only printed cards may be recorded as shown.
+TEN = {"jobs": [{"id": f"U-{i:02d}", "title": f"Unclaimed {i}", "status": "todo", "owner": "Mini lead",
+                 "claimed_by": "", "blocker": "", "updated": "2026-11-12T19:00:00+10:00"} for i in range(10)]}
+h = setup(True, None)
+first = run(h, {"session_id": ME}, TEN)
+second = run(h, {"session_id": ME}, TEN)
+check("more than 8 unclaimed cards: the 2 not printed the first time are shown on the next wake",
+      bool(second) and "U-08:" in second and "U-09:" in second and "U-00:" not in second and "U-08:" not in first)
+check("more than 8 unclaimed cards: after all 10 were printed, the next wake does not block",
+      run(h, {"session_id": ME}, TEN) == "")
 sys.exit(1 if fails else 0)

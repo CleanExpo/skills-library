@@ -16,8 +16,11 @@ or the founder. Off the Mini the board is read over ssh. An unreadable board add
 12/11/2026 (card 1PCT-KEEP-WORKING-OTHER-LANE-LOOP): every session on a machine was re-blocked with
 the same cards on every stop, most of them claimed by other sessions. A card claimed by another
 session is no longer listed. An unclaimed card is shown to a session once (Phill: "Show once") and
-blocks again only when a card is added or its `updated` time changes; cards this session claimed
-still block every time, under the same cap.
+blocks again only when a card is added or its `updated` time changes; only cards the message
+actually prints count as shown. A card whose claimed_by contains this session's 8-character id
+still blocks every time, under the same cap. LIMIT: claimed_by is free text that sessions write by
+hand, and on 12/11 no live claim held a session id, so a session's own descriptive claim is treated
+like any other session's (it is left out, not nagged).
 """
 from __future__ import annotations
 import importlib.util
@@ -135,9 +138,11 @@ def decide(event: dict) -> dict | None:
         return None
     COUNTS.mkdir(parents=True, exist_ok=True)
     counter.write_text(str(n + 1))
-    if fresh:
-        shown_file.write_text(json.dumps((shown + [c["key"] for c in fresh])[-500:]), encoding="utf-8")
-    items = "; ".join(f"{q.get('title', '?')}: {q.get('detail', '')}" for q in queue[:8])
+    printed = queue[:8]
+    shown_now = [c["key"] for c in fresh if any(c is p for p in printed)]
+    if shown_now:  # only cards the message below actually prints count as shown
+        shown_file.write_text(json.dumps((shown + shown_now)[-500:]), encoding="utf-8")
+    items = "; ".join(f"{q.get('title', '?')}: {q.get('detail', '')}" for q in printed)
     return {
         "decision": "block",
         "reason": (

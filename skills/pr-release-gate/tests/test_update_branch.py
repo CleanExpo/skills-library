@@ -232,6 +232,22 @@ def resign(fx: Fixture) -> tuple[int, str]:
     return rc, err.getvalue()
 
 
+_AMBIENT: dict[str, str] = {}
+
+
+def setUpModule() -> None:
+    # The pre-push hook runs this suite with GIT_EXEC_PATH, GIT_DIR and friends set. Those
+    # belong to the harness, and publication correctly refuses them, so clear them here as
+    # test_publish.py and test_attest.py do. Restored after the module.
+    for k in list(os.environ):
+        if (k.startswith("GIT_") and k not in ("GIT_EDITOR", "GIT_PAGER")) or k in ("GH_HOST", "GH_REPO"):
+            _AMBIENT[k] = os.environ.pop(k)
+
+
+def tearDownModule() -> None:
+    os.environ.update(_AMBIENT)
+
+
 class UpdateBranchHookTests(unittest.TestCase):
     def test_old_refusal_is_gone_for_a_plain_update_branch(self):
         """The defect itself. Before: refused as an unknown action, receipt or not."""

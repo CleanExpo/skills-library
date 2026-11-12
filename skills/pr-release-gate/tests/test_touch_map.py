@@ -1,16 +1,16 @@
 """touch_map.py: the self-test passes on the real scanner and FAILS on planted mutants.
 
 A self-test that cannot fail is not a control. Each mutant below reintroduces one way a
-touch map goes wrong (walking the disk instead of git, dropping the word boundary, losing
-the write guess, skipping a file kind, skipping a large file in silence) and the self-test
-must catch every one.
+touch map goes wrong (reading the working tree, taking untracked files, dropping the word
+boundary, losing the write guess, skipping a file kind, dropping an entry in silence) and
+the self-test must catch every one.
 """
 from __future__ import annotations
 
 import contextlib
 import importlib.util
 import io
-import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -32,15 +32,48 @@ def quiet(fn, *args):
         return fn(*args)
 
 
+def git(repo, *args):
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+
+
 class SelfTest(unittest.TestCase):
     def test_real_scanner_passes(self):
         self.assertEqual(quiet(load().self_test), 0)
 
-    def test_disk_walk_instead_of_git_fails(self):
+    def test_reading_the_working_tree_fails(self):
+        """The design the round-3 and round-4 P1s came from: open files on disk."""
         tm = load()
-        tm.tracked_entries = lambda repo: [
-            ("100644", str(p.relative_to(repo))) for p in repo.rglob("*")
-            if p.is_file() and ".git" not in p.parts]
+        real = tm.load_tracked
+
+        def from_disk(repo):
+            files, skipped = [], []
+            for mode, _oid, path in tm.tracked_entries(repo):
+                if mode not in tm.REGULAR_MODES:
+                    skipped.append((path, tm.MODE_REASON.get(mode, mode)))
+                    continue
+                data = (repo / path).read_bytes()
+                if len(data) > tm.MAX_BYTES:
+                    skipped.append((path, f"over {tm.MAX_BYTES} bytes"))
+                elif b"\0" in data[:8192]:
+                    skipped.append((path, "binary"))
+                else:
+                    files.append((path, data))
+            return files, skipped
+
+        tm.load_tracked = from_disk
+        self.assertNotEqual(quiet(tm.self_test), 0)
+        tm.load_tracked = real
+
+    def test_taking_untracked_files_fails(self):
+        tm = load()
+        real = tm.load_tracked
+
+        def plus_untracked(repo):
+            files, skipped = real(repo)
+            return files + [(p.relative_to(repo).as_posix(), p.read_bytes())
+                            for p in (repo / "scratch").rglob("*")], skipped
+
+        tm.load_tracked = plus_untracked
         self.assertNotEqual(quiet(tm.self_test), 0)
 
     def test_missing_word_boundary_fails(self):
@@ -61,20 +94,13 @@ class SelfTest(unittest.TestCase):
     def test_skipping_prompts_fails(self):
         tm = load()
         real = tm.tracked_entries
-        tm.tracked_entries = lambda repo: [e for e in real(repo) if not e[1].endswith(".md")]
+        tm.tracked_entries = lambda repo: [e for e in real(repo) if not e[2].endswith(".md")]
         self.assertNotEqual(quiet(tm.self_test), 0)
 
-    def test_following_symlinks_fails(self):
+    def test_silent_skip_fails(self):
         tm = load()
-
-        def follows(repo, mode, rel):
-            path = repo / rel
-            if not path.is_file():
-                return None, "missing"
-            data = path.read_bytes()
-            return (None, "binary") if b"\0" in data[:8192] else (data, "")
-
-        tm.read_tracked = follows
+        real = tm.scan
+        tm.scan = lambda repo, symbols, ignore_case: (real(repo, symbols, ignore_case)[0], [])
         self.assertNotEqual(quiet(tm.self_test), 0)
 
     def test_dropping_symlinks_silently_fails(self):
@@ -83,30 +109,32 @@ class SelfTest(unittest.TestCase):
         tm.tracked_entries = lambda repo: [e for e in real(repo) if e[0] != "120000"]
         self.assertNotEqual(quiet(tm.self_test), 0)
 
-    def test_silent_skip_of_large_file_fails(self):
+    def test_dropping_submodules_silently_fails(self):
         tm = load()
-        real = tm.scan
-        tm.scan = lambda repo, symbols, ignore_case: (real(repo, symbols, ignore_case)[0], [])
+        real = tm.tracked_entries
+        tm.tracked_entries = lambda repo: [e for e in real(repo) if e[0] != "160000"]
         self.assertNotEqual(quiet(tm.self_test), 0)
 
 
 class Cli(unittest.TestCase):
+    def run_map(self, repo, *symbols):
+        return subprocess.run(["python3", str(SCRIPT), "--repo", str(repo), *symbols],
+                              capture_output=True, text=True)
+
     def test_empty_map_exits_2_and_says_so(self):
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+            git(tmp, "init", "-q")
             Path(tmp, "a.py").write_text("x = 1\n")
-            subprocess.run(["git", "-C", tmp, "add", "a.py"], check=True)
-            run = subprocess.run(
-                ["python3", str(SCRIPT), "--repo", tmp, "nothingHere"],
-                capture_output=True, text=True, env={**os.environ})
+            git(tmp, "add", "a.py")
+            run = self.run_map(tmp, "nothingHere")
         self.assertEqual(run.returncode, 2)
         self.assertIn("not evidence", run.stderr)
 
     def test_out_file_is_an_inventory_section(self):
         with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+            git(tmp, "init", "-q")
             Path(tmp, "a.py").write_text("rows = db.widget.find_all()\n")
-            subprocess.run(["git", "-C", tmp, "add", "a.py"], check=True)
+            git(tmp, "add", "a.py")
             out = Path(tmp, "map.md")
             run = subprocess.run(
                 ["python3", str(SCRIPT), "--repo", tmp, "--out", str(out), "widget"],
@@ -119,21 +147,36 @@ class Cli(unittest.TestCase):
         self.assertIn("`a.py` | 1 | `widget` | read?", table)
 
     def test_tracked_symlink_to_outside_file_is_not_read(self):
-        """Codex P1 on 183c36f4: a tracked symlink printed an outside file's content."""
+        """Codex P1, round 3: a tracked symlink printed an outside file's content."""
         with tempfile.TemporaryDirectory() as tmp:
             repo, outside = Path(tmp, "repo"), Path(tmp, "outside.txt")
             repo.mkdir()
             outside.write_text("PRIVATE_SAMPLE_MARKER = example\n")
-            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            git(repo, "init", "-q")
             Path(repo, "a.py").write_text("x = 1\n")
-            os.symlink(outside, repo / "tracked-link.txt")
-            subprocess.run(["git", "-C", str(repo), "add", "a.py", "tracked-link.txt"], check=True)
-            run = subprocess.run(
-                ["python3", str(SCRIPT), "--repo", str(repo), "PRIVATE_SAMPLE_MARKER"],
-                capture_output=True, text=True)
+            (repo / "tracked-link.txt").symlink_to(outside)
+            git(repo, "add", "a.py", "tracked-link.txt")
+            run = self.run_map(repo, "PRIVATE_SAMPLE_MARKER")
         self.assertEqual(run.returncode, 2, run.stdout)
         self.assertNotIn("example", run.stdout)
         self.assertIn("symlink, not followed; check by hand): `tracked-link.txt`", run.stdout)
+
+    def test_file_under_symlinked_folder_reads_staged_content_only(self):
+        """Codex P1, round 4: a tracked file whose folder became a symlink to outside."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, outside = Path(tmp, "repo"), Path(tmp, "outside")
+            (repo / "lib").mkdir(parents=True)
+            outside.mkdir()
+            (repo / "lib" / "reader.ts").write_text("makeSafeAction.count() // STAGED\n")
+            (outside / "reader.ts").write_text("makeSafeAction.count() // OUTSIDE_MARKER\n")
+            git(repo, "init", "-q")
+            git(repo, "add", "lib/reader.ts")
+            shutil.rmtree(repo / "lib")
+            (repo / "lib").symlink_to(outside, target_is_directory=True)
+            run = self.run_map(repo, "makeSafeAction")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("OUTSIDE_MARKER", run.stdout)
+        self.assertIn("STAGED", run.stdout)
 
 
 REPO = Path(__file__).resolve().parents[3]

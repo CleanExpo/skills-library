@@ -165,20 +165,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    The branch read is the local branch's `origin` upstream when one is configured, else the
    local branch name. Publication refuses any `GIT_*` variable other
    than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set.
-   **A receipted PR shown BEHIND main** (the repo requires branches to be up to date) is
-   brought up to date in two steps, never by a local merge and push. (1) `gh pr update-branch
-   <n>` from the worktree: the hook allows it only as one plain command, merge mode (no
-   `--rebase`, no `--repo`), when local HEAD holds a valid receipt and is the PR head.
-   (2) When GitHub's checks on the new merge commit are finished and green, run
-   `pr_release_gate.py resign-after-update --repo-path <worktree>`. It fast-forwards the
-   worktree and re-signs the receipt for the merge commit only when that commit is GitHub's
-   two-parent merge of main into the receipted head, the PR's diff against main has the same
-   `git patch-id --verbatim` as the reviewed diff, and every GitHub check on it passed; then it
-   publishes the receipt status as `publish` does. Anything else (a conflict resolution, main
-   touching the PR's lines or their context, red checks) refuses with nothing changed and
-   needs a fresh independent review and `issue`. The carried receipt keeps the original review
-   and mirror, and `verify` re-derives the patch-id every time. GitHub's "Update branch" button
-   does the same merge, so step 2 also follows a click. Do not add commits after opening. Keep it draft until fresh remote checks
+   **A receipted PR shown BEHIND main** is brought up to date with `gh pr update-branch <n>`
+   then `resign-after-update`, never by a local merge and push: see
+   [`references/update-branch.md`](references/update-branch.md). Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.

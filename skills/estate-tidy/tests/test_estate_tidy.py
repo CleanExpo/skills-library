@@ -18,6 +18,7 @@ import tempfile
 import time
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -243,6 +244,230 @@ class InstallerWrite(unittest.TestCase):
             self.assertTrue(inst.write_if_changed(p, v2, False, changed, self.OWN))
             self.assertEqual(p.read_text(), v2)
             self.assertFalse(inst.write_if_changed(p, v2, False, changed, self.OWN))
+
+
+class PruneExpiry(unittest.TestCase):
+    """12/11/2026: a 2-hourly run pruned 19 worktree records while their folders were being
+    moved to another drive. A record whose folder vanished recently must survive."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        g = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(g + ["init", "-q"], check=True)
+        subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        self.wt = self.tmp / "wt"
+        subprocess.run(g + ["worktree", "add", "-q", str(self.wt)], check=True)
+        self.admin = self.repo / ".git" / "worktrees" / "wt"
+        self.assertTrue(self.admin.is_dir())
+        os.rename(str(self.wt), str(self.tmp / "wt-moved"))  # folder gone: mid-move or unmounted
+        self.errors = []
+        self.R = types.SimpleNamespace(dry=False, agent=None, report={"worktrees": {"pruned": []}},
+                                       err=lambda *a: self.errors.append(a))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(str(self.tmp), ignore_errors=True)
+
+    def age_admin(self, hours=48):
+        for f in self.admin.iterdir():
+            aged(f, hours)
+        aged(self.admin, hours)
+
+    def test_recently_missing_worktree_keeps_its_record(self):
+        et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned while its folder was only briefly missing")
+
+    def test_old_worktree_freshly_missing_keeps_its_record(self):
+        # Codex review of 05c2660d: --expire reads the admin files' age, so an idle worktree whose
+        # folder vanished a minute ago was pruned at once. The hold must cover it.
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "an idle worktree's record pruned the moment its folder moved")
+        self.assertTrue((self.admin / "locked").is_file())
+        self.assertEqual(self.errors, [])
+
+    def test_record_missing_over_a_day_is_pruned(self):
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        et.prune_worktrees(self.R, self.repo, now=time.time() + 25 * 3600)
+        self.assertFalse(self.admin.is_dir(), "a record missing for over a day must still be cleaned up")
+
+    def test_record_missing_just_under_a_day_is_kept(self):
+        # Codex review of 469eaef9: the stamp was rounded down, so the hold ended up to 1 s early.
+        self.age_admin()
+        first = int(time.time()) + 0.9
+        et.prune_worktrees(self.R, self.repo, now=first)
+        et.prune_worktrees(self.R, self.repo, now=first + 24 * 3600 - 0.5)
+        self.assertTrue(self.admin.is_dir(), "record pruned before its folder was missing for 24 h")
+
+    def test_folder_back_lifts_the_hold(self):
+        et.prune_worktrees(self.R, self.repo)
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        et.prune_worktrees(self.R, self.repo)
+        self.assertFalse((self.admin / "locked").exists(), "hold left on a worktree whose folder came back")
+
+    def test_someone_elses_lock_is_never_lifted(self):
+        g = ["git", "-C", str(self.repo), "worktree", "lock", "--reason", "on the unplugged drive", str(self.wt)]
+        subprocess.run(g, check=True)
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo, now=time.time() + 30 * 24 * 3600)
+        self.assertTrue((self.admin / "locked").is_file(), "the tidy lifted a lock it did not write")
+
+    def failing_git(self, word):
+        real = et.git
+
+        def fake(R, repo, *a, **kw):
+            return (1, "planted failure") if word in a else real(R, repo, *a, **kw)
+        return fake
+
+    def test_failed_lock_skips_the_prune(self):
+        # Codex review of 4d061348: a lock that failed was logged and the prune still ran.
+        self.age_admin()
+        with unittest.mock.patch.object(et, "git", self.failing_git("lock")):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned after its hold could not be written")
+        self.assertTrue(self.errors, "the failed lock was not reported")
+
+    def test_failed_listing_skips_the_prune(self):
+        self.age_admin()
+        with unittest.mock.patch.object(et, "git", self.failing_git("list")):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned when the worktree list could not be read")
+
+    def vanish_at_prune(self):
+        real = et.git
+
+        def fake(R, repo, *a, **kw):
+            if "prune" in a and self.wt.is_dir():
+                os.rename(str(self.wt), str(self.tmp / "wt-moved"))  # folder moves mid-pass
+            return real(R, repo, *a, **kw)
+        return fake
+
+    def test_folder_vanishing_during_the_pass_keeps_its_record(self):
+        # Codex review of 1e85e2e1: a folder present at the safety listing and gone by the
+        # prune itself lost its record. Every record must stay locked through the prune.
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        self.age_admin()
+        with unittest.mock.patch.object(et, "git", self.vanish_at_prune()):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned when its folder moved during the pass")
+        self.assertEqual(self.errors, [])
+
+    def test_gate_refuses_when_a_hold_did_not_land(self):
+        # The gate must read the real lock state, not trust a lock command's exit code.
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        self.age_admin()
+        vanish = self.vanish_at_prune()
+
+        def fake(R, repo, *a, **kw):
+            if "lock" in a and any(str(x).startswith(et.PASS_LOCK) for x in a):
+                return 0, ""  # reports success, writes nothing
+            return vanish(R, repo, *a, **kw)
+        with unittest.mock.patch.object(et, "git", fake):
+            et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "prune ran over a record whose hold never landed")
+
+    def test_present_worktree_does_not_block_cleanup(self):
+        g = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(g + ["worktree", "add", "-q", str(self.tmp / "wt2")], check=True)
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        et.prune_worktrees(self.R, self.repo, now=time.time() + 25 * 3600)
+        self.assertFalse(self.admin.is_dir(), "a present worktree stopped the cleanup of a day-old record")
+        self.assertTrue((self.repo / ".git" / "worktrees" / "wt2").is_dir())
+        self.assertFalse((self.repo / ".git" / "worktrees" / "wt2" / "locked").exists())
+        self.assertEqual(self.errors, [])
+
+    def test_present_worktree_is_left_unlocked(self):
+        os.rename(str(self.tmp / "wt-moved"), str(self.wt))
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir())
+        self.assertFalse((self.admin / "locked").exists(), "pass hold left on a present worktree")
+        self.assertEqual(self.errors, [])
+
+    def test_leftover_pass_hold_on_missing_folder_becomes_a_dated_hold(self):
+        reason = et.PASS_LOCK + "2026-01-01T00:00:00Z"
+        g = ["git", "-C", str(self.repo), "worktree", "lock", "--reason", reason, str(self.wt)]
+        subprocess.run(g, check=True)
+        self.age_admin()
+        et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned after a stopped run left its pass hold")
+        self.assertTrue((self.admin / "locked").read_text().startswith(et.MISSING_LOCK))
+
+    def lock_as(self, start, now):
+        stamp = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - h * 3600))
+        reason = {"none": None, "foreign": "on the unplugged drive", "pass": et.PASS_LOCK + stamp(1),
+                  "missing_old": et.MISSING_LOCK + stamp(26), "missing_new": et.MISSING_LOCK + stamp(1)}[start]
+        if reason:
+            subprocess.run(["git", "-C", str(self.repo), "worktree", "lock", "--reason", reason, str(self.wt)],
+                           check=True)
+
+    def set_folder(self, present):
+        here, away = self.wt, self.tmp / "wt-moved"
+        if present and away.is_dir():
+            os.rename(str(away), str(here))
+        if not present and here.is_dir():
+            os.rename(str(here), str(away))
+
+    def toggle_at_prune(self, toggle):
+        return self.move_at(["prune"] if toggle else [])
+
+    def move_at(self, points):
+        """Flip the folder just before the named git calls of a pass: "safety" is the second
+        `worktree list` (the fresh listing the gate reads), "prune" is the prune itself."""
+        real, lists = et.git, [0]
+
+        def fake(R, repo, *a, **kw):
+            if "list" in a:
+                lists[0] += 1
+            if ("safety" in points and "list" in a and lists[0] == 2) or ("prune" in points and "prune" in a):
+                self.set_folder(not self.wt.is_dir())
+            return real(R, repo, *a, **kw)
+        return fake
+
+    def test_every_transition_prunes_only_after_24_h_continuously_missing(self):
+        # Codex reviews of 1e85e2e1 and f7b03b5e found two more interleavings of one kind: a
+        # record pruned without its folder being missing for 24 h straight. Walk them all.
+        import itertools
+        now = time.time()
+        starts = ["none", "foreign", "pass", "missing_old", "missing_new"]
+        # Codex review of 56cd4ca1: a released folder present at the safety listing and gone
+        # again by the prune. Folder moves now happen at the safety listing, the prune, or both.
+        moves = [(), ("safety",), ("prune",), ("safety", "prune")]
+        for start, p1, mv, p2 in itertools.product(starts, [True, False], moves, [True, False]):
+            with self.subTest(start=start, pass1_present=p1, moves=mv, pass2_present=p2):
+                self.tearDown()
+                self.setUp()
+                self.set_folder(True)
+                self.lock_as(start, now)
+                self.age_admin()
+                self.set_folder(p1)
+                with unittest.mock.patch.object(et, "git", self.move_at(mv)):
+                    et.prune_worktrees(self.R, self.repo, now=now)
+                one_gone = not self.admin.is_dir()
+                # pruning in pass 1 is allowed only for a record dated missing over 24 h whose
+                # folder was missing at every observation of the pass
+                ok1 = start == "missing_old" and not p1 and not mv
+                self.assertTrue(ok1 or not one_gone, "pruned in pass 1")
+                if ok1:
+                    self.assertTrue(one_gone, "a record missing for over a day was never cleaned up")
+                    continue
+                self.set_folder(p2)
+                et.prune_worktrees(self.R, self.repo, now=now + 60)
+                self.assertTrue(self.admin.is_dir(), "pruned within a minute of a pass that could not prune it")
+                if self.wt.is_dir():
+                    lk = self.admin / "locked"
+                    self.assertTrue(start == "foreign" or not lk.exists(), "tidy lock left on a present folder")
+                self.assertEqual(self.errors, [])
+
+    def test_dry_run_writes_no_lock(self):
+        self.R.dry = True
+        et.prune_worktrees(self.R, self.repo)
+        self.assertFalse((self.admin / "locked").exists(), "a dry run changed git state")
+        self.assertEqual(len(self.R.report["worktrees"]["held"]), 1)
 
 
 class InFileSelftest(unittest.TestCase):

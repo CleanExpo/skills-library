@@ -470,6 +470,357 @@ class PruneExpiry(unittest.TestCase):
         self.assertEqual(len(self.R.report["worktrees"]["held"]), 1)
 
 
+class NarrowMergedRule(unittest.TestCase):
+    """Phill, 12/11/2026, on the tidy removal rule: "yes, use the narrow rule only". A worktree whose
+    head is not on any remote branch (its branch was squash-merged and deleted) counts as finished
+    only when GitHub shows a MERGED pull request whose head commit equals the worktree's head.
+    Merged at another head, open, closed unmerged or GitHub unreachable: kept. Every earlier safety
+    check still keeps it. Nothing wider (age, merged under another head, ignored files)."""
+
+    HEAD = "a" * 40
+
+    # ---- the lookup: GitHub's answer, read strictly
+    def lookup(self, gh_rc, gh_out, url="https://github.com/Owner/Repo.git"):
+        calls = []
+
+        def fake_run(cmd, cwd=None, timeout=120, user=None, env=None, inp=None):
+            calls.append(list(cmd))
+            if cmd[0] == "git":
+                return 0, url
+            return gh_rc, gh_out
+
+        R = types.SimpleNamespace(agent=None)
+        with unittest.mock.patch.object(et, "run", fake_run):
+            got = et.merged_pr_at_head(R, "/r", self.HEAD)
+        return got, calls
+
+    @staticmethod
+    def pulls(*prs):
+        import json
+        return json.dumps([{"number": n, "state": st, "merged_at": m, "head": {"sha": sha}} for n, st, m, sha in prs])
+
+    def test_merged_at_the_same_head_is_merged(self):
+        got, calls = self.lookup(0, self.pulls((7, "closed", "2026-11-01T00:00:00Z", self.HEAD)))
+        self.assertIs(got, True)
+        self.assertIn("repos/Owner/Repo/commits/%s/pulls" % self.HEAD, " ".join(calls[-1]))
+
+    def test_merged_at_a_different_head_is_not(self):
+        got, _ = self.lookup(0, self.pulls((7, "closed", "2026-11-01T00:00:00Z", "b" * 40)))
+        self.assertIs(got, False)
+
+    def test_open_pull_request_is_not(self):
+        got, _ = self.lookup(0, self.pulls((7, "open", None, self.HEAD)))
+        self.assertIs(got, False)
+
+    def test_closed_unmerged_pull_request_is_not(self):
+        got, _ = self.lookup(0, self.pulls((7, "closed", None, self.HEAD)))
+        self.assertIs(got, False)
+
+    def test_no_pull_request_is_not(self):
+        got, _ = self.lookup(0, "[]")
+        self.assertIs(got, False)
+
+    def test_github_unreachable_is_unknown_never_merged(self):
+        for rc, out in ((1, "error connecting to api.github.com"), (124, "timeout after 60s"),
+                        (1, '{"message": "No commit found for SHA"}'), (0, "not json"),
+                        (0, '{"message": "Bad credentials"}'), (0, '[{"merged_at": "x"}]')):
+            got, _ = self.lookup(rc, out)
+            self.assertIsNone(got, "rc=%s out=%r must read as unknown" % (rc, out))
+
+    def test_not_a_github_remote_is_unknown(self):
+        got, calls = self.lookup(0, self.pulls((7, "closed", "2026-11-01T00:00:00Z", self.HEAD)),
+                                 url="/srv/git/repo.git")
+        self.assertIsNone(got)
+        self.assertFalse(any(c[0] == "gh" for c in calls), "GitHub asked about a non-GitHub remote")
+
+    # ---- the decision: only after every other safety check
+    BASE = {"fetch_ok": True, "recent_h": 48, "ancestor_main": False, "contained_remote": False}
+
+    def test_decision_removes_only_on_true(self):
+        ok, reason = et.decide_worktree(dict(self.BASE, pr_merged_head=True))
+        self.assertTrue(ok)
+        self.assertIn("merged pull request", reason)
+        for v in (False, None, "1", 1):
+            self.assertFalse(et.decide_worktree(dict(self.BASE, pr_merged_head=v))[0], repr(v))
+        self.assertFalse(et.decide_worktree(dict(self.BASE))[0])
+
+    def test_rule_applies_only_when_the_head_is_on_no_remote_branch(self):
+        # Review round 2 (P2): with the branch still open on GitHub, a merged pull request at this head must not
+        # remove the worktree; the narrow rule covers only a head that is on no remote branch.
+        open_branch = dict(self.BASE, contained_remote=True, remote_branch_exists=True, pr_merged=False)
+        self.assertFalse(et.decide_worktree(dict(open_branch, pr_merged_head=True))[0])
+
+    def test_every_safety_check_still_keeps_it(self):
+        for k, v in (("fetch_ok", False), ("locked", True), ("managed", "lives in a protected folder"),
+                     ("in_ledger", True), ("dirty", "1 changed"), ("unsafe_ignored", [".env"]),
+                     ("cwd_busy", True), ("recent_h", 2)):
+            self.assertFalse(et.decide_worktree(dict(self.BASE, pr_merged_head=True, **{k: v}))[0], k)
+
+    # ---- the pass: a real worktree in a throwaway repo, GitHub's answer faked
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(str(self.tmp), ignore_errors=True)
+
+    def build(self, tracked=False, push=False):
+        g = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        base = Path(tempfile.mkdtemp(dir=str(self.tmp)))  # one fresh set per call
+        bare = base / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+        repo = base / "repo"
+        subprocess.run(["git", "clone", "-q", str(bare), str(repo)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo)] + g + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "HEAD:main"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(repo), "remote", "set-head", "origin", "main"], check=True)
+        wt = base / "wt"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "feat", str(wt)], check=True)
+        if tracked:
+            (wt / "a.txt").write_text("tracked\n")
+            subprocess.run(["git", "-C", str(wt), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(wt)] + g + ["commit", "-q", "--allow-empty", "-m", "work"], check=True)
+        if push:  # branch still on GitHub, head contained in it: the older pr_merged rule decides
+            subprocess.run(["git", "-C", str(wt), "push", "-q", "origin", "feat"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], check=True)
+        head = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        admin = repo / ".git" / "worktrees" / "wt"
+        for top, dirs, files in os.walk(str(admin)):  # logs/HEAD sits one level down
+            for n in files:
+                aged(os.path.join(top, n), 48)
+        for f in (admin, wt):
+            aged(f, 48)
+        return repo, Path(os.path.realpath(str(wt))), head
+
+    def run_pass(self, answer, dry=True, dirty=False, during_lookup=None, window=None, cwds_seq=None,
+                 tracked=False, push=False):
+        repo, wt, head = self.build(tracked=tracked, push=push)
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "exclude").write_text(".env\n")  # a local secret file git ignores
+        if dirty:
+            (wt / "notes.txt").write_text("local work")
+        asked, events = [], []
+        seq = list(cwds_seq or [[]])
+
+        def github(h=None):
+            events.append(("github",))
+            asked.append(h)
+            if during_lookup:
+                during_lookup(wt)
+            return answer
+
+        real_git, real_run = et.git, et.run
+
+        def git(R, cwd, *args, **kw):
+            if args[:2] == ("remote", "get-url"):
+                return 0, "https://github.com/o/r\n"
+            events.append(("git", os.path.realpath(str(cwd)), args))
+            if args[:2] == ("worktree", "remove") and window:
+                window(wt)
+            return real_git(R, cwd, *args, **kw)
+
+        def run(cmd, *a, **kw):
+            if list(cmd[:3]) == ["gh", "pr", "list"]:
+                return 0, ("1\n" if github() else "0\n")
+            return real_run(cmd, *a, **kw)
+
+        def cwds(R):
+            events.append(("processes",))
+            return [str(c).replace("{wt}", str(wt)) for c in (seq.pop(0) if len(seq) > 1 else seq[0])]
+
+        R = types.SimpleNamespace(dry=dry, agent=None, home=str(self.tmp), log=lambda *a: None,
+                                  err=lambda *a: None,
+                                  report={"worktrees": {"removed": [], "kept": [], "pruned": [], "held": []}})
+        with unittest.mock.patch.object(et, "repo_checkouts", lambda R: {"r": [repo]}), \
+                unittest.mock.patch.object(et, "process_cwds", cwds), \
+                unittest.mock.patch.object(et, "merged_pr_at_head", lambda R, r, h: github(h), create=True), \
+                unittest.mock.patch.object(et, "run", run), \
+                unittest.mock.patch.object(et, "git", git):
+            et.worktrees_step(R, "")
+        self.repo, self.events = repo, events
+        return R.report["worktrees"], wt, head, [h for h in asked if h]
+
+    def registered(self, wt):
+        out = subprocess.run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain"],
+                             capture_output=True, text=True).stdout
+        return "worktree %s\n" % wt in out
+
+    # ---- the removal itself: nothing that appears after the checks may be lost (review round 1, P1)
+    def test_ignored_file_made_during_the_lookup_survives(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, during_lookup=lambda w: (w / ".env").write_text("KEY=x"))
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertEqual((wt / ".env").read_text(), "KEY=x", "a local ignored file was deleted")
+        self.assertTrue(self.registered(wt), "the kept worktree must be back where it was, still registered")
+        self.assertIn("changed during the check", rep["kept"][0]["reason"])
+
+    def test_commit_made_during_the_lookup_keeps_it(self):
+        def commit(w):
+            subprocess.run(["git", "-C", str(w), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                            "--allow-empty", "-m", "new local work"], check=True)
+        rep, wt, head, _ = self.run_pass(True, dry=False, during_lookup=commit)
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertTrue(wt.exists())
+        now = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertNotEqual(now, head)
+        self.assertTrue(self.registered(wt))
+
+    def test_github_host_must_be_exactly_github_com(self):
+        for url in ("git@evilgithub.com:o/r.git", "https://notgithub.com/o/r", "https://evil.example/github.com/o/r",
+                    "git@github.com.evil.example:o/r.git", "https://github.com＠evil.example/o/r",
+                    "git@github.com＠evil.example:o/r.git", "https://github.com@evil.example/o/r",
+                    "https://evil.example?github.com/o/r", " https://github.com/o/r/../../x/y"):
+            calls = []
+            with unittest.mock.patch.object(et, "git", lambda R, c, *a, **k: (0, url + "\n")), \
+                    unittest.mock.patch.object(et, "run", lambda *a, **k: calls.append(a) or (0, "[]")):
+                self.assertIsNone(et.merged_pr_at_head(types.SimpleNamespace(agent=None), "/r", "a" * 40), url)
+            self.assertEqual(calls, [], url)
+        for url, slug in (("git@github.com:o/r.git", "o/r"), ("https://github.com/o/r", "o/r"),
+                          ("https://github.com/o/my.repo.git", "o/my.repo"), ("ssh://git@github.com/o/r.git", "o/r")):
+            calls = []
+            with unittest.mock.patch.object(et, "git", lambda R, c, *a, **k: (0, url + "\n")), \
+                    unittest.mock.patch.object(et, "run", lambda *a, **k: calls.append(a[0]) or (0, "[]")):
+                self.assertIs(et.merged_pr_at_head(types.SimpleNamespace(agent=None), "/r", "a" * 40), False, url)
+            self.assertEqual(calls[0][2], "repos/%s/commits/%s/pulls" % (slug, "a" * 40), url)
+
+    def test_pass_removes_a_worktree_merged_at_its_head(self):
+        rep, wt, head, asked = self.run_pass(True)
+        self.assertEqual([e["path"] for e in rep["removed"]], [str(wt)], rep)
+        self.assertEqual(asked, [head], "GitHub must be asked about the worktree's exact head")
+
+    def test_pass_removes_it_for_real_when_not_dry(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False)
+        self.assertEqual(len(rep["removed"]), 1, rep)
+        self.assertFalse(wt.exists(), "a worktree merged at its exact head should be removed")
+
+    def test_pass_keeps_it_when_github_says_no_or_cannot_say(self):
+        for answer in (False, None):
+            rep, wt, _, _ = self.run_pass(answer, dry=False)
+            self.assertEqual(rep["removed"], [], answer)
+            self.assertTrue(wt.exists(), answer)
+            self.assertIn("not on any remote branch", rep["kept"][0]["reason"])
+
+    def test_pass_keeps_a_dirty_worktree_even_when_merged(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, dirty=True)
+        self.assertEqual(rep["removed"], [])
+        self.assertTrue((wt / "notes.txt").exists())
+
+
+    # ---- one owner for every removal
+    # Lead chat, 12/11/2026 18:32: every removal (the older pr_merged rule and the narrow rule) goes through
+    # one function that owns the order: the last GitHub call, then the live-process check, then a re-read of
+    # exact HEAD, status and ignored files, a fresh decision, and the removal at once. Review round 1's P1 (a
+    # .env or commit made during the GitHub lookup was lost) exists on main 70ff48ee through gh pr list too.
+
+    OWNER = "remove_worktree_after_recheck"
+
+    def test_no_rule_calls_git_worktree_remove_directly(self):
+        import ast
+        tree = ast.parse((HERE / "estate_tidy.py").read_text())
+        where = []
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef):
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Call):
+                        consts = [x.value for x in node.args if isinstance(x, ast.Constant)]
+                        if any(consts[i:i + 2] == ["worktree", "remove"] for i in range(len(consts))):
+                            where.append(fn.name)
+        self.assertEqual(sorted(set(where)), [self.OWNER], "git worktree remove called from %s" % where)
+        step = next(f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "worktrees_step")
+        called = {n.func.id for n in ast.walk(step) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        self.assertIn(self.OWNER, called)
+
+    def assert_order(self, wt):
+        ev, w = self.events, str(wt)
+        rm = [i for i, e in enumerate(ev) if e[0] == "git" and e[2][:2] == ("worktree", "remove")]
+        self.assertEqual(len(rm), 1, ev)
+        last_gh = max(i for i, e in enumerate(ev) if e[0] == "github")
+        after = ev[last_gh + 1:rm[0]]
+        self.assertFalse(any(e[0] == "github" for e in after))
+
+        def first(pred):
+            hits = [i for i, e in enumerate(after) if pred(e)]
+            self.assertTrue(hits, "missing after the last GitHub call: %s" % after)
+            return hits[0]
+        on_wt = lambda e, *a: e[0] == "git" and e[1] == w and e[2][:len(a)] == a  # noqa: E731
+        ps = first(lambda e: e[0] == "processes")
+        head = first(lambda e: on_wt(e, "rev-parse", "HEAD"))
+        status = first(lambda e: on_wt(e, "--no-optional-locks", "status", "--porcelain"))
+        ignored = first(lambda e: on_wt(e, "ls-files", "--others", "--ignored"))
+        self.assertLess(ps, min(head, status, ignored), "the live-process check must come before the re-read")
+
+    def test_narrow_rule_rereads_after_github_then_removes_at_once(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False)
+        self.assertEqual(len(rep["removed"]), 1, rep)
+        self.assert_order(wt)
+
+    def test_older_pr_merged_rule_rereads_after_github_then_removes_at_once(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, push=True)
+        self.assertEqual(len(rep["removed"]), 1, rep)
+        self.assertIn("branch merged or deleted", rep["removed"][0]["reason"])
+        self.assert_order(wt)
+
+    def test_older_pr_merged_rule_keeps_a_file_made_during_its_github_call(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, push=True,
+                                      during_lookup=lambda w: (w / ".env").write_text("KEY=x"))
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertEqual((wt / ".env").read_text(), "KEY=x", "a local ignored file was deleted (gap on main)")
+        self.assertIn("changed during the check", rep["kept"][0]["reason"])
+
+    def test_older_pr_merged_rule_keeps_a_commit_made_during_its_github_call(self):
+        def commit(w):
+            subprocess.run(["git", "-C", str(w), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                            "--allow-empty", "-m", "new local work"], check=True)
+        rep, wt, _, _ = self.run_pass(True, dry=False, push=True, during_lookup=commit)
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertTrue(wt.exists())
+
+    def test_a_process_that_moved_in_since_the_first_look_keeps_it(self):
+        # the existing check (process_cwds) is asked again just before the re-read; no new check is written
+        rep, wt, _, _ = self.run_pass(True, dry=False, cwds_seq=[[], ["{wt}/src"]])
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertIn("running process", rep["kept"][0]["reason"])
+        self.assertTrue(self.registered(wt))
+        rep, wt, _, _ = self.run_pass(True, dry=False, cwds_seq=[[], ["{wt}-other", "/elsewhere"]])
+        self.assertEqual(len(rep["removed"]), 1, "an unrelated process must not keep it: %s" % rep)
+
+    # ---- the last moment: from the end of the re-read to git's own removal (known limits, measured)
+    def test_window_commit_stays_reachable_on_its_branch(self):
+        made = {}
+
+        def commit(w):
+            subprocess.run(["git", "-C", str(w), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                            "--allow-empty", "-m", "made in the last moment"], check=True)
+            made["sha"] = subprocess.run(["git", "-C", str(w), "rev-parse", "HEAD"], capture_output=True,
+                                         text=True).stdout.strip()
+        rep, wt, head, _ = self.run_pass(True, dry=False, window=commit)
+        self.assertEqual(len(rep["removed"]), 1, rep)
+        tip = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "refs/heads/feat"], capture_output=True,
+                             text=True).stdout.strip()
+        self.assertEqual(tip, made["sha"], "the branch must keep the commit made in the window")
+        self.assertNotEqual(tip, head)
+
+    def test_window_untracked_file_git_refuses_and_keeps_it(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, window=lambda w: (w / "new.txt").write_text("x"))
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertEqual((wt / "new.txt").read_text(), "x")
+        self.assertIn("git refused", rep["kept"][0]["reason"])
+        self.assertTrue(self.registered(wt))
+
+    def test_window_modified_tracked_file_git_refuses_and_keeps_it(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, tracked=True,
+                                      window=lambda w: (w / "a.txt").write_text("changed\n"))
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertEqual((wt / "a.txt").read_text(), "changed\n")
+        self.assertIn("git refused", rep["kept"][0]["reason"])
+
+    def test_known_limit_an_ignored_file_written_in_the_window_is_deleted(self):
+        # Pinned so the limit cannot change silently: plain `git worktree remove` deletes ignored files.
+        # If this starts failing, the limit has closed: update SKILL.md and the PR's known limits.
+        rep, wt, _, _ = self.run_pass(True, dry=False, window=lambda w: (w / ".env").write_text("late"))
+        self.assertEqual(len(rep["removed"]), 1, rep)
+        self.assertFalse((wt / ".env").exists())
+
+
 class InFileSelftest(unittest.TestCase):
     def test_selftest_passes(self):
         r = subprocess.run([sys.executable, str(HERE / "estate_tidy.py"), "--selftest"],

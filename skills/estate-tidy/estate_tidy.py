@@ -892,9 +892,39 @@ def managed_path(path):
     return None
 
 
+GITHUB_URL_RE = re.compile(r"(?:https://|ssh://)?(?:[^@/\s]+@)?github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?")
+
+
+def github_slug(url):
+    """owner/repo when the whole remote URL points at the host github.com itself, else None."""
+    m = GITHUB_URL_RE.fullmatch(url.strip())
+    return m.group(1) if m else None
+
+
+def merged_pr_at_head(R, repo, head):
+    """True only when GitHub lists a MERGED pull request whose head commit is exactly `head` (Phill,
+    12/11/2026: "yes, use the narrow rule only"). False when GitHub answers and no such pull request
+    exists. None when GitHub cannot be asked or answers badly; None is never read as merged."""
+    rc, url = git(R, repo, "remote", "get-url", "origin")
+    slug = github_slug(url) if rc == 0 else None
+    if not slug or not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+        return None
+    rc, out = run(["gh", "api", "repos/%s/commits/%s/pulls" % (slug, head)], timeout=60, user=R.agent)
+    if rc != 0:
+        return None
+    try:
+        prs = json.loads(out)
+        if not isinstance(prs, list):
+            return None
+        return any(bool(p["merged_at"]) and p["head"]["sha"] == head for p in prs)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def decide_worktree(facts):
     """Pure decision. facts keys: locked, dirty, unsafe_ignored, in_ledger, cwd_busy, recent_h, ancestor_main,
-    remote_branch_exists, contained_remote, pr_merged, fetch_ok. Returns (remove?, reason)."""
+    remote_branch_exists, contained_remote, pr_merged, pr_merged_head, fetch_ok. Returns (remove?, reason).
+    pr_merged_head removes only when it is exactly True, and only after every safety check above it."""
     if not facts.get("fetch_ok"):
         return False, "git fetch failed; cannot prove the work is on GitHub"
     if facts.get("locked"):
@@ -916,6 +946,8 @@ def decide_worktree(facts):
         return True, "clean, head already on origin main"
     if facts.get("contained_remote") and (not facts.get("remote_branch_exists") or facts.get("pr_merged")):
         return True, "clean, branch merged or deleted on GitHub, head contained in a remote branch"
+    if facts.get("pr_merged_head") is True and not facts.get("contained_remote"):
+        return True, "clean, GitHub shows a merged pull request at this exact head"
     if not facts.get("contained_remote"):
         return False, "head is not on any remote branch (unpushed or squash-merged; kept)"
     return False, "branch still open on GitHub"
@@ -1058,6 +1090,36 @@ def prune_worktrees(R, repo, now=None):
         release_pass_holds(R, repo)
 
 
+def cwd_inside(cwds, path):
+    """True when any process cwd is the worktree or a folder inside it (by its own path or its real path)."""
+    rp = os.path.realpath(path)
+    return any(c == p or c.startswith(p + "/") for c in cwds for p in (rp, path))
+
+
+def remove_worktree_after_recheck(R, repo, path, head, facts):
+    """The one way the tidy removes a worktree, for every removal rule. Call it only after the last GitHub
+    call for this worktree. It asks the existing live-process check again, re-reads exact HEAD, status and
+    ignored files, decides again with decide_worktree, and if that still says remove, runs plain
+    `git worktree remove` (never --force) at once. Returns (removed, reason it was kept or None).
+    Known limit (PR body): between the re-read and git's own removal, an ignored file written into the folder
+    is deleted with it; git itself refuses modified or untracked files, and a commit stays on its branch."""
+    fresh = dict(facts, cwd_busy=cwd_inside(process_cwds(R), path))
+    rc, h = git(R, path, "rev-parse", "HEAD", timeout=30)
+    if rc != 0 or not head or h.strip() != head:
+        return False, "changed during the check: HEAD moved"
+    rc, st = git(R, path, "--no-optional-locks", "status", "--porcelain", timeout=180)
+    fresh["dirty"] = ("%d changed" % len(st.splitlines()) if st.strip() else "git status failed") \
+        if (rc != 0 or st.strip()) else ""
+    fresh["unsafe_ignored"] = unsafe_ignored(R, path)
+    remove, reason = decide_worktree(fresh)
+    if not remove:
+        return False, "changed during the check: " + reason
+    rc, o = git(R, repo, "worktree", "remove", path, timeout=300)
+    if rc != 0:
+        return False, "git refused to remove it: " + o.strip()[:150]
+    return True, None
+
+
 def worktrees_step(R, ledger_text):
     cwds = process_cwds(R)
     for name, repos in repo_checkouts(R).items():
@@ -1080,9 +1142,7 @@ def worktrees_step(R, ledger_text):
                 facts = {"fetch_ok": fetch_ok, "locked": bool(wt.get("locked")), "recent_h": recent_h,
                          "in_ledger": "unreadable" if ledger_text is None else
                          ledger_protects(ledger_text, path, branch, R.home)}
-                rp = os.path.realpath(path)
-                facts["cwd_busy"] = any(c == rp or c.startswith(rp + "/") or c == path or c.startswith(path + "/")
-                                        for c in cwds)
+                facts["cwd_busy"] = cwd_inside(cwds, path)
                 facts["managed"] = managed_path(path)
                 # --no-optional-locks: never refresh the index, or every pass would make the tree look "recent"
                 rc, st = git(R, path, "--no-optional-locks", "status", "--porcelain", timeout=180)
@@ -1105,13 +1165,15 @@ def worktrees_step(R, ledger_text):
                             rc, o = run(["gh", "pr", "list", "--repo", m.group(1), "--head", branch, "--state",
                                          "merged", "--json", "number", "-q", "length"], timeout=60, user=R.agent)
                             facts["pr_merged"] = rc == 0 and o.strip() not in ("", "0")
+                    if not decide_worktree(facts)[0] and decide_worktree(dict(facts, pr_merged_head=True))[0]:
+                        # ask GitHub only when its answer is the one thing left to decide
+                        facts["pr_merged_head"] = merged_pr_at_head(R, repo, head)
                 remove, reason = decide_worktree(facts)
                 entry = {"repo": str(repo), "path": path, "branch": branch, "reason": reason}
                 if remove and not R.dry:
-                    rc, o = git(R, repo, "worktree", "remove", path, timeout=300)  # no --force: git re-checks clean
-                    if rc != 0:
-                        entry["reason"] = "git refused removal: " + o[:150]
-                        R.report["worktrees"]["kept"].append(entry)
+                    removed, why = remove_worktree_after_recheck(R, repo, path, head, facts)
+                    if not removed:
+                        R.report["worktrees"]["kept"].append(dict(entry, reason=why))
                         continue
                 (R.report["worktrees"]["removed"] if remove else R.report["worktrees"]["kept"]).append(
                     dict(entry, would=R.dry) if remove else entry)
@@ -2320,6 +2382,13 @@ def selftest():
     nm = {"fetch_ok": True, "recent_h": 48, "ancestor_main": False}
     check("keep unpushed", not decide_worktree(dict(nm, contained_remote=False))[0])
     check("keep open branch", not decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True))[0])
+    check("remove pr merged at this head", decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True))[0])
+    check("keep pr not merged at this head", not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=False))[0])
+    check("keep github unknown", not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=None))[0])
+    check("keep dirty even if merged at head",
+          not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True, dirty="1 changed"))[0])
+    check("keep recent even if merged at head",
+          not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True, recent_h=2))[0])
     check("remove deleted branch", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=False))[0])
     check("remove merged pr", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True, pr_merged=True))[0])
 

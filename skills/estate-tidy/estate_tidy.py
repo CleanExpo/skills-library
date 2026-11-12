@@ -881,15 +881,24 @@ def managed_path(path):
     return None
 
 
+GITHUB_URL_RE = re.compile(r"(?:https://|ssh://)?(?:[^@/\s]+@)?github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?")
+
+
+def github_slug(url):
+    """owner/repo when the whole remote URL points at the host github.com itself, else None."""
+    m = GITHUB_URL_RE.fullmatch(url.strip())
+    return m.group(1) if m else None
+
+
 def merged_pr_at_head(R, repo, head):
     """True only when GitHub lists a MERGED pull request whose head commit is exactly `head` (Phill,
     12/11/2026: "yes, use the narrow rule only"). False when GitHub answers and no such pull request
     exists. None when GitHub cannot be asked or answers badly; None is never read as merged."""
     rc, url = git(R, repo, "remote", "get-url", "origin")
-    m = re.search(r"github\.com[:/]([^/]+/[^/.\s]+)", url) if rc == 0 else None
-    if not m or not re.fullmatch(r"[0-9a-f]{40}", head or ""):
+    slug = github_slug(url) if rc == 0 else None
+    if not slug or not re.fullmatch(r"[0-9a-f]{40}", head or ""):
         return None
-    rc, out = run(["gh", "api", "repos/%s/commits/%s/pulls" % (m.group(1), head)], timeout=60, user=R.agent)
+    rc, out = run(["gh", "api", "repos/%s/commits/%s/pulls" % (slug, head)], timeout=60, user=R.agent)
     if rc != 0:
         return None
     try:
@@ -1070,6 +1079,39 @@ def prune_worktrees(R, repo, now=None):
         release_pass_holds(R, repo)
 
 
+def remove_worktree_safely(R, repo, path, head):
+    """The one way the tidy removes a worktree. The facts that allowed it were read earlier (a GitHub lookup
+    can take a minute), so first move the folder aside on the same volume: nothing that writes by the old path
+    can reach it any more. Then re-read the moved copy (exact HEAD, status, ignored files) and remove it only
+    if all still hold; otherwise move it back and keep it. Returns (removed, reason it was kept)."""
+    frozen = path.rstrip("/") + ".tidy-removing"
+    if os.path.lexists(frozen):
+        return False, "cannot set it aside: %s already exists" % frozen
+    rc, o = git(R, repo, "worktree", "move", path, frozen, timeout=300)
+    if rc != 0:
+        return False, "git refused to set it aside: " + o.strip()[:150]
+    changed = []
+    rc, h = git(R, frozen, "rev-parse", "HEAD", timeout=30)
+    if rc != 0 or not head or h.strip() != head:
+        changed.append("HEAD moved")
+    rc, st = git(R, frozen, "--no-optional-locks", "status", "--porcelain", timeout=180)
+    if rc != 0 or st.strip():
+        changed.append("local changes")
+    bad = unsafe_ignored(R, frozen)
+    if bad:
+        changed.append("ignored files that are not rebuildable: " + ", ".join(bad[:3]))
+    why = "changed during the check: " + "; ".join(changed)
+    if not changed:
+        rc, o = git(R, repo, "worktree", "remove", frozen, timeout=300)  # no --force: git re-checks clean
+        if rc == 0:
+            return True, ""
+        why = "git refused removal: " + o.strip()[:150]
+    rc, o = git(R, repo, "worktree", "move", frozen, path, timeout=300)
+    if rc != 0:
+        R.err("worktrees", "%s was set aside at %s and could not be moved back: %s" % (path, frozen, o.strip()[:150]))
+    return False, why
+
+
 def worktrees_step(R, ledger_text):
     cwds = process_cwds(R)
     for name, repos in repo_checkouts(R).items():
@@ -1123,9 +1165,9 @@ def worktrees_step(R, ledger_text):
                 remove, reason = decide_worktree(facts)
                 entry = {"repo": str(repo), "path": path, "branch": branch, "reason": reason}
                 if remove and not R.dry:
-                    rc, o = git(R, repo, "worktree", "remove", path, timeout=300)  # no --force: git re-checks clean
-                    if rc != 0:
-                        entry["reason"] = "git refused removal: " + o[:150]
+                    removed, why = remove_worktree_safely(R, repo, path, head)
+                    if not removed:
+                        entry["reason"] = why
                         R.report["worktrees"]["kept"].append(entry)
                         continue
                 (R.report["worktrees"]["removed"] if remove else R.report["worktrees"]["kept"]).append(
@@ -1866,8 +1908,6 @@ def selftest():
     nm = {"fetch_ok": True, "recent_h": 48, "ancestor_main": False}
     check("keep unpushed", not decide_worktree(dict(nm, contained_remote=False))[0])
     check("keep open branch", not decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True))[0])
-    check("remove deleted branch", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=False))[0])
-    check("remove merged pr", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True, pr_merged=True))[0])
     check("remove pr merged at this head", decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True))[0])
     check("keep pr not merged at this head", not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=False))[0])
     check("keep github unknown", not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=None))[0])
@@ -1875,6 +1915,8 @@ def selftest():
           not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True, dirty="1 changed"))[0])
     check("keep recent even if merged at head",
           not decide_worktree(dict(nm, contained_remote=False, pr_merged_head=True, recent_h=2))[0])
+    check("remove deleted branch", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=False))[0])
+    check("remove merged pr", decide_worktree(dict(nm, contained_remote=True, remote_branch_exists=True, pr_merged=True))[0])
     led = ("| Item | Owner | Repo / branch | Head | PR | Lives at | Next step |\n|---|---|---|---|---|---|---|\n"
            "| A | lead | Unite-Group fix/a-b | 9ee61faf | 1257 | MacBook ~/.claude-worktrees/ug-a | x |\n"
            "| B | helper | Synthex (helper branch) | (helper) | - | MacBook worktree | y |\n"

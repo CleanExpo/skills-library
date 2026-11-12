@@ -580,24 +580,106 @@ class NarrowMergedRule(unittest.TestCase):
             aged(f, 48)
         return repo, Path(os.path.realpath(str(wt))), head
 
-    def run_pass(self, answer, dry=True, dirty=False):
+    def run_pass(self, answer, dry=True, dirty=False, during_lookup=None, git_hook=None):
         repo, wt, head = self.build()
+        (repo / ".git" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "info" / "exclude").write_text(".env\n")  # a local secret file git ignores
         if dirty:
             (wt / "notes.txt").write_text("local work")
         asked = []
 
         def fake_lookup(R, r, h):
             asked.append(h)
+            if during_lookup:
+                during_lookup(wt)
             return answer
+
+        real_git = et.git
+
+        def git(R, cwd, *args, **kw):
+            if git_hook and asked:  # only calls after GitHub answered
+                git_hook(wt, args)
+            return real_git(R, cwd, *args, **kw)
 
         R = types.SimpleNamespace(dry=dry, agent=None, home=str(self.tmp), log=lambda *a: None,
                                   err=lambda *a: None,
                                   report={"worktrees": {"removed": [], "kept": [], "pruned": [], "held": []}})
         with unittest.mock.patch.object(et, "repo_checkouts", lambda R: {"r": [repo]}), \
                 unittest.mock.patch.object(et, "process_cwds", lambda R: []), \
-                unittest.mock.patch.object(et, "merged_pr_at_head", fake_lookup):
+                unittest.mock.patch.object(et, "merged_pr_at_head", fake_lookup), \
+                unittest.mock.patch.object(et, "git", git):
             et.worktrees_step(R, "")
+        self.repo = repo
         return R.report["worktrees"], wt, head, asked
+
+    def registered(self, wt):
+        out = subprocess.run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain"],
+                             capture_output=True, text=True).stdout
+        return "worktree %s\n" % wt in out
+
+    # ---- the removal itself: nothing that appears after the checks may be lost (review round 1, P1)
+    def test_ignored_file_made_during_the_lookup_survives(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, during_lookup=lambda w: (w / ".env").write_text("KEY=x"))
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertEqual((wt / ".env").read_text(), "KEY=x", "a local ignored file was deleted")
+        self.assertTrue(self.registered(wt), "the kept worktree must be back where it was, still registered")
+        self.assertIn("changed during the check", rep["kept"][0]["reason"])
+
+    def test_commit_made_during_the_lookup_keeps_it(self):
+        def commit(w):
+            subprocess.run(["git", "-C", str(w), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
+                            "--allow-empty", "-m", "new local work"], check=True)
+        rep, wt, head, _ = self.run_pass(True, dry=False, during_lookup=commit)
+        self.assertEqual(rep["removed"], [], rep)
+        self.assertTrue(wt.exists())
+        now = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertNotEqual(now, head)
+        self.assertTrue(self.registered(wt))
+
+    def test_a_file_written_at_any_later_git_call_is_never_lost(self):
+        # plant through the worktree's own path at each git call after GitHub answered, the last one included
+        for n in range(1, 12):
+            seen = {"calls": 0, "planted": False}
+
+            def plant(w, args, n=n, seen=seen):
+                seen["calls"] += 1
+                if seen["calls"] == n:
+                    try:
+                        (w / ".env").write_text("late")
+                        seen["planted"] = True
+                    except OSError:
+                        pass  # the path is no longer reachable: nothing written, nothing to lose
+            rep, wt, _, _ = self.run_pass(True, dry=False, git_hook=plant)
+            if seen["calls"] < n:
+                break
+            if seen["planted"]:
+                self.assertTrue((wt / ".env").exists(), "file planted at git call %d was lost: %s" % (n, rep))
+                self.assertTrue(self.registered(wt), n)
+
+    def test_successful_removal_leaves_nothing_behind(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False)
+        self.assertEqual(len(rep["removed"]), 1, rep)
+        self.assertFalse(wt.exists())
+        self.assertEqual([p for p in wt.parent.iterdir() if p.name != "repo" and p.name != "origin.git"], [])
+        out = subprocess.run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain"],
+                             capture_output=True, text=True).stdout
+        self.assertEqual(out.count("worktree "), 1, "only the main checkout may stay registered: " + out)
+
+    def test_github_host_must_be_exactly_github_com(self):
+        for url in ("git@evilgithub.com:o/r.git", "https://notgithub.com/o/r", "https://evil.example/github.com/o/r",
+                    "git@github.com.evil.example:o/r.git"):
+            calls = []
+            with unittest.mock.patch.object(et, "git", lambda R, c, *a, **k: (0, url + "\n")), \
+                    unittest.mock.patch.object(et, "run", lambda *a, **k: calls.append(a) or (0, "[]")):
+                self.assertIsNone(et.merged_pr_at_head(types.SimpleNamespace(agent=None), "/r", "a" * 40), url)
+            self.assertEqual(calls, [], url)
+        for url, slug in (("git@github.com:o/r.git", "o/r"), ("https://github.com/o/r", "o/r"),
+                          ("https://github.com/o/my.repo.git", "o/my.repo"), ("ssh://git@github.com/o/r.git", "o/r")):
+            calls = []
+            with unittest.mock.patch.object(et, "git", lambda R, c, *a, **k: (0, url + "\n")), \
+                    unittest.mock.patch.object(et, "run", lambda *a, **k: calls.append(a[0]) or (0, "[]")):
+                self.assertIs(et.merged_pr_at_head(types.SimpleNamespace(agent=None), "/r", "a" * 40), False, url)
+            self.assertEqual(calls[0][2], "repos/%s/commits/%s/pulls" % (slug, "a" * 40), url)
 
     def test_pass_removes_a_worktree_merged_at_its_head(self):
         rep, wt, head, asked = self.run_pass(True)

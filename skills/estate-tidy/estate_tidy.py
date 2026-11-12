@@ -932,7 +932,8 @@ def hold_action(wt, gone, now):
     locked = wt.get("locked")
     since = missing_since(locked)
     if gone and not locked:
-        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        # rounded UP to the second: a stamp rounded down would end the 24 h hold up to 1 s early
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(-(-now // 1))))
         return ["lock", "--reason", MISSING_LOCK + stamp, wt["worktree"]], "folder missing; record held for 24 h"
     if since is None:
         return None

@@ -294,6 +294,14 @@ class PruneExpiry(unittest.TestCase):
         et.prune_worktrees(self.R, self.repo, now=time.time() + 25 * 3600)
         self.assertFalse(self.admin.is_dir(), "a record missing for over a day must still be cleaned up")
 
+    def test_record_missing_just_under_a_day_is_kept(self):
+        # Codex review of 469eaef9: the stamp was rounded down, so the hold ended up to 1 s early.
+        self.age_admin()
+        first = int(time.time()) + 0.9
+        et.prune_worktrees(self.R, self.repo, now=first)
+        et.prune_worktrees(self.R, self.repo, now=first + 24 * 3600 - 0.5)
+        self.assertTrue(self.admin.is_dir(), "record pruned before its folder was missing for 24 h")
+
     def test_folder_back_lifts_the_hold(self):
         et.prune_worktrees(self.R, self.repo)
         os.rename(str(self.tmp / "wt-moved"), str(self.wt))

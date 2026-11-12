@@ -33,6 +33,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "/deep" / "NEXUS DEEP" / evidence-led senior engineering audit, build, challenge, simplify or verify | `nexus-deep` (delegates to `senior-harness-control`, `skill-selector`, `done-harness`) |
 | "/senior-harness" / full-system overhaul / false-green evidence · /goal hook repeats "Condition unsatisfied" | `senior-harness-control` · `goal-circuit-breaker` |
 | "/new-feature" / starting any feature, fix or task — worktree off `origin/main` | `new-feature` |
+| same failure again / a fix that did not stick / "upgrade the system" / "rewrite the manual" / repeat-rate | `upgrade-system` |
 | "/session-handoff" / "hand off this session" / before stopping · "/resume-from-handoff" | `session-handoff` · `resume-from-handoff` |
 | "/unslop" / "doesn't sound like AI" / "make it sound human" / before sending any text a person reads (commit, PR body, doc, lesson, reply) | `unslop` |
 | "what do we know about" / "have we decided" · "search the web for" / "look up" / "who is" | `nexus-recall` · `nexus-search` |

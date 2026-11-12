@@ -197,6 +197,14 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    An open thread is work: fix it (new head, back through this gate) or reply with evidence
    and resolve it, then run the check again.
 
+## Before the first review: failure-path inventory
+
+The review brief carries a `FAILURE-PATH INVENTORY` section: every exit, every async race (every
+await, not only the first) and every reader and writer of the affected data, each with its test.
+`independent_review.py` refuses a brief without it (exit 3, no lane runs). The rule, the docs-only
+`not applicable - <reason>` form, and the command forms the release hooks accept are in
+[`references/failure-path-inventory.md`](references/failure-path-inventory.md).
+
 ## Visual handoff (hard rule, Phill 28/10/2026 19:38; adds a requirement, loosens nothing)
 
 Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/headers) MUST pass the visual check before a PR is opened, marked ready, or any link is sent to Phill.

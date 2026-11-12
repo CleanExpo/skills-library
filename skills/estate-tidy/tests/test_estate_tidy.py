@@ -416,6 +416,28 @@ class MainCopyCatchUp(MainCopyBase):
         self.assert_untouched(row, "would overwrite a local file", head=before)
         self.assertEqual((self.copy / ".env").read_text(), "LOCAL ONLY\n")
 
+    def test_ignored_file_created_after_the_check_is_kept(self):
+        # review round 2: the file appears between the pre-check and the merge. git itself must refuse.
+        self.commit(self.seed, ".gitignore", ".env\n")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        self.g(self.copy, "pull", "-q", "--ff-only")
+        (self.seed / ".env").write_text("from github\n")
+        self.g(self.seed, "add", "-f", ".env")
+        self.g(self.seed, "commit", "-q", "-m", "track .env")
+        self.g(self.seed, "push", "-q", "origin", "main")
+        before = self.head()
+        real = et.main_copy_clobbers
+
+        def check_then_race(*a, **kw):
+            found = real(*a, **kw)
+            (self.copy / ".env").write_text("LOCAL ONLY\n")   # created after the check saw nothing
+            return found
+        et.main_copy_clobbers = check_then_race
+        self.addCleanup(setattr, et, "main_copy_clobbers", real)
+        row, _ = self.step()
+        self.assert_untouched(row, "git refused the fast-forward", head=before)
+        self.assertEqual((self.copy / ".env").read_text(), "LOCAL ONLY\n")
+
     def test_repo_hooks_do_not_run(self):
         hook = self.copy / ".git" / "hooks" / "post-merge"
         marker = self.tmp / "hook-ran"
@@ -611,6 +633,7 @@ class MainCopyStatic(unittest.TestCase):
         for word in self.FORBIDDEN:
             self.assertNotIn(word, src)
         self.assertIn('"--ff-only"', src)
+        self.assertIn('"--no-overwrite-ignore"', src)
 
 
 class InFileSelftest(unittest.TestCase):

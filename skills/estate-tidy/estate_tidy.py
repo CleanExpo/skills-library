@@ -1246,9 +1246,10 @@ def decide_main_copy(f):
 
 def main_copy_ff(R, path, sha):
     """Fast-forward to the exact fetched sha with the repo's own hooks off (an unattended pass must not run
-    repo code). Returns (ok, output); ok only when HEAD is then that sha."""
-    rc, o = git(R, path, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--quiet", "--no-stat", sha,
-                timeout=600)
+    repo code). --no-overwrite-ignore makes git itself refuse, at write time, to replace an ignored local file;
+    main_copy_clobbers only reports that case early. Returns (ok, output); ok only when HEAD is then that sha."""
+    rc, o = git(R, path, "-c", "core.hooksPath=/dev/null", "merge", "--ff-only", "--no-overwrite-ignore", "--quiet",
+                "--no-stat", sha, timeout=600)
     rc2, h = git(R, path, "rev-parse", "HEAD", timeout=30)
     return rc == 0 and rc2 == 0 and h.strip() == sha, o
 

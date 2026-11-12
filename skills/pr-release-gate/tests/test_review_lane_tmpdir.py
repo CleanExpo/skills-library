@@ -10,7 +10,10 @@ lanes call, plus `-c allow_login_shell=false` on the Codex command.
 
 What these tests do NOT prove: that the real Codex sandbox accepts the folder. That was probed by hand
 against codex-cli 0.167.1 (see the board card); a unit test that env["TMPDIR"] was passed can pass
-while the sandbox still denies.
+while the sandbox still denies. At run time the real guard is _codex_tmp_preflight (a short real Codex
+run whose result is read from files on disk); the tests below only pin how it judges and that the chain
+calls it. Cursor: probed 12/11/2026, its shell also resets $TMPDIR but it is not sandboxed, so temp
+creation works and lands outside the repository; the brief therefore names the literal folder.
 """
 import os
 import subprocess
@@ -124,11 +127,17 @@ class LaneEnvironmentTests(unittest.TestCase):
         self.assertIn(("-c", "allow_login_shell=false"), pairs,
                       "without this the login shell resets TMPDIR outside the sandbox (reproduced 12/11)")
         self.assertIn("Temp folders:", kw["input"])
+        self.assertIn(str(tmp), kw["input"], "the brief must name the literal folder")
 
     def test_cursor_lane_gets_a_writable_temp_folder(self):
         h = self.check_lane_env("lane_cursor")
         argv, kw = h.lane_calls()[0]
+        tmp = Path(kw["env"]["TMPDIR"])
         self.assertIn("Temp folders:", argv[-1])
+        # probed 12/11/2026: Cursor's shell resets $TMPDIR (login profile), so the brief must give the
+        # literal path and the export, not only say "TMPDIR is set"
+        self.assertIn(str(tmp), argv[-1])
+        self.assertIn("export TMPDIR=", argv[-1])
 
     def test_both_lanes_use_the_one_helper(self):
         for lane in LANES:
@@ -243,9 +252,115 @@ class CodexCmdTmpTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(out.parent.resolve()))
 
 
+class CodexPreflightTests(unittest.TestCase):
+    """The behavioural guard: a short real Codex run must really make temp folders and find tools.
+
+    The verdict comes from FILES in the runner's temp folder, never from what the model says. The
+    real-Codex runs (12/11/2026, codex-cli 0.167.1) are recorded on the board card: as shipped the
+    preflight passed in 10 s; with `-c allow_login_shell=false` removed it failed naming the cause."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.root = Path(self.t.name).resolve()
+        self.repo = make_repo(self.root)
+        self.outdir = self.root / "reports"
+        self.outdir.mkdir()
+        self.out = self.outdir / "report.json"
+        self.addCleanup(self.t.cleanup)
+        self.argvs = []
+
+    def run_preflight(self, behaviour):
+        """behaviour(nonce, tmp) plays the reviewer: what it leaves in the runner's temp folder."""
+        def fake_run(argv, **kw):
+            if isinstance(argv, list) and argv and str(argv[0]).startswith("git"):
+                return REAL_RUN(argv, **kw)
+            self.argvs.append((argv, kw))
+            nonce = kw["input"].split("preflight-")[1].split('"')[0]
+            behaviour(nonce, Path(kw["env"]["TMPDIR"]))
+            return subprocess.CompletedProcess(argv, 0, "DONE", "")
+
+        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+                mock.patch.object(review.subprocess, "run", side_effect=fake_run):
+            return review._codex_tmp_preflight(self.repo, self.out)
+
+    @staticmethod
+    def good(nonce, tmp, tools=("node", "python3", "git")):
+        (tmp / f"preflight-{nonce}").mkdir()
+        (tmp / "node-AbC123").mkdir()
+        (tmp / f"tools-{nonce}.txt").write_text("".join(f"/usr/bin/{t}\n" for t in tools))
+
+    def test_passes_when_the_reviewer_really_made_the_folders_and_found_the_tools(self):
+        self.assertIsNone(self.run_preflight(self.good))
+
+    def test_runs_codex_with_the_same_flags_the_review_gets(self):
+        self.run_preflight(self.good)
+        argv, kw = self.argvs[0]
+        tmp = Path(kw["env"]["TMPDIR"])
+        pairs = [(argv[i], argv[i + 1]) for i in range(len(argv) - 1)]
+        self.assertIn(("-c", "allow_login_shell=false"), pairs)
+        self.assertIn(("--add-dir", str(tmp)), pairs)
+        self.assertEqual(argv[-1], "-")
+
+    def test_fails_when_the_model_says_done_but_nothing_was_created(self):
+        # the model's words are not evidence: this is the control that makes the guard able to fail
+        why = self.run_preflight(lambda nonce, tmp: None)
+        self.assertIn("the temp-folder preflight failed", why)
+        self.assertIn("mkdir", why)
+        self.assertIn("Node mkdtemp", why)
+        self.assertIn("tools resolved []", why)
+
+    def test_fails_when_a_tool_does_not_resolve(self):
+        why = self.run_preflight(lambda n, t: self.good(n, t, tools=("node", "git")))
+        self.assertIn("tools resolved ['node', 'git']", why)
+
+    def test_fails_when_node_cannot_make_its_folder(self):
+        def behaviour(nonce, tmp):
+            self.good(nonce, tmp)
+            (tmp / "node-AbC123").rmdir()
+        self.assertIn("Node mkdtemp", self.run_preflight(behaviour))
+
+    def test_timeout_is_a_reason_not_a_pass(self):
+        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+                mock.patch.object(review.subprocess, "run", side_effect=subprocess.TimeoutExpired("codex", 1)):
+            why = review._codex_tmp_preflight(self.repo, self.out)
+        self.assertIn("timed out", why)
+
+    def test_no_codex_on_path_is_a_reason(self):
+        with mock.patch.object(review, "which", return_value=None):
+            self.assertEqual(review._codex_tmp_preflight(self.repo, self.out), "codex not on PATH")
+
+    def test_leaves_nothing_behind(self):
+        self.run_preflight(self.good)
+        self.assertEqual(list(self.outdir.iterdir()), [], "preflight left files next to --out")
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all"), "")
+        tmp = Path(self.argvs[0][1]["env"]["TMPDIR"])
+        self.assertFalse(tmp.exists())
+
+    def test_checked_lane_does_not_launch_the_review_when_the_preflight_fails(self):
+        with mock.patch.object(review, "_codex_tmp_preflight", return_value="no folder"), \
+                mock.patch.object(review, "lane_codex") as lane:
+            ok, why = review.lane_codex_checked("b", self.repo, self.out, BASE, HEAD)
+        self.assertFalse(ok)
+        self.assertIn("codex not launched: no folder", why)
+        lane.assert_not_called()
+
+    def test_checked_lane_runs_the_review_when_the_preflight_passes(self):
+        with mock.patch.object(review, "_codex_tmp_preflight", return_value=None), \
+                mock.patch.object(review, "lane_codex", return_value=(True, "ok")) as lane:
+            self.assertEqual(review.lane_codex_checked("b", self.repo, self.out, BASE, HEAD), (True, "ok"))
+        lane.assert_called_once()
+
+    def test_the_chain_runs_the_checked_lane(self):
+        # without this the preflight exists but the real chain never calls it
+        self.assertIs(review._LANE_FUNCS["codex"], review.lane_codex_checked)
+        self.assertIn(("codex", review.lane_codex_checked), review.LANES)
+
+
 class BriefTextTests(unittest.TestCase):
     def test_run_facts_name_the_temp_folder_only_for_lanes_that_get_one(self):
-        self.assertIn("Temp folders:", review._shell_run_facts(BASE, HEAD, "codex", temp_folder=True))
+        text = review._shell_run_facts(BASE, HEAD, "codex", temp_folder="/some where/tmp")
+        self.assertIn("Temp folders:", text)
+        self.assertIn("/some where/tmp", text)
         self.assertNotIn("Temp folders:", review._shell_run_facts(BASE, HEAD, "minimax"))
 
     def test_reviewer_brief_template_says_where_temp_folders_go(self):

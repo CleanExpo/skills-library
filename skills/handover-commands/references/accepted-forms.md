@@ -1,5 +1,9 @@
 # Accepted forms for refused shapes (detail for rules/lessons.md)
 
+## What this check is not
+
+The handover checker does not decide whether a command is safe. It checks that the command names its machine, uses absolute paths, and uses only a short list of programs and subcommands. Those allowed programs can still run code that comes from repository config, hooks, aliases or merge drivers. That is a named limit (L1), not a finding: do not keep testing for it, and do not add another refusal for it.
+
 ## Kind table for the handover checker and weekly review (UNI-3365 review rounds)
 
 K1 "check trusts text shape over structure". Design change: accept one grammar, refuse everything else.
@@ -9,6 +13,7 @@ K1 "check trusts text shape over structure". Design change: accept one grammar, 
 - r2a newline treated as whitespace, so line 2 ran unguarded -> character allow-list, one line only
 - r2b nested shell word (bash -c) opaque -> first-word allow-list in machines.json, flags -c -e -x --eval --exec refused
 - r2c 8-hex digest ids could collide -> 16 hex
+- r3 allowed program had code-running subcommands (filter-branch, submodule foreach, gh api, gh alias) -> program+subcommand allow-list (_allowed_commands); residual code execution through repo config/hooks = named limit L1
 Grammar: `GUARD && STEP (&& STEP)*`. Text outside the guard is limited to letters, digits, space and `_ . / - = : , + @ % ' " ~`. A shape the grammar does not decide is refused; do not add another refusal for the next shape, widen the allow-list only with a test.
 
 Observed 11-12/11/2026. In every case the safeguard is right: use the accepted form, never reword and retry.

@@ -47,6 +47,7 @@ USERS_PATH = re.compile(r"^/Users/([^/]+)(?:/|$)")
 SKIP_PROBE = ("/dev/",)
 ALLOWED_TEXT = re.compile(r"^[A-Za-z0-9 _./=:,+@%'\"~-]*$")
 FLAG_REFUSED = {"-c", "-e", "-x", "--eval", "--exec"}
+FLAG_PREFIXES = ("--eval", "--exec", "--config", "--upload-pack", "--receive-pack")
 SCRIPT_RUNNERS = {"python3", "node"}
 
 
@@ -58,8 +59,12 @@ def machines() -> dict:
     return {k: v for k, v in load_table().items() if not k.startswith("_")}
 
 
+def allowed_commands() -> dict:
+    return dict(load_table().get("_allowed_commands", {}))
+
+
 def allowed_programs() -> list:
-    return list(load_table().get("_allowed_programs", []))
+    return list(allowed_commands())
 
 
 def guard_prefix(host: str) -> str:
@@ -138,12 +143,52 @@ def rule_programs(ctx):
     return out
 
 
+def _after_globals(seg):
+    """(index of the subcommand word, problem or None). git takes only -C <absolute path> first."""
+    i = 1
+    while i < len(seg) and seg[i] == "-C":
+        if i + 1 >= len(seg) or not seg[i + 1].startswith("/"):
+            return i, "-C needs an absolute path after it"
+        i += 2
+    if i < len(seg) and seg[i].startswith("-"):
+        return i, f"'{seg[i]}' is not allowed before the subcommand; only -C <absolute path>"
+    return i, None
+
+
+def rule_subcommands(ctx):
+    table, out = allowed_commands(), []
+    for seg in ctx.segments:
+        if not seg or seg[0] not in table:
+            continue
+        prog, rule = seg[0], table[seg[0]]
+        if not isinstance(rule, dict):
+            continue
+        i, problem = _after_globals(seg) if prog == "git" else (1, None)
+        if problem:
+            out.append(("REFUSED", f"{prog}: {problem}"))
+            continue
+        sub = seg[i] if i < len(seg) else None
+        if sub not in rule:
+            out.append(("REFUSED", f"'{(prog + ' ' + (sub or '')).strip()}' is not an allowed subcommand. "
+                                   f"Allowed: {', '.join(rule)}."))
+            continue
+        need = rule[sub]
+        if need is not None:
+            third = seg[i + 1] if i + 1 < len(seg) else None
+            if third not in need:
+                out.append(("REFUSED", f"'{prog} {sub} {third or ''}' is not allowed. "
+                                       f"After {prog} {sub} only: {', '.join(need)}."))
+    return out
+
+
 def rule_flags(ctx):
     out = []
     for seg in ctx.segments:
         for w in seg[1:]:
-            if w in FLAG_REFUSED or w.startswith(("--eval", "--exec")):
-                out.append(("REFUSED", f"'{w}' can run code given as text; put the code in a script file"))
+            code_flag = w in FLAG_REFUSED and not (seg[0] == "test" and w == "-e")
+            if code_flag or w.startswith(FLAG_PREFIXES) or w.startswith("!"):
+                out.append(("REFUSED", f"'{w}' can run code or reach another program; put the code in a "
+                                       "script file and use no such option"))
         if seg and seg[0] in SCRIPT_RUNNERS and (len(seg) < 2 or seg[1].startswith("-")):
             out.append(("REFUSED", f"{seg[0]} must be given a script path as its first argument, no flags"))
     return out
@@ -180,7 +225,8 @@ def rule_exists(ctx):
 
 
 RULES = (("chars", rule_chars), ("host_guard", rule_host_guard), ("tilde", rule_tilde),
-         ("home_prefix", rule_home_prefix), ("programs", rule_programs), ("flags", rule_flags),
+         ("home_prefix", rule_home_prefix), ("programs", rule_programs),
+         ("subcommands", rule_subcommands), ("flags", rule_flags),
          ("exists", rule_exists))
 
 

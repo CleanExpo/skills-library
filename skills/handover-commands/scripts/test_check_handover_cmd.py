@@ -50,6 +50,22 @@ BAD = {
     "tilde_in_arg_middle": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && ls /Users/phillmcgurk --x=a:~/b', "macbook"),
     "home_var_after_colon": ('[ "$(hostname -s)" = Phills-MacBook-Pro ] && PATH=/usr/bin:$HOME/bin ls /Users/phillmcgurk', "macbook"),
     # round 2: whole-command allow-list; anything the grammar does not decide is refused
+    # round 3: program AND subcommand allow-list (git/gh subcommands that run text are not listed)
+    "filter_branch": (G + 'git -C /private/tmp/repo filter-branch --tree-filter "echo X" -- --all', "macbook"),
+    "submodule_foreach": (G + "git -C /private/tmp/repo submodule foreach ls", "macbook"),
+    "rebase_exec": (G + "git -C /private/tmp/repo rebase --exec ls main", "macbook"),
+    "git_c_alias": (G + "git -c alias.x=!ls status", "macbook"),
+    "git_exec_path": (G + "git --exec-path status", "macbook"),
+    "gh_api": (G + "gh api user", "macbook"),
+    "gh_alias": (G + "gh alias set x ls", "macbook"),
+    "git_C_config": (G + "git -C /private/tmp/repo config core.pager ls", "macbook"),
+    "difftool": (G + "git -C /private/tmp/repo difftool main", "macbook"),
+    "git_relative_C": (G + "git -C repo status", "macbook"),
+    "worktree_add": (G + "git -C /private/tmp/repo worktree add /private/tmp/x", "macbook"),
+    "gh_pr_create": (G + "gh pr create", "macbook"),
+    "gh_run_rerun": (G + "gh run rerun 1", "macbook"),
+    "git_no_subcommand": (G + "git -C /private/tmp/repo", "macbook"),
+    "upload_pack": (G + "git -C /private/tmp/repo fetch --upload-pack=ls", "macbook"),
     "newline": (G + "printf a\nprintf SECOND > /Users/phillmcgurk/marker", "macbook"),
     "newline_ls": (G + "ls /Users/phillmcgurk\nls /Users/phillmcgurk", "macbook"),
     "carriage_return": (G + "ls /Users/phillmcgurk\rls /Users/phillmcgurk", "macbook"),
@@ -196,7 +212,22 @@ PRIMARY = {
     "home_prefix": ("wrong_user", G + "ls /Users/phill-mac/x"),
     "programs": ("unlisted", G + "bash /Users/phillmcgurk/x.sh"),
     "flags": ("ls_dash_c", G + "ls -c /Users/phillmcgurk"),
+    "subcommands": ("filter_branch", G + 'git -C /private/tmp/repo filter-branch --tree-filter "echo X" -- --all'),
 }
+
+
+def test_allowed_subcommands_pass():
+    good = [
+        "git -C /Users/phillmcgurk/r status", "git fetch origin", "git -C /private/tmp/r log --oneline",
+        "git diff", "git show", "git rev-parse HEAD", "git branch", "git merge feature", "git pull",
+        "git worktree list", "gh pr view 5", "gh pr checks 5", "gh pr ready 5", "gh pr merge 5",
+        "gh pr list", "gh run list", "gh run view 5", "ls -la /Users/phillmcgurk", "test -e /Users/phillmcgurk",
+        "cat /Users/phillmcgurk/x", "python3 /Users/phillmcgurk/x.py --flag", "node /Users/phillmcgurk/x.js",
+        "git status && gh pr view 5",
+    ]
+    for cmd in good:
+        code, why = codes(G + cmd, "macbook")
+        assert code == 0, (cmd, why)
 
 
 def test_every_rule_can_fail():

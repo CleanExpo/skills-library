@@ -1009,7 +1009,9 @@ def prune_is_safe(R, repo, released):
     wts = listed_worktrees(R, repo)
     if wts is None:
         return False
-    return all(wt.get("locked") or wt.get("worktree") in released for wt in wts[1:] if wt.get("worktree"))
+    # a released record whose folder is back must not stay unlocked through the prune
+    return all(wt.get("locked") or (wt["worktree"] in released and not os.path.isdir(wt["worktree"]))
+               for wt in wts[1:] if wt.get("worktree"))
 
 
 def release_pass_holds(R, repo):

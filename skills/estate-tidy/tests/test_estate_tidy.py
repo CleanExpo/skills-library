@@ -413,10 +413,17 @@ class PruneExpiry(unittest.TestCase):
             os.rename(str(here), str(away))
 
     def toggle_at_prune(self, toggle):
-        real = et.git
+        return self.move_at(["prune"] if toggle else [])
+
+    def move_at(self, points):
+        """Flip the folder just before the named git calls of a pass: "safety" is the second
+        `worktree list` (the fresh listing the gate reads), "prune" is the prune itself."""
+        real, lists = et.git, [0]
 
         def fake(R, repo, *a, **kw):
-            if toggle and "prune" in a:
+            if "list" in a:
+                lists[0] += 1
+            if ("safety" in points and "list" in a and lists[0] == 2) or ("prune" in points and "prune" in a):
                 self.set_folder(not self.wt.is_dir())
             return real(R, repo, *a, **kw)
         return fake
@@ -427,20 +434,23 @@ class PruneExpiry(unittest.TestCase):
         import itertools
         now = time.time()
         starts = ["none", "foreign", "pass", "missing_old", "missing_new"]
-        for start, p1, toggle, p2 in itertools.product(starts, [True, False], [False, True], [True, False]):
-            with self.subTest(start=start, pass1_present=p1, toggle=toggle, pass2_present=p2):
+        # Codex review of 56cd4ca1: a released folder present at the safety listing and gone
+        # again by the prune. Folder moves now happen at the safety listing, the prune, or both.
+        moves = [(), ("safety",), ("prune",), ("safety", "prune")]
+        for start, p1, mv, p2 in itertools.product(starts, [True, False], moves, [True, False]):
+            with self.subTest(start=start, pass1_present=p1, moves=mv, pass2_present=p2):
                 self.tearDown()
                 self.setUp()
                 self.set_folder(True)
                 self.lock_as(start, now)
                 self.age_admin()
                 self.set_folder(p1)
-                with unittest.mock.patch.object(et, "git", self.toggle_at_prune(toggle)):
+                with unittest.mock.patch.object(et, "git", self.move_at(mv)):
                     et.prune_worktrees(self.R, self.repo, now=now)
                 one_gone = not self.admin.is_dir()
                 # pruning in pass 1 is allowed only for a record dated missing over 24 h whose
-                # folder was missing at the hold and is still missing at the prune
-                ok1 = start == "missing_old" and not p1 and not toggle
+                # folder was missing at every observation of the pass
+                ok1 = start == "missing_old" and not p1 and not mv
                 self.assertTrue(ok1 or not one_gone, "pruned in pass 1")
                 if ok1:
                     self.assertTrue(one_gone, "a record missing for over a day was never cleaned up")

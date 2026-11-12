@@ -631,7 +631,10 @@ def _is_trusted_interpreter(path: str) -> bool:
 # unchanged, so a `$` anywhere else (a later argument, the interpreter, a substitution) still
 # refuses, and the realpath compare against this file still decides.
 _HOME_TOKEN = re.compile(
-    r"^(?P<head>[^\s$\"'`\\]+(?:\s+-[A-Za-z]+)*\s+)"  # interpreter and option words: no quote, $, backtick or backslash
+    # The interpreter token is a bare word or a fully quoted one (a path with a space reaches the gate as
+    # '/a b/python3'); none may hold $, a backtick or a backslash, so the head is inert text. Whether that
+    # token IS a trusted python is still decided by the unchanged checks that run on the rewritten command.
+    r"^(?P<head>(?:'[^'\n]*'|\"[^\"$`\\\n]*\"|[^\s$\"'`\\]+)(?:\s+-[A-Za-z]+)*\s+)"
     r"(?P<q>\"?)(?:\$HOME|\$\{HOME\})"
     r"(?P<rest>/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*)"  # plain path segments only
     r"(?P=q)(?P<tail>(?:\s.*)?)$", re.DOTALL)

@@ -133,6 +133,22 @@ def main():
                         h=plain_home)
         else:
             print("SKIP admit bare $HOME cases: no /tmp on this machine to hold a space-free home")
+        # An interpreter whose path holds a space reaches the gate shell-quoted ('/a b/python3'): the CI mirror
+        # ran this suite with such a Python and every $HOME case went red (12/11/2026). The rewrite must find the
+        # script token whatever quoting the interpreter token uses; the existing checks still judge the interpreter.
+        spaced_py = os.path.join(base, "py bin", "python3")
+        os.makedirs(os.path.dirname(spaced_py))
+        os.symlink(os.path.realpath(sys.executable), spaced_py)
+        for label, interp in (("single-quoted spaced interpreter", shlex.quote(spaced_py)),
+                              ("double-quoted spaced interpreter", '"%s"' % spaced_py)):
+            for sub in SUBS:
+                add("admit %s, double-quoted $HOME, %s" % (label, sub), '%s "$HOME/%s" %s' % (interp, REL, sub), 0)
+            add("admit %s with an inert flag" % label, '%s -u "$HOME/%s" status' % (interp, REL), 0)
+        add("refuse a double-quoted interpreter that expands", '"$HOME/py bin/python3" "$HOME/%s" status' % REL, 2)
+        add("refuse a quoted interpreter that substitutes",
+            '"%s$(touch pwned)" "$HOME/%s" status' % (spaced_py, REL), 2)
+        add("refuse a spaced interpreter that is not python",
+            "%s \"$HOME/%s\" status" % (shlex.quote(os.path.join(base, "evil bin", "sh")), REL), 2)
         add("admit with an inert flag before the path", '%s -u "$HOME/%s" status' % (PY, REL), 0)
         add("admit with trailing data arguments", '%s "$HOME/%s" start "fix bug (issue #1)"' % (PY, REL), 0)
 

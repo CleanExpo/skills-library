@@ -21,8 +21,10 @@ python3 ~/.claude/skills/pr-release-gate/scripts/touch_map.py --repo <repo> \
 ```
 
 It prints a `FAILURE-PATH INVENTORY` section: Exits and Races lines for you to fill, then one row
-per tracked line naming a symbol, with an empty Decision column. It reads only `git ls-files`.
-Tracked files too large to scan are listed under the table by name. Exit 2 means no rows: an
+per tracked line naming a symbol, with an empty Decision column. It reads only regular files in
+the git index, opened without following links, so a tracked symlink never pulls in a file from
+outside the repo. Every tracked entry it does not read (symlink, submodule, oversized, binary) is
+listed under the table with the reason. Exit 2 means no rows: an
 empty map is not evidence, so try the other names the data goes by.
 
 Decide every row: convert (name its test), leave (give the reason), or not-a-reader. Paste the
@@ -47,6 +49,7 @@ python3 -m unittest ~/.claude/skills/pr-release-gate/tests/test_touch_map.py
 ```
 
 The self-test plants readers, writers, a prompt, a config file, a test, a near-miss name, a
-binary file, an oversized file and an untracked file, and fails on any missing or extra row or an
-unreported skip. The unit tests run it against mutants (disk walk instead of git, no word
-boundary, no write guess, prompts skipped, silent skip) and require each to fail.
+binary file, an oversized file, a symlink to a file outside the repo, a broken symlink and an
+untracked file, and fails on any missing or extra row or skip. The unit tests run it against
+mutants (disk walk instead of git, no word boundary, no write guess, prompts skipped, silent
+skip, symlink followed, symlink dropped) and require each to fail.

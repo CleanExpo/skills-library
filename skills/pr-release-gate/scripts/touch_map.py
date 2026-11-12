@@ -11,9 +11,10 @@ in the repo that names one of the given symbols. Each row gives the file, line, 
 read/write guess and the kind of file, and leaves the Decision column EMPTY. The builder
 fills that column with convert (name the test) / leave (give the reason) / not-a-reader.
 
-Files come from `git ls-files`, so untracked noise (build output, scratch files,
-node_modules) never enters the map. Tracked files too large to scan are listed by name
-under the table, never dropped in silence.
+Entries come from the git index (`git ls-files -s`), so untracked noise never enters the
+map. Only regular files in the index are read, opened without following links, so a
+tracked symlink can never pull in a file from outside the repo. Every tracked entry is
+either scanned or listed under the table with its reason; nothing is dropped in silence.
 
 The read/write guess is a heuristic for sorting, never a verdict. Exit codes: 0 map
 written with at least one row, 2 no row found (an empty map is not evidence that nothing
@@ -22,13 +23,17 @@ reads the data: check the symbol spelling and its other names), 1 usage or git e
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 MAX_BYTES = 2_000_000
+REGULAR_MODES = {"100644", "100755"}
+MODE_REASON = {"120000": "symlink, not followed", "160000": "submodule"}
 
 WRITE = re.compile(
     r"\.\s*(create|createMany|update|updateMany|upsert|delete|deleteMany|insert|"
@@ -49,12 +54,39 @@ SQL_EXT = {".sql", ".prisma"}
 CONFIG_EXT = {".json", ".yaml", ".yml", ".toml", ".ini", ".env"}
 
 
-def tracked_files(repo: Path) -> list[str]:
+def tracked_entries(repo: Path) -> list[tuple[str, str]]:
+    """(git index mode, path) for every tracked entry, each path once."""
     out = subprocess.run(
-        ["git", "-C", str(repo), "ls-files", "-z"],
+        ["git", "-C", str(repo), "ls-files", "-s", "-z"],
         capture_output=True, check=True,
     ).stdout.decode("utf-8", "surrogateescape")
-    return [p for p in out.split("\0") if p]
+    seen: dict[str, str] = {}
+    for record in filter(None, out.split("\0")):
+        meta, _, path = record.partition("\t")
+        seen.setdefault(path, meta.split(" ", 1)[0])
+    return [(mode, path) for path, mode in seen.items()]
+
+
+def read_tracked(repo: Path, mode: str, rel: str) -> tuple[bytes | None, str]:
+    """The ONE place that decides whether a tracked entry is read. Returns (data, "") or
+    (None, reason). Only regular index entries are opened, with O_NOFOLLOW, and the open
+    handle must be a regular file within the size cap."""
+    if mode not in REGULAR_MODES:
+        return None, MODE_REASON.get(mode, f"git mode {mode}")
+    try:
+        fd = os.open(repo / rel, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        return None, f"cannot open ({exc.strerror})"
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return None, "not a regular file on disk"
+        if info.st_size > MAX_BYTES:
+            return None, f"over {MAX_BYTES} bytes"
+        data = handle.read()
+    if b"\0" in data[:8192]:
+        return None, "binary"
+    return data, ""
 
 
 def kind_of(path: str) -> str:
@@ -81,25 +113,17 @@ def access_of(line: str, symbol_at: int) -> str:
     return "ref"
 
 
-def scan(repo: Path, symbols: list[str], ignore_case: bool) -> tuple[list[dict], list[str]]:
-    """Return (rows, skipped). Skipped holds tracked files that could not be scanned."""
+def scan(repo: Path, symbols: list[str], ignore_case: bool) -> tuple[list[dict], list[tuple[str, str]]]:
+    """Return (rows, skipped). Every tracked entry is either scanned or in skipped with
+    its reason."""
     flags = re.IGNORECASE if ignore_case else 0
     patterns = [(s, re.compile(r"(?<![\w$])" + re.escape(s) + r"(?![\w$])", flags)) for s in symbols]
     rows: list[dict] = []
-    skipped: list[str] = []
-    for rel in tracked_files(repo):
-        full = repo / rel
-        try:
-            if not full.is_file():
-                continue
-            if full.stat().st_size > MAX_BYTES:
-                skipped.append(rel)
-                continue
-            data = full.read_bytes()
-        except OSError:
-            skipped.append(rel)
-            continue
-        if b"\0" in data[:8192]:
+    skipped: list[tuple[str, str]] = []
+    for mode, rel in tracked_entries(repo):
+        data, reason = read_tracked(repo, mode, rel)
+        if data is None:
+            skipped.append((rel, reason))
             continue
         text = data.decode("utf-8", "replace")
         for number, line in enumerate(text.splitlines(), 1):
@@ -119,7 +143,7 @@ def cell(text: str, limit: int = 100) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def render(rows: list[dict], skipped: list[str], symbols: list[str], repo: Path) -> str:
+def render(rows: list[dict], skipped: list[tuple[str, str]], symbols: list[str], repo: Path) -> str:
     head = [
         "FAILURE-PATH INVENTORY",
         "- Exits: {every way the changed code can stop or return, each with its test}",
@@ -136,8 +160,11 @@ def render(rows: list[dict], skipped: list[str], symbols: list[str], repo: Path)
         f"{r['kind']} | {cell(r['text'])} |  |  |"
         for i, r in enumerate(rows, 1)
     ]
-    tail = [""] + [f"- Not scanned (too large or unreadable; check by hand): `{p}`" for p in skipped]
-    return "\n".join(head + body + (tail if skipped else [])) + "\n"
+    binary = sum(1 for _, why in skipped if why == "binary")
+    named = [f"- Not scanned ({why}; check by hand): `{p}`" for p, why in skipped if why != "binary"]
+    if binary:
+        named.append(f"- Not scanned: {binary} binary files")
+    return "\n".join(head + body + ([""] + named if named else [])) + "\n"
 
 
 # ---------------------------------------------------------------- self-test
@@ -153,6 +180,8 @@ PLANTED = {
     "lib/unrelated.ts": "const notMakeSafeActionX = 1;\n",
 }
 BIG = "prompts/huge.md"
+LINK_OUT = "lib/outside-link.ts"
+LINK_BROKEN = "lib/broken-link.ts"
 UNTRACKED = {"scratch/notes.ts": "makeSafeAction.findMany()\n"}
 EXPECT = {
     ("lib/gate.ts", 1, "makeSafeAction", "read?", "code"),
@@ -163,39 +192,61 @@ EXPECT = {
     ("lib/__tests__/gate.test.ts", 1, "makeSafeAction", "ref", "test"),
     ("config/jobs.json", 1, "make_safe_actions", "ref", "config"),
 }
+EXPECT_SKIPPED = {
+    (BIG, f"over {MAX_BYTES} bytes"),
+    (LINK_OUT, "symlink, not followed"),
+    (LINK_BROKEN, "symlink, not followed"),
+    ("lib/blob.bin", "binary"),
+}
+
+
+def plant(root: Path) -> Path:
+    """Build the planted repo under root/repo, with a file outside it at root/outside."""
+    repo = root / "repo"
+    for rel, body in {**PLANTED, **UNTRACKED}.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(body)
+    (repo / "lib" / "blob.bin").write_bytes(b"\0makeSafeAction\0")
+    (repo / BIG).write_text("makeSafeAction.findMany()\n" + "x" * MAX_BYTES)
+    (root / "outside").mkdir()
+    (root / "outside" / "secret.ts").write_text("makeSafeAction.findMany() // OUTSIDE\n")
+    os.symlink(root / "outside" / "secret.ts", repo / LINK_OUT)
+    os.symlink("nowhere.ts", repo / LINK_BROKEN)
+    git = ["git", "-C", str(repo)]
+    subprocess.run(git + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", *PLANTED, "lib/blob.bin", BIG, LINK_OUT, LINK_BROKEN], check=True)
+    return repo
 
 
 def self_test() -> int:
-    """Plant a repo with readers, writers, a prompt, a config, a test, a near-miss name, a
-    binary file, an oversized file and an untracked file. The map must hold exactly the
-    expected rows and name the oversized file, so a scanner that walks the disk, drops a
-    kind or skips a file in silence cannot pass."""
+    """Plant readers, writers, a prompt, a config, a test, a near-miss name, a binary file,
+    an oversized file, a symlink to a file outside the repo, a broken symlink and an
+    untracked file. The map must hold exactly the expected rows and list exactly the
+    expected skips, so a scanner that walks the disk, follows a link, drops a kind or
+    skips an entry in silence cannot pass."""
     symbols = ["makeSafeAction", "makeSafeActions", "make_safe_actions"]
     with tempfile.TemporaryDirectory() as tmp:
-        repo = Path(tmp)
-        for rel, body in {**PLANTED, **UNTRACKED}.items():
-            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-            (repo / rel).write_text(body)
-        (repo / "lib" / "blob.bin").write_bytes(b"\0makeSafeAction\0")
-        (repo / BIG).write_text("makeSafeAction.findMany()\n" + "x" * MAX_BYTES)
-        git = ["git", "-C", str(repo)]
-        subprocess.run(git + ["init", "-q"], check=True)
-        subprocess.run(git + ["add", *PLANTED, "lib/blob.bin", BIG], check=True)
+        repo = plant(Path(tmp))
         rows, skipped = scan(repo, symbols, ignore_case=False)
         got = {(r["file"], r["line"], r["symbol"], r["access"], r["kind"]) for r in rows}
         text = render(rows, skipped, symbols, repo)
     problems = [f"missing row {row}" for row in sorted(EXPECT - got)]
     problems += [f"unexpected row {row}" for row in sorted(got - EXPECT)]
-    if skipped != [BIG] or f"`{BIG}`" not in text:
-        problems.append(f"oversized file not reported as skipped (skipped={skipped})")
+    if "OUTSIDE" in text:
+        problems.append("content from outside the repo reached the map")
+    if set(skipped) != EXPECT_SKIPPED:
+        problems.append(f"skipped entries {sorted(set(skipped))} != {sorted(EXPECT_SKIPPED)}")
+    for path in (BIG, LINK_OUT, LINK_BROKEN):
+        if f"`{path}`" not in text:
+            problems.append(f"skipped entry {path} not listed under the table")
     if not text.startswith("FAILURE-PATH INVENTORY\n") or "| Decision |" not in text:
         problems.append("output is not a FAILURE-PATH INVENTORY section with a Decision column")
     for line in problems:
         print(f"SELF-TEST FAIL: {line}")
     if problems:
         return 1
-    print(f"SELF-TEST PASS: {len(EXPECT)} planted rows found, oversized file reported, "
-          "untracked, binary and near-miss excluded")
+    print(f"SELF-TEST PASS: {len(EXPECT)} planted rows found; oversized, symlinked and binary "
+          "entries listed; untracked and near-miss excluded")
     return 0
 
 
@@ -224,7 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         sys.stdout.write(text)
     if skipped:
-        print(f"touch_map: {len(skipped)} tracked files not scanned; they are listed under "
+        print(f"touch_map: {len(skipped)} tracked entries not scanned; they are listed under "
               "the table, check them by hand.", file=sys.stderr)
     if not rows:
         print("touch_map: NO ROWS. An empty map is not evidence; check the spelling and "

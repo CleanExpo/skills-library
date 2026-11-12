@@ -38,8 +38,9 @@ class SelfTest(unittest.TestCase):
 
     def test_disk_walk_instead_of_git_fails(self):
         tm = load()
-        tm.tracked_files = lambda repo: [
-            str(p.relative_to(repo)) for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts]
+        tm.tracked_entries = lambda repo: [
+            ("100644", str(p.relative_to(repo))) for p in repo.rglob("*")
+            if p.is_file() and ".git" not in p.parts]
         self.assertNotEqual(quiet(tm.self_test), 0)
 
     def test_missing_word_boundary_fails(self):
@@ -59,8 +60,27 @@ class SelfTest(unittest.TestCase):
 
     def test_skipping_prompts_fails(self):
         tm = load()
-        real = tm.tracked_files
-        tm.tracked_files = lambda repo: [p for p in real(repo) if not p.endswith(".md")]
+        real = tm.tracked_entries
+        tm.tracked_entries = lambda repo: [e for e in real(repo) if not e[1].endswith(".md")]
+        self.assertNotEqual(quiet(tm.self_test), 0)
+
+    def test_following_symlinks_fails(self):
+        tm = load()
+
+        def follows(repo, mode, rel):
+            path = repo / rel
+            if not path.is_file():
+                return None, "missing"
+            data = path.read_bytes()
+            return (None, "binary") if b"\0" in data[:8192] else (data, "")
+
+        tm.read_tracked = follows
+        self.assertNotEqual(quiet(tm.self_test), 0)
+
+    def test_dropping_symlinks_silently_fails(self):
+        tm = load()
+        real = tm.tracked_entries
+        tm.tracked_entries = lambda repo: [e for e in real(repo) if e[0] != "120000"]
         self.assertNotEqual(quiet(tm.self_test), 0)
 
     def test_silent_skip_of_large_file_fails(self):
@@ -97,6 +117,23 @@ class Cli(unittest.TestCase):
         for label in ("- Exits:", "- Races:", "- Readers and writers:", "| Decision |"):
             self.assertIn(label, table)
         self.assertIn("`a.py` | 1 | `widget` | read?", table)
+
+    def test_tracked_symlink_to_outside_file_is_not_read(self):
+        """Codex P1 on 183c36f4: a tracked symlink printed an outside file's content."""
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, outside = Path(tmp, "repo"), Path(tmp, "outside.txt")
+            repo.mkdir()
+            outside.write_text("PRIVATE_SAMPLE_MARKER = example\n")
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+            Path(repo, "a.py").write_text("x = 1\n")
+            os.symlink(outside, repo / "tracked-link.txt")
+            subprocess.run(["git", "-C", str(repo), "add", "a.py", "tracked-link.txt"], check=True)
+            run = subprocess.run(
+                ["python3", str(SCRIPT), "--repo", str(repo), "PRIVATE_SAMPLE_MARKER"],
+                capture_output=True, text=True)
+        self.assertEqual(run.returncode, 2, run.stdout)
+        self.assertNotIn("example", run.stdout)
+        self.assertIn("symlink, not followed; check by hand): `tracked-link.txt`", run.stdout)
 
 
 REPO = Path(__file__).resolve().parents[3]

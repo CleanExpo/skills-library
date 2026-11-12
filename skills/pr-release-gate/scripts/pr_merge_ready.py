@@ -46,19 +46,31 @@ def fetch(repo, pr):
     p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
     if not p:
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
-    sha = p["headRefOid"]
-    runs = gh(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"])
+    runs, statuses, _ = read_checks(repo, p["headRefOid"])
+    return p, runs, statuses
+
+
+def read_checks(repo, sha, call=None):
+    """Read every check run, commit status and workflow run on one exact SHA.
+
+    The one place a head's checks are read (pr_merge_ready and ci_wait both call it).
+    `call` runs one `gh` argument list and returns parsed JSON; default `gh`.
+    A partial page raises ReadError: an unread check is not a passed check."""
+    call = call or gh
+    runs = call(["api", f"repos/{repo}/commits/{sha}/check-runs?per_page=100"])
     if runs.get("total_count", 0) > len(runs.get("check_runs", [])):
         raise ReadError(f"more than 100 check runs on {sha[:8]}; not all were read")
-    status = gh(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
-    wf = gh(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
+    status = call(["api", f"repos/{repo}/commits/{sha}/status?per_page=100"])
+    if status.get("total_count", 0) > len(status.get("statuses", [])):
+        raise ReadError(f"more than 100 commit statuses on {sha[:8]}; not all were read")
+    wf = call(["api", f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100"])
     if wf.get("total_count", 0) > len(wf.get("workflow_runs", [])):
         raise ReadError(f"more than 100 workflow runs on {sha[:8]}; not all were read")
     by_suite = {w["check_suite_id"]: {"id": w["workflow_id"], "created_at": w["created_at"]}
                 for w in wf["workflow_runs"]}
     for r in runs["check_runs"]:
         r["workflow"] = by_suite.get((r.get("check_suite") or {}).get("id"))
-    return p, runs["check_runs"], status.get("statuses", [])
+    return runs["check_runs"], status.get("statuses", []), wf["workflow_runs"]
 
 
 def superseded(r, runs):
@@ -75,16 +87,11 @@ def superseded(r, runs):
                for o in runs)
 
 
-def evaluate(p, runs, statuses, want_head=None):
-    """Return (hard, pending): two lists of blocker strings. READY when both are empty."""
+def check_blockers(runs, statuses):
+    """Return (hard, pending) for a head's check runs and commit statuses alone.
+
+    The one rule for which check counts as green (pr_merge_ready and ci_wait both call it)."""
     hard, pending = [], []
-    sha = p["headRefOid"]
-    if p["state"] != "OPEN":
-        hard.append(f"PR state is {p['state']}")
-    if p["isDraft"]:
-        hard.append("PR is a draft")
-    if want_head and sha != want_head:
-        hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
     for r in runs:
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
@@ -95,6 +102,22 @@ def evaluate(p, runs, statuses, want_head=None):
             pending.append(f"status pending: {s['context']}")
         elif s["state"] != "success":
             hard.append(f"status {s['state']}: {s['context']}")
+    return hard, pending
+
+
+def evaluate(p, runs, statuses, want_head=None):
+    """Return (hard, pending): two lists of blocker strings. READY when both are empty."""
+    hard, pending = [], []
+    sha = p["headRefOid"]
+    if p["state"] != "OPEN":
+        hard.append(f"PR state is {p['state']}")
+    if p["isDraft"]:
+        hard.append("PR is a draft")
+    if want_head and sha != want_head:
+        hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
+    check_hard, check_pending = check_blockers(runs, statuses)
+    hard += check_hard
+    pending += check_pending
     rabbit_reviews = any("coderabbit" in ((n.get("author") or {}).get("login") or "")
                          for n in p["reviews"]["nodes"])
     rabbit_status = [s for s in statuses if s["context"] == "CodeRabbit"]

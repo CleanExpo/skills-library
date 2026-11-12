@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Wait for GitHub CI on one exact SHA without spending the account's shared API allowance.
+
+  python3 ci_wait.py --repo owner/repo --sha <40-hex> [--interval 300] [--timeout 3600]
+
+Use this instead of `gh run watch` (which reads every few seconds) or a hand-made poll loop.
+Every session on the account shares one GitHub REST allowance (5000 an hour for core). On
+12/11/2026 several sessions watching CI ran it to zero; each `gh run watch` then exited 1
+with "API rate limit exceeded (HTTP 403)" while the run itself was only queued, so an exit
+code read alone reported a red check that never ran.
+
+What it does, in order, on every read:
+  1. Reads the remaining allowance (`gh api rate_limit`, which itself costs nothing). Below
+     RESERVE it sleeps to the reset instead of calling; a reset past --timeout is UNKNOWN.
+  2. Reads every check run, commit status and workflow run on the SHA through
+     pr_merge_ready.read_checks, and judges them through pr_merge_ready.check_blockers, so
+     "which check counts as green" has one owner.
+  3. Waits --interval seconds, never less than FLOOR (a shorter request is raised to it).
+
+Verdicts (one line on stdout, reasons indented under it):
+  CI_WAIT_GREEN    exit 0  at least one check run, every check run, status and workflow run finished green
+  CI_WAIT_FAILED   exit 1  a check run or status finished unsuccessfully
+  CI_WAIT_UNKNOWN  exit 3  a rate-limit refusal (HTTP 403/429), any other failed or partial read,
+                           nothing started, or still running at --timeout. Never a failure, never
+                           a pass: read again later.
+  exit 2                   bad arguments
+The floor is per process: it cannot stop another session polling. The allowance read is
+what protects the shared limit.
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+import time
+
+from pr_merge_ready import ReadError, check_blockers, read_checks
+
+FLOOR = 300           # seconds between reads, at least
+RESERVE = 200         # leave this much of the hourly allowance for other sessions
+RESET_SLACK = 5       # seconds after GitHub's reset time before reading again
+GH_TIMEOUT = 120      # seconds for one `gh` call
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+
+
+def gh_run(args):
+    """Run `gh <args>`; return (exit code, stdout, stderr). Never raises for a gh failure."""
+    try:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8",
+                           timeout=GH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, "", f"gh did not answer: {e}"
+    return p.returncode, p.stdout, p.stderr
+
+
+def make_call(run):
+    def call(args):
+        rc, out, err = run(args)
+        if rc != 0:
+            # A rate-limit refusal (HTTP 403/429) lands here like any other failed read: gh's own
+            # message names it, and the caller reports it as UNKNOWN, never as a failed check.
+            raise ReadError(f"gh {' '.join(args[:2])} exit {rc}: {err.strip()[:300]}")
+        try:
+            return json.loads(out)
+        except ValueError:
+            raise ReadError(f"gh {' '.join(args[:2])} answered something that is not JSON")
+    return call
+
+
+def allowance(call):
+    core = call(["api", "rate_limit"])["resources"]["core"]
+    return int(core["remaining"]), int(core["reset"])
+
+
+def judge(runs, statuses, workflow_runs):
+    """Return ("GREEN" | "FAILED" | "PENDING", reasons)."""
+    hard, pending = check_blockers(runs, statuses)
+    if hard:
+        return "FAILED", hard
+    if not runs:
+        pending.append("no check runs on this SHA yet")
+    pending += [f"workflow run {w.get('status')}: workflow {w.get('workflow_id')}"
+                for w in workflow_runs if w.get("status") != "completed"]
+    return ("PENDING", pending) if pending else ("GREEN", [])
+
+
+def wait(repo, sha, interval, timeout, run, sleep, now):
+    """Return (verdict, reasons, counts); verdict is GREEN, FAILED or UNKNOWN."""
+    call = make_call(run)
+    deadline = now() + timeout
+    while True:
+        try:
+            remaining, reset = allowance(call)
+        except (ReadError, KeyError, TypeError, ValueError) as e:
+            return "UNKNOWN", [f"could not read the remaining allowance: {e}"], None
+        if remaining < RESERVE:
+            resume = reset + RESET_SLACK
+            if resume > deadline:
+                return "UNKNOWN", [f"API allowance {remaining} left, resets at epoch {reset}, after the "
+                                   f"{timeout}s timeout"], None
+            sleep(max(resume - now(), 0))
+            continue
+        try:
+            runs, statuses, workflow_runs = read_checks(repo, sha, call)
+        except (ReadError, KeyError, TypeError) as e:
+            return "UNKNOWN", [f"could not read the checks: {e}"], None
+        verdict, reasons = judge(runs, statuses, workflow_runs)
+        counts = (len(runs), len(statuses), len(workflow_runs))
+        if verdict != "PENDING":
+            return verdict, reasons, counts
+        if now() + interval > deadline:
+            return "UNKNOWN", [f"still pending at the {timeout}s timeout"] + reasons, counts
+        sleep(interval)
+
+
+def main(argv=None, run=gh_run, sleep=time.sleep, now=time.time):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--repo", required=True, help="owner/repo")
+    ap.add_argument("--sha", required=True, help="the exact 40-character commit SHA")
+    ap.add_argument("--interval", type=int, default=FLOOR, help=f"seconds between reads (at least {FLOOR})")
+    ap.add_argument("--timeout", type=int, default=3600, help="seconds before giving up as UNKNOWN")
+    a = ap.parse_args(argv)
+    if not REPO_RE.fullmatch(a.repo):
+        ap.error("--repo must be owner/repo")
+    if not SHA_RE.fullmatch(a.sha):
+        ap.error("--sha must be the full 40-character lowercase commit SHA")
+    if a.timeout < 0:
+        ap.error("--timeout must not be negative")
+    interval = a.interval
+    if interval < FLOOR:
+        print(f"note: --interval {interval}s raised to the {FLOOR}s floor")
+        interval = FLOOR
+    verdict, reasons, counts = wait(a.repo, a.sha, interval, a.timeout, run, sleep, now)
+    tail = f" checks={counts[0]} statuses={counts[1]} workflow_runs={counts[2]}" if counts else ""
+    print(f"CI_WAIT_{verdict} {a.repo} sha={a.sha[:12]}{tail}")
+    for r in reasons:
+        print(f"  - {r}")
+    return {"GREEN": 0, "FAILED": 1}.get(verdict, 3)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

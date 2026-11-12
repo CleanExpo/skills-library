@@ -1,0 +1,245 @@
+"""ci_wait.py: wait on GitHub CI for one exact SHA without spending the shared API allowance.
+
+Every test drives main() through a fake `gh` at the subprocess boundary (rc, stdout, stderr)
+and a fake clock, so the 403 test sees the same refusal text the real CLI printed on
+12/11/2026 and asserts on the exit code and the printed line, never on an internal exception.
+"""
+import io
+import json
+import pathlib
+import sys
+import unittest
+from contextlib import redirect_stdout
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
+import ci_wait  # noqa: E402
+import pr_merge_ready  # noqa: E402
+
+REPO = "owner/repo"
+SHA = "f" * 40
+T0 = 1_000_000
+# The text `gh` printed when the account's core allowance ran out (user ID replaced).
+REFUSAL_403 = ("gh: API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, "
+               "please include the request ID EB7D:0000:0000000:0000000:00000000 and timestamp "
+               "2026-11-12 10:10:09 UTC. (HTTP 403)")
+REFUSAL_429 = "gh: You have exceeded a secondary rate limit. Please wait a few minutes. (HTTP 429)"
+
+GREEN_RUN = {"name": "Build", "status": "completed", "conclusion": "success", "check_suite": {"id": 1}}
+RUNNING_RUN = {"name": "Build", "status": "in_progress", "conclusion": None, "check_suite": {"id": 1}}
+FAILED_RUN = {"name": "Build", "status": "completed", "conclusion": "failure", "check_suite": {"id": 1}}
+WF_DONE = {"check_suite_id": 1, "workflow_id": 10, "created_at": "2026-11-12T10:00:00Z", "status": "completed"}
+WF_QUEUED = {"check_suite_id": 2, "workflow_id": 11, "created_at": "2026-11-12T10:00:01Z", "status": "queued"}
+
+
+def ok(obj):
+    return (0, json.dumps(obj), "")
+
+
+def allowance(remaining=4000, reset=T0 + 3600):
+    return ok({"resources": {"core": {"limit": 5000, "remaining": remaining, "reset": reset}}})
+
+
+def checks(runs):
+    return ok({"total_count": len(runs), "check_runs": runs})
+
+
+def statuses(items=()):
+    return ok({"state": "success", "total_count": len(items), "statuses": list(items)})
+
+
+def workflows(items=(WF_DONE,)):
+    return ok({"total_count": len(items), "workflow_runs": list(items)})
+
+
+class FakeGh:
+    """Answers each `gh api <endpoint>` from a per-endpoint queue; the last answer repeats."""
+
+    def __init__(self, **queues):
+        self.queues = {k: list(v) for k, v in queues.items()}
+        self.calls = []
+        self.sleeps = []
+        self.clock = T0
+
+    def kind(self, args):
+        path = args[1] if len(args) > 1 else ""
+        for key, frag in (("rate", "rate_limit"), ("checks", "/check-runs"), ("status", "/status"),
+                          ("workflows", "/actions/runs")):
+            if frag in path:
+                return key
+        raise AssertionError("unexpected gh call: %r" % (args,))
+
+    def run(self, args):
+        assert args[0] == "api", args
+        k = self.kind(args)
+        self.calls.append(k)
+        q = self.queues[k]
+        return q.pop(0) if len(q) > 1 else q[0]
+
+    def sleep(self, s):
+        if len(self.sleeps) >= 50:  # a waiter that never stops fails here instead of hanging the suite
+            raise AssertionError("runaway wait loop: 50 sleeps")
+        self.sleeps.append(s)
+        self.clock += s
+
+    def now(self):
+        return self.clock
+
+
+def go(fake, *extra):
+    argv = ["--repo", REPO, "--sha", SHA, *extra]
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = ci_wait.main(argv, run=fake.run, sleep=fake.sleep, now=fake.now)
+    return code, out.getvalue()
+
+
+def green_fake(**over):
+    q = dict(rate=[allowance()], checks=[checks([GREEN_RUN])], status=[statuses()], workflows=[workflows()])
+    q.update(over)
+    return FakeGh(**q)
+
+
+class RateLimitIsUnknown(unittest.TestCase):
+    def test_403_rate_limit_is_unknown_never_failed_or_green(self):
+        fake = green_fake(checks=[(1, "", REFUSAL_403)])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        self.assertIn("rate limit", out.lower())
+        self.assertNotIn("CI_WAIT_FAILED", out)
+        self.assertNotIn("CI_WAIT_GREEN", out)
+
+    def test_429_secondary_limit_is_unknown(self):
+        fake = green_fake(status=[(1, "", REFUSAL_429)])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_403_on_the_allowance_read_itself_is_unknown(self):
+        fake = green_fake(rate=[(1, "", REFUSAL_403)])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("checks", fake.calls)
+
+    def test_any_other_read_failure_is_unknown(self):
+        fake = green_fake(workflows=[(1, "", "gh: Not Found (HTTP 404)")])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+
+    def test_unparseable_answer_is_unknown(self):
+        fake = green_fake(checks=[(0, "<html>", "")])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+
+
+class Floor(unittest.TestCase):
+    def test_interval_below_the_floor_is_raised_to_it(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        code, out = go(fake, "--interval", "30")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [ci_wait.FLOOR, ci_wait.FLOOR])
+        self.assertIn("raised", out)
+
+    def test_floor_is_at_least_five_minutes(self):
+        self.assertGreaterEqual(ci_wait.FLOOR, 300)
+
+    def test_interval_above_the_floor_is_kept(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        code, out = go(fake, "--interval", "600")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [600])
+
+
+class Allowance(unittest.TestCase):
+    def test_allowance_is_read_before_every_check_read(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        go(fake)
+        reads = [c for c in fake.calls if c in ("rate", "checks")]
+        self.assertEqual(reads, ["rate", "checks", "rate", "checks"])
+
+    def test_spent_allowance_waits_for_the_reset_instead_of_calling(self):
+        fake = green_fake(rate=[allowance(remaining=0, reset=T0 + 600), allowance()])
+        code, out = go(fake)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.calls[:2], ["rate", "rate"])
+        self.assertGreaterEqual(fake.sleeps[0], 600)
+
+    def test_reset_after_the_deadline_is_unknown_without_sleeping_past_it(self):
+        fake = green_fake(rate=[allowance(remaining=0, reset=T0 + 7200)])
+        code, out = go(fake, "--timeout", "3600")
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("checks", fake.calls)
+        self.assertEqual(fake.sleeps, [])
+
+
+class Verdicts(unittest.TestCase):
+    def test_all_finished_green_is_green(self):
+        code, out = go(green_fake())
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("CI_WAIT_GREEN"), out)
+        self.assertIn(SHA[:12], out)
+
+    def test_a_failed_check_is_failed_at_once(self):
+        fake = green_fake(checks=[checks([GREEN_RUN, dict(FAILED_RUN, name="Lint")])])
+        code, out = go(fake)
+        self.assertEqual(code, 1, out)
+        self.assertTrue(out.startswith("CI_WAIT_FAILED"), out)
+        self.assertIn("Lint", out)
+        self.assertEqual(fake.sleeps, [])
+
+    def test_a_failed_commit_status_is_failed(self):
+        fake = green_fake(status=[statuses([{"context": "nexus/release-receipt", "state": "failure"}])])
+        code, out = go(fake)
+        self.assertEqual(code, 1, out)
+
+    def test_green_check_with_a_queued_workflow_keeps_waiting(self):
+        fake = green_fake(workflows=[workflows([WF_DONE, WF_QUEUED]), workflows([WF_DONE])])
+        code, out = go(fake)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [ci_wait.FLOOR])
+
+    def test_no_check_runs_until_the_timeout_is_unknown(self):
+        fake = green_fake(checks=[checks([])], workflows=[workflows([])])
+        code, out = go(fake, "--timeout", "900")
+        self.assertEqual(code, 3, out)
+        self.assertIn("no check runs", out)
+
+    def test_still_running_at_the_timeout_is_unknown(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN])])
+        code, out = go(fake, "--timeout", "900")
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        self.assertLessEqual(sum(fake.sleeps), 900)
+
+    def test_partial_check_run_page_is_unknown(self):
+        fake = green_fake(checks=[ok({"total_count": 150, "check_runs": [GREEN_RUN]})])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+
+    def test_partial_status_page_is_unknown(self):
+        fake = green_fake(status=[ok({"state": "success", "total_count": 150, "statuses": []})])
+        code, out = go(fake)
+        self.assertEqual(code, 3, out)
+
+
+class Usage(unittest.TestCase):
+    def test_short_sha_is_refused(self):
+        with self.assertRaises(SystemExit) as e, redirect_stdout(io.StringIO()):
+            ci_wait.main(["--repo", REPO, "--sha", "abc123"], run=None, sleep=None, now=None)
+        self.assertEqual(e.exception.code, 2)
+
+    def test_repo_without_owner_is_refused(self):
+        with self.assertRaises(SystemExit) as e, redirect_stdout(io.StringIO()):
+            ci_wait.main(["--repo", "repo", "--sha", SHA], run=None, sleep=None, now=None)
+        self.assertEqual(e.exception.code, 2)
+
+
+class OneOwner(unittest.TestCase):
+    def test_check_rules_come_from_pr_merge_ready(self):
+        self.assertIs(ci_wait.check_blockers, pr_merge_ready.check_blockers)
+        self.assertIs(ci_wait.read_checks, pr_merge_ready.read_checks)
+
+
+if __name__ == "__main__":
+    unittest.main()

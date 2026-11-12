@@ -607,10 +607,15 @@ class NarrowMergedRule(unittest.TestCase):
         with unittest.mock.patch.object(et, "repo_checkouts", lambda R: {"r": [repo]}), \
                 unittest.mock.patch.object(et, "process_cwds", lambda R: []), \
                 unittest.mock.patch.object(et, "merged_pr_at_head", fake_lookup), \
+                unittest.mock.patch.object(et, "trash_dir_for", lambda p, home: str(self.tmp / "Trash"), create=True), \
                 unittest.mock.patch.object(et, "git", git):
             et.worktrees_step(R, "")
         self.repo = repo
         return R.report["worktrees"], wt, head, asked
+
+    def trash_entries(self):
+        d = self.tmp / "Trash" / "estate-tidy"
+        return sorted(d.iterdir()) if d.is_dir() else []
 
     def registered(self, wt):
         out = subprocess.run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain"],
@@ -637,37 +642,67 @@ class NarrowMergedRule(unittest.TestCase):
         self.assertTrue(self.registered(wt))
 
     def test_a_file_written_at_any_later_git_call_is_never_lost(self):
-        # plant through the worktree's own path at each git call after GitHub answered, the last one included
-        for n in range(1, 12):
-            seen = {"calls": 0, "planted": False}
+        # At each git call after GitHub answered, the last one included, plant a file two ways: through the
+        # worktree's own path, and through a folder handle opened before the removal began (a process
+        # already working inside follows a rename). Whatever was written must still exist somewhere.
+        for how in ("path", "handle"):
+            for n in range(1, 14):
+                seen = {"calls": 0, "planted": False, "fd": None}
 
-            def plant(w, args, n=n, seen=seen):
-                seen["calls"] += 1
-                if seen["calls"] == n:
-                    try:
-                        (w / ".env").write_text("late")
-                        seen["planted"] = True
-                    except OSError:
-                        pass  # the path is no longer reachable: nothing written, nothing to lose
-            rep, wt, _, _ = self.run_pass(True, dry=False, git_hook=plant)
-            if seen["calls"] < n:
-                break
-            if seen["planted"]:
-                self.assertTrue((wt / ".env").exists(), "file planted at git call %d was lost: %s" % (n, rep))
-                self.assertTrue(self.registered(wt), n)
+                def plant(w, args, n=n, seen=seen, how=how):
+                    seen["calls"] += 1
+                    if seen["fd"] is None:
+                        seen["fd"] = os.open(str(w), os.O_RDONLY)
+                    if seen["calls"] == n:
+                        try:
+                            if how == "path":
+                                (w / ".env").write_text("late")
+                            else:
+                                os.close(os.open(".env", os.O_WRONLY | os.O_CREAT, dir_fd=seen["fd"]))
+                            seen["planted"] = True
+                        except OSError:
+                            pass  # nothing could be written, so nothing can be lost
+                rep, wt, _, _ = self.run_pass(True, dry=False, git_hook=plant)
+                if seen["fd"] is not None:
+                    os.close(seen["fd"])
+                if seen["calls"] < n:
+                    break
+                if seen["planted"]:
+                    places = [wt / ".env"] + [e / ".env" for e in self.trash_entries()]
+                    self.assertTrue(any(p.exists() for p in places),
+                                    "file planted by %s at git call %d was lost: %s" % (how, n, rep))
 
-    def test_successful_removal_leaves_nothing_behind(self):
-        rep, wt, _, _ = self.run_pass(True, dry=False)
+    def test_removal_moves_it_to_the_trash_and_restore_brings_it_back(self):
+        rep, wt, head, _ = self.run_pass(True, dry=False)
         self.assertEqual(len(rep["removed"]), 1, rep)
         self.assertFalse(wt.exists())
-        self.assertEqual([p for p in wt.parent.iterdir() if p.name != "repo" and p.name != "origin.git"], [])
         out = subprocess.run(["git", "-C", str(self.repo), "worktree", "list", "--porcelain"],
                              capture_output=True, text=True).stdout
         self.assertEqual(out.count("worktree "), 1, "only the main checkout may stay registered: " + out)
+        entries = self.trash_entries()
+        self.assertEqual(len(entries), 1, "the worktree must be in the Trash, not deleted")
+        self.assertEqual(rep["removed"][0]["trashed_to"], str(entries[0]))
+        self.assertTrue((entries[0] / ".git.quarantined").is_file(), "its .git must be disabled (ESTATE.md)")
+        self.assertFalse((entries[0] / ".git").exists())
+        back = et.restore_trashed_worktree(str(entries[0]))
+        self.assertEqual(back, str(wt))
+        self.assertTrue(self.registered(wt))
+        now = subprocess.run(["git", "-C", str(wt), "rev-parse", "HEAD"], capture_output=True, text=True)
+        self.assertEqual(now.stdout.strip(), head, now.stderr)
+        st = subprocess.run(["git", "-C", str(wt), "status", "--porcelain"], capture_output=True, text=True)
+        self.assertEqual((st.returncode, st.stdout), (0, ""), st.stderr)
+        self.assertEqual(self.trash_entries(), [])
+
+    def test_a_kept_worktree_leaves_nothing_in_the_trash(self):
+        rep, wt, _, _ = self.run_pass(True, dry=False, during_lookup=lambda w: (w / ".env").write_text("KEY=x"))
+        self.assertEqual(rep["removed"], [])
+        self.assertEqual(self.trash_entries(), [])
 
     def test_github_host_must_be_exactly_github_com(self):
         for url in ("git@evilgithub.com:o/r.git", "https://notgithub.com/o/r", "https://evil.example/github.com/o/r",
-                    "git@github.com.evil.example:o/r.git"):
+                    "git@github.com.evil.example:o/r.git", "https://github.com＠evil.example/o/r",
+                    "git@github.com＠evil.example:o/r.git", "https://github.com@evil.example/o/r",
+                    "https://evil.example?github.com/o/r", " https://github.com/o/r/../../x/y"):
             calls = []
             with unittest.mock.patch.object(et, "git", lambda R, c, *a, **k: (0, url + "\n")), \
                     unittest.mock.patch.object(et, "run", lambda *a, **k: calls.append(a) or (0, "[]")):

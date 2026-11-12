@@ -1079,37 +1079,88 @@ def prune_worktrees(R, repo, now=None):
         release_pass_holds(R, repo)
 
 
+TRASH_SUBDIR = "estate-tidy"
+RESTORE_NOTE = ".estate-tidy-restore.json"
+
+
+def trash_dir_for(path, home):
+    """That volume's Trash, as ESTATE.md and the estate runner's trash step define it: the home disk's Trash
+    when `path` is on the home disk, else <volume>/.Trashes/<uid> (macOS) or <volume>/.Trash-<uid>/files."""
+    dev = os.stat(path).st_dev
+    if os.stat(str(home)).st_dev == dev:
+        return os.path.join(str(home), ".Trash") if sys.platform == "darwin" else \
+            os.path.join(str(home), ".local", "share", "Trash", "files")
+    mount = os.path.realpath(path)
+    while os.path.dirname(mount) != mount and os.stat(os.path.dirname(mount)).st_dev == dev:
+        mount = os.path.dirname(mount)
+    uid = str(os.getuid())
+    return os.path.join(mount, ".Trashes", uid) if sys.platform == "darwin" else \
+        os.path.join(mount, ".Trash-" + uid, "files")
+
+
 def remove_worktree_safely(R, repo, path, head):
-    """The one way the tidy removes a worktree. The facts that allowed it were read earlier (a GitHub lookup
-    can take a minute), so first move the folder aside on the same volume: nothing that writes by the old path
-    can reach it any more. Then re-read the moved copy (exact HEAD, status, ignored files) and remove it only
-    if all still hold; otherwise move it back and keep it. Returns (removed, reason it was kept)."""
-    frozen = path.rstrip("/") + ".tidy-removing"
-    if os.path.lexists(frozen):
-        return False, "cannot set it aside: %s already exists" % frozen
-    rc, o = git(R, repo, "worktree", "move", path, frozen, timeout=300)
+    """The one way the tidy removes a worktree, and it deletes nothing (ESTATE.md: nothing is rm'd; Phill
+    empties the Trash, an agent never does). The worktree is renamed into that volume's Trash, re-read there
+    (exact HEAD, status, ignored files) and moved back if anything changed since the checks; otherwise its
+    git record is moved in beside it and its .git becomes .git.quarantined, so git no longer lists it. A late
+    write, even through a handle that followed the rename, lands in the Trash copy. Restore:
+    restore_trashed_worktree(<Trash entry>). Returns (removed, Trash entry or the reason it was kept)."""
+    try:
+        parent = os.path.join(trash_dir_for(path, R.home), TRASH_SUBDIR)
+        os.makedirs(parent, exist_ok=True)
+        if os.stat(parent).st_dev != os.stat(path).st_dev:
+            return False, "the Trash folder %s is not on the worktree's volume (a move must be a rename)" % parent
+    except OSError as e:
+        return False, "no usable Trash folder on this volume: %s" % e
+    dest = os.path.join(parent, "%s-%s" % (os.path.basename(path.rstrip("/")),
+                                           dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")))
+    if os.path.lexists(dest):
+        return False, "Trash entry %s already exists" % dest
+    rc, o = git(R, repo, "worktree", "move", path, dest, timeout=300)
     if rc != 0:
-        return False, "git refused to set it aside: " + o.strip()[:150]
+        return False, "git refused to move it to the Trash: " + o.strip()[:150]
     changed = []
-    rc, h = git(R, frozen, "rev-parse", "HEAD", timeout=30)
+    rc, h = git(R, dest, "rev-parse", "HEAD", timeout=30)
     if rc != 0 or not head or h.strip() != head:
         changed.append("HEAD moved")
-    rc, st = git(R, frozen, "--no-optional-locks", "status", "--porcelain", timeout=180)
+    rc, st = git(R, dest, "--no-optional-locks", "status", "--porcelain", timeout=180)
     if rc != 0 or st.strip():
         changed.append("local changes")
-    bad = unsafe_ignored(R, frozen)
+    bad = unsafe_ignored(R, dest)
     if bad:
         changed.append("ignored files that are not rebuildable: " + ", ".join(bad[:3]))
-    why = "changed during the check: " + "; ".join(changed)
-    if not changed:
-        rc, o = git(R, repo, "worktree", "remove", frozen, timeout=300)  # no --force: git re-checks clean
-        if rc == 0:
-            return True, ""
-        why = "git refused removal: " + o.strip()[:150]
-    rc, o = git(R, repo, "worktree", "move", frozen, path, timeout=300)
-    if rc != 0:
-        R.err("worktrees", "%s was set aside at %s and could not be moved back: %s" % (path, frozen, o.strip()[:150]))
-    return False, why
+    rc, gd = git(R, dest, "rev-parse", "--absolute-git-dir", timeout=30)
+    record = gd.strip() if rc == 0 else ""
+    if not changed and not (record and os.path.isdir(record) and os.path.basename(os.path.dirname(record)) == "worktrees"):
+        changed.append("its git record could not be read")
+    if changed:
+        rc, o = git(R, repo, "worktree", "move", dest, path, timeout=300)
+        if rc != 0:
+            R.err("worktrees", "%s was moved to the Trash at %s and could not be moved back: %s"
+                  % (path, dest, o.strip()[:150]))
+        return False, "changed during the check: " + "; ".join(changed)
+    try:
+        with open(os.path.join(dest, RESTORE_NOTE), "w") as f:
+            json.dump({"path": path, "repo": str(repo), "record": record, "head": head}, f)
+        shutil.move(record, os.path.join(dest, ".git-worktree-record"))
+        os.rename(os.path.join(dest, ".git"), os.path.join(dest, ".git.quarantined"))
+    except OSError as e:
+        R.err("worktrees", "%s is in the Trash at %s but was not fully quarantined: %s" % (path, dest, e))
+    return True, dest
+
+
+def restore_trashed_worktree(entry):
+    """Put a worktree the tidy moved to the Trash back where it was, registered and working again."""
+    with open(os.path.join(entry, RESTORE_NOTE)) as f:
+        note = json.load(f)
+    if os.path.lexists(note["path"]) or os.path.lexists(note["record"]):
+        raise FileExistsError("%s or its git record is back in use; restore by hand" % note["path"])
+    shutil.move(os.path.join(entry, ".git-worktree-record"), note["record"])
+    os.rename(os.path.join(entry, ".git.quarantined"), os.path.join(entry, ".git"))
+    os.remove(os.path.join(entry, RESTORE_NOTE))
+    os.rename(entry, note["path"])
+    subprocess.run(["git", "-C", note["repo"], "worktree", "repair", note["path"]], check=True, capture_output=True)
+    return note["path"]
 
 
 def worktrees_step(R, ledger_text):
@@ -1165,11 +1216,12 @@ def worktrees_step(R, ledger_text):
                 remove, reason = decide_worktree(facts)
                 entry = {"repo": str(repo), "path": path, "branch": branch, "reason": reason}
                 if remove and not R.dry:
-                    removed, why = remove_worktree_safely(R, repo, path, head)
+                    removed, where = remove_worktree_safely(R, repo, path, head)
                     if not removed:
-                        entry["reason"] = why
+                        entry["reason"] = where
                         R.report["worktrees"]["kept"].append(entry)
                         continue
+                    entry["trashed_to"] = where
                 (R.report["worktrees"]["removed"] if remove else R.report["worktrees"]["kept"]).append(
                     dict(entry, would=R.dry) if remove else entry)
             prune_worktrees(R, repo)

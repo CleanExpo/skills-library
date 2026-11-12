@@ -124,6 +124,11 @@ GH_PR_RELEASE = re.compile(
 )
 NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "close", "reopen", "review", "edit", "lock", "unlock"}
 RELEASE_ACTIONS = {"create", "ready", "merge"}
+# `gh pr update-branch` makes GitHub merge main into the PR branch. It publishes no local
+# code, but it moves the PR head off the receipted commit, so it is gated rather than
+# allowed: the receipted head must be the PR head, and `resign-after-update` decides whether
+# the receipt may follow the merge commit (12/11/2026, RestoreAssist#2543 stranded BEHIND).
+UPDATE_ACTIONS = {"update-branch"}
 # --- branch-deletion exemption -------------------------------------------------------------
 # Refs a delete must never be waved through for, even with an explicit `--delete`. Deleting a
 # trunk is not cleanup, and `HEAD` resolves to whatever is checked out.
@@ -1368,7 +1373,7 @@ def release_targets(command: str, default: str | None = None) -> list[str | None
     if any(token in {"cd", "pushd", "popd"} or token.startswith("(") for token in tokens):
         return []
     action = gh_pr_action(tokens)
-    if action in RELEASE_ACTIONS:
+    if action in RELEASE_ACTIONS | UPDATE_ACTIONS:
         return [current]
     if "git" in tokens and "push" in tokens:
         try:
@@ -2487,6 +2492,12 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         raise ValueError("invalid receipt schema or repository")
     if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
         raise ValueError("receipt is stale for current HEAD or origin/main")
+    # A receipt carried across GitHub's update-branch merge (resign-after-update) holds the
+    # review and mirror of the head that was actually reviewed; the carry is re-derived here,
+    # never trusted from the file alone.
+    review_base, review_head = base, head
+    if "carried" in receipt:
+        review_base, review_head = check_carried(root, base, head, receipt["carried"])
     parse_time(receipt.get("issued_at"), "receipt")
     review_path = Path(str(receipt.get("review_report_path", "")))
     if not review_path.is_absolute() or not review_path.exists():
@@ -2494,8 +2505,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     actual_hash = hashlib.sha256(review_path.read_bytes()).hexdigest()
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
-    load_review(review_path, receipt["primary_agent"], base, head, root)
-    check_ci_mirror(receipt, head)
+    load_review(review_path, receipt["primary_agent"], review_base, review_head, root)
+    check_ci_mirror(receipt, review_head)
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
@@ -2577,7 +2588,8 @@ def _hook() -> int:
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
     gh_actions = literal_gh_pr_actions(visible)
     if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
-        not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
+        not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS | UPDATE_ACTIONS
+                              for action in gh_actions)
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2
@@ -2587,6 +2599,9 @@ def _hook() -> int:
     if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
+    if any(action in UPDATE_ACTIONS for action in gh_actions):
+        return update_branch_hook(command, typed_command, release_view, gh_actions,
+                                  tool_input, payload)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     # A data heredoc's body (see _data_heredoc) is text written to a file. A note that
     # says "git push" is not a push (grill 18). Everything after this still reads `command`.
@@ -2639,6 +2654,218 @@ def _hook() -> int:
                 raise ValueError("ready refused until every GitHub check on this head is green: "
                                  + "; ".join(problems[:8]))
         return status
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+
+
+SHA40 = re.compile(r"[0-9a-f]{40}")
+
+
+def pr_head_oid(selector: str, cwd: Path) -> str:
+    """The PR's head commit as GitHub reports it, for this repository's PR `selector`."""
+    proc = subprocess.run(["gh", "pr", "view", *([selector] if selector else []),
+                           "--json", "headRefOid", "--jq", ".headRefOid"],
+                          cwd=cwd, capture_output=True, text=True)
+    value = proc.stdout.strip()
+    if proc.returncode or not SHA40.fullmatch(value):
+        raise ValueError(f"could not read the PR head from GitHub: {proc.stderr.strip()[:200]}")
+    return value
+
+
+def update_branch_hook(command: str, typed_command: str, release_view: str,
+                       gh_actions: list, tool_input: dict, payload: dict) -> int:
+    """`gh pr update-branch`: allowed only for a receipted head that IS the PR head.
+
+    GitHub then merges main into the PR branch, which moves the head off the receipt.
+    `resign-after-update` decides whether the receipt may follow (unchanged PR diff, green
+    checks) or a fresh review is needed. Merge mode only: `--rebase` rewrites the commits
+    that were reviewed, so there is no reviewed head left for a receipt to follow."""
+    try:
+        segments = shell_segments(command)
+        if len(segments) != 1 or len(gh_actions) != 1 or is_push_invocation(release_view):
+            raise ValueError("update-branch must be one plain command, not chained with anything else")
+        tokens = segments[0]
+        tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
+        if any(t == "--rebase" or t.startswith("--rebase=") for t in tokens):
+            raise ValueError("update-branch --rebase rewrites the reviewed commits; only GitHub's "
+                             "merge of main can carry a receipt (drop --rebase)")
+        if (GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
+                or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")):
+            raise ValueError("run gh PR actions from the target repo, not --repo")
+        after = tokens[tokens.index("update-branch") + 1:]
+        selector = next((t for t in after if not t.startswith("-")), "")
+        if selector and not selector.isdigit():
+            raise ValueError("name the PR by its number (or none, for this branch's PR)")
+        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        targets = release_targets(command, str(default_cwd))
+        if len(targets) != 1 or not targets[0]:
+            raise ValueError("update-branch must target exactly one repository context")
+        target = Path(str(targets[0])).expanduser()
+        os.chdir(target)
+        validated: dict = {}
+        verify_receipt(target, rerun_tests=False, validated=validated)
+        if "receipt" not in validated:
+            return 0  # a declared-exempt repository: verify_receipt announced it
+        head = validated["receipt"]["head_sha"]
+        pr_head = pr_head_oid(selector, target)
+        if pr_head != head:
+            raise ValueError(f"PR head {pr_head[:12]} is not the receipted head {head[:12]}; "
+                             "only a receipted PR head may be brought up to date")
+        sys.stderr.write(
+            f"PR release gate: update-branch allowed for receipted head {head[:12]}. Once GitHub's "
+            f"checks on the new merge commit finish green, run: python3 {Path(__file__).resolve()} "
+            f"resign-after-update --repo-path {shlex.quote(str(Path(target).resolve()))}\n")
+        return 0
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+
+
+def content_patch_id(root: Path, base: str, head: str) -> str:
+    """git patch-id of the diff base..head: the PR's own change, without its line numbers.
+
+    --verbatim, never --stable alone: the default patch-id drops whitespace, so a changed
+    indent (a changed program, in Python) would read as the same patch. Every diff option
+    that config could change is pinned, so two machines compute the same id."""
+    diff = subprocess.run(
+        ["git", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+         "--no-textconv", "--no-color", "--no-relative", "--diff-algorithm=myers", "-U3",
+         f"-O{os.devnull}", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--"],
+        cwd=root, capture_output=True)
+    if diff.returncode:
+        raise ValueError(f"could not diff {base[:12]}..{head[:12]}: {diff.stderr.decode(errors='replace')[:200]}")
+    if not diff.stdout.strip():
+        raise ValueError(f"{base[:12]}..{head[:12]} has no diff; nothing was reviewed to carry")
+    proc = subprocess.run(["git", "patch-id", "--verbatim"], input=diff.stdout,
+                          cwd=root, capture_output=True)
+    lines = proc.stdout.decode(errors="replace").splitlines()
+    value = lines[0].split()[0] if len(lines) == 1 and lines[0].split() else ""
+    if proc.returncode or not SHA40.fullmatch(value):
+        raise ValueError(f"git patch-id gave no single id for {base[:12]}..{head[:12]}")
+    return value
+
+
+def check_carried(root: Path, base: str, head: str, carried: object) -> tuple[str, str]:
+    """Re-derive a carry: return the (base, head) whose review and mirror stand for `head`."""
+    if not isinstance(carried, dict):
+        raise ValueError("carried receipt: malformed carry record")
+    reviewed_head, reviewed_base, patch_id = (
+        carried.get("reviewed_head"), carried.get("reviewed_base"), carried.get("patch_id"))
+    if not all(isinstance(v, str) and SHA40.fullmatch(v) for v in (reviewed_head, reviewed_base, patch_id)):
+        raise ValueError("carried receipt: malformed carry record")
+    if reviewed_head == head or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", reviewed_head, head], cwd=root).returncode:
+        raise ValueError("carried receipt: the reviewed head is not an ancestor of this head")
+    if content_patch_id(root, reviewed_base, reviewed_head) != patch_id:
+        raise ValueError("carried receipt: the recorded patch-id is not the reviewed diff's")
+    if content_patch_id(root, base, head) != patch_id:
+        raise ValueError("carried receipt: this head's diff against main is not the reviewed "
+                         "diff; a fresh independent review is required")
+    return reviewed_base, reviewed_head
+
+
+def remote_branch_head(root: Path, repo: str, branch: str) -> str:
+    remote = _publication_api(f"repos/{repo}/branches/{quote(branch, safe='')}", root)
+    sha = remote.get("commit", {}).get("sha") if isinstance(remote, dict) else None
+    if not isinstance(sha, str) or not SHA40.fullmatch(sha):
+        raise ValueError(f"could not read {repo} branch {branch} from GitHub")
+    return sha
+
+
+def write_receipt(root: Path, receipt: dict) -> Path:
+    """Sign and write atomically: a reader never sees half a receipt."""
+    receipt["signature"] = sign(receipt)
+    target = receipt_path(root)
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_text(json.dumps(receipt, indent=2) + "\n")
+    temp.chmod(0o600)
+    os.replace(temp, target)
+    return target
+
+
+def resign_after_update(args) -> int:
+    """Carry a receipt across GitHub's update-branch merge, or refuse and say why.
+
+    Carries only when ALL hold: the local HEAD holds a valid receipt; GitHub's branch head is
+    a two-parent merge whose first parent is that head and whose second is on main; the PR's
+    diff against main is byte-identical to the reviewed diff (patch-id --verbatim); and every
+    GitHub check on the new head is finished and green. Then the local branch fast-forwards to
+    the merge, the receipt is re-signed for it, the ledger records the carry, and the receipt
+    status is published where policy requires it. Otherwise nothing local changes."""
+    root = Path(args.repo_path).expanduser().resolve()
+    try:
+        publication_environment()
+        if declares_exemption(root):
+            raise ValueError("this repository declares itself exempt; there is no receipt to carry")
+        os.chdir(root)
+        validated: dict = {}
+        verify_receipt(root, rerun_tests=False, validated=validated)
+        old = validated.get("receipt")
+        if not old:
+            raise ValueError("no authenticated receipt to carry")
+        root, old_head, old_base = repo_state(root)
+        if old.get("head_sha") != old_head:
+            raise ValueError("the receipt is not for the local HEAD")
+        repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+        branch = origin_upstream_branch(root, run_git("symbolic-ref", "--short", "HEAD", cwd=root))
+        run_git("check-ref-format", "--branch", branch, cwd=root)
+        new_head = remote_branch_head(root, repo, branch)
+        if new_head == old_head:
+            raise ValueError(f"{repo} branch {branch} has not been updated; it is still the "
+                             "receipted head, so there is nothing to re-sign")
+        run_git("fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
+                f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=root)
+        if run_git("rev-parse", f"refs/remotes/origin/{branch}", cwd=root) != new_head:
+            raise ValueError(f"{branch} moved while re-signing; run it again")
+        parents = run_git("rev-list", "--parents", "-n", "1", new_head, cwd=root).split()[1:]
+        if len(parents) != 2 or parents[0] != old_head or subprocess.run(
+                ["git", "merge-base", "--is-ancestor", parents[1], "refs/remotes/origin/main"],
+                cwd=root).returncode:
+            raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "
+                             f"head {old_head[:12]}; a fresh independent review is required")
+        new_base = run_git("merge-base", new_head, "refs/remotes/origin/main", cwd=root)
+        carried = old.get("carried") or {}
+        reviewed_head = carried.get("reviewed_head", old_head)
+        reviewed_base = carried.get("reviewed_base", old_base)
+        patch_id = content_patch_id(root, reviewed_base, reviewed_head)
+        new_patch_id = content_patch_id(root, new_base, new_head)
+        if new_patch_id != patch_id:
+            raise ValueError(f"the merge changed the PR's own diff against main (patch-id "
+                             f"{patch_id[:12]} -> {new_patch_id[:12]}); a fresh independent "
+                             "review and `issue` are required for the new head")
+        problems = head_github_problems(new_head, str(root), api=_gh_api)
+        if problems:
+            raise ValueError(f"GitHub's checks on the merge commit {new_head[:12]} are not all "
+                             "green yet: " + "; ".join(problems[:8]))
+        if not clean(root):
+            raise ValueError("dirty worktree; nothing was changed")
+        run_git("merge", "--ff-only", "--quiet", new_head, cwd=root)
+        if run_git("rev-parse", "HEAD", cwd=root) != new_head:
+            raise ValueError("local branch did not fast-forward to the merge commit")
+        receipt = dict(old)
+        receipt.update(head_sha=new_head, base_sha=new_base,
+                       issued_at=datetime.now(timezone.utc).isoformat(),
+                       carried={"reviewed_head": reviewed_head, "reviewed_base": reviewed_base,
+                                "patch_id": patch_id, "previous_head": old_head})
+        target = write_receipt(root, receipt)
+        check: dict = {}
+        try:
+            verify_receipt(root, rerun_tests=False, validated=check)
+            if check.get("receipt") != {k: v for k, v in receipt.items() if k != "signature"}:
+                raise ValueError("the receipt read back is not the one written")
+            append_ledger({
+                "schema": 1, "event": "resign-after-update", "head_sha": new_head,
+                "base_sha": new_base, "root": str(root), "previous_head": old_head,
+                "reviewed_head": reviewed_head, "patch_id": patch_id,
+                "issued_at": receipt["issued_at"], "receipt_signature": receipt["signature"],
+            })
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            raise ValueError(f"carried receipt NOT issued: {exc}") from exc
+        print(f"PR_RELEASE_GATE_RESIGNED head={new_head} reviewed_head={reviewed_head} "
+              f"patch_id={patch_id}")
+        return publish_if_required(root)
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -3036,7 +3263,11 @@ def main() -> int:
     attest_parser.add_argument("--repo-path", required=True)
     publish_parser = sub.add_parser("publish")
     publish_parser.add_argument("--repo-path", required=True)
+    resign_parser = sub.add_parser("resign-after-update")
+    resign_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()
+    if args.action == "resign-after-update":
+        return resign_after_update(args)
     if args.action == "issue":
         return issue(args)
     if args.action == "verify":

@@ -1,5 +1,9 @@
 # Reviewer brief template
 
+## Contents
+- [Template — fill the {slots}, delete nothing else](#template--fill-the-slots-delete-nothing-else)
+- [Rules for the dispatching agent](#rules-for-the-dispatching-agent)
+
 The brief carries ONLY what varies per review. Everything stable lives here and in
 [`reviewer-report-schema.md`](reviewer-report-schema.md) — reference them, never restate.
 Seven hand-drifted briefs in one night (95→29 lines) cost two rounds to schema mismatch;
@@ -69,6 +73,11 @@ RUBRIC — every review, regardless of scope:
 - Cite file:line and demonstrate; do not theorise. Findings must be in the changed code
   or its direct blast radius.
 
+FAILURE-PATH INVENTORY (required; independent_review.py refuses a brief without it)
+- Exits: {every way the changed code can stop or return, each with its test}
+- Races: {every async or timing race, each with its test}
+- Readers and writers: {every other reader and writer of the affected data, each with its test}
+
 KNOWN FACTS (verified this session — do not re-derive):
 {facts: pre-existing failures with proof location, scope rulings}
 DISPATCHER CLEAN-ENV SUITE at head_sha (run by the dispatcher, not by you):
@@ -80,6 +89,10 @@ evidence and answer it N/A with the reason; do not FAIL for it.
 ```
 
 ## Rules for the dispatching agent
+
+- Fill the FAILURE-PATH INVENTORY before the first review (SKILL.md, "Before the first review:
+  failure-path inventory"). Docs-only change: replace the section with one line,
+  `FAILURE-PATH INVENTORY: not applicable - <reason>`.
 
 - Provision the review copy BEFORE dispatch, at the candidate head:
   `python3 ~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py provision --repo-path <review copy>`.

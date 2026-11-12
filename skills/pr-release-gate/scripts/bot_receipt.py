@@ -313,6 +313,11 @@ clean-environment-suite, blast-radius, outbound-actions.
 - clean-environment-suite: run what CI runs for this diff, via `env -i HOME="$HOME" PATH="$PATH" TERM=dumb ...`.
   {suite}
 
+FAILURE-PATH INVENTORY
+- Exits: the diff changes pins only; no code path, exit or error handling is added or removed.
+- Races: none introduced; the lockfile and workflow pins are read by CI only.
+- Readers and writers: the changed manifests and lockfiles are consumed by the install step; name any other.
+
 KNOWN FACTS (computed by the shepherd's bot lane, not by a person; re-check every one):
 - Diff class: {kind}. The lane's allowlist accepted it as a dependency-pin-only change.
 {chr(10).join(fact_lines)}

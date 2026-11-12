@@ -289,14 +289,17 @@ class GateTests(unittest.TestCase):
                 "issued_at": datetime.now(timezone.utc).isoformat(),
             }
             gate.receipt_path(repo).write_text(json.dumps(forged))
-            old_key = gate.KEY_PATH
+            old_key, old_reused = gate.KEY_PATH, gate.ensure_branch_not_reused
             gate.KEY_PATH = repo / "key"
             gate.KEY_PATH.write_bytes(b"test-key")
+            # This repo has no GitHub remote, so the push-time PR-history read (its own tests:
+            # test_push_refuses_merged_branch.py) is stubbed to reach the signature check.
+            gate.ensure_branch_not_reused = lambda root: None
             try:
                 with self.assertRaisesRegex(ValueError, "signature"):
                     gate.verify_receipt(repo, rerun_tests=False)
             finally:
-                gate.KEY_PATH = old_key
+                gate.KEY_PATH, gate.ensure_branch_not_reused = old_key, old_reused
 
     def test_installer_preserves_prior_hook(self):
         with tempfile.TemporaryDirectory() as raw:

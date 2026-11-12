@@ -1381,16 +1381,39 @@ def release_targets(command: str, default: str | None = None) -> list[str | None
 
 
 def ensure_branch_not_reused(root: Path) -> None:
+    """Refuse a branch whose name a CLOSED or MERGED pull request already used.
+
+    The one owner of this rule. It runs when a receipt is issued, when a PR is created AND,
+    since 13/11/2026, inside verify_receipt, which is what every push consults (the
+    PreToolUse hook and git's pre-push hook). Before that a receipt issued while the PR was
+    open still passed after the PR merged: skills-library PR 212's branch was re-created on
+    GitHub on 12/11 by exactly that push (card 1PCT-PUSH-GATE-ALLOWS-PUSH-TO-A-MERGED-PULL-
+    REQUEST-BRANCH). The question is asked of GitHub by head NAME, so a merged PR whose branch
+    GitHub has already deleted still refuses. A read that fails or does not parse is UNKNOWN
+    and refuses; it is never treated as "no prior PR"."""
     branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
     result = subprocess.run(
-        ["gh", "pr", "list", "--head", branch, "--state", "all", "--json", "number,state,mergedAt"],
+        ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "200",
+         "--json", "number,state,mergedAt"],
         cwd=root, text=True, capture_output=True, check=False,
     )
+    detail = (result.stderr or "").strip().splitlines()[-1:] or [f"exit {result.returncode}"]
     if result.returncode:
-        raise ValueError("could not verify prior PR history for candidate branch")
-    prior = json.loads(result.stdout)
-    if any(item.get("state") == "CLOSED" or item.get("mergedAt") for item in prior):
-        raise ValueError("branch was used by a closed, merged or superseded PR")
+        raise ValueError(f"could not verify prior PR history for branch {branch!r} "
+                         f"(UNKNOWN, refused): {detail[0][:200]}")
+    try:
+        prior = json.loads(result.stdout)
+        if not isinstance(prior, list):
+            raise ValueError("not a list")
+    except ValueError as exc:
+        raise ValueError(f"could not verify prior PR history for branch {branch!r} "
+                         f"(UNKNOWN, refused): unreadable gh output ({exc})") from None
+    used = [item for item in prior if isinstance(item, dict)
+            and (item.get("state") in ("CLOSED", "MERGED") or item.get("mergedAt"))]
+    if used:
+        found = ", ".join(f"#{item.get('number')} {item.get('state')}" for item in used[:5])
+        raise ValueError(f"branch {branch!r} was used by a closed, merged or superseded PR "
+                         f"({found}); push from a new branch instead")
 
 
 def parse_time(value: str, label: str) -> datetime:
@@ -2472,6 +2495,9 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     if vault_exemption(resolved):
         return 0
     root, head, base = repo_state(root)
+    # Re-read the branch's PR history at push time, not only at receipt issue: a PR can merge
+    # between the two, and a push then re-creates the branch GitHub deleted.
+    ensure_branch_not_reused(root)
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")

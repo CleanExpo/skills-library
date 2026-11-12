@@ -58,6 +58,10 @@ class PublishTests(unittest.TestCase):
         self.strict = False
         self.patch("repo_state", lambda root=None: (self.root, self.head, self.base))
         self.patch("clean", lambda root: True)
+        # verify_receipt re-reads the branch's PR history through `gh` since 13/11/2026; these
+        # tests fake every GitHub call, so that read is faked too (its own tests:
+        # test_push_refuses_merged_branch.py).
+        self.patch("ensure_branch_not_reused", lambda root: None)
         self.patch("declares_exemption", lambda root: False)
         self.patch("verify_receipt", self.verify)
         self.patch("run_git", self.git)

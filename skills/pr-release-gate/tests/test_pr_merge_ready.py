@@ -19,7 +19,8 @@ STATUSES = [{"context": "CodeRabbit", "state": "success", "description": "Review
 
 
 def run(pr=None, runs=None, statuses=None, head=None):
-    return evaluate(pr or PR, RUNS if runs is None else runs, STATUSES if statuses is None else statuses, head)
+    return evaluate(pr or PR, RUNS if runs is None else runs, STATUSES if statuses is None else statuses, head,
+                    workflow_runs=[])
 
 
 class MergeReady(unittest.TestCase):

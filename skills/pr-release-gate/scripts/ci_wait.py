@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Wait for GitHub CI on one exact SHA without spending the account's shared API allowance.
 
-  python3 ci_wait.py --repo owner/repo --sha <40-hex> [--interval 300] [--timeout 3600]
+  python3 ci_wait.py --repo owner/repo --sha <40-hex> --require NAME [--require NAME ...]
+                     [--interval 300] [--timeout 3600]
 
 Use this instead of `gh run watch` (which reads every few seconds) or a hand-made poll loop.
 Every session on the account shares one GitHub REST allowance (5000 an hour for core). On
@@ -18,11 +19,15 @@ What it does, in order, on every read:
   3. Waits --interval seconds, never less than FLOOR (a shorter request is raised to it).
 
 Verdicts (one line on stdout, reasons indented under it):
-  CI_WAIT_GREEN    exit 0  at least one check run, every check run, status and workflow run finished green
+  CI_WAIT_GREEN    exit 0  every --require name finished success, and every check run, status and
+                           workflow run listed finished green
   CI_WAIT_FAILED   exit 1  a check run, status or workflow run finished unsuccessfully
   CI_WAIT_UNKNOWN  exit 3  a rate-limit refusal (HTTP 403/429), any other failed or partial read,
-                           nothing started, or still running at --timeout. Never a failure, never
-                           a pass: read again later.
+                           a required check not seen or still running at --timeout, a required check
+                           that finished without success (neutral, skipped), or anything still
+                           running at --timeout. Never a failure, never a pass: read again later.
+--require is mandatory: green without it would only mean "everything listed so far", and a robot's
+check run can finish before the workflow the caller waits for has registered.
   exit 2                   bad arguments
 The floor is per process: it cannot stop another session polling. The allowance read is
 what protects the shared limit.
@@ -74,17 +79,46 @@ def allowance(call):
     return int(core["remaining"]), int(core["reset"])
 
 
-def judge(runs, statuses, workflow_runs):
-    """Return ("GREEN" | "FAILED" | "PENDING", reasons)."""
+def required_gaps(runs, statuses, required):
+    """Return (pending, unproven) for the checks the caller waits for, by check-run name or status context.
+
+    "Everything listed is green" is not evidence: a robot's check run can finish neutral seconds after a
+    push, before the workflow the caller waits for has registered. So each required name needs its own
+    positive evidence, a check run that finished `success` or a status in state `success`. Not seen yet,
+    or seen still running, is pending. Seen, finished, with no success (neutral, skipped, or a failure
+    that check_blockers counts as superseded) proves nothing and is unproven at once."""
+    pending, unproven = [], []
+    for name in required:
+        mine = [r for r in runs if r["name"] == name]
+        theirs = [s for s in statuses if s["context"] == name]
+        if any(r["status"] == "completed" and r["conclusion"] == "success" for r in mine) or \
+                any(s["state"] == "success" for s in theirs):
+            continue
+        if not mine and not theirs:
+            pending.append(f"required check not seen yet: {name}")
+        elif any(r["status"] != "completed" for r in mine) or any(s["state"] == "pending" for s in theirs):
+            pending.append(f"required check still running: {name}")
+        else:
+            seen = sorted({r["conclusion"] for r in mine} | {s["state"] for s in theirs})
+            unproven.append(f"required check {name} finished {'/'.join(map(str, seen))}, not success")
+    return pending, unproven
+
+
+def judge(runs, statuses, workflow_runs, required):
+    """Return ("GREEN" | "FAILED" | "UNKNOWN" | "PENDING", reasons)."""
     hard, pending = check_blockers(runs, statuses, workflow_runs)
     if hard:
         return "FAILED", hard
+    req_pending, unproven = required_gaps(runs, statuses, required)
+    if unproven:
+        return "UNKNOWN", unproven
+    pending += req_pending
     if not runs:
         pending.append("no check runs on this SHA yet")
     return ("PENDING", pending) if pending else ("GREEN", [])
 
 
-def wait(repo, sha, interval, timeout, run, sleep, now):
+def wait(repo, sha, required, interval, timeout, run, sleep, now):
     """Return (verdict, reasons, counts); verdict is GREEN, FAILED or UNKNOWN."""
     call = make_call(run)
     deadline = now() + timeout
@@ -106,7 +140,7 @@ def wait(repo, sha, interval, timeout, run, sleep, now):
             runs, statuses, workflow_runs = read_checks(repo, sha, call)
         except (ReadError, KeyError, TypeError) as e:
             return "UNKNOWN", [f"could not read the checks: {e}"], None
-        verdict, reasons = judge(runs, statuses, workflow_runs)
+        verdict, reasons = judge(runs, statuses, workflow_runs, required)
         counts = (len(runs), len(statuses), len(workflow_runs))
         if verdict != "PENDING":
             return verdict, reasons, counts
@@ -119,6 +153,9 @@ def main(argv=None, run=gh_run, sleep=time.sleep, now=time.time):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True, help="owner/repo")
     ap.add_argument("--sha", required=True, help="the exact 40-character commit SHA")
+    ap.add_argument("--require", required=True, action="append", metavar="NAME",
+                    help="a check-run name or status context that must finish success (repeat for each; "
+                         "pass the repository's required checks)")
     ap.add_argument("--interval", type=int, default=FLOOR, help=f"seconds between reads (at least {FLOOR})")
     ap.add_argument("--timeout", type=int, default=3600, help="seconds before giving up as UNKNOWN")
     a = ap.parse_args(argv)
@@ -128,11 +165,13 @@ def main(argv=None, run=gh_run, sleep=time.sleep, now=time.time):
         ap.error("--sha must be the full 40-character lowercase commit SHA")
     if a.timeout < 0:
         ap.error("--timeout must not be negative")
+    if any(not n.strip() for n in a.require):
+        ap.error("--require needs a check name")
     interval = a.interval
     if interval < FLOOR:
         print(f"note: --interval {interval}s raised to the {FLOOR}s floor")
         interval = FLOOR
-    verdict, reasons, counts = wait(a.repo, a.sha, interval, a.timeout, run, sleep, now)
+    verdict, reasons, counts = wait(a.repo, a.sha, a.require, interval, a.timeout, run, sleep, now)
     tail = f" checks={counts[0]} statuses={counts[1]} workflow_runs={counts[2]}" if counts else ""
     print(f"CI_WAIT_{verdict} {a.repo} sha={a.sha[:12]}{tail}")
     for r in reasons:

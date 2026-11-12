@@ -9,7 +9,7 @@ import json
 import pathlib
 import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
 import ci_wait  # noqa: E402
@@ -87,7 +87,9 @@ class FakeGh:
 
 
 def go(fake, *extra):
-    argv = ["--repo", REPO, "--sha", SHA, *extra]
+    req = () if "--require" in extra or "--no-require-default" in extra else ("--require", "Build")
+    extra = tuple(x for x in extra if x != "--no-require-default")
+    argv = ["--repo", REPO, "--sha", SHA, *req, *extra]
     out = io.StringIO()
     with redirect_stdout(out):
         code = ci_wait.main(argv, run=fake.run, sleep=fake.sleep, now=fake.now)
@@ -203,6 +205,94 @@ class StrictShapes(unittest.TestCase):
         for bad in ({"check_runs": [GREEN_RUN]}, {"total_count": 1}, [], {"total_count": 2, "check_runs": [GREEN_RUN]}):
             with self.subTest(bad=bad), self.assertRaises(pr_merge_ready.ReadError):
                 pr_merge_ready.page(bad, "check_runs", SHA)
+
+
+CURSOR_NEUTRAL = {"name": "Cursor Bugbot", "status": "completed", "conclusion": "neutral", "check_suite": {"id": 9}}
+
+
+class RequiredChecks(unittest.TestCase):
+    """Green needs the checks the caller waits for, not just 'everything listed so far'. On 12/11 Cursor's
+    check run finished neutral ('failed to start') seconds after a push, before the Actions workflow was
+    listed: everything listed was green, and the waiter said CI_WAIT_GREEN with estate-checks never started
+    (hot/tmp/claude-501/waiter-red-partial-set-f4c3a243.log)."""
+
+    def test_lone_neutral_robot_run_with_no_workflow_is_never_green(self):
+        fake = green_fake(checks=[checks([CURSOR_NEUTRAL])], workflows=[workflows(())])
+        code, out = go(fake, "--require", "Build", "--timeout", "0")
+        self.assertEqual(code, 3, out)
+        self.assertTrue(out.startswith("CI_WAIT_UNKNOWN"), out)
+        self.assertIn("required check not seen yet: Build", out)
+
+    def test_require_is_mandatory(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            ci_wait.main(["--repo", REPO, "--sha", SHA], run=lambda a: (1, "", "no call expected"),
+                         sleep=lambda s: None, now=lambda: T0)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--require", err.getvalue())
+
+    def test_required_check_present_and_green_is_green(self):
+        code, out = go(green_fake(checks=[checks([GREEN_RUN, CURSOR_NEUTRAL])]), "--require", "Build")
+        self.assertEqual(code, 0, out)
+
+    def test_a_required_commit_status_counts(self):
+        st = ok({"state": "success", "total_count": 1, "statuses": [{"context": "ci/x", "state": "success"}]})
+        code, out = go(green_fake(status=[st]), "--require", "ci/x")
+        self.assertEqual(code, 0, out)
+
+    def test_every_required_name_must_be_present(self):
+        code, out = go(green_fake(), "--require", "Build", "--require", "Lint", "--timeout", "0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("required check not seen yet: Lint", out)
+
+    def test_required_check_finished_neutral_is_unknown_at_once(self):
+        neutral_build = dict(GREEN_RUN, conclusion="neutral")
+        fake = green_fake(checks=[checks([neutral_build])])
+        code, out = go(fake, "--require", "Build")
+        self.assertEqual(code, 3, out)
+        self.assertIn("required check Build finished neutral, not success", out)
+        self.assertEqual(fake.sleeps, [], "a finished required check that is not success needs no more reads")
+
+    def test_check_blockers_needs_the_workflow_runs_argument(self):
+        with self.assertRaises(TypeError):
+            pr_merge_ready.check_blockers([GREEN_RUN], [])  # pylint: disable=no-value-for-parameter
+        with self.assertRaises(TypeError):
+            pr_merge_ready.evaluate({}, [GREEN_RUN], [], None)  # pylint: disable=missing-kwoa
+
+    def test_required_check_still_running_keeps_waiting(self):
+        fake = green_fake(checks=[checks([RUNNING_RUN]), checks([GREEN_RUN])])
+        code, out = go(fake, "--require", "Build")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(fake.sleeps), 1, fake.sleeps)
+
+    def test_required_check_finished_skipped_is_never_green(self):
+        # A required name that never finished success is not evidence, whatever else is listed.
+        skipped = dict(GREEN_RUN, conclusion="skipped")
+        code, out = go(green_fake(checks=[checks([skipped])]), "--require", "Build")
+        self.assertEqual(code, 3, out)
+        self.assertIn("required check Build finished skipped, not success", out)
+
+    def test_empty_require_name_is_refused(self):
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            ci_wait.main(["--repo", REPO, "--sha", SHA, "--require", " "], run=lambda a: (1, "", "x"),
+                         sleep=lambda s: None, now=lambda: T0)
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--require needs a check name", err.getvalue())
+
+    def test_merge_ready_reports_a_malformed_answer_as_unreadable_not_not_ready(self):
+        def broken(repo, pr):
+            raise TypeError("'NoneType' object is not subscriptable")
+        old_fetch, old_argv = pr_merge_ready.fetch, sys.argv
+        pr_merge_ready.fetch, sys.argv = broken, ["pr_merge_ready.py", "--repo", REPO, "--pr", "1"]
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = pr_merge_ready.main()
+        finally:
+            pr_merge_ready.fetch, sys.argv = old_fetch, old_argv
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn("PR_MERGE_UNREADABLE", out.getvalue())
 
 
 class Floor(unittest.TestCase):
@@ -324,15 +414,18 @@ class Verdicts(unittest.TestCase):
 
 
 class Usage(unittest.TestCase):
-    def test_short_sha_is_refused(self):
-        with self.assertRaises(SystemExit) as e, redirect_stdout(io.StringIO()):
-            ci_wait.main(["--repo", REPO, "--sha", "abc123"], run=None, sleep=None, now=None)
+    def refused(self, argv, why):
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as e, redirect_stdout(io.StringIO()), redirect_stderr(err):
+            ci_wait.main(argv + ["--require", "Build"], run=None, sleep=None, now=None)
         self.assertEqual(e.exception.code, 2)
+        self.assertIn(why, err.getvalue())
+
+    def test_short_sha_is_refused(self):
+        self.refused(["--repo", REPO, "--sha", "abc123"], "--sha must be")
 
     def test_repo_without_owner_is_refused(self):
-        with self.assertRaises(SystemExit) as e, redirect_stdout(io.StringIO()):
-            ci_wait.main(["--repo", "repo", "--sha", SHA], run=None, sleep=None, now=None)
-        self.assertEqual(e.exception.code, 2)
+        self.refused(["--repo", "repo", "--sha", SHA], "--repo must be")
 
 
 class OneOwner(unittest.TestCase):

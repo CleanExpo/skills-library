@@ -97,7 +97,7 @@ def superseded(r, runs):
                for o in runs)
 
 
-def check_blockers(runs, statuses, workflow_runs=()):
+def check_blockers(runs, statuses, workflow_runs):
     """Return (hard, pending) for a head's check runs, commit statuses and workflow runs.
 
     The one rule for which check counts as green (pr_merge_ready and ci_wait both call it).
@@ -128,8 +128,9 @@ def check_blockers(runs, statuses, workflow_runs=()):
     return hard, pending
 
 
-def evaluate(p, runs, statuses, want_head=None, workflow_runs=()):
-    """Return (hard, pending): two lists of blocker strings. READY when both are empty."""
+def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
+    """Return (hard, pending): two lists of blocker strings. READY when both are empty.
+    workflow_runs has no default: a caller that forgets it would skip the failed-workflow rule."""
     hard, pending = [], []
     sha = p["headRefOid"]
     if p["state"] != "OPEN":
@@ -179,10 +180,11 @@ def main():
     while True:
         try:
             p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
-        except (ReadError, ValueError, KeyError) as e:
+        except (ReadError, ValueError, KeyError, TypeError) as e:
+            # TypeError: an answer of the wrong shape (e.g. "repository": null) is unreadable, never a crash.
             print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {e}")
             return 2
-        hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs)
+        hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
         if hard or not pending or time.time() >= deadline:
             break
         time.sleep(30)

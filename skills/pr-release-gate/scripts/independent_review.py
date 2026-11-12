@@ -40,6 +40,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -398,10 +399,14 @@ def _shell_run_facts(base: str, head: str, reviewer: str, temp_folder: Path | st
     gave cost a Codex round). The API lanes get the same from _report_instruction.
     temp_folder: the lane runs under lane_environment; its literal path goes in the brief, because a
     login shell can reset $TMPDIR before the reviewer's command runs (Cursor does; probed 12/11/2026)."""
+    # The folder path comes from --out's parent, so it is DATA: inside double quotes `$(...)`, backticks
+    # and `"` in it would run as shell when the reviewer follows the line (P1 found by the review of
+    # 9574a9a1). shlex.quote, applied once here, makes the shell read it as one literal word.
+    quoted = shlex.quote(str(temp_folder)) if temp_folder else ""
     temp_line = f"""
 Temp folders: your per-run temp folder is {temp_folder} (OUTSIDE the repository; the runner set
 TMPDIR, TMP and TEMP to it). If `echo $TMPDIR` shows a different folder, a login shell reset it:
-run `export TMPDIR="{temp_folder}" TMP="{temp_folder}" TEMP="{temp_folder}"` before commands that
+run `export TMPDIR={quoted} TMP={quoted} TEMP={quoted}` before commands that
 need a temp folder (mkdtemp, mktemp -d, os.tmpdir(), test harnesses). Never create a temp folder
 inside the repository: a new untracked file there dirties the tree and the release receipt
 refuses it. The runner deletes that folder when your run ends.

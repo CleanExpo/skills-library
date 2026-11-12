@@ -363,6 +363,26 @@ class BriefTextTests(unittest.TestCase):
         self.assertIn("/some where/tmp", text)
         self.assertNotIn("Temp folders:", review._shell_run_facts(BASE, HEAD, "minimax"))
 
+    def test_the_export_line_in_the_run_facts_treats_the_folder_as_text_not_shell(self):
+        """Review of 9574a9a1 (P1): the folder path sat inside double quotes in a line the reviewer is told
+        to run, so `$(...)`, backticks and `"` in a --out parent ran as shell. The generated line is
+        extracted from the real run facts and executed with a shell: the shell must see the path as one
+        literal word, and no side effect may happen."""
+        import re
+        names = ["a$(touch PWNED)b", "a`touch PWNED`b", 'a"; touch PWNED; "b', "it's", "sp ace",
+                 "$HOME", "a\\b", "x*y", "line\nbreak", "plain"]
+        with tempfile.TemporaryDirectory() as t:
+            for name in names:
+                folder = f"{t}/{name}"
+                facts = review._shell_run_facts(BASE, HEAD, "codex", temp_folder=folder)
+                m = re.search(r"run `(export TMPDIR=.*?)` before commands", facts, re.S)
+                self.assertIsNotNone(m, name)
+                got = REAL_RUN(["sh", "-c", m.group(1) + ' && printf %s "$TMPDIR|$TMP|$TEMP"'], cwd=t,
+                               text=True, capture_output=True)
+                self.assertEqual(got.returncode, 0, (name, got.stderr))
+                self.assertEqual(got.stdout, f"{folder}|{folder}|{folder}", name)
+                self.assertFalse((Path(t) / "PWNED").exists(), f"the path ran as shell: {name!r}")
+
     def test_reviewer_brief_template_says_where_temp_folders_go(self):
         text = (Path(__file__).resolve().parents[1] / "references" / "reviewer-brief.md").read_text()
         self.assertIn("Temp folders:", text)

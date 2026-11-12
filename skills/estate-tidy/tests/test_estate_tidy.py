@@ -245,6 +245,40 @@ class InstallerWrite(unittest.TestCase):
             self.assertFalse(inst.write_if_changed(p, v2, False, changed, self.OWN))
 
 
+class PruneExpiry(unittest.TestCase):
+    """12/11/2026: a 2-hourly run pruned 19 worktree records while their folders were being
+    moved to another drive. A record whose folder vanished recently must survive."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        g = ["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run(g + ["init", "-q"], check=True)
+        subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "init"], check=True)
+        self.wt = self.tmp / "wt"
+        subprocess.run(g + ["worktree", "add", "-q", str(self.wt)], check=True)
+        self.admin = self.repo / ".git" / "worktrees" / "wt"
+        self.assertTrue(self.admin.is_dir())
+        os.rename(str(self.wt), str(self.tmp / "wt-moved"))  # folder gone: mid-move or unmounted
+        self.R = types.SimpleNamespace(dry=False, agent=None, report={"worktrees": {"pruned": []}})
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(str(self.tmp), ignore_errors=True)
+
+    def test_recently_missing_worktree_keeps_its_record(self):
+        et.prune_worktrees(self.R, self.repo)
+        self.assertTrue(self.admin.is_dir(), "record pruned while its folder was only briefly missing")
+
+    def test_long_missing_worktree_is_still_pruned(self):
+        for f in self.admin.iterdir():
+            aged(f, 48)
+        aged(self.admin, 48)
+        et.prune_worktrees(self.R, self.repo)
+        self.assertFalse(self.admin.is_dir(), "a record missing for two days must still be cleaned up")
+
+
 class InFileSelftest(unittest.TestCase):
     def test_selftest_passes(self):
         r = subprocess.run([sys.executable, str(HERE / "estate_tidy.py"), "--selftest"],

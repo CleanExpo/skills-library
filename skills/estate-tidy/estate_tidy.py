@@ -906,6 +906,19 @@ def decide_worktree(facts):
     return False, "branch still open on GitHub"
 
 
+PRUNE_EXPIRE = "24.hours.ago"
+
+
+def prune_worktrees(R, repo):
+    """Drop records of worktrees whose folder has been gone for over a day. A plain prune drops
+    them at once, which on 12/11/2026 lost 19 records while their folders were being moved to
+    another drive. Locked worktrees are never pruned by git."""
+    args = ["worktree", "prune", "-v", "--expire", PRUNE_EXPIRE] + (["--dry-run"] if R.dry else [])
+    rc, o = git(R, repo, *args)
+    if o.strip():
+        R.report["worktrees"]["pruned"].append({"repo": str(repo), "detail": o.strip()[:300]})
+
+
 def worktrees_step(R, ledger_text):
     cwds = process_cwds(R)
     for name, repos in repo_checkouts(R).items():
@@ -963,9 +976,7 @@ def worktrees_step(R, ledger_text):
                         continue
                 (R.report["worktrees"]["removed"] if remove else R.report["worktrees"]["kept"]).append(
                     dict(entry, would=R.dry) if remove else entry)
-            rc, o = git(R, repo, "worktree", "prune", "--dry-run", "-v") if R.dry else git(R, repo, "worktree", "prune", "-v")
-            if o.strip():
-                R.report["worktrees"]["pruned"].append({"repo": str(repo), "detail": o.strip()[:300]})
+            prune_worktrees(R, repo)
     R.log("worktrees: %d removed%s, %d kept" % (len(R.report["worktrees"]["removed"]), " (would)" if R.dry else "",
                                                 len(R.report["worktrees"]["kept"])))
 

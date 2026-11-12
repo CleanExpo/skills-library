@@ -171,13 +171,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.
 
-   **Waiting on CI (12/11/2026).** Run `python3 scripts/ci_wait.py --repo <owner/repo> --sha <sha>`
-   in the background, never `gh run watch` at its default pace or a hand-made poll loop: all
-   sessions share one GitHub API allowance, and on 12/11 watchers spent it, so `gh run watch`
-   exited 1 (HTTP 403) on a run that was only queued. The waiter checks the allowance first,
-   reads at most every 5 minutes, and uses `pr_merge_ready.py`'s check rules. It prints
-   `CI_WAIT_GREEN` (0), `CI_WAIT_FAILED` (1) or `CI_WAIT_UNKNOWN` (3). A rate-limit refusal,
-   a failed read or a timeout is UNKNOWN: never a failed check, never green.
+   **Waiting on CI:** run `scripts/ci_wait.py` in the background, never `gh run watch` or a
+   hand-made poll loop; rules in [`references/ci-wait.md`](references/ci-wait.md).
 
    Run each release action as one direct command with the tool working directory set to the
    target repository. Do not chain `cd`, `pushd`, conditionals, pipes, newlines or multiple

@@ -425,6 +425,15 @@ class MainCopyCatchUp(MainCopyBase):
                                    known={"proj": [wt]})
         self.assertEqual([os.path.realpath(r["path"]) for r in rows], [os.path.realpath(str(self.copy))])
         self.assertEqual(rows[0]["state"], "would fast-forward", rows)
+        self.assertEqual(rows[0]["name"], "proj", rows)  # the main copy's name, not the worktree's
+
+    def test_linked_name_is_the_name_people_use(self):
+        (self.tmp / "code" / "Pavilion").symlink_to(self.copy)
+        R = et.Run(self.argparse.Namespace(dry_run=False, machine="mini"))
+        rows = et.main_copies_step(R, "dry", code_root=str(self.tmp / "code"), manifests=str(self.tmp / "manifests"),
+                                   jobs=None, jobs_lib=str(GUARDIAN_JOBS_LIB), cwd_scan=(set(), True), known={})
+        self.assertEqual([r["name"] for r in rows], ["Pavilion"], rows)  # one row: the link and its target are one copy
+        self.assertIn("would fast-forward: Pavilion", R.report["main_copies"]["summary"])
 
     def test_unreadable_copy_is_reported_not_dropped(self):
         broken = self.tmp / "code" / "broken"

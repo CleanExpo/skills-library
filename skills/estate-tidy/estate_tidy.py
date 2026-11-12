@@ -1095,16 +1095,21 @@ def main_copy_live_hit(path, cwds, live_paths):
 
 
 def main_copy_paths(R, code_root, known=None):
-    """[(main tree path, problem or None)]: every copy the tidy already knows plus every clone directly under
-    code_root, one per repository (by git common dir). Linked worktrees resolve to their main tree; bare repos
-    are skipped. A copy that cannot be read is kept with its problem, never dropped from the report."""
+    """[(main tree path, problem or None, label)]: every copy the tidy already knows plus every clone directly
+    under code_root, one per repository (by git common dir). Linked worktrees resolve to their main tree; bare
+    repos are skipped. A copy that cannot be read is kept with its problem, never dropped from the report.
+    The label is the folder name people use (`~/X` for a copy in the home folder)."""
+    home = str(R.home).rstrip("/") + "/"
+
+    def label(p):
+        return ("~/" + p[len(home):]) if p.startswith(home) else os.path.basename(p.rstrip("/"))
     cands = []
-    for paths in (repo_checkouts(R) if known is None else known).values():
-        cands += [str(p) for p in paths]
-    try:
+    try:  # code_root first, so a home-folder link to a code copy is reported under the code copy's name
         cands += [str(d) for d in sorted(Path(code_root).iterdir()) if (d / ".git").exists()]
     except OSError as e:
         R.err("main copies", "cannot list %s: %s" % (code_root, e))
+    for paths in (repo_checkouts(R) if known is None else known).values():
+        cands += [str(p) for p in paths]
     seen, out = set(), []
     for p in cands:
         rc, common = git(R, p, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=60)
@@ -1113,7 +1118,8 @@ def main_copy_paths(R, code_root, known=None):
             key = os.path.realpath(p)
             if key not in seen:
                 seen.add(key)
-                out.append((p, "git could not read the repository: %s" % (common.splitlines() or ["rc %d" % rc])[-1][:150]))
+                out.append((p, "git could not read the repository: %s" % (common.splitlines() or ["rc %d" % rc])[-1][:150],
+                            label(p)))
             continue
         key = os.path.realpath(common)
         if key in seen:
@@ -1122,16 +1128,17 @@ def main_copy_paths(R, code_root, known=None):
         if os.path.basename(key) == ".git":
             # the usual layout: the main tree is the folder holding .git (no need to list every worktree,
             # which takes minutes on a copy with hundreds of them)
-            out.append((os.path.dirname(key), None))
+            main = os.path.dirname(key)
+            out.append((main, None, label(p) if os.path.realpath(p) == main else label(main)))
             continue
         rc, bare = git(R, p, "rev-parse", "--is-bare-repository", timeout=30)
         if rc == 0 and bare.strip() == "true":
             continue
         wts = worktree_list(R, p)
         if wts and wts[0].get("worktree") and not wts[0].get("bare"):
-            out.append((wts[0]["worktree"], None))
+            out.append((wts[0]["worktree"], None, label(p)))
         else:
-            out.append((p, "main working tree not found (separate git dir; worktree list failed)"))
+            out.append((p, "main working tree not found (separate git dir; worktree list failed)", label(p)))
     return out
 
 
@@ -1224,14 +1231,14 @@ def main_copy_ff(R, path, sha):
 
 def main_copy_summary(rows, mode, acting):
     """One line for the log, the report and the board card. Never contains ' | ' (the card's separator)."""
-    def name(p):
-        return (os.path.basename(p.rstrip("/")) or p).replace("|", "/")
+    def name(r):
+        return (r.get("name") or os.path.basename(r["path"].rstrip("/")) or r["path"]).replace("|", "/")
     states = [r["state"] for r in rows]
-    ffs = [name(r["path"]) for r in rows if r["state"] in ("fast-forwarded", "would fast-forward")]
+    ffs = [name(r) for r in rows if r["state"] in ("fast-forwarded", "would fast-forward")]
     groups = {}
     for r in rows:
         if r["state"] == "reported":
-            groups.setdefault(r["reason"], []).append(name(r["path"]))
+            groups.setdefault(r["reason"], []).append(name(r))
     text = "%d copies: %d level, %d %s, %d reported, not touched" % (
         len(rows), states.count("level"), len(ffs), "fast-forwarded" if acting else "would fast-forward",
         states.count("reported"))
@@ -1292,14 +1299,14 @@ def main_copies_step(R, mode, code_root=CODE_ROOT, manifests=ESTATE_MANIFESTS, j
     out["live_scan"] = "proven" if proven else "UNPROVEN: the scan did not see this pass's own cwd"
     live_paths = [str(R.home / ".claude")]
     rows = []
-    for path, problem_here in main_copy_paths(R, code_root, known):
+    for path, problem_here, name in main_copy_paths(R, code_root, known):
         f = {"path": path, "unreadable": problem_here, "detail": problem_here} if problem_here else main_copy_facts(R, path)
         f["stop"] = stop
         f["carve"] = problem or main_copy_carve_hit(path, carves, R.home)
         f["live_proven"] = proven
         f["live"] = main_copy_live_hit(path, cwds, live_paths)
         action, reasons = decide_main_copy(f)
-        row = {"path": path, "branch": f.get("branch"), "default": f.get("default"), "head": f.get("head"),
+        row = {"path": path, "name": name, "branch": f.get("branch"), "default": f.get("default"), "head": f.get("head"),
                "remote": f.get("remote_sha"), "behind": f.get("behind"), "ahead": f.get("ahead"),
                "reason": reasons[0] if reasons else None, "reasons": reasons}
         why = [x for x in (f.get("detail"), f.get("dirty"), f.get("carve"), f.get("live"),

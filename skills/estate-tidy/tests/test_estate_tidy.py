@@ -245,6 +245,13 @@ class InstallerWrite(unittest.TestCase):
             self.assertFalse(inst.write_if_changed(p, v2, False, changed, self.OWN))
 
 
+class InFileSelftest(unittest.TestCase):
+    def test_selftest_passes(self):
+        r = subprocess.run([sys.executable, str(HERE / "estate_tidy.py"), "--selftest"],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 GUARDIAN_JOBS_LIB = HERE.parent / "guardian" / "scripts" / "jobs_lock.py"
 
 
@@ -634,13 +641,6 @@ class MainCopyStatic(unittest.TestCase):
             self.assertNotIn(word, src)
         self.assertIn('"--ff-only"', src)
         self.assertIn('"--no-overwrite-ignore"', src)
-
-
-class InFileSelftest(unittest.TestCase):
-    def test_selftest_passes(self):
-        r = subprocess.run([sys.executable, str(HERE / "estate_tidy.py"), "--selftest"],
-                           capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

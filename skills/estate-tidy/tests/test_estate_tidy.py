@@ -397,6 +397,62 @@ class PruneExpiry(unittest.TestCase):
         self.assertTrue(self.admin.is_dir(), "record pruned after a stopped run left its pass hold")
         self.assertTrue((self.admin / "locked").read_text().startswith(et.MISSING_LOCK))
 
+    def lock_as(self, start, now):
+        stamp = lambda h: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - h * 3600))
+        reason = {"none": None, "foreign": "on the unplugged drive", "pass": et.PASS_LOCK + stamp(1),
+                  "missing_old": et.MISSING_LOCK + stamp(26), "missing_new": et.MISSING_LOCK + stamp(1)}[start]
+        if reason:
+            subprocess.run(["git", "-C", str(self.repo), "worktree", "lock", "--reason", reason, str(self.wt)],
+                           check=True)
+
+    def set_folder(self, present):
+        here, away = self.wt, self.tmp / "wt-moved"
+        if present and away.is_dir():
+            os.rename(str(away), str(here))
+        if not present and here.is_dir():
+            os.rename(str(here), str(away))
+
+    def toggle_at_prune(self, toggle):
+        real = et.git
+
+        def fake(R, repo, *a, **kw):
+            if toggle and "prune" in a:
+                self.set_folder(not self.wt.is_dir())
+            return real(R, repo, *a, **kw)
+        return fake
+
+    def test_every_transition_prunes_only_after_24_h_continuously_missing(self):
+        # Codex reviews of 1e85e2e1 and f7b03b5e found two more interleavings of one kind: a
+        # record pruned without its folder being missing for 24 h straight. Walk them all.
+        import itertools
+        now = time.time()
+        starts = ["none", "foreign", "pass", "missing_old", "missing_new"]
+        for start, p1, toggle, p2 in itertools.product(starts, [True, False], [False, True], [True, False]):
+            with self.subTest(start=start, pass1_present=p1, toggle=toggle, pass2_present=p2):
+                self.tearDown()
+                self.setUp()
+                self.set_folder(True)
+                self.lock_as(start, now)
+                self.age_admin()
+                self.set_folder(p1)
+                with unittest.mock.patch.object(et, "git", self.toggle_at_prune(toggle)):
+                    et.prune_worktrees(self.R, self.repo, now=now)
+                one_gone = not self.admin.is_dir()
+                # pruning in pass 1 is allowed only for a record dated missing over 24 h whose
+                # folder was missing at the hold and is still missing at the prune
+                ok1 = start == "missing_old" and not p1 and not toggle
+                self.assertTrue(ok1 or not one_gone, "pruned in pass 1")
+                if ok1:
+                    self.assertTrue(one_gone, "a record missing for over a day was never cleaned up")
+                    continue
+                self.set_folder(p2)
+                et.prune_worktrees(self.R, self.repo, now=now + 60)
+                self.assertTrue(self.admin.is_dir(), "pruned within a minute of a pass that could not prune it")
+                if self.wt.is_dir():
+                    lk = self.admin / "locked"
+                    self.assertTrue(start == "foreign" or not lk.exists(), "tidy lock left on a present folder")
+                self.assertEqual(self.errors, [])
+
     def test_dry_run_writes_no_lock(self):
         self.R.dry = True
         et.prune_worktrees(self.R, self.repo)

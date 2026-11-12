@@ -946,7 +946,10 @@ def hold_action(wt, gone, now):
         # left by a run that stopped before releasing it; date the missing hold from now
         return ([["unlock", path], hold], "folder missing; record held for 24 h") if gone else None
     since = missing_since(locked)
-    if since is not None and gone and now - since >= MISSING_GRACE_H * HOUR:
+    if since is not None and not gone:
+        # seen present: the old "missing since" date no longer holds; hold for this pass only
+        return [["unlock", path], ["lock", "--reason", PASS_LOCK + utc_stamp(now), path]], "folder is back; hold lifted"
+    if since is not None and now - since >= MISSING_GRACE_H * HOUR:
         return [["unlock", path]], "folder gone over 24 h; released to the prune"
     return None
 
@@ -1018,9 +1021,7 @@ def release_pass_holds(R, repo):
         ours = isinstance(locked, str) and (locked.startswith(PASS_LOCK) or missing_since(locked) is not None)
         if not path or not ours or not os.path.isdir(path):
             continue
-        if run_worktree_steps(R, repo, [["unlock", path]], path) and not locked.startswith(PASS_LOCK):
-            R.report["worktrees"].setdefault("held", []).append(
-                {"repo": str(repo), "path": path, "detail": "folder is back; hold lifted"})
+        run_worktree_steps(R, repo, [["unlock", path]], path)
 
 
 def prune_worktrees(R, repo, now=None):

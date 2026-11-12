@@ -71,4 +71,75 @@ check("board: only items waiting on Phill or for another machine: stop allowed",
       run(setup(True, None), {"session_id": "b2"}, only_waiting) == "")
 check("board unreadable: fail open", run(setup(True, None), {"session_id": "b3"}, "{not json") == "")
 check("board open but marker absent: stop allowed", run(setup(False, None), {"session_id": "b4"}, BOARD) == "")
+
+# 12/11/2026 (card 1PCT-KEEP-WORKING-OTHER-LANE-LOOP): every Mini session was re-blocked on every stop
+# with the same 7 cards, 5 of them claimed by other running sessions. Fixture = those 7 rows as they
+# stood in ops/jobs.json at 18:55 AEST (notes left out). Part 1: a card claimed by another session is
+# never listed. Part 2 (Phill, 18:58, "Show once"): an unclaimed card is shown to a session once and
+# blocks again only when a card is added or its `updated` time changes.
+REAL = {"jobs": [
+    {"id": "SYS-A-EVIDENCE-GATE", "title": "Package A: evidence-to-conclusion gate", "status": "doing",
+     "owner": "Mini claude side session (started by local_8f285900)", "assigned_to": None,
+     "claimed_by": "Mini claude local side session", "blocker": "", "updated": "2026-11-12T18:47+1000"},
+    {"id": "1PCT-PDO-AUTONOMY-HOOK-MISSING-FILE-BRICKS-SESSION", "title": "Pi-Dev-Ops project hook bricks a session",
+     "status": "doing", "owner": "Mini Claude Code session mc-dispatch (local_58b1424f), assigned by the lead chat",
+     "assigned_to": None, "claimed_by": "Package C chat (Mini)", "blocker": "", "updated": "2026-11-12T18:40+10:00"},
+    {"id": "1PCT-DONE-GATE-HOOK-REFUSES-HOME-DONECTL", "title": "Done gate hook refuses $HOME donectl", "status": "doing",
+     "owner": "Mini lead", "assigned_to": None,
+     "claimed_by": "Sonnet builder chat gate-fixes-home-tmp (Mini) 12/11 16:15", "blocker": "",
+     "updated": "2026-11-12T18:55+1000"},
+    {"id": "1PCT-CODEX-REVIEW-TMPDIR-INSIDE-WORKTREE", "title": "Codex review temp folders denied", "status": "doing",
+     "owner": "Mini lead", "assigned_to": None,
+     "claimed_by": "Sonnet builder chat gate-fixes-home-tmp (Mini) 12/11 16:15", "blocker": "",
+     "updated": "2026-11-12T18:55+1000"},
+    {"id": "1PCT-SENIOR-HARNESS-RECEIPT-LOST-ON-WORKTREE-SWITCH", "title": "Senior Harness receipt lost on worktree switch",
+     "status": "todo", "owner": "Mini lead", "assigned_to": None, "claimed_by": "",
+     "blocker": "Waits on the gate-fixes builder chat finishing its current pull request (running).",
+     "updated": "2026-11-12T16:23:34+10:00"},
+    {"id": "1PCT-MINI-INSTALLED-MODS-NOT-UPDATED-AFTER-MERGE", "title": "Installed mods not updated after merge",
+     "status": "doing", "owner": "Mini lead chat (local_8f285900)", "assigned_to": None,
+     "claimed_by": "Mini lead chat (local_8f285900)", "blocker": "Permanent install step not built.",
+     "updated": "2026-11-12T17:31:19+10:00"},
+    {"id": "1PCT-SKILLS-LIB-ESTATE-CHECKS-RUN-TWICE-PER-HEAD", "title": "estate-checks runs twice per head", "status": "todo",
+     "owner": "Mini lead chat (local_8f285900) to queue to a skills-library builder", "assigned_to": None,
+     "claimed_by": "", "blocker": "Queued behind the catch-up pull request 206 and the gate-fixes builder.",
+     "updated": "2026-11-12T18:38:18+10:00"},
+]}
+CLAIMED_ELSEWHERE = [j["id"] for j in REAL["jobs"] if j["claimed_by"]]
+UNCLAIMED = [j["id"] for j in REAL["jobs"] if not j["claimed_by"]]
+ME = "1de4884e-45a0-4f89-ae5f-510e723e5650"  # a session that claimed none of the 7
+
+h = setup(True, None)
+out = run(h, {"session_id": ME}, REAL)
+check("real rows: cards claimed by other sessions are not listed",
+      bool(out) and not any(i + ":" in out for i in CLAIMED_ELSEWHERE))
+check("real rows: the 2 unclaimed cards are shown once", bool(out) and all(i + ":" in out for i in UNCLAIMED))
+check("show once: the stop right after the showing is allowed",
+      run(h, {"session_id": ME, "stop_hook_active": True}, REAL) == "")
+check("(a)+(d) real rows, second wake, same unclaimed list already shown: no block",
+      run(h, {"session_id": ME}, REAL) == "")
+
+changed = json.loads(json.dumps(REAL))
+changed["jobs"][6]["updated"] = "2026-11-12T19:30:00+10:00"
+out = run(h, {"session_id": ME}, changed)
+check("(b) an updated unclaimed card blocks again, and only that card is listed",
+      bool(out) and UNCLAIMED[1] + ":" in out and UNCLAIMED[0] + ":" not in out)
+added = json.loads(json.dumps(changed))
+added["jobs"].append({"id": "1PCT-NEW", "title": "A new card", "status": "todo", "owner": "Mini lead",
+                      "claimed_by": "", "blocker": "", "updated": "2026-11-12T19:31:00+10:00"})
+out = run(h, {"session_id": ME}, added)
+check("(b) a newly added card blocks again", bool(out) and "1PCT-NEW:" in out)
+check("(b) once shown, the grown list does not block again", run(h, {"session_id": ME}, added) == "")
+
+mine = json.loads(json.dumps(REAL))
+mine["jobs"][4]["status"], mine["jobs"][4]["claimed_by"] = "doing", "SPA-SKILLS (session 1de4884e)"
+h = setup(True, None)
+first = run(h, {"session_id": ME}, mine)
+again = run(h, {"session_id": ME}, mine)
+check("(c) a card claimed by this session blocks, and keeps blocking on the next wake",
+      bool(first) and bool(again) and UNCLAIMED[0] + ":" in again)
+check("(c) a card claimed by this session is not listed to another session",
+      UNCLAIMED[0] + ":" not in run(setup(True, None), {"session_id": "99999999-0000"}, mine))
+check("no session id: claimed cards are never treated as mine",
+      UNCLAIMED[0] + ":" not in run(setup(True, None), {}, mine))
 sys.exit(1 if fails else 0)

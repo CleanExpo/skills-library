@@ -12,6 +12,12 @@ Founder, 08/11/2026: nothing writes live-desk.json, so on its own this hook neve
 going. It now also lists this machine's open board items: the jobs `sot_hook.py board` shows
 (status todo or doing), read through sot_hook's own filter, minus any whose blocker names Phill
 or the founder. Off the Mini the board is read over ssh. An unreadable board adds nothing.
+
+12/11/2026 (card 1PCT-KEEP-WORKING-OTHER-LANE-LOOP): every session on a machine was re-blocked with
+the same cards on every stop, most of them claimed by other sessions. A card claimed by another
+session is no longer listed. An unclaimed card is shown to a session once (Phill: "Show once") and
+blocks again only when a card is added or its `updated` time changes; cards this session claimed
+still block every time, under the same cap.
 """
 from __future__ import annotations
 import importlib.util
@@ -75,14 +81,36 @@ def _rows(machine: str) -> list[dict]:
     return json.loads(r.stdout)
 
 
-def board_items() -> list[dict]:
-    """This machine's open board items not waiting on the founder; [] when the board cannot be read."""
+def board_items(sid: str) -> tuple[list[dict], list[dict]]:
+    """This machine's open board items not waiting on the founder, as (claimed by this session, unclaimed).
+
+    A card whose claimed_by is set and does not name this session (the first 8 characters of its
+    session_id) is another session's work and is left out (12/11/2026, card
+    1PCT-KEEP-WORKING-OTHER-LANE-LOOP). Both lists are empty when the board cannot be read."""
     try:
         rows = _rows(_machine())
     except Exception:  # noqa: BLE001 - an unreadable board adds nothing; the stop is decided by the desk
+        return [], []
+    mine, unclaimed = [], []
+    for j in rows:
+        if j.get("status") not in ("todo", "doing") or WAITING_ON_FOUNDER.search(str(j.get("blocker") or "")):
+            continue
+        item = {"title": f"board {j.get('id')}", "detail": str(j.get("title") or "")[:90],
+                "key": f"{j.get('id')}@{j.get('updated') or ''}"}
+        claim = str(j.get("claimed_by") or "").strip().lower()
+        if not claim:
+            unclaimed.append(item)
+        elif sid and sid in claim:
+            mine.append(item)
+    return mine, unclaimed
+
+
+def _shown(path: Path) -> list[str]:
+    """Card id@updated keys this session was already shown; [] when none or unreadable."""
+    try:
+        return [str(k) for k in json.loads(path.read_text(encoding="utf-8"))]
+    except Exception:  # noqa: BLE001 - a lost record only means a card is shown once more
         return []
-    return [{"title": f"board {j.get('id')}", "detail": str(j.get("title") or "")[:90]} for j in rows
-            if j.get("status") in ("todo", "doing") and not WAITING_ON_FOUNDER.search(str(j.get("blocker") or ""))]
 
 
 def decide(event: dict) -> dict | None:
@@ -94,12 +122,21 @@ def decide(event: dict) -> dict | None:
     # stop_hook_active is true when this stop follows a stop this hook already blocked.
     n = int(counter.read_text()) if event.get("stop_hook_active") and counter.exists() else 0
     queue = json.loads(DESK.read_text(encoding="utf-8")).get("queue") or [] if DESK.exists() else []
-    queue = list(queue) + board_items()
+    # Phill, 12/11/2026 ("Show once"): an unclaimed card is shown to a session one time. It blocks again
+    # only when a card is added or its `updated` time changes. Cards this session claimed always count.
+    sid = session[:8].lower() if len(session) >= 8 else ""
+    mine, unclaimed = board_items(sid)
+    shown_file = COUNTS / f"{session or 'unknown'}.shown.json"
+    shown = _shown(shown_file)
+    fresh = [c for c in unclaimed if c["key"] not in shown]
+    queue = list(queue) + mine + fresh
     if n >= MAX_CONSECUTIVE or not queue:
         counter.unlink(missing_ok=True)
         return None
     COUNTS.mkdir(parents=True, exist_ok=True)
     counter.write_text(str(n + 1))
+    if fresh:
+        shown_file.write_text(json.dumps((shown + [c["key"] for c in fresh])[-500:]), encoding="utf-8")
     items = "; ".join(f"{q.get('title', '?')}: {q.get('detail', '')}" for q in queue[:8])
     return {
         "decision": "block",

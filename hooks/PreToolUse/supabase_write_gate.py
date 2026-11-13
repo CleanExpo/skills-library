@@ -581,6 +581,33 @@ SHELL_INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "ksh",
                                 "powershell", "pwsh", "cmd"})
 CODE_INTERPRETERS = frozenset({"python", "python3", "node", "ruby", "perl", "php"})
 
+# A SHELL GIVEN -n RUNS NOTHING (board 1PCT-SUPABASE-WRITE-GATE-BLOCKS-HANDOFF-LOOP-IN-
+# SKILLS-LIBRARY, 13/11/2026). `bash -n file` reads the file for syntax and executes no
+# command: POSIX `set -n`, bash's help "Read commands but do not execute them", and on this
+# Mac bash, sh, zsh, dash and ksh each printed nothing for `-n -c 'echo RAN'`. The full check
+# read the operand as a script that runs, so scripts/handoff-loop.sh, which lints itself
+# (`bash -n scripts/handoff-loop.sh`) and estate-sync.sh (`zsh -n ...`), spent the depth
+# budget on files that never execute and was refused. Third block of that script recorded
+# in this file, one kind: a word read as run when it is not. An ALLOW-LIST, not a parser:
+# every option before the operand must be exactly `-n`; any other option (-i, -c, -x, +n,
+# --, a cluster like -nx) or `-n` after the operand keeps the full check.
+_NOEXEC_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+
+
+def _shell_runs_nothing(name: str, tokens: list[str]) -> bool:
+    """True only for `<posix shell> -n [-n ...] <operand> ...`, a syntax check that runs nothing."""
+    if name not in _NOEXEC_SHELLS:
+        return False
+    saw_n = False
+    for token in tokens:
+        if token == "-n":
+            saw_n = True
+            continue
+        if token.startswith(("-", "+")):
+            return False
+        return saw_n
+    return False
+
 
 def full_check_unwraps() -> frozenset[str]:
     """Every program whose argument bash_reason reads as another command or program.
@@ -1855,6 +1882,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 return f"`{name}` runs an inline program containing a write statement"
             continue
         if name in SHELL_INTERPRETERS:
+            if _shell_runs_nothing(name, tokens):
+                continue  # syntax check only: nothing in the operand executes
             # _encoded_payloads needs the whole segment to know PowerShell runs it.
             payloads = _inline_sqls(tokens) + _encoded_payloads([name, *tokens])
             for payload in payloads:

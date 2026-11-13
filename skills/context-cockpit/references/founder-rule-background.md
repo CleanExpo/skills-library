@@ -1,0 +1,35 @@
+# Founder rule background (on demand, not auto-loaded)
+
+Moved word for word from CLAUDE.md on 14/11/2026 so the always-loaded instruction closure stays under its
+byte baseline (scripts/check-context-entrypoint.py). The rules themselves stay in CLAUDE.md; this file
+holds the quotes, file locations and why-stories behind them. Do not @-import this file.
+
+## Subscription accounts only (Release and financial boundaries)
+
+(founder, 26/10/2026: "We are using Accounts not API calls")
+
+## TypeSafe Jev exception (Release and financial boundaries)
+
+(founder, 28/10/2026: "I give JEV TYPESAFE API Authority to be used - HARD CODE THIS CHANGE")
+
+## Brand logos and visual checking: approved logo specifications and file locations
+
+- NRPG = National Restoration Professionals Group. APPROVED LOGO (Phill picked 25/10/2026): "The Reveal": NRPG in Inter Tight Black, left part an outline, right part solid blue (#1F5BFF light / #4F86FF dark) along one diagonal sweep; descriptor NATIONAL RESTORATION PROFESSIONALS GROUP in Inter Tight Medium. Files (outlined SVG + transparent PNG): Mini `/Volumes/Storage Unit/Unite-Group/brand-assets/nrpg/03-reveal/`; MacBook `~/session-handoffs/brand-assets/nrpg/03-reveal/`. RETIRED: the blue/navy shield (23/10) and the round gold "NRP Restoration" badge; never use either.
+- Trade Hall APPROVED LOGO (Phill picked 25/10/2026): "The Floor": seven booths seen from above forming an H, the middle booth orange (#F26B1D), navy #0F2742 or white on dark; "Trade Hall" in Inter Tight Black. Files: Mini `/Volumes/Storage Unit/Unite-Group/brand-assets/trade-hall/03-floor/`; MacBook `~/session-handoffs/brand-assets/trade-hall/03-floor/`. RETIRED: the three-arches logo; never use it.
+- Synthex logo: use the clean navy tile cut from Synthex `public/synthex-logo.png` (Mini `.../brand-assets/synthex/01-clean-tile/`). Never the old cropped copy with a white border.
+
+## Close-out and clean data: founder quote
+
+Phill: "once a task is complete, close it down correctly, push and test everything until green and there is no dirty data entering the system - HARD CODE THIS IN". 
+
+## Continuous 1% improvement: founder quote
+
+Phill: "continue finding the 1%s that are going to benefit and increase efficiencies, productivities, security, system repeatabilities, and perform as a full agentic self learning and upgrading System..HARD CODE THIS IS IN AND START MAKING IT HAPPEN!"
+
+## Repeated finding means fix the design: founder quote
+
+Phill: "doing the same thing 9 times and not thinking to dive deeper and actually find the source to resolve and fix is the real issue ... This needs to stop."
+
+## Repeated finding means fix the design: why
+
+Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 findings, but only about four kinds. Each instance was patched alone: the guard grew to 1089 lines, the selftest to 111 cases, the mutation check passed 2 hours, and its timeout kill left a broken guard in the real file.

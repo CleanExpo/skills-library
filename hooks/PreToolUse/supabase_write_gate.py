@@ -657,16 +657,27 @@ def split_heredocs(command: str) -> tuple[str, list[str]]:
         body = match.group(3)
         if any(o in SHELL_INTERPRETERS for o in owners):
             return match.group(0)
+        # With an unquoted delimiter (`<<EOF`) the shell runs every $( ) and backtick in
+        # the body BEFORE the owner reads it, whoever the owner is: `cat <<EOF` with
+        # `$(npx supabase db push)` in it runs the write (UNI-3385). A blanked or foreign
+        # body keeps those substitutions, one per line, for _walk to read; the rest of it
+        # stays out of shell parsing. A quoted delimiter (`<<'EOF'`) expands nothing.
+        kept = ""
+        if not match.group(1):
+            inner = _substitutions(body, heredoc=True)
+            if inner is None:
+                return match.group(0)  # cannot bound it: leave it to be parsed, fail closed
+            kept = "".join(f"$({text})\n" for text in inner)
         if any(o in CODE_INTERPRETERS for o in owners):
             foreign.append(body)
-            return match.group(0).replace(body, "")
+            return match.group(0).replace(body, kept)
         # POSITIVE PROOF, matching this file's doctrine: blank the body only for a
         # consumer KNOWN not to execute it. Blanking was the permissive action and
         # it was the default, so `psql url -c "SELECT 1" <<EOF DROP TABLE ... EOF`
         # had its DROP erased and the leftover -c SELECT read as clean. An owner we
         # cannot name (an SQL client, or `$BASH`) keeps its body and is parsed.
         if all(o in DATA_CONSUMERS for o in owners if o):
-            return match.group(0).replace(body, "")
+            return match.group(0).replace(body, kept)
         return match.group(0)
 
     try:
@@ -1336,53 +1347,232 @@ def decodes_then_runs(command: str) -> bool:
                 and (EXECUTES.search(command) or _RUNS_TEXT.search(command)))
 
 
-def _substitution_bodies(token: str) -> list[str]:
-    """The command text inside each $( ) and backtick substitution in one word."""
-    bodies, i = [], 0
-    while i < len(token):
-        if token.startswith("$(", i) and not token.startswith("$((", i):
-            depth, j = 1, i + 2
-            while j < len(token) and depth:
-                depth += {"(": 1, ")": -1}.get(token[j], 0)
-                j += 1
-            bodies.append(token[i + 2:j - 1] if depth == 0 else token[i + 2:])
-            i = j
-        elif token[i] == "`":
-            j = token.find("`", i + 1)
-            bodies.append(token[i + 1:] if j < 0 else token[i + 1:j])
-            i = len(token) if j < 0 else j + 1
-        else:
-            i += 1
-    return bodies
+# UNI-3385. A command substitution runs BEFORE the command whose word it sits in, so its body
+# is a command in its own right. It was read only by accident: unquoted, shlex split `$(` into
+# separate words and a wrapper rescan sometimes walked on into the body's program. Behind a
+# data reader (`cat <(npx supabase db push)`), a shell or interpreter branch that stops early
+# (`bash ok.sh $(...)`), or double quotes (`ls "$(...)"`), nothing read it, and 10 of 16
+# spellings of a write passed. Now this is THE reader of substitutions: _walk gives every body
+# to the same rules as any other segment, at the same depth, so no branch can stop before it.
+# A body is classified, never refused for existing: a harmless "$(git rev-parse HEAD)" passes.
+_MAX_SUBSTITUTION_NESTING = 8
+# `case x in a) ...` closes a parenthesis the shell does not count; the matcher below would end
+# the body early and leave the rest unread, so a body holding a case statement is unreadable.
+_CASE_WORD = re.compile(r"(?:^|[\s;&|(])case\s")
 
 
-def _program_names(segments: list, depth: int = 0) -> set[str] | None:
-    """Every program _walk says these segments, and their substitutions, may run.
+def _skip_backticks(text: str, i: int) -> int | None:
+    """Index of the backtick closing the one at text[i], or None when it is unterminated."""
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == "`":
+            return j
+        j += 1
+    return None
 
-    None when a substitution cannot be read, so the caller sends the command to the full check.
+
+_PUNCTUATION = "();<>|&"  # what shlex(punctuation_chars=True) groups into one token
+_HEREDOC_MARK = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def _skip_heredoc_bodies(text: str, i: int, delimiters: list[str]) -> int | None:
+    """Index just past the heredoc bodies that start at text[i], or None if one never ends."""
+    for delimiter in delimiters:
+        while True:
+            end = text.find("\n", i)
+            line = text[i:] if end < 0 else text[i:end]
+            i = len(text) if end < 0 else end + 1
+            if line.strip() == delimiter:
+                break
+            if end < 0:
+                return None
+    return i
+
+
+def _substitutions(text: str, heredoc: bool = False) -> list[str] | None:
+    """The command text of every substitution the shell runs when it reads `text`."""
+    groups = _substitutions_by_segment(text, heredoc)
+    return None if groups is None else [body for group in groups for body in group]
+
+
+def _substitutions_by_segment(text: str, heredoc: bool = False) -> list[list[str]] | None:
+    """Every substitution the shell runs when it reads `text`, grouped by segment.
+
+    $( ) and backticks run unquoted and inside double quotes; <( ) and >( ) run unquoted;
+    nothing runs inside single quotes or a comment. In an unquoted-delimiter heredoc body
+    (`heredoc`), quote characters are data and only $( ) and backticks run. Outermost bodies
+    only: _walk reads each body in turn. None when one is unterminated or cannot be bounded.
+
+    The groups follow _shell_segments' split (a separator token or a line break outside
+    quotes, empty segments dropped), so _walk can read each body in the folder of the
+    segment it sits in. A count that differs from _shell_segments' is _walk's to handle.
     """
+    scanned = _lex(text, 0, heredoc=heredoc, nested=False)
+    if scanned is None:
+        return None
+    groups = scanned[0]
+    if any(_CASE_WORD.search(body) for group in groups for body in group):
+        return None
+    return groups
+
+
+def _lex(text: str, i: int, heredoc: bool = False,
+         nested: bool = False) -> tuple[list[list[str]], int] | None:
+    """THE lexer for substitutions (UNI-3385): one owner of quotes, escapes, comments,
+    heredoc bodies, arithmetic and parentheses, for finding bodies AND for ending them.
+
+    Codex review of d72344fb found a body ended by a `)` inside a comment, which the shell
+    ignores, so the write on the next line was never read; a `)` in a `case` pattern did the
+    same. Both came from a second scanner that ended bodies with rules of its own. Now the
+    scan that finds a body is the scan that ends it.
+
+    nested=False: scan a whole command; returns (groups, len(text)).
+    nested=True: text[i] is the first character of a $( ), <( ) or >( ) body; returns
+    ([], index of its closing parenthesis), or None when it is never closed.
+    """
+    groups: list[list[str]] = [[]]
+    content = False  # the current segment has a word in it
+    quote = None
+    depth = 1
+    pending: list[str] = []  # heredoc delimiters whose bodies start at the next line break
+
+    def new_segment() -> None:
+        nonlocal content
+        if content:
+            groups.append([])
+        content = False
+
+    def found(body: str) -> bool:
+        """Record a body; an UNQUOTED one splits the outer text for shlex too, so count it."""
+        if nested:
+            return True
+        groups[-1].append(body)
+        if heredoc or quote is not None:
+            return True
+        inner = _lex(body, 0)
+        if inner is None:
+            return False
+        for _ in range(len(inner[0]) - 1):
+            groups.append([])
+        return True
+
+    while i < len(text):
+        char = text[i]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            i += 1
+            continue
+        if char == "\\":
+            content = True
+            i += 2
+            continue
+        if not heredoc and quote is None:
+            if char == "\n":
+                new_segment()
+                i += 1
+                if pending:
+                    # A heredoc body is data to this scan: its parentheses close nothing. Its
+                    # substitutions are read when _walk splits this body's heredocs.
+                    after = _skip_heredoc_bodies(text, i, pending)
+                    if after is None:
+                        return None
+                    i, pending = after, []
+                continue
+            if char == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+                end = text.find("\n", i)  # a comment: nothing in it runs or closes
+                i = len(text) if end < 0 else end
+                continue
+            if nested:
+                mark = _HEREDOC_MARK.match(text, i) if not text.startswith("<<<", i) else None
+                if mark:
+                    pending.append(mark.group(2))
+                    i = mark.end()
+                    continue
+                if char == "(":
+                    depth += 1
+                    i += 1
+                    continue
+                if char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return [], i
+                    i += 1
+                    continue
+            elif char in _PUNCTUATION and not (char in "<>" and text.startswith("(", i + 1)):
+                # One shlex token. It stops before a <( or >( so that no process
+                # substitution is ever stepped over; a token split differently from shlex
+                # only makes the segment count disagree, and _walk then reads every body
+                # in every folder.
+                end = i
+                while (end < len(text) and text[end] in _PUNCTUATION
+                       and not (text[end] in "<>" and text.startswith("(", end + 1))):
+                    end += 1
+                if text[i:end] in SEPARATORS:
+                    new_segment()
+                else:
+                    content = True
+                i = end
+                continue
+        if not char.isspace():
+            content = True
+        if not heredoc and quote is None and text.startswith("$'", i):
+            end = i + 2  # ANSI-C quoting: a single-quoted string with backslash escapes
+            while end < len(text) and text[end] != "'":
+                end += 2 if text[end] == "\\" else 1
+            if end >= len(text):
+                return None
+            i = end + 1
+            continue
+        if not heredoc and char == "'" and quote is None:
+            quote = "'"
+        elif not heredoc and char == '"':
+            quote = None if quote == '"' else '"'
+        elif char == "`":
+            end = _skip_backticks(text, i)
+            if end is None:
+                return None
+            if not found(re.sub(r"\\([`$\\])", r"\1", text[i + 1:end])):
+                return None
+            i = end
+        elif text.startswith("$((", i):
+            # Arithmetic is not a command, but a $( ) inside it is still found. Nested, its
+            # two parentheses are counted so its `))` closes them and not the body.
+            if nested and quote is None:
+                depth += 2
+            i += 3
+            continue
+        elif text.startswith("$(", i) or (not heredoc and quote is None and char in "<>"
+                                           and text.startswith("(", i + 1)):
+            inner = _lex(text, i + 2, nested=True)
+            if inner is None:
+                return None
+            end = inner[1]
+            if not found(text[i + 2:end]):
+                return None
+            i = end
+        i += 1
+    if nested:
+        return None
+    if not content:
+        groups.pop()  # a trailing separator or blank line ends no segment
+    return groups, i
+
+
+def _program_names(segments: list) -> set[str]:
+    """Every program _walk says these segments may run; it already walked every substitution."""
     names: set[str] = set()
     for seg in segments:
         names |= seg.programs
-        for token in seg.tokens:
-            for body in _substitution_bodies(token):
-                if depth >= 3:
-                    return None
-                inner, _ = _walk(body)
-                if inner is None:
-                    return None
-                more = _program_names(inner, depth + 1)
-                if more is None:
-                    return None
-                names |= more
     return names
 
 
 def shell_decoder_feeds_runner(segments: list) -> bool:
     """True when a shell decoder program and a program that runs text share this command."""
     names = _program_names(segments)
-    if names is None:
-        return True
     return bool(names & SHELL_DECODERS) and bool(names & _TEXT_RUNNERS)
 
 
@@ -1428,7 +1618,8 @@ class _Segment(NamedTuple):
     programs: frozenset[str] = frozenset()  # every program it may run (_segment_programs)
 
 
-def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | None, list[str]]:
+def _walk(command: str, bases: tuple[str, ...] = (),
+          _nesting: int = 0) -> tuple[list[_Segment] | None, list[str]]:
     """THE reader of shell structure for BOTH passes.
 
     K6 (the early pass and the full check disagree) hit four times on grill 18: encoded
@@ -1441,6 +1632,9 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
     """
     command, foreign = split_heredocs(command)
     if not _tokenisable(command):
+        return None, foreign
+    groups = _substitutions_by_segment(command)
+    if groups is None or (any(groups) and _nesting >= _MAX_SUBSTITUTION_NESTING):
         return None, foreign
     cwd = list(bases)
     segments: list[_Segment] = []
@@ -1464,7 +1658,30 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads,
                                  _encoded_unreadable(seg_tokens) or too_deep,
                                  _segment_programs(seg_tokens) | {name}))
-    return segments, foreign
+    # Every substitution body is a command of its own, read at the same depth as the command
+    # around it (UNI-3385), in the folder of the segment it sits in. When the text-level
+    # grouping does not line up with the segments, each body is read in every folder the
+    # command visits: an extra folder can only add a refusal, never hide a write. A cd inside
+    # a body runs in a subshell, so it never moves the folder of the segments after it.
+    # The bodies come FIRST in the list, because the shell runs them before the command.
+    every = list(dict.fromkeys([tuple(bases)] + [seg.here for seg in segments]))
+    # Placement is trusted only when the counts agree AND each body's first word is in the
+    # segment it was placed in; counts that agree by coincidence fall back to every folder.
+    if len(groups) == len(segments) and all(
+            not body.split() or body.split()[0] in seg.text
+            for group, seg in zip(groups, segments) for body in group):
+        placed = [(body, [seg.here]) for group, seg in zip(groups, segments) for body in group]
+    else:
+        placed = [(body, every) for group in groups for body in group]
+    first: list[_Segment] = []
+    for body, folders in placed:
+        for here in folders:
+            inner, more = _walk(body, here, _nesting + 1)
+            foreign.extend(more)
+            if inner is None:
+                return None, foreign
+            first.extend(inner)
+    return first + segments, foreign
 
 
 def names_database_surface(command: str, depth: int = 0,

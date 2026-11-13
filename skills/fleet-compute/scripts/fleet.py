@@ -49,7 +49,7 @@ NODES = {
     "macbook": {
         "host": "macbook-ts",
         "shell": "zsh -lc",
-        "home": "/Users/phill-mac",
+        "home": "/Users/phillmcgurk",
         "runtimes": ["claude-local", "codex-local"],
         "notes": "primary dev node",
     },

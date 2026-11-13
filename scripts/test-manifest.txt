@@ -79,6 +79,8 @@ run  skills/skill-watch/tests/test_capability_passport.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/estate-tidy/tests/test_estate_tidy.py
 run  skills/fleet-compute/scripts/test_fleet.py
+run  skills/handover-commands/scripts/test_check_handover_cmd.py
+run  scripts/test_weekly_failure_review.py
 run  skills/forge/tests/test_evidence_gate.py
 run  skills/guardian/tests/test_guardian_watcher.py
 skip skills/guardian/tests/test_install_guardian.py     # macOS only: installs launchd jobs into ~/Library; run by the Done contract on the Mini

@@ -632,11 +632,15 @@ class Discovery(unittest.TestCase):
                 raise subprocess.TimeoutExpired("git", 30)
             return real_git(root, *args)
         with mock.patch.object(AP, "git", flaky):
-            rc, _, pubs, asked = self.run_main()
+            rc, gh_calls, pubs, asked = self.run_main()
         self.assertEqual(rc, 1)  # the failure is counted, not hidden
         self.assertEqual(len(pubs), 1)
         self.assertIn(str(wt), pubs[0])
-        self.assertIn("CleanExpo/RestoreAssist", asked | {"CleanExpo/RestoreAssist"})
+        # Codex round 2 (P2): the old assertion unioned the expected repo in, so it could not fail.
+        self.assertEqual({r.lower() for r in asked}, {"cleanexpo/restoreassist"})
+        listed = f"repos/{AP.REPO}/branches/main/protection/required_status_checks".lower()
+        self.assertTrue(any(len(c) > 1 and str(c[1]).lower() == listed for c in gh_calls),
+                        "the listed repo was not scanned after the broken root")
 
 
 if __name__ == "__main__":

@@ -9,15 +9,7 @@
 > the Synthex repository, so run it from a Synthex checkout, whichever project made
 > the video. If you cannot run it, the video is not ready.
 
-## Why
-
-On 09/11/2026 Toby (CCW) replied to week 1: "Is there supposed to be any sound?"
-Every file had a levelled sound track, and every check passed, because the checks
-asked "is there a track?" and not "will the client hear it?". Six of the ten
-files carried 96 kHz sound, which Windows plays as silence (Microsoft: "Sampling
-rates above 48 kHz are not supported",
-learn.microsoft.com/en-us/windows/win32/medfound/aac-decoder). The video gate
-checked size and duration only. This is the recurring "no sound" fault.
+Why (the 09/11 silent-video incident): skills/context-cockpit/references/founder-rule-history.md.
 
 ## The rule
 

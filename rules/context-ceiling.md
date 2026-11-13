@@ -25,9 +25,4 @@ old value; restart long-running sessions after changing it.
   Its tool output never enters your context, only its conclusion. Read the part of a file you
   need, not the whole file.
 
-**Do not rebuild the enforcement hook.** It was built, audited twice, and abandoned as
-structurally unwinnable: the hard line clears when a handoff file exists, but the constrained
-agent must keep `Write` to produce that handoff — so it can always unlock itself. `git` must
-stay permitted to commit work, and `git -c alias.x='!…'` makes it an arbitrary-command
-carrier. Enforcement has to sit outside the agent's write scope (the runner that starts
-sessions), not in a PreToolUse hook. The measurement half survives and is what `--report` uses.
+**Do not rebuild the enforcement hook** (why: skills/context-cockpit/references/founder-rule-history.md).

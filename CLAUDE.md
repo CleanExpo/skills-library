@@ -154,7 +154,7 @@ Trigger: the same work fails a review, test or gate a second time, or a finding 
 5. **No third review round on the same work until the kind table and the design change are written in the handover.** Any request for a third round carries that table.
 6. Review rounds count as attempts under RELIABILITY-RULE: a second finding of the same kind disproves the strategy "patch the instance", so pivot.
 
-Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 findings, but only about four kinds. Each instance was patched alone: the guard grew to 1089 lines, the selftest to 111 cases, the mutation check passed 2 hours, and its timeout kill left a broken guard in the real file.
+Why: skills/context-cockpit/references/founder-rule-history.md.
 <!-- /HARD RULE: REPEAT-FINDING STOP -->
 
 <!-- TRD-INTEGRATION-START -->

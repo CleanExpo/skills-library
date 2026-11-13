@@ -170,24 +170,7 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    are off on these repos, so tell the founder not to click it once a receipt exists. Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
-   **Auto-publish of earned receipts.** `scripts/receipt_autopublish.py` (launchd, every 2 minutes)
-   runs `publish` for a green PR whose receipt this machine holds, so a PR does not sit BLOCKED
-   when nobody re-ran it (Unite-Group #1247, skills-library #131, RestoreAssist #2543). Repos are
-   discovered, not hand-listed. Unite-Group and skills-library are always checked. Any other repo
-   is found from the git checkouts and linked worktrees under `~/.claude`, `~/*`,
-   `/Volumes/Mini Mini 2T Storage/code/*`, `/Volumes/MacBook SSD EXT/agent-work/*`,
-   `/Volumes/MacBook SSD EXT/claude-worktrees/*`, the Unite-Group worktree roots, and any paths in
-   `RECEIPT_AUTOPUBLISH_ROOTS` (`os.pathsep`-separated), grouped by `origin` URL. A discovered repo
-   is asked about on GitHub only while one of its worktrees here holds a `pr-release-gate.json`
-   receipt, and only when `pr_release_gate.py`'s own `publication_policy` (classic protection plus
-   repository/organisation rulesets) says `main` requires `nexus/release-receipt`; otherwise it is skipped.
-   Every repo name (origin URLs, `RECEIPT_AUTOPUBLISH_REPO`, `_THREAD_REPOS`, `_EXCLUDE`) goes through one
-   strict github.com parser; an unparseable name is dropped (excluded names fail closed). A broken
-   checkout root is logged, makes the pass exit 1, and never stops the other repos.
-   `CleanExpo/CCW-CRM` is excluded (founder lock, 13/11/2026): it is dropped before any `gh` call
-   and cannot be publish-targeted, including through `RECEIPT_AUTOPUBLISH_REPO`. The floor is the
-   `EXCLUDED_REPOS` constant; `RECEIPT_AUTOPUBLISH_EXCLUDE` (comma-separated `owner/repo`) can add
-   to it, never remove from it. `RECEIPT_AUTOPUBLISH_REPO` still means that one repo only.
+   Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).
 
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.
 

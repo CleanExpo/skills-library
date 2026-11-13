@@ -815,6 +815,27 @@ QUOTED_PATH = re.compile(r"(['\"])((?:~|\.{0,2})/[^'\"\n]+)\1")
 QUOTED_BARE_NAME = re.compile(r"['\"]([A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)['\"]")
 
 
+MAX_BASES = 64        # folders a command arranges for itself (cd targets, directory args)
+MAX_CANDIDATES = 256  # paths one token can name (its own text, quoted/embedded paths, globs)
+
+
+class TooManyToCheck(Exception):
+    """More folders or paths than the gate reads. It refuses; it never truncates.
+
+    Two review rounds of UNI-3383 found the same kind of hole: a silent cap (`[:8]`,
+    then `[:32]`) let harmless items queued first push the one credential item out, so
+    the gate passed a command base refused. Every cap in this gate now raises this
+    instead, the way supabase_write_gate refuses past its depth and file caps.
+    """
+
+
+def _within(items: list, limit: int, what: str) -> list:
+    if len(items) > limit:
+        raise TooManyToCheck(f"the command names more than {limit} {what}, more than this "
+                             "gate checks; it refuses rather than check only some of them")
+    return items
+
+
 def cd_targets(segments: list[list[str]], depth: int = 0) -> list[Path]:
     """Directories a command changes into, plus directories it names outright.
 
@@ -843,7 +864,7 @@ def cd_targets(segments: list[list[str]], depth: int = 0) -> list[Path]:
     for p in cds + dirs:
         if p not in out:
             out.append(p)
-    return out[:8]
+    return _within(out, MAX_BASES, "folders")
 
 
 def _cd_and_dir_targets(segments: list[list[str]], depth: int) -> tuple[list[Path], list[Path]]:
@@ -896,7 +917,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
             continue
         if any(ch in raw for ch in "*?["):
             try:
-                out.extend(Path(p) for p in _glob.glob(raw)[:32])
+                matches = _glob.glob(raw)
             except Exception:  # noqa: BLE001
                 # glob compiles bracket expressions through fnmatch, so a token
                 # carrying a regex character class -- `[A-Za-z0-9_-]`, which any
@@ -905,6 +926,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
                 # credential-adjacent command, so this bug BLOCKED ordinary work.
                 # Caught by the gate's own fail-closed message on 2026-09-22.
                 continue
+            out.extend(Path(p) for p in _within(matches, MAX_CANDIDATES, "glob matches"))
         elif "/" in raw or raw.startswith("."):
             out.append(Path(raw))
 
@@ -923,7 +945,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
                 extra = b / name
                 if _exists_as(extra, "file") and extra not in out:
                     out.append(extra)
-    return out[:32]
+    return _within(out, MAX_CANDIDATES, "paths in one word")
 
 
 def _segments(command: str) -> list[list[str]]:
@@ -1516,12 +1538,15 @@ def env_reason_for_command(command: str) -> str | None:
 
 
 def bash_reason(command: str) -> str | None:
-    reason = _bash_reason(command)
-    if reason is None and "\\" in command:
-        # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
-        # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
-        # backslashes read as Windows path separators; this can only add refusals.
-        reason = _bash_reason(command.replace("\\", "/"))
+    try:
+        reason = _bash_reason(command)
+        if reason is None and "\\" in command:
+            # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
+            # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
+            # backslashes read as Windows path separators; this can only add refusals.
+            reason = _bash_reason(command.replace("\\", "/"))
+    except TooManyToCheck as exc:
+        return str(exc)
     return reason
 
 
@@ -1640,7 +1665,11 @@ def main() -> int:
     if tool in {"Read", "NotebookRead"}:
         target = str((payload.get("tool_input") or {}).get("file_path", ""))
         if target:
-            for path in _expand(target):
+            try:
+                paths = _expand(target)
+            except TooManyToCheck as exc:
+                return block(str(exc), tool)
+            for path in paths:
                 why = holds_live_credentials(path)
                 if why:
                     return block(f"reading {path}, which {why}", tool)

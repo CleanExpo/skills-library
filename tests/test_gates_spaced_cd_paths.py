@@ -102,6 +102,12 @@ for folder, body in ((SEC, LIVE), (PLAIN, "PORT=3000\n"), (NOSP, LIVE)):
 FILLER = [os.path.join(TMP, f"filler {n}") for n in range(9)]  # harmless, no .env
 for folder in FILLER:
     os.makedirs(folder, exist_ok=True)
+MANY = [os.path.join(TMP, "many", f"d{n:02d}") for n in range(65)]  # one past MAX_BASES
+for folder in MANY:
+    os.makedirs(folder, exist_ok=True)
+GLOBDIR = os.path.join(TMP, "glob dir")  # 257 harmless files: one past MAX_CANDIDATES
+for n in range(257):
+    write(os.path.join(GLOBDIR, f"g{n:03d}.txt"), "PORT=3000\n")
 
 PRINT_ENV = "python3 -c \"print(open('.env').read())\""
 SECRETS_CASES = [
@@ -135,6 +141,17 @@ SECRETS_CASES = [
      f"ls {' '.join(q1(d) for d in FILLER)} && cd {q1(SEC)} && cat .env"),
     (2, "ls <9 folders> && cd <no space> && cat .env",
      f"ls {' '.join(q1(d) for d in FILLER)} && cd {NOSP} && cat .env"),
+    # No cap may drop the credential item after harmless ones (review of 38f2cda0: 32
+    # quoted decoy paths after the real one exited 0 where base exited 2). Past a cap the
+    # gate refuses; it never checks only some.
+    (2, "bash -c 'cat <no space secret>/f # 36 quoted decoy paths'",
+     "bash -c 'cat " + os.path.join(NOSP, "f") + " # "
+     + " ".join(f'"{d}"' for d in FILLER * 4) + "'"),
+    (2, "ls <65 folders>: more than the gate checks, refused",
+     "ls " + " ".join(MANY)),
+    (2, "cat <a glob of 257 files>: more than the gate checks, refused",
+     f"cat {q1(GLOBDIR)}/*.txt"),
+    (0, "ls <9 harmless folders>: under the cap, permitted", f"ls {' '.join(q1(d) for d in FILLER)}"),
     (0,"python3 -c open('<spaced harmless>/f')",
      f"python3 -c \"print(open('{PLAIN}/f').read())\""),
     (0, "awk getline < \"<spaced harmless>/f\"",

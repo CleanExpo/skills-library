@@ -7,6 +7,8 @@ installer that overwrites a launch agent it does not own.
 import importlib.util
 import os
 import plistlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -337,14 +339,15 @@ class MultiRepo(unittest.TestCase):
 
     def test_default_list_is_unite_group_then_skills_library(self):
         env = {k: v for k, v in os.environ.items() if k != "RECEIPT_AUTOPUBLISH_REPO"}
-        with mock.patch.dict(os.environ, env, clear=True):
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(AP, "DISCOVERY_ROOTS", []):
             listed = AP.repos()
         self.assertEqual([r for r, _ in listed], ["CleanExpo/Unite-Group", "CleanExpo/skills-library"])
         self.assertEqual(dict(listed)["CleanExpo/skills-library"], [str(Path.home() / ".claude")])
 
     def test_an_explicit_repo_scans_only_that_repo(self):
         with mock.patch.dict(os.environ, {"RECEIPT_AUTOPUBLISH_REPO": "CleanExpo/Unite-Group"}):
-            self.assertEqual([r for r, _ in AP.repos()], [AP.REPO])
+            with mock.patch.object(AP, "discover_repos", side_effect=AssertionError("override must not discover")):
+                self.assertEqual([r for r, _ in AP.repos()], [AP.REPO])
 
     def run_main(self, fail_unite_group=False, holder=True):
         pr = {"number": 135, "headRefOid": self.SHA, "headRefName": "z", "isDraft": False, "statusCheckRollup": [OK]}
@@ -396,6 +399,155 @@ class MultiRepo(unittest.TestCase):
         _, urls, pubs = self.run_main(holder=False)
         self.assertEqual(pubs, [])
         self.assertIn(f"repos/CleanExpo/skills-library/commits/{self.SHA}/statuses?per_page=100", urls)
+
+
+def sh(*cmd, cwd):
+    subprocess.run(cmd, cwd=cwd, check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                        "GIT_COMMITTER_EMAIL": "t@t"})
+
+
+class Discovery(unittest.TestCase):
+    """Repos nobody listed are found from the checkouts on this machine (RestoreAssist #2543 sat green
+    with no auto-publish because only Unite-Group and skills-library were listed). CCW-CRM is hands-off."""
+
+    SHA_HEAD = "e" * 40
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.base, True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RECEIPT_AUTOPUBLISH")}
+        for patcher in (mock.patch.dict(os.environ, env, clear=True),
+                        mock.patch.object(AP, "ROOT_GLOBS", []), mock.patch.object(AP, "EXTRA_REPOS", {}),
+                        mock.patch.object(AP, "DISCOVERY_ROOTS", [str(self.base / "*")]),
+                        mock.patch.object(AP, "THREAD_REPOS", []), mock.patch.object(AP, "write_stalls"),
+                        mock.patch.object(AP, "STATE_DIR", self.base / "state")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def checkout(self, name, origin, receipt):
+        """A real git checkout with a linked worktree; the receipt (if any) is in the linked worktree."""
+        root = self.base / name
+        root.mkdir()
+        sh("git", "init", "-q", cwd=root)
+        sh("git", "remote", "add", "origin", origin, cwd=root)
+        sh("git", "commit", "-q", "--allow-empty", "-m", "x", cwd=root)
+        linked = self.base.parent / f"{self.base.name}-{name}-wt"
+        self.addCleanup(shutil.rmtree, linked, True)
+        sh("git", "worktree", "add", "-q", "-b", "feat", str(linked), cwd=root)
+        if receipt:
+            gitpath = subprocess.run(["git", "rev-parse", "--git-path", "pr-release-gate.json"], cwd=linked,
+                                     capture_output=True, text=True, check=True).stdout.strip()
+            Path(gitpath if os.path.isabs(gitpath) else linked / gitpath).write_text("{}")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=linked, capture_output=True, text=True,
+                              check=True).stdout.strip()
+        return linked, head
+
+    def run_main(self, required=("ci", AP.CONTEXT), protection_error=None):
+        """Run main() with gh and the publisher mocked; return (gh args, publish commands, repos asked about)."""
+        gh_calls, run_calls = [], []
+        asked = set()
+
+        def gh(*args):
+            gh_calls.append(args)
+            if args[0] == "api" and args[1] == "user":
+                return {"id": 1}
+            if "required_status_checks" in args[1]:
+                if protection_error and AP.REPO not in args[1]:
+                    raise RuntimeError(protection_error)
+                return {"contexts": list(required)}
+            if "statuses" in args[1]:
+                return []
+            return {"id": 1}
+
+        def prs(repo, fields):
+            asked.add(repo)
+            return [{"number": 2543, "headRefOid": self.head, "headRefName": "x", "isDraft": False,
+                     "statusCheckRollup": [OK]}]
+
+        real_run = AP.run
+
+        def fake_run(cmd, cwd=None, timeout=120):
+            if "publish" not in cmd:
+                return real_run(cmd, cwd=cwd, timeout=timeout)  # discovery reads real git
+            run_calls.append(cmd)
+            return mock.Mock(returncode=0, stdout="PR_RELEASE_GATE_PUBLISHED", stderr="")
+        with mock.patch.object(AP, "gh_json", side_effect=gh), mock.patch.object(AP, "open_prs", side_effect=prs), \
+                mock.patch.object(AP, "run", fake_run):
+            rc = AP.main()
+        asked.discard(AP.REPO)  # the listed repo is always asked; only the discovered ones are under test
+        return rc, gh_calls, [c for c in run_calls if "publish" in c], asked
+
+    def test_a_restoreassist_like_repo_with_a_receipt_is_discovered_and_published(self):
+        wt, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        rc, _, pubs, asked = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(asked, {"CleanExpo/RestoreAssist"})
+        self.assertEqual(len(pubs), 1)
+        self.assertIn(str(wt), pubs[0])
+
+    def test_extra_roots_come_from_the_environment(self):
+        wt, self.head = self.checkout("elsewhere", "git@github.com:CleanExpo/RestoreAssist.git", receipt=True)
+        with mock.patch.object(AP, "DISCOVERY_ROOTS", []), \
+                mock.patch.dict(os.environ, {"RECEIPT_AUTOPUBLISH_ROOTS": os.pathsep.join(["/nope", str(self.base / "elsewhere")])}):
+            self.assertEqual(list(AP.discover_repos()), ["CleanExpo/RestoreAssist"])
+
+    def test_a_discovered_repo_without_a_receipt_makes_no_gh_call(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=False)
+        rc, gh_calls, pubs, asked = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(asked, set())
+        self.assertEqual(pubs, [])
+        self.assertEqual([c for c in gh_calls if "RestoreAssist" in " ".join(c)], [])
+
+    def test_a_repo_whose_main_does_not_require_the_receipt_is_skipped(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        rc, _, pubs, asked = self.run_main(required=["ci"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(asked, set())
+        self.assertEqual(pubs, [])
+
+    def test_a_repo_with_no_branch_protection_is_skipped_not_an_error(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        rc, _, pubs, _ = self.run_main(protection_error="gh api failed: Not Found (HTTP 404)")
+        self.assertEqual((rc, pubs), (0, []))
+
+    def test_a_protection_read_that_fails_otherwise_is_an_error(self):
+        _, self.head = self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        rc, _, pubs, _ = self.run_main(protection_error="gh api failed: HTTP 502")
+        self.assertEqual((rc, pubs), (1, []))
+
+    def test_ccw_crm_with_a_receipt_gets_no_gh_call_and_no_publish(self):
+        _, self.head = self.checkout("crm", "https://github.com/CleanExpo/CCW-CRM.git", receipt=True)
+        rc, gh_calls, pubs, asked = self.run_main()
+        self.assertEqual(rc, 0)
+        self.assertEqual(asked, set())
+        self.assertEqual(pubs, [])
+        self.assertEqual([c for c in gh_calls if "ccw-crm" in " ".join(c).lower()], [])
+        self.assertNotIn("CleanExpo/CCW-CRM", [r for r, _ in AP.repos()])
+
+    def test_ccw_crm_is_excluded_in_any_url_case_and_form(self):
+        for n, url in enumerate(("git@github.com:cleanexpo/ccw-crm.git", "https://x:t@github.com/CLEANEXPO/CCW-CRM/")):
+            self.checkout(f"crm{n}", url, receipt=True)
+        self.assertEqual(AP.discover_repos(), {})
+
+    def test_ccw_crm_stays_excluded_when_it_is_the_override_or_the_exclude_env_is_empty(self):
+        with mock.patch.dict(os.environ, {"RECEIPT_AUTOPUBLISH_REPO": "CleanExpo/CCW-CRM",
+                                          "RECEIPT_AUTOPUBLISH_EXCLUDE": ""}), \
+                mock.patch.object(AP, "REPO", "CleanExpo/CCW-CRM"):
+            self.assertEqual(AP.repos(), [])
+
+    def test_the_exclude_env_adds_to_the_floor_and_cannot_remove_from_it(self):
+        self.checkout("ra", "https://github.com/CleanExpo/RestoreAssist.git", receipt=True)
+        with mock.patch.dict(os.environ, {"RECEIPT_AUTOPUBLISH_EXCLUDE": "cleanexpo/restoreassist"}):
+            self.assertEqual(AP.discover_repos(), {})
+            self.assertTrue(AP.is_excluded("CleanExpo/CCW-CRM"))
+
+    def test_listed_repos_keep_their_behaviour_and_are_not_rediscovered(self):
+        self.checkout("sk", "https://github.com/CleanExpo/skills-library.git", receipt=False)
+        with mock.patch.object(AP, "EXTRA_REPOS", {"CleanExpo/skills-library": ["/sk"]}):
+            self.assertEqual([r for r, _ in AP.repos() if r != AP.REPO], ["CleanExpo/skills-library"])
+            self.assertEqual(dict(AP.repos())["CleanExpo/skills-library"], ["/sk"])
 
 
 if __name__ == "__main__":

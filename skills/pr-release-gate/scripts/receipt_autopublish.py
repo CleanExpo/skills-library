@@ -14,6 +14,13 @@ which re-runs the full verification itself and refuses anything not earned. PRs 
 are green but have no receipt on this machine are listed in the stall file so an owner
 is named instead of the PR waiting silently.
 
+Which repos: Unite-Group and skills-library are listed below. Every other repo is DISCOVERED
+from the checkouts on this machine (DISCOVERY_ROOTS plus RECEIPT_AUTOPUBLISH_ROOTS), and is
+only asked about on GitHub while one of its worktrees here holds a receipt file. Repos in
+EXCLUDED_REPOS (CCW-CRM) are dropped before any GitHub call. WHY: the same stall kept recurring
+on a repo nobody had listed (Unite-Group, then skills-library #131 on 26/10/2026, then
+RestoreAssist #2543 on 13/11/2026); a hand-kept list cannot cover a repo nobody has added yet.
+
 Run by launchd every 2 minutes (install/install-receipt-autopublish.py).
 """
 from __future__ import annotations
@@ -39,9 +46,26 @@ ROOT_GLOBS = [
     "/Volumes/Mini Mini 2T Storage/worktrees/Unite-Group/*",
     "/Volumes/Storage Unit/worktrees/Unite-Group/*",
 ]
-# Other repos whose main requires the receipt. skills-library (#131 sat green with no receipt on 26/10/2026)
-# lives at ~/.claude; `git worktree list` there names every worktree of it on this machine.
+# Repos listed by hand: they always get a GitHub look (stall reporting needs it even with no
+# local receipt). skills-library (#131 sat green with no receipt on 26/10/2026) lives at
+# ~/.claude; `git worktree list` there names every worktree of it on this machine.
 EXTRA_REPOS = {"CleanExpo/skills-library": [str(HOME / ".claude")]}
+# Where checkouts of any other repo live. Each is a glob; a match that is a git checkout is a
+# root, and `git worktree list` from it finds its linked worktrees.
+DISCOVERY_ROOTS = [
+    *ROOT_GLOBS,
+    str(HOME / ".claude"),
+    "/Volumes/Mini Mini 2T Storage/code/*",
+    str(HOME / "*"),
+    "/Volumes/MacBook SSD EXT/agent-work/*",
+    "/Volumes/MacBook SSD EXT/claude-worktrees/*",
+]
+# Hands-off repos, lower case owner/repo. FLOOR: this constant is never overridden, only added to
+# (RECEIPT_AUTOPUBLISH_EXCLUDE, comma separated). CCW-CRM: founder lock 13/11/2026, "We are currently
+# not touching CCW-CRM. That is between Toby and Rana now." Estate manifest:
+# /Volumes/Mini Mini 2T Storage/.migration/estate/manifests/CCW-CRM.tsv (prose header only, no
+# machine-readable list, so it is not parsed). An excluded repo gets no gh call and no publish.
+EXCLUDED_REPOS = frozenset({"cleanexpo/ccw-crm"})
 STATE_DIR = HOME / ".claude/state/receipt-autopublish"
 STALL_FILE = Path(os.environ.get(
     "RECEIPT_AUTOPUBLISH_STALL_FILE",
@@ -84,11 +108,49 @@ def same_repo(url: str, repo: str) -> bool:
     return bool(m) and f"{m.group(1)}/{m.group(2)}".lower() == repo.lower()
 
 
+def excluded_repos() -> set[str]:
+    extra = {r.strip().lower() for r in os.environ.get("RECEIPT_AUTOPUBLISH_EXCLUDE", "").split(",") if r.strip()}
+    return set(EXCLUDED_REPOS) | extra
+
+
+def is_excluded(repo: str) -> bool:
+    return repo.lower() in excluded_repos()
+
+
+def discover_repos() -> dict[str, list[str]]:
+    """owner/repo -> checkout roots on this machine, read from each root's origin URL.
+    Excluded repos are dropped here, before anything can ask GitHub about them."""
+    patterns = list(DISCOVERY_ROOTS) + [p for p in os.environ.get("RECEIPT_AUTOPUBLISH_ROOTS", "").split(os.pathsep) if p]
+    found: dict[str, tuple[str, list[str]]] = {}
+    for pattern in patterns:
+        for root in sorted(glob.glob(pattern)):
+            if not os.path.isdir(root) or not os.path.exists(os.path.join(root, ".git")):
+                continue
+            m = REMOTE_URL.search(git(root, "config", "--get", "remote.origin.url"))
+            if not m:
+                continue
+            name = f"{m.group(1)}/{m.group(2)}"
+            if is_excluded(name):
+                continue
+            roots = found.setdefault(name.lower(), (name, []))[1]
+            if root not in roots:
+                roots.append(root)
+    return {name: roots for name, roots in found.values()}
+
+
+def is_listed(repo: str) -> bool:
+    return repo.lower() in {r.lower() for r in [REPO, *EXTRA_REPOS]}
+
+
 def repos() -> list[tuple[str, list[str]]]:
-    """(repo, root globs) to scan. RECEIPT_AUTOPUBLISH_REPO set means that one repo only, as before."""
+    """(repo, root globs) to scan. RECEIPT_AUTOPUBLISH_REPO set means that one repo only, as before.
+    Otherwise the listed repos, then every other repo found in the checkouts on this machine."""
     if "RECEIPT_AUTOPUBLISH_REPO" in os.environ:
-        return [(REPO, ROOT_GLOBS)]
-    return [(REPO, ROOT_GLOBS)] + [(r, g) for r, g in EXTRA_REPOS.items() if r != REPO]
+        listed = [(REPO, ROOT_GLOBS)]
+    else:
+        listed = [(REPO, ROOT_GLOBS)] + [(r, g) for r, g in EXTRA_REPOS.items() if r != REPO]
+        listed += [(r, [glob.escape(x) for x in roots]) for r, roots in discover_repos().items() if not is_listed(r)]
+    return [(r, g) for r, g in listed if not is_excluded(r)]  # also guards the listed repos and the override
 
 
 def worktrees(repo: str | None = None, globs: list[str] | None = None) -> dict[str, list[str]]:
@@ -203,6 +265,8 @@ def main() -> int:
             failed.append(repo)
             log(f"ERROR {repo}: {exc}")
     for repo in THREAD_REPOS:
+        if is_excluded(repo):
+            continue
         for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
             if pr["isDraft"] or not others_green(pr)[0]:
                 continue
@@ -214,9 +278,23 @@ def main() -> int:
 
 
 def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
-    prs = open_prs(repo, "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
+    if is_excluded(repo):
+        return
     heads = worktrees(repo, globs)
-    required = gh_json("api", f"repos/{repo}/branches/main/protection/required_status_checks").get("contexts", [])
+    discovered = not is_listed(repo)
+    if discovered and not heads:
+        return  # nothing here holds a receipt for it: no GitHub call (bounds the API cost)
+    try:
+        required = gh_json("api", f"repos/{repo}/branches/main/protection/required_status_checks").get("contexts", [])
+    except RuntimeError as exc:
+        if discovered and "404" in str(exc):
+            log(f"SKIP {repo}: main has no required status checks")
+            return
+        raise
+    if discovered and CONTEXT not in required:
+        log(f"SKIP {repo}: main does not require {CONTEXT}")
+        return
+    prs = open_prs(repo, "number,title,headRefOid,headRefName,isDraft,statusCheckRollup")
     for pr in prs:
         pr = {**pr, "repo": repo}
         sha = pr["headRefOid"]

@@ -1374,42 +1374,22 @@ def _skip_backticks(text: str, i: int) -> int | None:
     return None
 
 
-def _closing_paren(text: str, i: int) -> int | None:
-    """Index of the `)` closing a substitution whose body starts at text[i], or None."""
-    depth, quote = 1, None
-    while i < len(text):
-        char = text[i]
-        if quote == "'":
-            if char == "'":
-                quote = None
-        elif char == "\\":
-            i += 1
-        elif char == "`":
-            end = _skip_backticks(text, i)
-            if end is None:
-                return None
-            i = end
-        elif quote == '"':
-            if char == '"':
-                quote = None
-            elif text.startswith("$(", i):
-                end = _closing_paren(text, i + 2)
-                if end is None:
-                    return None
-                i = end
-        elif char in "'\"":
-            quote = char
-        elif char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return None
-
-
 _PUNCTUATION = "();<>|&"  # what shlex(punctuation_chars=True) groups into one token
+_HEREDOC_MARK = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def _skip_heredoc_bodies(text: str, i: int, delimiters: list[str]) -> int | None:
+    """Index just past the heredoc bodies that start at text[i], or None if one never ends."""
+    for delimiter in delimiters:
+        while True:
+            end = text.find("\n", i)
+            line = text[i:] if end < 0 else text[i:end]
+            i = len(text) if end < 0 else end + 1
+            if line.strip() == delimiter:
+                break
+            if end < 0:
+                return None
+    return i
 
 
 def _substitutions(text: str, heredoc: bool = False) -> list[str] | None:
@@ -1430,8 +1410,34 @@ def _substitutions_by_segment(text: str, heredoc: bool = False) -> list[list[str
     quotes, empty segments dropped), so _walk can read each body in the folder of the
     segment it sits in. A count that differs from _shell_segments' is _walk's to handle.
     """
+    scanned = _lex(text, 0, heredoc=heredoc, nested=False)
+    if scanned is None:
+        return None
+    groups = scanned[0]
+    if any(_CASE_WORD.search(body) for group in groups for body in group):
+        return None
+    return groups
+
+
+def _lex(text: str, i: int, heredoc: bool = False,
+         nested: bool = False) -> tuple[list[list[str]], int] | None:
+    """THE lexer for substitutions (UNI-3385): one owner of quotes, escapes, comments,
+    heredoc bodies, arithmetic and parentheses, for finding bodies AND for ending them.
+
+    Codex review of d72344fb found a body ended by a `)` inside a comment, which the shell
+    ignores, so the write on the next line was never read; a `)` in a `case` pattern did the
+    same. Both came from a second scanner that ended bodies with rules of its own. Now the
+    scan that finds a body is the scan that ends it.
+
+    nested=False: scan a whole command; returns (groups, len(text)).
+    nested=True: text[i] is the first character of a $( ), <( ) or >( ) body; returns
+    ([], index of its closing parenthesis), or None when it is never closed.
+    """
     groups: list[list[str]] = [[]]
     content = False  # the current segment has a word in it
+    quote = None
+    depth = 1
+    pending: list[str] = []  # heredoc delimiters whose bodies start at the next line break
 
     def new_segment() -> None:
         nonlocal content
@@ -1439,19 +1445,20 @@ def _substitutions_by_segment(text: str, heredoc: bool = False) -> list[list[str
             groups.append([])
         content = False
 
-    def split_body(body: str) -> bool:
-        """An UNQUOTED body's separators split the outer text for shlex too: count them."""
+    def found(body: str) -> bool:
+        """Record a body; an UNQUOTED one splits the outer text for shlex too, so count it."""
+        if nested:
+            return True
+        groups[-1].append(body)
         if heredoc or quote is not None:
             return True
-        inner = _substitutions_by_segment(body)
+        inner = _lex(body, 0)
         if inner is None:
             return False
-        for _ in range(len(inner) - 1):
+        for _ in range(len(inner[0]) - 1):
             groups.append([])
         return True
 
-    quote = None
-    i = 0
     while i < len(text):
         char = text[i]
         if quote == "'":
@@ -1467,12 +1474,35 @@ def _substitutions_by_segment(text: str, heredoc: bool = False) -> list[list[str
             if char == "\n":
                 new_segment()
                 i += 1
+                if pending:
+                    # A heredoc body is data to this scan: its parentheses close nothing. Its
+                    # substitutions are read when _walk splits this body's heredocs.
+                    after = _skip_heredoc_bodies(text, i, pending)
+                    if after is None:
+                        return None
+                    i, pending = after, []
                 continue
-            if char == "#" and (i == 0 or text[i - 1] in " \t\n"):
-                end = text.find("\n", i)  # a comment: nothing in it runs
+            if char == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+                end = text.find("\n", i)  # a comment: nothing in it runs or closes
                 i = len(text) if end < 0 else end
                 continue
-            if char in _PUNCTUATION and not (char in "<>" and text.startswith("(", i + 1)):
+            if nested:
+                mark = _HEREDOC_MARK.match(text, i) if not text.startswith("<<<", i) else None
+                if mark:
+                    pending.append(mark.group(2))
+                    i = mark.end()
+                    continue
+                if char == "(":
+                    depth += 1
+                    i += 1
+                    continue
+                if char == ")":
+                    depth -= 1
+                    if depth == 0:
+                        return [], i
+                    i += 1
+                    continue
+            elif char in _PUNCTUATION and not (char in "<>" and text.startswith("(", i + 1)):
                 # One shlex token. It stops before a <( or >( so that no process
                 # substitution is ever stepped over; a token split differently from shlex
                 # only makes the segment count disagree, and _walk then reads every body
@@ -1505,29 +1535,31 @@ def _substitutions_by_segment(text: str, heredoc: bool = False) -> list[list[str
             end = _skip_backticks(text, i)
             if end is None:
                 return None
-            body = re.sub(r"\\([`$\\])", r"\1", text[i + 1:end])
-            groups[-1].append(body)
-            if not split_body(body):
+            if not found(re.sub(r"\\([`$\\])", r"\1", text[i + 1:end])):
                 return None
             i = end
         elif text.startswith("$((", i):
-            i += 3  # arithmetic: not a command, but a $( ) inside it is still found below
+            # Arithmetic is not a command, but a $( ) inside it is still found. Nested, its
+            # two parentheses are counted so its `))` closes them and not the body.
+            if nested and quote is None:
+                depth += 2
+            i += 3
             continue
         elif text.startswith("$(", i) or (not heredoc and quote is None and char in "<>"
                                            and text.startswith("(", i + 1)):
-            end = _closing_paren(text, i + 2)
-            if end is None:
+            inner = _lex(text, i + 2, nested=True)
+            if inner is None:
                 return None
-            groups[-1].append(text[i + 2:end])
-            if not split_body(text[i + 2:end]):
+            end = inner[1]
+            if not found(text[i + 2:end]):
                 return None
             i = end
         i += 1
+    if nested:
+        return None
     if not content:
         groups.pop()  # a trailing separator or blank line ends no segment
-    if any(_CASE_WORD.search(body) for group in groups for body in group):
-        return None
-    return groups
+    return groups, i
 
 
 def _program_names(segments: list) -> set[str]:

@@ -774,6 +774,24 @@ class SubstitutionBodiesAreClassified(GateCase):
         # The Codex finding on UNI-3384: main refused it only because it ran out of depth.
         self.refused_for_the_write(f"bash -n scripts/handoff-loop.sh <({self.WRITE})", REPO)
 
+    def test_body_ends_where_the_shell_ends_it(self):
+        # Codex review of d72344fb (P1): a `)` the shell does not count ended the body early,
+        # so the write after it was never read. One lexer now finds and ends every body.
+        w = self.WRITE
+        for command in (
+            f'cat "$(echo safe # )\n{w})"',                    # the review's reproduction
+            f"cat $(echo safe # )\n{w})",
+            f"diff <(# a ) in a comment\n{w}) ok.sh",
+            f'cat "$(cat <<EOF\n)\nEOF\n{w})"',                 # a ) in a heredoc body
+            f"cat \"$(cat <<'EOF'\n) ) )\nEOF\n{w})\"",
+            f'cat "$(echo ")"; {w})"',                          # a ) in quotes
+            f"cat \"$(echo ')'; {w})\"",
+            f'cat "$(echo $((1 + (2))); {w})"',                 # arithmetic closes itself
+            f'cat "$(echo \\); {w})"',                          # an escaped )
+        ):
+            with self.subTest(command=command):
+                self.refused_for_the_write(command)
+
     def test_unreadable_substitutions_fail_closed(self):
         for command in (f'cat "$({self.WRITE}"', f"cat `{self.WRITE}",
                         f'cat "$(case x in a) {self.WRITE};; esac)"'):

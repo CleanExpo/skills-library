@@ -182,12 +182,45 @@ def _is_real_report(obj: dict) -> bool:
     verdict "PASS|FAIL" and severity "P0|P1" over a real one (2026-08-17).
     A real verdict is exactly PASS or FAIL; a placeholder never is.
     """
+    if type(obj.get("schema")) is not int or obj["schema"] != 2:
+        return False
     if obj.get("verdict") not in ("PASS", "FAIL"):
         return False
-    for finding in obj.get("blocking_findings") or []:
-        if str(finding.get("severity")) not in ("P0", "P1"):
+    if any(not isinstance(obj.get(k), str) or not obj[k].strip()
+           for k in ("base_sha", "head_sha", "reviewer_agent")):
+        return False
+    for key, severities in (("blocking_findings", ("P0", "P1", "P2", "P3")),
+                            ("demoted_findings", ("P2", "P3"))):
+        findings = obj.get(key, [] if key == "demoted_findings" else None)
+        if not isinstance(findings, list) or any(
+            not isinstance(f, dict) or f.get("severity") not in severities for f in findings
+        ):
             return False
-    return True
+    checklist = obj.get("checklist")
+    if not isinstance(checklist, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("id"), str)
+        or not item["id"] or item.get("verdict") not in ("PASS", "FAIL", "N/A")
+        for item in checklist
+    ):
+        return False
+    coverage = obj.get("coverage")
+    if not isinstance(coverage, dict):
+        return False
+    reviewed, not_reviewed = coverage.get("reviewed"), coverage.get("not_reviewed")
+    return (isinstance(reviewed, list) and all(isinstance(p, str) for p in reviewed)
+            and isinstance(not_reviewed, list) and all(
+                isinstance(p, dict) and isinstance(p.get("path"), str)
+                and isinstance(p.get("reason"), str) for p in not_reviewed))
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    """JSON duplicate keys are ambiguous evidence, not last-writer-wins."""
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON key")
+        obj[key] = value
+    return obj
 
 
 def extract_json(text: str) -> dict | None:
@@ -215,9 +248,15 @@ def extract_json(text: str) -> dict | None:
                "blocking_findings", "reviewer_agent")
     best: dict | None = None
     best_score = -1
+    ambiguous = False
+    invalid_score = -1
+    consumed = -1
     starts = [i for i, ch in enumerate(text) if ch == "{"]
     for start in starts:
+        if start < consumed:
+            continue
         depth, in_str, esc = 0, False, False
+        complete = False
         for i in range(start, len(text)):
             ch = text[i]
             if in_str:
@@ -235,18 +274,34 @@ def extract_json(text: str) -> dict | None:
             elif ch == "}":
                 depth -= 1
                 if depth == 0:
+                    complete = True
+                    consumed = i + 1
                     try:
-                        obj = json.loads(text[start : i + 1])
-                    except json.JSONDecodeError:
-                        break
-                    if isinstance(obj, dict) and _is_real_report(obj):
+                        obj = json.loads(text[start : i + 1], object_pairs_hook=_unique_object)
+                    except ValueError:
+                        # A damaged report must not expose a nested clean fragment.
+                        return None
+                    if isinstance(obj, dict) and obj.get("verdict") != "PASS|FAIL":
                         score = sum(1 for m in MARKERS if m in obj)
-                        # A bare {"verdict": ...} fragment scores 0 and can never
-                        # displace a real report.
-                        if score > best_score:
-                            best, best_score = obj, score
+                        if _is_real_report(obj):
+                            if score > best_score:
+                                best, best_score, ambiguous = obj, score, False
+                            elif score == best_score and obj != best:
+                                ambiguous = True
+                        elif score > 1:
+                            invalid_score = max(invalid_score, score)
                     break
-    return best if best_score > 0 else None
+        if not complete:
+            # Truncated outer JSON cannot be repaired by selecting its children.
+            return None
+    if best is None or best_score <= 0 or ambiguous or invalid_score >= best_score:
+        return None
+    blockers = best.get("blocking_findings", [])
+    moved = [f for f in blockers if f["severity"] in ("P2", "P3")]
+    if moved:
+        best = {**best, "blocking_findings": [f for f in blockers if f["severity"] in ("P0", "P1")],
+                "demoted_findings": best.get("demoted_findings", []) + moved}
+    return best
 
 
 def anchored_findings(report: dict, diff_path: str, workdir: pathlib.Path) -> list[dict]:
@@ -295,13 +350,21 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=1500)
     args = ap.parse_args()
 
+    out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    dest = out / "reviewer-report.json"
+    # Invalidate only this tool's output, before any early-return/error path.
+    dest.unlink(missing_ok=True)
+    diagnostic = out / "panel-diagnostic.json"
+    diagnostic.write_text(json.dumps({"integrity_complete": False, "status": "started",
+                                      "base_sha": args.base, "head_sha": args.head}))
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
+        diagnostic.write_text(json.dumps({"integrity_complete": False, "status": "missing_key",
+                                          "base_sha": args.base, "head_sha": args.head}))
         print("OPENROUTER_API_KEY not set", file=sys.stderr)
         return 2
 
-    out = pathlib.Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
     diff = pathlib.Path(args.diff).read_text(encoding="utf-8", errors="replace")
     if args.files:
         files = pathlib.Path(args.files).read_text()
@@ -313,6 +376,9 @@ def main() -> int:
         if args.models
         else TIERS[args.tier]
     )
+    if not models:
+        print("PANEL UNUSABLE — no requested members", file=sys.stderr)
+        return 2
     user = (
         f"base_sha {args.base}\nhead_sha {args.head}\n\n"
         f"{args.focus}\n\nCHANGED FILES:\n{files}\n\nUNIFIED DIFF:\n{diff}"
@@ -327,8 +393,8 @@ def main() -> int:
         for fut in cf.as_completed(futures):
             results.append(fut.result())
 
-    reports, panel = [], []
-    for res in results:
+    reports, panel, observations = [], [], []
+    for res in sorted(results, key=lambda r: r["model"]):
         model = res["model"]
         slug = re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")
         if res["status"] != "ok":
@@ -343,15 +409,19 @@ def main() -> int:
             panel.append({"model": model, "status": "unparseable"})
             continue
 
+        if report["base_sha"] != args.base or report["head_sha"] != args.head:
+            panel.append({"model": model, "status": "identity_mismatch"})
+            continue
         report.setdefault("reviewer_agent", model)
         raw_n = len(report.get("blocking_findings") or [])
-        kept = anchored_findings(report, args.diff, out)
-        for finding in kept:
-            finding["reviewer_agent"] = model
+        kept = [{**f, "reviewer_agent": model}
+                for f in anchored_findings(report, args.diff, out)]
+        demoted = [{**f, "reviewer_agent": model} for f in report.get("demoted_findings", [])]
+        observations.extend(demoted)
         rejected = raw_n - len(kept)
         print(
             f"  {model:44} {report.get('verdict','?'):4} "
-            f"findings={raw_n} anchored={len(kept)} rejected={rejected} "
+            f"findings={raw_n} anchored={len(kept)} rejected={rejected} demoted={len(demoted)} "
             f"in={res['prompt_tokens']} {res['elapsed_s']}s"
         )
         panel.append(
@@ -362,6 +432,7 @@ def main() -> int:
                 "findings_raw": raw_n,
                 "findings_anchored": len(kept),
                 "findings_rejected_unanchored": rejected,
+                "findings_demoted": len(demoted),
                 "prompt_tokens": res["prompt_tokens"],
                 "elapsed_s": res["elapsed_s"],
                 "coverage_reviewed": len((report.get("coverage") or {}).get("reviewed", [])),
@@ -370,9 +441,8 @@ def main() -> int:
         reports.append((report, kept))
 
     usable = [r for r in reports]
-    if not usable:
-        print("\nPANEL UNUSABLE — no model returned a parseable report")
-        return 2
+    integrity_complete = (len(usable) == len(models) and all(
+        report["verdict"] != "FAIL" or kept for report, kept in usable))
 
     # Merge anchored findings, counting corroboration. Verbatim, never rewritten.
     merged: dict[tuple[str, str], dict] = {}
@@ -390,7 +460,7 @@ def main() -> int:
         merged.values(),
         key=lambda f: (str(f.get("severity", "P1")), -len(f.get("corroborated_by", []))),
     )
-    verdict = "FAIL" if blocking else "PASS"
+    verdict = "FAIL" if blocking else ("PASS" if integrity_complete else "INCOMPLETE")
 
     # Checklist: worst answer wins across the panel. A single N/A means the panel as a
     # whole did not discharge that item, which is the honest reading.
@@ -412,6 +482,7 @@ def main() -> int:
         "head_sha": args.head,
         "verdict": verdict,
         "blocking_findings": blocking,
+        "demoted_findings": observations,
         "checklist": list(checklist.values()),
         "coverage": {
             "reviewed": sorted(
@@ -434,15 +505,16 @@ def main() -> int:
         if f and f not in seen
     ]
 
-    dest = out / "reviewer-report.json"
-    dest.write_text(json.dumps(consensus, indent=2))
+    diagnostic.write_text(json.dumps({**consensus, "integrity_complete": integrity_complete}, indent=2))
+    if verdict != "INCOMPLETE":
+        dest.write_text(json.dumps(consensus, indent=2))
     print(f"\nVERDICT: {verdict}  anchored_blockers={len(blocking)}")
     for finding in blocking:
         agents = ",".join(finding.get("corroborated_by", []))
         print(f"  [{finding.get('severity')}] {finding.get('file')} — {finding.get('title')}")
         print(f"      corroborated_by: {agents}")
     print(f"report: {dest}")
-    return 1 if verdict == "FAIL" else 0
+    return 1 if verdict == "FAIL" else (0 if verdict == "PASS" else 2)
 
 
 if __name__ == "__main__":

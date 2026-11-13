@@ -23,6 +23,7 @@
 # A `skip` needs a reason. "It fails" is not a reason — it is the thing to fix.
 
 # ---- run ----------------------------------------------------------------------
+run  tests/test_swarm_review.py
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
 run  hooks/Stop/test_05_worktree_scan.py

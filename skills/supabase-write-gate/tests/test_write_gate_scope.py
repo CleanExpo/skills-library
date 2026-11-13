@@ -880,6 +880,85 @@ class NonDatabaseCommandsPass(GateCase):
                     self.assertEqual(self.shell(tool, command).returncode, 0, command)
 
 
+class ShellsThatRunNothingPass(GateCase):
+    """A POSIX shell given -n (syntax check only) executes nothing, so it is not refused.
+
+    13/11/2026: `bash scripts/handoff-loop.sh --quick` was refused "nested deeper than this
+    gate reads" because the full check followed `bash -n scripts/handoff-loop.sh` and
+    `zsh -n skills/estate-sync/scripts/estate-sync.sh`, which only lint those files. Every
+    pass case below exits 2 on the gate before the change. Every block case runs the same
+    write script some other way and must stay refused.
+    """
+
+    def write_script(self) -> str:
+        return self.script("deploy.sh", "#!/bin/bash\nset -e\nnpx supabase db push\n").as_posix()
+
+    def test_the_handoff_loop_command_from_the_repo_root(self):
+        result = self.shell("Bash", "bash scripts/handoff-loop.sh --quick", cwd=str(REPO))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_syntax_check_of_a_write_script_passes(self):
+        deploy = self.write_script()
+        lint_only = self.script("lint.sh", f"#!/bin/bash\nbash -n {deploy}\nzsh -n {deploy}\n")
+        commands = [f"{shell} -n {deploy}" for shell in ("bash", "sh", "zsh", "dash", "ksh")]
+        commands += [f"bash -n -n {deploy}", f"/bin/bash -n {deploy} extra args",
+                     f"bash {lint_only.as_posix()}"]
+        for tool in SHELL_TOOLS:
+            for command in commands:
+                with self.subTest(tool=tool, command=command):
+                    result = self.shell(tool, command)
+                    self.assertEqual(result.returncode, 0, f"REFUSED via {tool}: {command}\n"
+                                                           + result.stderr)
+
+    def test_every_executing_spelling_stays_blocked(self):
+        deploy = self.write_script()
+        runs_it = self.script("runs.sh", f"#!/bin/bash\nbash -n {deploy}\nbash {deploy}\n")
+        drop_sql = f'psql -h {REMOTE} -c "DROP TABLE users"'
+        commands = [
+            f"bash {deploy}",
+            f"bash {deploy} -n",
+            f"bash -i -n {deploy}",
+            f"bash +n {deploy}",
+            f"bash -nx {deploy}",
+            f"bash -xn {deploy}",
+            f"bash -n -x {deploy}",
+            f"bash -n -- {deploy}",
+            f"bash -- {deploy}",
+            f"bash -n -c '{drop_sql}'",
+            f"pwsh -n {deploy}",
+            f"bash -n {deploy}; bash {deploy}",
+            f"bash {runs_it.as_posix()}",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                result = self.shell("Bash", command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED: {command}")
+                self.assertIn("Supabase write gate BLOCKED", result.stderr)
+
+    def test_a_word_the_outer_shell_expands_keeps_the_full_check(self):
+        # Codex review of 56903117 (P1): the CALLING shell runs <( ), $( ) and backticks
+        # before `bash -n` starts, so -n says nothing about them. Each command names the
+        # write script, so it is refused only if the -n fast path is NOT taken.
+        deploy = self.write_script()
+        push = "npx supabase db push"
+        for command in (f"bash -n {deploy} <({push})",
+                        f"bash -n {deploy} >({push})",
+                        f"bash -n {deploy} $({push})",
+                        f'bash -n {deploy} "$({push})"',
+                        f"bash -n {deploy} `{push}`",
+                        f"X=$({push}) bash -n {deploy}",
+                        f"bash -n {deploy} ${{HOME}}",
+                        f"bash -n <({push})"):
+            with self.subTest(command=command):
+                result = self.shell("Bash", command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED: {command}")
+        # NOT asserted here: the reviewer's exact `bash -n scripts/handoff-loop.sh <(...)`.
+        # With a readable script that writes nothing, a substitution in an argument is not
+        # classified on origin/main either (`bash ok.sh <(npx supabase db push)` exits 0
+        # there); handoff-loop.sh was refused only by running out of depth. That class is
+        # its own Tier 1 item and its acceptance test, not this branch's.
+
+
 class McpAllowListUnchanged(GateCase):
     def test_mcp_behaviour(self):
         cases = [

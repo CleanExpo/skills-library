@@ -581,6 +581,42 @@ SHELL_INTERPRETERS = frozenset({"bash", "sh", "zsh", "dash", "ksh",
                                 "powershell", "pwsh", "cmd"})
 CODE_INTERPRETERS = frozenset({"python", "python3", "node", "ruby", "perl", "php"})
 
+# A SHELL GIVEN -n RUNS NOTHING (board 1PCT-SUPABASE-WRITE-GATE-BLOCKS-HANDOFF-LOOP-IN-
+# SKILLS-LIBRARY, 13/11/2026). `bash -n file` reads the file for syntax and executes no
+# command: POSIX `set -n`, bash's help "Read commands but do not execute them", and on this
+# Mac bash, sh, zsh, dash and ksh each printed nothing for `-n -c 'echo RAN'`. The full check
+# read the operand as a script that runs, so scripts/handoff-loop.sh, which lints itself
+# (`bash -n scripts/handoff-loop.sh`) and estate-sync.sh (`zsh -n ...`), spent the depth
+# budget on files that never execute and was refused. Third block of that script recorded
+# in this file, one kind: a word read as run when it is not. An ALLOW-LIST, not a parser:
+# every option before the operand must be exactly `-n`; any other option (-i, -c, -x, +n,
+# --, a cluster like -nx) or `-n` after the operand keeps the full check.
+# THE OUTER SHELL STILL EXPANDS THE WORDS (Codex review of 56903117, P1): in
+# `bash -n script <(npx supabase db push)` the calling shell runs the substitution before
+# bash starts, so "-n runs nothing" is only true of the segment when NO word of it can run
+# a command while it is expanded. Allow-list again: no `$` at all (covers $( ), ${ } and
+# ${x@P}, which runs a substitution stored in an earlier, innocent-looking assignment), no
+# backtick, no <( or >( anywhere in the segment, prefix assignments included.
+_NOEXEC_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+_EXPANDS_A_COMMAND = re.compile(r"[$`]|[<>]\(")
+
+
+def _shell_runs_nothing(name: str, tokens: list[str], seg_tokens: list[str]) -> bool:
+    """True only for `<posix shell> -n [-n ...] <operand> ...` whose words expand nothing."""
+    if name not in _NOEXEC_SHELLS:
+        return False
+    if any(_EXPANDS_A_COMMAND.search(word) for word in seg_tokens):
+        return False
+    saw_n = False
+    for token in tokens:
+        if token == "-n":
+            saw_n = True
+            continue
+        if token.startswith(("-", "+")):
+            return False
+        return saw_n
+    return False
+
 
 def full_check_unwraps() -> frozenset[str]:
     """Every program whose argument bash_reason reads as another command or program.
@@ -1855,6 +1891,8 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 return f"`{name}` runs an inline program containing a write statement"
             continue
         if name in SHELL_INTERPRETERS:
+            if _shell_runs_nothing(name, tokens, seg_tokens):
+                continue  # syntax check only: nothing in the operand executes
             # _encoded_payloads needs the whole segment to know PowerShell runs it.
             payloads = _inline_sqls(tokens) + _encoded_payloads([name, *tokens])
             for payload in payloads:

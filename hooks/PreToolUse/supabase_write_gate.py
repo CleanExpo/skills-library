@@ -1267,19 +1267,30 @@ def _cd_target(tokens: list[str]) -> str | None:
     return args[0]
 
 
-def _cd_targets(tokens: list[str], depth: int = 0) -> list[str]:
-    """Every folder this segment moves the shell into, in order.
+def _cd_targets(tokens: list[str], depth: int = 0) -> list[str] | None:
+    """Every folder this segment moves the shell into, in order; None when it cannot tell.
 
     `eval` (and PowerShell iex, which _powershell_as_posix spells eval) runs its words as
     shell text in THIS shell, so `eval "cd sub"; ./write.sh` runs sub/write.sh. eval joins
     its words with spaces itself, so that text is read by _shell_segments, the same reader.
+
+    Past the depth cap it returns None, never []: an empty list said "no cd" for an eval
+    it had not read, so four nested evals hid a cd and the script ran from the wrong
+    folder (review of 5c4e6516). The caller marks the segment unread, which refuses.
     """
     target = _cd_target(tokens)
     if target is not None:
         return [target]
-    if tokens and tokens[0] == "eval" and depth < 3:
-        return [t for seg in _shell_segments(" ".join(tokens[1:]))
-                for t in _cd_targets(seg, depth + 1)]
+    if tokens and tokens[0] == "eval":
+        if depth >= 3:
+            return None
+        out: list[str] = []
+        for seg in _shell_segments(" ".join(tokens[1:])):
+            inner = _cd_targets(seg, depth + 1)
+            if inner is None:
+                return None
+            out.extend(inner)
+        return out
     return []
 
 
@@ -1437,7 +1448,9 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         if not seg_tokens:
             continue
         text = " ".join(seg_tokens)
-        for target in _cd_targets(seg_tokens):
+        targets = _cd_targets(seg_tokens)
+        too_deep = targets is None
+        for target in targets or []:
             if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
                 cwd.append(target)
             elif cwd:
@@ -1449,7 +1462,7 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         files = [path for path in (_resolve_local_path(t, here) for t in seg_tokens) if path]
         payloads = _inline_sqls(seg_tokens) + _encoded_payloads(seg_tokens)
         segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads,
-                                 _encoded_unreadable(seg_tokens),
+                                 _encoded_unreadable(seg_tokens) or too_deep,
                                  _segment_programs(seg_tokens) | {name}))
     return segments, foreign
 
@@ -1549,8 +1562,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # the rest of the segment is still classified -- `psql -e -h prod -c DROP`
         # must reach the psql rules below.
         if seg.unread:
-            return ("PowerShell is given an encoded command this gate cannot decode, so a "
-                    "read cannot be told from a write")
+            return ("part of this command cannot be read by this gate (an encoded PowerShell "
+                    "command, or eval nested deeper than it reads), so a read cannot be told "
+                    "from a write")
         encoded = _encoded_payloads(seg_tokens)
         if encoded:
             if depth >= 3:

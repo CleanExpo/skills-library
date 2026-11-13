@@ -59,8 +59,26 @@ SUB_ESC = SUB.replace(" ", "\\ ")
 SUB_NOSP = os.path.join(TMP, "supa_nosp", "sub")  # the same writer, no space in the path
 write(os.path.join(SUB_NOSP, "write.sh"), "#!/bin/sh\nnpx supabase db push\n", 0o755)
 
+def nested_eval(layers, inner):
+    """`eval '<eval ...>'` wrapped `layers` times around shell text, quoted as bash does."""
+    import shlex
+    text = inner
+    for _ in range(layers):
+        text = "eval " + shlex.quote(text)
+    return text
+
+
 SUPA_CASES = [
     # (expect, label, tool, command, cwd)
+    # A cd inside eval layers. Within the read depth the cd is followed; past it the
+    # segment is unread and refused, never treated as "no cd" (review of 5c4e6516: four
+    # layers hid the cd, head exited 0, base 2).
+    (2, "eval x3 'cd <no space>/sub'; ./write.sh", "Bash",
+     nested_eval(3, f"true; cd {SUB_NOSP}") + "; ./write.sh", None),
+    (2, "eval x4 'cd <no space>/sub'; ./write.sh", "Bash",
+     nested_eval(4, f"true; cd {SUB_NOSP}") + "; ./write.sh", None),
+    (2, "eval x4 'cd <spaced>/sub'; ./write.sh", "Bash",
+     nested_eval(4, f"true; cd {q1(SUB)}") + "; ./write.sh", None),
     (2, "cd '<spaced>/sub' && ./write.sh", "Bash", f"cd {q1(SUB)} && ./write.sh", None),
     (2, 'cd "<spaced>/sub" && ./write.sh', "Bash", f"cd {q2(SUB)} && ./write.sh", None),
     (2, "pushd '<spaced>/sub' && ./write.sh", "Bash", f"pushd {q1(SUB)} && ./write.sh", None),

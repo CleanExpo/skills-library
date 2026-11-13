@@ -172,13 +172,11 @@ def is_excluded(repo: str) -> bool:
     return c is None or c.lower() in excluded_repos()
 
 
-DISCOVERY_ERRORS: list[str] = []
-
-
-def discover_repos() -> dict[str, list[str]]:
+def discover_repos(errors: list[str] | None = None) -> dict[str, list[str]]:
     """owner/repo -> checkout roots on this machine, read from each root's origin URL.
     Excluded repos are dropped here, before anything can ask GitHub about them. One broken
-    root is logged in DISCOVERY_ERRORS and skipped; it never stops the others."""
+    root is appended to `errors` (owned by the caller's run) and skipped; it never stops the others."""
+    errors = [] if errors is None else errors
     patterns = list(DISCOVERY_ROOTS) + [p for p in os.environ.get("RECEIPT_AUTOPUBLISH_ROOTS", "").split(os.pathsep) if p]
     found: dict[str, tuple[str, list[str]]] = {}
     for pattern in patterns:
@@ -193,7 +191,7 @@ def discover_repos() -> dict[str, list[str]]:
                 if root not in roots:
                     roots.append(root)
             except Exception as exc:  # TimeoutExpired, OSError: this root only
-                DISCOVERY_ERRORS.append(root)
+                errors.append(root)
                 log(f"ERROR discovery {root}: {exc}")
     return {name: roots for name, roots in found.values()}
 
@@ -203,20 +201,21 @@ def is_listed(repo: str) -> bool:
     return c in {(canonical_repo(r) or r).lower() for r in [REPO, *EXTRA_REPOS]}
 
 
-def repos() -> list[tuple[str, list[str]]]:
+def repos(errors: list[str] | None = None) -> list[tuple[str, list[str]]]:
     """(repo, root globs) to scan. RECEIPT_AUTOPUBLISH_REPO set means that one repo only, as before.
-    Otherwise the listed repos, then every other repo found in the checkouts on this machine."""
-    DISCOVERY_ERRORS.clear()
+    Otherwise the listed repos, then every other repo found in the checkouts on this machine.
+    Problems are appended to `errors`, which the caller owns, so no run sees another run's errors."""
+    errors = [] if errors is None else errors
     if "RECEIPT_AUTOPUBLISH_REPO" in os.environ:
         listed = [(REPO, ROOT_GLOBS)]
     else:
         listed = [(REPO, ROOT_GLOBS)] + [(r, g) for r, g in EXTRA_REPOS.items() if r != REPO]
-        listed += [(r, [glob.escape(x) for x in roots]) for r, roots in discover_repos().items() if not is_listed(r)]
+        listed += [(r, [glob.escape(x) for x in roots]) for r, roots in discover_repos(errors).items() if not is_listed(r)]
     out = []
     for r, g in listed:
         c = canonical_repo(r)
         if c is None:
-            DISCOVERY_ERRORS.append(r)
+            errors.append(r)
             log(f"IGNORED invalid repo {r!r}")
         elif not is_excluded(c):  # also guards the listed repos and the override
             out.append((c, g))
@@ -327,9 +326,8 @@ def main() -> int:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     actor = publisher_id()
     stalls: list = []
-    failed = []
-    todo = repos()
-    failed.extend(DISCOVERY_ERRORS)
+    failed: list[str] = []
+    todo = repos(failed)  # discovery problems land in this run's list only
     for repo, globs in todo:
         try:   # one repo failing (API error, protection unreadable) must not stop the others
             publish_repo(repo, globs, actor, stalls)

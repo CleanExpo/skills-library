@@ -799,6 +799,12 @@ def holds_live_credentials(path: Path) -> str | None:
 # therefore also mined for path-shaped substrings, which covers -c, -e, --eval,
 # inline awk and sed programmes, and a heredoc body, without naming any of them.
 EMBEDDED_PATH = re.compile(r"(?:~|\.{0,2})/[^\s'\"();|&>]{2,}")
+# THE QUOTE ENDS A QUOTED PATH, NOT WHITESPACE (UNI-3383). EMBEDDED_PATH stops at a space,
+# so `open('<a b>/f')` and awk's `getline < "<a b>/f"` were read as `<a`, which is no file,
+# and a credential file walked through only because its folder name had a space. A path
+# that sits between a pair of quotes is mined whole first; EMBEDDED_PATH stays as the
+# fallback for an unquoted path inside a word.
+QUOTED_PATH = re.compile(r"(['\"])((?:~|\.{0,2})/[^'\"\n]+)\1")
 
 # A BARE filename inside quotes -- `open('store.env')`, `readFileSync("x.json")`.
 # EMBEDDED_PATH only matches tokens containing `/`, so these were invisible, and
@@ -809,7 +815,28 @@ EMBEDDED_PATH = re.compile(r"(?:~|\.{0,2})/[^\s'\"();|&>]{2,}")
 QUOTED_BARE_NAME = re.compile(r"['\"]([A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)['\"]")
 
 
-def cd_targets(command: str) -> list[Path]:
+MAX_BASES = 64        # folders a command arranges for itself (cd targets, directory args)
+MAX_CANDIDATES = 256  # paths one token can name (its own text, quoted/embedded paths, globs)
+
+
+class TooManyToCheck(Exception):
+    """More folders or paths than the gate reads. It refuses; it never truncates.
+
+    Two review rounds of UNI-3383 found the same kind of hole: a silent cap (`[:8]`,
+    then `[:32]`) let harmless items queued first push the one credential item out, so
+    the gate passed a command base refused. Every cap in this gate now raises this
+    instead, the way supabase_write_gate refuses past its depth and file caps.
+    """
+
+
+def _within(items: list, limit: int, what: str) -> list:
+    if len(items) > limit:
+        raise TooManyToCheck(f"the command names more than {limit} {what}, more than this "
+                             "gate checks; it refuses rather than check only some of them")
+    return items
+
+
+def cd_targets(segments: list[list[str]], depth: int = 0) -> list[Path]:
     """Directories a command changes into, plus directories it names outright.
 
     `cd <dir> && cat .env` emitted credentials and exited 0, because a relative
@@ -817,23 +844,59 @@ def cd_targets(command: str) -> list[Path]:
     arranged for itself. Directory arguments are included for the same reason
     `find <dir> -name x -exec cat {} ;` walked through: the payload's directory is
     named even when the file is not.
+
+    The words come from _segments, the gate's one shell reader (UNI-3383). This used
+    to split the raw command on whitespace, so `cd '<a b>'` named `'<a`, which is no
+    folder, and `cd '<a b>' && cat .env` exited 0 only because of the space. A word
+    that itself holds shell text (`sh -c "cd <dir>; ..."`) is read by the same
+    reader, to the same bounded depth, so a cd inside it still counts. Where shlex
+    cannot read a text (an odd quote) or the depth is spent, that text falls back to
+    _loose_words, the separator-blind split this replaced, so discovery never finds
+    fewer folders than it did before.
+
+    Every cd target, at any depth, is ranked ahead of every directory argument
+    before the cap, as the old reader did. Interleaving them per segment let nine
+    earlier directory arguments push a later `cd <secret dir>` past the cap (review
+    of 00cfa247). Duplicates are dropped first so a repeated folder cannot fill it.
     """
+    cds, dirs = _cd_and_dir_targets(segments, depth)
     out: list[Path] = []
-    toks = command.replace("&&", " ").replace(";", " ").replace("|", " ").split()
-    for i, t in enumerate(toks):
-        if t == "cd" and i + 1 < len(toks):
-            raw = os.path.expanduser(os.path.expandvars(toks[i + 1].strip("\"'")))
-            p = Path(raw)
-            if _exists_as(p, "dir"):
-                out.append(p)
-    for t in toks:
-        cleaned = t.strip("\"'")
-        if "/" in cleaned:
-            raw = os.path.expanduser(os.path.expandvars(cleaned))
-            p = Path(raw)
-            if _exists_as(p, "dir"):
-                out.append(p)
-    return out[:8]
+    for p in cds + dirs:
+        if p not in out:
+            out.append(p)
+    return _within(out, MAX_BASES, "folders")
+
+
+def _cd_and_dir_targets(segments: list[list[str]], depth: int) -> tuple[list[Path], list[Path]]:
+    """(cd/pushd targets, directory arguments) of the segments, nested shell text included."""
+    cds: list[Path] = []
+    dirs: list[Path] = []
+    for toks in segments:
+        for i, t in enumerate(toks):
+            if t in ("cd", "pushd") and i + 1 < len(toks):
+                raw = os.path.expanduser(os.path.expandvars(toks[i + 1].strip("\"'")))
+                p = Path(raw)
+                if _exists_as(p, "dir"):
+                    cds.append(p)
+        for t in toks:
+            cleaned = t.strip("\"'")
+            if "/" in cleaned:
+                raw = os.path.expanduser(os.path.expandvars(cleaned))
+                p = Path(raw)
+                if _exists_as(p, "dir"):
+                    dirs.append(p)
+        for t in toks:
+            if any(ch.isspace() for ch in t):
+                inner = _segments(t) if depth < 2 else []
+                inner_cds, inner_dirs = _cd_and_dir_targets(inner or [_loose_words(t)], depth + 1)
+                cds.extend(inner_cds)
+                dirs.extend(inner_dirs)
+    return cds, dirs
+
+
+def _loose_words(text: str) -> list[str]:
+    """Words of a text shlex cannot read: separators blanked, then a whitespace split."""
+    return text.replace("&&", " ").replace(";", " ").replace("|", " ").split()
 
 
 def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
@@ -843,6 +906,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
     candidates: list[str] = []
     if not token.startswith("-"):
         candidates.append(token)
+    candidates.extend(m.group(2) for m in QUOTED_PATH.finditer(token))
     candidates.extend(EMBEDDED_PATH.findall(token))
 
     out: list[Path] = []
@@ -853,7 +917,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
             continue
         if any(ch in raw for ch in "*?["):
             try:
-                out.extend(Path(p) for p in _glob.glob(raw)[:32])
+                matches = _glob.glob(raw)
             except Exception:  # noqa: BLE001
                 # glob compiles bracket expressions through fnmatch, so a token
                 # carrying a regex character class -- `[A-Za-z0-9_-]`, which any
@@ -862,6 +926,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
                 # credential-adjacent command, so this bug BLOCKED ordinary work.
                 # Caught by the gate's own fail-closed message on 2026-09-22.
                 continue
+            out.extend(Path(p) for p in _within(matches, MAX_CANDIDATES, "glob matches"))
         elif "/" in raw or raw.startswith("."):
             out.append(Path(raw))
 
@@ -880,7 +945,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
                 extra = b / name
                 if _exists_as(extra, "file") and extra not in out:
                     out.append(extra)
-    return out[:32]
+    return _within(out, MAX_CANDIDATES, "paths in one word")
 
 
 def _segments(command: str) -> list[list[str]]:
@@ -1473,12 +1538,15 @@ def env_reason_for_command(command: str) -> str | None:
 
 
 def bash_reason(command: str) -> str | None:
-    reason = _bash_reason(command)
-    if reason is None and "\\" in command:
-        # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
-        # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
-        # backslashes read as Windows path separators; this can only add refusals.
-        reason = _bash_reason(command.replace("\\", "/"))
+    try:
+        reason = _bash_reason(command)
+        if reason is None and "\\" in command:
+            # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
+            # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
+            # backslashes read as Windows path separators; this can only add refusals.
+            reason = _bash_reason(command.replace("\\", "/"))
+    except TooManyToCheck as exc:
+        return str(exc)
     return reason
 
 
@@ -1490,8 +1558,8 @@ def bash_reason(command: str) -> str | None:
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
-    bases = cd_targets(command)
     segments = _segments(command)
+    tokenised = bool(segments)
     if not segments:
         # shlex failed, which is a statement about QUOTING, not about intent -- a
         # heredoc carrying a script is unparseable and completely ordinary. The
@@ -1504,6 +1572,8 @@ def _bash_reason(command: str) -> str | None:
         if CLI_WORD.search(command) and not any(segments[0]):
             return ("command could not be tokenised and names a credential CLI, "
                     "so a credential read cannot be told from an ordinary one")
+    # After the fallback, so an untokenisable command still keeps the folders it names.
+    bases = cd_targets(segments if tokenised else [_loose_words(command)])
     for tokens in segments:
         reason = cli_reason(tokens)
         if reason:
@@ -1595,7 +1665,11 @@ def main() -> int:
     if tool in {"Read", "NotebookRead"}:
         target = str((payload.get("tool_input") or {}).get("file_path", ""))
         if target:
-            for path in _expand(target):
+            try:
+                paths = _expand(target)
+            except TooManyToCheck as exc:
+                return block(str(exc), tool)
+            for path in paths:
                 why = holds_live_credentials(path)
                 if why:
                     return block(f"reading {path}, which {why}", tool)

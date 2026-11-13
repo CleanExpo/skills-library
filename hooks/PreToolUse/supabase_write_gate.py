@@ -1247,8 +1247,51 @@ def _named_script_body(path: str, depth: int) -> tuple[str | None, str | None]:
     return body, None
 
 
-def _cd_targets(text: str) -> tuple[str, ...]:
-    return tuple(m.group(1).strip("\"'") for m in _CD_TARGET.finditer(text))
+# THE CD TARGET IS A WORD FROM _shell_segments, NEVER RE-READ TEXT (UNI-3383). This used to
+# re-join the segment's words with spaces and run a regex over the result. The quotes were
+# gone by then, so `cd '<a b>/sub' && ./write.sh` moved into `<a`, write.sh resolved nowhere,
+# and a migration push was allowed only because the folder name had a space. A quoted
+# argument holding `; cd <dir>` read as a cd too. The shlex words are the one reader: the
+# segment's first word is the cd, one option word (`-P`, `-Path`) may follow, then the target.
+_CD_WORDS = frozenset({"cd", "pushd", "set-location", "sl"})
+_CD_OPTION = re.compile(r"-\w+")
+
+
+def _cd_target(tokens: list[str]) -> str | None:
+    """The folder this segment changes into, read from its shell words; None if no cd."""
+    if len(tokens) < 2 or tokens[0].lower() not in _CD_WORDS:
+        return None
+    args = tokens[1:]
+    if len(args) > 1 and _CD_OPTION.fullmatch(args[0]):
+        args = args[1:]
+    return args[0]
+
+
+def _cd_targets(tokens: list[str], depth: int = 0) -> list[str] | None:
+    """Every folder this segment moves the shell into, in order; None when it cannot tell.
+
+    `eval` (and PowerShell iex, which _powershell_as_posix spells eval) runs its words as
+    shell text in THIS shell, so `eval "cd sub"; ./write.sh` runs sub/write.sh. eval joins
+    its words with spaces itself, so that text is read by _shell_segments, the same reader.
+
+    Past the depth cap it returns None, never []: an empty list said "no cd" for an eval
+    it had not read, so four nested evals hid a cd and the script ran from the wrong
+    folder (review of 5c4e6516). The caller marks the segment unread, which refuses.
+    """
+    target = _cd_target(tokens)
+    if target is not None:
+        return [target]
+    if tokens and tokens[0] == "eval":
+        if depth >= 3:
+            return None
+        out: list[str] = []
+        for seg in _shell_segments(" ".join(tokens[1:])):
+            inner = _cd_targets(seg, depth + 1)
+            if inner is None:
+                return None
+            out.extend(inner)
+        return out
+    return []
 
 
 # THE EARLY PASS MAY FIRE ONLY WHEN THE GATE IS SURE (independent review of 34a601ae).
@@ -1264,8 +1307,6 @@ def _cd_targets(text: str) -> tuple[str, ...]:
 # check already has (-EncodedCommand UTF-16LE, decode-then-execute inline programs).
 # Opaque wrappers with no decoder (`eval "$(cat …)"`) stay a non-database pass.
 _SHELL_GLUE = re.compile(r"[\"'\\`]|\$\(\s*\)")
-_CD_TARGET = re.compile(r"(?:^|[;&|\n]\s*)(?:cd|pushd|Set-Location|sl)\s+(?:-\w+\s+)?"
-                        r"(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", re.IGNORECASE)
 _MAX_NAMED_FILES = 20
 
 # DECODE-THEN-EXECUTE IS ONE KIND, WHATEVER DOES THE DECODING (adoption review of 59ad0e9).
@@ -1407,7 +1448,9 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         if not seg_tokens:
             continue
         text = " ".join(seg_tokens)
-        for target in _cd_targets(text):
+        targets = _cd_targets(seg_tokens)
+        too_deep = targets is None
+        for target in targets or []:
             if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
                 cwd.append(target)
             elif cwd:
@@ -1419,7 +1462,7 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         files = [path for path in (_resolve_local_path(t, here) for t in seg_tokens) if path]
         payloads = _inline_sqls(seg_tokens) + _encoded_payloads(seg_tokens)
         segments.append(_Segment(seg_tokens, text, here, name, rest, files, payloads,
-                                 _encoded_unreadable(seg_tokens),
+                                 _encoded_unreadable(seg_tokens) or too_deep,
                                  _segment_programs(seg_tokens) | {name}))
     return segments, foreign
 
@@ -1519,8 +1562,9 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
         # the rest of the segment is still classified -- `psql -e -h prod -c DROP`
         # must reach the psql rules below.
         if seg.unread:
-            return ("PowerShell is given an encoded command this gate cannot decode, so a "
-                    "read cannot be told from a write")
+            return ("part of this command cannot be read by this gate (an encoded PowerShell "
+                    "command, or eval nested deeper than it reads), so a read cannot be told "
+                    "from a write")
         encoded = _encoded_payloads(seg_tokens)
         if encoded:
             if depth >= 3:

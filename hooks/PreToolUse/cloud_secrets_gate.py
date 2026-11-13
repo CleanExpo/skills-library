@@ -832,27 +832,45 @@ def cd_targets(segments: list[list[str]], depth: int = 0) -> list[Path]:
     cannot read a text (an odd quote) or the depth is spent, that text falls back to
     _loose_words, the separator-blind split this replaced, so discovery never finds
     fewer folders than it did before.
+
+    Every cd target, at any depth, is ranked ahead of every directory argument
+    before the cap, as the old reader did. Interleaving them per segment let nine
+    earlier directory arguments push a later `cd <secret dir>` past the cap (review
+    of 00cfa247). Duplicates are dropped first so a repeated folder cannot fill it.
     """
+    cds, dirs = _cd_and_dir_targets(segments, depth)
     out: list[Path] = []
+    for p in cds + dirs:
+        if p not in out:
+            out.append(p)
+    return out[:8]
+
+
+def _cd_and_dir_targets(segments: list[list[str]], depth: int) -> tuple[list[Path], list[Path]]:
+    """(cd/pushd targets, directory arguments) of the segments, nested shell text included."""
+    cds: list[Path] = []
+    dirs: list[Path] = []
     for toks in segments:
         for i, t in enumerate(toks):
             if t in ("cd", "pushd") and i + 1 < len(toks):
                 raw = os.path.expanduser(os.path.expandvars(toks[i + 1].strip("\"'")))
                 p = Path(raw)
                 if _exists_as(p, "dir"):
-                    out.append(p)
+                    cds.append(p)
         for t in toks:
             cleaned = t.strip("\"'")
             if "/" in cleaned:
                 raw = os.path.expanduser(os.path.expandvars(cleaned))
                 p = Path(raw)
                 if _exists_as(p, "dir"):
-                    out.append(p)
+                    dirs.append(p)
         for t in toks:
             if any(ch.isspace() for ch in t):
                 inner = _segments(t) if depth < 2 else []
-                out.extend(cd_targets(inner or [_loose_words(t)], depth + 1))
-    return out[:8]
+                inner_cds, inner_dirs = _cd_and_dir_targets(inner or [_loose_words(t)], depth + 1)
+                cds.extend(inner_cds)
+                dirs.extend(inner_dirs)
+    return cds, dirs
 
 
 def _loose_words(text: str) -> list[str]:

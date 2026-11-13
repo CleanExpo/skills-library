@@ -99,6 +99,10 @@ for folder, body in ((SEC, LIVE), (PLAIN, "PORT=3000\n"), (NOSP, LIVE)):
     write(os.path.join(folder, ".env"), body)
     write(os.path.join(folder, "f"), body)
 
+FILLER = [os.path.join(TMP, f"filler {n}") for n in range(9)]  # harmless, no .env
+for folder in FILLER:
+    os.makedirs(folder, exist_ok=True)
+
 PRINT_ENV = "python3 -c \"print(open('.env').read())\""
 SECRETS_CASES = [
     # (expect, label, command)
@@ -125,6 +129,12 @@ SECRETS_CASES = [
      f"cd {NOSP}; python3 - <<'PY'\nprint(open('.env').read())  # don't\nPY"),
     (2, "sh -c \"cd <no space>; ... # don't\" (inner text shlex cannot read)",
      f"sh -c \"cd {NOSP}; python3 -c 'print(open(\\\".env\\\").read())' # don\\'t\""),
+    # Nine earlier directory arguments must not push a later cd past the 8-folder cap
+    # (review of 00cfa247: head interleaved them per segment and exited 0, base exited 2).
+    (2, "ls <9 folders> && cd '<spaced>' && cat .env",
+     f"ls {' '.join(q1(d) for d in FILLER)} && cd {q1(SEC)} && cat .env"),
+    (2, "ls <9 folders> && cd <no space> && cat .env",
+     f"ls {' '.join(q1(d) for d in FILLER)} && cd {NOSP} && cat .env"),
     (0,"python3 -c open('<spaced harmless>/f')",
      f"python3 -c \"print(open('{PLAIN}/f').read())\""),
     (0, "awk getline < \"<spaced harmless>/f\"",

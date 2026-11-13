@@ -60,6 +60,12 @@ full check refuses.
 If a named script cannot be read (oversize, IO, or nested deeper than this gate
 reads), the command is blocked rather than permitted; the full check resolves
 relative scripts from the last `cd` / `Set-Location`, same as the early pass.
+Every command substitution the shell runs (`$( )` and backticks unquoted or in double quotes,
+`<( )` and `>( )`, and those in an unquoted-delimiter heredoc such as `cat <<EOF`) is read
+as a command of its own, before the command around it and in that command's folder, so a
+write cannot hide behind `cat`, `diff`, a script runner or quotes. Nothing in single quotes,
+a comment or a `<<'EOF'` heredoc runs, so it is not read. An unterminated substitution, one
+holding a `case` statement, or nesting deeper than 8 cannot be bounded and is refused.
 Such a command gets the full fail-closed check. Any other command passes through to Claude
 Code's own permission system and the auto-mode classifier. Before this, 269 of 573 logged
 blocks were "cannot read the command" on commands with no database in them, while the

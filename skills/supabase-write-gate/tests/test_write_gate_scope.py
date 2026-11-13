@@ -707,6 +707,109 @@ class EarlyPassReadsWhatTheFullCheckReads(unittest.TestCase):
         self.assertEqual(failures, [], f"{len(failures)} cases:\n" + "\n".join(failures[:20]))
 
 
+class SubstitutionBodiesAreClassified(GateCase):
+    """UNI-3385: a substitution runs before its command, so its body is a command too.
+
+    On origin/main d166e916, 10 of 16 spellings of `npx supabase db push` inside a
+    substitution exited 0: behind a data reader (cat, diff), behind a shell or code
+    interpreter given a script, and inside double quotes. The six that were refused were
+    refused by accident (a wrapper rescan walking into the body). Each refusal is asserted
+    by the write's own reason, so an accidental refusal for another reason does not count.
+    """
+
+    WRITE = "npx supabase db push"
+    REASON = "`supabase db push` is not a known read-only subcommand"
+
+    def heads(self):
+        """Every kind of command whose branch in bash_reason stops early, by its table."""
+        self.script("ok.sh", "#!/bin/bash\necho ok\n").chmod(0o755)
+        self.script("ok.py", "print('ok')\n")
+        return [
+            *sorted(gate_module().DATA_CONSUMERS & {"cat", "diff", "grep", "git", "tee"}),
+            "ls", "echo",
+            *sorted(gate_module().READ_CLIENTS),
+            "bash ok.sh", "sh ok.sh", "zsh ok.sh", "bash -n ok.sh",
+            "python3 ok.py", "node ok.py",
+            "bun -e 1", "deno eval 1",
+            "ssh box true",
+            'psql -h localhost -c "SELECT 1"',
+            "./ok.sh",
+        ]
+
+    def forms(self):
+        w = self.WRITE
+        return [f"$({w})", f'"$({w})"', f"`{w}`", f'"`{w}`"', f"<({w})", f">({w})",
+                f'"prefix $({w}) suffix"', f'"$(echo "$({w})")"']
+
+    def refused_for_the_write(self, command, cwd=None):
+        result = self.shell("Bash", command, cwd or self.dir)
+        self.assertEqual(result.returncode, 2, f"ALLOWED: {command}")
+        self.assertIn(self.REASON, result.stderr, f"refused for another reason: {command}\n"
+                                                  + result.stderr)
+
+    def test_every_early_stopping_head_with_every_form(self):
+        for head in self.heads():
+            for form in self.forms():
+                with self.subTest(command=f"{head} {form}"):
+                    self.refused_for_the_write(f"{head} {form}")
+
+    def test_unquoted_heredoc_runs_its_substitutions(self):
+        for owner in ("cat", "python3", "tee out.txt", "git commit -F -"):
+            for line in (f"$({self.WRITE})", f"`{self.WRITE}`", f"'$({self.WRITE})'",
+                         f'note: "$({self.WRITE})"'):
+                command = f"{owner} <<EOF\n{line}\nEOF"
+                with self.subTest(command=command):
+                    self.refused_for_the_write(command)
+
+    def test_body_is_read_in_the_folder_it_runs_in(self):
+        sub = self.dir / "sub"
+        sub.mkdir()
+        (sub / "w.sh").write_text(f"#!/bin/bash\n{self.WRITE}\n", encoding="utf-8")
+        for command in ('cd sub && cat "$(bash w.sh)"', 'cat "$(bash sub/w.sh)"',
+                        "diff <(bash sub/w.sh) ok.sh"):
+            with self.subTest(command=command):
+                self.refused_for_the_write(command)
+
+    def test_the_uni3384_review_command(self):
+        # The Codex finding on UNI-3384: main refused it only because it ran out of depth.
+        self.refused_for_the_write(f"bash -n scripts/handoff-loop.sh <({self.WRITE})", REPO)
+
+    def test_unreadable_substitutions_fail_closed(self):
+        for command in (f'cat "$({self.WRITE}"', f"cat `{self.WRITE}",
+                        f'cat "$(case x in a) {self.WRITE};; esac)"'):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell("Bash", command, self.dir).returncode, 2, command)
+
+    def test_what_never_runs_still_passes(self):
+        for command in (
+            f"cat '$({self.WRITE})'",
+            f"grep -n '`{self.WRITE}`' notes.md",
+            f"cat <<'EOF'\n$({self.WRITE})\nEOF",
+            f"git commit -m \"$(cat <<'EOF'\nfix: stop $({self.WRITE}) running\nEOF\n)\"",
+            'echo "head $(git rev-parse HEAD)"',
+            "diff <(sort a.txt) <(sort b.txt)",
+            'psql -h localhost -c "SELECT $(date +%s)"',
+            "x=$(( 1 + 2 )); echo $x",
+        ):
+            with self.subTest(command=command):
+                result = self.shell("Bash", command, self.dir)
+                self.assertEqual(result.returncode, 0, f"REFUSED: {command}\n" + result.stderr)
+
+
+def gate_module():
+    """The gate under test, imported once from its file."""
+    global _GATE_MODULE
+    if _GATE_MODULE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("supabase_write_gate_under_test", GATE)
+        _GATE_MODULE = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_GATE_MODULE)
+    return _GATE_MODULE
+
+
+_GATE_MODULE = None
+
+
 class NonDatabaseCommandsPass(GateCase):
     """Commands that name no database surface are not this gate's business."""
 

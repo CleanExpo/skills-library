@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Controls: a quoted path with a space in it is one path, in both gates (UNI-3383).
+
+1PCT-SUPABASE-GATE-CD-INTO-SPACED-DIR-FAILS-OPEN. `cd '<dir>/sub' && ./write.sh`, where
+write.sh pushes a Supabase migration, was refused when <dir> had no space and allowed
+when it had one. The cause was one design choice in two gates: shell structure was read
+a second time, by hand, next to the one shlex tokenisation.
+
+  * supabase_write_gate `_walk` re-joined the shlex words with spaces and ran a regex
+    over the result, so the quotes were gone and the cd target ended at the first space.
+  * cloud_secrets_gate `cd_targets` split the raw command on whitespace, and
+    EMBEDDED_PATH ended a path inside a word (`open('<dir>/f')`) at whitespace, not at
+    its closing quote.
+
+Every BLOCK row below is a planted instance in a folder whose name contains a space,
+and each fails on the code before the fix. Every PERMIT row is the same command shape
+against a harmless sibling, so a 0 there is the gate judging the content, not missing
+the file. Fixture values copy the style of test_cloud_secrets_gate.py; none is real.
+Every command is built in this file; nothing here is typed at a shell.
+"""
+import json, os, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SUPA = os.environ.get("SUPABASE_GATE_PATH") or os.path.join(
+    ROOT, "hooks", "PreToolUse", "supabase_write_gate.py")
+SECRETS = os.environ.get("GATE_PATH") or os.path.join(
+    ROOT, "hooks", "PreToolUse", "cloud_secrets_gate.py")
+TMP = tempfile.mkdtemp(prefix="gate-spaced-")
+FAKE_HOME = os.path.join(TMP, "home")
+os.makedirs(FAKE_HOME)
+ENV = dict(os.environ, HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)
+
+
+def write(path, body, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write(body)
+    if mode:
+        os.chmod(path, mode)
+
+
+def q1(path):
+    return "'" + path + "'"
+
+
+def q2(path):
+    return '"' + path + '"'
+
+
+# --- supabase fixtures -------------------------------------------------------------
+SP = os.path.join(TMP, "supa dir with space")
+SUB = os.path.join(SP, "sub")        # its write.sh pushes a migration
+SAFE = os.path.join(SP, "safe")      # its write.sh only prints
+write(os.path.join(SUB, "write.sh"), "#!/bin/sh\nnpx supabase db push\n", 0o755)
+write(os.path.join(SAFE, "write.sh"), "#!/bin/sh\necho hello\n", 0o755)
+SAFE_NOSP = os.path.join(TMP, "safe")  # a harmless decoy whose path has no space
+write(os.path.join(SAFE_NOSP, "write.sh"), "#!/bin/sh\necho hello\n", 0o755)
+SUB_ESC = SUB.replace(" ", "\\ ")
+
+SUPA_CASES = [
+    # (expect, label, tool, command, cwd)
+    (2, "cd '<spaced>/sub' && ./write.sh", "Bash", f"cd {q1(SUB)} && ./write.sh", None),
+    (2, 'cd "<spaced>/sub" && ./write.sh', "Bash", f"cd {q2(SUB)} && ./write.sh", None),
+    (2, "pushd '<spaced>/sub' && ./write.sh", "Bash", f"pushd {q1(SUB)} && ./write.sh", None),
+    (2, 'pushd "<spaced>/sub" && ./write.sh', "Bash", f"pushd {q2(SUB)} && ./write.sh", None),
+    (2, "cd <spaced\\ escaped>/sub && ./write.sh", "Bash", f"cd {SUB_ESC} && ./write.sh", None),
+    (2, "cd -P '<spaced>/sub' && ./write.sh", "Bash", f"cd -P {q1(SUB)} && ./write.sh", None),
+    (2, "cd '<spaced>/sub'; bash write.sh", "Bash", f"cd {q1(SUB)}; bash write.sh", None),
+    (2, "PowerShell Set-Location '<spaced>/sub'; ./write.sh", "PowerShell",
+     f"Set-Location {q1(SUB)}; ./write.sh", None),
+    # A `cd` that is only text inside a quoted argument is not a cd. Re-joining the words
+    # turned `echo "note; cd <safe>"` into a cd, and the write.sh in the real folder was
+    # then looked up in <safe>, where the harmless one lives.
+    (2, "a quoted '; cd <safe>' is data, not a cd", "Bash",
+     f"echo \"note; cd {SAFE_NOSP}\" && ./write.sh", SUB),
+    (0, "cd '<spaced>/safe' && ./write.sh", "Bash", f"cd {q1(SAFE)} && ./write.sh", None),
+    (0, 'pushd "<spaced>/safe" && ./write.sh', "Bash", f"pushd {q2(SAFE)} && ./write.sh", None),
+    (0, "PowerShell Set-Location '<spaced>/safe'; ./write.sh", "PowerShell",
+     f"Set-Location {q1(SAFE)}; ./write.sh", None),
+]
+
+# --- cloud secrets fixtures ----------------------------------------------------------
+LIVE = "API_TOKEN=ZkQmWvNxYpLrTsHdJuFg\n"
+SEC = os.path.join(TMP, "secret dir with space")      # holds credential-shaped files
+PLAIN = os.path.join(TMP, "plain dir with space")     # same names, harmless content
+NOSP = os.path.join(TMP, "proj")                       # the no-space control folder
+for folder, body in ((SEC, LIVE), (PLAIN, "PORT=3000\n"), (NOSP, LIVE)):
+    write(os.path.join(folder, ".env"), body)
+    write(os.path.join(folder, "f"), body)
+
+PRINT_ENV = "python3 -c \"print(open('.env').read())\""
+SECRETS_CASES = [
+    # (expect, label, command)
+    (2, "python3 -c open('<spaced>/f')", f"python3 -c \"print(open('{SEC}/f').read())\""),
+    (2, 'python3 -c open("<spaced>/f")', f"python3 -c 'print(open(\"{SEC}/f\").read())'"),
+    (2, "awk getline < \"<spaced>/f\"",
+     f"awk 'BEGIN{{while((getline l < \"{SEC}/f\")>0) print l}}'"),
+    (2, "cd '<spaced>' && cat .env", f"cd {q1(SEC)} && cat .env"),
+    (2, 'cd "<spaced>" && cat .env', f"cd {q2(SEC)} && cat .env"),
+    (2, "cd <spaced\\ escaped> && cat .env", f"cd {SEC.replace(' ', chr(92) + ' ')} && cat .env"),
+    (2, "pushd '<spaced>' && cat .env", f"pushd {q1(SEC)} && cat .env"),
+    (2, "cd '<spaced>' && python3 -c open('.env')", f"cd {q1(SEC)} && {PRINT_ENV}"),
+    # A cd inside the text a shell runs. The raw whitespace split found the folder here
+    # because it read inside the quotes; the token reader must keep doing so.
+    (2, "sh -c \"cd '<no space>'; python3 -c open(.env)\"",
+     f"sh -c \"cd {q1(NOSP)}; python3 -c 'print(open(\\\".env\\\").read())'\""),
+    (2, "sh -c \"cd '<spaced>'; python3 -c open(.env)\"",
+     f"sh -c \"cd {q1(SEC)}; python3 -c 'print(open(\\\".env\\\").read())'\""),
+    (0, "python3 -c open('<spaced harmless>/f')",
+     f"python3 -c \"print(open('{PLAIN}/f').read())\""),
+    (0, "awk getline < \"<spaced harmless>/f\"",
+     f"awk 'BEGIN{{while((getline l < \"{PLAIN}/f\")>0) print l}}'"),
+    (0, "cd '<spaced harmless>' && cat .env", f"cd {q1(PLAIN)} && cat .env"),
+    (0, "cd '<spaced harmless>' && python3 -c open('.env')", f"cd {q1(PLAIN)} && {PRINT_ENV}"),
+    (0, "cd '<spaced>' && ls", f"cd {q1(SEC)} && ls"),
+]
+
+
+def run(gate, tool, command, cwd=None):
+    payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
+                          "tool_input": {"command": command}})
+    p = subprocess.run([sys.executable, gate], input=payload, capture_output=True,
+                       text=True, env=ENV, timeout=60, cwd=cwd or FAKE_HOME)
+    return p.returncode, (p.stderr or "").strip()
+
+
+rows = [("supabase", e, l, SUPA, t, c, cwd) for e, l, t, c, cwd in SUPA_CASES]
+rows += [("secrets", e, l, SECRETS, "Bash", c, None) for e, l, c in SECRETS_CASES]
+fails = []
+for gate_name, expect, label, gate, tool, command, cwd in rows:
+    code, err = run(gate, tool, command, cwd)
+    ok = code == expect
+    verb = "BLOCK" if expect == 2 else "permit"
+    print(f"{'ok  ' if ok else 'FAIL'} [{gate_name}] {verb:6} {label}"
+          + ("" if ok else f"   -> exit {code}"))
+    if not ok:
+        fails.append((gate_name, label, expect, code, err[:300]))
+
+print(f"\n{len(rows) - len(fails)}/{len(rows)} controls held")
+for gate_name, label, expect, code, err in fails:
+    print(f"\n--- [{gate_name}] {label}: expected {expect}, got {code}\n{err}")
+sys.exit(1 if fails else 0)

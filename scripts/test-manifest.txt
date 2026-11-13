@@ -141,6 +141,7 @@ run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py
 run  tests/test_cloud_secrets_gate_names.py
 run  tests/test_cloud_secrets_gate_quoted.py
+run  tests/test_gates_spaced_cd_paths.py
 run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
 

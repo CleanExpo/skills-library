@@ -1247,8 +1247,24 @@ def _named_script_body(path: str, depth: int) -> tuple[str | None, str | None]:
     return body, None
 
 
-def _cd_targets(text: str) -> tuple[str, ...]:
-    return tuple(m.group(1).strip("\"'") for m in _CD_TARGET.finditer(text))
+# THE CD TARGET IS A WORD FROM _shell_segments, NEVER RE-READ TEXT (UNI-3383). This used to
+# re-join the segment's words with spaces and run a regex over the result. The quotes were
+# gone by then, so `cd '<a b>/sub' && ./write.sh` moved into `<a`, write.sh resolved nowhere,
+# and a migration push was allowed only because the folder name had a space. A quoted
+# argument holding `; cd <dir>` read as a cd too. The shlex words are the one reader: the
+# segment's first word is the cd, one option word (`-P`, `-Path`) may follow, then the target.
+_CD_WORDS = frozenset({"cd", "pushd", "set-location", "sl"})
+_CD_OPTION = re.compile(r"-\w+")
+
+
+def _cd_target(tokens: list[str]) -> str | None:
+    """The folder this segment changes into, read from its shell words; None if no cd."""
+    if len(tokens) < 2 or tokens[0].lower() not in _CD_WORDS:
+        return None
+    args = tokens[1:]
+    if len(args) > 1 and _CD_OPTION.fullmatch(args[0]):
+        args = args[1:]
+    return args[0]
 
 
 # THE EARLY PASS MAY FIRE ONLY WHEN THE GATE IS SURE (independent review of 34a601ae).
@@ -1264,8 +1280,6 @@ def _cd_targets(text: str) -> tuple[str, ...]:
 # check already has (-EncodedCommand UTF-16LE, decode-then-execute inline programs).
 # Opaque wrappers with no decoder (`eval "$(cat …)"`) stay a non-database pass.
 _SHELL_GLUE = re.compile(r"[\"'\\`]|\$\(\s*\)")
-_CD_TARGET = re.compile(r"(?:^|[;&|\n]\s*)(?:cd|pushd|Set-Location|sl)\s+(?:-\w+\s+)?"
-                        r"(\"[^\"]+\"|'[^']+'|[^\s;&|]+)", re.IGNORECASE)
 _MAX_NAMED_FILES = 20
 
 # DECODE-THEN-EXECUTE IS ONE KIND, WHATEVER DOES THE DECODING (adoption review of 59ad0e9).
@@ -1407,7 +1421,8 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         if not seg_tokens:
             continue
         text = " ".join(seg_tokens)
-        for target in _cd_targets(text):
+        target = _cd_target(seg_tokens)
+        if target is not None:
             if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
                 cwd.append(target)
             elif cwd:

@@ -799,6 +799,12 @@ def holds_live_credentials(path: Path) -> str | None:
 # therefore also mined for path-shaped substrings, which covers -c, -e, --eval,
 # inline awk and sed programmes, and a heredoc body, without naming any of them.
 EMBEDDED_PATH = re.compile(r"(?:~|\.{0,2})/[^\s'\"();|&>]{2,}")
+# THE QUOTE ENDS A QUOTED PATH, NOT WHITESPACE (UNI-3383). EMBEDDED_PATH stops at a space,
+# so `open('<a b>/f')` and awk's `getline < "<a b>/f"` were read as `<a`, which is no file,
+# and a credential file walked through only because its folder name had a space. A path
+# that sits between a pair of quotes is mined whole first; EMBEDDED_PATH stays as the
+# fallback for an unquoted path inside a word.
+QUOTED_PATH = re.compile(r"(['\"])((?:~|\.{0,2})/[^'\"\n]+)\1")
 
 # A BARE filename inside quotes -- `open('store.env')`, `readFileSync("x.json")`.
 # EMBEDDED_PATH only matches tokens containing `/`, so these were invisible, and
@@ -809,7 +815,7 @@ EMBEDDED_PATH = re.compile(r"(?:~|\.{0,2})/[^\s'\"();|&>]{2,}")
 QUOTED_BARE_NAME = re.compile(r"['\"]([A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)['\"]")
 
 
-def cd_targets(command: str) -> list[Path]:
+def cd_targets(segments: list[list[str]], depth: int = 0) -> list[Path]:
     """Directories a command changes into, plus directories it names outright.
 
     `cd <dir> && cat .env` emitted credentials and exited 0, because a relative
@@ -817,22 +823,32 @@ def cd_targets(command: str) -> list[Path]:
     arranged for itself. Directory arguments are included for the same reason
     `find <dir> -name x -exec cat {} ;` walked through: the payload's directory is
     named even when the file is not.
+
+    The words come from _segments, the gate's one shell reader (UNI-3383). This used
+    to split the raw command on whitespace, so `cd '<a b>'` named `'<a`, which is no
+    folder, and `cd '<a b>' && cat .env` exited 0 only because of the space. A word
+    that itself holds shell text (`sh -c "cd <dir>; ..."`) is read by the same
+    reader, to the same bounded depth, so a cd inside it still counts.
     """
     out: list[Path] = []
-    toks = command.replace("&&", " ").replace(";", " ").replace("|", " ").split()
-    for i, t in enumerate(toks):
-        if t == "cd" and i + 1 < len(toks):
-            raw = os.path.expanduser(os.path.expandvars(toks[i + 1].strip("\"'")))
-            p = Path(raw)
-            if _exists_as(p, "dir"):
-                out.append(p)
-    for t in toks:
-        cleaned = t.strip("\"'")
-        if "/" in cleaned:
-            raw = os.path.expanduser(os.path.expandvars(cleaned))
-            p = Path(raw)
-            if _exists_as(p, "dir"):
-                out.append(p)
+    for toks in segments:
+        for i, t in enumerate(toks):
+            if t in ("cd", "pushd") and i + 1 < len(toks):
+                raw = os.path.expanduser(os.path.expandvars(toks[i + 1].strip("\"'")))
+                p = Path(raw)
+                if _exists_as(p, "dir"):
+                    out.append(p)
+        for t in toks:
+            cleaned = t.strip("\"'")
+            if "/" in cleaned:
+                raw = os.path.expanduser(os.path.expandvars(cleaned))
+                p = Path(raw)
+                if _exists_as(p, "dir"):
+                    out.append(p)
+        if depth < 2:
+            for t in toks:
+                if any(ch.isspace() for ch in t):
+                    out.extend(cd_targets(_segments(t), depth + 1))
     return out[:8]
 
 
@@ -843,6 +859,7 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
     candidates: list[str] = []
     if not token.startswith("-"):
         candidates.append(token)
+    candidates.extend(m.group(2) for m in QUOTED_PATH.finditer(token))
     candidates.extend(EMBEDDED_PATH.findall(token))
 
     out: list[Path] = []
@@ -1490,7 +1507,6 @@ def bash_reason(command: str) -> str | None:
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
-    bases = cd_targets(command)
     segments = _segments(command)
     if not segments:
         # shlex failed, which is a statement about QUOTING, not about intent -- a
@@ -1504,6 +1520,8 @@ def _bash_reason(command: str) -> str | None:
         if CLI_WORD.search(command) and not any(segments[0]):
             return ("command could not be tokenised and names a credential CLI, "
                     "so a credential read cannot be told from an ordinary one")
+    # After the fallback, so an untokenisable command still keeps the folders it names.
+    bases = cd_targets(segments)
     for tokens in segments:
         reason = cli_reason(tokens)
         if reason:

@@ -828,7 +828,10 @@ def cd_targets(segments: list[list[str]], depth: int = 0) -> list[Path]:
     to split the raw command on whitespace, so `cd '<a b>'` named `'<a`, which is no
     folder, and `cd '<a b>' && cat .env` exited 0 only because of the space. A word
     that itself holds shell text (`sh -c "cd <dir>; ..."`) is read by the same
-    reader, to the same bounded depth, so a cd inside it still counts.
+    reader, to the same bounded depth, so a cd inside it still counts. Where shlex
+    cannot read a text (an odd quote) or the depth is spent, that text falls back to
+    _loose_words, the separator-blind split this replaced, so discovery never finds
+    fewer folders than it did before.
     """
     out: list[Path] = []
     for toks in segments:
@@ -845,11 +848,16 @@ def cd_targets(segments: list[list[str]], depth: int = 0) -> list[Path]:
                 p = Path(raw)
                 if _exists_as(p, "dir"):
                     out.append(p)
-        if depth < 2:
-            for t in toks:
-                if any(ch.isspace() for ch in t):
-                    out.extend(cd_targets(_segments(t), depth + 1))
+        for t in toks:
+            if any(ch.isspace() for ch in t):
+                inner = _segments(t) if depth < 2 else []
+                out.extend(cd_targets(inner or [_loose_words(t)], depth + 1))
     return out[:8]
+
+
+def _loose_words(text: str) -> list[str]:
+    """Words of a text shlex cannot read: separators blanked, then a whitespace split."""
+    return text.replace("&&", " ").replace(";", " ").replace("|", " ").split()
 
 
 def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
@@ -1508,6 +1516,7 @@ def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
     segments = _segments(command)
+    tokenised = bool(segments)
     if not segments:
         # shlex failed, which is a statement about QUOTING, not about intent -- a
         # heredoc carrying a script is unparseable and completely ordinary. The
@@ -1521,7 +1530,7 @@ def _bash_reason(command: str) -> str | None:
             return ("command could not be tokenised and names a credential CLI, "
                     "so a credential read cannot be told from an ordinary one")
     # After the fallback, so an untokenisable command still keeps the folders it names.
-    bases = cd_targets(segments)
+    bases = cd_targets(segments if tokenised else [_loose_words(command)])
     for tokens in segments:
         reason = cli_reason(tokens)
         if reason:

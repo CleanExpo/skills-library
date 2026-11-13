@@ -56,6 +56,8 @@ write(os.path.join(SAFE, "write.sh"), "#!/bin/sh\necho hello\n", 0o755)
 SAFE_NOSP = os.path.join(TMP, "safe")  # a harmless decoy whose path has no space
 write(os.path.join(SAFE_NOSP, "write.sh"), "#!/bin/sh\necho hello\n", 0o755)
 SUB_ESC = SUB.replace(" ", "\\ ")
+SUB_NOSP = os.path.join(TMP, "supa_nosp", "sub")  # the same writer, no space in the path
+write(os.path.join(SUB_NOSP, "write.sh"), "#!/bin/sh\nnpx supabase db push\n", 0o755)
 
 SUPA_CASES = [
     # (expect, label, tool, command, cwd)
@@ -73,6 +75,15 @@ SUPA_CASES = [
     # then looked up in <safe>, where the harmless one lives.
     (2, "a quoted '; cd <safe>' is data, not a cd", "Bash",
      f"echo \"note; cd {SAFE_NOSP}\" && ./write.sh", SUB),
+    # eval runs its words as shell text in THIS shell, so a cd inside it moves the folder
+    # the next segment runs in. The old regex saw it by accident; the word reader must
+    # read eval's text on purpose (differential review against main, UNI-3383).
+    (2, "eval \"true; cd <no space>/sub\"; ./write.sh", "Bash",
+     f"eval \"true; cd {SUB_NOSP}\"; ./write.sh", None),
+    (2, "eval \"true; cd '<spaced>/sub'\"; ./write.sh", "Bash",
+     f"eval \"true; cd {q1(SUB)}\"; ./write.sh", None),
+    (0, "eval \"cd '<spaced>/safe'\"; ./write.sh", "Bash",
+     f"eval \"cd {q1(SAFE)}\"; ./write.sh", None),
     (0, "cd '<spaced>/safe' && ./write.sh", "Bash", f"cd {q1(SAFE)} && ./write.sh", None),
     (0, 'pushd "<spaced>/safe" && ./write.sh', "Bash", f"pushd {q2(SAFE)} && ./write.sh", None),
     (0, "PowerShell Set-Location '<spaced>/safe'; ./write.sh", "PowerShell",
@@ -106,7 +117,15 @@ SECRETS_CASES = [
      f"sh -c \"cd {q1(NOSP)}; python3 -c 'print(open(\\\".env\\\").read())'\""),
     (2, "sh -c \"cd '<spaced>'; python3 -c open(.env)\"",
      f"sh -c \"cd {q1(SEC)}; python3 -c 'print(open(\\\".env\\\").read())'\""),
-    (0, "python3 -c open('<spaced harmless>/f')",
+    # Text shlex cannot read (an odd quote) must still yield the folders main's whitespace
+    # split found, or the token reader finds fewer cds than the code it replaced.
+    (2, "cd <no space>; cat .env && echo 'unbalanced",
+     f"cd {NOSP}; cat .env && echo 'unbalanced"),
+    (2, "cd <no space>; python3 - heredoc with a lone apostrophe",
+     f"cd {NOSP}; python3 - <<'PY'\nprint(open('.env').read())  # don't\nPY"),
+    (2, "sh -c \"cd <no space>; ... # don't\" (inner text shlex cannot read)",
+     f"sh -c \"cd {NOSP}; python3 -c 'print(open(\\\".env\\\").read())' # don\\'t\""),
+    (0,"python3 -c open('<spaced harmless>/f')",
      f"python3 -c \"print(open('{PLAIN}/f').read())\""),
     (0, "awk getline < \"<spaced harmless>/f\"",
      f"awk 'BEGIN{{while((getline l < \"{PLAIN}/f\")>0) print l}}'"),

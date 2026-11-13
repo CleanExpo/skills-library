@@ -1267,6 +1267,22 @@ def _cd_target(tokens: list[str]) -> str | None:
     return args[0]
 
 
+def _cd_targets(tokens: list[str], depth: int = 0) -> list[str]:
+    """Every folder this segment moves the shell into, in order.
+
+    `eval` (and PowerShell iex, which _powershell_as_posix spells eval) runs its words as
+    shell text in THIS shell, so `eval "cd sub"; ./write.sh` runs sub/write.sh. eval joins
+    its words with spaces itself, so that text is read by _shell_segments, the same reader.
+    """
+    target = _cd_target(tokens)
+    if target is not None:
+        return [target]
+    if tokens and tokens[0] == "eval" and depth < 3:
+        return [t for seg in _shell_segments(" ".join(tokens[1:]))
+                for t in _cd_targets(seg, depth + 1)]
+    return []
+
+
 # THE EARLY PASS MAY FIRE ONLY WHEN THE GATE IS SURE (independent review of 34a601ae).
 # names_database_surface() lets a command skip the full check, so a wrong "no" is a hole.
 # The review found three: `p"sql"` and `npx s"upabase"` (the shell removes the quotes, the
@@ -1421,8 +1437,7 @@ def _walk(command: str, bases: tuple[str, ...] = ()) -> tuple[list[_Segment] | N
         if not seg_tokens:
             continue
         text = " ".join(seg_tokens)
-        target = _cd_target(seg_tokens)
-        if target is not None:
+        for target in _cd_targets(seg_tokens):
             if os.path.isabs(target) or (len(target) > 1 and target[1] == ":"):
                 cwd.append(target)
             elif cwd:

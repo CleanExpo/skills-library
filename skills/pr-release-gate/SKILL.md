@@ -170,6 +170,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    are off on these repos, so tell the founder not to click it once a receipt exists. Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
+   Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).
+
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.
 
    **Waiting on CI:** run `scripts/ci_wait.py` in the background, never `gh run watch` or a

@@ -591,12 +591,21 @@ CODE_INTERPRETERS = frozenset({"python", "python3", "node", "ruby", "perl", "php
 # in this file, one kind: a word read as run when it is not. An ALLOW-LIST, not a parser:
 # every option before the operand must be exactly `-n`; any other option (-i, -c, -x, +n,
 # --, a cluster like -nx) or `-n` after the operand keeps the full check.
+# THE OUTER SHELL STILL EXPANDS THE WORDS (Codex review of 56903117, P1): in
+# `bash -n script <(npx supabase db push)` the calling shell runs the substitution before
+# bash starts, so "-n runs nothing" is only true of the segment when NO word of it can run
+# a command while it is expanded. Allow-list again: no `$` at all (covers $( ), ${ } and
+# ${x@P}, which runs a substitution stored in an earlier, innocent-looking assignment), no
+# backtick, no <( or >( anywhere in the segment, prefix assignments included.
 _NOEXEC_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
+_EXPANDS_A_COMMAND = re.compile(r"[$`]|[<>]\(")
 
 
-def _shell_runs_nothing(name: str, tokens: list[str]) -> bool:
-    """True only for `<posix shell> -n [-n ...] <operand> ...`, a syntax check that runs nothing."""
+def _shell_runs_nothing(name: str, tokens: list[str], seg_tokens: list[str]) -> bool:
+    """True only for `<posix shell> -n [-n ...] <operand> ...` whose words expand nothing."""
     if name not in _NOEXEC_SHELLS:
+        return False
+    if any(_EXPANDS_A_COMMAND.search(word) for word in seg_tokens):
         return False
     saw_n = False
     for token in tokens:
@@ -1882,7 +1891,7 @@ def bash_reason(command: str, depth: int = 0, bases: tuple[str, ...] = ()) -> st
                 return f"`{name}` runs an inline program containing a write statement"
             continue
         if name in SHELL_INTERPRETERS:
-            if _shell_runs_nothing(name, tokens):
+            if _shell_runs_nothing(name, tokens, seg_tokens):
                 continue  # syntax check only: nothing in the operand executes
             # _encoded_payloads needs the whole segment to know PowerShell runs it.
             payloads = _inline_sqls(tokens) + _encoded_payloads([name, *tokens])

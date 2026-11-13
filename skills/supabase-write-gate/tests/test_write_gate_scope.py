@@ -935,6 +935,29 @@ class ShellsThatRunNothingPass(GateCase):
                 self.assertEqual(result.returncode, 2, f"ALLOWED: {command}")
                 self.assertIn("Supabase write gate BLOCKED", result.stderr)
 
+    def test_a_word_the_outer_shell_expands_keeps_the_full_check(self):
+        # Codex review of 56903117 (P1): the CALLING shell runs <( ), $( ) and backticks
+        # before `bash -n` starts, so -n says nothing about them. Each command names the
+        # write script, so it is refused only if the -n fast path is NOT taken.
+        deploy = self.write_script()
+        push = "npx supabase db push"
+        for command in (f"bash -n {deploy} <({push})",
+                        f"bash -n {deploy} >({push})",
+                        f"bash -n {deploy} $({push})",
+                        f'bash -n {deploy} "$({push})"',
+                        f"bash -n {deploy} `{push}`",
+                        f"X=$({push}) bash -n {deploy}",
+                        f"bash -n {deploy} ${{HOME}}",
+                        f"bash -n <({push})"):
+            with self.subTest(command=command):
+                result = self.shell("Bash", command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED: {command}")
+        # NOT asserted here: the reviewer's exact `bash -n scripts/handoff-loop.sh <(...)`.
+        # With a readable script that writes nothing, a substitution in an argument is not
+        # classified on origin/main either (`bash ok.sh <(npx supabase db push)` exits 0
+        # there); handoff-loop.sh was refused only by running out of depth. That class is
+        # its own Tier 1 item and its acceptance test, not this branch's.
+
 
 class McpAllowListUnchanged(GateCase):
     def test_mcp_behaviour(self):

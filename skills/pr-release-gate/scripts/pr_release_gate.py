@@ -2542,6 +2542,77 @@ def log_human_override(command: str) -> None:
         }) + "\n")
 
 
+# --- WSL hand-off (14/11/2026) -------------------------------------------------------------
+# On a Windows PC, a repository whose CI needs Linux (Restoration-World's ci.yml downloads a
+# Linux Godot binary) is released from a clone inside WSL: ci_mirror runs there and `issue`
+# writes the receipt there. This hook runs on Windows. It read `git -C /home/u/repo` as a
+# Windows path (C:\home\u\repo), failed, and refused every such push, receipt or not. It
+# cannot verify a WSL receipt itself: the clone, the receipt and the ledger all live in WSL.
+# So it hands the decision to the same gate installed inside WSL -- one owner of the rule,
+# called, never copied -- after every refusal in hook() (force, --no-verify, target
+# overrides, substitution, multiline) has already run on the whole command here.
+# Recognised by POSITIVE SHAPE only. Any other wsl.exe form that releases is refused: an
+# unrecognised shape must not reach a pass by being reasoned about.
+_WSL_NAMES = {"wsl", "wsl.exe"}
+WSL_SHAPE = "wsl.exe [-d <distro>] [--cd /absolute/path] -- <command>"
+WSL_GATE = 'exec python3 "$HOME/.claude/skills/pr-release-gate/scripts/pr_release_gate.py" hook'
+
+
+def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] | None:
+    """(distro, cd, inner tokens) for an admitted wsl.exe command; None when it is not wsl.exe.
+
+    Raises ValueError for a wsl.exe command outside the admitted shape.
+    """
+    segments = shell_segments(command)
+    if len(segments) != 1 or not segments[0]:
+        return None
+    tokens = segments[0]
+    if os.path.basename(tokens[0].replace("\\", "/")).lower() not in _WSL_NAMES:
+        return None
+    distro = cd = None
+    index = 1
+    while index < len(tokens) and tokens[index] != "--":
+        flag = tokens[index]
+        value = tokens[index + 1] if index + 1 < len(tokens) else None
+        if flag in ("-d", "--distribution") and value and distro is None \
+                and re.fullmatch(r"[A-Za-z0-9._-]+", value):
+            distro = value
+        elif flag == "--cd" and value and cd is None and value.startswith("/"):
+            cd = value
+        else:
+            raise ValueError(f"wsl.exe release command must be `{WSL_SHAPE}`; got {flag!r}")
+        index += 2
+    inner = tokens[index + 1:]
+    if index >= len(tokens) or not inner:
+        raise ValueError(f"wsl.exe release command must be `{WSL_SHAPE}`")
+    return distro, cd, inner
+
+
+def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
+                       runner=subprocess.run) -> int:
+    """Ask the gate installed inside WSL about `inner`; refuse unless it allows."""
+    tool_input = {"command": shlex.join(inner)}
+    payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
+    if cd:
+        tool_input["cwd"] = cd
+        payload["cwd"] = cd
+    args = ["wsl.exe", *(["-d", distro] if distro else []), "--cd", cd or "~",
+            "--", "bash", "-lc", WSL_GATE]
+    try:
+        proc = runner(args, input=json.dumps(payload), text=True, capture_output=True, timeout=1800)
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
+        return 2
+    sys.stdout.write(proc.stdout or "")
+    sys.stderr.write(proc.stderr or "")
+    if proc.returncode != 0:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: the release gate inside WSL refused (exit {proc.returncode})\n")
+        return 2
+    sys.stderr.write("PR release gate: allowed by the release gate inside WSL\n")
+    return 0
+
+
 def hook() -> int:
     """The PreToolUse hook; every refusal is written to the shared block log."""
     return run_logged("pr_release_gate", _hook)
@@ -2639,6 +2710,15 @@ def _hook() -> int:
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
         return 0
+    # A release run inside WSL is decided by the gate installed inside WSL (see
+    # wsl_release_parts). Every refusal above has already run on the whole command here.
+    try:
+        wsl = wsl_release_parts(command)
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    if wsl is not None:
+        return wsl_delegated_hook(*wsl)
     try:
         default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
         targets = release_targets(command, str(default_cwd))

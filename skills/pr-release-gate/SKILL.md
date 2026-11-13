@@ -179,7 +179,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    `/Volumes/MacBook SSD EXT/claude-worktrees/*`, the Unite-Group worktree roots, and any paths in
    `RECEIPT_AUTOPUBLISH_ROOTS` (`os.pathsep`-separated), grouped by `origin` URL. A discovered repo
    is asked about on GitHub only while one of its worktrees here holds a `pr-release-gate.json`
-   receipt, and only when its `main` requires `nexus/release-receipt`; otherwise it is skipped.
+   receipt, and only when `pr_release_gate.py`'s own `publication_policy` (classic protection plus
+   repository/organisation rulesets) says `main` requires `nexus/release-receipt`; otherwise it is skipped.
+   Every repo name (origin URLs, `RECEIPT_AUTOPUBLISH_REPO`, `_THREAD_REPOS`, `_EXCLUDE`) goes through one
+   strict github.com parser; an unparseable name is dropped (excluded names fail closed). A broken
+   checkout root is logged, makes the pass exit 1, and never stops the other repos.
    `CleanExpo/CCW-CRM` is excluded (founder lock, 13/11/2026): it is dropped before any `gh` call
    and cannot be publish-targeted, including through `RECEIPT_AUTOPUBLISH_REPO`. The floor is the
    `EXCLUDED_REPOS` constant; `RECEIPT_AUTOPUBLISH_EXCLUDE` (comma-separated `owner/repo`) can add

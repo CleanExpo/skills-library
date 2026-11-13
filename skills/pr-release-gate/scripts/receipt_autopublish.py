@@ -99,58 +99,128 @@ def git(wt: str, *args: str) -> str:
     return cp.stdout.strip() if cp.returncode == 0 else ""
 
 
-REMOTE_URL = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.IGNORECASE)
+def _load_gate():
+    """pr_release_gate.py is the one owner of the GitHub-origin parser and of the publication
+    policy (classic protection plus repository/organisation rulesets). Call it, never copy it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pr_release_gate_for_autopublish", GATE)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_GATE_MOD = None
+
+
+def gate():
+    global _GATE_MOD
+    if _GATE_MOD is None:
+        _GATE_MOD = _load_gate()
+    return _GATE_MOD
+
+
+_BARE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+)$")
+_USERINFO = re.compile(r"^(https://)[^/@\s]+@")
+
+
+def canonical_repo(text: str) -> str | None:
+    """The one strict parser. A github.com https/ssh/git@ origin URL or a bare owner/repo becomes
+    "owner/repo" (original case kept; compare with .lower()). Anything else, including a lookalike
+    host or a malformed value, is None. Every repo name from any source goes through this."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    bare = _BARE.match(text)
+    if bare and bare.group(2) not in {".", "..", ".git"}:
+        name = bare.group(2)
+        return f"{bare.group(1)}/{name[:-4] if name.lower().endswith('.git') else name}"
+    try:
+        return gate().origin_github_repo(_USERINFO.sub(r"\1", text))
+    except ValueError:
+        return None
 
 
 def same_repo(url: str, repo: str) -> bool:
     """True only when the remote URL names exactly owner/repo (not a fork or lookalike)."""
-    m = REMOTE_URL.search(url.strip())
-    return bool(m) and f"{m.group(1)}/{m.group(2)}".lower() == repo.lower()
+    a, b = canonical_repo(url), canonical_repo(repo)
+    return bool(a) and bool(b) and a.lower() == b.lower()
+
+
+def canonical_list(raw: str, what: str) -> list[str]:
+    """Comma separated repo names, each through canonical_repo; an invalid entry is dropped and logged."""
+    out = []
+    for item in raw.split(","):
+        if not item.strip():
+            continue
+        c = canonical_repo(item)
+        if c is None:
+            log(f"IGNORED invalid repo {item.strip()!r} in {what}")
+        elif c not in out:
+            out.append(c)
+    return out
 
 
 def excluded_repos() -> set[str]:
-    extra = {r.strip().lower() for r in os.environ.get("RECEIPT_AUTOPUBLISH_EXCLUDE", "").split(",") if r.strip()}
-    return set(EXCLUDED_REPOS) | extra
+    extra = canonical_list(os.environ.get("RECEIPT_AUTOPUBLISH_EXCLUDE", ""), "RECEIPT_AUTOPUBLISH_EXCLUDE")
+    floor = [canonical_repo(r) or r for r in EXCLUDED_REPOS]
+    return {r.lower() for r in [*floor, *extra]}
 
 
 def is_excluded(repo: str) -> bool:
-    return repo.lower() in excluded_repos()
+    """Canonical forms only. A name that cannot be parsed is treated as excluded (fail closed)."""
+    c = canonical_repo(repo)
+    return c is None or c.lower() in excluded_repos()
+
+
+DISCOVERY_ERRORS: list[str] = []
 
 
 def discover_repos() -> dict[str, list[str]]:
     """owner/repo -> checkout roots on this machine, read from each root's origin URL.
-    Excluded repos are dropped here, before anything can ask GitHub about them."""
+    Excluded repos are dropped here, before anything can ask GitHub about them. One broken
+    root is logged in DISCOVERY_ERRORS and skipped; it never stops the others."""
     patterns = list(DISCOVERY_ROOTS) + [p for p in os.environ.get("RECEIPT_AUTOPUBLISH_ROOTS", "").split(os.pathsep) if p]
     found: dict[str, tuple[str, list[str]]] = {}
     for pattern in patterns:
         for root in sorted(glob.glob(pattern)):
-            if not os.path.isdir(root) or not os.path.exists(os.path.join(root, ".git")):
-                continue
-            m = REMOTE_URL.search(git(root, "config", "--get", "remote.origin.url"))
-            if not m:
-                continue
-            name = f"{m.group(1)}/{m.group(2)}"
-            if is_excluded(name):
-                continue
-            roots = found.setdefault(name.lower(), (name, []))[1]
-            if root not in roots:
-                roots.append(root)
+            try:
+                if not os.path.isdir(root) or not os.path.exists(os.path.join(root, ".git")):
+                    continue
+                name = canonical_repo(git(root, "config", "--get", "remote.origin.url"))
+                if not name or is_excluded(name):
+                    continue
+                roots = found.setdefault(name.lower(), (name, []))[1]
+                if root not in roots:
+                    roots.append(root)
+            except Exception as exc:  # TimeoutExpired, OSError: this root only
+                DISCOVERY_ERRORS.append(root)
+                log(f"ERROR discovery {root}: {exc}")
     return {name: roots for name, roots in found.values()}
 
 
 def is_listed(repo: str) -> bool:
-    return repo.lower() in {r.lower() for r in [REPO, *EXTRA_REPOS]}
+    c = (canonical_repo(repo) or repo).lower()
+    return c in {(canonical_repo(r) or r).lower() for r in [REPO, *EXTRA_REPOS]}
 
 
 def repos() -> list[tuple[str, list[str]]]:
     """(repo, root globs) to scan. RECEIPT_AUTOPUBLISH_REPO set means that one repo only, as before.
     Otherwise the listed repos, then every other repo found in the checkouts on this machine."""
+    DISCOVERY_ERRORS.clear()
     if "RECEIPT_AUTOPUBLISH_REPO" in os.environ:
         listed = [(REPO, ROOT_GLOBS)]
     else:
         listed = [(REPO, ROOT_GLOBS)] + [(r, g) for r, g in EXTRA_REPOS.items() if r != REPO]
         listed += [(r, [glob.escape(x) for x in roots]) for r, roots in discover_repos().items() if not is_listed(r)]
-    return [(r, g) for r, g in listed if not is_excluded(r)]  # also guards the listed repos and the override
+    out = []
+    for r, g in listed:
+        c = canonical_repo(r)
+        if c is None:
+            DISCOVERY_ERRORS.append(r)
+            log(f"IGNORED invalid repo {r!r}")
+        elif not is_excluded(c):  # also guards the listed repos and the override
+            out.append((c, g))
+    return out
 
 
 def worktrees(repo: str | None = None, globs: list[str] | None = None) -> dict[str, list[str]]:
@@ -258,13 +328,15 @@ def main() -> int:
     actor = publisher_id()
     stalls: list = []
     failed = []
-    for repo, globs in repos():
+    todo = repos()
+    failed.extend(DISCOVERY_ERRORS)
+    for repo, globs in todo:
         try:   # one repo failing (API error, protection unreadable) must not stop the others
             publish_repo(repo, globs, actor, stalls)
         except Exception as exc:  # one repo's failure is logged and makes this pass exit 1
             failed.append(repo)
             log(f"ERROR {repo}: {exc}")
-    for repo in THREAD_REPOS:
+    for repo in canonical_list(",".join(THREAD_REPOS), "RECEIPT_AUTOPUBLISH_THREAD_REPOS"):
         if is_excluded(repo):
             continue
         for pr in open_prs(repo, "number,headRefOid,headRefName,isDraft,statusCheckRollup"):
@@ -284,13 +356,15 @@ def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
     discovered = not is_listed(repo)
     if discovered and not heads:
         return  # nothing here holds a receipt for it: no GitHub call (bounds the API cost)
-    try:
+    if discovered:
+        # The gate's own policy reader: classic protection plus repository/organisation rulesets.
+        try:
+            policy, _ = gate().publication_policy(Path(next(iter(next(iter(heads.values()))))), repo)
+        except ValueError as exc:
+            raise RuntimeError(f"{repo}: required-check policy unreadable: {exc}") from exc
+        required = [c for c, _app in policy]
+    else:
         required = gh_json("api", f"repos/{repo}/branches/main/protection/required_status_checks").get("contexts", [])
-    except RuntimeError as exc:
-        if discovered and "404" in str(exc):
-            log(f"SKIP {repo}: main has no required status checks")
-            return
-        raise
     if discovered and CONTEXT not in required:
         log(f"SKIP {repo}: main does not require {CONTEXT}")
         return
@@ -329,7 +403,7 @@ def publish_repo(repo: str, globs: list[str], actor: int, stalls: list) -> None:
 # Repos whose main requires every review conversation resolved: a green PR with an open
 # thread cannot merge, and nothing else says so (Synthex #1086 sat green overnight).
 THREAD_REPOS = [r for r in os.environ.get(
-    "RECEIPT_AUTOPUBLISH_THREAD_REPOS", "CleanExpo/Unite-Group,CleanExpo/Synthex").split(",") if r]
+    "RECEIPT_AUTOPUBLISH_THREAD_REPOS", "CleanExpo/Unite-Group,CleanExpo/Synthex").split(",") if r]  # canonicalised in main()
 
 
 def unresolved_threads(repo: str, number: int) -> int:

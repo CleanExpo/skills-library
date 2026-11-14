@@ -16,8 +16,22 @@ REL = "hooks/unite-loop-breaker/plugin/scripts/guard.py"
 TESTS = HERE / "test_ledger_owner.py"
 
 
+def git_exe():
+    """git by name, else Git for Windows' standard place: donectl runs recipes with only the
+    system folders on PATH, and Git for Windows does not install into them."""
+    import shutil
+    found = shutil.which("git")
+    if found:
+        return found
+    for candidate in (os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "cmd", "git.exe"),):
+        if os.path.isfile(candidate):
+            return candidate
+    print("UNPROVEN: git not found on PATH or in the standard Git for Windows folder")
+    sys.exit(2)
+
+
 def git(*args):
-    return subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, text=True, check=True).stdout
+    return subprocess.run([git_exe(), "-C", str(HERE), *args], capture_output=True, text=True, check=True).stdout
 
 
 def run_tests(guard):

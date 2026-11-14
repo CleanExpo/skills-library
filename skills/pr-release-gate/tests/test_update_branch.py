@@ -233,6 +233,7 @@ def resign(fx: Fixture) -> tuple[int, str]:
 
 
 _AMBIENT: dict[str, str] = {}
+_SAVED: dict[str, object] = {}
 
 
 def setUpModule() -> None:
@@ -242,10 +243,20 @@ def setUpModule() -> None:
     for k in list(os.environ):
         if (k.startswith("GIT_") and k not in ("GIT_EDITOR", "GIT_PAGER")) or k in ("GH_HOST", "GH_REPO"):
             _AMBIENT[k] = os.environ.pop(k)
+    # Main's branch-reuse check (inside verify_receipt since 13/11/2026) asks GitHub whether a
+    # closed or merged PR used this branch name. The fixture's remote is a local bare repository
+    # whose PR is open, so the answer is "no prior PR". Stubbed for the whole module because
+    # several tests call verify_receipt after the github() stand-in has closed, and only where
+    # the gate has the check, so the suite runs on either side of that change.
+    if hasattr(gate, "ensure_branch_not_reused"):
+        _SAVED["ensure_branch_not_reused"] = gate.ensure_branch_not_reused
+        gate.ensure_branch_not_reused = lambda root: None
 
 
 def tearDownModule() -> None:
     os.environ.update(_AMBIENT)
+    for name, value in _SAVED.items():
+        setattr(gate, name, value)
 
 
 class UpdateBranchHookTests(unittest.TestCase):

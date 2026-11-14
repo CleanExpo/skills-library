@@ -224,6 +224,32 @@ class LedgerOwnerTests(unittest.TestCase):
         self.hook(live)
         self.assertEqual(self.hypotheses(live), ["theory | test"])
 
+    # Review of 7ad0b1f3, kind "a write counted as done when it was not", hook side: an entry
+    # is marked applied only when it applied, or when its arguments can never apply.
+    def test_an_entry_that_failed_on_a_damaged_ledger_lands_after_repair(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.assertEqual(self.run_guard("hypothesis", "valid | test").returncode, 0)
+        d = self.read(live)
+        d["seq"] = "corrupt"
+        (live / LEDGER).write_text(json.dumps(d), encoding="utf-8")
+        self.hook(live)
+        self.assertEqual(self.hypotheses(live), [], "precondition: the damaged ledger refused it")
+        d = self.read(live)
+        d["seq"] = 1
+        (live / LEDGER).write_text(json.dumps(d), encoding="utf-8")
+        self.hook(live)
+        self.hook(live)
+        self.assertEqual(self.hypotheses(live), ["valid | test"])
+
+    def test_an_entry_whose_arguments_can_never_apply_is_not_retried(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.inbox().parent.mkdir(parents=True)
+        self.inbox().write_text(json.dumps({"id": "bad", "ts": int(time.time()), "mode": "assign",
+                                            "argv": ["k::"]}) + "\n", encoding="utf-8")
+        self.hook(live)
+        self.assertIn("bad", self.read(live).get("inbox_applied", []))
+        self.assertIsNone(self.read(live)["attempts"]["k::cmd::unknown"].get("owner"))
+
     def test_bad_arguments_are_refused_before_queuing(self):
         for args in (("hypothesis",), ("assign", "k::", "owner", "not-a-date"), ("assign", "k::")):
             with self.subTest(args=args):

@@ -15,7 +15,8 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
                 the inbox; a drain that ignores applied ids; a CLI that exits 0 when it could
                 not queue; acknowledge() without its read back; an append that joins a partial
                 last line; applied ids capped by count, never forgotten, or
-                reset when stored in an earlier form
+                reset when stored in an earlier form; an entry marked applied after a ledger
+                error; a bad-argument entry retried forever
                 -> test_ledger_owner.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 and the boundary check not seeing backup paths -> test_install.py must fail
@@ -60,6 +61,10 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      '    d["inbox_applied"] = keep', '    d["inbox_applied"] = keep[-2000:]'),
     ("guard: applied ids never forgotten", GUARD,
      "    keep = [e[0] for e in entries if e[0] in applied]", "    keep = sorted(applied)"),
+    ("guard: ledger error marks the entry applied", GUARD,
+     "                continue  # the ledger, not the entry", "                pass  # the ledger, not the entry"),
+    ("guard: bad-argument entry retried forever", GUARD,
+     "        if arg_error(mode, argv) is None:", "        if True:"),
     ("guard: earlier memory form reset", GUARD,
      "if isinstance(prior, (list, dict)) else set()", "if isinstance(prior, dict) else set()"),
     ("installer: no source-type check", INSTALLER,

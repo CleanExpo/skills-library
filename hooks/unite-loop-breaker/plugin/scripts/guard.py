@@ -445,6 +445,17 @@ def _blank():
     return {"attempts": {}, "hypotheses": [], "sessions": {}, "seq": 0}
 
 
+def arg_error(mode, argv):
+    """The one argument check: the write applied to a blank ledger, so only the arguments can
+    fail. Returns the error message, or None when the arguments are valid. The CLI calls it
+    before queuing; drain_inbox calls it to tell a bad entry from a damaged ledger."""
+    try:
+        APPLY[mode](_blank(), argv)
+    except Exception as exc:  # a blank ledger cannot be damaged, so any error is the arguments'
+        return str(exc) or type(exc).__name__
+    return None
+
+
 def queue_write(mode, argv):
     """Append one CLI write to INBOX for the hooks to apply. Exit 1 when it cannot be written."""
     import uuid
@@ -502,8 +513,13 @@ def drain_inbox(d):
     each run it is exactly the applied ids that _inbox_entries still returns. So it cannot
     forget an entry the reader returns, whatever the count (review of ceae207c) or the form an
     earlier version stored it in (review of 7eeb6b2f: a list was reset, and a live entry was
-    applied again). Any earlier form is read as ids. An entry is remembered once tried, even
-    when its arguments are bad, so it never repeats."""
+    applied again). Any earlier form is read as ids.
+
+    An entry counts as applied only with proof (review of 7ad0b1f3: any error marked it
+    applied, so a damaged seq discarded a valid hypothesis for good): it applied to a copy of
+    the ledger, which then replaces the ledger; or arg_error, the CLI's own check, says its
+    arguments can never apply. Any other failure is the ledger's, so the entry waits for a
+    later run. Error types cannot tell the two apart: a damaged seq raises ValueError too."""
     prior = d.get("inbox_applied")
     applied = {str(x) for x in prior} if isinstance(prior, (list, dict)) else set()
     entries = _inbox_entries()
@@ -511,10 +527,14 @@ def drain_inbox(d):
     for eid, mode, argv, ts in entries:
         if eid in applied:
             continue
-        try:
-            APPLY[mode](d, argv, ts)
-        except Exception:
-            pass
+        if arg_error(mode, argv) is None:
+            trial = json.loads(json.dumps(d))
+            try:
+                APPLY[mode](trial, argv, ts)
+            except Exception:
+                continue  # the ledger, not the entry, failed: leave the entry for a later run
+            d.clear()
+            d.update(trial)
         applied.add(eid)
         changed = True
     keep = [e[0] for e in entries if e[0] in applied]
@@ -555,10 +575,9 @@ def main():
     args = sys.argv[2:]
     if mode in WRITE_MODES:
         if STATE_DIR is None:
-            try:
-                APPLY[mode](_blank(), args)  # arguments are checked before anything is queued
-            except ValueError as exc:
-                print(exc)
+            problem = arg_error(mode, args)  # arguments are checked before anything is queued
+            if problem:
+                print(problem)
                 sys.exit(1)
             queue_write(mode, args)
             sys.exit(0)

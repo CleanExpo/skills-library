@@ -160,6 +160,34 @@ class HookRoutingTests(unittest.TestCase):
                 self.assertEqual(self._hook(command), 2)
                 delegated.assert_not_called()
 
+    def test_wsl_anywhere_but_the_admitted_outer_form_is_refused(self):
+        # Codex P1 on 52c53c2b: `env wsl.exe --cd X -- git push` skipped the WSL hand-off
+        # (the first word is env) and the host gate checked the CALLER's repository, so a
+        # host receipt let a push of X through. Same kind as the round-1 finding: routing
+        # and release detection read the command differently. Routing now asks the one
+        # normaliser whether WSL runs anything, and admits only the outer form.
+        for command in (
+            "env wsl.exe --cd /home/u/other -- git push origin feature/x",
+            "sudo wsl.exe -- git push origin feature/x",
+            "timeout 60 wsl --cd /home/u/r -- gh pr create --draft",
+            "env FOO=1 wsl.exe -d Ubuntu -- ls /home",
+            'bash -lc "wsl.exe -- git push origin feature/x"',
+            'sh -c "env wsl.exe -- git -C /home/u/r push origin x"',
+            "wsl.exe -- ls /home && echo done",
+            "echo x | xargs wsl.exe -- git push origin feature/x",
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated, \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                delegated.assert_not_called()
+                host_receipt.assert_not_called()
+
+    def test_wsl_running_nothing_behind_a_wrapper_is_not_refused(self):
+        with mock.patch.object(gate, "wsl_delegated_hook", return_value=2) as delegated:
+            self.assertEqual(self._hook("env wsl -l -v"), 0)
+            delegated.assert_not_called()
+
     def test_wsl_release_inside_a_compound_command_is_not_allowed(self):
         with mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
             self.assertNotEqual(self._hook("cd /tmp && wsl.exe -- git push origin feature/x"), 0)

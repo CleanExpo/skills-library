@@ -1093,13 +1093,19 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
     return rest, True, False
 
 
-def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]], bool]:
-    """The command(s) this segment really runs, and whether anything was rewritten."""
+def normalise_segment(tokens: list[str], depth: int = 0,
+                      seen: set[str] | None = None) -> tuple[list[list[str]], bool]:
+    """The command(s) this segment really runs, and whether anything was rewritten.
+
+    `seen` collects "wsl" when a wsl wrapper that runs a command is stripped, at any depth.
+    """
     changed = False
     while True:
         stripped, did, lookup = _strip_wrapper(tokens)
         if not did:
             break
+        if seen is not None and stripped and is_wsl_word(tokens[0]):
+            seen.add("wsl")
         changed = True
         tokens = stripped
         if lookup or not tokens:
@@ -1110,7 +1116,7 @@ def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]
             tokens = [base] + tokens[1:]
             changed = True
             if base in _WRAPPER_VALUE_FLAGS:
-                return normalise_segment(tokens, depth)
+                return normalise_segment(tokens, depth, seen)
     if tokens and depth < _MAX_NORMALISE_DEPTH:
         name = os.path.basename(tokens[0])
         text = None
@@ -1129,10 +1135,19 @@ def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]
             if inner:
                 out: list[list[str]] = []
                 for segment in inner:
-                    expanded, _ = normalise_segment(segment, depth + 1)
+                    expanded, _ = normalise_segment(segment, depth + 1, seen)
                     out.extend(expanded)
                 return out, True
     return ([tokens] if tokens else []), changed
+
+
+def wsl_runs_a_command(command: str) -> bool:
+    """True when the normaliser finds wsl running a command anywhere in `command`: after
+    another wrapper, inside sh -c / eval, or in any segment of a compound command."""
+    seen: set[str] = set()
+    for segment in shell_segments(command):
+        normalise_segment(segment, seen=seen)
+    return "wsl" in seen
 
 
 def normalised_command(command: str) -> str:
@@ -2665,10 +2680,19 @@ def _hook() -> int:
     # ([Errno 2] on /home/u/repo). Its SHAPE is decided here, on the command as typed; the gate
     # installed inside WSL -- the same gate, called, never copied -- decides the command itself,
     # release or not (see wsl_release_parts). The text-only refusals below still run first.
+    # One owner decides whether WSL runs anything (the normaliser); exactly one form is routed.
+    # WSL behind another wrapper, inside sh -c, or in a compound command is refused: the host
+    # gate would check the caller's repository instead of the one WSL acts on (Codex P1 on
+    # 52c53c2b: `env wsl.exe --cd X -- git push` passed on a host receipt).
     try:
         wsl = wsl_release_parts(command)
     except ValueError as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    if wsl is None and wsl_runs_a_command(data_heredocs_removed(command)):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: a command run through WSL must be one unchained command "
+            f"starting with wsl.exe, as `{WSL_SHAPE}`\n")
         return 2
     if wsl is None:
         reason = (hidden_release_reason(command, hook_cwd)

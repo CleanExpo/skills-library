@@ -1044,6 +1044,7 @@ _WRAPPER_VALUE_FLAGS = {
     "wsl": {"-d", "--distribution", "-u", "--user", "--cd"},
 }
 _INTERPRETER_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_SWITCH_USER = {"su", "runuser"}  # run a -c / --command string as another user
 _MAX_NORMALISE_DEPTH = 6
 _WSL_NAMES = {"wsl", "wsl.exe"}
 
@@ -1165,6 +1166,19 @@ def normalise_segment(tokens: list[str], depth: int = 0,
                     break
         elif name == "eval" and len(tokens) > 1:
             text = " ".join(tokens[1:])
+        elif name in _SWITCH_USER:
+            # `su -c "git push" u` runs the string in a shell: read it like `sh -c`. The login
+            # forms (-, -l, --login) start in the other user's home: a directory change.
+            for position, token in enumerate(tokens[1:], start=1):
+                if token in ("-c", "--command") and position + 1 < len(tokens):
+                    text = tokens[position + 1]
+                    break
+                if token.startswith("--command="):
+                    text = token.split("=", 1)[1]
+                    break
+            if text is not None and seen is not None and any(
+                    token in ("-", "-l", "--login") for token in tokens[1:]):
+                seen.add("chdir")
         if text is not None:
             inner = shell_segments(text)
             if inner:

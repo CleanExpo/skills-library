@@ -203,6 +203,9 @@ class HookRoutingTests(unittest.TestCase):
             "env -i -C /home/u/other git push origin feature/x",
             "sudo --chdir /home/u/other git push origin feature/x",
             "sudo -ED /home/u/other git push origin feature/x",
+            # su / runuser login forms start in the other user's home.
+            'su - bob -c "git push origin feature/x"',
+            'runuser -l bob -c "gh pr create --draft"',
         ):
             with self.subTest(command=command), \
                     mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
@@ -241,6 +244,9 @@ class HookRoutingTests(unittest.TestCase):
             "GIT_TRACE=1 git push origin feature/x",
             'bash -c "git push origin feature/x"',
             "env -i git push origin feature/x",
+            # Before: the push inside `su -c` was not seen at all and returned 0 unchecked.
+            'su -c "git push origin feature/x" bob',
+            'runuser --command="git push origin feature/x" bob',
         ):
             with self.subTest(command=command), \
                     mock.patch.object(gate, "release_targets", return_value=["/tmp"]), \

@@ -150,3 +150,7 @@ Paid for by Synthex PR #820/#821. Full incident record: `skills/deprecated/relea
 - **Memory** — [[hermes-agent-autogit-hazard]] (the automation's full behaviour),
   [[agent-pr-merge-needs-explicit-authority]], [[merge-race-fixforward-window]],
   [[stacked-pr-train-merge-order-hazard]], [[carsi-preserve-sha-use-tag]].
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- Helpers never push and never open PRs; they return a bundle and a report. The lead opens a PR only when it is whole, green on every local gate, independently reviewed to PASS and needs nothing outside the code, with at most 2 open per repo and a real title and a plain-English body that says what is still not done (founder, 26/10/2026, after half-ready PRs reached him). Run at most 2 helpers in parallel and finish them before starting new ones.

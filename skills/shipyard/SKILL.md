@@ -79,3 +79,8 @@ One Artifact page, with rows from `queue.json` and real links and SHAs only:
 - Cursor is lane 1 (added 17/09). Codex exits 0 on quota with no report. Gemini reports were rejected for lacking mutation evidence.
 - A FAIL with zero blocking findings is not a review. The runner falls through to the next lane.
 - A `~/.claude` branch with a huge diff cannot be receipt-cleared. Those changes stay local, and the morning report says so.
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- While long background work runs, do not reply "still running": open a grill on the founder-only decisions it leaves, with every recommendation resting on cited research run first (never model memory), and send a push notification at each real milestone.
+- For any "keep going overnight" request (a 29/10/2026 run stopped silently after under an hour): check free disk first and keep it above 20 GB, with builders deleting `.next` and test output after each build; run under /loop dynamic mode or a cron heartbeat so a dead helper cannot end the night, because a session wakes only on a background notification or a user message; and preload a ranked backlog of at least 8 safe items before the founder sleeps.

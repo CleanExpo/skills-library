@@ -100,3 +100,7 @@ bucket `README.md`s do not exist. Operative reality: list the skill in
 
 ---
 Authoring complete when the **review-checklist** passes top to bottom and the skill is placed.
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- A skills-library branch that adds a skill is not release-ready until every `estate-checks.yml` step passes, and `run-estate-checks.py` does not run the separate `check-skill-*.py` steps. Run each `scripts/check-skill-*.py` and its `--self-test` locally and put them in the Done contract (a Markdown-only scope check let two CI failures through, 22/10/2026); a new skill needs `python3 scripts/check-skill-homes.py --write`. Judge each by exit code, never the summary line: `check-skill-best-practices.py` can exit 1 while printing `failed=0`. In zsh use `${=c}` or quote each command.

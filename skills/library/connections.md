@@ -86,3 +86,9 @@ Captured sources land in `~/2nd Brain/2nd Brain/Sources/` (385+ already), indexe
 - **⚠ STALE CONFIG (2026-07-24):** the monkfish `HEYGEN_AVATAR_ID` renders but is an OLD avatar (not in the account's current 1267-avatar list) and `ELEVENLABS_VOICE_ID` = "Clara" (female) may not be the intended voice. VERIFY the avatar+voice against founder intent BEFORE shipping — a successful render is NOT a correct render.
 - **FOUNDER-DESIGNATED AVATAR (2026-07-24): `344a0b3abfe3435da41a8820efa669e4`** — supersedes the monkfish value. From a multi-minute to-camera recording, so resolve its look, confirm `avatar_type` and engine eligibility, and render it on Avatar V.
 - **Do NOT substitute:** `render-lesson.mjs` (Remotion + macOS `say`) is NOT HeyGen; CARSI `generate-course-lesson-videos.ts` uses HeyGen TTS not ElevenLabs. Canonical skill: `heygen-director`.
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- DigitalOcean: never run `apps-get-info`, which returns every app secret in plain output; read only the specific non-secret field needed.
+- Linear: the working key is `LINEAR_API_KEY` in `~/.hermes/.env` on the MacBook (never ask for it; `bin/find-cred` has no linear entry, so its "unknown service" is not absence). The secrets gate blocks shell commands naming that file, and in desktop auto mode even a scripted read was refused, so prefer the Linear connector.
+- Linear writes (founder, 11/11/2026): ticket create and update through the first-party Linear connector are allowed without asking again. Search for an existing ticket first, route by `projects.json`, and keep secrets and revenue out of text. This does not cover deletes, labels, workspace settings or script-based writes.

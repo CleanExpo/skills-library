@@ -7,6 +7,9 @@
 # invisible to git until it is named. That is why the first attempt to add it was
 # refused rather than silently committed.
 !README.md
+# Founder working-style rules, read by agents when CLAUDE.md says so (not @imported).
+# Named here because this deny-all list hides a new top-level document until it is allowlisted.
+!communication-contract.md
 # Estate operating doctrine, @imported by CLAUDE.md. Must sync: it previously lived only in
 # ~/.hermes (unsynced, MacBook-only) while nexus/SKILL.md declared it "already in context" —
 # so it loaded on no machine at all.

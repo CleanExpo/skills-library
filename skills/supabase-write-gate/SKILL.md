@@ -133,3 +133,8 @@ reviewer that returned 545 NO and 0 PASS.
 
 Related: [[agent-wrote-prod-schema-via-mcp]] · [[enforcement-wiring-contract]] ·
 [[heuristic-boundary-loses-to-adversarial-review]] · [[proof-discipline]]
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- Break-glass does not unlock SQL writes through the local Supabase MCP: the write gate decides `execute_sql` on statement shape alone, the local server has no `apply_migration`, and Bash with psql is blocked too. Do not ask the founder for an unlock that buys nothing; ship data and schema fixes as a repo migration through the release gate, and ask for break-glass only when a write-capable connector is actually loaded. The grant file must be root-owned. In a public repo, target rows by id, never by email or business domain.
+- In a throwaway-Postgres migration proof, model the hosted default privileges first (alter default privileges granting all on public tables, functions and sequences to anon, authenticated and service_role), run fixtures after `set role service_role`, revoke all from public and the API roles before granting, use `clock_timestamp()` for deadline checks, and put RPC-only side effects in triggers. Add a planted-defect control that turns the proof red.

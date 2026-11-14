@@ -181,3 +181,7 @@ If brand voice for a business is genuinely ambiguous (no charter, no wiki page):
 4. Do not approve or reject — hold the content
 
 A held piece is always better than a wrong approval.
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- Take every brand logo from the approved brand-asset pack, or from the published main branch after a fetch, never from a working-tree file that may be months stale. When asked to change one element of a finished video, swap only that element and prove the rest is identical.

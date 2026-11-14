@@ -223,6 +223,8 @@ Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/head
   gate or unresolved P0/P1 finding.
 - No `--no-verify`, force push or human-override variable by an agent.
 - No compound or directory-changing shell command at the release boundary.
-- Related changes update one existing branch/PR; they do not create a stream of replacement PRs.
-- Never author, edit or reformat the reviewer's report file — reviewer authorship is the
-  evidence; a mis-shaped report goes back to the reviewer with the recorder's error text.
+- Related changes update one existing branch/PR, not a stream of replacement PRs.
+- Never author, edit or reformat the reviewer's report file (reviewer authorship is the
+  evidence); a mis-shaped report goes back to the reviewer with the recorder's error text.
+
+Field lessons: [field-lessons](references/field-lessons.md)

@@ -276,6 +276,19 @@ class HookRoutingTests(unittest.TestCase):
                 self.assertEqual(self._hook(command), 2)
                 update.assert_not_called()
                 host_receipt.assert_not_called()
+        # Every gh pr action the gate treats as a release or an update, read from the gate's
+        # own sets, so an action added later cannot reach a decision from behind a wrapper.
+        actions = sorted(gate.RELEASE_ACTIONS | gate.UPDATE_ACTIONS)
+        self.assertIn("update-branch", actions)
+        for action in actions:
+            for wrapper in ("flock /tmp/l", "timeout 5", "env -C /other"):
+                command = f"{wrapper} gh pr {action} 7"
+                with self.subTest(command=command), \
+                        mock.patch.object(gate, "update_branch_hook", return_value=0) as update, \
+                        mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                    self.assertEqual(self._hook(command), 2)
+                    update.assert_not_called()
+                    host_receipt.assert_not_called()
         # --repo keeps its own message and still refuses before the update decision.
         with mock.patch.object(gate, "update_branch_hook", return_value=0) as update:
             self.assertEqual(self._hook("gh pr update-branch 7 --repo o/r"), 2)

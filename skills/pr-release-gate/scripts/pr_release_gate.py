@@ -1190,16 +1190,42 @@ def release_not_plain(command: str) -> str | None:
     modelled. The normaliser is still used, but only to FIND releases behind such words.
     """
     for raw in shell_segments(command):
-        expanded, _ = normalise_segment(raw)
-        if not any(_carries_release(tokens) for tokens in expanded):
-            continue
         index = 0
         while index < len(raw) and _ASSIGNMENT.match(raw[index]):
             index += 1
         first = raw[index] if index < len(raw) else raw[0]
-        if os.path.basename(first) not in ("git", "gh"):
+        if os.path.basename(first) in ("git", "gh") or os.path.basename(first) in _DATA_ONLY:
+            continue
+        if _segment_may_release(raw):
             return first
     return None
+
+
+_MAX_TEXT_DEPTH = 3
+# Programs that never run their arguments as a command: `grep -rn "git push" docs/` searches
+# for text and releases nothing. An allow-list of safe programs; rg is left out (its --pre
+# option runs a command), as are find, sed and awk (-exec, e, system()).
+_DATA_ONLY = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls",
+              "test", "["}
+
+
+def _segment_may_release(tokens: list[str], depth: int = 0) -> bool:
+    """True when a release starts at ANY word of a segment that is not plain git / gh, or
+    inside any multi-word argument (UNI-3401, round 4: `flock X /usr/bin/git push`,
+    `flock X sh -c "git push"` and `parallel ::: "git push"` were never seen as releases,
+    because detection looked only at the command position after the wrappers it knew). The
+    segment is refused anyway when it carries one, so no list of wrappers is needed here."""
+    for start in range(len(tokens)):
+        expanded, _ = normalise_segment(tokens[start:])
+        if any(_carries_release(segment) for segment in expanded):
+            return True
+    if depth < _MAX_TEXT_DEPTH:
+        for token in tokens:
+            if any(character.isspace() for character in token):
+                if any(_segment_may_release(segment, depth + 1)
+                       for segment in shell_segments(token)):
+                    return True
+    return False
 
 
 def _release_is_plain(command: str) -> bool:
@@ -2811,7 +2837,9 @@ def _hook() -> int:
     # says "git push" is not a push (grill 18). Everything after this still reads `command`.
     is_push = is_push_invocation(release_view)
     if not is_push and not has_gh_release:
-        return 0
+        # A release the normaliser did not reach (behind an unknown program, as a path, in an
+        # argument string) is still refused here, before the not-a-release exit.
+        return 0 if _release_is_plain(data_heredocs_removed(typed_command)) else 2
     if has_gh_release and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")

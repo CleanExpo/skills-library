@@ -236,6 +236,34 @@ class HookRoutingTests(unittest.TestCase):
                 self.assertEqual(self._hook(command), 2)
                 host_receipt.assert_not_called()
 
+    def test_release_the_normaliser_cannot_reach_is_refused(self):
+        # Codex P1 on f10f62ce (same on main): these were never seen as releases and returned
+        # 0 with no receipt read, because detection looked only at the command position after
+        # the wrappers it knew. A segment that is not plain git / gh is now searched from every
+        # word and inside every multi-word argument.
+        for command in (
+            "flock /tmp/lock /usr/bin/git push origin x",
+            "chroot /srv/other /usr/bin/git push origin x",
+            "nsenter -t 1 -m /usr/bin/git push origin x",
+            "nohup flock /tmp/l /usr/bin/git push origin x",
+            'flock /tmp/lock sh -c "git push origin x"',
+            'parallel ::: "git push origin x"',
+            'flock /tmp/lock /usr/bin/gh pr merge 7',
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                host_receipt.assert_not_called()
+        with mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+            self.assertEqual(self._hook("wsl.exe -- flock /tmp/lock /usr/bin/git push origin x"), 2)
+            delegated.assert_not_called()
+
+    def test_data_only_program_mentioning_a_release_is_not_refused(self):
+        for command in ('grep -rn "git push" docs/', "echo 'next: git push origin x'",
+                        'printf "%s\\n" "git push"', "flock /tmp/lock /usr/bin/git status"):
+            with self.subTest(command=command):
+                self.assertEqual(self._hook(command), 0)
+
     def test_wrapper_without_a_release_is_not_refused(self):
         for command in ("env -C /tmp git status", "sudo git status", 'bash -c "git log -1"',
                         'su -c "git status" bob', "timeout 60 git fetch origin"):

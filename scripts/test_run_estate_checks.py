@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""run-estate-checks.py: what a failing suite printed must reach the log.
+
+THE FAULT THIS EXISTS FOR. The runner printed only the last 40 lines of a failing suite.
+skills/spm/scripts/test_preflight.py prints 89. On 14/11/2026 two of its early checks
+failed, twice (CI mirror logs for 7ad0b1f3 and c7ebff34). The log held
+`FAIL: preflight (2 failing)` and 39 OK lines. The names of the two failing checks were
+above the cut, so nobody could say what broke. (UNI-3406)
+
+HOW THESE CASES RUN. Each one builds a throwaway repo that holds a COPY of the runner
+that sits beside this file, one fake suite and a one-line manifest, then runs that copy
+the way CI runs the real one. The real runner is never edited and nothing is imported
+from it, so this file run beside an older runner fails on what that runner prints, not on
+a missing function.
+
+Stdlib only.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RUNNER = os.path.join(HERE, "run-estate-checks.py")
+INDENT = "      "  # the runner indents a failing suite's lines by six spaces
+TIMEOUT_LINE = "\nTIMEOUT = 900\n"
+
+OK_60 = 'for i in range(60): print("OK   | check %03d" % i)\n'
+EARLY_FAIL = 'print("FAIL | early check broke")\n' + OK_60 + "raise SystemExit(1)\n"
+
+
+def run_fake(tmp, suite_source, timeout_s=None):
+    """Run a copy of the runner over one fake suite. -> (exit code, output, body lines).
+
+    Body lines are the fake suite's lines as the runner printed them, indent removed.
+    """
+    repo = os.path.join(tmp, "repo")
+    os.makedirs(os.path.join(repo, "scripts"))
+    with open(RUNNER, encoding="utf-8") as fh:
+        source = fh.read()
+    if timeout_s is not None:
+        # Edit the COPY so a hung suite costs seconds, not 15 minutes. If the line this
+        # looks for has moved, say so instead of silently testing a 900 second timeout.
+        assert source.count(TIMEOUT_LINE) == 1, "the runner's TIMEOUT line changed; update this test"
+        source = source.replace(TIMEOUT_LINE, "\nTIMEOUT = %d\n" % timeout_s)
+    with open(os.path.join(repo, "scripts", "run-estate-checks.py"), "w", encoding="utf-8") as fh:
+        fh.write(source)
+    with open(os.path.join(repo, "scripts", "test-manifest.txt"), "w", encoding="utf-8") as fh:
+        fh.write("run  test_fake.py\n")
+    with open(os.path.join(repo, "test_fake.py"), "w", encoding="utf-8") as fh:
+        fh.write(suite_source)
+    try:
+        # Its own repository, so discovery lists this folder and nothing around it.
+        # Without git the runner walks the folder instead, which finds the same one file.
+        subprocess.run(["git", "init", "-q", repo], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    env = dict(os.environ)
+    env.pop("ESTATE_TEST_LOG_DIR", None)  # a fake suite must not write into CI's log folder
+    r = subprocess.run([sys.executable, os.path.join(repo, "scripts", "run-estate-checks.py")],
+                       capture_output=True, text=True, timeout=180, env=env)
+    out = r.stdout + r.stderr
+    body = [ln[len(INDENT):] for ln in out.splitlines() if ln.startswith(INDENT)]
+    return r.returncode, out, body
+
+
+def test_early_fail_line_is_printed(tmp):
+    """The measured fault: one FAIL line, then more lines than the tail holds."""
+    code, out, body = run_fake(tmp, EARLY_FAIL)
+    assert code == 1, out
+    assert "FAIL  test_fake.py" in out, out
+    assert "FAIL | early check broke" in body, "the failing line is missing:\n" + out
+    assert "OK   | check 059" in body, "the tail is missing:\n" + out
+    assert "0/1 suites passed" in out and "failed: test_fake.py" in out, out
+
+
+def test_fail_line_one_above_the_tail_is_printed(tmp):
+    """The smallest output that used to lose a line: 41 lines, the first one failing."""
+    src = ('print("FAIL | first of 41")\n'
+           'for i in range(40): print("OK   | check %03d" % i)\n'
+           "raise SystemExit(1)\n")
+    code, out, body = run_fake(tmp, src)
+    assert code == 1, out
+    assert "FAIL | first of 41" in body, out
+    assert "OK   | check 000" in body and "OK   | check 039" in body, out
+
+
+def test_error_text_without_a_fail_prefix_is_printed(tmp):
+    """Only lines that look like passes may be hidden. Anything else is shown, so a
+    failure format nobody has seen yet is not lost."""
+    src = ('print("expected 3 got 4")\n'
+           'print("Traceback (most recent call last):")\n'
+           'print("  File \\"x.py\\", line 1, in check")\n'
+           'print("ok=False for tenant 7")\n'
+           'print("passing nothing through")\n'
+           + OK_60 + "raise SystemExit(1)\n")
+    code, out, body = run_fake(tmp, src)
+    assert code == 1, out
+    for want in ("expected 3 got 4", "Traceback (most recent call last):",
+                 '  File "x.py", line 1, in check', "ok=False for tenant 7",
+                 "passing nothing through"):
+        assert want in body, "missing %r:\n%s" % (want, out)
+
+
+def test_pass_lines_above_the_tail_stay_hidden(tmp):
+    """The log stays short: pass lines above the tail are counted, not printed."""
+    code, out, body = run_fake(tmp, EARLY_FAIL)
+    assert code == 1, out
+    assert "OK   | check 000" not in body and "OK   | check 019" not in body, out
+    assert "OK   | check 020" in body, "the tail must start at check 020:\n" + out
+    assert "20 pass or blank line(s) hidden" in out, out
+
+
+def test_other_pass_line_shapes_are_hidden(tmp):
+    """The shapes this repo's suites print for a pass, plus blank lines."""
+    src = ('print("PASS test_a")\nprint("pass: b")\nprint("passed")\nprint("  ok   c")\n'
+           'print("ok")\nprint("test_d (m.T.test_d) ... ok")\nprint("....")\nprint("")\n'
+           'print("FAIL test_e")\n' + OK_60 + "raise SystemExit(1)\n")
+    code, out, body = run_fake(tmp, src)
+    assert code == 1, out
+    assert "FAIL test_e" in body, out
+    for hidden in ("PASS test_a", "pass: b", "passed", "  ok   c", "ok",
+                   "test_d (m.T.test_d) ... ok", "...."):
+        assert hidden not in body, "%r should be hidden:\n%s" % (hidden, out)
+    assert "28 pass or blank line(s) hidden" in out, out
+
+
+def test_short_failing_output_is_printed_whole(tmp):
+    """At or under the tail size nothing is hidden and no note is added."""
+    src = ('print("OK   | a")\nprint("FAIL | b")\nprint("OK   | c")\n'
+           "raise SystemExit(1)\n")
+    code, out, body = run_fake(tmp, src)
+    assert code == 1, out
+    assert body == ["OK   | a", "FAIL | b", "OK   | c"], out
+
+
+def test_runaway_failing_output_is_bounded(tmp):
+    """5,000 error lines must not become 5,000 log lines, and the log says what it cut."""
+    src = ('for i in range(5000): print("ERROR line %04d" % i)\n'
+           "raise SystemExit(1)\n")
+    code, out, body = run_fake(tmp, src)
+    assert code == 1, out[:2000]
+    assert len(body) <= 250, "printed %d lines for one failing suite" % len(body)
+    assert "ERROR line 0000" in body, "the first failing line is missing"
+    assert "ERROR line 0199" in body and "ERROR line 0200" not in body, "the cap is not 200"
+    assert "ERROR line 4999" in body and "ERROR line 4960" in body, "the tail is missing"
+    # 5000 lines: 40 in the tail, 4960 above it, 200 of those shown, 4760 not shown.
+    assert "4760 more line(s) not shown" in out, out[:2000]
+
+
+def test_one_huge_line_is_cut(tmp):
+    """One 200,000 character line, above the tail or inside it, must not flood the log."""
+    above = 'print("E" + "x" * 200000)\n' + OK_60 + "raise SystemExit(1)\n"
+    inside = OK_60 + 'print("E" + "x" * 200000)\nraise SystemExit(1)\n'
+    for name, src in (("above", above), ("inside", inside)):
+        sub = os.path.join(tmp, name)
+        os.makedirs(sub)
+        code, out, body = run_fake(sub, src)
+        assert code == 1, out[:2000]
+        assert len(out) < 20000, "%s the tail: %d characters printed" % (name, len(out))
+        cut = [ln for ln in body if ln.startswith("E" + "x" * 50)]
+        assert len(cut) == 1, "%s the tail: the long line's start is missing" % name
+        assert "more chars cut" in cut[0], cut[0][-80:]
+
+
+def test_exit_code_alone_decides_pass_or_fail(tmp):
+    """Showing more lines must not change the verdict. The exit code decides, never the text."""
+    looks_bad = os.path.join(tmp, "a")
+    os.makedirs(looks_bad)
+    code, out, body = run_fake(looks_bad, 'print("FAIL | looks bad")\n' + OK_60)
+    assert code == 0, out
+    assert "PASS  test_fake.py" in out and "1/1 suites passed" in out, out
+    assert body == [], "a passing suite's lines were printed:\n" + out
+
+    looks_fine = os.path.join(tmp, "b")
+    os.makedirs(looks_fine)
+    code, out, body = run_fake(looks_fine, OK_60 + "raise SystemExit(3)\n")
+    assert code == 1, out
+    assert "FAIL  test_fake.py" in out and "0/1 suites passed" in out, out
+
+
+def test_timeout_keeps_what_the_suite_printed(tmp):
+    """A hung suite is a failing suite. What it printed before it hung is the only clue."""
+    src = ("import time\n"
+           'print("FAIL | printed before the hang", flush=True)\n'
+           "time.sleep(600)\n")
+    code, out, body = run_fake(tmp, src, timeout_s=8)
+    assert code == 1, out
+    assert "TIMED OUT after 8s" in body, out
+    assert "FAIL | printed before the hang" in body, "the partial output was dropped:\n" + out
+
+
+TESTS = [
+    test_early_fail_line_is_printed,
+    test_fail_line_one_above_the_tail_is_printed,
+    test_error_text_without_a_fail_prefix_is_printed,
+    test_pass_lines_above_the_tail_stay_hidden,
+    test_other_pass_line_shapes_are_hidden,
+    test_short_failing_output_is_printed_whole,
+    test_runaway_failing_output_is_bounded,
+    test_one_huge_line_is_cut,
+    test_exit_code_alone_decides_pass_or_fail,
+    test_timeout_keeps_what_the_suite_printed,
+]
+
+
+def main():
+    passed = 0
+    for t in TESTS:
+        tmp = tempfile.mkdtemp(prefix="estate-runner-test-")
+        try:
+            t(tmp)
+            passed += 1
+            print("PASS", t.__name__)
+        except Exception:
+            print("FAIL", t.__name__)
+            traceback.print_exc()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("%d/%d passed" % (passed, len(TESTS)))
+    return 0 if passed == len(TESTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

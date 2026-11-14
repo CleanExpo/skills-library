@@ -210,6 +210,20 @@ class LedgerOwnerTests(unittest.TestCase):
         self.assertIn("new", applied, "memory of a live entry is kept")
         self.assertEqual(self.hypotheses(live), [], "neither entry is applied again")
 
+    def test_memory_in_an_earlier_form_is_kept_not_reset(self):
+        # Review of 7eeb6b2f: a ledger whose applied ids were a list (the form ceae207c wrote)
+        # was reset to empty, so a live entry was applied again and a third retry got through.
+        live = self.ledger("unite-loop-breaker-unite-group")
+        now = int(time.time())
+        self.plant([("x", now, "theory | test")])
+        d = self.read(live)
+        d["hypotheses"] = [{"ts": now, "session": "s", "text": "theory | test", "seq": 1}]
+        d["inbox_applied"] = ["x"]
+        (live / LEDGER).write_text(json.dumps(d), encoding="utf-8")
+        self.hook(live)
+        self.hook(live)
+        self.assertEqual(self.hypotheses(live), ["theory | test"])
+
     def test_bad_arguments_are_refused_before_queuing(self):
         for args in (("hypothesis",), ("assign", "k::", "owner", "not-a-date"), ("assign", "k::")):
             with self.subTest(args=args):

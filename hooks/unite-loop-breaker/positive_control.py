@@ -14,7 +14,8 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
   guard.py      the pre-fix guard (from the commit that added the file); hooks that never drain
                 the inbox; a drain that ignores applied ids; a CLI that exits 0 when it could
                 not queue; acknowledge() without its read back; an append that joins a partial
-                last line; applied ids capped by count, or never forgotten
+                last line; applied ids capped by count, never forgotten, or
+                reset when stored in an earlier form
                 -> test_ledger_owner.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 and the boundary check not seeing backup paths -> test_install.py must fail
@@ -56,9 +57,11 @@ MUTANTS = (  # (label, subject, anchor, replacement)
     ("guard: append joins a partial line", GUARD,
      'lead = b"\\n" if f.tell() and not _ends_with_newline(INBOX) else b""', 'lead = b""'),
     ("guard: applied ids capped by count", GUARD,
-     '    d["inbox_applied"] = applied', '    d["inbox_applied"] = dict(list(applied.items())[-2000:])'),
+     '    d["inbox_applied"] = keep', '    d["inbox_applied"] = keep[-2000:]'),
     ("guard: applied ids never forgotten", GUARD,
-     "if not (isinstance(ts, (int, float)) and _live(ts))]", "if False]"),
+     "    keep = [e[0] for e in entries if e[0] in applied]", "    keep = sorted(applied)"),
+    ("guard: earlier memory form reset", GUARD,
+     "if isinstance(prior, (list, dict)) else set()", "if isinstance(prior, dict) else set()"),
     ("installer: no source-type check", INSTALLER,
      'if source.get("source") != "directory" or not source.get("path"):', 'if not source.get("path"):'),
     ("installer: no plugins-folder check", INSTALLER, "if inside(plugins, real_market):", "if False:"),

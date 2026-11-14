@@ -474,9 +474,8 @@ def _ends_with_newline(path):
 
 
 def _live(ts):
-    """One age rule for the inbox: the reader returns only live entries, and a ledger forgets an
-    applied id only when its entry is no longer live (review of ceae207c: a count cap forgot ids
-    the reader still returned, so they were applied twice)."""
+    """The inbox's only age rule. The reader uses it; the applied-id memory follows the reader
+    (drain_inbox), so it has no age rule of its own."""
     return _now() - ts <= INBOX_DAYS * 86400
 
 
@@ -499,26 +498,29 @@ def _inbox_entries():
 def drain_inbox(d):
     """Apply every inbox entry this ledger has not applied yet. Returns True when d changed.
 
-    `inbox_applied` maps entry id -> entry ts. An entry is remembered once tried, even when its
-    arguments are bad, so it never repeats; it is forgotten only when _live says the reader
-    no longer returns it."""
-    applied = d.get("inbox_applied")
-    if not isinstance(applied, dict):
-        applied = {}
+    The memory of applied ids is DERIVED FROM THE READER, never kept by a rule of its own: after
+    each run it is exactly the applied ids that _inbox_entries still returns. So it cannot
+    forget an entry the reader returns, whatever the count (review of ceae207c) or the form an
+    earlier version stored it in (review of 7eeb6b2f: a list was reset, and a live entry was
+    applied again). Any earlier form is read as ids. An entry is remembered once tried, even
+    when its arguments are bad, so it never repeats."""
+    prior = d.get("inbox_applied")
+    applied = {str(x) for x in prior} if isinstance(prior, (list, dict)) else set()
+    entries = _inbox_entries()
     changed = False
-    for eid, mode, argv, ts in _inbox_entries():
+    for eid, mode, argv, ts in entries:
         if eid in applied:
             continue
         try:
             APPLY[mode](d, argv, ts)
         except Exception:
             pass
-        applied[eid] = ts
+        applied.add(eid)
         changed = True
-    for eid in [k for k, ts in applied.items() if not (isinstance(ts, (int, float)) and _live(ts))]:
-        del applied[eid]
+    keep = [e[0] for e in entries if e[0] in applied]
+    if keep != prior:
         changed = True
-    d["inbox_applied"] = applied
+    d["inbox_applied"] = keep
     return changed
 
 

@@ -35,9 +35,17 @@ STALE_DAYS = 14         # blockers older than this are flagged as chronic
 # 14/10/2026, so 127 hypotheses went where the Stop hook never looks. Now every hook run
 # records the folder it uses in POINTER, and the CLI reads that. With no pointer and more
 # than one candidate the CLI refuses and names them; it never picks one.
+#
+# A third instance of the same kind (review of dad16c56): a pointer naming a folder that
+# still exists but is stale (the hook could not rewrite it) sent CLI writes to the old
+# ledger. So the pointer is a claim, never an answer. Every hook run also writes HEARTBEAT
+# in its own folder, which it can always write, and the CLI accepts the pointer only when no
+# other candidate has a newer heartbeat. Any disagreement refuses.
 LEDGER_NAME = "unite-loop-ledger.json"
+HEARTBEAT = "hook-heartbeat"
 POINTER = os.path.expanduser("~/.claude/state/unite-loop-breaker-ledger.path")
 HOOK_MODES = ("session-start", "pre-bash", "post-bash", "stop")
+REFUSAL = None  # why the CLI cannot know the folder; set by _resolve_state_dir
 
 
 def _candidates():
@@ -46,28 +54,57 @@ def _candidates():
     return [h for h in sorted(_glob.glob(pat)) if os.path.exists(os.path.join(h, LEDGER_NAME))]
 
 
+def _beat(folder):
+    """When a hook last ran with this folder as its ledger folder; 0 when never recorded."""
+    try:
+        with open(os.path.join(folder, HEARTBEAT), "r", encoding="utf-8") as f:
+            return float(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _same(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 def _resolve_state_dir():
-    """The folder the hooks use, or None when that cannot be known."""
+    """The folder the hooks use, or None (with REFUSAL set) when that cannot be known."""
+    global REFUSAL
     env = os.environ.get("CLAUDE_PLUGIN_DATA")
     if env:
         return env
+    found = _candidates()
+    recorded = ""
     try:
         with open(POINTER, "r", encoding="utf-8") as f:
             recorded = f.read().strip()
-        if recorded and os.path.isdir(recorded):
-            return recorded
     except OSError:
         pass
-    found = _candidates()
+    if recorded and os.path.isdir(recorded):
+        newer = [h for h in found if not _same(h, recorded) and _beat(h) > _beat(recorded)]
+        if not newer:
+            return recorded
+        REFUSAL = ("%s names %s, but a hook ran more recently with %s, so the pointer is stale."
+                   % (POINTER, recorded, " and ".join(newer)))
+        return None
     if len(found) == 1:
         return found[0]
     if found:
+        REFUSAL = "No hook has recorded its folder in %s yet, and %d ledgers exist." % (POINTER, len(found))
         return None
     return os.path.expanduser("~/.claude/state")
 
 
-def _record_pointer(state_dir):
-    """A hook run is the only authority on the folder; write it where the CLI will read it."""
+def _record_hook_run(state_dir):
+    """A hook run is the only authority on the folder. Leave a heartbeat in it, then point
+    the CLI at it. Failures are silent: a hook never blocks on its own bookkeeping, and a
+    pointer left stale is caught by the heartbeat check in _resolve_state_dir."""
+    try:
+        os.makedirs(state_dir, exist_ok=True)
+        with open(os.path.join(state_dir, HEARTBEAT), "w", encoding="utf-8") as f:
+            f.write("%.6f\n" % time.time())
+    except Exception:
+        pass
     try:
         try:
             with open(POINTER, "r", encoding="utf-8") as f:
@@ -86,10 +123,11 @@ def _record_pointer(state_dir):
 
 def _refuse_ambiguous():
     lines = ["unite-loop-breaker: cannot tell which ledger the hooks use, so nothing was read or written.",
-             "No hook has recorded its folder in %s yet, and %d ledgers exist:" % (POINTER, len(_candidates()))]
+             REFUSAL or "", "Ledgers found:"]
     for h in _candidates():
-        lines.append("  %s  (last written %s)" % (
-            h, time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(os.path.join(h, LEDGER_NAME))))))
+        lines.append("  %s  (last written %s, last hook run %s)" % (
+            h, time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(os.path.join(h, LEDGER_NAME)))),
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(_beat(h))) if _beat(h) else "never recorded"))
     lines.append("Re-run with CLAUDE_PLUGIN_DATA set to the folder the hooks use, for example:")
     lines.append('  export CLAUDE_PLUGIN_DATA="%s"' % (_candidates() or ["<folder>"])[0])
     sys.stderr.write("\n".join(lines) + "\n")
@@ -469,7 +507,7 @@ def main():
             sys.exit(0)  # a hook never blocks on the guard's own ambiguity
         _refuse_ambiguous()
     if mode in HOOK_MODES and os.environ.get("CLAUDE_PLUGIN_DATA"):
-        _record_pointer(STATE_DIR)
+        _record_hook_run(STATE_DIR)
     d = load()
     if mode == "session-start":
         mode_session_start(d, read_input())
@@ -492,9 +530,25 @@ def main():
     sys.exit(0)
 
 
+try:  # one block-log format for every blocking hook: hooks/lib/block_log.py
+    sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "lib"))
+    sys.path.append(os.path.expanduser("~/.claude/hooks/lib"))  # an installed copy, on a machine with the Library
+    from block_log import run_logged
+except Exception:  # no usable block log beside this hook: decide exactly as before, unlogged
+    def run_logged(_hook, fn):
+        return fn()
+
+
+def _entry():
+    # Hook modes only: run_logged reads all of stdin first, which would hang a CLI run at a terminal.
+    if (sys.argv[1] if len(sys.argv) > 1 else "") in HOOK_MODES:
+        return run_logged("unite_loop_breaker", main)
+    return main()
+
+
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(_entry())
     except SystemExit:
         raise
     except Exception:

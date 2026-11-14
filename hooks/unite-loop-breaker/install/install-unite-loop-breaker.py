@@ -15,6 +15,9 @@ WHAT IT DOES
     alone, so a second run copies nothing.
   * Sets that plugin's version in <marketplace>/.claude-plugin/marketplace.json to the
     version in plugin.json (backed up the same way), so the app sees an update.
+  * Before writing anything, refuses when the marketplace sits inside ~/.claude/plugins, or
+    when any file or folder it would write is a symlink or resolves outside the marketplace
+    (boundary_problem). A refusal writes nothing.
 
 WHAT IT DOES NOT DO. It never writes ~/.claude/plugins: an agent must not edit the thing
 that checks it, and the auto-mode classifier blocks that. The app copies the marketplace
@@ -48,6 +51,39 @@ def backup(path: str, stamp: str) -> str:
     return dest
 
 
+def boundary_problem(market: str, targets: list) -> str | None:
+    """Why writing `targets` could leave the marketplace folder, or None when it cannot.
+
+    Review of dad16c56: shutil.copy2 follows a symlink, so a linked guard.py in the marketplace
+    sent the copy into ~/.claude/plugins/cache. So the rule is an allow-list: every target and
+    every folder from the marketplace down to it must be a real file or folder (no symlink), must
+    resolve inside the marketplace, and the marketplace must not sit inside ~/.claude/plugins.
+    """
+    plugins = os.path.realpath(os.path.expanduser("~/.claude/plugins"))
+    real_market = os.path.realpath(market)
+    if os.path.islink(market):
+        return "the marketplace folder %s is a symlink; nothing was written" % market
+    if inside(plugins, real_market):
+        return "the marketplace %s is inside %s, which this installer never writes" % (market, plugins)
+    for target in targets:
+        cur = market
+        for part in os.path.relpath(target, market).split(os.sep):
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                return "%s is a symlink; nothing was written" % cur
+        if not inside(real_market, os.path.realpath(target)):
+            return "%s resolves outside %s; nothing was written" % (target, market)
+    return None
+
+
+def inside(parent: str, child: str) -> bool:
+    """True when `child` is `parent` or below it. Different drives are never inside."""
+    try:
+        return os.path.commonpath([os.path.normcase(parent), os.path.normcase(child)]) == os.path.normcase(parent)
+    except ValueError:
+        return False
+
+
 def main(platform: str = sys.platform) -> int:
     if platform != "win32":
         return fail("refused: hooks.json names a Windows Python path; this installer is Windows-only")
@@ -67,22 +103,16 @@ def main(platform: str = sys.platform) -> int:
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     dest_root = os.path.join(market, NAME)
-    copied = backed_up = 0
+    plan = []
     for root, _dirs, files in os.walk(SRC):
         for name in files:
-            if name.endswith(".pyc"):
-                continue
-            src = os.path.join(root, name)
-            dest = os.path.join(dest_root, os.path.relpath(src, SRC))
-            if os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False):
-                continue
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            if os.path.isfile(dest):
-                backup(dest, stamp)
-                backed_up += 1
-            shutil.copy2(src, dest)
-            copied += 1
-
+            if not name.endswith(".pyc"):
+                src = os.path.join(root, name)
+                plan.append((src, os.path.join(dest_root, os.path.relpath(src, SRC))))
+    # Every check runs before anything is written, so a refusal changes nothing.
+    problem = boundary_problem(market, [d for _, d in plan] + [manifest])
+    if problem:
+        return fail("refused: %s" % problem)
     with open(os.path.join(SRC, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
         version = json.load(f)["version"]
     with open(manifest, encoding="utf-8") as f:
@@ -90,6 +120,18 @@ def main(platform: str = sys.platform) -> int:
     entries = [p for p in market_data.get("plugins", []) if p.get("name") == NAME]
     if len(entries) != 1:
         return fail("refused: %s lists %d %s entries; expected 1" % (manifest, len(entries), NAME))
+
+    copied = backed_up = 0
+    for src, dest in plan:
+        if os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False):
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.isfile(dest):
+            backup(dest, stamp)
+            backed_up += 1
+        shutil.copy2(src, dest)
+        copied += 1
+
     if entries[0].get("version") != version:
         backup(manifest, stamp)
         entries[0]["version"] = version

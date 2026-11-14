@@ -28,7 +28,10 @@ PY = sys.executable
 # below fails here; a blocker whose run_logged never runs writes no line and fails here.
 # NAMED LIMIT K4: a row labelled `refuses: none` is not run here. See hooks/control-register.json.
 _REGISTER = json.loads((ROOT / "hooks/control-register.json").read_text(encoding="utf-8"))
-_EXTRA_ARGS = {"pr_release_gate": ["hook"]}
+_EXTRA_ARGS = {"pr_release_gate": ["hook"], "unite_loop_breaker": ["pre-bash"]}
+# A hook that refuses with a JSON `permissionDecision: deny` exits 0; block_log logs that form too.
+# The one-line assertion below still proves the refusal happened: no deny, no line.
+_REFUSAL_EXIT = {"unite_loop_breaker": 0}
 HOOKS = {r["id"]: [ROOT / r["path"], *_EXTRA_ARGS.get(r["id"], [])] for r in _REGISTER["controls"]
          if str(r.get("refuses", "")).startswith("tool-call") and r.get("in_repo") is True}
 FAKE_PASSWORD = "Q" * 6 + "7" * 6 + "Z" * 6
@@ -88,6 +91,8 @@ class EveryWiredHookLogsItsRefusals(Box):
             return bash("ls")
         if name == "pr_release_gate":
             return bash("git push origin HEAD")
+        if name == "unite_loop_breaker":
+            return bash("git push origin $(git branch --show-current)", cwd=str(self.tmp))
         if name in ("standards_claim_egress_gate", "phone_pretooluse_gate"):
             return "not json"  # both fail closed on it
         self.fail(f"register row {name!r} refuses tool calls but this test has no refusal probe for it")
@@ -97,7 +102,7 @@ class EveryWiredHookLogsItsRefusals(Box):
             with self.subTest(hook=name):
                 self.log.unlink(missing_ok=True)
                 rc, err = self.run_hook(name, self.refusal(name))
-                self.assertEqual(rc, 2, err)
+                self.assertEqual(rc, _REFUSAL_EXIT.get(name, 2), err)
                 got = self.lines()
                 self.assertEqual(len(got), 1, got)
                 self.assertEqual(got[0]["hook"], name)

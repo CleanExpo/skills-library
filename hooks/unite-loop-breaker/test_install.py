@@ -114,6 +114,22 @@ class InstallTests(unittest.TestCase):
         self.assertEqual((cache / "guard.py").read_text(encoding="utf-8"), ORIGINAL)
         self.assertEqual(self.snapshot(), before, "a refusal writes nothing")
 
+    def test_refuses_a_backup_path_that_is_a_symlink(self):
+        # Review of faa2a09e: backups were written but never checked, so a link named like the
+        # next backup sent the old guard into the plugin cache.
+        cache = self.home / ".claude" / "plugins" / "cache" / "unite-loop-breaker"
+        cache.mkdir(parents=True)
+        (cache / "guard.py").write_text(ORIGINAL, encoding="utf-8")
+        stamp = "20261114-000000"
+        self.link(cache / "guard.py", self.market / "unite-loop-breaker" / "scripts" / ("guard.py.bak-" + stamp))
+        before = self.snapshot()
+        with mock.patch.object(inst.time, "strftime", return_value=stamp):
+            code, _, err = self.run_installer()
+        self.assertEqual(code, 1, err)
+        self.assertIn("symlink", err)
+        self.assertEqual((cache / "guard.py").read_text(encoding="utf-8"), ORIGINAL)
+        self.assertEqual(self.snapshot(), before, "a refusal writes nothing")
+
     def test_refuses_a_destination_folder_that_is_a_symlink(self):
         outside = self.home / "outside"
         outside.mkdir()

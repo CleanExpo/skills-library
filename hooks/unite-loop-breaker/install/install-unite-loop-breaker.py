@@ -31,7 +31,6 @@ from __future__ import annotations
 import filecmp
 import json
 import os
-import shutil
 import sys
 import time
 
@@ -45,10 +44,21 @@ def fail(msg: str) -> int:
     return 1
 
 
-def backup(path: str, stamp: str) -> str:
-    dest = "%s.bak-%s" % (path, stamp)
-    shutil.copy2(path, dest)
-    return dest
+def execute(kind: str, source, target: str) -> None:
+    """The only writer in this file. Neither kind follows a link at `target`: a backup is
+    created exclusively (it fails if anything, a link included, is already there), and a write
+    goes to a new temporary file beside `target` that then replaces `target` itself."""
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if kind == "backup":
+        with open(source, "rb") as f:
+            data = f.read()
+        with open(target, "xb") as f:
+            f.write(data)
+        return
+    tmp = "%s.tmp-%d" % (target, os.getpid())
+    with open(tmp, "xb") as f:
+        f.write(source)
+    os.replace(tmp, target)
 
 
 def boundary_problem(market: str, targets: list) -> str | None:
@@ -109,10 +119,6 @@ def main(platform: str = sys.platform) -> int:
             if not name.endswith(".pyc"):
                 src = os.path.join(root, name)
                 plan.append((src, os.path.join(dest_root, os.path.relpath(src, SRC))))
-    # Every check runs before anything is written, so a refusal changes nothing.
-    problem = boundary_problem(market, [d for _, d in plan] + [manifest])
-    if problem:
-        return fail("refused: %s" % problem)
     with open(os.path.join(SRC, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
         version = json.load(f)["version"]
     with open(manifest, encoding="utf-8") as f:
@@ -121,24 +127,35 @@ def main(platform: str = sys.platform) -> int:
     if len(entries) != 1:
         return fail("refused: %s lists %d %s entries; expected 1" % (manifest, len(entries), NAME))
 
-    copied = backed_up = 0
+    # ONE LIST OF WRITES (review of faa2a09e: backups were written but never checked, the second
+    # instance of "the installer writes a path its boundary check did not see"). Every write,
+    # backups included, is an entry in `ops`; the boundary check reads `ops`, and the executor
+    # writes only what is in `ops`. Nothing else in this file writes.
+    ops = []  # (kind, source path or bytes, target)
     for src, dest in plan:
         if os.path.isfile(dest) and filecmp.cmp(src, dest, shallow=False):
             continue
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        if os.path.isfile(dest):
-            backup(dest, stamp)
-            backed_up += 1
-        shutil.copy2(src, dest)
-        copied += 1
-
+        if os.path.lexists(dest):
+            ops.append(("backup", dest, "%s.bak-%s" % (dest, stamp)))
+        with open(src, "rb") as f:
+            ops.append(("write", f.read(), dest))
     if entries[0].get("version") != version:
-        backup(manifest, stamp)
         entries[0]["version"] = version
-        with open(manifest, "w", encoding="utf-8") as f:
-            json.dump(market_data, f, indent=2)
-            f.write("\n")
-        copied += 1
+        ops.append(("backup", manifest, "%s.bak-%s" % (manifest, stamp)))
+        ops.append(("write", (json.dumps(market_data, indent=2) + "\n").encode("utf-8"), manifest))
+    problem = boundary_problem(market, [target for _, _, target in ops])
+    if problem:
+        return fail("refused: %s" % problem)
+    for kind, _, target in ops:
+        if kind == "backup" and os.path.lexists(target):
+            return fail("refused: backup %s already exists; nothing was written" % target)
+    try:
+        for kind, source, target in ops:
+            execute(kind, source, target)
+    except OSError as exc:
+        return fail("write failed part-way (%s); backups made so far are beside each file" % exc)
+    copied = sum(1 for kind, _, _ in ops if kind == "write")
+    backed_up = sum(1 for kind, _, _ in ops if kind == "backup")
 
     print("install-unite-loop-breaker: %d file(s) written, %d backed up, version %s, into %s"
           % (copied, backed_up, version, dest_root))

@@ -9,7 +9,12 @@ Modes (argv[1]):
   stop            Stop -> refuse to end a turn that left a blocker with no new hypothesis
   hypothesis      CLI escape hatch: guard.py hypothesis "<new theory> | <how it will be tested>"
   resolve         CLI: guard.py resolve <signature-or-key>   (marks a blocker cleared)
-  report          CLI: human-readable ledger dump
+  assign          CLI: guard.py assign <key> <owner> <YYYY-MM-DD> [depends-on]
+  report          CLI: human-readable ledger dump (every ledger, labelled, when no folder is given)
+
+  The CLI writes a ledger only when CLAUDE_PLUGIN_DATA names it. Otherwise hypothesis,
+  resolve and assign are queued in ~/.claude/state/unite-loop-breaker-inbox.jsonl and the
+  next hook run applies them to the ledger the hooks use (see ONE OWNER below).
 
 Design rules (deliberate):
   * NEVER blocks on internal error. Any exception -> exit 0, silent. A broken guard
@@ -28,113 +33,50 @@ MAX_REPEAT = 2          # 1st + 2nd identical failure allowed; 3rd is denied
 STOP_STALE_DAYS = 3        # foreign blockers older than this no longer block Stop
 STALE_DAYS = 14         # blockers older than this are flagged as chronic
 
-# ONE OWNER FOR WHERE THE LEDGER LIVES (14/11/2026). The harness gives hooks
-# CLAUDE_PLUGIN_DATA; a shell does not. The CLI used to guess the folder, twice wrongly:
-# ~/.claude/state (0 entries while the hooks held 325, 08/09/2026), then the first sorted
-# plugins/data/unite-loop-breaker* folder, which on the PC was `-inline`, dead since
-# 14/10/2026, so 127 hypotheses went where the Stop hook never looks. Now every hook run
-# records the folder it uses in POINTER, and the CLI reads that. With no pointer and more
-# than one candidate the CLI refuses and names them; it never picks one.
-#
-# A third instance of the same kind (review of dad16c56): a pointer naming a folder that
-# still exists but is stale (the hook could not rewrite it) sent CLI writes to the old
-# ledger. So the pointer is a claim, never an answer. Every hook run also writes HEARTBEAT
-# in its own folder, which it can always write, and the CLI accepts the pointer only when no
-# other candidate has a newer heartbeat. Any disagreement refuses.
+# ONE OWNER FOR EVERY LEDGER WRITE (14/11/2026, UNI-2711). The harness gives hooks
+# CLAUDE_PLUGIN_DATA; a shell does not. Four times the CLI chose the ledger for itself and
+# chose wrong, one kind of defect each time: ~/.claude/state (0 entries while the hooks held
+# 325, 08/09/2026); the first sorted plugins/data folder (the dead -inline one, which took
+# 127 hypotheses the Stop hook never read); a pointer file the hooks wrote, followed when
+# stale; and that pointer checked against hook heartbeats, followed when both writes failed.
+# So the CLI no longer chooses. Without CLAUDE_PLUGIN_DATA its writes go to INBOX, and every
+# hook run, the only party that knows its ledger, applies each entry to that ledger exactly
+# once. A CLI that cannot write INBOX says so and exits 1.
 LEDGER_NAME = "unite-loop-ledger.json"
-HEARTBEAT = "hook-heartbeat"
-POINTER = os.path.expanduser("~/.claude/state/unite-loop-breaker-ledger.path")
+
+
+def _home(*parts):
+    """A path under ~/.claude with this system's separators, so a report shows one clean path."""
+    return os.path.join(os.path.expanduser("~"), ".claude", *parts)
+
+
+INBOX = _home("state", "unite-loop-breaker-inbox.jsonl")
+INBOX_DAYS = 14         # an older inbox entry is not applied to a ledger that never saw it
+APPLIED_KEEP = 2000     # applied inbox ids remembered per ledger
 HOOK_MODES = ("session-start", "pre-bash", "post-bash", "stop")
-REFUSAL = None  # why the CLI cannot know the folder; set by _resolve_state_dir
+WRITE_MODES = ("hypothesis", "resolve", "assign")
 
 
 def _candidates():
+    """Every ledger on this machine, for `report` only. Nothing writes by this list."""
     import glob as _glob
-    pat = os.path.expanduser("~/.claude/plugins/data/unite-loop-breaker*")
-    return [h for h in sorted(_glob.glob(pat)) if os.path.exists(os.path.join(h, LEDGER_NAME))]
+    pat = _home("plugins", "data", "unite-loop-breaker*")
+    found = [h for h in sorted(_glob.glob(pat)) if os.path.exists(os.path.join(h, LEDGER_NAME))]
+    legacy = _home("state")
+    if os.path.exists(os.path.join(legacy, LEDGER_NAME)):
+        found.append(legacy)
+    return found
 
 
-def _beat(folder):
-    """When a hook last ran with this folder as its ledger folder; 0 when never recorded."""
-    try:
-        with open(os.path.join(folder, HEARTBEAT), "r", encoding="utf-8") as f:
-            return float(f.read().strip() or 0)
-    except (OSError, ValueError):
-        return 0.0
-
-
-def _same(a, b):
-    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
-
-
-def _resolve_state_dir():
-    """The folder the hooks use, or None (with REFUSAL set) when that cannot be known."""
-    global REFUSAL
-    env = os.environ.get("CLAUDE_PLUGIN_DATA")
-    if env:
-        return env
-    found = _candidates()
-    recorded = ""
-    try:
-        with open(POINTER, "r", encoding="utf-8") as f:
-            recorded = f.read().strip()
-    except OSError:
-        pass
-    if recorded and os.path.isdir(recorded):
-        newer = [h for h in found if not _same(h, recorded) and _beat(h) > _beat(recorded)]
-        if not newer:
-            return recorded
-        REFUSAL = ("%s names %s, but a hook ran more recently with %s, so the pointer is stale."
-                   % (POINTER, recorded, " and ".join(newer)))
-        return None
-    if len(found) == 1:
-        return found[0]
-    if found:
-        REFUSAL = "No hook has recorded its folder in %s yet, and %d ledgers exist." % (POINTER, len(found))
-        return None
-    return os.path.expanduser("~/.claude/state")
-
-
-def _record_hook_run(state_dir):
-    """A hook run is the only authority on the folder. Leave a heartbeat in it, then point
-    the CLI at it. Failures are silent: a hook never blocks on its own bookkeeping, and a
-    pointer left stale is caught by the heartbeat check in _resolve_state_dir."""
-    try:
-        os.makedirs(state_dir, exist_ok=True)
-        with open(os.path.join(state_dir, HEARTBEAT), "w", encoding="utf-8") as f:
-            f.write("%.6f\n" % time.time())
-    except Exception:
-        pass
-    try:
-        try:
-            with open(POINTER, "r", encoding="utf-8") as f:
-                if f.read().strip() == state_dir:
-                    return
-        except OSError:
-            pass
-        os.makedirs(os.path.dirname(POINTER), exist_ok=True)
-        tmp = POINTER + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(state_dir + "\n")
-        os.replace(tmp, POINTER)
-    except Exception:
-        pass
-
-
-def _refuse_ambiguous():
-    lines = ["unite-loop-breaker: cannot tell which ledger the hooks use, so nothing was read or written.",
-             REFUSAL or "", "Ledgers found:"]
-    for h in _candidates():
-        lines.append("  %s  (last written %s, last hook run %s)" % (
-            h, time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(os.path.join(h, LEDGER_NAME)))),
-            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(_beat(h))) if _beat(h) else "never recorded"))
-    lines.append("Re-run with CLAUDE_PLUGIN_DATA set to the folder the hooks use, for example:")
-    lines.append('  export CLAUDE_PLUGIN_DATA="%s"' % (_candidates() or ["<folder>"])[0])
-    sys.stderr.write("\n".join(lines) + "\n")
-    sys.exit(1)
-
-
-STATE_DIR = _resolve_state_dir()
+# A hook always knows its folder: the harness variable, or ~/.claude/state when it is wired
+# from settings.json rather than as a plugin. The CLI has a folder only when it is told one.
+_MODE = sys.argv[1] if len(sys.argv) > 1 else ""
+if os.environ.get("CLAUDE_PLUGIN_DATA"):
+    STATE_DIR = os.environ["CLAUDE_PLUGIN_DATA"]
+elif _MODE in HOOK_MODES:
+    STATE_DIR = _home("state")
+else:
+    STATE_DIR = None
 LEDGER = os.path.join(STATE_DIR, LEDGER_NAME) if STATE_DIR else None
 CARDS = os.path.join(STATE_DIR, "blockers") if STATE_DIR else None
 
@@ -166,9 +108,9 @@ def _now():
     return int(time.time())
 
 
-def load():
+def load(path=None):
     try:
-        with open(LEDGER, "r") as f:
+        with open(path or LEDGER, "r") as f:
             d = json.load(f)
     except Exception:
         d = {}
@@ -441,40 +383,35 @@ def mode_stop(d, data):
     sys.exit(2)
 
 
-def mode_hypothesis(d, argv):
+def apply_hypothesis(d, argv, ts=None):
     text = " ".join(argv).strip()
     if not text:
-        print("usage: guard.py hypothesis \"<theory> | <discriminating test>\"")
-        sys.exit(1)
-    d["hypotheses"].append({"ts": _now(), "seq": next_seq(d), "text": text})
-    save(d)
-    print("logged. one further attempt unlocked.")
+        raise ValueError('usage: guard.py hypothesis "<theory> | <discriminating test>"')
+    d["hypotheses"].append({"ts": int(ts or _now()), "seq": next_seq(d), "text": text})
+    return "logged. one further attempt unlocked."
 
 
-def mode_resolve(d, argv):
+def apply_resolve(d, argv, ts=None):
     key = (argv[0] if argv else "").strip()
     n = 0
     for k, r in d["attempts"].items():
         if key and key in k and not r.get("resolved"):
             r["resolved"] = _now()
             n += 1
-    save(d)
-    print("resolved %d blocker(s)" % n)
+    return "resolved %d blocker(s)" % n
 
 
-def mode_assign(d, argv):
+def apply_assign(d, argv, ts=None):
     """assign <key-substring> <owner> <YYYY-MM-DD> [depends-on text]: park a blocker with an owner.
 
     Until the date the blocker no longer blocks Stop. It still denies a third identical command."""
     if len(argv) < 3:
-        print("usage: guard.py assign <key-substring> <owner> <YYYY-MM-DD> [depends-on]")
-        sys.exit(1)
+        raise ValueError("usage: guard.py assign <key-substring> <owner> <YYYY-MM-DD> [depends-on]")
     key, owner, day = argv[0].strip(), argv[1].strip(), argv[2].strip()
     try:
         when = time.mktime(time.strptime(day, "%Y-%m-%d"))
     except ValueError:
-        print("date must be YYYY-MM-DD")
-        sys.exit(1)
+        raise ValueError("date must be YYYY-MM-DD")
     n = 0
     for k, r in d["attempts"].items():
         if key and key in k and not r.get("resolved"):
@@ -482,8 +419,82 @@ def mode_assign(d, argv):
             if len(argv) > 3:
                 r["depends_on"] = " ".join(argv[3:])
             n += 1
-    save(d)
-    print("assigned %d blocker(s) to %s, reassess %s" % (n, owner, day))
+    return "assigned %d blocker(s) to %s, reassess %s" % (n, owner, day)
+
+
+APPLY = {"hypothesis": apply_hypothesis, "resolve": apply_resolve, "assign": apply_assign}
+
+
+def _blank():
+    return {"attempts": {}, "hypotheses": [], "sessions": {}, "seq": 0}
+
+
+def queue_write(mode, argv):
+    """Append one CLI write to INBOX for the hooks to apply. Exit 1 when it cannot be written."""
+    import uuid
+    entry = {"id": uuid.uuid4().hex, "ts": _now(), "mode": mode, "argv": list(argv)}
+    try:
+        os.makedirs(os.path.dirname(INBOX), exist_ok=True)
+        with open(INBOX, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception as exc:
+        sys.stderr.write("unite-loop-breaker: %s not queued (%s: %s). No ledger was changed.\n"
+                         % (mode, type(exc).__name__, exc))
+        sys.exit(1)
+    print("queued %s for the hooks (%s). The next hook run, on your next Bash command, applies it "
+          "to the ledger the hooks use. This CLI chose no ledger." % (mode, entry["id"][:8]))
+
+
+def _inbox_entries():
+    try:
+        with open(INBOX, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+            out.append((str(e["id"]), e["mode"], [str(a) for a in e.get("argv", [])], float(e.get("ts", 0))))
+        except Exception:
+            continue
+    return [e for e in out if e[1] in WRITE_MODES and _now() - e[3] <= INBOX_DAYS * 86400]
+
+
+def drain_inbox(d):
+    """Apply every inbox entry this ledger has not applied yet. Returns True when d changed.
+
+    An entry is remembered once tried, even when its arguments are bad, so it never repeats."""
+    applied = d.setdefault("inbox_applied", [])
+    seen = set(applied)
+    changed = False
+    for eid, mode, argv, ts in _inbox_entries():
+        if eid in seen:
+            continue
+        try:
+            APPLY[mode](d, argv, ts)
+        except Exception:
+            pass
+        applied.append(eid)
+        seen.add(eid)
+        changed = True
+    if changed:
+        del applied[:-APPLIED_KEEP]
+    return changed
+
+
+def report_all():
+    """`report` with no folder given: every ledger, labelled. It picks none and writes nothing."""
+    found = _candidates()
+    if not found:
+        print("no ledger found")
+    for folder in found:
+        d = load(os.path.join(folder, LEDGER_NAME))
+        waiting = [e for e in _inbox_entries() if e[0] not in set(d.get("inbox_applied", []))]
+        print("== %s  (%d inbox entr%s not yet applied)" % (folder, len(waiting), "y" if len(waiting) == 1 else "ies"))
+        mode_report(d)
 
 
 def mode_report(d):
@@ -501,14 +512,39 @@ def mode_report(d):
 
 
 def main():
-    mode = sys.argv[1] if len(sys.argv) > 1 else ""
-    if STATE_DIR is None:
-        if mode in HOOK_MODES:
-            sys.exit(0)  # a hook never blocks on the guard's own ambiguity
-        _refuse_ambiguous()
-    if mode in HOOK_MODES and os.environ.get("CLAUDE_PLUGIN_DATA"):
-        _record_hook_run(STATE_DIR)
+    mode = _MODE
+    args = sys.argv[2:]
+    if mode in WRITE_MODES:
+        if STATE_DIR is None:
+            try:
+                APPLY[mode](_blank(), args)  # arguments are checked before anything is queued
+            except ValueError as exc:
+                print(exc)
+                sys.exit(1)
+            queue_write(mode, args)
+            sys.exit(0)
+        d = load()
+        try:
+            msg = APPLY[mode](d, args)
+        except ValueError as exc:
+            print(exc)
+            sys.exit(1)
+        save(d)
+        print(msg)
+        print("ledger: %s" % LEDGER)
+        sys.exit(0)
+    if mode == "report":
+        if STATE_DIR is None:
+            report_all()
+        else:
+            mode_report(load())
+            print("ledger: %s" % LEDGER)
+        sys.exit(0)
+    if mode not in HOOK_MODES:
+        sys.exit(0)
     d = load()
+    if drain_inbox(d):
+        save(d)
     if mode == "session-start":
         mode_session_start(d, read_input())
     elif mode == "pre-bash":
@@ -517,16 +553,6 @@ def main():
         mode_post_bash(d, read_input())
     elif mode == "stop":
         mode_stop(d, read_input())
-    elif mode == "hypothesis":
-        mode_hypothesis(d, sys.argv[2:])
-    elif mode == "resolve":
-        mode_resolve(d, sys.argv[2:])
-    elif mode == "assign":
-        mode_assign(d, sys.argv[2:])
-    elif mode == "report":
-        mode_report(d)
-    if mode in ("hypothesis", "resolve", "assign", "report"):
-        print("ledger: %s" % LEDGER)
     sys.exit(0)
 
 

@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
-"""Positive control: every guard the two suites claim to protect is shown able to fail.
+"""Positive control: every guard the three suites claim to protect is shown able to fail.
 
 A check that cannot fail is the defect this file exists to catch. It was found twice in this
 work: a control that read "the suite could not run" as "the suite detected the defect", and
 (review of dad16c56) an installer test that stayed green with the check it guards deleted. So
-the rule is structural, not one test at a time: each claimed guard has a planted mutant here,
-and the control passes only when the suite FAILS under every mutant and PASSES on the real code.
+the rule is structural, not one test at a time: each claimed guard has a planted mutant in
+MUTANTS, and the control passes only when the suite FAILS under every mutant and PASSES on the
+real code.
 
 Mutants are written into temporary copies, never into the real files. Each anchor must occur
 exactly once, or the control reports UNPROVEN (exit 2) instead of testing something else.
 
-  guard.py      the pre-fix guard (from the commit that added the file), and the guard with
-                the stale-pointer heartbeat check removed -> test_ledger_owner.py must fail
-  installer     source-type check, plugins-folder check, symlink check, and the whole boundary
-                check each removed -> test_install.py must fail
+  guard.py      the pre-fix guard (from the commit that added the file); hooks that never drain
+                the inbox; a drain that ignores applied ids; a CLI that exits 0 when it could
+                not queue -> test_ledger_owner.py must fail
+  installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
+                and the boundary check not seeing backup paths -> test_install.py must fail
+  dod_gate.py   the gate reading the whole payload again -> test_dod_gate.py must fail
 
 Not mutated here: the installer's "resolves outside the marketplace" check. On Linux every
 way out is a symlink, which the symlink check refuses first; the check is there for Windows
 junctions, which os.path.islink does not report and the Linux CI cannot create.
 
-Exit 0 only when every mutant run is a real test failure and both clean runs pass.
+Exit 0 only when every mutant run is a real test failure and every clean run passes.
 """
 import os
 import shutil
@@ -31,9 +34,31 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GUARD_REL = "hooks/unite-loop-breaker/plugin/scripts/guard.py"
 GUARD = HERE / "plugin" / "scripts" / "guard.py"
+DOD = HERE / "plugin" / "scripts" / "dod_gate.py"
 INSTALLER = HERE / "install" / "install-unite-loop-breaker.py"
-LEDGER_TESTS = HERE / "test_ledger_owner.py"
-INSTALL_TESTS = HERE / "test_install.py"
+SUITES = {  # subject -> (test file, variable the test file reads to pick its subject)
+    GUARD: (HERE / "test_ledger_owner.py", "UNITE_GUARD_PY"),
+    INSTALLER: (HERE / "test_install.py", "UNITE_INSTALLER_PY"),
+    DOD: (HERE / "test_dod_gate.py", "UNITE_DOD_PY"),
+}
+
+MUTANTS = (  # (label, subject, anchor, replacement)
+    ("guard: hooks never drain the inbox", GUARD, "    if drain_inbox(d):", "    if False:"),
+    ("guard: drain ignores applied ids", GUARD, "        if eid in seen:", "        if False:"),
+    ("guard: queue failure not refused", GUARD,
+     "        sys.exit(1)\n    print(\"queued", "        pass\n    print(\"queued"),
+    ("installer: no source-type check", INSTALLER,
+     'if source.get("source") != "directory" or not source.get("path"):', 'if not source.get("path"):'),
+    ("installer: no plugins-folder check", INSTALLER, "if inside(plugins, real_market):", "if False:"),
+    ("installer: no symlink check", INSTALLER, "            if os.path.islink(cur):", "            if False:"),
+    ("installer: no boundary check", INSTALLER,
+     '    plugins = os.path.realpath(os.path.expanduser("~/.claude/plugins"))',
+     '    return None\n    plugins = os.path.realpath(os.path.expanduser("~/.claude/plugins"))'),
+    ("installer: boundary skips backup paths", INSTALLER,
+     "[target for _, _, target in ops]", '[target for kind, _, target in ops if kind == "write"]'),
+    ("dod_gate: reads the whole payload", DOD,
+     "    text = task_text(data)", '    text = "\\n".join(flatten(data, []))[:20000]'),
+)
 
 
 def unproven(msg):
@@ -68,10 +93,12 @@ def git(*args):
                               encoding="utf-8", check=True).stdout
 
 
-def run_tests(tests, env_var, subject):
+def run_tests(subject_kind, subject):
     """Run a suite with the stdlib runner against `subject` (pytest may not be importable
-    under donectl). 'failed' only for a real test failure, 'ok' only for a clean run, and
-    'error' when the suite could not run, so "could not run" never reads as "detected"."""
+    under donectl). 'failed' only for a real test failure, 'ok' only for a clean run with
+    nothing skipped, and 'error' when the suite could not run, so "could not run" never reads
+    as "detected"."""
+    tests, env_var = SUITES[subject_kind]
     env = dict(os.environ, **{env_var: str(subject)})
     p = subprocess.run([sys.executable, str(tests)], env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
@@ -92,17 +119,6 @@ def mutant(source, anchor, replacement, dest):
     return dest
 
 
-INSTALLER_MUTANTS = (
-    ("installer without the source-type check",
-     'if source.get("source") != "directory" or not source.get("path"):', 'if not source.get("path"):'),
-    ("installer without the plugins-folder check", "if inside(plugins, real_market):", "if False:"),
-    ("installer without the symlink check", "            if os.path.islink(cur):", "            if False:"),
-    ("installer without any boundary check",
-     '    plugins = os.path.realpath(os.path.expanduser("~/.claude/plugins"))',
-     '    return None\n    plugins = os.path.realpath(os.path.expanduser("~/.claude/plugins"))'),
-)
-
-
 def main():
     added = git("log", "--format=%H", "--diff-filter=A", "--", ":(top)" + GUARD_REL).split()
     if len(added) != 1:
@@ -113,16 +129,16 @@ def main():
         prefix = tmp / "prefix" / "guard.py"
         prefix.parent.mkdir()
         prefix.write_text(git("show", "%s:%s" % (added[0], GUARD_REL)), encoding="utf-8")
-        results.append(("pre-fix guard (%s)" % added[0][:8], run_tests(LEDGER_TESTS, "UNITE_GUARD_PY", prefix)))
-        nobeat = mutant(GUARD, "_beat(h) > _beat(recorded)]", "False]", tmp / "nobeat" / "guard.py")
-        results.append(("guard without the heartbeat check", run_tests(LEDGER_TESTS, "UNITE_GUARD_PY", nobeat)))
-        for i, (label, anchor, replacement) in enumerate(INSTALLER_MUTANTS):
-            root = tmp / ("installer%d" % i)
-            shutil.copytree(HERE / "plugin", root / "plugin")  # the installer copies from ../plugin
-            m = mutant(INSTALLER, anchor, replacement, root / "install" / INSTALLER.name)
-            results.append((label, run_tests(INSTALL_TESTS, "UNITE_INSTALLER_PY", m)))
-    clean = [("current guard", run_tests(LEDGER_TESTS, "UNITE_GUARD_PY", GUARD)),
-             ("current installer", run_tests(INSTALL_TESTS, "UNITE_INSTALLER_PY", INSTALLER))]
+        results.append(("pre-fix guard (%s)" % added[0][:8], run_tests(GUARD, prefix)))
+        for i, (label, subject, anchor, replacement) in enumerate(MUTANTS):
+            root = tmp / ("m%d" % i)
+            if subject is INSTALLER:
+                shutil.copytree(HERE / "plugin", root / "plugin")  # the installer copies from ../plugin
+                dest = root / "install" / INSTALLER.name
+            else:
+                dest = root / subject.name
+            results.append((label, run_tests(subject, mutant(subject, anchor, replacement, dest))))
+    clean = [("current " + s.name, run_tests(s, s)) for s in SUITES]
     ok = all(r == "failed" for _, r in results) and all(r == "ok" for _, r in clean)
     for label, r in results:
         print("  mutant  %-45s %s" % (label, r))

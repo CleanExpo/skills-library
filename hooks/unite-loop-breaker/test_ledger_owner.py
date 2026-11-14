@@ -1,19 +1,17 @@
-"""The loop-breaker CLI must use the ledger its hooks use, or refuse (14/11/2026).
+"""The loop-breaker CLI never chooses which ledger to write (14/11/2026, UNI-2711).
 
-The harness gives hooks CLAUDE_PLUGIN_DATA; a shell does not. The CLI used to guess:
-first ~/.claude/state (September: 0 entries while the hooks held 325), then the first
-sorted ~/.claude/plugins/data/unite-loop-breaker* folder holding a ledger. On the PC that
-picked `-inline`, dead since 14/10/2026, which collected 127 hypotheses the Stop hook
-never read. Two instances of one kind: the CLI guesses where the hooks keep the ledger.
-
-The design now: hooks record the folder they use in one pointer file; the CLI reads it.
-With no pointer and more than one candidate the CLI refuses and names them.
-
-A third instance (review of dad16c56): a pointer naming a folder that still exists but
-is stale, for example because the hook could not rewrite it. So the pointer is a claim,
-not an answer: every hook run also leaves a heartbeat in its own folder, and the CLI
-accepts the pointer only when no other candidate has a newer heartbeat. Otherwise it
-refuses.
+The harness gives hooks CLAUDE_PLUGIN_DATA; a shell does not. Four times the CLI chose the
+ledger for itself and chose wrong, one kind of defect each time:
+  1. ~/.claude/state (08/09/2026: 0 entries while the hooks held 325);
+  2. the first sorted ~/.claude/plugins/data/unite-loop-breaker* folder, on the PC the dead
+     `-inline` one, which collected 127 hypotheses the Stop hook never read;
+  3. a pointer file the hooks wrote, followed even when stale (review of dad16c56);
+  4. that pointer checked against hook heartbeats, followed when both writes failed (review
+     of faa2a09e).
+So the CLI no longer chooses. Without CLAUDE_PLUGIN_DATA, hypothesis / resolve / assign append
+one entry to a fixed inbox file and touch no ledger. Every hook run, which always knows its own
+ledger, applies each inbox entry to that ledger exactly once. A CLI that cannot write the inbox
+says so and exits 1. `report` without the variable lists every ledger; it picks none.
 
 Every case runs guard.py as a process with HOME pointed at a temporary folder, so no real
 ledger is read or written. UNITE_GUARD_PY selects another guard.py (positive_control.py).
@@ -31,8 +29,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GUARD = Path(os.environ.get("UNITE_GUARD_PY") or HERE / "plugin" / "scripts" / "guard.py")
 LEDGER = "unite-loop-ledger.json"
-POINTER_REL = Path(".claude") / "state" / "unite-loop-breaker-ledger.path"
-HEARTBEAT = "hook-heartbeat"
+INBOX_REL = Path(".claude") / "state" / "unite-loop-breaker-inbox.jsonl"
+CMD = "git push origin main"
+CWD = "/work/repo"
 
 
 class LedgerOwnerTests(unittest.TestCase):
@@ -45,131 +44,144 @@ class LedgerOwnerTests(unittest.TestCase):
         self.tmp.cleanup()
 
     # -- helpers ---------------------------------------------------------------------------
-    def ledger(self, name: str, hypotheses: int = 0) -> Path:
+    def ledger(self, name: str) -> Path:
         folder = self.data / name
         folder.mkdir(parents=True, exist_ok=True)
         (folder / LEDGER).write_text(json.dumps({
-            "attempts": {"k::cmd::unknown": {"repo": name, "cmd": "cmd", "cls": "unknown", "fails": 2,
-                                             "seq": 1, "first_ts": 1, "last_ts": 1, "resolved": None}},
-            "hypotheses": [{"ts": 1, "seq": i + 1, "text": f"h{i}"} for i in range(hypotheses)],
-            "sessions": {}, "seq": 1}), encoding="utf-8")
+            "attempts": {"k::cmd::unknown": {"repo": name, "cmd": "cmd", "norm": "cmd", "cls": "unknown",
+                                             "fails": 2, "seq": 1, "first_ts": 1, "last_ts": 1, "resolved": None}},
+            "hypotheses": [], "sessions": {}, "seq": 1}), encoding="utf-8")
         return folder
 
-    def hypotheses(self, folder: Path) -> list[str]:
-        return [h["text"] for h in json.loads((folder / LEDGER).read_text(encoding="utf-8"))["hypotheses"]]
+    def read(self, folder: Path) -> dict:
+        return json.loads((folder / LEDGER).read_text(encoding="utf-8"))
 
-    def run_guard(self, *args: str, plugin_data: Path | None = None, stdin: str = ""):
+    def hypotheses(self, folder: Path) -> list[str]:
+        return [h["text"] for h in self.read(folder)["hypotheses"]]
+
+    def snapshot(self, *folders: Path) -> dict:
+        return {f: (f / LEDGER).read_bytes() for f in folders}
+
+    def run_guard(self, *args: str, plugin_data: Path | None = None, payload: dict | None = None):
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_DATA"}
         env["HOME"] = env["USERPROFILE"] = str(self.home)
         if plugin_data is not None:
             env["CLAUDE_PLUGIN_DATA"] = str(plugin_data)
-        return subprocess.run([sys.executable, str(GUARD), *args], input=stdin, env=env,
-                              capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, str(GUARD), *args], input=json.dumps(payload or {}),
+                              env=env, capture_output=True, text=True, timeout=60)
 
-    def pointer(self) -> Path:
-        return self.home / POINTER_REL
+    def hook(self, folder: Path, mode: str = "stop", **payload):
+        payload.setdefault("session_id", "s")
+        payload.setdefault("cwd", CWD)
+        return self.run_guard(mode, plugin_data=folder, payload=payload)
+
+    def inbox(self) -> Path:
+        return self.home / INBOX_REL
 
     # -- cases -----------------------------------------------------------------------------
-    def test_variable_wins_and_a_hook_run_records_it(self):
+    def test_with_the_variable_the_cli_writes_that_ledger(self):
         live = self.ledger("unite-loop-breaker-unite-group")
-        self.ledger("unite-loop-breaker-inline")
-        proc = self.run_guard("stop", plugin_data=live, stdin=json.dumps({"session_id": "s", "cwd": "/x"}))
-        self.assertNotEqual(proc.returncode, 1, proc.stderr)
-        self.assertTrue(self.pointer().is_file(), "a hook run must record the ledger folder it used")
-        self.assertEqual(Path(self.pointer().read_text(encoding="utf-8").strip()), live)
-
-    def test_cli_follows_the_pointer(self):
-        live = self.ledger("unite-loop-breaker-unite-group")
-        dead = self.ledger("unite-loop-breaker-inline")
-        self.run_guard("stop", plugin_data=live, stdin=json.dumps({"session_id": "s", "cwd": "/x"}))
-        proc = self.run_guard("hypothesis", "theory | test")
+        proc = self.run_guard("hypothesis", "theory | test", plugin_data=live)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.hypotheses(live), ["theory | test"])
-        self.assertEqual(self.hypotheses(dead), [])
         self.assertIn(str(live), proc.stdout, "the CLI must say which ledger it wrote")
 
-    def test_two_candidates_and_no_pointer_refuses_every_cli_mode(self):
+    def test_without_the_variable_every_write_mode_queues_and_touches_no_ledger(self):
         a = self.ledger("unite-loop-breaker-unite-group")
         b = self.ledger("unite-loop-breaker-inline")
-        before = {p: (p / LEDGER).read_bytes() for p in (a, b)}
-        for args in (("hypothesis", "theory | test"), ("resolve", "k::"), ("report",),
-                     ("assign", "k::", "owner", "2099-01-01")):
+        before = self.snapshot(a, b)
+        for args in (("hypothesis", "theory | test"), ("resolve", "k::"), ("assign", "k::", "owner", "2099-01-01")):
             with self.subTest(args=args):
                 proc = self.run_guard(*args)
-                out = proc.stdout + proc.stderr
-                self.assertEqual(proc.returncode, 1, out)
-                self.assertIn("unite-loop-breaker-unite-group", out)
-                self.assertIn("unite-loop-breaker-inline", out)
-                self.assertIn("CLAUDE_PLUGIN_DATA", out)
-        self.assertEqual({p: (p / LEDGER).read_bytes() for p in (a, b)}, before, "a refusal writes nothing")
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("queued", proc.stdout)
+        self.assertEqual(self.snapshot(a, b), before, "the CLI never writes a ledger it did not get told")
         self.assertFalse((self.home / ".claude" / "state" / LEDGER).exists())
+        self.assertTrue(self.inbox().is_file(), "the CLI must queue its writes in the inbox")
+        entries =[json.loads(x) for x in self.inbox().read_text(encoding="utf-8").splitlines() if x.strip()]
+        self.assertEqual([e["mode"] for e in entries], ["hypothesis", "resolve", "assign"])
 
-    def test_one_candidate_is_used(self):
-        only = self.ledger("unite-loop-breaker-unite-group")
-        proc = self.run_guard("hypothesis", "theory | test")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(self.hypotheses(only), ["theory | test"])
-
-    def test_pointer_to_a_missing_folder_is_not_trusted(self):
-        self.ledger("unite-loop-breaker-unite-group")
-        self.ledger("unite-loop-breaker-inline")
-        self.pointer().parent.mkdir(parents=True, exist_ok=True)
-        self.pointer().write_text(str(self.data / "gone"), encoding="utf-8")
-        proc = self.run_guard("report")
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertFalse((self.data / "gone").exists(), "a stale pointer must not create its folder")
-
-    def test_a_hook_run_leaves_a_heartbeat_in_its_folder(self):
+    def test_a_hook_applies_each_queued_entry_to_its_own_ledger_exactly_once(self):
         live = self.ledger("unite-loop-breaker-unite-group")
-        self.run_guard("stop", plugin_data=live, stdin=json.dumps({"session_id": "s", "cwd": "/x"}))
-        self.assertTrue((live / HEARTBEAT).is_file(), "the pointer is checked against this evidence")
+        self.run_guard("hypothesis", "theory | test")
+        self.hook(live)
+        self.hook(live)
+        self.assertEqual(self.hypotheses(live), ["theory | test"])
 
-    def assert_stale_pointer_refused(self, old: Path, live: Path):
-        before = {p: (p / LEDGER).read_bytes() for p in (old, live)}
-        for args in (("hypothesis", "theory | test"), ("resolve", "k::"), ("report",)):
+    def test_two_ledgers_each_apply_the_entry_once(self):
+        a = self.ledger("unite-loop-breaker-unite-group")
+        b = self.ledger("unite-loop-breaker-inline")
+        self.run_guard("hypothesis", "theory | test")
+        for folder in (a, b, a, b):
+            self.hook(folder)
+        self.assertEqual(self.hypotheses(a), ["theory | test"])
+        self.assertEqual(self.hypotheses(b), ["theory | test"])
+
+    def test_queued_resolve_and_assign_reach_the_ledger(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.run_guard("assign", "k::", "owner", "2099-01-01")
+        self.run_guard("resolve", "k::")
+        self.hook(live)
+        rec = self.read(live)["attempts"]["k::cmd::unknown"]
+        self.assertEqual(rec.get("owner"), "owner")
+        self.assertTrue(rec.get("resolved"))
+
+    def test_the_documented_recovery_works_end_to_end(self):
+        # The deny message tells an agent to run `guard.py hypothesis` from a shell. That must
+        # unlock the next attempt in the ledger the hooks use, with no variable set.
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.ledger("unite-loop-breaker-inline")
+        bash = {"tool_name": "Bash", "tool_input": {"command": CMD}}
+        for _ in range(2):
+            self.hook(live, "post-bash", hook_event_name="PostToolUseFailure",
+                      tool_response="error: failed to push some refs", **bash)
+        denied = self.hook(live, "pre-bash", **bash)
+        self.assertIn('"deny"', denied.stdout, "precondition: the third identical attempt is denied")
+        proc = self.run_guard("hypothesis", "remote rejects non-ff | fetch and compare")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        allowed = self.hook(live, "pre-bash", **bash)
+        self.assertNotIn('"deny"', allowed.stdout, "the hypothesis must unlock one more attempt")
+
+    def test_a_cli_that_cannot_write_the_inbox_exits_1_and_writes_nothing(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        before = self.snapshot(live)
+        self.inbox().mkdir(parents=True)  # a folder where the inbox file should be: append fails
+        for args in (("hypothesis", "theory | test"), ("resolve", "k::"), ("assign", "k::", "o", "2099-01-01")):
             with self.subTest(args=args):
                 proc = self.run_guard(*args)
-                out = proc.stdout + proc.stderr
-                self.assertEqual(proc.returncode, 1, out)
-                self.assertIn(str(old), out)
-                self.assertIn(str(live), out)
-        self.assertEqual({p: (p / LEDGER).read_bytes() for p in (old, live)}, before, "a refusal writes nothing")
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("not queued", proc.stderr)
+        self.assertEqual(self.snapshot(live), before)
 
-    def test_stale_pointer_to_an_existing_folder_refuses(self):
-        # Third instance of the kind (review of dad16c56): a pointer that names a folder that
-        # still exists, but is no longer the one the hooks use, sent CLI writes to it.
-        old = self.ledger("unite-loop-breaker-inline")
-        live = self.ledger("unite-loop-breaker-unite-group")
-        stop = json.dumps({"session_id": "s", "cwd": "/x"})
-        self.run_guard("stop", plugin_data=old, stdin=stop)
-        self.run_guard("stop", plugin_data=live, stdin=stop)
-        self.pointer().parent.mkdir(parents=True, exist_ok=True)
-        self.pointer().write_text(str(old) + "\n", encoding="utf-8")  # the rewrite that failed
-        self.assert_stale_pointer_refused(old, live)
+    def test_bad_arguments_are_refused_before_queuing(self):
+        for args in (("hypothesis",), ("assign", "k::", "owner", "not-a-date"), ("assign", "k::")):
+            with self.subTest(args=args):
+                proc = self.run_guard(*args)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertFalse(self.inbox().exists())
 
-    @unittest.skipUnless(os.name == "posix" and hasattr(os, "geteuid") and os.geteuid() != 0,
-                         "needs a non-root POSIX user so chmod can deny the pointer rewrite")
-    def test_pointer_that_could_not_be_rewritten_refuses(self):
-        old = self.ledger("unite-loop-breaker-inline")
+    def test_report_without_the_variable_lists_every_ledger_and_writes_nothing(self):
+        a = self.ledger("unite-loop-breaker-unite-group")
+        b = self.ledger("unite-loop-breaker-inline")
+        before = self.snapshot(a, b)
+        proc = self.run_guard("report")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(str(a), proc.stdout)
+        self.assertIn(str(b), proc.stdout)
+        self.assertEqual(self.snapshot(a, b), before)
+
+    def test_a_hook_with_an_unreadable_inbox_never_blocks(self):
         live = self.ledger("unite-loop-breaker-unite-group")
-        stop = json.dumps({"session_id": "s", "cwd": "/x"})
-        self.run_guard("stop", plugin_data=old, stdin=stop)
-        self.assertTrue(self.pointer().is_file(), "a hook run must record the ledger folder it used")
-        state = self.pointer().parent
-        state.chmod(0o555)
-        try:
-            proc = self.run_guard("stop", plugin_data=live, stdin=stop)
-            self.assertEqual(proc.returncode, 0, "a hook never fails because the pointer is read-only")
-            self.assertEqual(Path(self.pointer().read_text(encoding="utf-8").strip()), old)
-            self.assert_stale_pointer_refused(old, live)
-        finally:
-            state.chmod(0o755)
+        self.inbox().parent.mkdir(parents=True)
+        self.inbox().write_bytes(b"\xff\xfe not json\n{\"id\": 1}\n")
+        proc = self.hook(live)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_hook_without_the_variable_never_blocks(self):
         self.ledger("unite-loop-breaker-unite-group")
         self.ledger("unite-loop-breaker-inline")
-        proc = self.run_guard("stop", stdin=json.dumps({"session_id": "s", "cwd": "/x"}))
-        self.assertEqual(proc.returncode, 0, "a hook must never block on the guard's own ambiguity")
+        proc = self.run_guard("stop", payload={"session_id": "s", "cwd": CWD})
+        self.assertEqual(proc.returncode, 0, "a hook must never block on the guard's own bookkeeping")
 
 
 if __name__ == "__main__":

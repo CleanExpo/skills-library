@@ -39,12 +39,28 @@ def flatten(obj, out):
     return out
 
 
+TASK_FIELDS = ("task_subject", "task_description")
+LEGACY_TASK_FIELDS = ("subject", "title", "description", "result")
+
+
+def task_text(data):
+    """Only the task's own words. Session metadata (session_id, transcript_path, cwd, task_id,
+    ...) can look like a commit or a URL, so it is never read (review of faa2a09e: a hex
+    session_id let a task naming nothing complete). Fields per the TaskCompleted input in
+    https://code.claude.com/docs/en/hooks, plus the older `task` object this file's header uses."""
+    parts = [data[k] for k in TASK_FIELDS if isinstance(data.get(k), str)]
+    task = data.get("task")
+    if isinstance(task, dict):
+        parts.extend(flatten([task.get(k) for k in LEGACY_TASK_FIELDS], []))
+    return "\n".join(parts)[:20000]
+
+
 def main():
     raw = sys.stdin.read()
     if not raw.strip():
         sys.exit(0)
     data = json.loads(raw)
-    text = "\n".join(flatten(data, []))[:20000]
+    text = task_text(data)
 
     if BLOCKED in text:
         sys.exit(0)

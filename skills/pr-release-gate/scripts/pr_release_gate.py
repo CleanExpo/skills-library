@@ -1054,50 +1054,34 @@ def is_wsl_word(word: str) -> bool:
     return os.path.basename(word.replace("\\", "/")).lower() in _WSL_NAMES
 
 
-# wrapper -> options that change the directory the wrapped command runs in. The gate decides
-# which repository a release targets from the caller's directory or `git -C`; a wrapper that
-# moves the command elsewhere made it check the wrong repository (Codex P1, 14/11/2026).
-_WRAPPER_CHDIR_FLAGS = {"env": {"-C", "--chdir"}, "sudo": {"-D", "--chdir"}}
-
-
-def _read_option(token: str, value_flags: set[str]) -> tuple[int, set[str]]:
-    """How many tokens one option uses (1 or 2) and the option names in it, read the way
-    getopt reads them: `--name=value`, `--name value`, `-C/path`, and short clusters such as
-    `-iC /path`, where the first letter that takes a value ends the cluster."""
+def _option_width(token: str, value_flags: set[str]) -> int:
+    """How many tokens one option uses (1 or 2), read the way getopt reads it: `--name=value`,
+    `--name value`, `-C/path`, and short clusters such as `-iC /path`, where the first letter
+    that takes a value ends the cluster. Read wrongly, `env -iC /x git push` looked like the
+    command `/x` and the push behind it was not found."""
     if token.startswith("--"):
-        name = token.split("=", 1)[0]
-        return (2 if name in value_flags and "=" not in token else 1), {name}
-    names: set[str] = set()
+        return 2 if token.split("=", 1)[0] in value_flags and "=" not in token else 1
     for index, letter in enumerate(token[1:], start=1):
-        name = "-" + letter
-        names.add(name)
-        if name in value_flags:
-            return (1 if index + 1 < len(token) else 2), names
-    return 1, names
+        if "-" + letter in value_flags:
+            return 1 if index + 1 < len(token) else 2
+    return 1
 
 
 def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
     """Remove ONE leading wrapper or assignment run. Returns (tokens, changed, lookup_only)."""
-    stripped, changed, lookup, _ = _scan_wrapper(tokens)
-    return stripped, changed, lookup
-
-
-def _scan_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool, bool]:
-    """_strip_wrapper's result plus whether the stripped wrapper changes directory."""
     if not tokens:
-        return tokens, False, False, False
+        return tokens, False, False
     index = 0
     while index < len(tokens) and _ASSIGNMENT.match(tokens[index]):
         index += 1
     if index:
-        return tokens[index:], True, False, False
+        return tokens[index:], True, False
     name = "wsl" if is_wsl_word(tokens[0]) else os.path.basename(tokens[0])
     if name not in _WRAPPER_VALUE_FLAGS:
-        return tokens, False, False, False
+        return tokens, False, False
     value_flags = _WRAPPER_VALUE_FLAGS[name]
     rest = tokens[1:]
     position = 0
-    chdir = False
     while position < len(rest):
         token = rest[position]
         if token == "--":
@@ -1107,41 +1091,35 @@ def _scan_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool, bool]:
             position += 1
             continue
         if name == "env" and token in ("-S", "--split-string") and position + 1 < len(rest):
-            # `env -S "a b"` is `env a b`: keep the env word so its options (-C) are read.
             try:
-                return ["env"] + shlex.split(rest[position + 1]) + rest[position + 2:], True, False, chdir
+                return shlex.split(rest[position + 1]) + rest[position + 2:], True, False
             except ValueError:
-                return [], True, False, chdir
+                return [], True, False
         if token.startswith("-") and len(token) > 1:
             if name == "command" and re.fullmatch(r"-[A-Za-z]*[vV][A-Za-z]*", token):
-                return [], True, True, chdir  # `command -v git` only looks the name up
-            width, names = _read_option(token, value_flags)
-            chdir = chdir or bool(names & _WRAPPER_CHDIR_FLAGS.get(name, set()))
-            position += width
+                return [], True, True  # `command -v git` only looks the name up
+            position += _option_width(token, value_flags)
             continue
         break
     rest = rest[position:]
     if name == "timeout" and rest:
         rest = rest[1:]  # the DURATION operand
-    return rest, True, False, chdir
+    return rest, True, False
 
 
 def normalise_segment(tokens: list[str], depth: int = 0,
                       seen: set[str] | None = None) -> tuple[list[list[str]], bool]:
     """The command(s) this segment really runs, and whether anything was rewritten.
 
-    `seen` collects, at any depth, "wsl" when a wsl wrapper that runs a command is stripped
-    and "chdir" when a stripped wrapper moves the command to another directory.
+    `seen` collects "wsl" when a wsl wrapper that runs a command is stripped, at any depth.
     """
     changed = False
     while True:
-        stripped, did, lookup, chdir = _scan_wrapper(tokens)
+        stripped, did, lookup = _strip_wrapper(tokens)
         if not did:
             break
         if seen is not None and stripped and is_wsl_word(tokens[0]):
             seen.add("wsl")
-        if seen is not None and chdir:
-            seen.add("chdir")
         changed = True
         tokens = stripped
         if lookup or not tokens:
@@ -1167,8 +1145,8 @@ def normalise_segment(tokens: list[str], depth: int = 0,
         elif name == "eval" and len(tokens) > 1:
             text = " ".join(tokens[1:])
         elif name in _SWITCH_USER:
-            # `su -c "git push" u` runs the string in a shell: read it like `sh -c`. The login
-            # forms (-, -l, --login) start in the other user's home: a directory change.
+            # `su -c "git push" u` runs the string in a shell: read it like `sh -c`, so a
+            # release inside is found (before, it was not seen at all).
             for position, token in enumerate(tokens[1:], start=1):
                 if token in ("-c", "--command") and position + 1 < len(tokens):
                     text = tokens[position + 1]
@@ -1176,9 +1154,6 @@ def normalise_segment(tokens: list[str], depth: int = 0,
                 if token.startswith("--command="):
                     text = token.split("=", 1)[1]
                     break
-            if text is not None and seen is not None and any(
-                    token in ("-", "-l", "--login") for token in tokens[1:]):
-                seen.add("chdir")
         if text is not None:
             inner = shell_segments(text)
             if inner:
@@ -1190,29 +1165,50 @@ def normalise_segment(tokens: list[str], depth: int = 0,
     return ([tokens] if tokens else []), changed
 
 
-def wrapper_effects(command: str) -> set[str]:
-    """What the wrappers in `command` do, as normalise_segment sees them anywhere (after
-    another wrapper, inside sh -c / eval, in any segment): "wsl" when WSL runs a command,
-    "chdir" when a wrapper moves a command to another directory."""
+def wsl_runs_a_command(command: str) -> bool:
+    """True when the normaliser finds wsl running a command anywhere in `command`: after
+    another wrapper, inside sh -c / eval, or in any segment of a compound command."""
     seen: set[str] = set()
     for segment in shell_segments(command):
         normalise_segment(segment, seen=seen)
-    return seen
+    return "wsl" in seen
 
 
-def release_behind_unknown_word(view: str) -> str | None:
-    """The first word of a segment of the NORMALISED `view` that carries a push or a gh PR
-    release behind a word other than git / gh, or None. normalise_segment has already
-    stripped every wrapper it knows, so what is left in front is a program it cannot read."""
-    for tokens in shell_segments(view):
-        if not tokens or tokens[0] in ("git", "gh"):
+def _carries_release(tokens: list[str]) -> bool:
+    return git_subcommand(tokens) == "push" or ("gh" in tokens and any(
+        action in RELEASE_ACTIONS for action in literal_gh_pr_actions(shlex.join(tokens))))
+
+
+def release_not_plain(command: str) -> str | None:
+    """The word in front of a release that is not plain git / gh, or None.
+
+    Allow-list (UNI-3401, round 3): a push or gh PR release is decided only when its own
+    segment, as typed, starts with git or gh (a path to them and leading NAME=value
+    assignments allowed; `git -C <repo>` names the repository). Any other word in front --
+    env, sudo, timeout, xargs, sh -c, eval, su -c, chroot, or a program the gate has never
+    heard of -- can change where or how the release runs, so it is refused instead of being
+    modelled. The normaliser is still used, but only to FIND releases behind such words.
+    """
+    for raw in shell_segments(command):
+        expanded, _ = normalise_segment(raw)
+        if not any(_carries_release(tokens) for tokens in expanded):
             continue
-        pushes = git_subcommand(tokens) == "push"
-        releases = "gh" in tokens and any(
-            action in RELEASE_ACTIONS for action in literal_gh_pr_actions(shlex.join(tokens)))
-        if pushes or releases:
-            return tokens[0]
+        index = 0
+        while index < len(raw) and _ASSIGNMENT.match(raw[index]):
+            index += 1
+        first = raw[index] if index < len(raw) else raw[0]
+        if os.path.basename(first) not in ("git", "gh"):
+            return first
     return None
+
+
+def _release_is_plain(command: str) -> bool:
+    word = release_not_plain(command)
+    if word:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: a release must be a plain git or gh command (git -C <repo> "
+            f"names the repository); `{word}` in front of it can change where or how it runs\n")
+    return not word
 
 
 def normalised_command(command: str) -> str:
@@ -2754,7 +2750,7 @@ def _hook() -> int:
     except ValueError as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
-    if wsl is None and "wsl" in wrapper_effects(data_heredocs_removed(command)):
+    if wsl is None and wsl_runs_a_command(data_heredocs_removed(command)):
         sys.stderr.write(
             f"PR release gate BLOCKED: a command run through WSL must be one unchained command "
             f"starting with wsl.exe, as `{WSL_SHAPE}`\n")
@@ -2805,6 +2801,10 @@ def _hook() -> int:
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
     if wsl is not None:
+        # The command inside an admitted wsl.exe call is held to the plain-release rule (see
+        # release_not_plain) here, before WSL is asked, whatever gate version WSL has.
+        if not _release_is_plain(shlex.join(wsl[2])):
+            return 2
         return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     # A data heredoc's body (see _data_heredoc) is text written to a file. A note that
@@ -2812,25 +2812,6 @@ def _hook() -> int:
     is_push = is_push_invocation(release_view)
     if not is_push and not has_gh_release:
         return 0
-    # The repository a release targets is read from the caller's directory or `git -C`. A
-    # wrapper that moves the command elsewhere (env -C, sudo -D) made the gate check one
-    # repository while the command acted on another (Codex P1 on 26c8d0e9). The normaliser,
-    # the one owner of "what does this command run", reports the move; it is refused here.
-    if "chdir" in wrapper_effects(data_heredocs_removed(typed_command)):
-        sys.stderr.write(
-            "PR release gate BLOCKED: a wrapper that changes directory (env -C, sudo -D) hides "
-            "which repository a release targets; run it from the repository or use git -C <repo>\n")
-        return 2
-    # Allow-list, not deny-list: a word the normaliser does not know (chroot, nsenter, flock,
-    # doas ...) may move the command, change its root or run it elsewhere, so the gate cannot
-    # say which repository the release acts on. Only git / gh after known wrappers is decided.
-    unread = release_behind_unknown_word(release_view)
-    if unread:
-        sys.stderr.write(
-            f"PR release gate BLOCKED: a release must start with git or gh (after env, sudo, "
-            f"timeout and the other wrappers the gate reads); `{unread}` runs it in a way the "
-            f"gate cannot check\n")
-        return 2
     if has_gh_release and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
@@ -2847,6 +2828,13 @@ def _hook() -> int:
     # all rejected above and unconditionally, so this can only ever waive the RECEIPT, never
     # another check. It announces, because a silent `return 0` is indistinguishable from a pass
     # -- that is exactly how #30 survived.
+    # The repository a release targets is read from the caller's directory or `git -C`. A
+    # word in front of the release (env -C, sudo -D, chroot ...) made the gate check one
+    # repository while the command acted on another (Codex P1 on 26c8d0e9). Allow-list, not a
+    # model of each wrapper: only a plain git / gh release is decided. After the refusals
+    # above, so their more specific messages win; before the receipt and the waiver below.
+    if not _release_is_plain(data_heredocs_removed(typed_command)):
+        return 2
     if is_push and not has_gh_release and is_branch_deletion_only(command):
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")

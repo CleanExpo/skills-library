@@ -26,6 +26,8 @@
 run  tests/test_swarm_review.py
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
+run  hooks/unite-loop-breaker/test_ledger_owner.py
+run  hooks/unite-loop-breaker/test_install.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py

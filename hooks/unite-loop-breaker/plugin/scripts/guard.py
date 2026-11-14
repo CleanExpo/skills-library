@@ -28,22 +28,77 @@ MAX_REPEAT = 2          # 1st + 2nd identical failure allowed; 3rd is denied
 STOP_STALE_DAYS = 3        # foreign blockers older than this no longer block Stop
 STALE_DAYS = 14         # blockers older than this are flagged as chronic
 
+# ONE OWNER FOR WHERE THE LEDGER LIVES (14/11/2026). The harness gives hooks
+# CLAUDE_PLUGIN_DATA; a shell does not. The CLI used to guess the folder, twice wrongly:
+# ~/.claude/state (0 entries while the hooks held 325, 08/09/2026), then the first sorted
+# plugins/data/unite-loop-breaker* folder, which on the PC was `-inline`, dead since
+# 14/10/2026, so 127 hypotheses went where the Stop hook never looks. Now every hook run
+# records the folder it uses in POINTER, and the CLI reads that. With no pointer and more
+# than one candidate the CLI refuses and names them; it never picks one.
+LEDGER_NAME = "unite-loop-ledger.json"
+POINTER = os.path.expanduser("~/.claude/state/unite-loop-breaker-ledger.path")
+HOOK_MODES = ("session-start", "pre-bash", "post-bash", "stop")
+
+
+def _candidates():
+    import glob as _glob
+    pat = os.path.expanduser("~/.claude/plugins/data/unite-loop-breaker*")
+    return [h for h in sorted(_glob.glob(pat)) if os.path.exists(os.path.join(h, LEDGER_NAME))]
+
+
 def _resolve_state_dir():
-    """Hooks get CLAUDE_PLUGIN_DATA from the harness; a plain shell does not."""
+    """The folder the hooks use, or None when that cannot be known."""
     env = os.environ.get("CLAUDE_PLUGIN_DATA")
     if env:
         return env
-    import glob as _glob
-    pat = os.path.expanduser("~/.claude/plugins/data/unite-loop-breaker*")
-    for h in sorted(_glob.glob(pat)):
-        if os.path.exists(os.path.join(h, "unite-loop-ledger.json")):
-            return h
+    try:
+        with open(POINTER, "r", encoding="utf-8") as f:
+            recorded = f.read().strip()
+        if recorded and os.path.isdir(recorded):
+            return recorded
+    except OSError:
+        pass
+    found = _candidates()
+    if len(found) == 1:
+        return found[0]
+    if found:
+        return None
     return os.path.expanduser("~/.claude/state")
 
 
+def _record_pointer(state_dir):
+    """A hook run is the only authority on the folder; write it where the CLI will read it."""
+    try:
+        try:
+            with open(POINTER, "r", encoding="utf-8") as f:
+                if f.read().strip() == state_dir:
+                    return
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(POINTER), exist_ok=True)
+        tmp = POINTER + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(state_dir + "\n")
+        os.replace(tmp, POINTER)
+    except Exception:
+        pass
+
+
+def _refuse_ambiguous():
+    lines = ["unite-loop-breaker: cannot tell which ledger the hooks use, so nothing was read or written.",
+             "No hook has recorded its folder in %s yet, and %d ledgers exist:" % (POINTER, len(_candidates()))]
+    for h in _candidates():
+        lines.append("  %s  (last written %s)" % (
+            h, time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(os.path.join(h, LEDGER_NAME))))))
+    lines.append("Re-run with CLAUDE_PLUGIN_DATA set to the folder the hooks use, for example:")
+    lines.append('  export CLAUDE_PLUGIN_DATA="%s"' % (_candidates() or ["<folder>"])[0])
+    sys.stderr.write("\n".join(lines) + "\n")
+    sys.exit(1)
+
+
 STATE_DIR = _resolve_state_dir()
-LEDGER = os.path.join(STATE_DIR, "unite-loop-ledger.json")
-CARDS = os.path.join(STATE_DIR, "blockers")
+LEDGER = os.path.join(STATE_DIR, LEDGER_NAME) if STATE_DIR else None
+CARDS = os.path.join(STATE_DIR, "blockers") if STATE_DIR else None
 
 # Only watch commands that can actually block a PR.
 SCOPE = re.compile(r"(^|\s|;|&|\|)(git|gh|vercel|supabase|npm|pnpm|yarn|bun|make)\b")
@@ -409,6 +464,12 @@ def mode_report(d):
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if STATE_DIR is None:
+        if mode in HOOK_MODES:
+            sys.exit(0)  # a hook never blocks on the guard's own ambiguity
+        _refuse_ambiguous()
+    if mode in HOOK_MODES and os.environ.get("CLAUDE_PLUGIN_DATA"):
+        _record_pointer(STATE_DIR)
     d = load()
     if mode == "session-start":
         mode_session_start(d, read_input())
@@ -426,6 +487,8 @@ def main():
         mode_assign(d, sys.argv[2:])
     elif mode == "report":
         mode_report(d)
+    if mode in ("hypothesis", "resolve", "assign", "report"):
+        print("ledger: %s" % LEDGER)
     sys.exit(0)
 
 

@@ -17,7 +17,8 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
                 last line; applied ids capped by count, never forgotten, or
                 reset when stored in an earlier form; an entry marked applied after a ledger
                 error; a bad-argument entry retried forever; CLI errors failing open; a CLI
-                write loading an unreadable ledger as blank
+                write loading an unreadable ledger as blank (with save's refusal removed too);
+                save() replacing an unreadable ledger
                 -> test_ledger_owner.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 and the boundary check not seeing backup paths -> test_install.py must fail
@@ -68,7 +69,12 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      "        if arg_error(mode, argv) is None:", "        if True:"),
     ("guard: CLI errors fail open", GUARD,
      "        if _MODE in HOOK_MODES:\n            sys.exit(0)\n", "        if True:\n            sys.exit(0)\n"),
-    ("guard: CLI write loads leniently", GUARD, "        d = load(strict=True)", "        d = load()"),
+    # save() also refuses an unreadable ledger, so the lenient-load mutant removes both guards.
+    ("guard: CLI write loads leniently and save replaces anything", GUARD,
+     ["        d = load(strict=True)", '        if _read_ledger(LEDGER)[0] == "unreadable":\n            return\n'],
+     ["        d = load()", "        if False:\n            return\n"]),
+    ("guard: save replaces an unreadable ledger", GUARD,
+     '        if _read_ledger(LEDGER)[0] == "unreadable":\n            return\n', "        if False:\n            return\n"),
     ("guard: earlier memory form reset", GUARD,
      "if isinstance(prior, (list, dict)) else set()", "if isinstance(prior, dict) else set()"),
     ("installer: no source-type check", INSTALLER,

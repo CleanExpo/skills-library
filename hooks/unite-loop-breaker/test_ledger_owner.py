@@ -280,6 +280,26 @@ class LedgerOwnerTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual((live / LEDGER).read_text(encoding="utf-8"), "{not json")
 
+    # Review of be1d52db, kind "a writer replaces a ledger it could not read" (second instance:
+    # the CLI case above was the first). save() is the only writer and refuses, whoever calls it.
+    def test_a_hook_never_replaces_an_unreadable_ledger_and_applies_after_repair(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        good = (live / LEDGER).read_text(encoding="utf-8")
+        broken = '{"attempts": {"important":'
+        (live / LEDGER).write_text(broken, encoding="utf-8")
+        self.assertEqual(self.run_guard("hypothesis", "theory | test").returncode, 0)
+        bash = {"tool_name": "Bash", "tool_input": {"command": CMD}}
+        for mode, extra in (("pre-bash", bash), ("stop", {}),
+                            ("post-bash", dict(bash, hook_event_name="PostToolUseFailure",
+                                               tool_response="error: failed to push some refs"))):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.hook(live, mode, **extra).returncode, 0)
+                self.assertEqual((live / LEDGER).read_text(encoding="utf-8"), broken)
+        (live / LEDGER).write_text(good, encoding="utf-8")  # the repair
+        self.hook(live)
+        self.hook(live)
+        self.assertEqual(self.hypotheses(live), ["theory | test"])
+
     def test_a_hook_on_a_damaged_ledger_never_blocks(self):
         live = self.ledger("unite-loop-breaker-unite-group")
         (live / LEDGER).write_text("{not json", encoding="utf-8")

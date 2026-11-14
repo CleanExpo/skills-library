@@ -107,22 +107,26 @@ def _now():
     return int(time.time())
 
 
-def load(path=None, strict=False):
-    """A missing ledger is blank. An unreadable one is blank for a hook (never block), but
-    strict=True raises: a CLI write on that blank would replace the real ledger."""
-    path = path or LEDGER
+def _read_ledger(path):
+    """The one judge of a ledger file: ("absent", {}), ("ok", dict) or ("unreadable", None)."""
     try:
         with open(path, "r") as f:
             d = json.load(f)
     except FileNotFoundError:
-        d = {}
+        return "absent", {}
     except Exception:
+        return "unreadable", None
+    return ("ok", d) if isinstance(d, dict) else ("unreadable", None)
+
+
+def load(path=None, strict=False):
+    """A missing ledger is blank. An unreadable one is blank for a hook (never block), and
+    save() will not replace it; strict=True (a CLI write) refuses it outright."""
+    path = path or LEDGER
+    state, d = _read_ledger(path)
+    if state == "unreadable":
         if strict:
-            raise
-        d = {}
-    if not isinstance(d, dict):
-        if strict:
-            raise ValueError("ledger %s is not a JSON object" % path)
+            raise ValueError("ledger %s cannot be read as a JSON object; it was left unchanged" % path)
         d = {}
     d.setdefault("attempts", {})     # signature -> record
     d.setdefault("hypotheses", [])   # list of {ts, session, text}
@@ -138,8 +142,15 @@ def next_seq(d):
 
 def save(d):
     """Hooks ignore a failed save (a hook never blocks on its own bookkeeping). A CLI write
-    does not: it goes through acknowledge(), which reads the ledger back."""
+    does not: it goes through acknowledge(), which reads the ledger back.
+
+    save() is the only writer of the ledger, so it alone refuses to replace a ledger that
+    exists but cannot be read (review of be1d52db: a hook read one as blank, drained the inbox
+    into it and replaced it, destroying its history). The file stays as it is for repair, and
+    queued inbox entries stay pending until then."""
     try:
+        if _read_ledger(LEDGER)[0] == "unreadable":
+            return
         os.makedirs(STATE_DIR, exist_ok=True)
         tmp = LEDGER + ".tmp"
         with open(tmp, "w") as f:

@@ -31,7 +31,7 @@ OK_60 = 'for i in range(60): print("OK   | check %03d" % i)\n'
 EARLY_FAIL = 'print("FAIL | early check broke")\n' + OK_60 + "raise SystemExit(1)\n"
 
 
-def run_fake(tmp, suite_source, timeout_s=None):
+def run_fake(tmp, suite_source, timeout_s=None, log_dir=None):
     """Run a copy of the runner over one fake suite. -> (exit code, output, body lines).
 
     Body lines are the fake suite's lines as the runner printed them, indent removed.
@@ -59,6 +59,8 @@ def run_fake(tmp, suite_source, timeout_s=None):
         pass
     env = dict(os.environ)
     env.pop("ESTATE_TEST_LOG_DIR", None)  # a fake suite must not write into CI's log folder
+    if log_dir is not None:
+        env["ESTATE_TEST_LOG_DIR"] = log_dir
     r = subprocess.run([sys.executable, os.path.join(repo, "scripts", "run-estate-checks.py")],
                        capture_output=True, text=True, timeout=180, env=env)
     out = r.stdout + r.stderr
@@ -95,12 +97,14 @@ def test_error_text_without_a_fail_prefix_is_printed(tmp):
            'print("  File \\"x.py\\", line 1, in check")\n'
            'print("ok=False for tenant 7")\n'
            'print("passing nothing through")\n'
+           'print("OKAY so far")\n'
+           'print("..F..")\n'
            + OK_60 + "raise SystemExit(1)\n")
     code, out, body = run_fake(tmp, src)
     assert code == 1, out
     for want in ("expected 3 got 4", "Traceback (most recent call last):",
                  '  File "x.py", line 1, in check', "ok=False for tenant 7",
-                 "passing nothing through"):
+                 "passing nothing through", "OKAY so far", "..F.."):
         assert want in body, "missing %r:\n%s" % (want, out)
 
 
@@ -131,9 +135,40 @@ def test_short_failing_output_is_printed_whole(tmp):
     """At or under the tail size nothing is hidden and no note is added."""
     src = ('print("OK   | a")\nprint("FAIL | b")\nprint("OK   | c")\n'
            "raise SystemExit(1)\n")
-    code, out, body = run_fake(tmp, src)
+    code, out, body = run_fake(os.path.join(tmp, "three"), src)
     assert code == 1, out
     assert body == ["OK   | a", "FAIL | b", "OK   | c"], out
+
+    # Exactly the tail size: 40 lines, the first one failing.
+    src = ('print("FAIL | first of 40")\n'
+           'for i in range(39): print("OK   | check %03d" % i)\n'
+           "raise SystemExit(1)\n")
+    code, out, body = run_fake(os.path.join(tmp, "forty"), src)
+    assert code == 1, out
+    assert body == ["FAIL | first of 40"] + ["OK   | check %03d" % i for i in range(39)], out
+
+
+def test_failing_suite_that_prints_nothing(tmp):
+    """No output is still a failure, and the runner must not trip over it."""
+    code, out, body = run_fake(tmp, "raise SystemExit(1)\n")
+    assert code == 1, out
+    assert "FAIL  test_fake.py" in out and "0/1 suites passed" in out, out
+    assert body == [], out
+
+
+def test_full_output_still_goes_to_the_log_file(tmp):
+    """What the screen hides or cuts is only hidden on the screen. With
+    ESTATE_TEST_LOG_DIR set, the log file holds every line, uncut."""
+    logs = os.path.join(tmp, "logs")
+    src = ('print("FAIL | early check broke")\n' 'print("L" + "y" * 5000)\n'
+           + OK_60 + "raise SystemExit(1)\n")
+    code, out, body = run_fake(tmp, src, log_dir=logs)
+    assert code == 1, out
+    assert "OK   | check 000" not in body, out
+    with open(os.path.join(logs, "test_fake.py.log"), encoding="utf-8") as fh:
+        logged = fh.read().splitlines()
+    assert logged[:2] == ["FAIL | early check broke", "L" + "y" * 5000], logged[:2]
+    assert logged[2:] == ["OK   | check %03d" % i for i in range(60)], "the log lost lines"
 
 
 def test_runaway_failing_output_is_bounded(tmp):
@@ -192,6 +227,13 @@ def test_timeout_keeps_what_the_suite_printed(tmp):
     assert "FAIL | printed before the hang" in body, "the partial output was dropped:\n" + out
 
 
+def test_timeout_with_no_output_says_only_that(tmp):
+    """A suite that hangs before it prints anything reports the timeout and nothing else."""
+    code, out, body = run_fake(tmp, "import time\ntime.sleep(600)\n", timeout_s=4)
+    assert code == 1, out
+    assert body == ["TIMED OUT after 4s"], out
+
+
 TESTS = [
     test_early_fail_line_is_printed,
     test_fail_line_one_above_the_tail_is_printed,
@@ -199,10 +241,13 @@ TESTS = [
     test_pass_lines_above_the_tail_stay_hidden,
     test_other_pass_line_shapes_are_hidden,
     test_short_failing_output_is_printed_whole,
+    test_failing_suite_that_prints_nothing,
+    test_full_output_still_goes_to_the_log_file,
     test_runaway_failing_output_is_bounded,
     test_one_huge_line_is_cut,
     test_exit_code_alone_decides_pass_or_fail,
     test_timeout_keeps_what_the_suite_printed,
+    test_timeout_with_no_output_says_only_that,
 ]
 
 

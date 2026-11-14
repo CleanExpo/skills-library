@@ -305,6 +305,43 @@ class HookRoutingTests(unittest.TestCase):
             self.assertEqual(self._hook("wsl.exe -- flock /tmp/l git p"), 2)
             delegated.assert_not_called()
 
+    def test_every_spelling_of_git_or_gh_is_read_as_git_or_gh(self):
+        # Codex P1 on 98f64b57: `gh.exe api -X POST repos/o/r/pulls ...` returned 0 while
+        # `gh api ...` was refused. Fourth finding of the kind "a release the gate does not
+        # find". Cause: each reader compared the command name its own way (exact word `gh`,
+        # basename == "gh", or the walker's own reading). The normaliser now owns the name:
+        # it rewrites every spelling (path, case, .exe) of git, gh, the shells and the
+        # wrappers once, and every check reads that normalised form.
+        for command in (
+            "gh.exe api -X POST repos/o/r/pulls -f title=x -f head=x -f base=main",
+            "flock /tmp/l gh.exe api -X PUT repos/o/r/pulls/1/merge",
+            "gh.exe api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+            "GH api -X PUT repos/o/r/pulls/1/merge",
+            '"C:\\Program Files\\GitHub CLI\\gh.exe" api -X PUT repos/o/r/pulls/1/merge',
+            "gh.exe pr merge 7",
+            "git.exe -c alias.x=push x",
+            "Git push origin x",
+            'bash.exe -c "git push origin x"',
+            'BASH -c "gh.exe pr create --draft"',
+            "flock /tmp/l GIT.EXE push origin x",
+            "env.exe git push origin x",
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated, \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                delegated.assert_not_called()
+                host_receipt.assert_not_called()
+        with mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+            self.assertEqual(self._hook("wsl.exe -- gh.exe api -X PUT repos/o/r/pulls/1/merge"), 2)
+            delegated.assert_not_called()
+        for command in ("gh.exe pr view 7", "gh.exe api repos/o/r/pulls", "git.exe status",
+                        "GIT log --oneline -1"):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "verify_receipt", return_value=2) as host_receipt:
+                self.assertEqual(self._hook(command), 0)
+                host_receipt.assert_not_called()
+
     def test_known_commands_behind_a_word_still_run(self):
         for command in (
             "timeout 60 git fetch origin",

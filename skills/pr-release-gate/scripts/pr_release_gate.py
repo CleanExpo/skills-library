@@ -1124,12 +1124,18 @@ def normalise_segment(tokens: list[str], depth: int = 0,
         tokens = stripped
         if lookup or not tokens:
             return [], True
-    if tokens and "/" in tokens[0]:
-        base = os.path.basename(tokens[0])
-        if base in ("git", "gh") or base in _INTERPRETER_SHELLS or base in _WRAPPER_VALUE_FLAGS:
-            tokens = [base] + tokens[1:]
+    if tokens:
+        # The one owner of the command name (UNI-3401, round 7: `gh.exe api -X POST .../pulls`
+        # returned 0 while `gh api ...` was refused, because each reader compared the name its
+        # own way). Every spelling -- a Windows or POSIX path, any case, a .exe suffix -- of
+        # git, gh, a shell or a wrapper becomes its plain name here, and every check reads
+        # the normalised form.
+        name = _command_name(tokens[0])
+        if name != tokens[0] and (name in ("git", "gh") or name in _INTERPRETER_SHELLS
+                                  or name in _WRAPPER_VALUE_FLAGS):
+            tokens = [name] + tokens[1:]
             changed = True
-            if base in _WRAPPER_VALUE_FLAGS:
+            if name in _WRAPPER_VALUE_FLAGS:
                 return normalise_segment(tokens, depth, seen)
     if tokens and depth < _MAX_NORMALISE_DEPTH:
         name = os.path.basename(tokens[0])
@@ -1288,8 +1294,13 @@ def _segment_may_release(tokens: list[str], depth: int = 0, wsl_only: bool = Fal
         expanded, _ = normalise_segment(tokens[start:], seen=found)
         if "wsl" in found:
             return True
-        if not wsl_only and (any(_may_release(segment) for segment in expanded)
-                             or hidden_release_reason(shlex.join(tokens[start:])) is not None):
+        if wsl_only:
+            continue
+        # The raw suffix keeps leading GIT_CONFIG_* assignments; the normalised segments carry
+        # the plain command name, so the alias and API checks read every spelling.
+        if hidden_release_reason(shlex.join(tokens[start:])) is not None or any(
+                _may_release(segment) or hidden_release_reason(shlex.join(segment)) is not None
+                for segment in expanded):
             return True
     if depth < _MAX_TEXT_DEPTH:
         for token in tokens:

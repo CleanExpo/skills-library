@@ -1165,39 +1165,45 @@ def normalise_segment(tokens: list[str], depth: int = 0,
     return ([tokens] if tokens else []), changed
 
 
+def _first_word(raw: list[str]) -> str:
+    """The command word of a typed segment: the first word after leading NAME=value words."""
+    index = 0
+    while index < len(raw) and _ASSIGNMENT.match(raw[index]):
+        index += 1
+    return raw[index] if index < len(raw) else raw[0]
+
+
+def _decided_elsewhere(raw: list[str]) -> bool:
+    """A segment the walker leaves alone: plain git / gh, which the release path itself
+    decides (aliases resolved in the caller's repository), or a program that never runs its
+    arguments. Exact names only: `git.exe` is not plain, so the walker reads it."""
+    name = os.path.basename(_first_word(raw))
+    return name in ("git", "gh") or name in _DATA_ONLY
+
+
 def wsl_runs_a_command(command: str) -> bool:
-    """True when the normaliser finds wsl running a command anywhere in `command`: after
-    another wrapper, inside sh -c / eval, or in any segment of a compound command."""
-    seen: set[str] = set()
-    for segment in shell_segments(command):
-        normalise_segment(segment, seen=seen)
-    return "wsl" in seen
-
-
-def _carries_release(tokens: list[str]) -> bool:
-    return git_subcommand(tokens) == "push" or ("gh" in tokens and any(
-        action in RELEASE_ACTIONS for action in literal_gh_pr_actions(shlex.join(tokens))))
+    """True when wsl runs a command anywhere in `command`: behind any word, inside any
+    multi-word argument (cmd.exe /c, powershell -Command, sh -c, eval), or in any segment of a
+    compound command. Same walker as release_not_plain, so the two cannot read a command
+    differently (UNI-3401, round 6)."""
+    return any(not _decided_elsewhere(raw) and _segment_may_release(raw, wsl_only=True)
+               for raw in shell_segments(command))
 
 
 def release_not_plain(command: str) -> str | None:
-    """The word in front of a release that is not plain git / gh, or None.
+    """The word in front of a possible release that is not plain git / gh, or None.
 
     Allow-list (UNI-3401, round 3): a push or gh PR release is decided only when its own
     segment, as typed, starts with git or gh (a path to them and leading NAME=value
     assignments allowed; `git -C <repo>` names the repository). Any other word in front --
-    env, sudo, timeout, xargs, sh -c, eval, su -c, chroot, or a program the gate has never
-    heard of -- can change where or how the release runs, so it is refused instead of being
-    modelled. The normaliser is still used, but only to FIND releases behind such words.
+    env, sudo, timeout, xargs, sh -c, eval, su -c, chroot, cmd.exe /c, or a program the gate
+    has never heard of -- can change where or how the release runs, so it is refused instead
+    of being modelled. The normaliser is still used, but only to FIND releases behind such
+    words.
     """
     for raw in shell_segments(command):
-        index = 0
-        while index < len(raw) and _ASSIGNMENT.match(raw[index]):
-            index += 1
-        first = raw[index] if index < len(raw) else raw[0]
-        if os.path.basename(first) in ("git", "gh") or os.path.basename(first) in _DATA_ONLY:
-            continue
-        if _segment_may_release(raw):
-            return first
+        if not _decided_elsewhere(raw) and _segment_may_release(raw):
+            return _first_word(raw)
     return None
 
 
@@ -1207,22 +1213,88 @@ _MAX_TEXT_DEPTH = 3
 # option runs a command), as are find, sed and awk (-exec, e, system()).
 _DATA_ONLY = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls",
               "test", "["}
+# Behind a word that is not plain git / gh, the gate cannot resolve an alias: it may be
+# defined in another repository, another user's config, or inside WSL. So only these git
+# built-ins are known not to release there. Git never lets an alias replace a built-in.
+# Left out on purpose: push, send-pack and http-push (they publish); submodule, bisect,
+# rebase, filter-branch, difftool and mergetool (they can run a command given to them).
+_GIT_NO_RELEASE = {
+    "add", "am", "annotate", "apply", "archive", "blame", "branch", "bundle", "cat-file",
+    "check-attr", "check-ignore", "check-ref-format", "checkout", "cherry", "cherry-pick",
+    "clean", "clone", "commit", "commit-tree", "config", "count-objects", "describe", "diff",
+    "diff-files", "diff-index", "diff-tree", "fetch", "for-each-ref", "format-patch", "fsck",
+    "gc", "grep", "hash-object", "help", "init", "log", "ls-files", "ls-remote", "ls-tree",
+    "merge", "merge-base", "mktag", "mktree", "mv", "name-rev", "notes", "prune", "pull",
+    "range-diff", "read-tree", "reflog", "remote", "repack", "replace", "reset", "restore",
+    "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-branch", "show-ref",
+    "sparse-checkout", "stash", "status", "stripspace", "switch", "symbolic-ref", "tag",
+    "update-index", "update-ref", "var", "verify-commit", "verify-tag", "version",
+    "whatchanged", "worktree", "write-tree",
+}
+# gh top-level commands known not to open, ready or merge a PR. An alias (`gh co`) or an
+# extension can run anything, so a name not listed here is refused behind such a word.
+_GH_NO_RELEASE = {
+    "api", "attestation", "auth", "browse", "cache", "codespace", "completion", "config",
+    "gist", "gpg-key", "help", "issue", "label", "org", "pr", "project", "release", "repo",
+    "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "version",
+    "workflow",
+}
+# `gh pr` actions known not to release. update-branch writes to the PR branch on GitHub.
+_GH_PR_NO_RELEASE = {"checkout", "checks", "close", "comment", "diff", "edit", "list", "lock",
+                     "reopen", "review", "status", "unlock", "view"}
 
 
-def _segment_may_release(tokens: list[str], depth: int = 0) -> bool:
-    """True when a release starts at ANY word of a segment that is not plain git / gh, or
-    inside any multi-word argument (UNI-3401, round 4: `flock X /usr/bin/git push`,
-    `flock X sh -c "git push"` and `parallel ::: "git push"` were never seen as releases,
-    because detection looked only at the command position after the wrappers it knew). The
-    segment is refused anyway when it carries one, so no list of wrappers is needed here."""
+def _command_name(word: str) -> str:
+    """git, gh or wsl however the word spells it: a Windows or POSIX path, any case, .exe."""
+    name = os.path.basename(word.replace("\\", "/")).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _may_release(segment: list[str]) -> bool:
+    """A command found behind a word that is not plain git / gh: can it release?"""
+    if not segment:
+        return False
+    name = _command_name(segment[0])
+    if name == "git":
+        subcommand = git_subcommand(["git"] + segment[1:])
+        return subcommand is not None and subcommand not in _GIT_NO_RELEASE
+    if name == "gh":
+        top = segment[1] if len(segment) > 1 else None
+        if top is None:
+            return False
+        if top.startswith("-"):
+            return len(segment) > 2  # a flag before the command word: fail closed
+        if top not in _GH_NO_RELEASE:
+            return True
+        if top == "pr":
+            action = gh_pr_action(["gh"] + segment[1:])
+            return action is not None and action not in _GH_PR_NO_RELEASE
+    return False
+
+
+def _segment_may_release(tokens: list[str], depth: int = 0, wsl_only: bool = False) -> bool:
+    """The one walker for a segment that is not plain git / gh: True when, starting at ANY
+    word or inside any multi-word argument, wsl runs a command, or (unless wsl_only) a
+    command that may release starts.
+
+    UNI-3401: round 4 found `flock X /usr/bin/git push` unseen, because detection looked only
+    at the command position after the wrappers it knew. Round 6 found `cmd.exe /c wsl.exe --
+    git p` unseen, because WSL detection still read past known wrappers only and release
+    detection knew only the literal word push, while `p` may be an alias defined inside WSL.
+    Such a segment is refused when this returns True, so no list of wrappers is needed, and
+    an alias the gate cannot read counts as a possible release."""
     for start in range(len(tokens)):
-        expanded, _ = normalise_segment(tokens[start:])
-        if any(_carries_release(segment) for segment in expanded):
+        found: set[str] = set()
+        expanded, _ = normalise_segment(tokens[start:], seen=found)
+        if "wsl" in found:
+            return True
+        if not wsl_only and (any(_may_release(segment) for segment in expanded)
+                             or hidden_release_reason(shlex.join(tokens[start:])) is not None):
             return True
     if depth < _MAX_TEXT_DEPTH:
         for token in tokens:
             if any(character.isspace() for character in token):
-                if any(_segment_may_release(segment, depth + 1)
+                if any(_segment_may_release(segment, depth + 1, wsl_only)
                        for segment in shell_segments(token)):
                     return True
     return False

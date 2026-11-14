@@ -258,6 +258,73 @@ class HookRoutingTests(unittest.TestCase):
             self.assertEqual(self._hook("wsl.exe -- flock /tmp/lock /usr/bin/git push origin x"), 2)
             delegated.assert_not_called()
 
+    def test_wsl_or_an_alias_behind_any_word_is_refused(self):
+        # Codex P1 on 0464e7ca: `cmd.exe /c wsl.exe -- git p` returned 0 with neither receipt
+        # nor delegation called. `p` can be a git alias for push that exists only inside WSL,
+        # where Windows cannot read it. Third finding of the kind "WSL runs a command the gate
+        # does not route". Cause: WSL detection read past known wrappers only, and release
+        # detection searched every word but knew only the literal word push. One walker now
+        # decides both, at every word and inside every multi-word argument: WSL running
+        # anything, a git subcommand that is not a built-in that cannot push, or a gh command
+        # that is a release or not a known gh command, is refused.
+        for command in (
+            "cmd.exe /c wsl.exe -- git p",
+            "flock /tmp/l wsl.exe -- git p",
+            'powershell.exe -Command "wsl.exe -- git p"',
+            'cmd /c "wsl -e git p"',
+            "cmd.exe /c C:\\Windows\\System32\\wsl.exe -- git p",
+            'cmd.exe /c "powershell -Command \\"wsl.exe git p\\""',
+            "flock /tmp/l wsl git p",
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated, \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                delegated.assert_not_called()
+                host_receipt.assert_not_called()
+        # The same gap without WSL: a Windows alias or a .exe spelling behind an unknown word.
+        for command in (
+            "flock /tmp/l git p",
+            "cmd.exe /c git p",
+            "timeout 5 git p origin x",
+            'flock /tmp/l sh -c "git p"',
+            "cmd.exe /c git.exe push origin x",
+            "git.exe push origin x",
+            '"C:\\Program Files\\Git\\cmd\\git.exe" push origin x',
+            "flock /tmp/l gh co 7",
+            "flock /tmp/l gh pr update-branch 7",
+            "flock /tmp/l gh extension exec anything",
+            "flock /tmp/l git -c alias.s=push s",
+            "flock /tmp/l git $SUB origin x",
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                host_receipt.assert_not_called()
+        with mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+            self.assertEqual(self._hook("wsl.exe -- flock /tmp/l git p"), 2)
+            delegated.assert_not_called()
+
+    def test_known_commands_behind_a_word_still_run(self):
+        for command in (
+            "timeout 60 git fetch origin",
+            "flock /tmp/l git status",
+            "nice git log --oneline -3",
+            "cmd.exe /c git.exe status",
+            "flock /tmp/l gh pr view 7",
+            "timeout 30 gh pr checks 7",
+            'python3 tools/report.py "git log"',
+            "cmd.exe /c wsl.exe --list --verbose",
+            'grep -n "cmd.exe /c wsl.exe -- git p" notes.md',
+            'git commit -m "cmd.exe /c wsl.exe -- git p"',
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=2) as delegated, \
+                    mock.patch.object(gate, "verify_receipt", return_value=2) as host_receipt:
+                self.assertEqual(self._hook(command), 0)
+                delegated.assert_not_called()
+                host_receipt.assert_not_called()
+
     def test_data_only_program_mentioning_a_release_is_not_refused(self):
         for command in ('grep -rn "git push" docs/', "echo 'next: git push origin x'",
                         'printf "%s\\n" "git push"', "flock /tmp/lock /usr/bin/git status"):

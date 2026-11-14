@@ -165,9 +165,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    Raw `attest` remains available, but its POST exit alone is not publication readback proof.
    The branch read is the local branch's `origin` upstream when one is configured, else the
    local branch name. Publication refuses any `GIT_*` variable other
-   than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set. GitHub's "Update
-   branch" button makes a new head and voids the receipt and the review; strict status checks
-   are off on these repos, so tell the founder not to click it once a receipt exists. Do not add commits after opening. Keep it draft until fresh remote checks
+   than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set.
+   BEHIND main: `gh pr update-branch <n>`, then `resign-after-update`, never a local merge
+   ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).

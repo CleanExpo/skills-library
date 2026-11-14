@@ -23,6 +23,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -77,6 +78,13 @@ class LedgerOwnerTests(unittest.TestCase):
 
     def inbox(self) -> Path:
         return self.home / INBOX_REL
+
+    def plant(self, entries):
+        """Write inbox lines directly: (id, ts, hypothesis text) each."""
+        self.inbox().parent.mkdir(parents=True, exist_ok=True)
+        with open(self.inbox(), "a", encoding="utf-8") as f:
+            for eid, ts, text in entries:
+                f.write(json.dumps({"id": eid, "ts": ts, "mode": "hypothesis", "argv": [text]}) + "\n")
 
     # -- cases -----------------------------------------------------------------------------
     def test_with_the_variable_the_cli_writes_that_ledger(self):
@@ -152,6 +160,55 @@ class LedgerOwnerTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
                 self.assertIn("not queued", proc.stderr)
         self.assertEqual(self.snapshot(live), before)
+
+    # Review of ceae207c, kind "the CLI says a write worked but it did not land": every CLI
+    # write is acknowledged only after it is read back the way the hooks read it.
+    def test_a_partial_last_inbox_line_does_not_swallow_the_next_entry(self):
+        # A crash left an unterminated line; the next append joined it into one unreadable line,
+        # yet the CLI printed "queued".
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.inbox().parent.mkdir(parents=True)
+        self.inbox().write_text('{"id": "partial"', encoding="utf-8")
+        proc = self.run_guard("hypothesis", "theory | test")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.hook(live)
+        self.assertEqual(self.hypotheses(live), ["theory | test"])
+
+    def test_a_ledger_write_that_did_not_land_is_never_acknowledged(self):
+        # save() swallowed the failed write and the CLI printed "logged".
+        live = self.ledger("unite-loop-breaker-unite-group")
+        before = self.snapshot(live)
+        (live / (LEDGER + ".tmp")).mkdir()  # the temporary file cannot be created: the save fails
+        proc = self.run_guard("hypothesis", "theory | test", plugin_data=live)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("did not land", proc.stderr)
+        self.assertNotIn("logged", proc.stdout)
+        self.assertEqual(self.snapshot(live), before)
+
+    # Review of ceae207c, kind "the exactly-once memory forgets an entry the reader still
+    # returns": both use one age rule, so neither can outlive the other.
+    def test_every_live_entry_is_applied_once_however_many_there_are(self):
+        # A 2,000-id cap forgot the oldest applied id while its entry was live: applied twice.
+        live = self.ledger("unite-loop-breaker-unite-group")
+        now = int(time.time())
+        self.plant(("e%d" % i, now, "t%d | x" % i) for i in range(2050))
+        self.hook(live)
+        self.hook(live)
+        self.assertEqual(len(self.hypotheses(live)), 2050)
+
+    def test_an_applied_id_is_forgotten_only_with_its_entry(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        now = int(time.time())
+        old = now - 15 * 86400  # past the inbox's 14-day window
+        self.plant([("old", old, "old | x"), ("new", now, "new | x")])
+        d = self.read(live)
+        d["inbox_applied"] = {"old": old, "new": now}
+        (live / LEDGER).write_text(json.dumps(d), encoding="utf-8")
+        self.hook(live)
+        applied = self.read(live)["inbox_applied"]
+        self.assertNotIn("old", applied, "memory of an entry the reader ignores is dropped")
+        self.assertIn("new", applied, "memory of a live entry is kept")
+        self.assertEqual(self.hypotheses(live), [], "neither entry is applied again")
 
     def test_bad_arguments_are_refused_before_queuing(self):
         for args in (("hypothesis",), ("assign", "k::", "owner", "not-a-date"), ("assign", "k::")):

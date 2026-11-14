@@ -13,7 +13,9 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
 
   guard.py      the pre-fix guard (from the commit that added the file); hooks that never drain
                 the inbox; a drain that ignores applied ids; a CLI that exits 0 when it could
-                not queue -> test_ledger_owner.py must fail
+                not queue; acknowledge() without its read back; an append that joins a partial
+                last line; applied ids capped by count, or never forgotten
+                -> test_ledger_owner.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 and the boundary check not seeing backup paths -> test_install.py must fail
   dod_gate.py   the gate reading the whole payload again -> test_dod_gate.py must fail
@@ -44,9 +46,19 @@ SUITES = {  # subject -> (test file, variable the test file reads to pick its su
 
 MUTANTS = (  # (label, subject, anchor, replacement)
     ("guard: hooks never drain the inbox", GUARD, "    if drain_inbox(d):", "    if False:"),
-    ("guard: drain ignores applied ids", GUARD, "        if eid in seen:", "        if False:"),
-    ("guard: queue failure not refused", GUARD,
-     "        sys.exit(1)\n    print(\"queued", "        pass\n    print(\"queued"),
+    ("guard: drain ignores applied ids", GUARD, "        if eid in applied:", "        if False:"),
+    # The read back also refuses a failed append, so this mutant removes both guards: removing
+    # only the exit left the suite green (as it should), which proved nothing about the pair.
+    ("guard: queue failure neither refused nor read back", GUARD,
+     ["        sys.exit(1)\n    acknowledge(mode", "        ok = bool(landed())"],
+     ["        pass\n    acknowledge(mode", "        ok = True"]),
+    ("guard: acknowledge without read back", GUARD, "        ok = bool(landed())", "        ok = True"),
+    ("guard: append joins a partial line", GUARD,
+     'lead = b"\\n" if f.tell() and not _ends_with_newline(INBOX) else b""', 'lead = b""'),
+    ("guard: applied ids capped by count", GUARD,
+     '    d["inbox_applied"] = applied', '    d["inbox_applied"] = dict(list(applied.items())[-2000:])'),
+    ("guard: applied ids never forgotten", GUARD,
+     "if not (isinstance(ts, (int, float)) and _live(ts))]", "if False]"),
     ("installer: no source-type check", INSTALLER,
      'if source.get("source") != "directory" or not source.get("path"):', 'if not source.get("path"):'),
     ("installer: no plugins-folder check", INSTALLER, "if inside(plugins, real_market):", "if False:"),
@@ -111,11 +123,16 @@ def run_tests(subject_kind, subject):
 
 
 def mutant(source, anchor, replacement, dest):
+    """anchor/replacement are one string each, or equal-length lists for a mutant that removes
+    two guards that cover the same case."""
     text = source.read_text(encoding="utf-8")
-    if text.count(anchor) != 1:
-        unproven("anchor occurs %d times in %s: %r" % (text.count(anchor), source.name, anchor[:60]))
+    pairs = zip(anchor, replacement) if isinstance(anchor, list) else [(anchor, replacement)]
+    for a, r in pairs:
+        if text.count(a) != 1:
+            unproven("anchor occurs %d times in %s: %r" % (text.count(a), source.name, a[:60]))
+        text = text.replace(a, r)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text.replace(anchor, replacement), encoding="utf-8")
+    dest.write_text(text, encoding="utf-8")
     return dest
 
 

@@ -51,8 +51,7 @@ def _home(*parts):
 
 
 INBOX = _home("state", "unite-loop-breaker-inbox.jsonl")
-INBOX_DAYS = 14         # an older inbox entry is not applied to a ledger that never saw it
-APPLIED_KEEP = 2000     # applied inbox ids remembered per ledger
+INBOX_DAYS = 14         # an older inbox entry is not applied, and its id is forgotten (_live)
 HOOK_MODES = ("session-start", "pre-bash", "post-bash", "stop")
 WRITE_MODES = ("hypothesis", "resolve", "assign")
 
@@ -127,6 +126,8 @@ def next_seq(d):
 
 
 def save(d):
+    """Hooks ignore a failed save (a hook never blocks on its own bookkeeping). A CLI write
+    does not: it goes through acknowledge(), which reads the ledger back."""
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         tmp = LEDGER + ".tmp"
@@ -135,6 +136,21 @@ def save(d):
         os.replace(tmp, LEDGER)
     except Exception:
         pass
+
+
+def acknowledge(what, landed, message):
+    """The only place a CLI write is reported as done (review of ceae207c: a swallowed save and
+    an append onto a partial line both printed success). `landed` re-reads the result the way
+    the hooks read it; if the write is not there, exit 1 and acknowledge nothing."""
+    try:
+        ok = bool(landed())
+    except Exception:
+        ok = False
+    if not ok:
+        sys.stderr.write("unite-loop-breaker: %s did not land; read back found nothing. "
+                         "Nothing is acknowledged.\n" % what)
+        sys.exit(1)
+    print(message)
 
 
 def normalize(cmd):
@@ -435,16 +451,33 @@ def queue_write(mode, argv):
     entry = {"id": uuid.uuid4().hex, "ts": _now(), "mode": mode, "argv": list(argv)}
     try:
         os.makedirs(os.path.dirname(INBOX), exist_ok=True)
-        with open(INBOX, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        with open(INBOX, "ab") as f:
+            # A crash can leave the last line unterminated; start on a fresh line so this entry
+            # is not joined to it. acknowledge() below is what proves the entry is readable.
+            lead = b"\n" if f.tell() and not _ends_with_newline(INBOX) else b""
+            f.write(lead + (json.dumps(entry) + "\n").encode("utf-8"))
             f.flush()
             os.fsync(f.fileno())
     except Exception as exc:
         sys.stderr.write("unite-loop-breaker: %s not queued (%s: %s). No ledger was changed.\n"
                          % (mode, type(exc).__name__, exc))
         sys.exit(1)
-    print("queued %s for the hooks (%s). The next hook run, on your next Bash command, applies it "
-          "to the ledger the hooks use. This CLI chose no ledger." % (mode, entry["id"][:8]))
+    acknowledge(mode, lambda: any(e[0] == entry["id"] for e in _inbox_entries()),
+                "queued %s for the hooks (%s). The next hook run, on your next Bash command, applies "
+                "it to the ledger the hooks use. This CLI chose no ledger." % (mode, entry["id"][:8]))
+
+
+def _ends_with_newline(path):
+    with open(path, "rb") as f:
+        f.seek(-1, os.SEEK_END)
+        return f.read(1) == b"\n"
+
+
+def _live(ts):
+    """One age rule for the inbox: the reader returns only live entries, and a ledger forgets an
+    applied id only when its entry is no longer live (review of ceae207c: a count cap forgot ids
+    the reader still returned, so they were applied twice)."""
+    return _now() - ts <= INBOX_DAYS * 86400
 
 
 def _inbox_entries():
@@ -460,28 +493,32 @@ def _inbox_entries():
             out.append((str(e["id"]), e["mode"], [str(a) for a in e.get("argv", [])], float(e.get("ts", 0))))
         except Exception:
             continue
-    return [e for e in out if e[1] in WRITE_MODES and _now() - e[3] <= INBOX_DAYS * 86400]
+    return [e for e in out if e[1] in WRITE_MODES and _live(e[3])]
 
 
 def drain_inbox(d):
     """Apply every inbox entry this ledger has not applied yet. Returns True when d changed.
 
-    An entry is remembered once tried, even when its arguments are bad, so it never repeats."""
-    applied = d.setdefault("inbox_applied", [])
-    seen = set(applied)
+    `inbox_applied` maps entry id -> entry ts. An entry is remembered once tried, even when its
+    arguments are bad, so it never repeats; it is forgotten only when _live says the reader
+    no longer returns it."""
+    applied = d.get("inbox_applied")
+    if not isinstance(applied, dict):
+        applied = {}
     changed = False
     for eid, mode, argv, ts in _inbox_entries():
-        if eid in seen:
+        if eid in applied:
             continue
         try:
             APPLY[mode](d, argv, ts)
         except Exception:
             pass
-        applied.append(eid)
-        seen.add(eid)
+        applied[eid] = ts
         changed = True
-    if changed:
-        del applied[:-APPLIED_KEEP]
+    for eid in [k for k, ts in applied.items() if not (isinstance(ts, (int, float)) and _live(ts))]:
+        del applied[eid]
+        changed = True
+    d["inbox_applied"] = applied
     return changed
 
 
@@ -530,8 +567,8 @@ def main():
             print(exc)
             sys.exit(1)
         save(d)
-        print(msg)
-        print("ledger: %s" % LEDGER)
+        expected = json.loads(json.dumps(d))
+        acknowledge(mode, lambda: load() == expected, "%s\nledger: %s" % (msg, LEDGER))
         sys.exit(0)
     if mode == "report":
         if STATE_DIR is None:

@@ -72,11 +72,26 @@ class WslDelegatedHookTests(unittest.TestCase):
             self.assertEqual(gate.wsl_delegated_hook("Ubuntu", None, inner, runner=runner), 0)
         self.assertIn("PR_RELEASE_GATE_PASS", out.getvalue())
         args, kwargs = calls[0]
-        self.assertEqual(args[:5], ["wsl.exe", "-d", "Ubuntu", "--cd", "~"])
+        self.assertEqual(args[:4], ["wsl.exe", "-d", "Ubuntu", "--"])
         self.assertEqual(args[-1], gate.WSL_GATE)
         sent = json.loads(kwargs["input"])
         self.assertEqual(sent["tool_input"]["command"], shlex.join(inner))
         self.assertEqual(shlex.split(sent["tool_input"]["command"]), inner)
+
+    def test_no_cd_starts_the_gate_where_the_command_starts(self):
+        # Without --cd, wsl.exe runs the command in the caller's folder (translated into
+        # WSL), not in ~. The gate must start there too, or it checks another repository.
+        runner, calls = self._runner(0)
+        with mock.patch("sys.stdout", new=io.StringIO()), mock.patch("sys.stderr", new=io.StringIO()):
+            gate.wsl_delegated_hook(None, None, ["git", "push", "origin", "feature/x"],
+                                    start_dir=r"D:\work\repo", runner=runner)
+        args, kwargs = calls[0]
+        self.assertNotIn("--cd", args)
+        self.assertEqual(args[:2], ["wsl.exe", "--"])
+        self.assertEqual(kwargs.get("cwd"), r"D:\work\repo")
+        sent = json.loads(kwargs["input"])
+        self.assertNotIn("cwd", sent)
+        self.assertNotIn("cwd", sent["tool_input"])
 
     def test_cd_is_passed_as_cwd(self):
         runner, calls = self._runner(0)
@@ -116,7 +131,39 @@ class HookRoutingTests(unittest.TestCase):
                     mock.patch.object(gate, "wsl_delegated_hook", return_value=answer) as delegated:
                 self.assertEqual(self._hook(PUSH), answer)
                 delegated.assert_called_once_with(
-                    "Ubuntu", None, ["git", "-C", "/home/u/repo", "push", "origin", "feature/x"])
+                    "Ubuntu", None, ["git", "-C", "/home/u/repo", "push", "origin", "feature/x"],
+                    start_dir="/tmp")
+
+    def test_shell_wrapped_release_goes_to_wsl_gate(self):
+        # Codex P1 on ace5acf8: `wsl.exe -- bash -lc "git push ..."` was not seen as a
+        # release at all, so it returned 0 before the hand-off and no gate checked it.
+        for command, inner_word in (
+            ('wsl.exe -- bash -lc "git -C /home/u/repo push origin feature/x"', "bash"),
+            ('wsl.exe -d Ubuntu -- sh -c "gh pr create --draft"', "sh"),
+            ('wsl -- /bin/bash -lc "git push origin feature/x"', "/bin/bash"),
+            (r"'C:\Windows\System32\wsl.exe' -- bash -lc 'git push origin feature/x'", "bash"),
+            ('/c/Windows/System32/wsl.exe -- bash -lc "git push origin feature/x"', "bash"),
+            ('WSL.EXE --cd /home/u/repo -- git push origin feature/x', "git"),
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=2) as delegated:
+                self.assertEqual(self._hook(command), 2)
+                delegated.assert_called_once()
+                self.assertEqual(delegated.call_args.args[2][0], inner_word)
+
+    def test_shell_wrapped_release_in_unadmitted_shape_refused(self):
+        for command in ('wsl.exe -e bash -lc "git push origin feature/x"',
+                        'wsl.exe --exec sh -c "gh pr create --draft"',
+                        'wsl.exe -u root -- bash -lc "git push origin feature/x"'):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+                self.assertEqual(self._hook(command), 2)
+                delegated.assert_not_called()
+
+    def test_wsl_release_inside_a_compound_command_is_not_allowed(self):
+        with mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+            self.assertNotEqual(self._hook("cd /tmp && wsl.exe -- git push origin feature/x"), 0)
+            delegated.assert_not_called()
 
     def test_unadmitted_wsl_push_refused_without_asking_wsl(self):
         with mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
@@ -128,10 +175,38 @@ class HookRoutingTests(unittest.TestCase):
             self.assertEqual(self._hook("wsl.exe -d Ubuntu -- git -C /home/u/repo push --force origin feature/x"), 2)
             delegated.assert_not_called()
 
-    def test_non_release_wsl_command_not_routed(self):
-        with mock.patch.object(gate, "wsl_delegated_hook", return_value=2) as delegated:
-            self.assertEqual(self._hook("wsl.exe -d Ubuntu -- ls /home"), 0)
-            delegated.assert_not_called()
+    def test_every_admitted_command_is_decided_by_the_wsl_gate(self):
+        # Windows cannot read the WSL repository, its aliases or its receipt, so it cannot
+        # tell a release from a non-release inside WSL (a variable or alias can hide a push).
+        # The WSL gate decides every admitted command, and its answer is final both ways.
+        for answer in (0, 2):
+            with self.subTest(answer=answer), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=answer) as delegated:
+                self.assertEqual(self._hook("wsl.exe -d Ubuntu -- ls /home"), answer)
+                delegated.assert_called_once_with("Ubuntu", None, ["ls", "/home"], start_dir="/tmp")
+
+    def test_wsl_without_a_command_is_not_routed(self):
+        for command in ("wsl -l -v", "wsl.exe --shutdown", "wsl.exe --install -d Ubuntu"):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=2) as delegated:
+                self.assertEqual(self._hook(command), 0)
+                delegated.assert_not_called()
+
+    def test_unadmitted_shape_running_any_command_is_refused(self):
+        for command in ("wsl.exe -e ls /home", "wsl ls /home", "wsl.exe -u root -- ls /home"):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+                self.assertEqual(self._hook(command), 2)
+                delegated.assert_not_called()
+
+    def test_text_refusals_still_run_before_the_hand_off(self):
+        for command in ('wsl.exe -- git -C /home/u/repo push --no-verify origin feature/x',
+                        'wsl.exe -- bash -lc "git push --force origin feature/x"',
+                        'wsl.exe -- bash -lc "$(echo git) push origin feature/x"'):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+                self.assertEqual(self._hook(command), 2)
+                delegated.assert_not_called()
 
 
 if __name__ == "__main__":

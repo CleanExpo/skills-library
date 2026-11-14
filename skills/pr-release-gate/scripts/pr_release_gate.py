@@ -1037,9 +1037,19 @@ _WRAPPER_VALUE_FLAGS = {
     "xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-l", "-i",
               "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter",
               "--arg-file", "--replace", "--eof"},
+    # wsl.exe runs the command after its options (`wsl.exe -d Ubuntu -- git push`, or after
+    # -e/--exec), so it is a wrapper too. Without this, `wsl.exe -- bash -lc "git push"` was
+    # never classified as a release and returned 0 (Codex P1, 14/11/2026).
+    "wsl": {"-d", "--distribution", "-u", "--user", "--cd"},
 }
 _INTERPRETER_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 _MAX_NORMALISE_DEPTH = 6
+_WSL_NAMES = {"wsl", "wsl.exe"}
+
+
+def is_wsl_word(word: str) -> bool:
+    """True for wsl / wsl.exe in any case, bare or as a Windows or POSIX path."""
+    return os.path.basename(word.replace("\\", "/")).lower() in _WSL_NAMES
 
 
 def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
@@ -1051,7 +1061,7 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
         index += 1
     if index:
         return tokens[index:], True, False
-    name = os.path.basename(tokens[0])
+    name = "wsl" if is_wsl_word(tokens[0]) else os.path.basename(tokens[0])
     if name not in _WRAPPER_VALUE_FLAGS:
         return tokens, False, False
     value_flags = _WRAPPER_VALUE_FLAGS[name]
@@ -2551,15 +2561,17 @@ def log_human_override(command: str) -> None:
 # So it hands the decision to the same gate installed inside WSL -- one owner of the rule,
 # called, never copied -- after every refusal in hook() (force, --no-verify, target
 # overrides, substitution, multiline) has already run on the whole command here.
+# Whether a wsl.exe command releases is decided by the same normaliser as every other
+# wrapper (_WRAPPER_VALUE_FLAGS["wsl"]), so `wsl.exe -- bash -lc "git push"` reaches here.
 # Recognised by POSITIVE SHAPE only. Any other wsl.exe form that releases is refused: an
 # unrecognised shape must not reach a pass by being reasoned about.
-_WSL_NAMES = {"wsl", "wsl.exe"}
 WSL_SHAPE = "wsl.exe [-d <distro>] [--cd /absolute/path] -- <command>"
 WSL_GATE = 'exec python3 "$HOME/.claude/skills/pr-release-gate/scripts/pr_release_gate.py" hook'
 
 
 def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] | None:
-    """(distro, cd, inner tokens) for an admitted wsl.exe command; None when it is not wsl.exe.
+    """(distro, cd, inner tokens) for an admitted wsl.exe command; None when it is not wsl.exe
+    or runs no command (`wsl -l -v`, `wsl --shutdown`).
 
     Raises ValueError for a wsl.exe command outside the admitted shape.
     """
@@ -2567,7 +2579,9 @@ def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] 
     if len(segments) != 1 or not segments[0]:
         return None
     tokens = segments[0]
-    if os.path.basename(tokens[0].replace("\\", "/")).lower() not in _WSL_NAMES:
+    if not is_wsl_word(tokens[0]):
+        return None
+    if not _strip_wrapper(tokens)[0] and "--" not in tokens[1:]:
         return None
     distro = cd = None
     index = 1
@@ -2589,17 +2603,23 @@ def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] 
 
 
 def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
-                       runner=subprocess.run) -> int:
-    """Ask the gate installed inside WSL about `inner`; refuse unless it allows."""
+                       start_dir: str | None = None, runner=subprocess.run) -> int:
+    """Ask the gate installed inside WSL about `inner`; refuse unless it allows.
+
+    The gate starts where the user's command starts: in `cd` when one was given, otherwise in
+    the caller's folder (`start_dir`), which wsl.exe translates exactly as it will for the
+    command. Forcing `~` made the gate check a different repository (Codex P1, 14/11/2026).
+    """
     tool_input = {"command": shlex.join(inner)}
     payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
     if cd:
         tool_input["cwd"] = cd
         payload["cwd"] = cd
-    args = ["wsl.exe", *(["-d", distro] if distro else []), "--cd", cd or "~",
+    args = ["wsl.exe", *(["-d", distro] if distro else []), *(["--cd", cd] if cd else []),
             "--", "bash", "-lc", WSL_GATE]
     try:
-        proc = runner(args, input=json.dumps(payload), text=True, capture_output=True, timeout=1800)
+        proc = runner(args, input=json.dumps(payload), text=True, capture_output=True, timeout=1800,
+                      cwd=None if cd else start_dir)
     except (OSError, subprocess.SubprocessError) as exc:
         sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
         return 2
@@ -2640,16 +2660,27 @@ def _hook() -> int:
     hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
-    reason = (hidden_release_reason(command, hook_cwd)
-              or hidden_release_reason(normalised_command(command), hook_cwd))
-    if reason:
-        sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
+    # A command run through wsl.exe executes inside WSL: its repository, git aliases and
+    # receipt can be read only there, so a check here that reads them reads the wrong machine
+    # ([Errno 2] on /home/u/repo). Its SHAPE is decided here, on the command as typed; the gate
+    # installed inside WSL -- the same gate, called, never copied -- decides the command itself,
+    # release or not (see wsl_release_parts). The text-only refusals below still run first.
+    try:
+        wsl = wsl_release_parts(command)
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
-    for body in substitution_bodies(data_heredocs_removed(command)):
-        reason = substitution_release_reason(body, hook_cwd)
+    if wsl is None:
+        reason = (hidden_release_reason(command, hook_cwd)
+                  or hidden_release_reason(normalised_command(command), hook_cwd))
         if reason:
-            sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+            sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
             return 2
+        for body in substitution_bodies(data_heredocs_removed(command)):
+            reason = substitution_release_reason(body, hook_cwd)
+            if reason:
+                sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+                return 2
     visible = inert_text_removed(command)
     if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
@@ -2684,6 +2715,8 @@ def _hook() -> int:
     if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
+    if wsl is not None:
+        return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     # A data heredoc's body (see _data_heredoc) is text written to a file. A note that
     # says "git push" is not a push (grill 18). Everything after this still reads `command`.
@@ -2710,15 +2743,6 @@ def _hook() -> int:
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
         return 0
-    # A release run inside WSL is decided by the gate installed inside WSL (see
-    # wsl_release_parts). Every refusal above has already run on the whole command here.
-    try:
-        wsl = wsl_release_parts(command)
-    except ValueError as exc:
-        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
-        return 2
-    if wsl is not None:
-        return wsl_delegated_hook(*wsl)
     try:
         default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
         targets = release_targets(command, str(default_cwd))

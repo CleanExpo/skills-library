@@ -2929,18 +2929,21 @@ def _hook() -> int:
         if not _release_is_plain(shlex.join(wsl[2])):
             return 2
         return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
-    if any(action in UPDATE_ACTIONS for action in gh_actions):
-        return update_branch_hook(command, typed_command, release_view, gh_actions,
-                                  tool_input, payload)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
+    # `gh pr update-branch` moves the PR head, so it takes the same path as every other
+    # release below: the --repo / target refusals and the plain-release rule run first, and
+    # update_branch_hook decides only a plain command. (Merging main's update-branch exit in
+    # front of those checks admitted `flock X gh pr update-branch 7`, a wrapper that can
+    # change where the command runs: kind K2 of UNI-3401.)
+    has_update = any(action in UPDATE_ACTIONS for action in gh_actions)
     # A data heredoc's body (see _data_heredoc) is text written to a file. A note that
     # says "git push" is not a push (grill 18). Everything after this still reads `command`.
     is_push = is_push_invocation(release_view)
-    if not is_push and not has_gh_release:
+    if not is_push and not has_gh_release and not has_update:
         # A release the normaliser did not reach (behind an unknown program, as a path, in an
         # argument string) is still refused here, before the not-a-release exit.
         return 0 if _release_is_plain(data_heredocs_removed(typed_command)) else 2
-    if has_gh_release and (
+    if (has_gh_release or has_update) and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
     ):
@@ -2963,6 +2966,9 @@ def _hook() -> int:
     # above, so their more specific messages win; before the receipt and the waiver below.
     if not _release_is_plain(data_heredocs_removed(typed_command)):
         return 2
+    if has_update:
+        return update_branch_hook(command, typed_command, release_view, gh_actions,
+                                  tool_input, payload)
     if is_push and not has_gh_release and is_branch_deletion_only(command):
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")

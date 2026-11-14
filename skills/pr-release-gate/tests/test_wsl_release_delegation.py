@@ -258,6 +258,36 @@ class HookRoutingTests(unittest.TestCase):
             self.assertEqual(self._hook("wsl.exe -- flock /tmp/lock /usr/bin/git push origin x"), 2)
             delegated.assert_not_called()
 
+    def test_update_branch_takes_the_release_path(self):
+        # Merging main brought an update-branch exit that ran before the plain-release rule,
+        # so `flock /tmp/l gh pr update-branch 7` reached update_branch_hook and was admitted
+        # on a receipt: a wrapper that can change where the command runs (kind K2).
+        for command in (
+            "flock /tmp/l gh pr update-branch 7",
+            "timeout 5 gh pr update-branch 7",
+            "bash -c 'gh pr update-branch 7'",
+            "env -C /other gh pr update-branch 7",
+            "sudo gh pr update-branch 7",
+            "gh.exe pr update-branch 7",  # a .exe spelling is not plain, as for git.exe push
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "update_branch_hook", return_value=0) as update, \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                update.assert_not_called()
+                host_receipt.assert_not_called()
+        # --repo keeps its own message and still refuses before the update decision.
+        with mock.patch.object(gate, "update_branch_hook", return_value=0) as update:
+            self.assertEqual(self._hook("gh pr update-branch 7 --repo o/r"), 2)
+            update.assert_not_called()
+        # The plain command (gh, or a path to gh) is still decided by update_branch_hook.
+        for command in ("gh pr update-branch 7", "/usr/bin/gh pr update-branch"):
+            for answer in (0, 2):
+                with self.subTest(command=command, answer=answer), \
+                        mock.patch.object(gate, "update_branch_hook", return_value=answer) as update:
+                    self.assertEqual(self._hook(command), answer)
+                    update.assert_called_once()
+
     def test_wsl_or_an_alias_behind_any_word_is_refused(self):
         # Codex P1 on 0464e7ca: `cmd.exe /c wsl.exe -- git p` returned 0 with neither receipt
         # nor delegation called. `p` can be a git alias for push that exists only inside WSL,

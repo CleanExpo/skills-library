@@ -148,6 +148,7 @@ run  tests/test_cloud_secrets_gate_quoted.py
 run  tests/test_gates_spaced_cd_paths.py
 run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
+run  tests/test_gitignore_pycache.py
 
 # ---- skipped, with the reason each was skipped ----------------------------------
 # Third-party runtime dependencies this repo does not vendor or install. Observed

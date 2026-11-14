@@ -246,3 +246,11 @@ skills/**/*.pre-*
 # to prevent. Measured 2026-09-22: 1 file in tests/, 0 tracked.
 !tests/
 !tests/**
+
+# Python bytecode, ignored EVERYWHERE. These two lines MUST stay the last rules in this
+# file: git applies the last matching line, so any `!folder/**` negation added below them
+# would re-allow cache files in that folder again. The per-folder cache lines above missed
+# bin/ and tests/, so every test run left untracked __pycache__ folders behind.
+# Guarded by tests/test_gitignore_pycache.py.
+**/__pycache__/
+**/*.pyc

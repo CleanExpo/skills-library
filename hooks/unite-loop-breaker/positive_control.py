@@ -31,13 +31,13 @@ def git_exe():
 
 
 def git(*args):
-    return subprocess.run([git_exe(), "-C", str(HERE), *args], capture_output=True, text=True, check=True).stdout
+    return subprocess.run([git_exe(), "-C", str(HERE), *args], capture_output=True, text=True, encoding="utf-8", check=True).stdout
 
 
 def run_tests(guard):
     env = dict(os.environ, UNITE_GUARD_PY=str(guard))
     return subprocess.run([sys.executable, "-m", "pytest", str(TESTS), "-q", "-p", "no:cacheprovider"],
-                          env=env, capture_output=True, text=True).returncode
+                          env=env, capture_output=True, text=True, encoding="utf-8", errors="replace").returncode
 
 
 added = git("log", "--format=%H", "--diff-filter=A", "--", ":(top)" + REL).split()

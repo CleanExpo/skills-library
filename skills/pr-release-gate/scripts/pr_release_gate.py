@@ -1186,6 +1186,21 @@ def wrapper_effects(command: str) -> set[str]:
     return seen
 
 
+def release_behind_unknown_word(view: str) -> str | None:
+    """The first word of a segment of the NORMALISED `view` that carries a push or a gh PR
+    release behind a word other than git / gh, or None. normalise_segment has already
+    stripped every wrapper it knows, so what is left in front is a program it cannot read."""
+    for tokens in shell_segments(view):
+        if not tokens or tokens[0] in ("git", "gh"):
+            continue
+        pushes = git_subcommand(tokens) == "push"
+        releases = "gh" in tokens and any(
+            action in RELEASE_ACTIONS for action in literal_gh_pr_actions(shlex.join(tokens)))
+        if pushes or releases:
+            return tokens[0]
+    return None
+
+
 def normalised_command(command: str) -> str:
     """The command rewritten to what the shell runs; unchanged text when nothing was hidden."""
     segments = shell_segments(command)
@@ -2791,6 +2806,16 @@ def _hook() -> int:
         sys.stderr.write(
             "PR release gate BLOCKED: a wrapper that changes directory (env -C, sudo -D) hides "
             "which repository a release targets; run it from the repository or use git -C <repo>\n")
+        return 2
+    # Allow-list, not deny-list: a word the normaliser does not know (chroot, nsenter, flock,
+    # doas ...) may move the command, change its root or run it elsewhere, so the gate cannot
+    # say which repository the release acts on. Only git / gh after known wrappers is decided.
+    unread = release_behind_unknown_word(release_view)
+    if unread:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: a release must start with git or gh (after env, sudo, "
+            f"timeout and the other wrappers the gate reads); `{unread}` runs it in a way the "
+            f"gate cannot check\n")
         return 2
     if has_gh_release and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)

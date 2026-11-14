@@ -212,6 +212,43 @@ class HookRoutingTests(unittest.TestCase):
     def test_directory_changing_wrapper_without_a_release_is_not_refused(self):
         self.assertEqual(self._hook("env -C /tmp git status"), 0)
 
+    def test_release_behind_a_word_the_gate_cannot_read_is_refused(self):
+        # Same kind, swept as a class: these programs may move the command, change its root
+        # or run it as someone else, and the gate checked the caller's repository for them.
+        for command in (
+            "chroot /srv/other git push origin feature/x",
+            "nsenter -t 1 -m git push origin feature/x",
+            "flock /tmp/lock git push origin feature/x",
+            "doas git push origin feature/x",
+            "runuser -u bob -- git push origin feature/x",
+            "setsid git push origin feature/x",
+            "chroot /srv/other gh pr create --draft",
+            "sudo chroot /srv/other git push origin feature/x",
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                host_receipt.assert_not_called()
+
+    def test_release_after_wrappers_the_gate_reads_still_reaches_the_receipt(self):
+        # Control for the allow-list: forms the normaliser reads end at git / gh and are
+        # decided by the receipt, as before.
+        for command in (
+            "git push origin feature/x",
+            "sudo git push origin feature/x",
+            "timeout 60 git push origin feature/x",
+            "/usr/bin/git push origin feature/x",
+            "GIT_TRACE=1 git push origin feature/x",
+            'bash -c "git push origin feature/x"',
+            "env -i git push origin feature/x",
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "release_targets", return_value=["/tmp"]), \
+                    mock.patch.object(gate.os, "chdir"), \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 0)
+                host_receipt.assert_called_once()
+
     def test_options_are_read_the_way_getopt_reads_them(self):
         # Before: `env -iC /x git push` was read as the command `/x git push`, so the push was
         # not seen at all; `sudo --chdir /x git push` likewise.

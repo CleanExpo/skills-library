@@ -92,6 +92,10 @@ hooks/**/*.bak-*
 # The control register is code-reviewed source, not runtime state (grill 18, 07/11/2026). It
 # holds no credential; scripts/check-control-register.py reads it in CI. Exactly one file.
 !hooks/control-register.json
+# The unite-loop-breaker plugin manifest and hook wiring are code-reviewed source the
+# installer copies into the local unite-group marketplace (14/11/2026). Exactly two files.
+!hooks/unite-loop-breaker/plugin/.claude-plugin/plugin.json
+!hooks/unite-loop-breaker/plugin/hooks/hooks.json
 # Absolute symlink into ~/Pi-Dev-Ops, a path that need not exist on another machine; it
 # would sync as a dangling link. Same class as skills/senior-harness below, and no
 # trailing slash for the same reason: git treats a symlink as a file, not a directory.

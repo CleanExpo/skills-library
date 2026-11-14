@@ -1,0 +1,139 @@
+# unite-loop-breaker
+
+Stops an agent from spending another fortnight retrying the same blocked PR.
+
+It does not try to fix your PRs. It makes *repetition impossible* and forces the one
+thing that has been missing: a differential diagnosis, independently audited, before
+the next attempt.
+
+## What it does
+
+| Moment | Behaviour |
+|---|---|
+| Session start | Injects the open-blocker ledger: what's stuck, how many times it failed, how many days old, which theories are already dead |
+| Before any `git` / `gh` command | Denies shell-substitution shapes the estate release gate already rejects (so the agent stops guessing) |
+| Before a **3rd identical failed attempt** | Hard deny, with the failure history and a three-step way out |
+| After each `git`/`gh`/build/test call | Fingerprints the outcome into a persistent ledger; success auto-clears the blocker |
+| At 2nd failure | Warns in-context and writes an escalation card to disk |
+| At turn end (`Stop`) | Refuses to end a turn that leaves a ≥2-failure blocker with no new hypothesis recorded |
+
+The blocker is also **classified**, which is the part that matters most here. If the
+error class is `branch-protection` or `ci-red`, the deny message says plainly: this is
+a policy/CI condition, not a code defect — stop re-pushing. That single distinction is
+usually what turns a two-week loop into a ten-minute fix.
+
+Error classes: `gate-receipt`, `shell-substitution`, `branch-protection`, `ci-red`,
+`merge-conflict`, `auth`, `no-upstream`, `pg-duplicate`, `test-fail`, `build-fail`.
+
+## The way out (deliberately cheap)
+
+A block always ships its own escape hatch. The agent unlocks exactly one more attempt by
+logging a real theory:
+
+```
+python3 <plugin>/scripts/guard.py hypothesis "<theory> | <discriminating test>"
+```
+
+No hypothesis, no attempt. One hypothesis, one attempt. That converts "try again" into
+"try something different", which is the entire fix.
+
+## Install
+
+Drop the folder anywhere, then either:
+
+**As a plugin (preferred, shareable across the estate):**
+```
+mkdir -p ~/.claude/plugins && cp -R unite-loop-breaker ~/.claude/plugins/
+```
+Restart Claude Code, then `/plugin` → enable `unite-loop-breaker`. Verify with `/hooks`.
+
+**Or wire it directly** into `~/.claude/settings.json` — copy the `hooks` object out of
+`hooks/hooks.json` and replace `${CLAUDE_PLUGIN_ROOT}` with the absolute path.
+
+Built for your MacBook's hook environment: absolute `/usr/bin/python3`, exec form (no
+shell), no `jq`, stdlib only, Python 3.9 safe. It assumes nothing about `PATH`.
+
+**It cannot become the next blocker.** Every path is wrapped: any internal error exits 0
+silently. A guard bug degrades to no guard, never to a locked estate.
+
+## Verify
+
+```
+sh scripts/smoke_test.sh     # 9 checks, throwaway ledger, touches no real state
+python3 scripts/guard.py report
+```
+
+## Operating commands
+
+```
+guard.py report                 # what's stuck, how long, how many attempts
+guard.py hypothesis "... | ..." # log a theory, unlock one attempt
+guard.py resolve <repo-or-key>  # manually clear a blocker
+```
+
+Ledger: `~/.claude/state/unite-loop-ledger.json` · Cards: `~/.claude/state/blockers/`
+
+---
+
+## Prompt A — the one to paste in the Unite-Group terminal
+
+Replaces the prompt you just sent. Same intent, but it forbids the failure mode instead
+of asking nicely.
+
+> The Unite-Group PRs have been blocked for two weeks. Treat every previous attempt as
+> evidence, not as a starting point.
+>
+> 1. **Reconstruct the history first.** Read `~/.claude/state/unite-loop-ledger.json` and
+> `~/.claude/state/blockers/`. If they are empty, rebuild the history from `gh pr list
+> --state open`, `gh pr checks`, `gh pr view --json mergeStateStatus,statusCheckRollup`,
+> and the reflog. Output a table: PR, days blocked, attempts, error class, what changed
+> between attempts. If the answer to "what changed" is "nothing", say so.
+> 2. **Classify before fixing.** For each PR decide: code defect, CI/check failure,
+> branch-protection or policy condition, credential/permission problem, or local gate
+> (release gate receipt, hooks). State which, and the single piece of evidence that
+> proves it. A wrong classification here is what costs two weeks.
+> 3. **Differential diagnosis.** Minimum three candidate causes per blocker, each with a
+> cheap test that distinguishes it from the others. Run the cheapest discriminating test
+> first.
+> 4. **Second-model audit, mandatory.** Send the diagnosis and the raw failure output to
+> the independent auditor model. Only a finding both models reach independently counts as
+> established. Record disagreements verbatim.
+> 5. **Fix, then prove it.** Build → smoke test → run the actual blocked command. Green
+> CI is not proof; the PR moving state is proof.
+> 6. **Make recurrence detectable.** Install `unite-loop-breaker` and confirm with
+> `/hooks` that all five events are registered. Then add any *new* failure signature you
+> hit today to the `CLASSES` list in `guard.py` so it is recognised instantly next time.
+> 7. Report as: what was actually wrong, why two weeks of attempts missed it, what now
+> catches it on attempt one.
+>
+> You may not run the same command twice. If you're about to, log a hypothesis instead.
+
+## Prompt B — upgrade to function hooks
+
+Function hooks (the TypeScript middleware layer) are behind a flag and their API ships
+with the CLI, not the public docs. So don't hand-write it — have the built-in authoring
+skill generate it against the live type definitions:
+
+```
+CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1 claude
+/plugin-authoring
+```
+
+Then paste:
+
+> Port the `unite-loop-breaker` plugin (at `~/.claude/plugins/unite-loop-breaker`) from
+> shell hooks to function hooks, keeping the behaviour identical and adding four things
+> the shell version cannot do:
+>
+> 1. **Persistent store** instead of my JSON file — the attempt ledger must survive
+> restarts and be readable by every hook in the plugin.
+> 2. **A status row** showing each open blocker: repo, error class, attempt count, days
+> blocked. Red past 3 attempts. Dismissable, and it reappears on the next failure.
+> 3. **Ask-the-user on the third attempt** rather than a silent deny: "PR #622 has failed
+> 3× with branch-protection. Escalate to the auditor / override once / stop." Route the
+> answer through the same ledger.
+> 4. **Call the auditor model directly** from the hook when a blocker crosses three
+> attempts — build the differential-diagnosis prompt from the ledger entry, and put the
+> verdict in the panel instead of waiting for me to ask.
+>
+> Interview me before coding, and show me two prototypes of the status row first.

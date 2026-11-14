@@ -249,3 +249,12 @@ skills/**/*.pre-*
 # to prevent. Measured 2026-09-22: 1 file in tests/, 0 tracked.
 !tests/
 !tests/**
+
+# Python bytecode caches, everywhere. KEEP THIS BLOCK LAST. Every `!dir/**` negation above
+# re-includes the caches inside that folder, so each new negation needed its own cache rule
+# and the gaps kept recurring (bin/ and tests/ had none). Release checks run the suites in a
+# clean clone, the suites wrote bin/__pycache__/ and tests/__pycache__/, and the release gate
+# refused the tree as dirty (UNI-3401, 14/11/2026). A later rule wins over an earlier
+# negation, so this one rule covers every folder, present and future.
+**/__pycache__/
+*.pyc

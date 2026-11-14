@@ -250,6 +250,41 @@ class LedgerOwnerTests(unittest.TestCase):
         self.assertIn("bad", self.read(live).get("inbox_applied", []))
         self.assertIsNone(self.read(live)["attempts"]["k::cmd::unknown"].get("owner"))
 
+    # Review of 3ecf7a2b, same kind, at the process boundary: the hooks' fail-open net also
+    # caught CLI errors, so a write on a damaged ledger exited 0 having written nothing.
+    def test_a_cli_write_on_a_damaged_ledger_fails_loudly_and_changes_nothing(self):
+        cases = (
+            (("hypothesis", "theory | test"), {"hypotheses": "not a list"}),
+            (("resolve", "k::"), {"attempts": {"k::cmd::unknown": "not a record"}}),
+            (("assign", "k::", "owner", "2099-01-01"), {"attempts": {"k::cmd::unknown": "not a record"}}),
+        )
+        for args, damage in cases:
+            with self.subTest(args=args):
+                live = self.ledger("unite-loop-breaker-%s" % args[0])
+                d = self.read(live)
+                d.update(damage)
+                (live / LEDGER).write_text(json.dumps(d), encoding="utf-8")
+                before = self.snapshot(live)
+                proc = self.run_guard(*args, plugin_data=live)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("failed", proc.stderr)
+                self.assertNotIn("ledger:", proc.stdout)
+                self.assertEqual(self.snapshot(live), before)
+
+    def test_a_cli_write_never_replaces_an_unreadable_ledger(self):
+        # load() reads an unreadable ledger as blank, which is right for a hook; a CLI write
+        # on that blank would replace the real ledger.
+        live = self.ledger("unite-loop-breaker-unite-group")
+        (live / LEDGER).write_text("{not json", encoding="utf-8")
+        proc = self.run_guard("hypothesis", "theory | test", plugin_data=live)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual((live / LEDGER).read_text(encoding="utf-8"), "{not json")
+
+    def test_a_hook_on_a_damaged_ledger_never_blocks(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        (live / LEDGER).write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.hook(live).returncode, 0)
+
     def test_bad_arguments_are_refused_before_queuing(self):
         for args in (("hypothesis",), ("assign", "k::", "owner", "not-a-date"), ("assign", "k::")):
             with self.subTest(args=args):

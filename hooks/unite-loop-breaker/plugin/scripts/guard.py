@@ -107,11 +107,22 @@ def _now():
     return int(time.time())
 
 
-def load(path=None):
+def load(path=None, strict=False):
+    """A missing ledger is blank. An unreadable one is blank for a hook (never block), but
+    strict=True raises: a CLI write on that blank would replace the real ledger."""
+    path = path or LEDGER
     try:
-        with open(path or LEDGER, "r") as f:
+        with open(path, "r") as f:
             d = json.load(f)
+    except FileNotFoundError:
+        d = {}
     except Exception:
+        if strict:
+            raise
+        d = {}
+    if not isinstance(d, dict):
+        if strict:
+            raise ValueError("ledger %s is not a JSON object" % path)
         d = {}
     d.setdefault("attempts", {})     # signature -> record
     d.setdefault("hypotheses", [])   # list of {ts, session, text}
@@ -581,7 +592,7 @@ def main():
                 sys.exit(1)
             queue_write(mode, args)
             sys.exit(0)
-        d = load()
+        d = load(strict=True)
         try:
             msg = APPLY[mode](d, args)
         except ValueError as exc:
@@ -631,9 +642,16 @@ def _entry():
 
 
 if __name__ == "__main__":
+    # Fail-open is for hooks only: a hook never blocks the estate on a guard bug. A CLI run fails
+    # loudly (review of 3ecf7a2b: this net also caught CLI errors, so a write on a damaged ledger
+    # exited 0 having written nothing).
     try:
         sys.exit(_entry())
     except SystemExit:
         raise
-    except Exception:
-        sys.exit(0)  # never block the estate on a guard bug
+    except Exception as exc:
+        if _MODE in HOOK_MODES:
+            sys.exit(0)
+        sys.stderr.write("unite-loop-breaker: %s failed (%s: %s). Nothing is acknowledged.\n"
+                         % (_MODE or "guard.py", type(exc).__name__, exc))
+        sys.exit(1)

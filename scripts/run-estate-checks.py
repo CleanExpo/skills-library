@@ -31,6 +31,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "test-manifest.txt"
 TIMEOUT = 900
+TAIL_LINES = 40    # the end of a failing suite's output is always printed
+HEAD_LINES = 200   # at most this many lines from above the tail are printed
+LINE_CHARS = 1000  # no printed line is longer than this
 
 
 def discover(root: Path) -> list[str]:
@@ -98,14 +101,82 @@ def check_coverage(found: list[str], decisions: dict[str, str]) -> list[str]:
     return problems
 
 
+def _text(captured) -> str:
+    """Captured output as text. A timeout hands back bytes on Linux, text on Windows,
+    and None when nothing was captured."""
+    if captured is None:
+        return ""
+    if isinstance(captured, bytes):
+        return captured.decode("utf-8", errors="replace")
+    return captured
+
+
+def is_pass_line(line: str) -> bool:
+    """True only for a line that reports a pass, or a blank line.
+
+    This list says what may be HIDDEN from a failing suite's log. It is short on purpose:
+    a line in a format nobody has seen yet is not on it, so it is shown. The other way
+    round (a list of what failure looks like) loses every failure the list did not
+    predict. Plain string checks, no regex, so a huge line costs one pass over it.
+    """
+    s = line.strip().lower()
+    if not s:
+        return True
+    for word in ("ok", "pass", "passed"):
+        if s == word or (s.startswith(word) and s[len(word)] in " \t:|"):
+            return True
+    if s.endswith("... ok"):       # unittest -v: "test_x (mod.Case.test_x) ... ok"
+        return True
+    return s.strip(".") == ""      # unittest progress dots: "....."
+
+
+def failure_report(output: str) -> list[str]:
+    """The lines to print for a failing suite.
+
+    THE FAULT THIS EXISTS FOR. The runner printed the last 40 lines and nothing else.
+    skills/spm/scripts/test_preflight.py prints 89, so on 14/11/2026 two early failing
+    checks left `FAIL: preflight (2 failing)` and 39 OK lines in the log, twice, and the
+    names of the two checks were gone. (UNI-3406)
+
+    So: the tail as before, and above it every line that is not a pass line. Bounded,
+    because one runaway suite must not bury every other suite's result: HEAD_LINES from
+    above the tail, TAIL_LINES of tail, LINE_CHARS per line. Whatever is left out is
+    counted in the log, so a cut never looks like a complete picture.
+    """
+    def clip(line: str) -> str:
+        if len(line) <= LINE_CHARS:
+            return line
+        return f"{line[:LINE_CHARS]} ...[{len(line) - LINE_CHARS} more chars cut]"
+
+    lines = output.strip().splitlines()
+    cut = max(0, len(lines) - TAIL_LINES)
+    head, tail = lines[:cut], lines[cut:]
+    if not head:
+        return [clip(ln) for ln in tail]
+
+    notable = [ln for ln in head if not is_pass_line(ln)]
+    report = [f"-- above the last {len(tail)} lines: {len(notable)} line(s) that are not "
+              f"pass lines, {len(head) - len(notable)} pass or blank line(s) hidden --"]
+    report += [clip(ln) for ln in notable[:HEAD_LINES]]
+    if len(notable) > HEAD_LINES:
+        report.append(f"-- {len(notable) - HEAD_LINES} more line(s) not shown (cap "
+                      f"{HEAD_LINES}); set ESTATE_TEST_LOG_DIR to keep the full output --")
+    report.append(f"-- last {len(tail)} lines --")
+    report += [clip(ln) for ln in tail]
+    return report
+
+
 def run_suite(rel: str) -> tuple[bool, float, str]:
     start = time.monotonic()
     try:
         r = subprocess.run([sys.executable, rel], cwd=str(ROOT), capture_output=True,
                            text=True, timeout=TIMEOUT)
         ok, output = r.returncode == 0, (r.stdout + r.stderr)
-    except subprocess.TimeoutExpired:
-        ok, output = False, f"TIMED OUT after {TIMEOUT}s"
+    except subprocess.TimeoutExpired as e:
+        # Keep what the suite printed before it hung. That is the only clue to where.
+        partial = (_text(e.stdout) + _text(e.stderr)).rstrip("\n")
+        ok = False
+        output = (partial + "\n" if partial else "") + f"TIMED OUT after {TIMEOUT}s"
     if os.environ.get("ESTATE_TEST_LOG_DIR"):
         log = Path(os.environ["ESTATE_TEST_LOG_DIR"]) / (rel + ".log")
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -189,7 +260,7 @@ def main(argv: list[str]) -> int:
         print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
         if not ok:
             failures.append(f)
-            print("\n".join("      " + ln for ln in output.strip().splitlines()[-40:]))
+            print("\n".join("      " + ln for ln in failure_report(output)))
 
     print(f"\n{len(to_run) - len(failures)}/{len(to_run)} suites passed"
           + (f"; {len(skipped)} declared skipped (NOT passes — see the manifest for why)"

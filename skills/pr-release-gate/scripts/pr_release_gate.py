@@ -1028,7 +1028,8 @@ _WRAPPER_VALUE_FLAGS = {
     "builtin": set(),
     "exec": {"-a"},
     "sudo": {"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
-             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type"},
+             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type",
+             "--chdir", "--other-user", "--command-timeout"},
     "nice": {"-n", "--adjustment"},
     "nohup": set(),
     "time": {"-o", "-f", "--output", "--format"},
@@ -1052,21 +1053,50 @@ def is_wsl_word(word: str) -> bool:
     return os.path.basename(word.replace("\\", "/")).lower() in _WSL_NAMES
 
 
+# wrapper -> options that change the directory the wrapped command runs in. The gate decides
+# which repository a release targets from the caller's directory or `git -C`; a wrapper that
+# moves the command elsewhere made it check the wrong repository (Codex P1, 14/11/2026).
+_WRAPPER_CHDIR_FLAGS = {"env": {"-C", "--chdir"}, "sudo": {"-D", "--chdir"}}
+
+
+def _read_option(token: str, value_flags: set[str]) -> tuple[int, set[str]]:
+    """How many tokens one option uses (1 or 2) and the option names in it, read the way
+    getopt reads them: `--name=value`, `--name value`, `-C/path`, and short clusters such as
+    `-iC /path`, where the first letter that takes a value ends the cluster."""
+    if token.startswith("--"):
+        name = token.split("=", 1)[0]
+        return (2 if name in value_flags and "=" not in token else 1), {name}
+    names: set[str] = set()
+    for index, letter in enumerate(token[1:], start=1):
+        name = "-" + letter
+        names.add(name)
+        if name in value_flags:
+            return (1 if index + 1 < len(token) else 2), names
+    return 1, names
+
+
 def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
     """Remove ONE leading wrapper or assignment run. Returns (tokens, changed, lookup_only)."""
+    stripped, changed, lookup, _ = _scan_wrapper(tokens)
+    return stripped, changed, lookup
+
+
+def _scan_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool, bool]:
+    """_strip_wrapper's result plus whether the stripped wrapper changes directory."""
     if not tokens:
-        return tokens, False, False
+        return tokens, False, False, False
     index = 0
     while index < len(tokens) and _ASSIGNMENT.match(tokens[index]):
         index += 1
     if index:
-        return tokens[index:], True, False
+        return tokens[index:], True, False, False
     name = "wsl" if is_wsl_word(tokens[0]) else os.path.basename(tokens[0])
     if name not in _WRAPPER_VALUE_FLAGS:
-        return tokens, False, False
+        return tokens, False, False, False
     value_flags = _WRAPPER_VALUE_FLAGS[name]
     rest = tokens[1:]
     position = 0
+    chdir = False
     while position < len(rest):
         token = rest[position]
         if token == "--":
@@ -1076,36 +1106,41 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
             position += 1
             continue
         if name == "env" and token in ("-S", "--split-string") and position + 1 < len(rest):
+            # `env -S "a b"` is `env a b`: keep the env word so its options (-C) are read.
             try:
-                return shlex.split(rest[position + 1]) + rest[position + 2:], True, False
+                return ["env"] + shlex.split(rest[position + 1]) + rest[position + 2:], True, False, chdir
             except ValueError:
-                return [], True, False
+                return [], True, False, chdir
         if token.startswith("-") and len(token) > 1:
             if name == "command" and re.fullmatch(r"-[A-Za-z]*[vV][A-Za-z]*", token):
-                return [], True, True  # `command -v git` only looks the name up
-            flag = token.split("=", 1)[0]
-            position += 2 if flag in value_flags and "=" not in token else 1
+                return [], True, True, chdir  # `command -v git` only looks the name up
+            width, names = _read_option(token, value_flags)
+            chdir = chdir or bool(names & _WRAPPER_CHDIR_FLAGS.get(name, set()))
+            position += width
             continue
         break
     rest = rest[position:]
     if name == "timeout" and rest:
         rest = rest[1:]  # the DURATION operand
-    return rest, True, False
+    return rest, True, False, chdir
 
 
 def normalise_segment(tokens: list[str], depth: int = 0,
                       seen: set[str] | None = None) -> tuple[list[list[str]], bool]:
     """The command(s) this segment really runs, and whether anything was rewritten.
 
-    `seen` collects "wsl" when a wsl wrapper that runs a command is stripped, at any depth.
+    `seen` collects, at any depth, "wsl" when a wsl wrapper that runs a command is stripped
+    and "chdir" when a stripped wrapper moves the command to another directory.
     """
     changed = False
     while True:
-        stripped, did, lookup = _strip_wrapper(tokens)
+        stripped, did, lookup, chdir = _scan_wrapper(tokens)
         if not did:
             break
         if seen is not None and stripped and is_wsl_word(tokens[0]):
             seen.add("wsl")
+        if seen is not None and chdir:
+            seen.add("chdir")
         changed = True
         tokens = stripped
         if lookup or not tokens:
@@ -1141,13 +1176,14 @@ def normalise_segment(tokens: list[str], depth: int = 0,
     return ([tokens] if tokens else []), changed
 
 
-def wsl_runs_a_command(command: str) -> bool:
-    """True when the normaliser finds wsl running a command anywhere in `command`: after
-    another wrapper, inside sh -c / eval, or in any segment of a compound command."""
+def wrapper_effects(command: str) -> set[str]:
+    """What the wrappers in `command` do, as normalise_segment sees them anywhere (after
+    another wrapper, inside sh -c / eval, in any segment): "wsl" when WSL runs a command,
+    "chdir" when a wrapper moves a command to another directory."""
     seen: set[str] = set()
     for segment in shell_segments(command):
         normalise_segment(segment, seen=seen)
-    return "wsl" in seen
+    return seen
 
 
 def normalised_command(command: str) -> str:
@@ -2689,7 +2725,7 @@ def _hook() -> int:
     except ValueError as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
-    if wsl is None and wsl_runs_a_command(data_heredocs_removed(command)):
+    if wsl is None and "wsl" in wrapper_effects(data_heredocs_removed(command)):
         sys.stderr.write(
             f"PR release gate BLOCKED: a command run through WSL must be one unchained command "
             f"starting with wsl.exe, as `{WSL_SHAPE}`\n")
@@ -2747,6 +2783,15 @@ def _hook() -> int:
     is_push = is_push_invocation(release_view)
     if not is_push and not has_gh_release:
         return 0
+    # The repository a release targets is read from the caller's directory or `git -C`. A
+    # wrapper that moves the command elsewhere (env -C, sudo -D) made the gate check one
+    # repository while the command acted on another (Codex P1 on 26c8d0e9). The normaliser,
+    # the one owner of "what does this command run", reports the move; it is refused here.
+    if "chdir" in wrapper_effects(data_heredocs_removed(typed_command)):
+        sys.stderr.write(
+            "PR release gate BLOCKED: a wrapper that changes directory (env -C, sudo -D) hides "
+            "which repository a release targets; run it from the repository or use git -C <repo>\n")
+        return 2
     if has_gh_release and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")

@@ -183,6 +183,59 @@ class HookRoutingTests(unittest.TestCase):
                 delegated.assert_not_called()
                 host_receipt.assert_not_called()
 
+    def test_release_behind_a_directory_changing_wrapper_is_refused(self):
+        # Codex P1 on 26c8d0e9: the gate stripped `env -C OTHER` and checked the CALLER's
+        # repository, while the release ran in OTHER. Third finding of the same kind (the
+        # gate checks a different place from where the command runs), so the one normaliser
+        # now reports a directory change and a release behind one is refused.
+        for command in (
+            "env -C /home/u/other gh pr create --draft",
+            "env --chdir=/home/u/other git push origin feature/x",
+            "env --chdir /home/u/other git push origin feature/x",
+            "env -C/home/u/other git push origin feature/x",
+            "sudo -D /home/u/other git push origin feature/x",
+            "sudo --chdir=/home/u/other gh pr ready 7",
+            'bash -c "env -C /home/u/other git push origin feature/x"',
+            'env -S "-C /home/u/other git push origin feature/x"',
+            # Options read the way getopt reads them: a short cluster ends at the first letter
+            # that takes a value, and sudo's long --chdir takes the next word.
+            "env -iC /home/u/other git push origin feature/x",
+            "env -i -C /home/u/other git push origin feature/x",
+            "sudo --chdir /home/u/other git push origin feature/x",
+            "sudo -ED /home/u/other git push origin feature/x",
+        ):
+            with self.subTest(command=command), \
+                    mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+                self.assertEqual(self._hook(command), 2)
+                host_receipt.assert_not_called()
+
+    def test_directory_changing_wrapper_without_a_release_is_not_refused(self):
+        self.assertEqual(self._hook("env -C /tmp git status"), 0)
+
+    def test_options_are_read_the_way_getopt_reads_them(self):
+        # Before: `env -iC /x git push` was read as the command `/x git push`, so the push was
+        # not seen at all; `sudo --chdir /x git push` likewise.
+        for command, runs in (
+            ("env -iC /x git push", ["git", "push"]),
+            ("sudo --chdir /x git push", ["git", "push"]),
+            ("sudo -ED /x git push", ["git", "push"]),
+            ("env -C/x git push", ["git", "push"]),
+            ("env -i git push", ["git", "push"]),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(gate.normalise_segment(shlex.split(command))[0], [runs])
+
+    def test_wsl_hand_off_of_a_directory_changing_release_ends_in_refusal(self):
+        # The WSL gate is this same code: what it receives must be refused there too.
+        command = "wsl.exe -- env -C /home/u/other gh pr create --draft"
+        with mock.patch.object(gate, "wsl_delegated_hook", return_value=0) as delegated:
+            self._hook(command)
+        inner = delegated.call_args.args[2]
+        self.assertEqual(inner[:3], ["env", "-C", "/home/u/other"])
+        with mock.patch.object(gate, "verify_receipt", return_value=0) as host_receipt:
+            self.assertEqual(self._hook(shlex.join(inner)), 2)
+            host_receipt.assert_not_called()
+
     def test_wsl_running_nothing_behind_a_wrapper_is_not_refused(self):
         with mock.patch.object(gate, "wsl_delegated_hook", return_value=2) as delegated:
             self.assertEqual(self._hook("env wsl -l -v"), 0)

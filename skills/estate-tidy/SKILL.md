@@ -64,3 +64,5 @@ State: MacBook `~/.estate-tidy/`, Mini `/Volumes/Mini Mini 2T Storage/hot/estate
 - A row in `IN-FLIGHT.md` is only as checkable as its cells: rows with no branch, path or PR are UNVERIFIABLE. Paths may be split by `,` or ` + `; `pc-bundles/...` means `~/session-handoffs/pc-bundles/...`.
 - A squash-merged branch whose remote branch was deleted has its head only in GitHub's PR ref, not a remote branch, so its worktree is kept and listed. Removing those needs a proof the PR ref holds the head; not built.
 - The Ops Board renders `systems/mini|pc|macbook|railway.json` only; `tidy-*.json` is not yet drawn on the board (owner: the Ops Board helper).
+
+Field lessons: [references/field-lessons.md](references/field-lessons.md)

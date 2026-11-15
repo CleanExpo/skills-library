@@ -4,28 +4,46 @@
   python3 pr_merge_ready.py --repo owner/repo --pr N [--head SHA] [--wait SECONDS]
 
 READY needs all of: PR open and not draft, head equals --head when given, every
-check run, commit status and workflow run on the head finished green, CodeRabbit finished
-reviewing the head when it reviews this PR, zero unresolved review threads, and
-GitHub's mergeStateStatus CLEAN. A repo that requires conversation resolution
-stays BLOCKED with every check green while one thread is open; this is the check
-that catches it.
+check run, commit status and workflow run on the head finished green, CodeRabbit's
+completed review of the exact head where the repository uses CodeRabbit, zero
+unresolved review threads, and GitHub's mergeStateStatus CLEAN. A repo that requires
+conversation resolution stays BLOCKED with every check green while one thread is
+open; this is the check that catches it.
 
---wait polls every 30s while something is still pending (checks running, review
-in progress, merge state UNKNOWN). A hard blocker (failed check, open thread,
-wrong head) stops at once. Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
+CodeRabbit (UNI-3419): it posts no status while it works. The head carries no
+`CodeRabbit` status until the review ends, then one: state success, description
+"Review completed". That status on the head is the only evidence accepted; a head
+without it is not reviewed yet. A repository uses CodeRabbit when CodeRabbit wrote on
+this pull request or on any of its RECENT most recent ones (it comments on each within
+seconds of opening, drafts included). Where it wrote on none of them, READY does not
+wait for it and the line says `coderabbit=not-detected`. A repository that removes
+CodeRabbit therefore stays NOT_READY until RECENT pull requests have opened without
+it; that is the intended direction of failure.
+
+--wait polls every 30s while something is still pending (checks running, CodeRabbit
+not finished on the head, merge state UNKNOWN). A hard blocker (failed check, open
+thread, wrong head) stops at once. When the window ends with something still pending
+the answer is NOT_READY and each missing thing is named.
+Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
 """
 import argparse
 import json
 import subprocess
 import sys
 import time
+from datetime import datetime
 
 GREEN = {"success", "skipped", "neutral"}
+RECENT = 20  # the repository's latest pull requests, read to tell "uses CodeRabbit" from "not installed"
 QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){
+pullRequests(last:%d,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number
+comments(first:20){nodes{author{login}}}}}
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
+comments(first:20){nodes{author{login}}}
+timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
 comments(first:1){nodes{author{login} body}}}}
-reviews(last:50){nodes{author{login}}}}}}"""
+reviews(last:50){nodes{author{login}}}}}}""" % RECENT
 
 
 class ReadError(Exception):
@@ -46,6 +64,8 @@ def fetch(repo, pr):
     p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
     if not p:
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
+    # No default: an answer without the recent pull requests cannot say "CodeRabbit is not used here".
+    p["recentPullRequests"] = data["data"]["repository"]["pullRequests"]["nodes"]
     return (p, *read_checks(repo, p["headRefOid"]))
 
 
@@ -128,6 +148,64 @@ def check_blockers(runs, statuses, workflow_runs):
     return hard, pending
 
 
+def by_coderabbit(node):
+    return "coderabbit" in (((node or {}).get("author") or {}).get("login") or "")
+
+
+def uses_coderabbit(p, statuses):
+    """True when CodeRabbit is at work in this repository: a CodeRabbit status on this head, a
+    CodeRabbit review or comment on this pull request, or a CodeRabbit comment on any of the
+    repository's most recent pull requests. The recent ones are what tells a pull request
+    CodeRabbit has not reached yet apart from a repository where it is not installed."""
+    if any(s["context"] == "CodeRabbit" for s in statuses):
+        return True
+    written = p["reviews"]["nodes"] + p["comments"]["nodes"]
+    for other in p["recentPullRequests"]:
+        written += other["comments"]["nodes"]
+    return any(by_coderabbit(n) for n in written)
+
+
+def stamp(text):
+    """A GitHub timestamp as a datetime. Any other shape raises ValueError: unreadable, not a guess."""
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+def coderabbit_blockers(p, statuses):
+    """Return (hard, pending) for CodeRabbit's review of this exact head.
+
+    The one rule for "CodeRabbit reviewed this head": a `CodeRabbit` status on it, state success,
+    description starting "Review completed". CodeRabbit "does not re-review already reviewed
+    commits" (its own words, skills-library #224), so that status counts whenever it was posted:
+    a pull request set to draft and marked ready again on the same head gets no second one.
+    Anything else is not a review:
+      - no CodeRabbit status on the head: not finished (or not started), pending;
+      - a success status that says something else ("Review skipped: draft pull request",
+        "Review rate limited") posted before the pull request was last marked ready: it describes
+        the draft, CodeRabbit has not answered for the ready pull request yet, pending;
+      - the same posted after that (or on a pull request that was never a draft): CodeRabbit's
+        answer is that it did not review, hard.
+    A pending or failed CodeRabbit status is reported by check_blockers like any other status."""
+    if not uses_coderabbit(p, statuses):
+        return [], []
+    hard, pending = [], []
+    sha = p["headRefOid"][:8]
+    mine = [s for s in statuses if s["context"] == "CodeRabbit"]
+    if not mine:
+        pending.append(f"CodeRabbit has not reviewed head {sha}: no CodeRabbit status on it yet "
+                       "(it posts \"Review completed\" when the review ends)")
+    readied = [n["createdAt"] for n in p["timelineItems"]["nodes"]]
+    for s in mine:
+        desc = s.get("description") or ""
+        if s["state"] != "success" or desc.startswith("Review completed"):
+            continue
+        if readied and stamp(s["updated_at"]) < stamp(readied[-1]):
+            pending.append(f"CodeRabbit has not reviewed head {sha} since the pull request was marked ready: "
+                           f"its status is from before that ({desc or 'no description'})")
+        else:
+            hard.append(f"CodeRabbit did not review head {sha}: {desc or 'no description'}")
+    return hard, pending
+
+
 def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     """Return (hard, pending): two lists of blocker strings. READY when both are empty.
     workflow_runs has no default: a caller that forgets it would skip the failed-workflow rule."""
@@ -142,16 +220,9 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     check_hard, check_pending = check_blockers(runs, statuses, workflow_runs)
     hard += check_hard
     pending += check_pending
-    rabbit_reviews = any("coderabbit" in ((n.get("author") or {}).get("login") or "")
-                         for n in p["reviews"]["nodes"])
-    rabbit_status = [s for s in statuses if s["context"] == "CodeRabbit"]
-    if rabbit_reviews and not rabbit_status:
-        pending.append(f"CodeRabbit has not started on head {sha[:8]}")
-    for s in rabbit_status:
-        # CodeRabbit posts state=success for "Review rate limited" and "Review skipped" too.
-        desc = s.get("description") or ""
-        if s["state"] == "success" and not desc.startswith("Review completed"):
-            hard.append(f"CodeRabbit did not review head {sha[:8]}: {desc or 'no description'}")
+    rabbit_hard, rabbit_pending = coderabbit_blockers(p, statuses)
+    hard += rabbit_hard
+    pending += rabbit_pending
     threads = p["reviewThreads"]
     if threads["pageInfo"]["hasNextPage"]:
         hard.append("more than 100 review threads; not all were read")
@@ -180,18 +251,21 @@ def main():
     while True:
         try:
             p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
-        except (ReadError, ValueError, KeyError, TypeError) as e:
-            # TypeError: an answer of the wrong shape (e.g. "repository": null) is unreadable, never a crash.
-            print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {e}")
+            hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
+            rabbit = ("reviewed" if uses_coderabbit(p, statuses)
+                      else f"not-detected(0 of {len(p['recentPullRequests'])} recent pull requests)")
+        except (ReadError, ValueError, KeyError, TypeError, AttributeError) as e:
+            # An answer of the wrong shape (e.g. "repository": null, a missing field, a timestamp that
+            # does not parse) is unreadable, never a crash and never a guess; judging it is inside the try.
+            print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {type(e).__name__}: {e}")
             return 2
-        hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
         if hard or not pending or time.time() >= deadline:
             break
         time.sleep(30)
     head = p["headRefOid"][:8]
     if not hard and not pending:
         print(f"PR_MERGE_READY {a.repo}#{a.pr} head={head} checks={len(runs)} statuses={len(statuses)} "
-              f"threads_open=0 mergeState={p['mergeStateStatus']}")
+              f"coderabbit={rabbit} threads_open=0 mergeState={p['mergeStateStatus']}")
         return 0
     print(f"PR_MERGE_NOT_READY {a.repo}#{a.pr} head={head} mergeState={p['mergeStateStatus']}")
     for b in hard + pending:

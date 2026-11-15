@@ -1332,6 +1332,15 @@ class ActiveConflict(Exception):
         self.heads = list(heads)
 
 
+def _is_link(path):
+    """A symlink (dangling or not) or a Windows junction. Either can point a work item
+    anywhere, so the resolver never follows one."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
+    return bool(isjunction and isjunction(path))
+
+
 def _supersedes_ids(contract):
     s = contract.get("supersedes")
     return [x for x in (s if isinstance(s, list) else [s]) if isinstance(x, str) and x]
@@ -1371,11 +1380,14 @@ def _active_work(root, ident):
     for name in names:
         wdir = os.path.join(work, name)
         cpath = os.path.join(wdir, "contract.json")
+        # Links first, before anything is skipped (review of f1e5903d, P1): a DANGLING
+        # link at work/<id> has no contract.json behind it, so an existence test skipped
+        # it and an older lock stayed authorised. Any link or junction is unreadable.
+        if _is_link(wdir) or _is_link(cpath):
+            unreadable.append("%s (symlink or junction)" % name)
+            continue
         if not os.path.lexists(cpath):
             continue  # an empty or stray entry claims no identity
-        if os.path.islink(wdir) or os.path.islink(cpath):
-            unreadable.append("%s (symlink)" % name)
-            continue
         contract = _read_json(cpath)
         if not isinstance(contract, dict):
             unreadable.append("%s (contract.json does not parse)" % name)

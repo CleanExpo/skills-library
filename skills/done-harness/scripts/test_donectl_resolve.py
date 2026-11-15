@@ -203,6 +203,36 @@ def test_a_contract_filed_under_another_work_id_fails_closed(repo):
     assert edit_decision(repo) == "DENY"
 
 
+def test_a_dangling_work_dir_symlink_fails_closed(repo):
+    # Review of f1e5903d, P1: a dangling link at work/<id> was skipped as "no contract",
+    # so the older lock beside it stayed LOCKED and the gate allowed edits.
+    locked()
+    os.symlink(os.path.join(repo, "..", "missing-newer-work"), work_dir(repo, "w_" + "de" * 6))
+    st = donectl.status()
+    assert st["contract_status"] == "CONFLICTED" and st["work_id"] is None, st
+    assert edit_decision(repo) == "DENY"
+
+
+def test_a_live_work_dir_symlink_fails_closed(repo):
+    wid = locked()
+    outside = os.path.join(repo, "..", "outside-work")
+    shutil.copytree(work_dir(repo, wid), outside)
+    os.symlink(outside, work_dir(repo, "w_" + "fa" * 6))
+    st = donectl.status()
+    assert st["contract_status"] == "CONFLICTED" and st["work_id"] is None, st
+    assert edit_decision(repo) == "DENY"
+
+
+def test_a_dangling_contract_json_symlink_fails_closed(repo):
+    locked()
+    os.makedirs(work_dir(repo, "w_" + "be" * 6))
+    os.symlink(os.path.join(repo, "..", "missing.json"),
+               os.path.join(work_dir(repo, "w_" + "be" * 6), "contract.json"))
+    st = donectl.status()
+    assert st["contract_status"] == "CONFLICTED" and st["work_id"] is None, st
+    assert edit_decision(repo) == "DENY"
+
+
 def test_a_work_dir_without_a_contract_claims_nothing(repo):
     wid = locked()
     os.makedirs(work_dir(repo, "w_" + "12" * 6))

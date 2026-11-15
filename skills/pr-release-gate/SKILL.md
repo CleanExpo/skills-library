@@ -189,11 +189,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Merge-ready rule (founder, 16/10/2026).** Never tell Phill "press Merge" until
    `python3 scripts/pr_merge_ready.py --repo <owner/repo> --pr <n> --head <sha> --wait 900`
-   prints `PR_MERGE_READY`. It waits for CodeRabbit to finish on the head, then requires zero
-   open review threads and `mergeStateStatus` CLEAN. DR-NRPG requires conversation
-   resolution, so one open CodeRabbit thread leaves a PR BLOCKED with every check green.
-   An open thread is work: fix it (new head, back through this gate) or reply with evidence
-   and resolve it, then run the check again.
+   prints `PR_MERGE_READY`. It needs CodeRabbit's "Review completed" status on that head
+   (it waits; none by the end is NOT_READY), zero open threads and `mergeStateStatus`
+   CLEAN. A repo CodeRabbit never writes on passes with `coderabbit=not-detected`
+   (rules: script docstring). An open thread is work: fix it (new head, back through
+   this gate) or reply with evidence and resolve it, then rerun.
 
 ## Before the first review: failure-path inventory
 

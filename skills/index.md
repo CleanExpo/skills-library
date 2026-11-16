@@ -38,6 +38,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "/unslop" / "doesn't sound like AI" / "make it sound human" / before sending any text a person reads (commit, PR body, doc, lesson, reply) | `unslop` |
 | "what do we know about" / "have we decided" · "search the web for" / "look up" / "who is" | `nexus-recall` · `nexus-search` |
 | "research" / "deep dive" / "competitive landscape" · iterative or watched topic: "/deep-loop" | `nexus-research` · `deep-loop` |
+| "/explore" / "scout this" / "research this cheaply" / long read-only sweep of code, files or the web where only the findings matter | `explore` (runs on the Haiku scout agent; codebase sweeps use the Haiku Explore agent) |
 | pasted URL / "read this page" / "scrape" · "enrich this list" / "build me a table of" | `nexus-extract` · `nexus-enrich` |
 | any scientific task or library (genomics, rdkit, scanpy, astropy, pymc, literature review) | `nexus-scientific` |
 | "make a video" / explainer / promo · styled brand reel · avatar / talking head | `video-director` · `brand-video` · `heygen-director` |

@@ -21,7 +21,9 @@ Subcommands:
   refresh       re-observe truth; mark HEAD-bound evidence stale when it moved
   revise <goal> supersede a locked contract with a new version; never edits it.
                 This is also how a SECOND work item starts on the same branch: the
-                earlier item and its evidence stay on disk under work/<id>
+                earlier item and its evidence stay on disk under work/<id>. When
+                status reads CONFLICTED (several unsuperseded contracts for this
+                identity), revise supersedes all of them with one new draft.
   criteria put --id ID --text TEXT --recipe CMD [--timeout S] [--replace]
                 append one criterion to the DRAFT contract (RA-8141). Not `add`:
                 "add " contains the gate's "dd " denylist entry, so the mutation
@@ -45,6 +47,10 @@ Subcommands:
 The operations above are what /done documents. identity, integrity,
 preflight and selftest are the internal measurements they are built on;
 doctor is the documented name for selftest.
+
+The active work item is read from the contracts, not from ACTIVE.json: the one
+work/<id>/contract.json whose identity_key is this branch/worktree and that no other
+contract of that identity supersedes (see _active_work). ACTIVE.json is a cache.
 """
 import hashlib
 import json
@@ -190,6 +196,22 @@ def _read_json(path):
         return None
 
 
+def _read_lock(wdir):
+    """(present, record) for a work item's lock.json. The ONE place that decides "locked".
+
+    A lock.json that exists but is not a non-empty JSON object (garbled, empty, {}, a
+    list, null) is still a lock: present=True, record=None. Callers branch on `present`. Each reader once made this call itself, and
+    review r2 found the corrupt-lock case fixed in one writer only while `start` superseded
+    the item and `lock` re-froze over it. Writers refuse on `present`; only status reads
+    `record`, and treats a missing record as unreadable, never as unlocked."""
+    path = os.path.join(wdir, "lock.json")
+    if not os.path.lexists(path):
+        return False, None
+    rec = _read_json(path)
+    # An empty object records nothing a lock must hold, so it is unreadable too (review r3).
+    return True, (rec if isinstance(rec, dict) and rec else None)
+
+
 def status(cwd=None):
     ident = identity(cwd)
     st = {
@@ -209,17 +231,20 @@ def status(cwd=None):
         st["reasons"].append("no .claude/done tree at the git root")
         return st
 
-    active = _read_json(os.path.join(root, "ACTIVE.json")) or {}
-    key = f"{ident.get('branch')}@{os.path.realpath(ident.get('git_dir') or '')}"
-    work_id = active.get("by_identity", {}).get(key)  # no `default`: see _active_work
+    try:
+        work_id = _active_work(root, ident)
+    except ActiveConflict as e:
+        st["contract_status"] = "CONFLICTED"
+        st["reasons"].append(str(e))
+        return st
     st["work_id"] = work_id
     if not work_id:
-        st["reasons"].append("no active work item mapped to this branch/worktree")
+        st["reasons"].append("no contract in .claude/done/work belongs to this branch/worktree")
         return st
 
     wdir = os.path.join(root, "work", work_id)
     contract = _read_json(os.path.join(wdir, "contract.json"))
-    lock = _read_json(os.path.join(wdir, "lock.json"))
+    lock_present, lock = _read_lock(wdir)
     wstate = _read_json(os.path.join(wdir, "state.json")) or {}
 
     if not contract:
@@ -229,6 +254,11 @@ def status(cwd=None):
     st["contract_status"] = "DRAFT"
     st["contract_digest"] = digest(contract)
 
+    if lock_present and lock is None:
+        st["reasons"].append("lock.json is present but unreadable (not a JSON object); it still "
+                             "counts as a lock, so start and lock refuse - use `revise` to open "
+                             "a new version")
+        return st
     if not lock:
         st["reasons"].append("contract exists but is not locked")
         return st
@@ -1311,31 +1341,148 @@ def _product_dirt(ident):
     return 1
 
 
+class ActiveConflict(Exception):
+    """This identity's active contract cannot be named with certainty. Fails closed.
+
+    `heads` lists the unsuperseded contracts when that is the cause, so `revise` can
+    supersede all of them; it is empty when a contract could not be read or a
+    supersede chain loops, which no automatic step may settle."""
+
+    def __init__(self, message, heads=()):
+        super().__init__(message)
+        self.heads = list(heads)
+
+
+def _is_link(path):
+    """A symlink (dangling or not) or a Windows junction. Either can point a work item
+    anywhere, so the resolver never follows one."""
+    if os.path.islink(path):
+        return True
+    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
+    return bool(isjunction and isjunction(path))
+
+
+def _supersedes_ids(contract):
+    s = contract.get("supersedes")
+    return [x for x in (s if isinstance(s, list) else [s]) if isinstance(x, str) and x]
+
+
 def _active_work(root, ident):
-    active = _read_json(os.path.join(root, "ACTIVE.json")) or {}
-    # No `default` fallback. It was a cross-identity authorisation bug: a contract
-    # locked on branch A resolved for branch B, whose bytes and digest matched, so
-    # B read as LOCKED and the gate opened for a branch that never agreed a finish
-    # line. A miss must be ABSENT, which fails closed.
-    return active.get("by_identity", {}).get(identity_key(ident))
+    """The active work id for this identity, read from the contracts themselves.
+
+    ACTIVE.json used to be the source of truth. Its keys are machine paths, so two open
+    branches of one repository always conflicted on it, and a lost file read as ABSENT
+    while a contract was still locked on disk (UNI-3416). Every contract records its
+    identity_key and the work id it supersedes, so the contracts say which is active:
+    the one contract whose identity_key is this identity's and that no other contract
+    of this identity supersedes.
+
+    None when no contract is this identity's: ABSENT, which fails closed. There is no
+    fallback to any other identity's contract. The old ACTIVE.json `default` was one:
+    a contract locked on branch A resolved for branch B, whose bytes and digest
+    matched, so B read as LOCKED and the gate opened for a branch that never agreed a
+    finish line. ACTIVE.json is now only a cache and is never read here.
+
+    Raises ActiveConflict when the answer is not certain: several unsuperseded
+    contracts, a supersede loop, or any contract.json that cannot be read or is filed
+    under another work id. An unreadable contract fails closed for every identity,
+    because it may be this identity's newest one, and resolving around it could pick
+    a lock it superseded."""
+    key = identity_key(ident)
+    work = os.path.join(root, "work")
+    try:
+        names = sorted(os.listdir(work))
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise ActiveConflict("cannot list %s (%s); refusing to guess the active contract"
+                             % (work, type(e).__name__))
+    claims, superseded, legacy_superseded, unreadable = [], set(), set(), []
+    for name in names:
+        wdir = os.path.join(work, name)
+        cpath = os.path.join(wdir, "contract.json")
+        # Links first, before anything is skipped (review of f1e5903d, P1): a DANGLING
+        # link at work/<id> has no contract.json behind it, so an existence test skipped
+        # it and an older lock stayed authorised. Any link or junction is unreadable.
+        if _is_link(wdir) or _is_link(cpath):
+            unreadable.append("%s (symlink or junction)" % name)
+            continue
+        if not os.path.lexists(cpath):
+            continue  # an empty or stray entry claims no identity
+        contract = _read_json(cpath)
+        if not isinstance(contract, dict):
+            unreadable.append("%s (contract.json does not parse)" % name)
+            continue
+        if not contract.get("identity_key"):
+            # A hand-written legacy contract names no identity, so it is never resolved.
+            # Its supersede links still count: one may have replaced a keyed contract,
+            # and ignoring the link would revive that older lock. Counting it can only
+            # hide a contract (ABSENT), never expose one.
+            legacy_superseded.update(_supersedes_ids(contract))
+            continue
+        if contract.get("identity_key") != key:
+            continue
+        if contract.get("work_id") != name:
+            unreadable.append("%s (its contract.json names work id %r)"
+                              % (name, contract.get("work_id")))
+            continue
+        claims.append(name)
+        superseded.update(_supersedes_ids(contract))
+    if unreadable:
+        raise ActiveConflict(
+            "cannot read every contract under .claude/done/work, so the active one is not "
+            "certain: %s - repair or remove it; nothing is resolved around it"
+            % ", ".join(unreadable))
+    if not claims:
+        return None
+    own_heads = [w for w in claims if w not in superseded]
+    heads = [w for w in own_heads if w not in legacy_superseded]
+    if len(heads) == 1:
+        return heads[0]
+    if not heads and own_heads:
+        return None  # a legacy contract replaced it: ABSENT, and a fresh `start` recovers
+    if not heads:
+        raise ActiveConflict(
+            "the contracts for %s supersede each other in a loop (%s); none is active"
+            % (key, ", ".join(claims)))
+    raise ActiveConflict(
+        "%d contracts for %s are each unsuperseded (%s); which finish line holds is "
+        "not certain - `revise \"<goal>\"` opens one new contract that supersedes them all"
+        % (len(heads), key, ", ".join(heads)), heads=heads)
+
+
+def _active_or_error(root, ident):
+    """(work_id or None, None) or (None, (error, rc)) for commands that act on it."""
+    try:
+        return _active_work(root, ident), None
+    except ActiveConflict as e:
+        return None, ({"error": str(e), "contract_status": "CONFLICTED"}, 1)
 
 
 def _work_dir(root, work_id):
     return os.path.join(root, "work", work_id)
 
 
-def _bind_active(root, ident, work_id):
+def _read_active_cache(root):
+    """ACTIVE.json as a dict, a fresh one when absent; refuses when it will not parse.
+
+    It is a cache now (estate-tidy/move_worktrees.py still reads its presence), but an
+    unparseable one is still never overwritten: rebuilding it blank once silently
+    deleted every other branch's and worktree's binding."""
     active_path = os.path.join(root, "ACTIVE.json")
     active = _read_json(active_path)
     if active is None:
         if os.path.exists(active_path):
-            # It exists and would not parse. Rebuilding it blank here silently
-            # deleted every other branch's and worktree's binding.
             raise SystemExit(json.dumps(
                 {"error": "ACTIVE.json exists but does not parse; refusing to "
                           "overwrite it and lose every binding it holds",
                  "path": active_path}, indent=2))
         active = {"schema": SCHEMA, "by_identity": {}}
+    return active
+
+
+def _bind_active(root, ident, work_id):
+    active = _read_active_cache(root)
     active.setdefault("by_identity", {})[identity_key(ident)] = work_id
     active.pop("default", None)
     _write_json(os.path.join(root, "ACTIVE.json"), active)
@@ -1349,9 +1496,13 @@ def _fresh_state():
 
 def _new_work(root, ident, goal, supersedes=None, version=1):
     key = identity_key(ident)
-    work_id = "w_" + digest({"goal": goal, "key": key, "at": utc(), "v": version})[:12]
+    _read_active_cache(root)  # refuse BEFORE writing a contract, never after
+    # The nonce: goal + key + a one-second clock made the same id for two starts in one
+    # second, and the second contract then superseded itself, a loop that reads CONFLICTED.
+    work_id = "w_" + digest({"goal": goal, "key": key, "at": utc(), "v": version,
+                             "n": os.urandom(8).hex()})[:12]
     wdir = _work_dir(root, work_id)
-    os.makedirs(wdir, exist_ok=True)
+    os.makedirs(wdir)
     contract = {
         "schema": SCHEMA, "work_id": work_id, "version": version,
         "supersedes": supersedes, "goal": goal.strip(), "created_at_utc": utc(),
@@ -1379,9 +1530,11 @@ def start(goal, cwd=None):
     if not goal or not goal.strip():
         return {"error": 'a goal is required: start "<what done means>"'}, 2
 
-    existing = _active_work(root, ident)
+    existing, err = _active_or_error(root, ident)
+    if err:
+        return err
     if existing:
-        if _read_json(os.path.join(_work_dir(root, existing), "lock.json")):
+        if _read_lock(_work_dir(root, existing))[0]:
             return {"error": "work item %s is already LOCKED for this identity; "
                              "use `revise` to supersede it - a locked contract is never edited"
                              % existing, "work_id": existing}, 1
@@ -1527,7 +1680,9 @@ def _lock(cwd=None):
     ident, root, err = _require_tree(cwd)
     if err:
         return err
-    work_id = _active_work(root, ident)
+    work_id, err = _active_or_error(root, ident)
+    if err:
+        return err
     if not work_id:
         return {"error": 'no active work item; run start "<goal>" first'}, 1
     wdir = _work_dir(root, work_id)
@@ -1535,8 +1690,12 @@ def _lock(cwd=None):
     if not contract:
         return {"error": "work item %s has no contract.json" % work_id}, 1
 
-    existing = _read_json(os.path.join(wdir, "lock.json"))
-    if existing:
+    present, existing = _read_lock(wdir)
+    if present:   # presence decides, never truthiness: an empty {} lock was overwritten (r3)
+        if existing is None:
+            return {"error": "lock.json for work item %s is present but unreadable; `lock` "
+                             "never overwrites a lock - use `revise` to open a new version"
+                             % work_id, "work_id": work_id}, 1
         if existing.get("contract_digest") == digest(contract):
             # Same contract bytes, but the verifier it runs may have moved since: saying
             # "nothing to do" here would bless the edit by omission.
@@ -1624,7 +1783,9 @@ def _draft_contract(cwd=None):
     ident, root, err = _require_tree(cwd)
     if err:
         return None, None, err
-    work_id = _active_work(root, ident)
+    work_id, err = _active_or_error(root, ident)
+    if err:
+        return None, None, err
     if not work_id:
         return None, None, ({"error": 'no active work item; run start "<goal>" first'}, 1)
     import re
@@ -1639,7 +1800,7 @@ def _draft_contract(cwd=None):
             or os.path.realpath(wdir) != expected):
         return None, None, ({"error": "work item %s resolves outside the done tree; refusing "
                                       "to write" % work_id}, 1)
-    if os.path.lexists(os.path.join(wdir, "lock.json")):   # present at all = locked (r2)
+    if _read_lock(wdir)[0]:   # present at all = locked (r2)
         return None, None, ({"error": "work item %s is LOCKED; a locked contract is never "
                                       "edited - use `revise` to open a new version" % work_id,
                              "work_id": work_id}, 1)
@@ -1859,7 +2020,7 @@ def _verify(cwd=None, only=None):
     moved = after.get("head") != head or _product_dirt(after) != 0
     # A recipe that rewrote a pinned file (its own script included) measured bytes the lock
     # never agreed. status() catches it on the next read; this catches it in THIS verdict.
-    lock_rec = _read_json(os.path.join(wdir, "lock.json")) or {}
+    lock_rec = _read_lock(wdir)[1] or {}
     pins_moved = bool(lock_rec.get("recipe_pins") is not None and
                       _pin_problem(lock_rec, recipe_pins(root, wdir, contract)))
     moved = moved or pins_moved
@@ -1922,7 +2083,9 @@ def refresh(cwd=None):
     ident, root, err = _require_tree(cwd)
     if err:
         return err
-    work_id = _active_work(root, ident)
+    work_id, err = _active_or_error(root, ident)
+    if err:
+        return err
     if not work_id:
         return {"error": "no active work item mapped to this branch/worktree"}, 1
     lock = _verify_lock(work_id)  # a refresh must not interleave with a verify (review r5)
@@ -1966,11 +2129,23 @@ def revise(goal, cwd=None):
         return err
     if not goal or not goal.strip():
         return {"error": 'a goal is required: revise "<what changed and what done now means>"'}, 2
-    prev = _active_work(root, ident)
+    try:
+        prev = _active_work(root, ident)
+        heads = [prev] if prev else []
+    except ActiveConflict as e:
+        if not e.heads:  # unreadable or looping: no automatic step may settle it
+            return {"error": str(e), "contract_status": "CONFLICTED"}, 1
+        # Several unsuperseded contracts: one new DRAFT supersedes them all. It opens
+        # nothing - it must still be authored and locked - so this cannot authorise.
+        heads = e.heads
+        prev = heads
     version = 1
-    if prev:
-        pc = _read_json(os.path.join(_work_dir(root, prev), "contract.json")) or {}
-        version = int(pc.get("version") or 1) + 1
+    for h in heads:
+        pc = _read_json(os.path.join(_work_dir(root, h), "contract.json")) or {}
+        try:
+            version = max(version, int(pc.get("version") or 1) + 1)
+        except (TypeError, ValueError):
+            version = max(version, 2)
     work_id, wdir, contract = _new_work(root, ident, goal, supersedes=prev, version=version)
     return {"schema": SCHEMA, "work_id": work_id, "contract_status": "DRAFT",
             "version": version, "supersedes": prev,
@@ -1989,7 +2164,9 @@ def note(text, cwd=None):
     ident, root, err = _require_tree(cwd)
     if err:
         return err
-    work_id = _active_work(root, ident)
+    work_id, err = _active_or_error(root, ident)
+    if err:
+        return err
     if not work_id:
         return {"error": "no active work item mapped to this branch/worktree"}, 1
     entry = {"at_utc": utc(), "head": ident.get("head"), "branch": ident.get("branch"),

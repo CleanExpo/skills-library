@@ -71,6 +71,29 @@ class RunState(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIn("a \\| b c", rows[0])
 
+    def test_ledger_row_keeps_four_columns_for_any_text(self) -> None:
+        # Review round 1 (84383b51): a backslash before a pipe cancelled the pipe's escape.
+        def delimiters(row: str) -> int:
+            count, i = 0, 0
+            while i < len(row):
+                if row[i] == "\\":
+                    i += 2
+                    continue
+                count += row[i] == "|"
+                i += 1
+            return count
+
+        for n, text in enumerate(["alpha\\|beta", "a\\\\|b", "end\\", "\\", "x|y\\|z\\\\"]):
+            uid = f"L{n}"
+            self.assertEqual(self.gh("ledger", uid, text, text).returncode, 0)
+            row = next(ln for ln in (self.dir / "ledger.md").read_text().splitlines() if ln.startswith(f"| {uid} |"))
+            self.assertEqual(delimiters(row), 5, f"{text!r} -> {row!r}")
+
+    def test_heartbeat_stays_one_line(self) -> None:
+        self.assertEqual(self.gh("phase", "build\nstatus=FINISHED").returncode, 0)
+        self.assertEqual(len((self.dir / "heartbeat.txt").read_text().splitlines()), 1)
+        self.assertEqual(self.gh("phase", " \n ").returncode, 2)
+
     def test_badges_must_climb_in_order(self) -> None:
         r = self.gh("unit", "U4", "tested=yes")
         self.assertEqual(r.returncode, 2)

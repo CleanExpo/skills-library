@@ -199,8 +199,8 @@ def _read_json(path):
 def _read_lock(wdir):
     """(present, record) for a work item's lock.json. The ONE place that decides "locked".
 
-    A lock.json that exists but is not a JSON object (garbled, empty, a list, null) is
-    still a lock: present=True, record=None. Each reader once made this call itself, and
+    A lock.json that exists but is not a non-empty JSON object (garbled, empty, {}, a
+    list, null) is still a lock: present=True, record=None. Callers branch on `present`. Each reader once made this call itself, and
     review r2 found the corrupt-lock case fixed in one writer only while `start` superseded
     the item and `lock` re-froze over it. Writers refuse on `present`; only status reads
     `record`, and treats a missing record as unreadable, never as unlocked."""
@@ -208,7 +208,8 @@ def _read_lock(wdir):
     if not os.path.lexists(path):
         return False, None
     rec = _read_json(path)
-    return True, (rec if isinstance(rec, dict) else None)
+    # An empty object records nothing a lock must hold, so it is unreadable too (review r3).
+    return True, (rec if isinstance(rec, dict) and rec else None)
 
 
 def status(cwd=None):
@@ -1690,11 +1691,11 @@ def _lock(cwd=None):
         return {"error": "work item %s has no contract.json" % work_id}, 1
 
     present, existing = _read_lock(wdir)
-    if present and existing is None:
-        return {"error": "lock.json for work item %s is present but unreadable; `lock` never "
-                         "overwrites a lock - use `revise` to open a new version" % work_id,
-                "work_id": work_id}, 1
-    if existing:
+    if present:   # presence decides, never truthiness: an empty {} lock was overwritten (r3)
+        if existing is None:
+            return {"error": "lock.json for work item %s is present but unreadable; `lock` "
+                             "never overwrites a lock - use `revise` to open a new version"
+                             % work_id, "work_id": work_id}, 1
         if existing.get("contract_digest") == digest(contract):
             # Same contract bytes, but the verifier it runs may have moved since: saying
             # "nothing to do" here would bless the edit by omission.

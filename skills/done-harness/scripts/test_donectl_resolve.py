@@ -345,7 +345,7 @@ def test_an_unparseable_active_json_is_never_overwritten(repo):
 
 # ------------------------------------------------------------------ an unreadable lock is still a lock
 
-BAD_LOCKS = ("{not json", "", "[]", "null")
+BAD_LOCKS = ("{not json", "", "[]", "null", "{}")  # "{}": review r3, lock rewrote it
 
 
 def damage_lock(repo, wid, text):

@@ -4,46 +4,49 @@
   python3 pr_merge_ready.py --repo owner/repo --pr N [--head SHA] [--wait SECONDS]
 
 READY needs all of: PR open and not draft, head equals --head when given, every
-check run, commit status and workflow run on the head finished green, CodeRabbit's
-completed review of the exact head where the repository uses CodeRabbit, zero
-unresolved review threads, and GitHub's mergeStateStatus CLEAN. A repo that requires
-conversation resolution stays BLOCKED with every check green while one thread is
-open; this is the check that catches it.
+check run, commit status and workflow run on the head finished green, the Codex
+release receipt on the exact head, zero unresolved review threads, and GitHub's
+mergeStateStatus CLEAN. A repo that requires conversation resolution stays BLOCKED
+with every check green while one thread is open; this is the check that catches it.
 
-CodeRabbit (UNI-3419): it posts no status while it works. The head carries no
-`CodeRabbit` status until the review ends, then one: state success, description
-"Review completed". That status on the head is the only evidence accepted; a head
-without it is not reviewed yet. A repository uses CodeRabbit when CodeRabbit wrote on
-this pull request or on any of its RECENT most recent ones (it comments on each within
-seconds of opening, drafts included). Where it wrote on none of them, READY does not
-wait for it and the line says `coderabbit=not-detected`. A repository that removes
-CodeRabbit therefore stays NOT_READY until RECENT pull requests have opened without
-it; that is the intended direction of failure.
+Codex, not CodeRabbit (founder, 16/11/2026: "USE CODEX, and stop using CODERABBIT").
+The review READY needs is Codex's SHA-bound review, attested on the head by the
+`nexus/release-receipt` status that `pr_release_gate.py publish` writes. The latest
+such status on the head counts only when it is state success, was created by the
+account the gate publishes as (receipt_autopublish.publisher_id), and its description
+is the gate's full shape (receipt_autopublish.RECEIPT_DESCRIPTION) naming codex:
+"PASS reviewer=codex review=<12 hex>". The shape and the publisher come from
+receipt_autopublish, the one owner of "is this a real receipt"; they are not copied
+here. The status list endpoint is read for this, because the combined-status answer
+does not say who created a status. No receipt on the head is pending (not published
+yet); a receipt from another creator, another reviewer or in any other shape is a
+hard blocker. A `CodeRabbit`
+status is ignored whatever it says ("Review rate limited", pending, failed), here and
+in ci_wait, which shares check_blockers. Open review threads still block, whoever
+wrote them: that is GitHub's conversation-resolution rule, not CodeRabbit's.
 
---wait polls every 30s while something is still pending (checks running, CodeRabbit
-not finished on the head, merge state UNKNOWN). A hard blocker (failed check, open
+--wait polls every 30s while something is still pending (checks running, receipt
+not published on the head, merge state UNKNOWN). A hard blocker (failed check, open
 thread, wrong head) stops at once. When the window ends with something still pending
 the answer is NOT_READY and each missing thing is named.
 Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+
+from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id
 
 GREEN = {"success", "skipped", "neutral"}
-RECENT = 20  # the repository's latest pull requests, read to tell "uses CodeRabbit" from "not installed"
+IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
+CODEX_REVIEWER = re.compile(r"PASS reviewer=codex .*")  # on top of RECEIPT_DESCRIPTION's full shape
 QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){
-pullRequests(last:%d,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number
-comments(first:20){nodes{author{login}}}}}
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
-comments(first:20){nodes{author{login}}}
-timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
-comments(first:1){nodes{author{login} body}}}}
-reviews(last:50){nodes{author{login}}}}}}""" % RECENT
+comments(first:1){nodes{author{login} body}}}}}}}"""
 
 
 class ReadError(Exception):
@@ -64,9 +67,14 @@ def fetch(repo, pr):
     p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
     if not p:
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
-    # No default: an answer without the recent pull requests cannot say "CodeRabbit is not used here".
-    p["recentPullRequests"] = data["data"]["repository"]["pullRequests"]["nodes"]
-    return (p, *read_checks(repo, p["headRefOid"]))
+    sha = p["headRefOid"]
+    # Newest first. The list (unlike the combined status) carries each status's creator.
+    listed = gh(["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100"])
+    if not isinstance(listed, list):
+        raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
+    p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
+    p["publisherId"] = publisher_id()
+    return (p, *read_checks(repo, sha))
 
 
 def read_checks(repo, sha, call=None):
@@ -141,6 +149,8 @@ def check_blockers(runs, statuses, workflow_runs):
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
             hard.append(f"check {r['conclusion']}: {r['name']}")
     for s in statuses:
+        if s["context"] in IGNORED_STATUSES:
+            continue
         if s["state"] == "pending":
             pending.append(f"status pending: {s['context']}")
         elif s["state"] != "success":
@@ -148,61 +158,41 @@ def check_blockers(runs, statuses, workflow_runs):
     return hard, pending
 
 
-def by_coderabbit(node):
-    return "coderabbit" in (((node or {}).get("author") or {}).get("login") or "")
+def codex_blockers(p, statuses):
+    """Return (hard, pending) for the Codex review of this exact head.
 
+    The one rule for "Codex reviewed this head": the LATEST `nexus/release-receipt` status in
+    p["receiptStatuses"] (the head's status list, newest first) is state success, was created
+    by p["publisherId"] (the account the gate publishes as), and its description fully matches
+    the gate's RECEIPT_DESCRIPTION with reviewer codex. Commit statuses are per SHA, so a receipt
+    on this head is a receipt for this head. No receipt yet is pending; a pending latest receipt
+    is pending; any other state, creator, reviewer or shape is hard.
 
-def uses_coderabbit(p, statuses):
-    """True when CodeRabbit is at work in this repository: a CodeRabbit status on this head, a
-    CodeRabbit review or comment on this pull request, or a CodeRabbit comment on any of the
-    repository's most recent pull requests. The recent ones are what tells a pull request
-    CodeRabbit has not reached yet apart from a repository where it is not installed."""
-    if any(s["context"] == "CodeRabbit" for s in statuses):
-        return True
-    written = p["reviews"]["nodes"] + p["comments"]["nodes"]
-    for other in p["recentPullRequests"]:
-        written += other["comments"]["nodes"]
-    return any(by_coderabbit(n) for n in written)
-
-
-def stamp(text):
-    """A GitHub timestamp as a datetime. Any other shape raises ValueError: unreadable, not a guess."""
-    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
-
-
-def coderabbit_blockers(p, statuses):
-    """Return (hard, pending) for CodeRabbit's review of this exact head.
-
-    The one rule for "CodeRabbit reviewed this head": a `CodeRabbit` status on it, state success,
-    description starting "Review completed". CodeRabbit "does not re-review already reviewed
-    commits" (its own words, skills-library #224), so that status counts whenever it was posted:
-    a pull request set to draft and marked ready again on the same head gets no second one.
-    Anything else is not a review:
-      - no CodeRabbit status on the head: not finished (or not started), pending;
-      - a success status that says something else ("Review skipped: draft pull request",
-        "Review rate limited") posted before the pull request was last marked ready: it describes
-        the draft, CodeRabbit has not answered for the ready pull request yet, pending;
-      - the same posted after that (or on a pull request that was never a draft): CodeRabbit's
-        answer is that it did not review, hard.
-    A pending or failed CodeRabbit status is reported by check_blockers like any other status."""
-    if not uses_coderabbit(p, statuses):
-        return [], []
+    This is the only judge of the receipt: evaluate() removes the receipt context from the
+    combined statuses before check_blockers sees them, and first requires the combined copy to
+    agree with the listed latest receipt (state and description), else pending."""
     hard, pending = [], []
     sha = p["headRefOid"][:8]
-    mine = [s for s in statuses if s["context"] == "CodeRabbit"]
-    if not mine:
-        pending.append(f"CodeRabbit has not reviewed head {sha}: no CodeRabbit status on it yet "
-                       "(it posts \"Review completed\" when the review ends)")
-    readied = [n["createdAt"] for n in p["timelineItems"]["nodes"]]
-    for s in mine:
-        desc = s.get("description") or ""
-        if s["state"] != "success" or desc.startswith("Review completed"):
-            continue
-        if readied and stamp(s["updated_at"]) < stamp(readied[-1]):
-            pending.append(f"CodeRabbit has not reviewed head {sha} since the pull request was marked ready: "
-                           f"its status is from before that ({desc or 'no description'})")
-        else:
-            hard.append(f"CodeRabbit did not review head {sha}: {desc or 'no description'}")
+    receipts = p["receiptStatuses"]
+    if not receipts:
+        pending.append(f"no Codex release receipt on head {sha} yet "
+                       f"(`pr_release_gate.py publish` writes the {RECEIPT_CONTEXT} status)")
+        return hard, pending
+    latest = receipts[0]
+    state = latest.get("state")
+    if state == "pending":
+        pending.append(f"release receipt on head {sha} is pending")
+        return hard, pending
+    if state != "success":
+        hard.append(f"release receipt on head {sha} is {state or 'in no known state'}")
+        return hard, pending
+    desc = str(latest.get("description") or "")
+    creator = latest.get("creator") or {}
+    if creator.get("id") != p["publisherId"]:
+        hard.append(f"release receipt on head {sha} was not created by the gate publisher "
+                    f"(created by {creator.get('login') or 'unknown'})")
+    if not (RECEIPT_DESCRIPTION.fullmatch(desc) and CODEX_REVIEWER.fullmatch(desc)):
+        hard.append(f"release receipt on head {sha} is not a Codex PASS: {desc or 'no description'}")
     return hard, pending
 
 
@@ -217,12 +207,22 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
         hard.append("PR is a draft")
     if want_head and sha != want_head:
         hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
-    check_hard, check_pending = check_blockers(runs, statuses, workflow_runs)
+    # The receipt is read twice from GitHub, at two moments: the status list (with creators,
+    # judged by codex_blockers) and the combined status. Any disagreement between the two, in
+    # either direction, means the receipt changed between the reads: pending, read again. Only
+    # two reads that agree are judged (Codex reviews of 47820c31 and 975364f3, kind K2).
+    in_combined = [(s.get("state"), s.get("description")) for s in statuses if s["context"] == RECEIPT_CONTEXT]
+    in_list = [(r.get("state"), r.get("description")) for r in p["receiptStatuses"][:1]]
+    if in_combined != in_list:
+        pending.append(f"release receipt on head {sha[:8]} changed between reads "
+                       f"(status list {in_list or 'none'}, combined {in_combined or 'none'}); reading again")
+    others = [s for s in statuses if s["context"] != RECEIPT_CONTEXT]
+    check_hard, check_pending = check_blockers(runs, others, workflow_runs)
     hard += check_hard
     pending += check_pending
-    rabbit_hard, rabbit_pending = coderabbit_blockers(p, statuses)
-    hard += rabbit_hard
-    pending += rabbit_pending
+    codex_hard, codex_pending = codex_blockers(p, statuses)
+    hard += codex_hard
+    pending += codex_pending
     threads = p["reviewThreads"]
     if threads["pageInfo"]["hasNextPage"]:
         hard.append("more than 100 review threads; not all were read")
@@ -252,11 +252,9 @@ def main():
         try:
             p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
             hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
-            rabbit = ("reviewed" if uses_coderabbit(p, statuses)
-                      else f"not-detected(0 of {len(p['recentPullRequests'])} recent pull requests)")
-        except (ReadError, ValueError, KeyError, TypeError, AttributeError) as e:
-            # An answer of the wrong shape (e.g. "repository": null, a missing field, a timestamp that
-            # does not parse) is unreadable, never a crash and never a guess; judging it is inside the try.
+        except (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as e:
+            # An answer of the wrong shape (e.g. "repository": null, a missing field) is unreadable,
+            # never a crash and never a guess; judging it is inside the try.
             print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {type(e).__name__}: {e}")
             return 2
         if hard or not pending or time.time() >= deadline:
@@ -265,7 +263,7 @@ def main():
     head = p["headRefOid"][:8]
     if not hard and not pending:
         print(f"PR_MERGE_READY {a.repo}#{a.pr} head={head} checks={len(runs)} statuses={len(statuses)} "
-              f"coderabbit={rabbit} threads_open=0 mergeState={p['mergeStateStatus']}")
+              f"review=codex threads_open=0 mergeState={p['mergeStateStatus']}")
         return 0
     print(f"PR_MERGE_NOT_READY {a.repo}#{a.pr} head={head} mergeState={p['mergeStateStatus']}")
     for b in hard + pending:

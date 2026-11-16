@@ -118,9 +118,15 @@ MIN_FREE_ENV = "PR_RELEASE_GATE_MIN_FREE_GB"
 DEFAULT_MIN_FREE_GB = 20.0
 GIT_PUSH = re.compile(r"\bgit\b(?:(?![;&|]).)*?\bpush\b")
 GIT_INVOCATION = re.compile(r"\bgit\b")
-GH_PR_ANY = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\b")
+# The `pr` noun as gh reads it. `\bpr\b` alone also matched the `pr` in a file name such as
+# `pr-checks.yml` or `pr.yml` (a hyphen or dot is a word boundary), so the hook refused
+# `gh workflow run pr-checks.yml` as an unknown `gh pr` action (RA-7894). A `pr` followed by
+# a hyphen, dot or slash (`pr-checks.yml`, `pr.yml`, `./pr/out`) is never the word gh
+# dispatches on. Every pattern below uses this one owner.
+PR_WORD = r"\bpr(?![\w./-])"
+GH_PR_ANY = re.compile(rf"\bgh\b(?:(?![;&|]).)*?{PR_WORD}")
 GH_PR_RELEASE = re.compile(
-    r"\bgh\b(?:(?![;&|]).)*?\bpr\b(?:(?![;&|]).)*?\b(?:create|ready|merge)\b"
+    rf"\bgh\b(?:(?![;&|]).)*?{PR_WORD}(?:(?![;&|]).)*?\b(?:create|ready|merge)\b"
 )
 NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "close", "reopen", "review", "edit", "lock", "unlock"}
 RELEASE_ACTIONS = {"create", "ready", "merge"}
@@ -271,7 +277,7 @@ RAW_SEGMENT_SPLIT = re.compile(r"(?:\|\||&&|[;&|\n\r])")
 GIT_OR_GH = re.compile(r"\b(?:git|gh)\b")
 # Release intent in raw text. Broader than GIT_PUSH on purpose: it fires on the
 # bare word, so a push buried in a long script still trips the multiline refusal.
-RELEASE_INTENT = re.compile(r"\bpush\b|\bgh\b(?:(?![;&|]).)*?\bpr\b")
+RELEASE_INTENT = re.compile(rf"\bpush\b|\bgh\b(?:(?![;&|]).)*?{PR_WORD}")
 # git flags that consume the following token, so the subcommand scan skips both.
 GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exec-path"}
 

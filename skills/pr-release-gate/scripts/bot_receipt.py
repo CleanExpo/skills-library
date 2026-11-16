@@ -299,7 +299,8 @@ Scope: full review
 Budget: ~30 tool calls.
 
 REPORT CONTRACT (non-negotiable field names):
-Write `reviewer-report.json` in your cwd EARLY, then revise it. Schema and exact field names are in
+Write `reviewer-report.json` in your cwd ONCE, when the review is finished, never a draft or
+progress copy: if the run stops early, a draft there is read as your verdict. Schema and exact field names are in
 ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md:
 - schema 2; verdict PASS|FAIL.
 - `blocking_findings` holds P0/P1 only. P2s are documented warnings with a ticket reference.

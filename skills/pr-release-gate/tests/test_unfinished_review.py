@@ -57,6 +57,19 @@ class UnfinishedChecklistTests(unittest.TestCase):
         self.assertEqual(set(runner.DESK_CHECKLIST_ITEMS), set(cases.DESK_ITEMS))
 
 
+class WriteOnceInstructionTests(unittest.TestCase):
+    """The template used to say "write reviewer-report.json EARLY, then revise", which is how
+    a run that stops mid-review leaves a draft verdict behind."""
+
+    def test_no_brief_asks_for_an_early_report(self):
+        for rel in ("references/reviewer-brief.md", "scripts/bot_receipt.py",
+                    "scripts/independent_review.py"):
+            with self.subTest(rel):
+                text = (ROOT / rel).read_text()
+                self.assertNotIn("EARLY, then revise", text)
+                self.assertIn("ONCE, when the review is finished", text)
+
+
 class StaleReportTests(unittest.TestCase):
     """A report already on disk when the run starts belongs to an earlier run."""
 

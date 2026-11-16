@@ -13,6 +13,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "spec" / "blueprint" / hand work between Grok, Claude Code and Codex | `multi-model-pipeline` |
 | "quality checks failed" / "PR is unstable" / "green locally red in CI" / before any RestoreAssist push | `ci-quality-parity` |
 | before any mutation-capable project work · before claiming done, fixed, deployed or complete · "donectl" / Done contract | `done-harness` |
+| "/gatehouse" / "run this under Gatehouse" / unattended, overnight or multi-session build or fix that needs a ledger, baton, receipts and one status page | `gatehouse` (under `done-harness` and `pr-release-gate`) |
 | "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
 | start of ANY task on Phill's machines · "claim before work" / hand off with a result and a lesson | `source-of-truth` |
 | tidy report shows LOST / STALLED · "why was this worktree / process / temp file removed" · the 2-hourly tidy schedule | `estate-tidy` |

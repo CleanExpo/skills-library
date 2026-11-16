@@ -55,9 +55,14 @@ records the run, Done decides completion.
 | `review_evidence_audit.py --repo <wt> --report <report.json> --base origin/main` | the review report covers every changed file, at this HEAD, by a different agent; exit 2 = HOLD |
 
 Use `--dir "$RUN"` or set `GATEHOUSE_DIR`. The state file refuses, on save and on
-load, any badge out of order (tested before local, and so on), a green unit
-without a proof path, and attempts over budget. Receipt rows in `results.jsonl` are
-`{"check", "exit_code", "sha", "dirty_files"}`, one JSON object per line, appended.
+load, any field of the wrong type, any badge out of order (tested before local, and
+so on), a green unit without a proof path, and attempts over budget. Attempts change
+only through `attempt`; the budget is fixed at 3 by `init`.
+
+Receipt rows in `results.jsonl` are one JSON object per line, appended, each with at
+least `check` (text), `exit_code` (integer), `sha` (40 lower-case hex) and
+`dirty_files` (integer); `command` and `time` may be added. One malformed row makes
+the whole file fail: corrupt proof is not proof.
 
 ## The rules (full text in templates/RUN-CONTRACT.md)
 

@@ -30,7 +30,7 @@ def audit(repo, report, base_ref):
         problems.append("Working tree is dirty; report cannot cover local changes.")
     if not changed:
         problems.append("No changed files between the selected base and HEAD.")
-    if report.get("schema") != 2:
+    if type(report.get("schema")) is not int or report.get("schema") != 2:  # 2.0 and True are not 2
         problems.append("Expected the existing schema-2 review report.")
     if report.get("head_sha") != head or report.get("base_sha") != base:
         problems.append("Report base/head does not match the selected repository state.")

@@ -164,15 +164,33 @@ class CodexNotCodeRabbit(unittest.TestCase):
         self.assertIn("not created by the gate publisher", hard[0])
 
     def test_failed_receipt_blocks(self):
-        r = receipt(state="failure")
-        hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
-        self.assertEqual(hard, ["status failure: nexus/release-receipt"])
+        for state in ("failure", "error", "weird", None):
+            r = receipt(state=state)
+            with self.subTest(state=state):
+                hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
+                self.assertEqual(len(hard), 1, hard)
+                self.assertIn(f"release receipt on head {SHA[:8]} is ", hard[0])
 
     def test_pending_receipt_is_pending(self):
         r = receipt(state="pending")
         hard, pending = run(pr_with([r]), statuses=[combined(r)], head=SHA)
         self.assertEqual(hard, [])
-        self.assertEqual(pending, ["status pending: nexus/release-receipt"])
+        self.assertEqual(pending, [f"release receipt on head {SHA[:8]} is pending"])
+
+    # Codex review of 47820c31: the list said a newer receipt was pending or failed while the combined
+    # answer still carried the older success, and READY came out. The receipt has one reader now.
+    def test_newer_non_success_receipt_wins_over_combined_success(self):
+        old_ok = receipt()
+        for state, kind in (("pending", "pending"), ("failure", "hard"), ("error", "hard")):
+            with self.subTest(state=state):
+                hard, pending = run(pr_with([receipt(state=state), old_ok]), statuses=[combined(old_ok)], head=SHA)
+                self.assertEqual(len(hard if kind == "hard" else pending), 1, (hard, pending))
+                self.assertEqual(len(pending if kind == "hard" else hard), 0, (hard, pending))
+
+    def test_combined_receipt_copy_is_never_judged(self):
+        # A failed receipt in the combined answer, a good latest one in the list: the list decides.
+        hard, pending = run(statuses=[combined(receipt(state="failure"))], head=SHA)
+        self.assertEqual((hard, pending), ([], []))
 
     def test_codex_receipt_on_clean_head_is_ready(self):
         self.assertEqual(run(head=SHA), ([], []))
@@ -198,10 +216,11 @@ class FakeGitHub:
     """Stands in for pr_merge_ready.gh. `polls` is one status list per poll, newest first, as the status
     list endpoint returns it; the combined endpoint gets the same statuses without their creator."""
 
-    def __init__(self, pr=None, polls=(OTHER_STATUSES,), status_count=None):
+    def __init__(self, pr=None, polls=(OTHER_STATUSES,), status_count=None, combined_polls=None):
         self.pr = {k: v for k, v in (PR if pr is None else pr).items()
                    if k not in ("receiptStatuses", "publisherId")}  # fetch() adds these itself
         self.polls, self.status_count, self.reads = list(polls), status_count, 0
+        self.combined_polls = combined_polls  # a combined answer that disagrees with the list
 
     def _current(self):
         return copy.deepcopy(self.polls[min(self.reads, len(self.polls)) - 1])
@@ -216,7 +235,9 @@ class FakeGitHub:
         if "/statuses?" in path:
             return self._current()
         if "/status?" in path:
-            statuses = [combined(s) for s in self._current()]
+            source = self._current() if self.combined_polls is None else copy.deepcopy(
+                self.combined_polls[min(self.reads, len(self.combined_polls)) - 1])
+            statuses = [combined(s) for s in source]
             count = len(statuses) if self.status_count is None else self.status_count
             return {"state": "success" if statuses else "pending", "total_count": count, "statuses": statuses}
         if "/actions/runs" in path:
@@ -278,6 +299,14 @@ class MainLoop(unittest.TestCase):
         code, out, _ = run_main(FakeGitHub(polls=[RECEIPTED + [rabbit]]))
         self.assertEqual(code, 0, out)
         self.assertIn("PR_MERGE_READY", out)
+
+    def test_divergent_reads_through_main_are_not_ready(self):
+        for state, code_want in (("pending", 1), ("failure", 1)):
+            with self.subTest(state=state):
+                listed = [receipt(state=state), receipt()] + OTHER_STATUSES
+                code, out, _ = run_main(FakeGitHub(polls=[listed], combined_polls=[RECEIPTED]))
+                self.assertEqual(code, code_want, out)
+                self.assertIn(f"release receipt on head {SHA[:8]} is {state}", out)
 
     def test_foreign_receipt_through_main_is_not_ready(self):
         code, out, _ = run_main(FakeGitHub(polls=[[receipt(creator=0)] + OTHER_STATUSES]))

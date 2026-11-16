@@ -165,9 +165,13 @@ def codex_blockers(p, statuses):
     p["receiptStatuses"] (the head's status list, newest first) is state success, was created
     by p["publisherId"] (the account the gate publishes as), and its description fully matches
     the gate's RECEIPT_DESCRIPTION with reviewer codex. Commit statuses are per SHA, so a receipt
-    on this head is a receipt for this head. No receipt yet is pending; any other creator,
-    reviewer or shape is hard. A pending or failed receipt is reported by check_blockers like
-    any other status (the combined status carries it too)."""
+    on this head is a receipt for this head. No receipt yet is pending; a pending latest receipt
+    is pending; any other state, creator, reviewer or shape is hard.
+
+    This is the ONLY reader of the receipt's state: evaluate() removes the receipt context from
+    the combined statuses before check_blockers sees them, because two reads of one status can
+    disagree (Codex review of 47820c31: a newer pending or failed receipt in the list with an
+    older success still in the combined answer read READY)."""
     hard, pending = [], []
     sha = p["headRefOid"][:8]
     receipts = p["receiptStatuses"]
@@ -176,7 +180,12 @@ def codex_blockers(p, statuses):
                        f"(`pr_release_gate.py publish` writes the {RECEIPT_CONTEXT} status)")
         return hard, pending
     latest = receipts[0]
-    if latest.get("state") != "success":
+    state = latest.get("state")
+    if state == "pending":
+        pending.append(f"release receipt on head {sha} is pending")
+        return hard, pending
+    if state != "success":
+        hard.append(f"release receipt on head {sha} is {state or 'in no known state'}")
         return hard, pending
     desc = str(latest.get("description") or "")
     creator = latest.get("creator") or {}
@@ -199,7 +208,10 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
         hard.append("PR is a draft")
     if want_head and sha != want_head:
         hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
-    check_hard, check_pending = check_blockers(runs, statuses, workflow_runs)
+    # The receipt has one reader, codex_blockers (status list, with creators); the combined
+    # answer's copy of it is never judged, so the two reads cannot disagree into READY.
+    others = [s for s in statuses if s["context"] != RECEIPT_CONTEXT]
+    check_hard, check_pending = check_blockers(runs, others, workflow_runs)
     hard += check_hard
     pending += check_pending
     codex_hard, codex_pending = codex_blockers(p, statuses)

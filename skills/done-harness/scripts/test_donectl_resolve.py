@@ -343,6 +343,54 @@ def test_an_unparseable_active_json_is_never_overwritten(repo):
     assert not os.listdir(os.path.join(done(repo), "work")), "start left a contract behind"
 
 
+# ------------------------------------------------------------------ an unreadable lock is still a lock
+
+BAD_LOCKS = ("{not json", "", "[]", "null")
+
+
+def damage_lock(repo, wid, text):
+    lp = os.path.join(work_dir(repo, wid), "lock.json")
+    open(lp, "w").write(text)
+    return lp
+
+
+def test_start_never_supersedes_an_item_whose_lock_is_unreadable(repo):
+    wid = locked()
+    for text in BAD_LOCKS:
+        damage_lock(repo, wid, text)
+        before = sorted(os.listdir(os.path.join(done(repo), "work")))
+        out, rc = donectl.start("another goal")
+        assert rc == 1 and out["work_id"] == wid and "LOCKED" in out["error"], (text, out)
+        assert sorted(os.listdir(os.path.join(done(repo), "work"))) == before, text
+
+
+def test_lock_never_overwrites_an_unreadable_lock(repo):
+    wid = locked()
+    for text in BAD_LOCKS:
+        lp = damage_lock(repo, wid, text)
+        out, rc = donectl.lock()
+        assert rc == 1 and "unreadable" in out["error"], (text, out)
+        assert open(lp).read() == text, text
+
+
+def test_status_names_an_unreadable_lock_and_denies_mutation(repo):
+    wid = locked()
+    for text in BAD_LOCKS:
+        damage_lock(repo, wid, text)
+        st = donectl.status()
+        assert st["contract_status"] == "DRAFT" and st["work_id"] == wid, (text, st)
+        assert any("lock.json" in r and "unreadable" in r for r in st["reasons"]), (text, st)
+        assert edit_decision(repo) != "ALLOW", text
+
+
+def test_revise_recovers_from_an_unreadable_lock(repo):
+    wid = locked()
+    damage_lock(repo, wid, "{not json")
+    out, rc = donectl.revise("a new finish line")
+    assert rc == 0 and out["supersedes"] == wid, out
+    assert donectl.status()["work_id"] == out["work_id"]
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     home, cwd, failed = os.environ.get("HOME"), os.getcwd(), 0

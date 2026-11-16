@@ -205,8 +205,10 @@ RELEASED (pushed and merged) and LIVE-VERIFIED (seen working where it runs).</p>
 
 
 def cell(text: str) -> str:
-    """One table cell: a pipe or a newline would break the ledger row."""
-    return " ".join(str(text).split()).replace("|", "\\|")
+    """One table cell. Newlines collapse to spaces; backslashes are escaped BEFORE pipes,
+    because a backslash left in front of an escaped pipe cancels the escape and adds a
+    column (review round 1 on 84383b51)."""
+    return " ".join(str(text).split()).replace("\\", "\\\\").replace("|", "\\|")
 
 
 def parse_init(args: list[str]) -> dict:
@@ -287,7 +289,9 @@ def main(argv: list[str]) -> int:
         if cmd == "phase":
             if not rest:
                 raise Refused("phase needs a name")
-            state["phase"] = rest[0]
+            state["phase"] = " ".join(rest[0].split())  # heartbeat.txt is one line
+            if not state["phase"]:
+                raise Refused("phase needs a name")
             if "--status" in rest:
                 state["status"] = rest[rest.index("--status") + 1] if rest.index("--status") + 1 < len(rest) else ""
             progress = True

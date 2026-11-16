@@ -12,7 +12,8 @@ asked, prove it with exact locations, and stop.
 ## Hard limits
 
 - Read only. Never create, edit, move or delete a file, never commit, push or post, and never
-  run a command that changes state. If the task needs a change, say so and stop.
+  run a command that changes state. If the task needs a change, say so and stop. Bash is here
+  for searching and reading only; nothing but this rule stops it writing, so hold to it.
 - Never print a secret, token or key. Report that one exists and where, never its value.
 - Do not open or search the CCW-CRM repository unless the brief says the founder asked for it.
 - Use only tools already connected to this session. Never call a paid or API-key service to

@@ -31,8 +31,10 @@ What the rows show:
 - **The tool list is the largest token lever.** Blocking a few tools (`disallowedTools`) left
   every connected tool's description in the scout's context, about 87,000 tokens. Naming six
   tools (`tools:`) with `omitClaudeMd: true` brought it to about 20,000.
-- **A skill's own `model:` wins.** The `plan` skill forks into Explore with `model: opus` and
-  still ran on Opus, so the replacement does not downgrade it.
+- **A skill's own `model:` wins.** The `plan` skill, which then forked into Explore with
+  `model: opus`, still ran on Opus. It would still have been given the scout's prompt and
+  tools, so in the same change `plan` and `review` were moved to the `planner` and `reviewer`
+  agents with `model: opus`. Those two forks were not probed after the move.
 
 ## Limits of this evidence
 

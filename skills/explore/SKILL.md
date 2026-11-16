@@ -82,9 +82,14 @@ not synced, and it would also move the planner, the reviewers and the bench off 
 
 - The scout has six tools: Read, Grep, Glob, Bash, WebFetch, WebSearch. It has no connected
   services (2nd Brain, Linear, Exa). Do those lookups on the lead, or name another agent.
+- Read-only is an instruction, not a sandbox: the scout has Bash, and a shell command can
+  write. Do not point a scout at a task where an accidental write would matter.
+- `plan` and `review` no longer fork into Explore. They fork into the `planner` and `reviewer`
+  agents on Opus, the model they ran on before this change.
 - The agent file's name must be exactly `Explore`. A lower-case `explore` does not replace
   the built-in (measured).
-- A skill that forks with `agent: Explore` and its own `model:` keeps that model; see
-  [`references/proof.md`](references/proof.md) for what was tested.
+- A skill that forks with `agent: Explore` and its own `model:` keeps that model but gets the
+  scout's prompt and six tools, so no skill that plans or judges may fork into Explore
+  (guarded by `tests/test_explore_agent.py`).
 - Global means merged to skills-library `main` and pulled on each machine. A session that
   was already running keeps the agent list it started with.

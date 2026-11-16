@@ -86,6 +86,22 @@ class ExploreAgent(unittest.TestCase):
         self.assertIn("agents/Explore.md", skill)
         self.assertIn("`explore`", (ROOT / "skills" / "index.md").read_text(encoding="utf-8"))
 
+    def test_no_skill_forks_into_the_scout(self):
+        """A fork into Explore gets the scout's prompt and tools; planning and review must not."""
+        offenders = []
+        for skill in sorted((ROOT / "skills").glob("*/SKILL.md")):
+            try:
+                fields = frontmatter(skill.read_text(encoding="utf-8"))
+            except ValueError:
+                continue
+            if fields.get("agent") == "Explore":
+                offenders.append(skill.parent.name)
+        self.assertEqual(offenders, [])
+        for name, agent in (("plan", "planner"), ("review", "reviewer")):
+            fields = frontmatter((ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8"))
+            self.assertEqual((fields.get("agent"), fields.get("model")), (agent, "opus"))
+            self.assertTrue((ROOT / "agents" / (agent + ".md")).is_file())
+
 
 if __name__ == "__main__":
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

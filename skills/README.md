@@ -135,6 +135,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [empire-status](empire-status/SKILL.md) — Instant empire status snapshot. Queries Pi-CEO, Supabase, Linear, and Hermes to produce a 30-second executive briefing…
 - [inbox-triage](inbox-triage/SKILL.md) — Morning Gmail triage: buckets last 24h into leads/urgent/warm/partners/meetings/noise, researches real leads to a GO/NO-GO + drafted reply, writes a one-glance brief to vault `Briefs/`. Draft-only — send stays founder-gated.
 - [ceo-board](ceo-board/SKILL.md) — Transform uncertainty into decisions through structured board deliberation.
+- [explore](explore/SKILL.md) — Route scouting, exploring and first-pass research to the Haiku-pinned Explore agent; the lead reopens what the scout cites.
 - [evidence-board](evidence-board/SKILL.md) — Answer a question or frame a decision with MULTIPLE evidence-backed viewpoints instead of a single verdict.
 - [pm-core](pm-core/SKILL.md) — PM-Core — the first autonomous execution agent.
 - [production-gate](production-gate/SKILL.md) — Executes the production merge after Phill's explicit approval.

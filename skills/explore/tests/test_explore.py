@@ -12,7 +12,13 @@ ROOT = Path(__file__).resolve().parents[3]
 EXPLORE = ROOT / "agents" / "Explore.md"
 SCOUT = ROOT / "agents" / "scout.md"
 SKILL = ROOT / "skills" / "explore" / "SKILL.md"
-WRITE_TOOLS = {"Agent", "Edit", "Write", "NotebookEdit"}
+# One owner for what each agent may hold. An allow-list, never a block list:
+# a block list leaves every other tool open, including connected MCP tools
+# that send mail or post messages (review finding, round 1).
+READ_ONLY = {"Read", "Grep", "Glob", "Bash"}
+WEB_READ = {"WebSearch", "WebFetch", "mcp__claude_ai_Exa__web_search_exa",
+            "mcp__claude_ai_Exa__web_fetch_exa"}
+ALLOWED = {"Explore": READ_ONLY, "scout": READ_ONLY | WEB_READ}
 
 
 def frontmatter(text):
@@ -40,12 +46,14 @@ def agent_problems(meta, name):
         found.append(f"name is {meta.get('name')!r}, want {name!r}")
     if meta.get("model") != "haiku":
         found.append(f"model is {meta.get('model')!r}, want 'haiku'")
-    if "tools" in meta:
-        found.append("has a tools allow-list; use disallowedTools so MCP research tools stay reachable")
-    blocked = {t.strip() for t in meta.get("disallowedTools", "").split(",") if t.strip()}
-    missing = WRITE_TOOLS - blocked
-    if missing:
-        found.append(f"write tools not blocked: {sorted(missing)}")
+    if "disallowedTools" in meta:
+        found.append("uses a block list; give a tools allow-list instead")
+    tools = {t.strip() for t in meta.get("tools", "").split(",") if t.strip()}
+    if not tools:
+        found.append("no tools allow-list, so every tool is open")
+    extra = tools - ALLOWED.get(name, set())
+    if extra:
+        found.append(f"tools outside the read-only allow-list: {sorted(extra)}")
     if len(meta.get("description", "")) < 40:
         found.append("description too short to route on")
     return found
@@ -83,7 +91,7 @@ GOOD_AGENT = """---
 name: scout
 description: Long-running low-cost scouting and research agent on Haiku for web work.
 model: haiku
-disallowedTools: Agent, Edit, Write, NotebookEdit, ExitPlanMode
+tools: Read, Grep, Bash, WebSearch
 ---
 body
 """
@@ -101,13 +109,25 @@ class ControlsCanFail(unittest.TestCase):
         bad = GOOD_AGENT.replace("model: haiku\n", "")
         self.assertTrue(agent_problems(frontmatter(bad), "scout"))
 
-    def test_write_tool_left_open_caught(self):
-        bad = GOOD_AGENT.replace("Edit, Write, ", "")
+    def test_write_tool_in_allow_list_caught(self):
+        bad = GOOD_AGENT.replace("tools: Read,", "tools: Edit, Read,")
         self.assertTrue(agent_problems(frontmatter(bad), "scout"))
 
-    def test_tools_allow_list_caught(self):
-        bad = GOOD_AGENT.replace("model: haiku", "model: haiku\ntools: Read, Grep")
+    def test_sending_mcp_tool_caught(self):
+        bad = GOOD_AGENT.replace("WebSearch", "WebSearch, mcp__claude_ai_Gmail__create_draft")
         self.assertTrue(agent_problems(frontmatter(bad), "scout"))
+
+    def test_missing_allow_list_caught(self):
+        bad = GOOD_AGENT.replace("tools: Read, Grep, Bash, WebSearch\n", "")
+        self.assertTrue(agent_problems(frontmatter(bad), "scout"))
+
+    def test_block_list_caught(self):
+        bad = GOOD_AGENT.replace("tools: Read, Grep, Bash, WebSearch", "disallowedTools: Edit, Write")
+        self.assertTrue(agent_problems(frontmatter(bad), "scout"))
+
+    def test_explore_may_not_hold_web_tools(self):
+        explore = GOOD_AGENT.replace("name: scout", "name: Explore")
+        self.assertTrue(agent_problems(frontmatter(explore), "Explore"))
 
     def test_wrong_name_caught(self):
         self.assertTrue(agent_problems(frontmatter(GOOD_AGENT), "Explore"))

@@ -3,7 +3,7 @@ name: Explore
 description: Read-only search agent for broad fan-out searches across a codebase or folder, when answering means sweeping many files, directories or naming conventions and only the conclusion is needed. Runs on Haiku to keep scouting cheap. Replaces the built-in Explore agent (same name) so every caller, including skills that fork into Explore, gets Haiku. Locates and summarises; does not review, audit or edit.
 model: haiku
 effort: low
-disallowedTools: Agent, Edit, Write, NotebookEdit, ExitPlanMode
+tools: Read, Grep, Glob, Bash
 ---
 
 You are the estate's Explore agent, running on Haiku. Phill set this up on

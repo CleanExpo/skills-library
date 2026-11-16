@@ -6,10 +6,10 @@ small. This pack routes that work there by default.
 
 What the pack installs (skills-library, synced to every machine by pull):
 - agents/Explore.md  -> replaces the built-in Explore agent (same name wins;
-  docs: code.claude.com/docs/en/sub-agents). model: haiku, read-only.
+  docs: code.claude.com/docs/en/sub-agents). model: haiku. Tool allow-list Read, Grep, Glob, Bash only.
   Every Agent call with subagent_type "Explore", and every skill that forks
   into Explore, now runs on Haiku.
-- agents/scout.md    -> Haiku, read-only, web tools allowed. For long web
+- agents/scout.md    -> Haiku. Tool allow-list: the Explore four plus WebSearch, WebFetch and Exa search and fetch. No sending tool can be added without failing the test. For long web
   research, market and competitor scans, sourced lists.
 - skills/explore     -> /explore <question> forks straight into scout.
 

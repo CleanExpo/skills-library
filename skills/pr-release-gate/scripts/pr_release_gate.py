@@ -97,6 +97,29 @@ REVIEW_CHECKLIST = {
 }
 CHECKLIST_VERDICTS = {"PASS", "N/A"}
 
+# Lessons K-E (17/11/2026): a Codex run that died mid-review left a draft reading verdict
+# PASS with every item N/A ("Review in progress"), and this gate would have signed it. These
+# five items need only the diff, so a finished review answers them. In 271 finished PASS
+# reports surveyed that day, none answered the coverage ledger N/A and none answered more than
+# one of the other four N/A; the two dead-run drafts on disk answered all five N/A.
+# independent_review.DESK_CHECKLIST_ITEMS mirrors this; tests/unfinished_cases.py runs one
+# case table against both.
+DESK_CHECKLIST_ITEMS = ("coverage-ledger", "plan-conformance", "weakened-checks",
+                        "blast-radius", "outbound-actions")
+
+
+def unfinished_checklist_problem(verdicts: dict[str, str]) -> str | None:
+    """Why a PASS checklist reads as a review that did not finish, or None."""
+    if verdicts.get("coverage-ledger") == "N/A":
+        return ("checklist item 'coverage-ledger' is N/A on a PASS: the review did not finish. "
+                "The ledger needs only the diff, so a finished review always answers it.")
+    skipped = sorted(i for i in DESK_CHECKLIST_ITEMS if verdicts.get(i) == "N/A")
+    if len(skipped) > 1:
+        return (f"checklist items {skipped} are N/A on a PASS: the review did not finish. "
+                "They need only the diff; a finished review leaves at most one of them N/A, "
+                "with a specific reason.")
+    return None
+
 # RA-7876: a mutation-control PASS used to be discharged by any prose. It now carries one
 # record per mutant, so "planted, failed under it, passed once restored" is a set of fields
 # a validator can refuse rather than a sentence it cannot. The record is still self-reported;
@@ -1672,6 +1695,12 @@ def check_review_checklist(review: dict) -> None:
         if verdict == "N/A" and not str(entry.get("reason", "")).strip():
             raise ValueError(
                 f"checklist item {item_id!r} is N/A without a reason")
+
+    if review.get("verdict") == "PASS":
+        problem = unfinished_checklist_problem(
+            {i: str(e.get("verdict", "")).strip() for i, e in seen.items()})
+        if problem:
+            raise ValueError(problem)
 
     mutation = seen["mutation-control"]
     if str(mutation.get("verdict", "")).strip() == "PASS":

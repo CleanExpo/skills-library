@@ -22,6 +22,7 @@ Stdlib only.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -166,17 +167,45 @@ def failure_report(output: str) -> list[str]:
     return report
 
 
-def run_suite(rel: str) -> tuple[bool, float, str]:
+# Where a suite's temp folder comes from. THE FAULT: six suites paste temp paths into
+# shell command strings unquoted, and their cases add spaces on purpose where spaces are
+# the subject. A caller TMPDIR with a space (the Mac Mini keeps TMPDIR on "/Volumes/Mini
+# Mini 2T Storage") changed what every such command meant, and 6 of 131 suites failed
+# for reasons that had nothing to do with the code under test. So the runner, not the
+# caller's environment, decides: each suite gets a fresh folder on a whitespace-free path,
+# removed after a pass and kept after a failure so its leftovers can be read.
+TMP_FALLBACKS = ("/tmp", "/var/tmp")
+KEPT_TEMP: dict[str, str] = {}  # suite -> the temp folder kept because it failed
+
+
+def suite_temp_base() -> str:
+    """The caller's temp folder if its path has no whitespace, else the first usable
+    fallback. No usable folder raises: a silent fallback to a spaced path is the fault."""
+    for cand in (tempfile.gettempdir(), *TMP_FALLBACKS):
+        if (cand and not any(ch.isspace() for ch in cand) and os.path.isdir(cand)
+                and os.access(cand, os.W_OK)):
+            return cand
+    raise RuntimeError("no whitespace-free temp folder: TMPDIR is %r and none of %s is "
+                       "usable" % (tempfile.gettempdir(), ", ".join(TMP_FALLBACKS)))
+
+
+def run_suite(rel: str, base: str | None = None) -> tuple[bool, float, str]:
     start = time.monotonic()
+    tmp = tempfile.mkdtemp(prefix="estate-suite-", dir=base or suite_temp_base())
+    env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     try:
         r = subprocess.run([sys.executable, rel], cwd=str(ROOT), capture_output=True,
-                           text=True, timeout=TIMEOUT)
+                           text=True, timeout=TIMEOUT, env=env)
         ok, output = r.returncode == 0, (r.stdout + r.stderr)
     except subprocess.TimeoutExpired as e:
         # Keep what the suite printed before it hung. That is the only clue to where.
         partial = (_text(e.stdout) + _text(e.stderr)).rstrip("\n")
         ok = False
         output = (partial + "\n" if partial else "") + f"TIMED OUT after {TIMEOUT}s"
+    if ok:
+        shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        KEPT_TEMP[rel] = tmp  # printed by main beside the report, never mixed into output
     if os.environ.get("ESTATE_TEST_LOG_DIR"):
         log = Path(os.environ["ESTATE_TEST_LOG_DIR"]) / (rel + ".log")
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -254,13 +283,23 @@ def main(argv: list[str]) -> int:
               "wrong, and a build that runs nothing must never report green.")
         return 1
 
+    try:
+        base = suite_temp_base()
+    except RuntimeError as e:
+        print(f"\nCANNOT RUN: {e}")
+        return 1
+    if base != tempfile.gettempdir():
+        print(f"TMPDIR {tempfile.gettempdir()!r} contains whitespace; suites use {base}")
+
     failures = []
     for f in to_run:
-        ok, secs, output = run_suite(f)
+        ok, secs, output = run_suite(f, base)
         print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
         if not ok:
             failures.append(f)
             print("\n".join("      " + ln for ln in failure_report(output)))
+            if f in KEPT_TEMP:
+                print(f"  temp folder kept for inspection: {KEPT_TEMP[f]}")
 
     print(f"\n{len(to_run) - len(failures)}/{len(to_run)} suites passed"
           + (f"; {len(skipped)} declared skipped (NOT passes — see the manifest for why)"

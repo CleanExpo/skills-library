@@ -168,10 +168,9 @@ def codex_blockers(p, statuses):
     on this head is a receipt for this head. No receipt yet is pending; a pending latest receipt
     is pending; any other state, creator, reviewer or shape is hard.
 
-    This is the ONLY reader of the receipt's state: evaluate() removes the receipt context from
-    the combined statuses before check_blockers sees them, because two reads of one status can
-    disagree (Codex review of 47820c31: a newer pending or failed receipt in the list with an
-    older success still in the combined answer read READY)."""
+    This is the only judge of the receipt: evaluate() removes the receipt context from the
+    combined statuses before check_blockers sees them, and first requires the combined copy to
+    agree with the listed latest receipt (state and description), else pending."""
     hard, pending = [], []
     sha = p["headRefOid"][:8]
     receipts = p["receiptStatuses"]
@@ -208,8 +207,15 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
         hard.append("PR is a draft")
     if want_head and sha != want_head:
         hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
-    # The receipt has one reader, codex_blockers (status list, with creators); the combined
-    # answer's copy of it is never judged, so the two reads cannot disagree into READY.
+    # The receipt is read twice from GitHub, at two moments: the status list (with creators,
+    # judged by codex_blockers) and the combined status. Any disagreement between the two, in
+    # either direction, means the receipt changed between the reads: pending, read again. Only
+    # two reads that agree are judged (Codex reviews of 47820c31 and 975364f3, kind K2).
+    in_combined = [(s.get("state"), s.get("description")) for s in statuses if s["context"] == RECEIPT_CONTEXT]
+    in_list = [(r.get("state"), r.get("description")) for r in p["receiptStatuses"][:1]]
+    if in_combined != in_list:
+        pending.append(f"release receipt on head {sha[:8]} changed between reads "
+                       f"(status list {in_list or 'none'}, combined {in_combined or 'none'}); reading again")
     others = [s for s in statuses if s["context"] != RECEIPT_CONTEXT]
     check_hard, check_pending = check_blockers(runs, others, workflow_runs)
     hard += check_hard

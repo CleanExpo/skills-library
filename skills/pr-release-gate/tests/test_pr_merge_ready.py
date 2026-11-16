@@ -181,16 +181,31 @@ class CodexNotCodeRabbit(unittest.TestCase):
     # answer still carried the older success, and READY came out. The receipt has one reader now.
     def test_newer_non_success_receipt_wins_over_combined_success(self):
         old_ok = receipt()
-        for state, kind in (("pending", "pending"), ("failure", "hard"), ("error", "hard")):
+        for state in ("pending", "failure", "error"):
             with self.subTest(state=state):
                 hard, pending = run(pr_with([receipt(state=state), old_ok]), statuses=[combined(old_ok)], head=SHA)
-                self.assertEqual(len(hard if kind == "hard" else pending), 1, (hard, pending))
-                self.assertEqual(len(pending if kind == "hard" else hard), 0, (hard, pending))
+                self.assertNotEqual((hard, pending), ([], []))
+                self.assertTrue(any("changed between reads" in b for b in pending), pending)
 
-    def test_combined_receipt_copy_is_never_judged(self):
-        # A failed receipt in the combined answer, a good latest one in the list: the list decides.
-        hard, pending = run(statuses=[combined(receipt(state="failure"))], head=SHA)
-        self.assertEqual((hard, pending), ([], []))
+    # Codex review of 975364f3 (kind K2 again): the list said success, the LATER combined read said
+    # failed, and READY came out. Two reads that disagree, either way round, are never judged.
+    def test_reads_that_disagree_either_way_are_never_ready(self):
+        ok = receipt()
+        cases = {
+            "list ok, combined failed": ([ok], [combined(receipt(state="failure"))]),
+            "list ok, combined pending": ([ok], [combined(receipt(state="pending"))]),
+            "list ok, combined other text": ([ok], [combined(receipt("PASS reviewer=codex review=ffffffffffff"))]),
+            "list ok, combined none": ([ok], []),
+            "list none, combined ok": ([], [combined(ok)]),
+        }
+        for name, (listed, comb) in cases.items():
+            with self.subTest(name):
+                hard, pending = run(pr_with(listed), statuses=comb, head=SHA)
+                self.assertNotEqual((hard, pending), ([], []))
+                self.assertTrue(any("changed between reads" in b for b in pending), (hard, pending))
+
+    def test_reads_that_agree_are_judged(self):
+        self.assertEqual(run(head=SHA), ([], []))
 
     def test_codex_receipt_on_clean_head_is_ready(self):
         self.assertEqual(run(head=SHA), ([], []))
@@ -307,6 +322,21 @@ class MainLoop(unittest.TestCase):
                 code, out, _ = run_main(FakeGitHub(polls=[listed], combined_polls=[RECEIPTED]))
                 self.assertEqual(code, code_want, out)
                 self.assertIn(f"release receipt on head {SHA[:8]} is {state}", out)
+
+    def test_later_combined_failure_through_main_is_not_ready(self):
+        # The reproduction from the 975364f3 review: list read first says success, combined read
+        # second says failure (published in between).
+        failed_later = [receipt(state="failure")] + OTHER_STATUSES
+        code, out, _ = run_main(FakeGitHub(polls=[RECEIPTED], combined_polls=[failed_later]))
+        self.assertEqual(code, 1, out)
+        self.assertIn("changed between reads", out)
+
+    def test_wait_reads_again_until_the_reads_agree(self):
+        failed_later = [receipt(state="failure")] + OTHER_STATUSES
+        github = FakeGitHub(polls=[RECEIPTED], combined_polls=[failed_later, RECEIPTED])
+        code, out, clock = run_main(github, wait=900)
+        self.assertEqual((code, clock.sleeps), (0, [30]), out)
+        self.assertIn("PR_MERGE_READY", out)
 
     def test_foreign_receipt_through_main_is_not_ready(self):
         code, out, _ = run_main(FakeGitHub(polls=[[receipt(creator=0)] + OTHER_STATUSES]))

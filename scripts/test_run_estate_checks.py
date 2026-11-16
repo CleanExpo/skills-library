@@ -31,7 +31,10 @@ OK_60 = 'for i in range(60): print("OK   | check %03d" % i)\n'
 EARLY_FAIL = 'print("FAIL | early check broke")\n' + OK_60 + "raise SystemExit(1)\n"
 
 
-def run_fake(tmp, suite_source, timeout_s=None, log_dir=None):
+FALLBACK_LINE = '\nTMP_FALLBACKS = ("/tmp", "/var/tmp")\n'
+
+
+def run_fake(tmp, suite_source, timeout_s=None, log_dir=None, caller_tmp=None, fallbacks=None):
     """Run a copy of the runner over one fake suite. -> (exit code, output, body lines).
 
     Body lines are the fake suite's lines as the runner printed them, indent removed.
@@ -45,6 +48,9 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None):
         # looks for has moved, say so instead of silently testing a 900 second timeout.
         assert source.count(TIMEOUT_LINE) == 1, "the runner's TIMEOUT line changed; update this test"
         source = source.replace(TIMEOUT_LINE, "\nTIMEOUT = %d\n" % timeout_s)
+    if fallbacks is not None:
+        assert source.count(FALLBACK_LINE) == 1, "the runner's TMP_FALLBACKS line changed; update this test"
+        source = source.replace(FALLBACK_LINE, "\nTMP_FALLBACKS = %r\n" % (tuple(fallbacks),))
     with open(os.path.join(repo, "scripts", "run-estate-checks.py"), "w", encoding="utf-8") as fh:
         fh.write(source)
     with open(os.path.join(repo, "scripts", "test-manifest.txt"), "w", encoding="utf-8") as fh:
@@ -61,6 +67,11 @@ def run_fake(tmp, suite_source, timeout_s=None, log_dir=None):
     env.pop("ESTATE_TEST_LOG_DIR", None)  # a fake suite must not write into CI's log folder
     if log_dir is not None:
         env["ESTATE_TEST_LOG_DIR"] = log_dir
+    # Always a caller temp folder inside `tmp`, so the folders the runner keeps for failing
+    # fake suites are deleted with `tmp` instead of piling up in the real temp folder.
+    caller_tmp = caller_tmp or os.path.join(tmp, "caller_tmp")
+    os.makedirs(caller_tmp, exist_ok=True)
+    env.update(TMPDIR=caller_tmp, TMP=caller_tmp, TEMP=caller_tmp)
     r = subprocess.run([sys.executable, os.path.join(repo, "scripts", "run-estate-checks.py")],
                        capture_output=True, text=True, timeout=180, env=env)
     out = r.stdout + r.stderr
@@ -234,7 +245,80 @@ def test_timeout_with_no_output_says_only_that(tmp):
     assert body == ["TIMED OUT after 4s"], out
 
 
+# ---------------------------------------------------------------- the suite's temp folder
+
+def probe(record):
+    """A fake suite that appends the temp folder it sees to `record`, then checks it is a
+    fresh, empty folder and leaves a file in it."""
+    return ("import os, tempfile\n"
+            "t = tempfile.gettempdir()\n"
+            "open(%r, 'a').write(t + '\\n')\n"
+            "assert os.path.isdir(t) and not os.listdir(t), t\n"
+            "open(os.path.join(t, 'leftover'), 'w').write('x')\n" % record)
+
+
+def seen(record):
+    with open(record) as fh:
+        return fh.read().splitlines()
+
+
+def test_a_suite_never_sees_whitespace_in_its_temp_folder(tmp):
+    """The caller's TMPDIR has spaces; the suite's temp folder must not."""
+    record = os.path.join(tmp, "seen.txt")
+    code, out, _ = run_fake(tmp, probe(record), caller_tmp=os.path.join(tmp, "caller tmp", "x y"))
+    assert code == 0, out
+    (t,) = seen(record)
+    assert not any(c.isspace() for c in t), t
+    assert "contains whitespace; suites use" in out, out
+
+
+def test_an_ordinary_caller_tmpdir_is_kept_as_the_base(tmp):
+    record = os.path.join(tmp, "seen.txt")
+    caller = os.path.join(tmp, "caller_tmp")
+    code, out, _ = run_fake(tmp, probe(record), caller_tmp=caller)
+    assert code == 0, out
+    (t,) = seen(record)
+    assert os.path.dirname(os.path.realpath(t)) == os.path.realpath(caller), (t, caller)
+    assert "contains whitespace" not in out, out
+
+
+def test_a_passing_suite_gets_a_fresh_folder_that_is_removed(tmp):
+    record = os.path.join(tmp, "seen.txt")
+    caller = os.path.join(tmp, "caller_tmp")
+    for run in ("run_a", "run_b"):
+        code, out, _ = run_fake(os.path.join(tmp, run), probe(record), caller_tmp=caller)
+        assert code == 0, out
+    first, second = seen(record)
+    assert first != second, (first, second)
+    assert not os.path.exists(first) and not os.path.exists(second), (first, second)
+
+
+def test_a_failing_suite_keeps_its_folder_and_names_it(tmp):
+    record = os.path.join(tmp, "seen.txt")
+    code, out, body = run_fake(tmp, probe(record) + "raise SystemExit(1)\n",
+                               caller_tmp=os.path.join(tmp, "caller_tmp"))
+    assert code == 1, out
+    (t,) = seen(record)
+    assert os.path.exists(os.path.join(t, "leftover")), t
+    assert "  temp folder kept for inspection: " + t in out.splitlines(), out
+    assert not any("temp folder kept" in ln for ln in body), "mixed into the suite's output"
+    shutil.rmtree(t, ignore_errors=True)
+
+
+def test_no_whitespace_free_temp_folder_fails_instead_of_falling_back(tmp):
+    record = os.path.join(tmp, "seen.txt")
+    code, out, _ = run_fake(tmp, probe(record), caller_tmp=os.path.join(tmp, "caller tmp"),
+                            fallbacks=[os.path.join(tmp, "no such folder")])
+    assert code == 1 and "CANNOT RUN: no whitespace-free temp folder" in out, out
+    assert not os.path.exists(record), "the suite ran anyway"
+
+
 TESTS = [
+    test_a_suite_never_sees_whitespace_in_its_temp_folder,
+    test_an_ordinary_caller_tmpdir_is_kept_as_the_base,
+    test_a_passing_suite_gets_a_fresh_folder_that_is_removed,
+    test_a_failing_suite_keeps_its_folder_and_names_it,
+    test_no_whitespace_free_temp_folder_fails_instead_of_falling_back,
     test_early_fail_line_is_printed,
     test_fail_line_one_above_the_tail_is_printed,
     test_error_text_without_a_fail_prefix_is_printed,

@@ -189,16 +189,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Merge-ready rule (founder, 16/10/2026).** Never tell Phill "press Merge" until
    `python3 scripts/pr_merge_ready.py --repo <owner/repo> --pr <n> --head <sha> --wait 900`
-   prints `PR_MERGE_READY`. It needs the Codex release receipt on that head (latest
-   `nexus/release-receipt` status: success, created by the gate's publisher account,
-   "PASS reviewer=codex review=<12 hex>"; it waits for publication, none by the end is
-   NOT_READY), zero open threads and `mergeStateStatus` CLEAN.
-
-   **Codex, not CodeRabbit (founder, 16/11/2026: "USE CODEX, and stop using CODERABBIT").**
-   Codex is the reviewer. Never wait on, request (`@coderabbitai ...`) or report CodeRabbit;
-   `pr_merge_ready.py` and `ci_wait.py` ignore its status. An open thread still blocks,
-   whoever wrote it: fix it (new head, back through this gate) or reply with evidence and
-   resolve it, then rerun.
+   prints `PR_MERGE_READY`. It needs the Codex receipt on that head (it waits; none by
+   the end is NOT_READY), zero open threads and `mergeStateStatus` CLEAN (rules: script
+   docstring). Codex, not CodeRabbit (founder, 16/11/2026): never wait on, request or
+   report CodeRabbit. An open thread is work: fix it (new head, back through this gate)
+   or reply with evidence and resolve it, then rerun.
 
 ## Before the first review: failure-path inventory
 

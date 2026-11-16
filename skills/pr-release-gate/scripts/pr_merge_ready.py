@@ -11,9 +11,16 @@ with every check green while one thread is open; this is the check that catches 
 
 Codex, not CodeRabbit (founder, 16/11/2026: "USE CODEX, and stop using CODERABBIT").
 The review READY needs is Codex's SHA-bound review, attested on the head by the
-`nexus/release-receipt` status that `pr_release_gate.py publish` writes: state
-success, description "PASS reviewer=codex ...". No receipt on the head is pending (not
-published yet); a receipt naming another reviewer is a hard blocker. A `CodeRabbit`
+`nexus/release-receipt` status that `pr_release_gate.py publish` writes. The latest
+such status on the head counts only when it is state success, was created by the
+account the gate publishes as (receipt_autopublish.publisher_id), and its description
+is the gate's full shape (receipt_autopublish.RECEIPT_DESCRIPTION) naming codex:
+"PASS reviewer=codex review=<12 hex>". The shape and the publisher come from
+receipt_autopublish, the one owner of "is this a real receipt"; they are not copied
+here. The status list endpoint is read for this, because the combined-status answer
+does not say who created a status. No receipt on the head is pending (not published
+yet); a receipt from another creator, another reviewer or in any other shape is a
+hard blocker. A `CodeRabbit`
 status is ignored whatever it says ("Review rate limited", pending, failed), here and
 in ci_wait, which shares check_blockers. Open review threads still block, whoever
 wrote them: that is GitHub's conversation-resolution rule, not CodeRabbit's.
@@ -31,10 +38,11 @@ import subprocess
 import sys
 import time
 
+from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id
+
 GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
-RECEIPT_CONTEXT = "nexus/release-receipt"  # the same context pr_release_gate.py publishes
-CODEX_PASS = re.compile(r"PASS reviewer=codex(?:\s|$)")
+CODEX_REVIEWER = re.compile(r"PASS reviewer=codex .*")  # on top of RECEIPT_DESCRIPTION's full shape
 QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
@@ -59,7 +67,14 @@ def fetch(repo, pr):
     p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
     if not p:
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
-    return (p, *read_checks(repo, p["headRefOid"]))
+    sha = p["headRefOid"]
+    # Newest first. The list (unlike the combined status) carries each status's creator.
+    listed = gh(["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100"])
+    if not isinstance(listed, list):
+        raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
+    p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
+    p["publisherId"] = publisher_id()
+    return (p, *read_checks(repo, sha))
 
 
 def read_checks(repo, sha, call=None):
@@ -146,21 +161,30 @@ def check_blockers(runs, statuses, workflow_runs):
 def codex_blockers(p, statuses):
     """Return (hard, pending) for the Codex review of this exact head.
 
-    The one rule for "Codex reviewed this head": a `nexus/release-receipt` status on it, state
-    success, description starting "PASS reviewer=codex". Commit statuses are per SHA, so a
-    receipt on this head is a receipt for this head. No receipt yet is pending; a success
-    receipt naming any other reviewer is hard. A pending or failed receipt is reported by
-    check_blockers like any other status."""
+    The one rule for "Codex reviewed this head": the LATEST `nexus/release-receipt` status in
+    p["receiptStatuses"] (the head's status list, newest first) is state success, was created
+    by p["publisherId"] (the account the gate publishes as), and its description fully matches
+    the gate's RECEIPT_DESCRIPTION with reviewer codex. Commit statuses are per SHA, so a receipt
+    on this head is a receipt for this head. No receipt yet is pending; any other creator,
+    reviewer or shape is hard. A pending or failed receipt is reported by check_blockers like
+    any other status (the combined status carries it too)."""
     hard, pending = [], []
     sha = p["headRefOid"][:8]
-    mine = [s for s in statuses if s["context"] == RECEIPT_CONTEXT]
-    if not mine:
+    receipts = p["receiptStatuses"]
+    if not receipts:
         pending.append(f"no Codex release receipt on head {sha} yet "
                        f"(`pr_release_gate.py publish` writes the {RECEIPT_CONTEXT} status)")
-    for s in mine:
-        desc = s.get("description") or ""
-        if s["state"] == "success" and not CODEX_PASS.match(desc):
-            hard.append(f"release receipt on head {sha} is not a Codex PASS: {desc or 'no description'}")
+        return hard, pending
+    latest = receipts[0]
+    if latest.get("state") != "success":
+        return hard, pending
+    desc = str(latest.get("description") or "")
+    creator = latest.get("creator") or {}
+    if creator.get("id") != p["publisherId"]:
+        hard.append(f"release receipt on head {sha} was not created by the gate publisher "
+                    f"(created by {creator.get('login') or 'unknown'})")
+    if not (RECEIPT_DESCRIPTION.fullmatch(desc) and CODEX_REVIEWER.fullmatch(desc)):
+        hard.append(f"release receipt on head {sha} is not a Codex PASS: {desc or 'no description'}")
     return hard, pending
 
 
@@ -210,7 +234,7 @@ def main():
         try:
             p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
             hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
-        except (ReadError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as e:
             # An answer of the wrong shape (e.g. "repository": null, a missing field) is unreadable,
             # never a crash and never a guess; judging it is inside the try.
             print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {type(e).__name__}: {e}")

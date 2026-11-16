@@ -11,21 +11,36 @@ import pr_merge_ready  # noqa: E402
 from pr_merge_ready import evaluate  # noqa: E402
 
 SHA = "a" * 40
+PUBLISHER = 161467050  # the account pr_release_gate.py publish posts as (gh api user)
+
+
+def receipt(description="PASS reviewer=codex review=bffd795cb92f", state="success", creator=PUBLISHER):
+    """The status pr_release_gate.py publish writes on the exact head (Unite-Group #1409, 16/11/2026),
+    as the status LIST endpoint returns it: with its creator."""
+    return {"context": "nexus/release-receipt", "state": state, "description": description,
+            "creator": {"id": creator, "login": "gate" if creator == PUBLISHER else "someone-else"}}
+
+
+def pr_with(receipts):
+    return dict(PR, receiptStatuses=receipts)
+
+
 PR = {
     "state": "OPEN", "isDraft": False, "mergeStateStatus": "CLEAN", "headRefOid": SHA,
     "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [
         {"isResolved": True, "path": "x.ts", "line": 1, "comments": {"nodes": []}}]},
+    "receiptStatuses": [receipt()], "publisherId": PUBLISHER,
 }
 RUNS = [{"name": "Build Check", "status": "completed", "conclusion": "success"},
         {"name": "Smoke Test", "status": "completed", "conclusion": "skipped"}]
 
 
-def receipt(description="PASS reviewer=codex review=bffd795cb92f", state="success"):
-    """The status pr_release_gate.py publish writes on the exact head (Unite-Group #1409, 16/11/2026)."""
-    return {"context": "nexus/release-receipt", "state": state, "description": description}
+def combined(r):
+    """The same status as the combined-status endpoint returns it: no creator."""
+    return {k: r[k] for k in ("context", "state", "description")}
 
 
-STATUSES = [receipt()]
+STATUSES = [combined(receipt())]
 
 
 def run(pr=None, runs=None, statuses=None, head=None):
@@ -109,45 +124,87 @@ class CodexNotCodeRabbit(unittest.TestCase):
         self.assertEqual(run(statuses=STATUSES, head=SHA), ([], []))
 
     def test_missing_codex_receipt_is_pending(self):
-        hard, pending = run(statuses=[], head=SHA)
+        hard, pending = run(pr_with([]), statuses=[], head=SHA)
         self.assertEqual(hard, [])
         self.assertEqual(len(pending), 1)
         self.assertIn(f"no Codex release receipt on head {SHA[:8]}", pending[0])
 
     def test_receipt_from_other_reviewer_blocks(self):
-        for desc in ("PASS reviewer=kimi review=1", "PASS reviewer=codexish review=1", "", "FAIL reviewer=codex"):
+        for desc in ("PASS reviewer=kimi review=0123456789ab", "PASS reviewer=codexish review=0123456789ab",
+                     "", "FAIL reviewer=codex review=0123456789ab"):
             with self.subTest(desc=desc):
-                hard, _ = run(statuses=[receipt(desc)], head=SHA)
+                r = receipt(desc)
+                hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
                 self.assertEqual(len(hard), 1)
                 self.assertIn("not a Codex PASS", hard[0])
 
+    # Codex review of d62de9b9, finding 1: the publisher always writes "review=<12 hex>", so a bare
+    # label or any other shape is not a published receipt.
+    def test_bare_or_junk_codex_label_blocks(self):
+        for desc in ("PASS reviewer=codex", "PASS reviewer=codex review=0123456789ab extra",
+                     "PASS reviewer=codex review=0123456789", "PASS reviewer=codex review=0123456789AB",
+                     " PASS reviewer=codex review=0123456789ab"):
+            with self.subTest(desc=desc):
+                r = receipt(desc)
+                hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
+                self.assertEqual(len(hard), 1, hard)
+                self.assertIn("not a Codex PASS", hard[0])
+
+    # Codex review of d62de9b9, finding 2: a same-context status from any other writer proves nothing.
+    def test_receipt_from_foreign_creator_blocks(self):
+        r = receipt(creator=0)
+        hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
+        self.assertEqual(len(hard), 1, hard)
+        self.assertIn("was not created by the gate publisher (created by someone-else)", hard[0])
+
+    def test_only_the_latest_receipt_counts(self):
+        older_good, newer_foreign = receipt(), receipt(creator=0)
+        hard, _ = run(pr_with([newer_foreign, older_good]), statuses=[combined(newer_foreign)], head=SHA)
+        self.assertEqual(len(hard), 1, hard)
+        self.assertIn("not created by the gate publisher", hard[0])
+
     def test_failed_receipt_blocks(self):
-        hard, _ = run(statuses=[receipt(state="failure")], head=SHA)
+        r = receipt(state="failure")
+        hard, _ = run(pr_with([r]), statuses=[combined(r)], head=SHA)
         self.assertEqual(hard, ["status failure: nexus/release-receipt"])
 
     def test_pending_receipt_is_pending(self):
-        hard, pending = run(statuses=[receipt(state="pending")], head=SHA)
+        r = receipt(state="pending")
+        hard, pending = run(pr_with([r]), statuses=[combined(r)], head=SHA)
         self.assertEqual(hard, [])
         self.assertEqual(pending, ["status pending: nexus/release-receipt"])
 
     def test_codex_receipt_on_clean_head_is_ready(self):
-        self.assertEqual(run(statuses=[receipt("PASS reviewer=codex")], head=SHA), ([], []))
+        self.assertEqual(run(head=SHA), ([], []))
+
+    def test_codex_rule_uses_the_publishers_own_shape(self):
+        # One owner: the receipt shape and publisher come from receipt_autopublish, not a copy.
+        import receipt_autopublish
+        self.assertIs(pr_merge_ready.RECEIPT_DESCRIPTION, receipt_autopublish.RECEIPT_DESCRIPTION)
+        self.assertIs(pr_merge_ready.publisher_id, receipt_autopublish.publisher_id)
+        self.assertEqual(pr_merge_ready.RECEIPT_CONTEXT, "nexus/release-receipt")
 
     def test_check_blockers_ignores_coderabbit_for_ci_wait_too(self):
         rabbit = {"context": "CodeRabbit", "state": "pending", "description": "x"}
         self.assertEqual(pr_merge_ready.check_blockers(RUNS, [rabbit], []), ([], []))
 
 
-OTHER_STATUSES = [{"context": "Vercel", "state": "success", "description": "Deployment has completed"}]
-RECEIPTED = OTHER_STATUSES + [receipt()]
+OTHER_STATUSES = [{"context": "Vercel", "state": "success", "description": "Deployment has completed",
+                   "creator": {"id": 9, "login": "vercel"}}]
+RECEIPTED = [receipt()] + OTHER_STATUSES  # status lists are newest first
 
 
 class FakeGitHub:
-    """Stands in for pr_merge_ready.gh. `polls` is one status list per poll; the last one repeats."""
+    """Stands in for pr_merge_ready.gh. `polls` is one status list per poll, newest first, as the status
+    list endpoint returns it; the combined endpoint gets the same statuses without their creator."""
 
     def __init__(self, pr=None, polls=(OTHER_STATUSES,), status_count=None):
-        self.pr = PR if pr is None else pr
+        self.pr = {k: v for k, v in (PR if pr is None else pr).items()
+                   if k not in ("receiptStatuses", "publisherId")}  # fetch() adds these itself
         self.polls, self.status_count, self.reads = list(polls), status_count, 0
+
+    def _current(self):
+        return copy.deepcopy(self.polls[min(self.reads, len(self.polls)) - 1])
 
     def __call__(self, args):
         path = args[1]
@@ -156,8 +213,10 @@ class FakeGitHub:
             return {"data": {"repository": {"pullRequest": copy.deepcopy(self.pr)}}}
         if "/check-runs" in path:
             return {"total_count": len(RUNS), "check_runs": copy.deepcopy(RUNS)}
+        if "/statuses?" in path:
+            return self._current()
         if "/status?" in path:
-            statuses = copy.deepcopy(self.polls[min(self.reads, len(self.polls)) - 1])
+            statuses = [combined(s) for s in self._current()]
             count = len(statuses) if self.status_count is None else self.status_count
             return {"state": "success" if statuses else "pending", "total_count": count, "statuses": statuses}
         if "/actions/runs" in path:
@@ -183,6 +242,7 @@ def run_main(github, wait=0):
     clock, out = Clock(), io.StringIO()
     argv = ["pr_merge_ready.py", "--repo", "o/r", "--pr", "1", "--head", SHA, "--wait", str(wait)]
     with mock.patch.object(pr_merge_ready, "gh", github), mock.patch.object(sys, "argv", argv), \
+            mock.patch.object(pr_merge_ready, "publisher_id", lambda: PUBLISHER), \
             mock.patch.object(pr_merge_ready.time, "time", clock.time), \
             mock.patch.object(pr_merge_ready.time, "sleep", clock.sleep), contextlib.redirect_stdout(out):
         code = pr_merge_ready.main()
@@ -214,9 +274,27 @@ class MainLoop(unittest.TestCase):
 
     def test_rate_limited_coderabbit_with_codex_receipt_is_ready(self):
         rabbit = {"context": "CodeRabbit", "state": "success", "description": "Review rate limited"}
+        rabbit["creator"] = {"id": 7, "login": "coderabbitai[bot]"}
         code, out, _ = run_main(FakeGitHub(polls=[RECEIPTED + [rabbit]]))
         self.assertEqual(code, 0, out)
         self.assertIn("PR_MERGE_READY", out)
+
+    def test_foreign_receipt_through_main_is_not_ready(self):
+        code, out, _ = run_main(FakeGitHub(polls=[[receipt(creator=0)] + OTHER_STATUSES]))
+        self.assertEqual(code, 1, out)
+        self.assertIn("not created by the gate publisher", out)
+
+    def test_unknown_publisher_is_unreadable_never_ready(self):
+        def broken():
+            raise RuntimeError("could not establish the authenticated GitHub account")
+        clock, out = Clock(), io.StringIO()
+        argv = ["pr_merge_ready.py", "--repo", "o/r", "--pr", "1"]
+        with mock.patch.object(pr_merge_ready, "gh", FakeGitHub(polls=[RECEIPTED])), \
+                mock.patch.object(sys, "argv", argv), mock.patch.object(pr_merge_ready, "publisher_id", broken), \
+                contextlib.redirect_stdout(out):
+            code = pr_merge_ready.main()
+        self.assertEqual(code, 2, out.getvalue())
+        self.assertIn("PR_MERGE_UNREADABLE", out.getvalue())
 
     def test_a_partial_status_page_is_unreadable_never_ready(self):
         code, out, _ = run_main(FakeGitHub(polls=[RECEIPTED], status_count=4))

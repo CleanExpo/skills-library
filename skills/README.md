@@ -136,6 +136,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [inbox-triage](inbox-triage/SKILL.md) — Morning Gmail triage: buckets last 24h into leads/urgent/warm/partners/meetings/noise, researches real leads to a GO/NO-GO + drafted reply, writes a one-glance brief to vault `Briefs/`. Draft-only — send stays founder-gated.
 - [ceo-board](ceo-board/SKILL.md) — Transform uncertainty into decisions through structured board deliberation.
 - [evidence-board](evidence-board/SKILL.md) — Answer a question or frame a decision with MULTIPLE evidence-backed viewpoints instead of a single verdict.
+- [explore](explore/SKILL.md) — Cheap scouting, exploring and long research on Haiku. `/explore <question>` forks into the Haiku `scout` agent; `agents/Explore.md` replaces the built-in Explore agent with a Haiku, read-only one. Guide: explore/references/GUIDE.md.
 - [pm-core](pm-core/SKILL.md) — PM-Core — the first autonomous execution agent.
 - [production-gate](production-gate/SKILL.md) — Executes the production merge after Phill's explicit approval.
 - [qa-lead](qa-lead/SKILL.md) — QA Lead — holds every deliverable against a pass/fail rubric before it ships to a client or merges to main.

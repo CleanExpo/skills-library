@@ -129,6 +129,38 @@ class RunState(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("state_unreadable", r.stderr)
 
+    def test_budget_and_attempts_cannot_be_edited(self) -> None:
+        # Review round 2 (07f6bed9) P2: budget=9 after a stall let attempts continue.
+        for pair in ("budget=9", "attempts=0"):
+            self.assertEqual(self.gh("unit", "U1", pair).returncode, 2, pair)
+        unit = self.state()["units"]["U1"]
+        self.assertEqual((unit["attempts"], unit["budget"]), (0, 3))
+
+    def test_wrong_types_refused_on_load(self) -> None:
+        def broken(change) -> int:
+            state = self.state()
+            change(state)
+            (self.dir / "state.json").write_text(json.dumps(state))
+            r = self.gh("beat")
+            (self.dir / "state.json").write_text(json.dumps(good))
+            return r.returncode
+
+        good = self.state()
+        cases = {
+            "badge as text": lambda s: s["units"]["U1"]["badges"].update(local="yes"),
+            "extra badge": lambda s: s["units"]["U1"]["badges"].update(shipped=True),
+            "attempts as bool": lambda s: s["units"]["U1"].update(attempts=True),
+            "budget as float": lambda s: s["units"]["U1"].update(budget=3.0),
+            "proof as number": lambda s: s["units"]["U1"].update(proof=7),
+            "goal missing": lambda s: s.pop("goal"),
+            "worktree as list": lambda s: s.update(worktree=["a"]),
+            "unit not object": lambda s: s["units"].update(U1="done"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertEqual(broken(change), 2)
+        self.assertEqual(self.gh("beat").returncode, 0)
+
     def test_status_page_escapes_html(self) -> None:
         self.assertEqual(self.gh("decide", "<script>alert(1)</script> approve?").returncode, 0)
         page = (self.dir / "STATUS.html").read_text()
@@ -157,6 +189,47 @@ class HarnessSelfTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         r = run(str(SCRIPTS / "selftest.py"), "kill-noresume")
         self.assertEqual(r.returncode, 1, "negative control passed: the kill test can no longer go red\n" + r.stdout)
+
+
+class Receipts(unittest.TestCase):
+    """verify_evidence.py: one corrupt row makes the whole file untrusted (review round 2, 07f6bed9)."""
+
+    GOOD = "a" * 40
+
+    def verdict(self, rows: list, max_dirty: str = "0", checks: tuple = ("A",)) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.jsonl"
+            path.write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in rows))
+            return run(str(SCRIPTS / "verify_evidence.py"), str(path), self.GOOD, max_dirty, *checks).returncode
+
+    def test_good_receipt_with_extra_fields_passes(self) -> None:
+        ok = {"check": "A", "exit_code": 0, "sha": self.GOOD, "dirty_files": 0, "command": "pytest", "time": "t"}
+        self.assertEqual(self.verdict([ok]), 0)
+
+    def test_malformed_rows_fail(self) -> None:
+        ok = {"check": "A", "exit_code": 0, "sha": self.GOOD, "dirty_files": 0}
+        cases = {
+            "scalar row after good": [ok, '"malformed row"'],
+            "array row": [ok, "[1, 2]"],
+            "not json": [ok, "{oops"],
+            "exit_code false": [dict(ok, exit_code=False)],
+            "dirty_files false": [dict(ok, dirty_files=False)],
+            "dirty_files negative": [dict(ok, dirty_files=-1)],
+            "exit_code text": [dict(ok, exit_code="0")],
+            "sha upper case": [dict(ok, sha="A" * 40)],
+            "missing dirty_files": [{"check": "A", "exit_code": 0, "sha": self.GOOD}],
+            "empty check": [dict(ok, check="")],
+            "corrupt row for another check": [ok, {"check": "B", "exit_code": True, "sha": self.GOOD,
+                                                   "dirty_files": 0}],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.verdict(rows), 1)
+
+    def test_bad_usage_is_exit_2(self) -> None:
+        ok = {"check": "A", "exit_code": 0, "sha": self.GOOD, "dirty_files": 0}
+        self.assertEqual(self.verdict([ok], max_dirty="-1"), 2)
+        self.assertEqual(self.verdict([ok], max_dirty="x"), 2)
 
 
 class ReviewAudit(unittest.TestCase):
@@ -223,6 +296,7 @@ class ReviewAudit(unittest.TestCase):
                 {"path": "app.py", "reason": "both"}]}),
             "duplicate": self.variant(coverage={"reviewed": ["app.py", "app.py"], "not_reviewed": []}),
             "malformed": [],
+            "schema as float": self.variant(schema=2.0),
         }
         for name, report in cases.items():
             with self.subTest(name):

@@ -18,6 +18,8 @@ atomic (temp file, then rename).
 RUN defaults to $GATEHOUSE_DIR, else the current folder.
 
 Rules the state must obey on every save (one owner for each rule, checked here only):
+  - every field has one type (text, whole number, true/false); anything else is refused;
+  - attempts change only through `attempt`, and the budget (3) is fixed at init;
   - badges climb in order: local, then tested, then released, then live_verified;
   - a unit may be green only with a proof path;
   - attempts never exceed the budget; the attempt that would pass it marks the unit
@@ -73,25 +75,45 @@ def atomic(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def problems(state: dict) -> list[str]:
-    """Every rule between fields, in one place."""
-    found = []
+RUN_TEXT = ("run_id", "ticket", "goal", "phase", "decision_for_phill", "last_checked", "last_real_progress",
+            "launched", "hard_ceiling", "worktree", "branch", "base_sha")
+UNIT_TEXT = ("asked", "delivered", "proof", "owner", "next")
+
+
+def is_int(value: object) -> bool:
+    return type(value) is int  # bool subclasses int; True is not a count
+
+
+def problems(state: object) -> list[str]:
+    """The one owner of the state's shape and of every rule between its fields.
+    Allow-list: each field has one type; anything else is refused."""
+    if not isinstance(state, dict):
+        return ["state is not a JSON object"]
+    found = [f"{key} is not text" for key in RUN_TEXT if not isinstance(state.get(key), str)]
     if state.get("status") not in STATUSES:
         found.append(f"run status {state.get('status')!r} is not one of {', '.join(STATUSES)}")
     units = state.get("units")
     if not isinstance(units, dict) or not units:
         return found + ["state has no units"]
     for uid, unit in units.items():
+        if not isinstance(unit, dict):
+            found.append(f"{uid}: unit is not a JSON object")
+            continue
+        found += [f"{uid}: {key} is not text" for key in UNIT_TEXT if not isinstance(unit.get(key), str)]
+        badges = unit.get("badges")
+        if not isinstance(badges, dict) or set(badges) != set(BADGES) or \
+                any(type(v) is not bool for v in badges.values()):
+            found.append(f"{uid}: badges must be exactly {', '.join(BADGES)}, each true or false")
+            continue
         if unit.get("status") not in COLOURS:
             found.append(f"{uid}: status {unit.get('status')!r} is not one of {', '.join(COLOURS)}")
-        badges = unit.get("badges", {})
         for lower, higher in zip(BADGES, BADGES[1:]):
             if badges.get(higher) and not badges.get(lower):
                 found.append(f"{uid}: badge {higher} is set but {lower} is not")
         if unit.get("status") == "green" and not str(unit.get("proof", "")).strip():
             found.append(f"{uid}: green needs a proof path")
         attempts, budget = unit.get("attempts"), unit.get("budget")
-        if not isinstance(attempts, int) or not isinstance(budget, int) or attempts < 0 or budget < 1:
+        if not is_int(attempts) or not is_int(budget) or attempts < 0 or budget < 1:
             found.append(f"{uid}: attempts and budget must be whole numbers, budget at least 1")
         elif attempts > budget:
             found.append(f"{uid}: {attempts} attempts used, budget {budget}")
@@ -306,11 +328,8 @@ def main(argv: list[str]) -> int:
                         raise Refused(f"badge {key} takes yes or no")
                     unit["badges"][key] = value == "yes"
                 elif key in {"attempts", "budget"}:
-                    try:
-                        unit[key] = int(value)
-                    except ValueError as exc:
-                        raise Refused(f"{key} must be a whole number") from exc
-                elif key in unit and key != "badges":
+                    raise Refused(f"{key} changes only through the attempt command; the budget is fixed at init")
+                elif key in UNIT_TEXT or key == "status":
                     unit[key] = value
                 else:
                     raise Refused(f"unknown field {key}")

@@ -475,3 +475,58 @@ class CheckScripts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- fleet_probe: the heartbeat file follows Mission Control's last_seen, and a failed read never refreshes it
+import importlib.util as _ilu
+import os as _os
+import tempfile as _tempfile
+import unittest as _unittest
+from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+from pathlib import Path as _Path
+
+_FP = _Path(__file__).resolve().parents[1] / "ops" / "fleet_probe.py"
+_spec = _ilu.spec_from_file_location("gatehouse_fleet_probe", _FP)
+fleet_probe = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(fleet_probe)
+
+
+class FleetProbe(_unittest.TestCase):
+    def setUp(self):
+        self.dir = _Path(_tempfile.mkdtemp())
+        self.now = _dt(2026, 11, 17, 13, 0, 0, tzinfo=_tz.utc)
+
+    def fleet(self, minutes_ago, host="Phills-Mac-mini"):
+        seen = (self.now - _td(minutes=minutes_ago)).isoformat()
+        return {"machines": [{"host": host, "status": "working", "last_seen": seen},
+                             {"host": "Other", "status": "online", "last_seen": "2026-11-15T13:38:19+00:00"}]}
+
+    def test_heartbeat_file_takes_the_servers_last_seen(self):
+        fleet_probe.stamp(self.dir, "Phills-Mac-mini", self.fleet(3), self.now)
+        age = self.now.timestamp() - (self.dir / "fleet-heartbeat.txt").stat().st_mtime
+        self.assertAlmostEqual(age, 180, delta=2)
+
+    def test_old_last_seen_makes_the_file_old(self):
+        fleet_probe.stamp(self.dir, "Phills-Mac-mini", self.fleet(45), self.now)
+        age = self.now.timestamp() - (self.dir / "fleet-heartbeat.txt").stat().st_mtime
+        self.assertGreater(age, 20 * 60)
+
+    def test_host_missing_does_not_touch_the_file(self):
+        fleet_probe.stamp(self.dir, "Phills-Mac-mini", self.fleet(3), self.now)
+        before = (self.dir / "fleet-heartbeat.txt").stat().st_mtime
+        later = self.now + _td(hours=1)
+        summary = fleet_probe.stamp(self.dir, "Phills-Mac-mini", self.fleet(1, host="phills-mac-mini"), later)
+        self.assertFalse(summary["host_found"])  # a name differing only in case is another machine
+        self.assertEqual((self.dir / "fleet-heartbeat.txt").stat().st_mtime, before)
+
+    def test_failed_read_exits_1_and_does_not_create_a_heartbeat(self):
+        code = fleet_probe.main(["--dir", str(self.dir), "--url", "https://example.invalid",
+                                 "--host", "Phills-Mac-mini", "--key-cmd", "/usr/bin/false"])
+        self.assertEqual(code, 1)
+        self.assertFalse((self.dir / "fleet-heartbeat.txt").exists())
+        self.assertIn("error", (self.dir / "fleet-machines.json").read_text())
+
+    def test_key_is_never_placed_in_an_argument_list(self):
+        source = _FP.read_text()
+        self.assertIn('["/usr/bin/curl", "-K", "-"]', source)
+        self.assertNotIn('"-H"', source)

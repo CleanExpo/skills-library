@@ -117,6 +117,7 @@
     "forge": "library",
     "forward-planner": "pi-dev-ops",
     "frontend-slides": "library",
+    "gatehouse": "library",
     "gauntlet-loop": "library",
     "gauntlet-pair": "library",
     "gauntlet-ship": "library",

@@ -22,6 +22,7 @@ Stdlib only.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "test-manifest.txt"
 TIMEOUT = 900
+TAIL_LINES = 40    # the end of a failing suite's output is always printed
+HEAD_LINES = 200   # at most this many lines from above the tail are printed
+LINE_CHARS = 1000  # no printed line is longer than this
 
 
 def discover(root: Path) -> list[str]:
@@ -98,14 +102,110 @@ def check_coverage(found: list[str], decisions: dict[str, str]) -> list[str]:
     return problems
 
 
-def run_suite(rel: str) -> tuple[bool, float, str]:
+def _text(captured) -> str:
+    """Captured output as text. A timeout hands back bytes on Linux, text on Windows,
+    and None when nothing was captured."""
+    if captured is None:
+        return ""
+    if isinstance(captured, bytes):
+        return captured.decode("utf-8", errors="replace")
+    return captured
+
+
+def is_pass_line(line: str) -> bool:
+    """True only for a line that reports a pass, or a blank line.
+
+    This list says what may be HIDDEN from a failing suite's log. It is short on purpose:
+    a line in a format nobody has seen yet is not on it, so it is shown. The other way
+    round (a list of what failure looks like) loses every failure the list did not
+    predict. Plain string checks, no regex, so a huge line costs one pass over it.
+    """
+    s = line.strip().lower()
+    if not s:
+        return True
+    for word in ("ok", "pass", "passed"):
+        if s == word or (s.startswith(word) and s[len(word)] in " \t:|"):
+            return True
+    if s.endswith("... ok"):       # unittest -v: "test_x (mod.Case.test_x) ... ok"
+        return True
+    return s.strip(".") == ""      # unittest progress dots: "....."
+
+
+def failure_report(output: str) -> list[str]:
+    """The lines to print for a failing suite.
+
+    THE FAULT THIS EXISTS FOR. The runner printed the last 40 lines and nothing else.
+    skills/spm/scripts/test_preflight.py prints 89, so on 14/11/2026 two early failing
+    checks left `FAIL: preflight (2 failing)` and 39 OK lines in the log, twice, and the
+    names of the two checks were gone. (UNI-3406)
+
+    So: the tail as before, and above it every line that is not a pass line. Bounded,
+    because one runaway suite must not bury every other suite's result: HEAD_LINES from
+    above the tail, TAIL_LINES of tail, LINE_CHARS per line. Whatever is left out is
+    counted in the log, so a cut never looks like a complete picture.
+    """
+    def clip(line: str) -> str:
+        if len(line) <= LINE_CHARS:
+            return line
+        return f"{line[:LINE_CHARS]} ...[{len(line) - LINE_CHARS} more chars cut]"
+
+    lines = output.strip().splitlines()
+    cut = max(0, len(lines) - TAIL_LINES)
+    head, tail = lines[:cut], lines[cut:]
+    if not head:
+        return [clip(ln) for ln in tail]
+
+    notable = [ln for ln in head if not is_pass_line(ln)]
+    report = [f"-- above the last {len(tail)} lines: {len(notable)} line(s) that are not "
+              f"pass lines, {len(head) - len(notable)} pass or blank line(s) hidden --"]
+    report += [clip(ln) for ln in notable[:HEAD_LINES]]
+    if len(notable) > HEAD_LINES:
+        report.append(f"-- {len(notable) - HEAD_LINES} more line(s) not shown (cap "
+                      f"{HEAD_LINES}); set ESTATE_TEST_LOG_DIR to keep the full output --")
+    report.append(f"-- last {len(tail)} lines --")
+    report += [clip(ln) for ln in tail]
+    return report
+
+
+# Where a suite's temp folder comes from. THE FAULT: six suites paste temp paths into
+# shell command strings unquoted, and their cases add spaces on purpose where spaces are
+# the subject. A caller TMPDIR with a space (the Mac Mini keeps TMPDIR on "/Volumes/Mini
+# Mini 2T Storage") changed what every such command meant, and 6 of 131 suites failed
+# for reasons that had nothing to do with the code under test. So the runner, not the
+# caller's environment, decides: each suite gets a fresh folder on a whitespace-free path,
+# removed after a pass and kept after a failure so its leftovers can be read.
+TMP_FALLBACKS = ("/tmp", "/var/tmp")
+KEPT_TEMP: dict[str, str] = {}  # suite -> the temp folder kept because it failed
+
+
+def suite_temp_base() -> str:
+    """The caller's temp folder if its path has no whitespace, else the first usable
+    fallback. No usable folder raises: a silent fallback to a spaced path is the fault."""
+    for cand in (tempfile.gettempdir(), *TMP_FALLBACKS):
+        if (cand and not any(ch.isspace() for ch in cand) and os.path.isdir(cand)
+                and os.access(cand, os.W_OK)):
+            return cand
+    raise RuntimeError("no whitespace-free temp folder: TMPDIR is %r and none of %s is "
+                       "usable" % (tempfile.gettempdir(), ", ".join(TMP_FALLBACKS)))
+
+
+def run_suite(rel: str, base: str | None = None) -> tuple[bool, float, str]:
     start = time.monotonic()
+    tmp = tempfile.mkdtemp(prefix="estate-suite-", dir=base or suite_temp_base())
+    env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     try:
         r = subprocess.run([sys.executable, rel], cwd=str(ROOT), capture_output=True,
-                           text=True, timeout=TIMEOUT)
+                           text=True, timeout=TIMEOUT, env=env)
         ok, output = r.returncode == 0, (r.stdout + r.stderr)
-    except subprocess.TimeoutExpired:
-        ok, output = False, f"TIMED OUT after {TIMEOUT}s"
+    except subprocess.TimeoutExpired as e:
+        # Keep what the suite printed before it hung. That is the only clue to where.
+        partial = (_text(e.stdout) + _text(e.stderr)).rstrip("\n")
+        ok = False
+        output = (partial + "\n" if partial else "") + f"TIMED OUT after {TIMEOUT}s"
+    if ok:
+        shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        KEPT_TEMP[rel] = tmp  # printed by main beside the report, never mixed into output
     if os.environ.get("ESTATE_TEST_LOG_DIR"):
         log = Path(os.environ["ESTATE_TEST_LOG_DIR"]) / (rel + ".log")
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -183,13 +283,23 @@ def main(argv: list[str]) -> int:
               "wrong, and a build that runs nothing must never report green.")
         return 1
 
+    try:
+        base = suite_temp_base()
+    except RuntimeError as e:
+        print(f"\nCANNOT RUN: {e}")
+        return 1
+    if base != tempfile.gettempdir():
+        print(f"TMPDIR {tempfile.gettempdir()!r} contains whitespace; suites use {base}")
+
     failures = []
     for f in to_run:
-        ok, secs, output = run_suite(f)
+        ok, secs, output = run_suite(f, base)
         print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
         if not ok:
             failures.append(f)
-            print("\n".join("      " + ln for ln in output.strip().splitlines()[-40:]))
+            print("\n".join("      " + ln for ln in failure_report(output)))
+            if f in KEPT_TEMP:
+                print(f"  temp folder kept for inspection: {KEPT_TEMP[f]}")
 
     print(f"\n{len(to_run) - len(failures)}/{len(to_run)} suites passed"
           + (f"; {len(skipped)} declared skipped (NOT passes — see the manifest for why)"

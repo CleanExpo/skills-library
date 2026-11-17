@@ -1,62 +1,52 @@
 # Lessons: one entry per failure kind (UNI-3365)
 Never reword a refused command and retry; never route around a safeguard. Detail: skills/handover-commands/references/accepted-forms.md. Weekly count: scripts/weekly-failure-review.py.
-
 ### K-A Handover commands name no machine, use ~ paths
-- fix: check with skills/handover-commands/scripts/check_handover_cmd.py before handing over
+- fix: run skills/handover-commands/scripts/check_handover_cmd.py before handing over
 - test: skills/handover-commands/scripts/test_check_handover_cmd.py
 - status: fixed
 - matches: none
-
 ### K-B1 Multiline or $(...) git/gh refused
 - fix: put the commands in a script file and run it
 - test: skills/pr-release-gate/tests/test_pr_release_gate.py
 - status: fixed
-- matches: pr_release_gate::multi|substitu|titu|Git/PR|/PR <c>|bidden
-
+- matches: pr_release_gate::multi|titu|Git/PR|/PR <c>|bidden
 ### K-B2 gh pr with --repo, or cd then gh, refused
 - fix: run from the PR's own worktree folder, no --repo
 - test: skills/pr-release-gate/tests/test_pr_release_gate.py
 - status: fixed
 - matches: pr_release_gate::--repo|target.{0,12}(repo|<c>)|explicit<c>|explicit repository|literal|ogni
-
 ### K-B3 git merge is L3, refused even with a relayed yes
 - fix: no local merge; two PRs, or one checked command for Phill (K-A)
 - test: hooks/phone/test_tier_classifier.py
 - status: fixed
 - matches: phone_pretooluse_gate::
-
 ### K-B4 Secrets gate: transcript reads, vendor names in typed text
 - fix: list the session tasks/ folder for ids; carry vendor-name text in a file
 - test: tests/test_cloud_secrets_gate.py
 - status: partial
 - matches: cloud_secrets_gate::
-
 ### K-B5 rm inside a shell script refused
 - fix: keep removal out of scripts and batches
-- test: none: built-in check, not in this repo
+- test: none: built-in check
 - status: rule-only
 - matches: none
-
 ### K-C Acting on remembered state (PR already merged)
 - fix: read live state first: gh pr view N --json state,isDraft,headRefOid,mergeStateStatus; MERGED, CLOSED or other head: stop
-- test: none: rule, no code
+- test: none: rule only
 - status: rule-only
 - matches: none
-
 ### K-D Same review-finding kind returns
 - fix: founder rule in CLAUDE.md: fix the design, keep a kind table
 - test: none: founder rule
 - status: rule-only
 - matches: none
-
 ### K-E Review tool took an unfinished review as PASS (UNI-3355)
-- fix: accept only reports with every checklist item final; else UNKNOWN
-- test: none: fix is in the review tool
-- status: open
+- fix: a PASS leaving coverage-ledger or 2+ desk items N/A is refused; a run refuses to start over a leftover report
+- test: skills/pr-release-gate/tests/test_unfinished_review.py
+- status: fixed
 - matches: none
-
 ### K-F Release gate: stale receipt or checks unfinished
 - fix: re-issue the receipt after the last commit; wait for GitHub checks on that head
-- test: none: gate working as designed
+- test: none: gate works as designed
 - status: rule-only
 - matches: pr_release_gate::stale|in_progress|refused until|advisory|Publication|no GitHub Actions run

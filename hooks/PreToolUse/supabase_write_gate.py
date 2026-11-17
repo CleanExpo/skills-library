@@ -531,6 +531,9 @@ def _shell_segments(command: str) -> list[list[str]]:
     # unchanged -- and recursing on an identical string is infinite. It was, and the
     # gate blocked on RecursionError, which is the fail-closed path doing its job but
     # is not an answer.
+    # Join continued lines BEFORE anything reads a newline, and tokenise the joined text:
+    # every reader below (the newline split and shlex) must see what the shell sees.
+    command = _join_continued_lines(command)
     lines = _split_unquoted_newlines(command) if "\n" in command else [command]
     if len(lines) > 1:
         out: list[list[str]] = []
@@ -1120,6 +1123,68 @@ def _http_call_writes(segment: str) -> bool:
     if explicit:
         return explicit.group(1).upper() not in HTTP_READ_METHODS
     return bool(HTTP_BODY_FLAG.search(segment))
+
+
+def _join_continued_lines(command: str) -> str:
+    """Remove each unquoted backslash-newline, as the shell does before it splits words.
+
+    17/11/2026 (RA-8388): `git add -- \\<newline>  "scripts/ci/x.sh"` was refused. shlex
+    keeps an escaped newline as a token of its own, "\\n" is in SEPARATORS, so every
+    continued word became its own command and a file being ADDED was read as a script
+    being RUN. The one-line spelling of the same command passed. A backslash-newline is
+    not a separator and not data: POSIX removes it outright (XCU 2.2.1).
+
+    What is deliberately NOT joined, because the shell does not join it either:
+    - inside single quotes, where a backslash is an ordinary character;
+    - inside a comment: a comment ends at its newline whatever its last character is, so
+      joining there would pull the NEXT line into the comment and hide a command;
+    - after an escaped backslash (`\\\\<newline>`): that is a backslash, then a real newline.
+    Inside double quotes the pair is left as it is: it sits inside one argument, never
+    between commands, and the readers below already treat a quoted newline as data.
+
+    NAMED LIMIT: a multi-line array literal (`X=(<newline> a<newline> b<newline>)`) is
+    still split at its newlines, so a script file named as an element on its own line is
+    read as a command. The spelling this gate reads correctly is the one-line array or a
+    continued `git add`. Joining it here is not safe: this reader also serves PowerShell,
+    where parentheses run what they hold.
+    """
+    if "\\\n" not in command:
+        return command
+    out: list[str] = []
+    quote: str | None = None
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if quote is None and command[i + 1] == "\n":
+                i += 2                      # the continuation: gone, as in the shell
+                continue
+            out.append(command[i:i + 2])    # an escaped character, kept as written
+            i += 2
+            continue
+        if quote == '"':
+            out.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;&|()"):
+            end = command.find("\n", i)     # a comment: copied whole, up to its newline
+            end = n if end == -1 else end
+            out.append(command[i:end])
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _split_unquoted_newlines(command: str) -> list[str]:

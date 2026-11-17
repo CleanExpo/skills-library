@@ -1112,6 +1112,30 @@ _GLOBAL_VALUE_FLAGS = frozenset({
 })
 
 
+# A shell redirect is not an argument. shlex (punctuation_chars) gives the operator its
+# own token, so `vercel --version 2>&1` arrived as `vercel --version 2 >& 1` and was
+# refused as `vercel 2` (17/11/2026). The operator and its target are dropped, and an
+# all-digit word right before the operator is its file descriptor. `<(`, `>(` keep their
+# `(` and are not operators here, so process substitution is still judged. Limit: a
+# digit argument spaced from a redirect (`vercel 2 >x ls`) is read as a descriptor; that
+# can only move the subcommand onto a later word, which must itself be named to pass.
+_REDIRECT_OP = re.compile(r"[<>&|]*[<>][<>&|-]*")
+
+
+def _without_redirects(tokens: list[str]) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if _REDIRECT_OP.fullmatch(tokens[i]):
+            if out and out[-1].isdigit():
+                out.pop()
+            i += 2
+            continue
+        out.append(tokens[i])
+        i += 1
+    return out
+
+
 def _positional(rest: list[str]) -> list[str]:
     out, skip = [], False
     for t in rest:
@@ -1127,7 +1151,7 @@ def _positional(rest: list[str]) -> list[str]:
 
 def cli_reason(tokens: list[str]) -> str | None:
     """Default-deny on the vendor CLIs. The subcommand must be named to run."""
-    tokens = _strip_wrappers(tokens)
+    tokens = _strip_wrappers(_without_redirects(tokens))
     name = _cmd_name(tokens)
     allow = CLI_ALLOW.get(name)
     if allow is None:
@@ -1236,18 +1260,34 @@ _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 # `-o ProxyCommand=`), so what follows them is judged (review round 16).
 _ARG_ONLY = {"cp", "mv", "mkdir", "rmdir", "ls", "rm", "touch", "ln",
              "stat", "file", "du", "chmod", "chown", "which", "type", "whereis",
-             "install", "uninstall", "add", "remove", "upgrade", "info", "search"}
+             "install", "uninstall", "add", "remove", "upgrade", "info", "search",
+             # find takes paths and tests; it runs a program only after -exec,
+             # -execdir, -ok or -okdir, each on _RELAUNCH (17/11/2026: a find over
+             # "$G/vercel" was refused as `vercel d`, from `-type d`)
+             "find"}
 _RELAUNCH = _WRAPPERS | {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "xargs",
-                         "ssh", "watch", "-c", "-e", "-exec", "-execdir",
+                         "ssh", "watch", "-c", "-e", "-exec", "-execdir", "-ok", "-okdir",
                          "-o"}  # apt-get install -o Dpkg::Post-Invoke::=<command>
 _CHUNK_SPLIT = re.compile(r"[;|&()`\n]+|\$\(")
 
 
+# A redirect inside quoted shell text, operator and target. The word scan splits on
+# `<>&`, so the target was left standing where the subcommand goes, and the scan read
+# `bash -c 'vercel 2>/dev/null env pull'` as prose and let it through (17/11/2026).
+# Not `<(` / `>(`: process substitution runs a command and stays judged.
+_REDIRECT_TEXT = re.compile(
+    r"\d*(?:&>>?|>&|<&|>>|>\||<>|<<<|<<-?|>|<)(?!\()"
+    r"\s*(?:&?-|&?\d+(?![\w./])|(?:\"[^\"]*\"|'[^']*'|[^\s;|&()<>\"'])+)?")
+
+
 def _embedded_in(text: str) -> str | None:
-    for chunk in _CHUNK_SPLIT.split(text):
-        reason = _embedded_words([w for w in _EMBED_SPLIT.split(chunk) if w])
-        if reason:
-            return reason
+    # Judged twice, as written and with redirects removed. The second reading can only
+    # add refusals: it is never used to permit what the first reading refused.
+    for reading in (text, _REDIRECT_TEXT.sub(" ", text)):
+        for chunk in _CHUNK_SPLIT.split(reading):
+            reason = _embedded_words([w for w in _EMBED_SPLIT.split(chunk) if w])
+            if reason:
+                return reason
     return None
 
 

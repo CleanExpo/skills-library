@@ -143,3 +143,10 @@ nothing about behaviour.
 
 Every session must run `donectl selftest`. A missing, non-executable, failing or disabled
 gate means `ENFORCEMENT_UNPROVEN`, and while that holds nothing may be called Done.
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- Run a plain `donectl verify` (no ids) as the step after the last commit with a clean tree: verify evidence binds to the exact head, and a verify with listed ids is a subset run that records nothing. Builder briefs ask for the `donectl status` lines (head, dirty_count, criterion_evidence, verification_status), and the lead re-reads status before repeating the claim.
+- `donectl` keys the active work item to `<branch>@<git dir>`, so renaming the branch after `start` makes status read ABSENT. Settle the branch name before `donectl start`, rename only while the contract is a draft, and rename back if status reads ABSENT.
+- The active contract is read from the contracts (UNI-3416): the one `work/<id>/contract.json` whose `identity_key` is this branch and worktree and that no other contract of the same identity supersedes. `ACTIVE.json` is only a cache; deleting it changes nothing. Status reads CONFLICTED when two such contracts are both unsuperseded, a supersede chain loops, or any contract.json will not parse; `revise "<goal>"` opens one draft that supersedes all the unsuperseded ones, and an unreadable contract must be repaired by hand.
+- Recipes run from the repo root with a fixed PATH (system directories, `/opt/homebrew/bin`, then the owner's `~/.local/bin`), so bare node and npm work. Write must-find-nothing checks as `git grep -q ...; test $? -eq 1`, never `! git grep`; use `donectl explain` instead of reading contract.json; in zsh write `${H}:path`, not `$H:path`.

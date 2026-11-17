@@ -50,6 +50,7 @@ run  skills/engineering-requirements/tests/test_calibration_window.py
 run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
 run  scripts/test_control_block_report.py
+run  scripts/test_run_estate_checks.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/upgrade-system/tests/test_repeat_rate.py
 run  skills/grill-me/tests/test_check_grill_sources.py
@@ -63,6 +64,7 @@ run  skills/done-harness/scripts/test_donectl_home_form.py
 run  skills/done-harness/scripts/test_donectl_identity_cwd.py
 run  skills/done-harness/scripts/test_donectl_note.py
 run  skills/done-harness/scripts/test_donectl_recipe_pins.py
+run  skills/done-harness/scripts/test_donectl_resolve.py
 run  skills/done-harness/scripts/test_donectl_verify.py
 run  skills/done-harness/tests/test_recipe_path_hardening.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py
@@ -78,6 +80,7 @@ run  skills/shared-knowledge/tests/test_sot_portable.py
 run  skills/skill-watch/tests/test_capability_passport.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/estate-tidy/tests/test_estate_tidy.py
+run  skills/estate-tidy/tests/test_move_worktrees.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/handover-commands/scripts/test_check_handover_cmd.py
 run  scripts/test_weekly_failure_review.py
@@ -97,6 +100,7 @@ run  skills/nexus-deep/tests/test_nexus_deep_cli.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
 run  skills/pr-release-gate/tests/test_api_key_lanes_disabled.py
 run  skills/pr-release-gate/tests/test_attest.py
+run  skills/pr-release-gate/tests/test_update_branch.py
 run  skills/pr-release-gate/tests/test_bot_receipt.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
@@ -121,6 +125,7 @@ run  skills/pr-release-gate/tests/test_independent_review_reviewed_at.py
 run  skills/pr-release-gate/tests/test_review_lane_tmpdir.py
 run  skills/pr-release-gate/tests/test_failure_path_inventory.py
 run  skills/pr-release-gate/tests/test_review_report_bom.py
+run  skills/pr-release-gate/tests/test_unfinished_review.py
 run  skills/pr-release-gate/tests/test_ollama_lane_removed.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
 run  skills/pr-release-gate/tests/test_inert_text.py
@@ -134,6 +139,7 @@ run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py
 run  skills/pr-release-gate/tests/test_ci_mirror_timeout_probe.py
 run  skills/pr-release-gate/tests/test_ci_mirror_unproven_host.py
 run  skills/pr-release-gate/tests/test_ci_mirror_win_containment.py
+run  skills/pr-release-gate/tests/test_wsl_release_delegation.py
 run  skills/spm/scripts/test_spm_core.py
 run  skills/spm/scripts/test_preflight.py
 run  skills/spm/scripts/test_journal_event.py
@@ -203,3 +209,5 @@ skip skills/engineering-requirements/tests/test_engineering_gate.py  # RED: need
 skip hooks/Stop/test_05_repo_resolver.py  # machine-bound assertions; also exits 0 when red
 run tests/test_reviewer_minimal_boot.py
 run skills/visual-qa/scripts/test_sda_evidence_gate.py
+run  skills/explore/tests/test_explore.py
+run  skills/gatehouse/tests/test_gatehouse.py

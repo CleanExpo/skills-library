@@ -33,10 +33,13 @@ def _now() -> str:
 
 def _pass_report(**overrides) -> dict:
     """A schema-2 PASS of the shape the runner accepted on 17/10: a reasoning-only lane, every
-    checklist item N/A with evidence and a reason. `reviewed_at=ABSENT` drops the key, as
-    gemini's reply did."""
+    item that needs a shell N/A with evidence and a reason. `reviewed_at=ABSENT` drops the key,
+    as gemini's reply did. The items that need only the diff are PASS: since lessons K-E
+    (17/11/2026) an all-N/A PASS reads as a review that did not finish."""
     checklist = [{"id": cid, "verdict": "N/A", "evidence": f"read the diff for {cid}",
                   "reason": "reasoning-only lane: no shell"}
+                 if cid not in runner.DESK_CHECKLIST_ITEMS else
+                 {"id": cid, "verdict": "PASS", "evidence": f"read the diff for {cid}"}
                  for cid in sorted(runner.CHECKLIST_IDS)]
     report = {"schema": 2, "implementation_agent": "claude",
               "reviewer_agent": "gemini/test-model", "reviewer_session_id": "s-1",

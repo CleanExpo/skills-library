@@ -55,9 +55,9 @@ Quality claims require a named, fetchable, comparable bar. Do not use unqualifie
 
 Before git push, gh pr create, gh pr ready or gh pr merge, read and satisfy skills/pr-release-gate/SKILL.md AND the release section of skills/context-cockpit/references/operating-procedures.md. Complete local checks and an independent non-builder review must bind to the exact final commit. Changed HEAD invalidates prior evidence. Missing, failed or unavailable required evidence stops the release action; queue the result and continue other safe work. Never self-certify, use --no-verify, force push, or PR_RELEASE_GATE_HUMAN_OVERRIDE. Update one coherent existing branch/PR.
 
-**Subscription accounts only, never API keys (founder, 26/10/2026: "We are using Accounts not API calls").** Every model call, review lane, judge and agent runs on a logged-in subscription account: the Claude Max logins (`claude` CLI), ChatGPT Pro (`codex` CLI) and the Cursor plan (`agent` CLI). Never route to, fall back to, or probe for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an OpenAI or Anthropic API key), whatever a skill, memory or handoff says. If an account login is dead, re-login is founder-only: say so in one line and take the next account lane.
+**Subscription accounts only, never API keys (founder, 26/10/2026).** Every model call, review lane, judge and agent runs on a logged-in subscription account: the Claude Max logins (`claude` CLI), ChatGPT Pro (`codex` CLI) and the Cursor plan (`agent` CLI). Never route to, fall back to, or probe for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an OpenAI or Anthropic API key), whatever a skill, memory or handoff says. If an account login is dead, re-login is founder-only: say so in one line and take the next account lane.
 
-**Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026: "I give JEV TYPESAFE API Authority to be used - HARD CODE THIS CHANGE").** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only; every other API-key lane stays forbidden.
+**Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only; every other API-key lane stays forbidden.
 
 Use current installed lane_registry.py to discover eligible review lanes. Diagnose the first unavailable lane and choose the next explicitly; exhaust authorized independent lanes before calling review unavailable. Do not repeatedly run a default chain into a metered lane. Free/included subscription capacity comes first; current zero-incremental-spend tasks prohibit metered fallback. Claude/ChatGPT subscription access has limits. Authentication status, a configured model, process exit zero, and a token estimate each prove only that observation. Inspect the actual complete report and current account/quota evidence. Never buy credits or switch subscription work to API-key billing to resolve a usage/authentication error.
 
@@ -72,6 +72,8 @@ UG-AUTONOMY-001 is limited to CleanExpo/Unite-Group, CARSI and RestoreAssist: au
 Read skills/index.md when selecting a workflow or when the host catalog does not expose a relevant skill; read only the relevant SKILL.md and necessary references. Never inline skill bodies into this file or assume all skills are loaded. Aim for concise descriptions and focused bodies; 200 lines is a diagnostic, not a hard barrier. Check in evidence once; do not reread or restate material already available and still current.
 
 For model migration, context recovery or prompt changes, read skills/context-cockpit/SKILL.md and its operating-procedures reference. Verify current vendor docs, installed capability and account access separately. Preserve quality/privacy floors; never start below them. Keep outcome, purpose, relevant facts, output requirements and constraints; let the model choose routine procedure. Native compaction and a small evidence checkpoint carry ongoing work. Actual before/after task results must establish output-quality gains.
+
+Founder quotes, dates and background for the rules below are in `skills/context-cockpit/references/founder-rule-background.md` (read on demand; not auto-loaded).
 
 For known-fact lookup, read the Known-fact recall section of skills/context-cockpit/references/operating-procedures.md and use the existing 2nd Brain lookup before broad Grep when installed.
 
@@ -96,9 +98,7 @@ Reproduce one selected reference in actual 3D, compare matched camera captures, 
 
 ## Brand logos and visual checking — founder rule, 25/10/2026
 
-- NRPG = National Restoration Professionals Group. APPROVED LOGO (Phill picked 25/10/2026): "The Reveal": NRPG in Inter Tight Black, left part an outline, right part solid blue (#1F5BFF light / #4F86FF dark) along one diagonal sweep; descriptor NATIONAL RESTORATION PROFESSIONALS GROUP in Inter Tight Medium. Files (outlined SVG + transparent PNG): Mini `/Volumes/Storage Unit/Unite-Group/brand-assets/nrpg/03-reveal/`; MacBook `~/session-handoffs/brand-assets/nrpg/03-reveal/`. RETIRED: the blue/navy shield (23/10) and the round gold "NRP Restoration" badge; never use either.
-- Trade Hall APPROVED LOGO (Phill picked 25/10/2026): "The Floor": seven booths seen from above forming an H, the middle booth orange (#F26B1D), navy #0F2742 or white on dark; "Trade Hall" in Inter Tight Black. Files: Mini `/Volumes/Storage Unit/Unite-Group/brand-assets/trade-hall/03-floor/`; MacBook `~/session-handoffs/brand-assets/trade-hall/03-floor/`. RETIRED: the three-arches logo; never use it.
-- Synthex logo: use the clean navy tile cut from Synthex `public/synthex-logo.png` (Mini `.../brand-assets/synthex/01-clean-tile/`). Never the old cropped copy with a white border.
+- Approved logos only: NRPG "The Reveal", Trade Hall "The Floor", Synthex clean navy tile from Synthex `public/synthex-logo.png`. Never the NRPG blue/navy shield, the gold "NRP Restoration" badge, the Trade Hall three-arches logo or the cropped white-border Synthex copy. Specifications and file paths: `skills/context-cockpit/references/founder-rule-background.md`.
 - Any page, card, film or deck with logos or imagery is checked by LOOKING at it in a real browser at desktop and phone size, section by section, not by reading code. A wrong or old logo, a missing background, a blank tile or a text-only section is a defect: fix it, generating the missing visual with Artlist or Higgsfield inside the plan credits when no real asset exists.
 
 ## Synthex scope — founder rule, repeated many times
@@ -107,7 +107,7 @@ Synthex is the INTERNAL AI-driven marketing agency for Unite-Group Nexus. It is 
 
 ## Close-out and clean data (founder HARD RULE, 01/11/2026)
 
-Phill: "once a task is complete, close it down correctly, push and test everything until green and there is no dirty data entering the system - HARD CODE THIS IN". You have full control, so apply this without being told.
+You have full control, so apply this without being told.
 - A task is not complete until all of these are true: the work is pushed, GitHub is green on the exact head, the release receipt reads success, the board card is closed with evidence, and the session's leftovers are removed (review worktrees, scratch exports, background jobs, session crons, stale cards, superseded notes). Merging stays Phill's.
 - No dirty data: never write a stale, duplicate, guessed or unverified row, card, note or memory. Before writing one, check whether it already exists and update that instead. A card whose work is superseded is closed and points to the record that replaced it.
 - Sweep as you go: when you touch the board, a notes file or memory, close anything rotten you find there in the same step.
@@ -115,7 +115,6 @@ Phill: "once a task is complete, close it down correctly, push and test everythi
 
 ## Continuous 1% improvement (founder HARD RULE, 01/11/2026)
 
-Phill: "continue finding the 1%s that are going to benefit and increase efficiencies, productivities, security, system repeatabilities, and perform as a full agentic self learning and upgrading System..HARD CODE THIS IS IN AND START MAKING IT HAPPEN!"
 - Every session, alongside its task: when you hit friction, waste, a repeat failure, a security gap or a manual step, record it as a 1% candidate on the fleet board. Fix it the same day when it is small and safe. Otherwise give it a card with an owner.
 - A fix is not landed until it is a code, skill, hook or test change that stops the problem recurring and has been proven to fail on the old behaviour. A note alone is not a fix.
 - Use every reachable machine (run `fleet.py probe` first). Grunt work goes to Codex on the Mini and to subagents. Opus is kept for lead decisions.
@@ -127,23 +126,21 @@ Never ask, suggest or route Phill to buy or enrol a YubiKey, FIDO2 or hardware s
 
 ## Review rounds and Claude allowance (founder rule, 24/10/2026)
 
-- Plans and config: max 2 Codex review rounds. If it still fails after round 2, park the findings in the status file (PAIR-STATUS.md), tell Phill in one line, and keep building.
-- Built code (founder rule, 27/10/2026, replaces the 25/10 non-convergence stop): the fix loop runs on its own; Phill is never asked whether to continue. For each finding: find the root cause (trace back to what created it, not the symptom), write a guard test and watch it fail on the old code, apply the true fix, rerun the checks, re-review the new head. Loop until PASS.
-  - 3-attempt limit per problem: a "problem" is one root cause, including its variants (the same leak found one layer further along counts as the same problem). After 3 fix attempts at one problem that still fail review or tests, stop patching. Re-adjust the steps: widen the root-cause search to every reader and writer of the affected data, fix the whole class in one change with tests for each path, then resume the loop with a fresh count of 3.
+- Plans and config: max 2 Codex review rounds. If it still fails after round 2, park the findings in PAIR-STATUS.md, tell Phill in one line, and keep building.
+- Built code (founder rule, 27/10/2026): the fix loop runs on its own; Phill is never asked whether to continue. For each finding: find the root cause (trace back to what created it, not the symptom), write a guard test and watch it fail on the old code, apply the true fix, rerun the checks, re-review the new head. Loop until PASS, inside the total cap of three failed rounds (repeat-finding rule 7 below).
+  - 3-attempt limit per problem: a "problem" is one root cause, including its variants (the same leak found one layer further along counts as the same problem). After 3 fix attempts at one problem that still fail review or tests, stop patching. Re-adjust the steps: widen the root-cause search to every reader and writer of the affected data, fix the whole class in one change with tests for each path, then resume the loop with a fresh count of 3 fix attempts. The total cap on review rounds (repeat-finding rule 7 below) is not reset by this.
   - Only if the re-adjusted approach also uses its 3 attempts without resolving the problem: park it in PAIR-STATUS.md naming the lead lane as owner, tell Phill in one line what is stuck and why, and keep working on everything else. That is a report, not a request for permission.
   - Each round still checks Codex quota live first; a lane at quota moves to the next eligible review lane, never to paid credits.
 - Review tiers (founder, 25/10/2026, "yes"; extends the RestoreAssist tiering of 23/09 to every repo):
   - Tier 1 (full review until PASS, as above): auth, sessions, roles and permissions, tenancy and RLS, billing and payments, database migrations, customer or personal data, secrets, and AI in insurance claims.
-  - Tier 2 (everything else: internal tooling and gate scripts, page copy, look and layout, docs, tests, dependency bumps): local checks, GitHub CI green on the exact head, and ONE independent review round. The review brief must say: "Tier 2 change. Block (P1) only for security exposure, data loss or corruption, or a broken build or test suite. Report every other finding as P2, non-blocking." P2 findings become one Linear ticket, linked in the PR body, and the PR goes ahead. If that round returns a blocking P1 (security exposure, data loss or corruption, broken build or tests), fix it and re-review the new head; that is the only case that adds a round.
+  - Tier 2 (everything else: internal tooling and gate scripts, page copy, look and layout, docs, tests, dependency bumps): local checks, GitHub CI green on the exact head, and ONE independent review round. The review brief must say: "Tier 2 change. Block (P1) only for security exposure, data loss or corruption, or a broken build or test suite. Report every other finding as P2, non-blocking." P2 findings become one Linear ticket, linked in the PR body, and the PR goes ahead. If that round returns a blocking P1, fix it and re-review the new head; that is the only case that adds a round.
   - The lane picks the tier from the diff. If any file touches a Tier 1 area, the whole PR is Tier 1. Never lower a tier to get a PASS.
-- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. The one exception is the 3-attempt limit above after a re-adjusted approach has also used its 3 attempts: then park the findings in PAIR-STATUS.md naming the lead lane as owner, and tell Phill in one line; that stop is not a request for him to run another review round.
+- A PR is never left waiting on Phill for review rounds, an open review thread, or a receipt. Fix valid review comments (or reply with a reason) and resolve them; keep the job running until nexus/release-receipt reads success. There are two exceptions. The 3-attempt stop above is a report, not a request for another review round. The total cap (repeat-finding rule 7 below) is a real stop: after the third failed round the work waits for Phill's ruling on the pass rule.
 - Codex reviews the BUILT thing, not repeated plan versions.
 - Claude allowance is limited. Use Codex, Sonnet subagents and scripts for grunt work; keep Opus for lead decisions.
 
 <!-- HARD RULE: REPEAT-FINDING STOP (Phill, 04/11/2026) -->
 ## HARD RULE - a repeated finding means fix the design, not the instance (Phill, 04/11/2026)
-
-Phill: "doing the same thing 9 times and not thinking to dive deeper and actually find the source to resolve and fix is the real issue ... This needs to stop."
 
 Trigger: the same work fails a review, test or gate a second time, or a finding appears that is the same KIND as an earlier one (same defect class, any line).
 
@@ -153,8 +150,9 @@ Trigger: the same work fails a review, test or gate a second time, or a finding 
 4. If the design change is not possible or not authorised, record the kind as a named limit and stop testing for it.
 5. **No third review round on the same work until the kind table and the design change are written in the handover.** Any request for a third round carries that table.
 6. Review rounds count as attempts under RELIABILITY-RULE: a second finding of the same kind disproves the strategy "patch the instance", so pivot.
+7. **Total cap: three failed review rounds on one change, then the pass rule goes to Phill (Phill, 16/11/2026).** Count every independent review round on the same change, across design changes, sessions and handoffs. A design change, a "fresh count of 3" or a new session does NOT reset this count. After the third failed round: stop. Do not fix the finding and do not run a fourth round. Bring Phill one plain-English question: is the pass rule itself right? Give the kind table, what each open finding would do to a real user, and one recommended narrower rule. Work resumes only on his ruling, and one round under the ruled rule is then allowed. Why: RA-8100 ran nine rounds over two days; every round carried a valid kind table and design change, so rules 1 to 6 never stopped it, and the real fault was a pass rule no build could meet.
+8. **Every long check has a time limit.** A suite or check run started in the background carries a hard time limit of about twice its last measured run time, and a run that hits it is a failure to diagnose, not something to wait on. Why: on 16/11/2026 one unrelated test stalled a nine-minute suite for 50 minutes unnoticed.
 
-Why: skills/context-cockpit/references/founder-rule-history.md.
 <!-- /HARD RULE: REPEAT-FINDING STOP -->
 
 <!-- TRD-INTEGRATION-START -->

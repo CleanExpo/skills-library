@@ -165,9 +165,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    Raw `attest` remains available, but its POST exit alone is not publication readback proof.
    The branch read is the local branch's `origin` upstream when one is configured, else the
    local branch name. Publication refuses any `GIT_*` variable other
-   than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set. GitHub's "Update
-   branch" button makes a new head and voids the receipt and the review; strict status checks
-   are off on these repos, so tell the founder not to click it once a receipt exists. Do not add commits after opening. Keep it draft until fresh remote checks
+   than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set.
+   BEHIND main: `gh pr update-branch <n>`, then `resign-after-update`, never a local merge
+   ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).
@@ -189,11 +189,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Merge-ready rule (founder, 16/10/2026).** Never tell Phill "press Merge" until
    `python3 scripts/pr_merge_ready.py --repo <owner/repo> --pr <n> --head <sha> --wait 900`
-   prints `PR_MERGE_READY`. It waits for CodeRabbit to finish on the head, then requires zero
-   open review threads and `mergeStateStatus` CLEAN. DR-NRPG requires conversation
-   resolution, so one open CodeRabbit thread leaves a PR BLOCKED with every check green.
-   An open thread is work: fix it (new head, back through this gate) or reply with evidence
-   and resolve it, then run the check again.
+   prints `PR_MERGE_READY`. It needs the Codex receipt on that head (it waits; none by
+   the end is NOT_READY), zero open threads and `mergeStateStatus` CLEAN (rules: script
+   docstring). Codex, not CodeRabbit (founder, 16/11/2026): never wait on, request or
+   report CodeRabbit. An open thread is work: fix it (new head, back through this gate)
+   or reply with evidence and resolve it, then rerun.
 
 ## Before the first review: failure-path inventory
 
@@ -223,6 +223,8 @@ Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/head
   gate or unresolved P0/P1 finding.
 - No `--no-verify`, force push or human-override variable by an agent.
 - No compound or directory-changing shell command at the release boundary.
-- Related changes update one existing branch/PR; they do not create a stream of replacement PRs.
-- Never author, edit or reformat the reviewer's report file — reviewer authorship is the
-  evidence; a mis-shaped report goes back to the reviewer with the recorder's error text.
+- Related changes update one existing branch/PR, not a stream of replacement PRs.
+- Never author, edit or reformat the reviewer's report file (reviewer authorship is the
+  evidence); a mis-shaped report goes back to the reviewer with the recorder's error text.
+
+Field lessons: [field-lessons](references/field-lessons.md)

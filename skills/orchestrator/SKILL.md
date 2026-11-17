@@ -31,3 +31,7 @@ Lane states mean only what the check proved: `LOGGED_IN`, `NOT_LOGGED_IN`, `UNRE
 ## Before v1.1 writes suggestions onto jobs
 
 `hermes_health.py` and `site_watch.mjs` on the Mini replace `jobs.json` without the shared lock (found 30/10/2026). They must take `jobs_lock` first; then write notes only through `skills/guardian/scripts/jobs_lock.py`, never `pc-board.py edit()` (not importable, no lock timeout).
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- A lane stuck on a terminal question the founder cannot see is a defect (founder, 25/10/2026). The lead runs a watcher over remote lanes (tmux capture of the lead panes plus the PC's `claude -p` processes), answers routine prompts (permissions, folder trust, own-worktree reads) itself or avoids them with `/add-dir`, and sends real founder decisions to NEEDS-PHILL.md plus a push notification. Every brief to a lane carries this rule.

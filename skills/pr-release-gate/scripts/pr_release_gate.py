@@ -97,6 +97,29 @@ REVIEW_CHECKLIST = {
 }
 CHECKLIST_VERDICTS = {"PASS", "N/A"}
 
+# Lessons K-E (17/11/2026): a Codex run that died mid-review left a draft reading verdict
+# PASS with every item N/A ("Review in progress"), and this gate would have signed it. These
+# five items need only the diff, so a finished review answers them. In 271 finished PASS
+# reports surveyed that day, none answered the coverage ledger N/A and none answered more than
+# one of the other four N/A; the two dead-run drafts on disk answered all five N/A.
+# independent_review.DESK_CHECKLIST_ITEMS mirrors this; tests/unfinished_cases.py runs one
+# case table against both.
+DESK_CHECKLIST_ITEMS = ("coverage-ledger", "plan-conformance", "weakened-checks",
+                        "blast-radius", "outbound-actions")
+
+
+def unfinished_checklist_problem(verdicts: dict[str, str]) -> str | None:
+    """Why a PASS checklist reads as a review that did not finish, or None."""
+    if verdicts.get("coverage-ledger") == "N/A":
+        return ("checklist item 'coverage-ledger' is N/A on a PASS: the review did not finish. "
+                "The ledger needs only the diff, so a finished review always answers it.")
+    skipped = sorted(i for i in DESK_CHECKLIST_ITEMS if verdicts.get(i) == "N/A")
+    if len(skipped) > 1:
+        return (f"checklist items {skipped} are N/A on a PASS: the review did not finish. "
+                "They need only the diff; a finished review leaves at most one of them N/A, "
+                "with a specific reason.")
+    return None
+
 # RA-7876: a mutation-control PASS used to be discharged by any prose. It now carries one
 # record per mutant, so "planted, failed under it, passed once restored" is a set of fields
 # a validator can refuse rather than a sentence it cannot. The record is still self-reported;
@@ -124,6 +147,11 @@ GH_PR_RELEASE = re.compile(
 )
 NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "close", "reopen", "review", "edit", "lock", "unlock"}
 RELEASE_ACTIONS = {"create", "ready", "merge"}
+# `gh pr update-branch` makes GitHub merge main into the PR branch. It publishes no local
+# code, but it moves the PR head off the receipted commit, so it is gated rather than
+# allowed: the receipted head must be the PR head, and `resign-after-update` decides whether
+# the receipt may follow the merge commit (12/11/2026, RestoreAssist#2543 stranded BEHIND).
+UPDATE_ACTIONS = {"update-branch"}
 # --- branch-deletion exemption -------------------------------------------------------------
 # Refs a delete must never be waved through for, even with an explicit `--delete`. Deleting a
 # trunk is not cleanup, and `HEAD` resolves to whatever is checked out.
@@ -1028,7 +1056,8 @@ _WRAPPER_VALUE_FLAGS = {
     "builtin": set(),
     "exec": {"-a"},
     "sudo": {"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
-             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type"},
+             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type",
+             "--chdir", "--other-user", "--command-timeout"},
     "nice": {"-n", "--adjustment"},
     "nohup": set(),
     "time": {"-o", "-f", "--output", "--format"},
@@ -1037,9 +1066,33 @@ _WRAPPER_VALUE_FLAGS = {
     "xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-l", "-i",
               "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter",
               "--arg-file", "--replace", "--eof"},
+    # wsl.exe runs the command after its options (`wsl.exe -d Ubuntu -- git push`, or after
+    # -e/--exec), so it is a wrapper too. Without this, `wsl.exe -- bash -lc "git push"` was
+    # never classified as a release and returned 0 (Codex P1, 14/11/2026).
+    "wsl": {"-d", "--distribution", "-u", "--user", "--cd"},
 }
 _INTERPRETER_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_SWITCH_USER = {"su", "runuser"}  # run a -c / --command string as another user
 _MAX_NORMALISE_DEPTH = 6
+_WSL_NAMES = {"wsl", "wsl.exe"}
+
+
+def is_wsl_word(word: str) -> bool:
+    """True for wsl / wsl.exe in any case, bare or as a Windows or POSIX path."""
+    return os.path.basename(word.replace("\\", "/")).lower() in _WSL_NAMES
+
+
+def _option_width(token: str, value_flags: set[str]) -> int:
+    """How many tokens one option uses (1 or 2), read the way getopt reads it: `--name=value`,
+    `--name value`, `-C/path`, and short clusters such as `-iC /path`, where the first letter
+    that takes a value ends the cluster. Read wrongly, `env -iC /x git push` looked like the
+    command `/x` and the push behind it was not found."""
+    if token.startswith("--"):
+        return 2 if token.split("=", 1)[0] in value_flags and "=" not in token else 1
+    for index, letter in enumerate(token[1:], start=1):
+        if "-" + letter in value_flags:
+            return 1 if index + 1 < len(token) else 2
+    return 1
 
 
 def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
@@ -1051,7 +1104,7 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
         index += 1
     if index:
         return tokens[index:], True, False
-    name = os.path.basename(tokens[0])
+    name = "wsl" if is_wsl_word(tokens[0]) else os.path.basename(tokens[0])
     if name not in _WRAPPER_VALUE_FLAGS:
         return tokens, False, False
     value_flags = _WRAPPER_VALUE_FLAGS[name]
@@ -1073,8 +1126,7 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
         if token.startswith("-") and len(token) > 1:
             if name == "command" and re.fullmatch(r"-[A-Za-z]*[vV][A-Za-z]*", token):
                 return [], True, True  # `command -v git` only looks the name up
-            flag = token.split("=", 1)[0]
-            position += 2 if flag in value_flags and "=" not in token else 1
+            position += _option_width(token, value_flags)
             continue
         break
     rest = rest[position:]
@@ -1083,24 +1135,36 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
     return rest, True, False
 
 
-def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]], bool]:
-    """The command(s) this segment really runs, and whether anything was rewritten."""
+def normalise_segment(tokens: list[str], depth: int = 0,
+                      seen: set[str] | None = None) -> tuple[list[list[str]], bool]:
+    """The command(s) this segment really runs, and whether anything was rewritten.
+
+    `seen` collects "wsl" when a wsl wrapper that runs a command is stripped, at any depth.
+    """
     changed = False
     while True:
         stripped, did, lookup = _strip_wrapper(tokens)
         if not did:
             break
+        if seen is not None and stripped and is_wsl_word(tokens[0]):
+            seen.add("wsl")
         changed = True
         tokens = stripped
         if lookup or not tokens:
             return [], True
-    if tokens and "/" in tokens[0]:
-        base = os.path.basename(tokens[0])
-        if base in ("git", "gh") or base in _INTERPRETER_SHELLS or base in _WRAPPER_VALUE_FLAGS:
-            tokens = [base] + tokens[1:]
+    if tokens:
+        # The one owner of the command name (UNI-3401, round 7: `gh.exe api -X POST .../pulls`
+        # returned 0 while `gh api ...` was refused, because each reader compared the name its
+        # own way). Every spelling -- a Windows or POSIX path, any case, a .exe suffix -- of
+        # git, gh, a shell or a wrapper becomes its plain name here, and every check reads
+        # the normalised form.
+        name = _command_name(tokens[0])
+        if name != tokens[0] and (name in ("git", "gh") or name in _INTERPRETER_SHELLS
+                                  or name in _WRAPPER_VALUE_FLAGS):
+            tokens = [name] + tokens[1:]
             changed = True
-            if base in _WRAPPER_VALUE_FLAGS:
-                return normalise_segment(tokens, depth)
+            if name in _WRAPPER_VALUE_FLAGS:
+                return normalise_segment(tokens, depth, seen)
     if tokens and depth < _MAX_NORMALISE_DEPTH:
         name = os.path.basename(tokens[0])
         text = None
@@ -1114,15 +1178,174 @@ def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]
                     break
         elif name == "eval" and len(tokens) > 1:
             text = " ".join(tokens[1:])
+        elif name in _SWITCH_USER:
+            # `su -c "git push" u` runs the string in a shell: read it like `sh -c`, so a
+            # release inside is found (before, it was not seen at all).
+            for position, token in enumerate(tokens[1:], start=1):
+                if token in ("-c", "--command") and position + 1 < len(tokens):
+                    text = tokens[position + 1]
+                    break
+                if token.startswith("--command="):
+                    text = token.split("=", 1)[1]
+                    break
         if text is not None:
             inner = shell_segments(text)
             if inner:
                 out: list[list[str]] = []
                 for segment in inner:
-                    expanded, _ = normalise_segment(segment, depth + 1)
+                    expanded, _ = normalise_segment(segment, depth + 1, seen)
                     out.extend(expanded)
                 return out, True
     return ([tokens] if tokens else []), changed
+
+
+def _first_word(raw: list[str]) -> str:
+    """The command word of a typed segment: the first word after leading NAME=value words."""
+    index = 0
+    while index < len(raw) and _ASSIGNMENT.match(raw[index]):
+        index += 1
+    return raw[index] if index < len(raw) else raw[0]
+
+
+def _decided_elsewhere(raw: list[str]) -> bool:
+    """A segment the walker leaves alone: plain git / gh, which the release path itself
+    decides (aliases resolved in the caller's repository), or a program that never runs its
+    arguments. Exact names only: `git.exe` is not plain, so the walker reads it."""
+    name = os.path.basename(_first_word(raw))
+    return name in ("git", "gh") or name in _DATA_ONLY
+
+
+def wsl_runs_a_command(command: str) -> bool:
+    """True when wsl runs a command anywhere in `command`: behind any word, inside any
+    multi-word argument (cmd.exe /c, powershell -Command, sh -c, eval), or in any segment of a
+    compound command. Same walker as release_not_plain, so the two cannot read a command
+    differently (UNI-3401, round 6)."""
+    return any(not _decided_elsewhere(raw) and _segment_may_release(raw, wsl_only=True)
+               for raw in shell_segments(command))
+
+
+def release_not_plain(command: str) -> str | None:
+    """The word in front of a possible release that is not plain git / gh, or None.
+
+    Allow-list (UNI-3401, round 3): a push or gh PR release is decided only when its own
+    segment, as typed, starts with git or gh (a path to them and leading NAME=value
+    assignments allowed; `git -C <repo>` names the repository). Any other word in front --
+    env, sudo, timeout, xargs, sh -c, eval, su -c, chroot, cmd.exe /c, or a program the gate
+    has never heard of -- can change where or how the release runs, so it is refused instead
+    of being modelled. The normaliser is still used, but only to FIND releases behind such
+    words.
+    """
+    for raw in shell_segments(command):
+        if not _decided_elsewhere(raw) and _segment_may_release(raw):
+            return _first_word(raw)
+    return None
+
+
+_MAX_TEXT_DEPTH = 3
+# Programs that never run their arguments as a command: `grep -rn "git push" docs/` searches
+# for text and releases nothing. An allow-list of safe programs; rg is left out (its --pre
+# option runs a command), as are find, sed and awk (-exec, e, system()).
+_DATA_ONLY = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls",
+              "test", "["}
+# Behind a word that is not plain git / gh, the gate cannot resolve an alias: it may be
+# defined in another repository, another user's config, or inside WSL. So only these git
+# built-ins are known not to release there. Git never lets an alias replace a built-in.
+# Left out on purpose: push, send-pack and http-push (they publish); submodule, bisect,
+# rebase, filter-branch, difftool and mergetool (they can run a command given to them).
+_GIT_NO_RELEASE = {
+    "add", "am", "annotate", "apply", "archive", "blame", "branch", "bundle", "cat-file",
+    "check-attr", "check-ignore", "check-ref-format", "checkout", "cherry", "cherry-pick",
+    "clean", "clone", "commit", "commit-tree", "config", "count-objects", "describe", "diff",
+    "diff-files", "diff-index", "diff-tree", "fetch", "for-each-ref", "format-patch", "fsck",
+    "gc", "grep", "hash-object", "help", "init", "log", "ls-files", "ls-remote", "ls-tree",
+    "merge", "merge-base", "mktag", "mktree", "mv", "name-rev", "notes", "prune", "pull",
+    "range-diff", "read-tree", "reflog", "remote", "repack", "replace", "reset", "restore",
+    "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-branch", "show-ref",
+    "sparse-checkout", "stash", "status", "stripspace", "switch", "symbolic-ref", "tag",
+    "update-index", "update-ref", "var", "verify-commit", "verify-tag", "version",
+    "whatchanged", "worktree", "write-tree",
+}
+# gh top-level commands known not to open, ready or merge a PR. An alias (`gh co`) or an
+# extension can run anything, so a name not listed here is refused behind such a word.
+_GH_NO_RELEASE = {
+    "api", "attestation", "auth", "browse", "cache", "codespace", "completion", "config",
+    "gist", "gpg-key", "help", "issue", "label", "org", "pr", "project", "release", "repo",
+    "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "version",
+    "workflow",
+}
+# `gh pr` actions known not to release. update-branch writes to the PR branch on GitHub.
+_GH_PR_NO_RELEASE = {"checkout", "checks", "close", "comment", "diff", "edit", "list", "lock",
+                     "reopen", "review", "status", "unlock", "view"}
+
+
+def _command_name(word: str) -> str:
+    """git, gh or wsl however the word spells it: a Windows or POSIX path, any case, .exe."""
+    name = os.path.basename(word.replace("\\", "/")).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _may_release(segment: list[str]) -> bool:
+    """A command found behind a word that is not plain git / gh: can it release?"""
+    if not segment:
+        return False
+    name = _command_name(segment[0])
+    if name == "git":
+        subcommand = git_subcommand(["git"] + segment[1:])
+        return subcommand is not None and subcommand not in _GIT_NO_RELEASE
+    if name == "gh":
+        top = segment[1] if len(segment) > 1 else None
+        if top is None:
+            return False
+        if top.startswith("-"):
+            return len(segment) > 2  # a flag before the command word: fail closed
+        if top not in _GH_NO_RELEASE:
+            return True
+        if top == "pr":
+            action = gh_pr_action(["gh"] + segment[1:])
+            return action is not None and action not in _GH_PR_NO_RELEASE
+    return False
+
+
+def _segment_may_release(tokens: list[str], depth: int = 0, wsl_only: bool = False) -> bool:
+    """The one walker for a segment that is not plain git / gh: True when, starting at ANY
+    word or inside any multi-word argument, wsl runs a command, or (unless wsl_only) a
+    command that may release starts.
+
+    UNI-3401: round 4 found `flock X /usr/bin/git push` unseen, because detection looked only
+    at the command position after the wrappers it knew. Round 6 found `cmd.exe /c wsl.exe --
+    git p` unseen, because WSL detection still read past known wrappers only and release
+    detection knew only the literal word push, while `p` may be an alias defined inside WSL.
+    Such a segment is refused when this returns True, so no list of wrappers is needed, and
+    an alias the gate cannot read counts as a possible release."""
+    for start in range(len(tokens)):
+        found: set[str] = set()
+        expanded, _ = normalise_segment(tokens[start:], seen=found)
+        if "wsl" in found:
+            return True
+        if wsl_only:
+            continue
+        # The raw suffix keeps leading GIT_CONFIG_* assignments; the normalised segments carry
+        # the plain command name, so the alias and API checks read every spelling.
+        if hidden_release_reason(shlex.join(tokens[start:])) is not None or any(
+                _may_release(segment) or hidden_release_reason(shlex.join(segment)) is not None
+                for segment in expanded):
+            return True
+    if depth < _MAX_TEXT_DEPTH:
+        for token in tokens:
+            if any(character.isspace() for character in token):
+                if any(_segment_may_release(segment, depth + 1, wsl_only)
+                       for segment in shell_segments(token)):
+                    return True
+    return False
+
+
+def _release_is_plain(command: str) -> bool:
+    word = release_not_plain(command)
+    if word:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: a release must be a plain git or gh command (git -C <repo> "
+            f"names the repository); `{word}` in front of it can change where or how it runs\n")
+    return not word
 
 
 def normalised_command(command: str) -> str:
@@ -1368,7 +1591,7 @@ def release_targets(command: str, default: str | None = None) -> list[str | None
     if any(token in {"cd", "pushd", "popd"} or token.startswith("(") for token in tokens):
         return []
     action = gh_pr_action(tokens)
-    if action in RELEASE_ACTIONS:
+    if action in RELEASE_ACTIONS | UPDATE_ACTIONS:
         return [current]
     if "git" in tokens and "push" in tokens:
         try:
@@ -1472,6 +1695,12 @@ def check_review_checklist(review: dict) -> None:
         if verdict == "N/A" and not str(entry.get("reason", "")).strip():
             raise ValueError(
                 f"checklist item {item_id!r} is N/A without a reason")
+
+    if review.get("verdict") == "PASS":
+        problem = unfinished_checklist_problem(
+            {i: str(e.get("verdict", "")).strip() for i, e in seen.items()})
+        if problem:
+            raise ValueError(problem)
 
     mutation = seen["mutation-control"]
     if str(mutation.get("verdict", "")).strip() == "PASS":
@@ -2513,6 +2742,12 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         raise ValueError("invalid receipt schema or repository")
     if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
         raise ValueError("receipt is stale for current HEAD or origin/main")
+    # A receipt carried across GitHub's update-branch merge (resign-after-update) holds the
+    # review and mirror of the head that was actually reviewed; the carry is re-derived here,
+    # never trusted from the file alone.
+    review_base, review_head = base, head
+    if "carried" in receipt:
+        review_base, review_head = check_carried(root, base, head, receipt["carried"])
     parse_time(receipt.get("issued_at"), "receipt")
     review_path = Path(str(receipt.get("review_report_path", "")))
     if not review_path.is_absolute() or not review_path.exists():
@@ -2520,8 +2755,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     actual_hash = hashlib.sha256(review_path.read_bytes()).hexdigest()
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
-    load_review(review_path, receipt["primary_agent"], base, head, root)
-    check_ci_mirror(receipt, head)
+    load_review(review_path, receipt["primary_agent"], review_base, review_head, root)
+    check_ci_mirror(receipt, review_head)
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
@@ -2540,6 +2775,87 @@ def log_human_override(command: str) -> None:
             "at": datetime.now(timezone.utc).isoformat(), "cwd": os.getcwd(),
             "command_sha256": hashlib.sha256(command.encode()).hexdigest(),
         }) + "\n")
+
+
+# --- WSL hand-off (14/11/2026) -------------------------------------------------------------
+# On a Windows PC, a repository whose CI needs Linux (Restoration-World's ci.yml downloads a
+# Linux Godot binary) is released from a clone inside WSL: ci_mirror runs there and `issue`
+# writes the receipt there. This hook runs on Windows. It read `git -C /home/u/repo` as a
+# Windows path (C:\home\u\repo), failed, and refused every such push, receipt or not. It
+# cannot verify a WSL receipt itself: the clone, the receipt and the ledger all live in WSL.
+# So it hands the decision to the same gate installed inside WSL -- one owner of the rule,
+# called, never copied -- after every refusal in hook() (force, --no-verify, target
+# overrides, substitution, multiline) has already run on the whole command here.
+# Whether a wsl.exe command releases is decided by the same normaliser as every other
+# wrapper (_WRAPPER_VALUE_FLAGS["wsl"]), so `wsl.exe -- bash -lc "git push"` reaches here.
+# Recognised by POSITIVE SHAPE only. Any other wsl.exe form that releases is refused: an
+# unrecognised shape must not reach a pass by being reasoned about.
+WSL_SHAPE = "wsl.exe [-d <distro>] [--cd /absolute/path] -- <command>"
+WSL_GATE = 'exec python3 "$HOME/.claude/skills/pr-release-gate/scripts/pr_release_gate.py" hook'
+
+
+def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] | None:
+    """(distro, cd, inner tokens) for an admitted wsl.exe command; None when it is not wsl.exe
+    or runs no command (`wsl -l -v`, `wsl --shutdown`).
+
+    Raises ValueError for a wsl.exe command outside the admitted shape.
+    """
+    segments = shell_segments(command)
+    if len(segments) != 1 or not segments[0]:
+        return None
+    tokens = segments[0]
+    if not is_wsl_word(tokens[0]):
+        return None
+    if not _strip_wrapper(tokens)[0] and "--" not in tokens[1:]:
+        return None
+    distro = cd = None
+    index = 1
+    while index < len(tokens) and tokens[index] != "--":
+        flag = tokens[index]
+        value = tokens[index + 1] if index + 1 < len(tokens) else None
+        if flag in ("-d", "--distribution") and value and distro is None \
+                and re.fullmatch(r"[A-Za-z0-9._-]+", value):
+            distro = value
+        elif flag == "--cd" and value and cd is None and value.startswith("/"):
+            cd = value
+        else:
+            raise ValueError(f"wsl.exe release command must be `{WSL_SHAPE}`; got {flag!r}")
+        index += 2
+    inner = tokens[index + 1:]
+    if index >= len(tokens) or not inner:
+        raise ValueError(f"wsl.exe release command must be `{WSL_SHAPE}`")
+    return distro, cd, inner
+
+
+def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
+                       start_dir: str | None = None, runner=subprocess.run) -> int:
+    """Ask the gate installed inside WSL about `inner`; refuse unless it allows.
+
+    The gate starts where the user's command starts: in `cd` when one was given, otherwise in
+    the caller's folder (`start_dir`), which wsl.exe translates exactly as it will for the
+    command. Forcing `~` made the gate check a different repository (Codex P1, 14/11/2026).
+    """
+    tool_input = {"command": shlex.join(inner)}
+    payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
+    if cd:
+        tool_input["cwd"] = cd
+        payload["cwd"] = cd
+    args = ["wsl.exe", *(["-d", distro] if distro else []), *(["--cd", cd] if cd else []),
+            "--", "bash", "-lc", WSL_GATE]
+    try:
+        proc = runner(args, input=json.dumps(payload), text=True, capture_output=True, timeout=1800,
+                      cwd=None if cd else start_dir)
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
+        return 2
+    sys.stdout.write(proc.stdout or "")
+    sys.stderr.write(proc.stderr or "")
+    if proc.returncode != 0:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: the release gate inside WSL refused (exit {proc.returncode})\n")
+        return 2
+    sys.stderr.write("PR release gate: allowed by the release gate inside WSL\n")
+    return 0
 
 
 def hook() -> int:
@@ -2569,16 +2885,36 @@ def _hook() -> int:
     hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
-    reason = (hidden_release_reason(command, hook_cwd)
-              or hidden_release_reason(normalised_command(command), hook_cwd))
-    if reason:
-        sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
+    # A command run through wsl.exe executes inside WSL: its repository, git aliases and
+    # receipt can be read only there, so a check here that reads them reads the wrong machine
+    # ([Errno 2] on /home/u/repo). Its SHAPE is decided here, on the command as typed; the gate
+    # installed inside WSL -- the same gate, called, never copied -- decides the command itself,
+    # release or not (see wsl_release_parts). The text-only refusals below still run first.
+    # One owner decides whether WSL runs anything (the normaliser); exactly one form is routed.
+    # WSL behind another wrapper, inside sh -c, or in a compound command is refused: the host
+    # gate would check the caller's repository instead of the one WSL acts on (Codex P1 on
+    # 52c53c2b: `env wsl.exe --cd X -- git push` passed on a host receipt).
+    try:
+        wsl = wsl_release_parts(command)
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
-    for body in substitution_bodies(data_heredocs_removed(command)):
-        reason = substitution_release_reason(body, hook_cwd)
+    if wsl is None and wsl_runs_a_command(data_heredocs_removed(command)):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: a command run through WSL must be one unchained command "
+            f"starting with wsl.exe, as `{WSL_SHAPE}`\n")
+        return 2
+    if wsl is None:
+        reason = (hidden_release_reason(command, hook_cwd)
+                  or hidden_release_reason(normalised_command(command), hook_cwd))
         if reason:
-            sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+            sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
             return 2
+        for body in substitution_bodies(data_heredocs_removed(command)):
+            reason = substitution_release_reason(body, hook_cwd)
+            if reason:
+                sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+                return 2
     visible = inert_text_removed(command)
     if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
@@ -2603,7 +2939,8 @@ def _hook() -> int:
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
     gh_actions = literal_gh_pr_actions(visible)
     if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
-        not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
+        not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS | UPDATE_ACTIONS
+                              for action in gh_actions)
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2
@@ -2613,13 +2950,29 @@ def _hook() -> int:
     if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
+    if wsl is not None:
+        # The command inside an admitted wsl.exe call is held to the plain-release rule (see
+        # release_not_plain) here, before WSL is asked, whatever gate version WSL has.
+        # This runs before the update-branch exit: the gate inside WSL decides a
+        # `gh pr update-branch` it is handed, against the repository WSL can read.
+        if not _release_is_plain(shlex.join(wsl[2])):
+            return 2
+        return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
+    # `gh pr update-branch` moves the PR head, so it takes the same path as every other
+    # release below: the --repo / target refusals and the plain-release rule run first, and
+    # update_branch_hook decides only a plain command. (Merging main's update-branch exit in
+    # front of those checks admitted `flock X gh pr update-branch 7`, a wrapper that can
+    # change where the command runs: kind K2 of UNI-3401.)
+    has_update = any(action in UPDATE_ACTIONS for action in gh_actions)
     # A data heredoc's body (see _data_heredoc) is text written to a file. A note that
     # says "git push" is not a push (grill 18). Everything after this still reads `command`.
     is_push = is_push_invocation(release_view)
-    if not is_push and not has_gh_release:
-        return 0
-    if has_gh_release and (
+    if not is_push and not has_gh_release and not has_update:
+        # A release the normaliser did not reach (behind an unknown program, as a path, in an
+        # argument string) is still refused here, before the not-a-release exit.
+        return 0 if _release_is_plain(data_heredocs_removed(typed_command)) else 2
+    if (has_gh_release or has_update) and (
         GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
     ):
@@ -2635,6 +2988,16 @@ def _hook() -> int:
     # all rejected above and unconditionally, so this can only ever waive the RECEIPT, never
     # another check. It announces, because a silent `return 0` is indistinguishable from a pass
     # -- that is exactly how #30 survived.
+    # The repository a release targets is read from the caller's directory or `git -C`. A
+    # word in front of the release (env -C, sudo -D, chroot ...) made the gate check one
+    # repository while the command acted on another (Codex P1 on 26c8d0e9). Allow-list, not a
+    # model of each wrapper: only a plain git / gh release is decided. After the refusals
+    # above, so their more specific messages win; before the receipt and the waiver below.
+    if not _release_is_plain(data_heredocs_removed(typed_command)):
+        return 2
+    if has_update:
+        return update_branch_hook(command, typed_command, release_view, gh_actions,
+                                  tool_input, payload)
     if is_push and not has_gh_release and is_branch_deletion_only(command):
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
@@ -2665,6 +3028,218 @@ def _hook() -> int:
                 raise ValueError("ready refused until every GitHub check on this head is green: "
                                  + "; ".join(problems[:8]))
         return status
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+
+
+SHA40 = re.compile(r"[0-9a-f]{40}")
+
+
+def pr_head_oid(selector: str, cwd: Path) -> str:
+    """The PR's head commit as GitHub reports it, for this repository's PR `selector`."""
+    proc = subprocess.run(["gh", "pr", "view", *([selector] if selector else []),
+                           "--json", "headRefOid", "--jq", ".headRefOid"],
+                          cwd=cwd, capture_output=True, text=True)
+    value = proc.stdout.strip()
+    if proc.returncode or not SHA40.fullmatch(value):
+        raise ValueError(f"could not read the PR head from GitHub: {proc.stderr.strip()[:200]}")
+    return value
+
+
+def update_branch_hook(command: str, typed_command: str, release_view: str,
+                       gh_actions: list, tool_input: dict, payload: dict) -> int:
+    """`gh pr update-branch`: allowed only for a receipted head that IS the PR head.
+
+    GitHub then merges main into the PR branch, which moves the head off the receipt.
+    `resign-after-update` decides whether the receipt may follow (unchanged PR diff, green
+    checks) or a fresh review is needed. Merge mode only: `--rebase` rewrites the commits
+    that were reviewed, so there is no reviewed head left for a receipt to follow."""
+    try:
+        segments = shell_segments(command)
+        if len(segments) != 1 or len(gh_actions) != 1 or is_push_invocation(release_view):
+            raise ValueError("update-branch must be one plain command, not chained with anything else")
+        tokens = segments[0]
+        tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
+        if any(t == "--rebase" or t.startswith("--rebase=") for t in tokens):
+            raise ValueError("update-branch --rebase rewrites the reviewed commits; only GitHub's "
+                             "merge of main can carry a receipt (drop --rebase)")
+        if (GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
+                or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")):
+            raise ValueError("run gh PR actions from the target repo, not --repo")
+        after = tokens[tokens.index("update-branch") + 1:]
+        selector = next((t for t in after if not t.startswith("-")), "")
+        if selector and not selector.isdigit():
+            raise ValueError("name the PR by its number (or none, for this branch's PR)")
+        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        targets = release_targets(command, str(default_cwd))
+        if len(targets) != 1 or not targets[0]:
+            raise ValueError("update-branch must target exactly one repository context")
+        target = Path(str(targets[0])).expanduser()
+        os.chdir(target)
+        validated: dict = {}
+        verify_receipt(target, rerun_tests=False, validated=validated)
+        if "receipt" not in validated:
+            return 0  # a declared-exempt repository: verify_receipt announced it
+        head = validated["receipt"]["head_sha"]
+        pr_head = pr_head_oid(selector, target)
+        if pr_head != head:
+            raise ValueError(f"PR head {pr_head[:12]} is not the receipted head {head[:12]}; "
+                             "only a receipted PR head may be brought up to date")
+        sys.stderr.write(
+            f"PR release gate: update-branch allowed for receipted head {head[:12]}. Once GitHub's "
+            f"checks on the new merge commit finish green, run: python3 {Path(__file__).resolve()} "
+            f"resign-after-update --repo-path {shlex.quote(str(Path(target).resolve()))}\n")
+        return 0
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+
+
+def content_patch_id(root: Path, base: str, head: str) -> str:
+    """git patch-id of the diff base..head: the PR's own change, without its line numbers.
+
+    --verbatim, never --stable alone: the default patch-id drops whitespace, so a changed
+    indent (a changed program, in Python) would read as the same patch. Every diff option
+    that config could change is pinned, so two machines compute the same id."""
+    diff = subprocess.run(
+        ["git", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+         "--no-textconv", "--no-color", "--no-relative", "--diff-algorithm=myers", "-U3",
+         f"-O{os.devnull}", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--"],
+        cwd=root, capture_output=True)
+    if diff.returncode:
+        raise ValueError(f"could not diff {base[:12]}..{head[:12]}: {diff.stderr.decode(errors='replace')[:200]}")
+    if not diff.stdout.strip():
+        raise ValueError(f"{base[:12]}..{head[:12]} has no diff; nothing was reviewed to carry")
+    proc = subprocess.run(["git", "patch-id", "--verbatim"], input=diff.stdout,
+                          cwd=root, capture_output=True)
+    lines = proc.stdout.decode(errors="replace").splitlines()
+    value = lines[0].split()[0] if len(lines) == 1 and lines[0].split() else ""
+    if proc.returncode or not SHA40.fullmatch(value):
+        raise ValueError(f"git patch-id gave no single id for {base[:12]}..{head[:12]}")
+    return value
+
+
+def check_carried(root: Path, base: str, head: str, carried: object) -> tuple[str, str]:
+    """Re-derive a carry: return the (base, head) whose review and mirror stand for `head`."""
+    if not isinstance(carried, dict):
+        raise ValueError("carried receipt: malformed carry record")
+    reviewed_head, reviewed_base, patch_id = (
+        carried.get("reviewed_head"), carried.get("reviewed_base"), carried.get("patch_id"))
+    if not all(isinstance(v, str) and SHA40.fullmatch(v) for v in (reviewed_head, reviewed_base, patch_id)):
+        raise ValueError("carried receipt: malformed carry record")
+    if reviewed_head == head or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", reviewed_head, head], cwd=root).returncode:
+        raise ValueError("carried receipt: the reviewed head is not an ancestor of this head")
+    if content_patch_id(root, reviewed_base, reviewed_head) != patch_id:
+        raise ValueError("carried receipt: the recorded patch-id is not the reviewed diff's")
+    if content_patch_id(root, base, head) != patch_id:
+        raise ValueError("carried receipt: this head's diff against main is not the reviewed "
+                         "diff; a fresh independent review is required")
+    return reviewed_base, reviewed_head
+
+
+def remote_branch_head(root: Path, repo: str, branch: str) -> str:
+    remote = _publication_api(f"repos/{repo}/branches/{quote(branch, safe='')}", root)
+    sha = remote.get("commit", {}).get("sha") if isinstance(remote, dict) else None
+    if not isinstance(sha, str) or not SHA40.fullmatch(sha):
+        raise ValueError(f"could not read {repo} branch {branch} from GitHub")
+    return sha
+
+
+def write_receipt(root: Path, receipt: dict) -> Path:
+    """Sign and write atomically: a reader never sees half a receipt."""
+    receipt["signature"] = sign(receipt)
+    target = receipt_path(root)
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_text(json.dumps(receipt, indent=2) + "\n")
+    temp.chmod(0o600)
+    os.replace(temp, target)
+    return target
+
+
+def resign_after_update(args) -> int:
+    """Carry a receipt across GitHub's update-branch merge, or refuse and say why.
+
+    Carries only when ALL hold: the local HEAD holds a valid receipt; GitHub's branch head is
+    a two-parent merge whose first parent is that head and whose second is on main; the PR's
+    diff against main is byte-identical to the reviewed diff (patch-id --verbatim); and every
+    GitHub check on the new head is finished and green. Then the local branch fast-forwards to
+    the merge, the receipt is re-signed for it, the ledger records the carry, and the receipt
+    status is published where policy requires it. Otherwise nothing local changes."""
+    root = Path(args.repo_path).expanduser().resolve()
+    try:
+        publication_environment()
+        if declares_exemption(root):
+            raise ValueError("this repository declares itself exempt; there is no receipt to carry")
+        os.chdir(root)
+        validated: dict = {}
+        verify_receipt(root, rerun_tests=False, validated=validated)
+        old = validated.get("receipt")
+        if not old:
+            raise ValueError("no authenticated receipt to carry")
+        root, old_head, old_base = repo_state(root)
+        if old.get("head_sha") != old_head:
+            raise ValueError("the receipt is not for the local HEAD")
+        repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+        branch = origin_upstream_branch(root, run_git("symbolic-ref", "--short", "HEAD", cwd=root))
+        run_git("check-ref-format", "--branch", branch, cwd=root)
+        new_head = remote_branch_head(root, repo, branch)
+        if new_head == old_head:
+            raise ValueError(f"{repo} branch {branch} has not been updated; it is still the "
+                             "receipted head, so there is nothing to re-sign")
+        run_git("fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
+                f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=root)
+        if run_git("rev-parse", f"refs/remotes/origin/{branch}", cwd=root) != new_head:
+            raise ValueError(f"{branch} moved while re-signing; run it again")
+        parents = run_git("rev-list", "--parents", "-n", "1", new_head, cwd=root).split()[1:]
+        if len(parents) != 2 or parents[0] != old_head or subprocess.run(
+                ["git", "merge-base", "--is-ancestor", parents[1], "refs/remotes/origin/main"],
+                cwd=root).returncode:
+            raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "
+                             f"head {old_head[:12]}; a fresh independent review is required")
+        new_base = run_git("merge-base", new_head, "refs/remotes/origin/main", cwd=root)
+        carried = old.get("carried") or {}
+        reviewed_head = carried.get("reviewed_head", old_head)
+        reviewed_base = carried.get("reviewed_base", old_base)
+        patch_id = content_patch_id(root, reviewed_base, reviewed_head)
+        new_patch_id = content_patch_id(root, new_base, new_head)
+        if new_patch_id != patch_id:
+            raise ValueError(f"the merge changed the PR's own diff against main (patch-id "
+                             f"{patch_id[:12]} -> {new_patch_id[:12]}); a fresh independent "
+                             "review and `issue` are required for the new head")
+        problems = head_github_problems(new_head, str(root), api=_gh_api)
+        if problems:
+            raise ValueError(f"GitHub's checks on the merge commit {new_head[:12]} are not all "
+                             "green yet: " + "; ".join(problems[:8]))
+        if not clean(root):
+            raise ValueError("dirty worktree; nothing was changed")
+        run_git("merge", "--ff-only", "--quiet", new_head, cwd=root)
+        if run_git("rev-parse", "HEAD", cwd=root) != new_head:
+            raise ValueError("local branch did not fast-forward to the merge commit")
+        receipt = dict(old)
+        receipt.update(head_sha=new_head, base_sha=new_base,
+                       issued_at=datetime.now(timezone.utc).isoformat(),
+                       carried={"reviewed_head": reviewed_head, "reviewed_base": reviewed_base,
+                                "patch_id": patch_id, "previous_head": old_head})
+        target = write_receipt(root, receipt)
+        check: dict = {}
+        try:
+            verify_receipt(root, rerun_tests=False, validated=check)
+            if check.get("receipt") != {k: v for k, v in receipt.items() if k != "signature"}:
+                raise ValueError("the receipt read back is not the one written")
+            append_ledger({
+                "schema": 1, "event": "resign-after-update", "head_sha": new_head,
+                "base_sha": new_base, "root": str(root), "previous_head": old_head,
+                "reviewed_head": reviewed_head, "patch_id": patch_id,
+                "issued_at": receipt["issued_at"], "receipt_signature": receipt["signature"],
+            })
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            raise ValueError(f"carried receipt NOT issued: {exc}") from exc
+        print(f"PR_RELEASE_GATE_RESIGNED head={new_head} reviewed_head={reviewed_head} "
+              f"patch_id={patch_id}")
+        return publish_if_required(root)
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -3062,7 +3637,11 @@ def main() -> int:
     attest_parser.add_argument("--repo-path", required=True)
     publish_parser = sub.add_parser("publish")
     publish_parser.add_argument("--repo-path", required=True)
+    resign_parser = sub.add_parser("resign-after-update")
+    resign_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()
+    if args.action == "resign-after-update":
+        return resign_after_update(args)
     if args.action == "issue":
         return issue(args)
     if args.action == "verify":

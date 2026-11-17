@@ -136,6 +136,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [inbox-triage](inbox-triage/SKILL.md) — Morning Gmail triage: buckets last 24h into leads/urgent/warm/partners/meetings/noise, researches real leads to a GO/NO-GO + drafted reply, writes a one-glance brief to vault `Briefs/`. Draft-only — send stays founder-gated.
 - [ceo-board](ceo-board/SKILL.md) — Transform uncertainty into decisions through structured board deliberation.
 - [evidence-board](evidence-board/SKILL.md) — Answer a question or frame a decision with MULTIPLE evidence-backed viewpoints instead of a single verdict.
+- [explore](explore/SKILL.md) — Cheap scouting, exploring and long research on Haiku. `/explore <question>` forks into the Haiku `scout` agent; `agents/Explore.md` replaces the built-in Explore agent with a Haiku, read-only one. Guide: explore/references/GUIDE.md.
 - [pm-core](pm-core/SKILL.md) — PM-Core — the first autonomous execution agent.
 - [production-gate](production-gate/SKILL.md) — Executes the production merge after Phill's explicit approval.
 - [qa-lead](qa-lead/SKILL.md) — QA Lead — holds every deliverable against a pass/fail rubric before it ships to a client or merges to main.
@@ -254,6 +255,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [orchestrator](orchestrator/SKILL.md) — Orchestrator v1 on the Mini: a read-only 30-minute morning page of board, lane logins, stalls and Needs-Phill items, with a 15-minute deadman; never writes the board or dispatches.
 - [guardian](guardian/SKILL.md) — The Mini's site, PR and Jev-spend watchers and the daily live ~/.claude drift alarm, versioned with their installer: three states (OK / FAIL / UNKNOWN), a shared jobs.json lock, and the weekly false-green count that measures the Proof Loop.
 - [done-harness](done-harness/SKILL.md) — The Done gate and `donectl` (status, selftest, start, lock, verify): completion is a locked, revision-bound contract whose recipes pass on this commit. Carries the rule for cloud sandboxes where `rules/done-gate.md` is not loaded.
+- [gatehouse](gatehouse/SKILL.md) — Gatehouse, the run discipline proven on RA-8100: golden rules, decisions log, ledger, build baton, receipts, one status page and the repeat-finding tripwires. `gatehouse.py` keeps run state that refuses contradictions; `verify_evidence.py` binds receipts to one commit; `review_evidence_audit.py` checks review coverage. Sits under done-harness and pr-release-gate, never in place of them.
 - [upgrade-system](upgrade-system/SKILL.md) — Phill's Upgrade System Method: after a failure, try, prove, diagnose, research, fix, review, verify, immunise, rewrite the manual, retire the old cache, publish globally, record and measure the repeat rate.
 - [task-completion-gate](task-completion-gate/SKILL.md) — Invoke before reporting a task "done", "complete", "fixed", "green", or "shipped" — the final gate that blocks a…
 - [readiness-architect](readiness-architect/SKILL.md) — Production-Readiness Architect command (/readiness-architect).

@@ -473,8 +473,18 @@ class CheckScripts(unittest.TestCase):
                 self.assertIn("planted.md", r.stdout)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class FileLayout(unittest.TestCase):
+    """The estate runner executes this file directly, so only what is defined above the
+    `unittest.main()` guard runs there. On 17/11/2026 the guard sat mid-file and the runner
+    ran 43 of 75 tests while pytest ran them all."""
+
+    def test_main_guard_is_the_last_statement(self):
+        import ast
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        guards = [i for i, node in enumerate(tree.body)
+                  if isinstance(node, ast.If) and "__main__" in ast.dump(node.test)]
+        self.assertEqual(guards, [len(tree.body) - 1],
+                         "the __main__ guard must appear once, as the last statement of the file")
 
 
 # --- fleet_probe: the heartbeat file follows Mission Control's last_seen, and a failed read never refreshes it
@@ -750,3 +760,7 @@ class ReceiptsHook(unittest.TestCase):
         self.fire({"tool_name": "Agent", "tool_input": {"model": "opus"}, "cwd": "/w",
                    "tool_response": {"model": "claude-opus-5"}})
         self.assertEqual([r.get("kind") for r in self.rows()], [None])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -64,7 +64,37 @@ STILL_REFUSED = [
 ]
 
 
+# A gh alias or extension may be named `pr-release`, `pr.release` or `pr/release` and expand
+# to `pr create` (review of b647ad3e: `gh alias set pr-release "pr create"` then
+# `gh pr-release --draft` passed the hook). The word gh dispatches on is the first word after
+# `gh` and its global flags; there, `pr` plus punctuation is refused as before.
+LOOKALIKE_REFUSED = [
+    "gh pr-release --draft",
+    "gh pr.release --draft",
+    "gh pr/release --draft",
+    "gh -R o/r pr-release --draft",
+    "gh --repo o/r pr.release",
+    "gh 'pr'-release --draft",
+    "gh p\\r-release --draft",
+    "env gh pr-release --draft",
+    "/opt/homebrew/bin/gh pr-release --draft",
+    "true && gh pr-release --draft",
+]
+
+
 class PrWordInFilename(unittest.TestCase):
+    def test_gh_command_word_starting_with_pr_and_punctuation_is_refused(self):
+        for command in LOOKALIKE_REFUSED:
+            with self.subTest(command=command):
+                result = hook(command)
+                self.assertEqual(result.returncode, 2, command)
+                self.assertIn(REFUSAL, result.stderr)
+
+    def test_gh_commands_that_merely_start_with_pr_letters_are_not_refused(self):
+        for command in ("gh project list", "gh preview prompter"):
+            with self.subTest(command=command):
+                self.assertNotIn(REFUSAL, hook(command).stderr)
+
     def test_workflow_file_named_pr_is_not_gh_pr(self):
         for command in ALLOWED:
             with self.subTest(command=command):

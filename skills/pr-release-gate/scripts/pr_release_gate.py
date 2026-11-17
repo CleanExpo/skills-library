@@ -993,6 +993,35 @@ def gh_pr_action(tokens: list[str]) -> str | None:
     return tokens[index] if index < len(tokens) else None
 
 
+def gh_command_word(tokens: list[str]) -> str | None:
+    """The word gh dispatches on: the first word after `gh` and its global flags."""
+    value_flags = {"--repo", "-R", "--hostname"}
+    try:
+        index = tokens.index("gh") + 1
+    except ValueError:
+        return None
+    while index < len(tokens) and tokens[index].startswith("-"):
+        flag = tokens[index].split("=", 1)[0]
+        index += 2 if flag in value_flags and "=" not in tokens[index] else 1
+    return tokens[index] if index < len(tokens) else None
+
+
+# PR_WORD lets `pr-checks.yml` through as a file name. In the command-word position the same
+# spelling can be a gh alias or extension that expands to `pr create` (`gh pr-release`), which
+# `\bpr\b` used to refuse. Position decides: an argument is a file name, the command word is not.
+_GH_PR_LOOKALIKE_WORD = re.compile(r"pr\W")
+_GH_PR_LOOKALIKE_RAW = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\W")
+
+
+def gh_pr_lookalike(command: str) -> bool:
+    """True when a gh command word is `pr` followed by punctuation (`pr-release`, `pr.x`, `pr/x`)."""
+    segments = shell_segments(command)
+    if not segments:  # unparseable: keep the old raw-text verdict so it still fails closed
+        return bool(_GH_PR_LOOKALIKE_RAW.search(command))
+    return any((word := gh_command_word(tokens)) is not None and _GH_PR_LOOKALIKE_WORD.match(word)
+               for tokens in segments)
+
+
 def literal_gh_pr_actions(command: str) -> list[str | None]:
     return [action for tokens in shell_segments(command) if (action := gh_pr_action(tokens)) is not None]
 
@@ -2915,6 +2944,9 @@ def _hook() -> int:
         return 2
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
     gh_actions = literal_gh_pr_actions(visible)
+    if gh_pr_lookalike(visible):
+        sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
+        return 2
     if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
         not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS | UPDATE_ACTIONS
                               for action in gh_actions)

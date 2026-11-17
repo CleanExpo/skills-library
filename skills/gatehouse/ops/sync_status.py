@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -65,13 +66,17 @@ def record(path, result: str, detail: str = "", now: datetime | None = None) -> 
     stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
     body = json.dumps({"last_sync_at": stamp, "result": result, "detail": detail[:200]}, indent=2)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = None
     try:
-        tmp.write_text(body + "\n", encoding="utf-8")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", delete=False) as out:
+            tmp = Path(out.name)
+            out.write(body + "\n")
         os.replace(tmp, path)
     except BaseException:
         try:
-            tmp.unlink()
+            if tmp is not None:
+                tmp.unlink()
         except OSError:
             pass
         raise

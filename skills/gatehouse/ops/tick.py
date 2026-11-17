@@ -23,6 +23,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,6 +33,7 @@ import sync_status  # noqa: E402
 
 TICK_INTERVAL_S = 900
 HEARTBEAT_LIMIT_S = 20 * 60
+FUTURE_SLACK_S = 300
 MISSED_FACTOR = 1.5
 LATE_GRACE_S = 120
 REFRESH_S = 60
@@ -40,13 +42,17 @@ REFRESH_S = 60
 def atomic(path: Path, text: str) -> None:
     """Write via a temp file and os.replace. A failure leaves the old file whole and no temp file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = None
     try:
-        tmp.write_text(text, encoding="utf-8")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         prefix=path.name + ".", delete=False) as out:
+            tmp = Path(out.name)
+            out.write(text)
         os.replace(tmp, path)
     except BaseException:
         try:
-            tmp.unlink()
+            if tmp is not None:
+                tmp.unlink()
         except OSError:
             pass
         raise
@@ -75,16 +81,21 @@ def watchdog(heartbeat: Path, ledger: Path, ops_dir: Path, now: datetime, mem: d
     heartbeat = Path(heartbeat)
     try:
         written = heartbeat.stat().st_mtime
-        age = max(0, int(now.timestamp() - written))
+        age = now.timestamp() - written
     except OSError:
         written, age = None, None
     kind = message = None
     if age is None:
         kind, message = "heartbeat-missing", f"ALERT heartbeat-missing: {heartbeat} not found"
+    elif age < -FUTURE_SLACK_S:
+        kind = "future_timestamp"
+        message = f"ALERT future_timestamp: {heartbeat} is beyond the clock-skew allowance"
     elif age > HEARTBEAT_LIMIT_S:
         when = datetime.fromtimestamp(written, now.tzinfo).isoformat(timespec="seconds")
         kind = "heartbeat-stale"
-        message = f"ALERT heartbeat-stale: {heartbeat} last written {when}, {age // 60} minutes ago"
+        message = f"ALERT heartbeat-stale: {heartbeat} last written {when}, {int(age // 60)} minutes ago"
+    if age is not None:
+        age = int(age) if kind == "future_timestamp" else max(0, int(age))
     if kind and mem.get("alert_kind") != kind:
         with open(ops_dir / "ALERTS.log", "a", encoding="utf-8") as fh:
             fh.write(f"{now.isoformat(timespec='seconds')} {message}\n")

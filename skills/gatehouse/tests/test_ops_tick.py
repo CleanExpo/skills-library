@@ -821,5 +821,78 @@ class ReceiptsHook(unittest.TestCase):
         self.assertEqual([r.get("kind") for r in self.rows()], [None])
 
 
+class OpsCorrectness(unittest.TestCase):
+    def test_future_fleet_timestamp_alerts_with_clock_skew_allowance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for seconds, alert in ((86400, True), (300, False), (301, True)):
+                with self.subTest(seconds=seconds):
+                    seen = (T0 + timedelta(seconds=seconds)).isoformat()
+                    fleet_probe.stamp(root, "host", {"machines": [
+                        {"host": "host", "status": "online", "last_seen": seen}]}, T0)
+                    check = tick.watchdog(root / "fleet-heartbeat.txt", root / "ledger.md",
+                                          root, T0, {})
+                    self.assertEqual(check["alert"], alert)
+                    if alert:
+                        self.assertEqual(check["alert_kind"], "future_timestamp")
+                        self.assertLess(check["heartbeat_age_seconds"], 0)
+
+    def test_api_check_rejects_multiline_banned_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planted = Path(tmp) / "planted.py"
+            for host in ("openrouter.ai/api/v1", "OPENROUTER.AI/api/v1"):
+                with self.subTest(host=host):
+                    planted.write_text('urlopen("https://" +\n    "' + host + '")\n',
+                                       encoding="utf-8")
+                    done = subprocess.run([sys.executable, "-B", str(OPS / "check_no_api_lane_probe.py"),
+                                           "--root", tmp], capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("planted.py", done.stdout)
+
+    def test_checks_reject_unreadable_utf8_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "invalid.py").write_bytes(b"\xff\xfe")
+            for script in ("check_no_api_lane_probe.py", "check_no_emoji.py"):
+                with self.subTest(script=script):
+                    done = subprocess.run([sys.executable, "-B", str(OPS / script), "--root", tmp],
+                                          capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("invalid.py", done.stdout)
+                    self.assertIn("unreadable file", done.stdout)
+
+    def test_concurrent_json_writers_use_distinct_temporary_files(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        for writer in ("tick", "sync_status", "mixed"):
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "status.json"
+                barrier = Barrier(2)
+                real_replace = os.replace
+                sources = []
+
+                def replace(source, target):
+                    sources.append(Path(source))
+                    barrier.wait(timeout=10)
+                    real_replace(source, target)
+
+                def write(index):
+                    if writer == "tick" or (writer == "mixed" and index == 0):
+                        tick.atomic(path, json.dumps({"writer": index}))
+                    else:
+                        sync_status.record(path, "ok", str(index), now=T0)
+                    return json.loads(path.read_text(encoding="utf-8"))
+
+                with mock.patch.object(os, "replace", side_effect=replace):
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        futures = [pool.submit(write, i) for i in range(2)]
+                        results = [future.result(timeout=15) for future in futures]
+                self.assertTrue(all(isinstance(result, dict) for result in results))
+                self.assertIsInstance(json.loads(path.read_text(encoding="utf-8")), dict)
+                self.assertEqual(len(set(sources)), 2)
+                self.assertTrue(all(source.parent == path.parent for source in sources))
+                self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+
 if __name__ == "__main__":
     unittest.main()

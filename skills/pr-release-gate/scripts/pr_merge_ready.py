@@ -6,7 +6,8 @@
 READY needs all of: PR open and not draft, head equals --head when given, every
 check run, commit status and workflow run on the head finished green, the Codex
 release receipt on the exact head, zero unresolved review threads, and GitHub's
-mergeStateStatus CLEAN. A repo that requires conversation resolution stays BLOCKED
+mergeStateStatus CLEAN, or UNSTABLE only when the sole non-green checks come from
+the Cursor GitHub app. A repo that requires conversation resolution stays BLOCKED
 with every check green while one thread is open; this is the check that catches it.
 
 Codex, not CodeRabbit (founder, 16/11/2026: "USE CODEX, and stop using CODERABBIT").
@@ -20,9 +21,9 @@ receipt_autopublish, the one owner of "is this a real receipt"; they are not cop
 here. The status list endpoint is read for this, because the combined-status answer
 does not say who created a status. No receipt on the head is pending (not published
 yet); a receipt from another creator, another reviewer or in any other shape is a
-hard blocker. A `CodeRabbit`
-status is ignored whatever it says ("Review rate limited", pending, failed), here and
-in ci_wait, which shares check_blockers. Open review threads still block, whoever
+hard blocker. A `CodeRabbit` status and check runs from the Cursor GitHub app are
+ignored whatever they say (pending, failed, or "Review rate limited"), here and in
+ci_wait, which shares check_blockers. Open review threads still block, whoever
 wrote them: that is GitHub's conversation-resolution rule, not CodeRabbit's.
 
 --wait polls every 30s while something is still pending (checks running, receipt
@@ -42,6 +43,7 @@ from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION,
 
 GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
+IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
 CODEX_REVIEWER = re.compile(r"PASS reviewer=codex .*")  # on top of RECEIPT_DESCRIPTION's full shape
 QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
@@ -125,6 +127,13 @@ def superseded(r, runs):
                for o in runs)
 
 
+def has_non_green_ignored_check(runs):
+    """Whether an ignored app's unfinished or non-green check explains UNSTABLE."""
+    return any((r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS
+               and (r.get("status") != "completed" or r.get("conclusion") not in GREEN)
+               for r in runs)
+
+
 def check_blockers(runs, statuses, workflow_runs):
     """Return (hard, pending) for a head's check runs, commit statuses and workflow runs.
 
@@ -144,6 +153,8 @@ def check_blockers(runs, statuses, workflow_runs):
                 for o in workflow_runs):
             hard.append(f"workflow run {w.get('conclusion')}: {name}")
     for r in runs:
+        if (r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS:
+            continue
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
@@ -236,7 +247,8 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     if ms == "UNKNOWN":
         pending.append("mergeStateStatus UNKNOWN (GitHub still computing)")
     elif ms != "CLEAN" and not hard and not pending:
-        hard.append(f"mergeStateStatus {ms}")
+        if not (ms == "UNSTABLE" and has_non_green_ignored_check(runs)):
+            hard.append(f"mergeStateStatus {ms}")
     return hard, pending
 
 

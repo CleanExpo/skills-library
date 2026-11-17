@@ -48,9 +48,68 @@ def run(pr=None, runs=None, statuses=None, head=None):
                     workflow_runs=[])
 
 
+class CursorCheckApps(unittest.TestCase):
+    def test_cursor_queued_check_is_ignored(self):
+        check = {"name": "Cursor Bugbot", "status": "queued", "conclusion": None,
+                 "app": {"slug": "cursor"}}
+        self.assertEqual(pr_merge_ready.check_blockers([check], [], []), ([], []))
+
+    def test_cursor_in_progress_check_is_ignored(self):
+        check = {"name": "Cursor Approval Agent: Pull Request Router and Approver",
+                 "status": "in_progress", "conclusion": None, "app": {"slug": "cursor"}}
+        self.assertEqual(pr_merge_ready.check_blockers([check], [], []), ([], []))
+
+    def test_cursor_failed_check_is_ignored(self):
+        check = {"name": "Cursor Security Agent: Security Reviewer", "status": "completed",
+                 "conclusion": "failure", "app": {"slug": "cursor"}}
+        self.assertEqual(pr_merge_ready.check_blockers([check], [], []), ([], []))
+
+    def test_cursor_name_from_other_app_is_pending(self):
+        check = {"name": "Cursor Bugbot", "status": "in_progress", "conclusion": None,
+                 "app": {"slug": "github-actions"}}
+        self.assertEqual(pr_merge_ready.check_blockers([check], [], []),
+                         ([], ["check running: Cursor Bugbot"]))
+
+    def test_check_without_app_is_judged_normally(self):
+        for app_fields in ({}, {"app": None}, {"app": {}}):
+            for status, conclusion, expected in (
+                    ("queued", None, ([], ["check running: Cursor Bugbot"])),
+                    ("in_progress", None, ([], ["check running: Cursor Bugbot"])),
+                    ("completed", "failure", (["check failure: Cursor Bugbot"], [])),
+                    ("completed", "success", ([], []))):
+                with self.subTest(app_fields=app_fields, status=status, conclusion=conclusion):
+                    check = {"name": "Cursor Bugbot", "status": status,
+                             "conclusion": conclusion, **app_fields}
+                    self.assertEqual(pr_merge_ready.check_blockers([check], [], []), expected)
+
+
 class MergeReady(unittest.TestCase):
     def test_clean_pr_is_ready(self):
         self.assertEqual(run(head=SHA), ([], []))
+
+    def test_unstable_with_in_progress_cursor_check_is_ready(self):
+        pr = dict(PR, mergeStateStatus="UNSTABLE")
+        cursor = {"name": "Cursor Bugbot", "status": "in_progress", "conclusion": None,
+                  "app": {"slug": "cursor"}}
+        self.assertEqual(run(pr, runs=RUNS + [cursor], head=SHA), ([], []))
+
+    def test_unstable_with_every_check_green_still_blocks(self):
+        pr = dict(PR, mergeStateStatus="UNSTABLE")
+        self.assertEqual(run(pr, head=SHA), (["mergeStateStatus UNSTABLE"], []))
+
+    def test_unstable_with_failed_cursor_name_from_actions_still_blocks(self):
+        pr = dict(PR, mergeStateStatus="UNSTABLE")
+        check = {"name": "Cursor Bugbot", "status": "completed", "conclusion": "failure",
+                 "app": {"slug": "github-actions"}}
+        self.assertEqual(run(pr, runs=RUNS + [check], head=SHA),
+                         (["check failure: Cursor Bugbot"], []))
+
+    def test_blocked_with_in_progress_cursor_check_still_blocks(self):
+        pr = dict(PR, mergeStateStatus="BLOCKED")
+        cursor = {"name": "Cursor Bugbot", "status": "in_progress", "conclusion": None,
+                  "app": {"slug": "cursor"}}
+        self.assertEqual(run(pr, runs=RUNS + [cursor], head=SHA),
+                         (["mergeStateStatus BLOCKED"], []))
 
     def test_open_thread_blocks_even_with_green_checks(self):
         pr = copy.deepcopy(PR)

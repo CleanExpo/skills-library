@@ -128,6 +128,7 @@ run  skills/pr-release-gate/tests/test_review_report_bom.py
 run  skills/pr-release-gate/tests/test_unfinished_review.py
 run  skills/pr-release-gate/tests/test_ollama_lane_removed.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
+run  skills/pr-release-gate/tests/test_pr_word_in_filename.py
 run  skills/pr-release-gate/tests/test_inert_text.py
 run  skills/pr-release-gate/tests/test_hook_matchers.py
 run  skills/pr-release-gate/tests/test_wrapper_shapes.py

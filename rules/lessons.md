@@ -41,9 +41,9 @@ Never reword a refused command and retry; never route around a safeguard. Detail
 - status: rule-only
 - matches: none
 ### K-E Review tool took an unfinished review as PASS (UNI-3355)
-- fix: accept only reports with every checklist item final; else UNKNOWN
-- test: none: in the review tool
-- status: open
+- fix: a PASS leaving coverage-ledger or 2+ desk items N/A is refused; a run refuses to start over a leftover report
+- test: skills/pr-release-gate/tests/test_unfinished_review.py
+- status: fixed
 - matches: none
 ### K-F Release gate: stale receipt or checks unfinished
 - fix: re-issue the receipt after the last commit; wait for GitHub checks on that head

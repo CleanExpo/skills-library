@@ -24,8 +24,9 @@ Scope: {full review | drain-verification of findings <ids> | rebind after rebase
 Budget: ~{N} tool calls.
 
 REPORT CONTRACT — non-negotiable field names:
-Write `reviewer-report.json` in your cwd EARLY, then revise. Schema and exact field
-names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
+Write `reviewer-report.json` in your cwd ONCE, when the review is finished. Never write
+a draft or progress copy there: if the run stops early, the draft is read as your verdict.
+Schema and exact field names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
 (schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s are documented
 warnings with a ticket reference; `checklist` and `coverage` as below). A report in any
 other shape is rejected by the recorder unread. Set `implementation_agent` to exactly the

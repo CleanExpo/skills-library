@@ -114,6 +114,23 @@ CHECKLIST_IDS = frozenset({
     "outbound-actions",
 })
 CHECKLIST_VERDICTS = frozenset({"PASS", "N/A"})
+# Lessons K-E. Mirrors pr_release_gate.DESK_CHECKLIST_ITEMS / unfinished_checklist_problem;
+# tests/unfinished_cases.py runs one case table against both. Items that need only the diff:
+# a PASS that leaves the coverage ledger, or more than one of these, N/A did not finish.
+DESK_CHECKLIST_ITEMS = ("coverage-ledger", "plan-conformance", "weakened-checks",
+                        "blast-radius", "outbound-actions")
+
+
+def _unfinished_checklist_problem(verdicts: dict) -> str | None:
+    if verdicts.get("coverage-ledger") == "N/A":
+        return ("checklist item 'coverage-ledger' is N/A on a PASS: the review did not finish. "
+                "The ledger needs only the diff, so a finished review always answers it.")
+    skipped = sorted(i for i in DESK_CHECKLIST_ITEMS if verdicts.get(i) == "N/A")
+    if len(skipped) > 1:
+        return (f"checklist items {skipped} are N/A on a PASS: the review did not finish. "
+                "They need only the diff; a finished review leaves at most one of them N/A, "
+                "with a specific reason.")
+    return None
 
 # RA-7876. Mirrors pr_release_gate.mutant_record_problem; tests/mutant_cases.py runs one
 # case table against both. A report that fails ONLY this rule is a reviewer defect, not a
@@ -198,6 +215,9 @@ def _check_schema2_pass(d: dict) -> tuple[bool, str]:
         return False, f"checklist omits required items: {missing}"
     if unknown:
         return False, f"checklist carries unknown items: {unknown}"
+    problem = _unfinished_checklist_problem(seen)
+    if problem:
+        return False, problem
     cov = d.get("coverage")
     if not isinstance(cov, dict):
         return False, "schema 2 PASS has no `coverage` object"
@@ -421,6 +441,8 @@ Write the report as `reviewer-report.json` at the REPOSITORY ROOT, the directory
 started in. If you cd into a subfolder (for example to run its tests), still write it at the
 repository root: a report anywhere else is moved away as a leftover and the review fails.
 The runner collects it from there. There is no other location; do not ask for one.
+Write it ONCE, when the review is finished. Never write a draft or progress copy to that
+path: if the run stops early, a draft there is read as your verdict.
 Any other base, head, reviewer name or report path in the brief above is stale.
 {temp_line}
 mutation-control: a PASS must carry `"mutants": [...]` INSIDE the mutation-control checklist
@@ -1065,6 +1087,9 @@ ALL EIGHT checklist ids are REQUIRED, spelled exactly:
 A checklist verdict is PASS or N/A ONLY, never FAIL. An item you could not discharge is
 N/A WITH a reason. EVERY item, N/A included, also carries a non-empty "evidence" string
 (for N/A: what you checked in the diff instead). A real failure is a blocking finding and takes the verdict with it.
+coverage-ledger, plan-conformance, weakened-checks, blast-radius and outbound-actions need
+only the diff. A PASS must answer coverage-ledger PASS and may leave at most ONE of the other
+four N/A, with a specific reason; more reads as a review that did not finish and is refused.
 
 - coverage.reviewed plus coverage.not_reviewed must together name EVERY changed file
   EXACTLY ONCE, spelled exactly as supplied to you, and NOTHING that is not in the diff.
@@ -1424,6 +1449,19 @@ def main() -> int:
             ap.error(f"--{flag} {value} does not name exactly one commit in {workdir}; "
                      "pass the full 40-character SHA")
         setattr(args, flag, sha)
+
+    # Lessons K-E (17/11/2026). Every lane judges ./reviewer-report.json and --out after it
+    # returns, so a file already there would be judged as THIS run's report. A Codex run that
+    # died mid-review left a draft PASS in the worktree; had the next run's lane written
+    # nothing, that draft was the candidate. A leftover is never evidence: refuse to start.
+    leftovers = [p for p in (workdir / "reviewer-report.json", out) if p.exists()]
+    if leftovers:
+        print("REFUSING TO START: a report from an earlier run is already on disk:")
+        for p in leftovers:
+            print(f"  {p}")
+        print("It is not evidence for this run. Move it out of the way (keep it if you need "
+              "it as a record) and run again.")
+        return 3
 
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
     if args.lane:

@@ -696,10 +696,10 @@ class ReceiptsHook(unittest.TestCase):
         self.assertEqual(self.rows()[0]["requested_model"], "inherit")
 
     def test_codex_bash_call_is_lane_codex_with_model_flag(self):
-        self.fire(self.bash("codex exec -m gpt-5-codex 'review this'"))
+        self.fire(self.bash("codex exec -m codex-fixture-model 'review this'"))
         row = self.rows()[0]
         self.assertEqual(set(row), RECEIPT_KEYS)
-        self.assertEqual((row["lane"], row["requested_model"], row["actual_model"]), ("codex", "gpt-5-codex", "UNKNOWN"))
+        self.assertEqual((row["lane"], row["requested_model"], row["actual_model"]), ("codex", "codex-fixture-model", "UNKNOWN"))
 
     def test_cursor_and_review_lanes(self):
         self.fire(self.bash("FOO=1 agent --model=composer-2 -p hi && echo done"))
@@ -708,8 +708,8 @@ class ReceiptsHook(unittest.TestCase):
         self.assertEqual(lanes_seen, [("cursor", "composer-2"), ("review", "default")])
 
     def test_actual_model_read_from_output_when_named(self):
-        self.fire(self.bash("codex exec hi", {"stdout": "header\nmodel: gpt-5-codex\nrest", "stderr": ""}))
-        self.assertEqual(self.rows()[0]["actual_model"], "gpt-5-codex")
+        self.fire(self.bash("codex exec hi", {"stdout": "header\nmodel: codex-fixture-model\nrest", "stderr": ""}))
+        self.assertEqual(self.rows()[0]["actual_model"], "codex-fixture-model")
 
     def test_words_that_only_mention_codex_make_no_row(self):
         for cmd in ("echo codex", "cat /Users/x/.codex/config.toml", "ls ~/codex", "grep -r agent .",
@@ -758,7 +758,7 @@ class ReceiptsHook(unittest.TestCase):
 
     def test_alias_matching_the_full_id_is_not_a_substitution(self):
         self.fire({"tool_name": "Agent", "tool_input": {"model": "opus"}, "cwd": "/w",
-                   "tool_response": {"model": "claude-opus-5"}})
+                   "tool_response": {"model": "claude-opus-5-5"}})
         self.assertEqual([r.get("kind") for r in self.rows()], [None])
 
 

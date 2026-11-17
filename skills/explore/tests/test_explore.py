@@ -19,6 +19,9 @@ READ_ONLY = {"Read", "Grep", "Glob", "Bash"}
 WEB_READ = {"WebSearch", "WebFetch", "mcp__claude_ai_Exa__web_search_exa",
             "mcp__claude_ai_Exa__web_fetch_exa"}
 ALLOWED = {"Explore": READ_ONLY, "scout": READ_ONLY | WEB_READ}
+# Skills that planned or judged through the built-in Explore. Once Explore is the
+# Haiku scout they must fork into their own agent on Opus (Codex review, UNI-3449).
+FORKS = {"plan": ("planner", "opus"), "review": ("reviewer", "opus")}
 
 
 def frontmatter(text):
@@ -56,7 +59,44 @@ def agent_problems(meta, name):
         found.append(f"tools outside the read-only allow-list: {sorted(extra)}")
     if len(meta.get("description", "")) < 40:
         found.append("description too short to route on")
+    if meta.get("omitClaudeMd") != "true":
+        found.append("omitClaudeMd is not true; the scout would load every rule file "
+                     "(measured 45,980 tokens against 20,049, references/proof.md)")
     return found
+
+
+def fork_target(text):
+    """(agent, model) a skill forks into, read leniently from its frontmatter block."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return (None, None)
+    found = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, sep, value = line.partition(":")
+        if sep and key in ("agent", "model"):
+            found[key] = value.strip().strip("'\"")
+    return (found.get("agent"), found.get("model"))
+
+
+def fork_problems(skills):
+    """skills: {skill name: SKILL.md text}. No skill may fork into the Haiku scout."""
+    found = []
+    for name in sorted(skills):
+        if fork_target(skills[name])[0] == "Explore":
+            found.append(f"{name} forks into Explore, so it would run with the scout's "
+                         "prompt and tools")
+    for name, want in FORKS.items():
+        got = fork_target(skills.get(name, ""))
+        if got != want:
+            found.append(f"{name} forks into {got}, want {want}")
+    return found
+
+
+def shipped_skills():
+    return {p.parent.name: p.read_text(encoding="utf-8")
+            for p in (ROOT / "skills").glob("*/SKILL.md")}
 
 
 def skill_problems(meta):
@@ -86,15 +126,29 @@ class ShippedFiles(unittest.TestCase):
         agent = frontmatter(SKILL.read_text())["agent"]
         self.assertTrue((ROOT / "agents" / f"{agent}.md").is_file())
 
+    def test_no_skill_forks_into_the_scout(self):
+        self.assertEqual(fork_problems(shipped_skills()), [])
+        for agent, _model in FORKS.values():
+            self.assertTrue((ROOT / "agents" / f"{agent}.md").is_file())
+
+    def test_explore_file_name_is_exact_case(self):
+        names = [p.name for p in (ROOT / "agents").iterdir() if p.name.lower() == "explore.md"]
+        self.assertEqual(names, ["Explore.md"])
+
 
 GOOD_AGENT = """---
 name: scout
 description: Long-running low-cost scouting and research agent on Haiku for web work.
 model: haiku
 tools: Read, Grep, Bash, WebSearch
+omitClaudeMd: true
 ---
 body
 """
+GOOD_FORKS = {
+    "plan": "---\nname: plan\ncontext: fork\nagent: planner\nmodel: opus\n---\n",
+    "review": "---\nname: review\ncontext: fork\nagent: reviewer\nmodel: opus\n---\n",
+}
 
 
 class ControlsCanFail(unittest.TestCase):
@@ -131,6 +185,25 @@ class ControlsCanFail(unittest.TestCase):
 
     def test_wrong_name_caught(self):
         self.assertTrue(agent_problems(frontmatter(GOOD_AGENT), "Explore"))
+
+    def test_rule_files_loaded_caught(self):
+        for bad in (GOOD_AGENT.replace("omitClaudeMd: true\n", ""),
+                    GOOD_AGENT.replace("omitClaudeMd: true", "omitClaudeMd: false")):
+            self.assertTrue(agent_problems(frontmatter(bad), "scout"))
+
+    def test_good_forks_pass(self):
+        self.assertEqual(fork_problems(GOOD_FORKS), [])
+
+    def test_fork_into_scout_caught(self):
+        for name in ("review", "some-new-skill"):
+            bad = dict(GOOD_FORKS)
+            bad[name] = "---\nname: x\ncontext: fork\nagent: Explore\n---\n"
+            self.assertTrue(fork_problems(bad), name)
+
+    def test_review_without_opus_caught(self):
+        bad = dict(GOOD_FORKS)
+        bad["review"] = "---\nname: review\ncontext: fork\nagent: reviewer\n---\n"
+        self.assertTrue(fork_problems(bad))
 
     def test_skill_not_forked_caught(self):
         meta = {"name": "explore", "context": "inline", "agent": "scout", "model": "haiku"}

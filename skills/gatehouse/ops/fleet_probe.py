@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,23 +26,57 @@ from pathlib import Path
 
 TIMEOUT = 20
 
+# The ONLY text this script may write or print about a failure. Nothing a key command or curl
+# printed, and no exception message, is ever copied into a file or onto stderr: a wrapper that
+# fails while echoing a key must not turn this probe into the leak.
+REASONS = {
+    "key-cmd-failed": "key command failed or timed out",
+    "key-unusable": "key command returned a value that is not usable as a key",
+    "fleet-read-failed": "fleet read failed or timed out",
+    "fleet-answer-unreadable": "fleet answer was not readable JSON",
+    "unexpected": "unexpected error",
+}
+KEY_SHAPE = re.compile(r"[A-Za-z0-9._~+/=-]{32,256}")
+
+
+class ProbeError(Exception):
+    """Carries a REASONS id and nothing else."""
+
+    def __init__(self, reason_id: str):
+        super().__init__(reason_id)
+        self.reason_id = reason_id
+
 
 def read_key(key_cmd: str) -> str:
-    done = subprocess.run([key_cmd], capture_output=True, text=True, timeout=TIMEOUT)
+    try:
+        done = subprocess.run([key_cmd], capture_output=True, text=True, timeout=TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        raise ProbeError("key-cmd-failed") from None
+    if done.returncode != 0:
+        raise ProbeError("key-cmd-failed")
     key = done.stdout.strip()
-    if done.returncode != 0 or not key:
-        raise RuntimeError(f"key wrapper failed (exit {done.returncode}): {done.stderr.strip()[:160]}")
+    if not KEY_SHAPE.fullmatch(key):  # also keeps quotes and newlines out of the curl config
+        raise ProbeError("key-unusable")
     return key
 
 
 def fetch_fleet(url: str, key: str) -> dict:
     config = (f'url = "{url.rstrip("/")}/api/mesh/fleet"\nheader = "X-Pi-CEO-Secret: {key}"\n'
               f'silent\nfail\nmax-time = {TIMEOUT}\n')
-    done = subprocess.run(["/usr/bin/curl", "-K", "-"], input=config, capture_output=True,
-                          text=True, timeout=TIMEOUT + 5)
+    try:
+        done = subprocess.run(["/usr/bin/curl", "-K", "-"], input=config, capture_output=True,
+                              text=True, timeout=TIMEOUT + 5)
+    except (OSError, subprocess.SubprocessError):
+        raise ProbeError("fleet-read-failed") from None
     if done.returncode != 0:
-        raise RuntimeError(f"fleet read failed (curl exit {done.returncode})")
-    return json.loads(done.stdout)
+        raise ProbeError("fleet-read-failed")
+    try:
+        answer = json.loads(done.stdout)
+    except ValueError:
+        raise ProbeError("fleet-answer-unreadable") from None
+    if not isinstance(answer, dict):
+        raise ProbeError("fleet-answer-unreadable")
+    return answer
 
 
 def parse_time(text: str) -> datetime:
@@ -94,10 +129,11 @@ def main(argv=None) -> int:
     try:
         summary = stamp(ops_dir, args.host, fetch_fleet(args.url, read_key(args.key_cmd)), now)
     except Exception as exc:  # any failure leaves the heartbeat file untouched, and says so
+        reason = REASONS.get(getattr(exc, "reason_id", None), REASONS["unexpected"])
         atomic_write(ops_dir / "fleet-machines.json", json.dumps(
             {"checked_at": now.isoformat(), "host": args.host, "host_found": False, "machines": [],
-             "error": str(exc)[:200]}, indent=1) + "\n")
-        print(f"fleet probe FAILED: {str(exc)[:200]}", file=sys.stderr)
+             "error": reason}, indent=1) + "\n")
+        print(f"fleet probe FAILED: {reason}", file=sys.stderr)
         return 1
     if not summary["host_found"]:
         print(f"fleet probe: host {args.host!r} is not in Mission Control's list", file=sys.stderr)

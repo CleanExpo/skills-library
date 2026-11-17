@@ -536,6 +536,65 @@ class FleetProbe(_unittest.TestCase):
         self.assertFalse((self.dir / "fleet-heartbeat.txt").exists())
         self.assertIn("error", (self.dir / "fleet-machines.json").read_text())
 
+    # --- nothing a key command prints may reach a file or this script's own output
+    FAKE = "f" * 20 + "0123456789abcdef" * 2 + "e" * 12  # 64 hex characters, shaped like a fleet key
+
+    def wrapper(self, body):
+        path = self.dir / "key-wrapper.sh"
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        _os.chmod(path, 0o700)
+        return str(path)
+
+    def run_main(self, key_cmd, url="http://127.0.0.1:9"):
+        import contextlib
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = fleet_probe.main(["--dir", str(self.dir), "--url", url,
+                                     "--host", "Phills-Mac-mini", "--key-cmd", key_cmd])
+        written = "".join(p.read_text(errors="replace") for p in self.dir.iterdir()
+                          if p.is_file() and p.name != "key-wrapper.sh")
+        return code, out.getvalue() + err.getvalue(), written
+
+    def test_key_on_wrapper_stderr_is_never_written_or_printed(self):
+        code, printed, written = self.run_main(self.wrapper(f'echo "{self.FAKE}" >&2\nexit 7'))
+        self.assertEqual(code, 1)
+        self.assertNotIn(self.FAKE, printed)
+        self.assertNotIn(self.FAKE, written)
+        self.assertIn("error", written)  # the failure is still recorded, by a fixed reason
+
+    def test_key_on_wrapper_stdout_with_failing_exit_is_never_written_or_printed(self):
+        code, printed, written = self.run_main(self.wrapper(f'echo "{self.FAKE}"\nexit 3'))
+        self.assertEqual(code, 1)
+        self.assertNotIn(self.FAKE, printed)
+        self.assertNotIn(self.FAKE, written)
+
+    def test_good_key_with_failed_fleet_read_is_never_written_or_printed(self):
+        code, printed, written = self.run_main(self.wrapper(f'echo "{self.FAKE}"'))  # nothing listens on port 9
+        self.assertEqual(code, 1)
+        self.assertNotIn(self.FAKE, printed)
+        self.assertNotIn(self.FAKE, written)
+        self.assertFalse((self.dir / "fleet-heartbeat.txt").exists())
+
+    def test_key_that_could_alter_the_curl_config_is_refused_before_curl(self):
+        calls = []
+        real = fleet_probe.fetch_fleet
+        fleet_probe.fetch_fleet = lambda url, key: calls.append(key) or {}
+        try:
+            for bad in ('abc"\\nurl = "http://127.0.0.1:9/x', "two words", "short"):
+                code, printed, written = self.run_main(self.wrapper(f"printf '%s' '{bad}'"))
+                self.assertEqual(code, 1, bad)
+                self.assertNotIn(bad, printed + written)
+        finally:
+            fleet_probe.fetch_fleet = real
+        self.assertEqual(calls, [])
+
+    def test_error_text_is_one_of_the_fixed_reasons(self):
+        for body in (f'echo "{self.FAKE}" >&2\nexit 7', f'echo "{self.FAKE}"'):
+            self.run_main(self.wrapper(body))
+            error = json.loads((self.dir / "fleet-machines.json").read_text())["error"]
+            self.assertIn(error, fleet_probe.REASONS.values())
+
     def test_key_is_never_placed_in_an_argument_list(self):
         source = _FP.read_text()
         self.assertIn('["/usr/bin/curl", "-K", "-"]', source)

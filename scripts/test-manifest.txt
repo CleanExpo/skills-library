@@ -211,3 +211,4 @@ run tests/test_reviewer_minimal_boot.py
 run skills/visual-qa/scripts/test_sda_evidence_gate.py
 run  skills/explore/tests/test_explore.py
 run  skills/gatehouse/tests/test_gatehouse.py
+run  skills/gatehouse/tests/test_ops_tick.py

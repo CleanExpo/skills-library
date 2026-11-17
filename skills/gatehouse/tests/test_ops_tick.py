@@ -530,3 +530,223 @@ class FleetProbe(_unittest.TestCase):
         source = _FP.read_text()
         self.assertIn('["/usr/bin/curl", "-K", "-"]', source)
         self.assertNotIn('"-H"', source)
+
+
+# --- U4: fleet sync honesty row. Never presume the sync is fine.
+import sync_status  # noqa: E402
+
+
+class SyncStatus(Base):
+    def setUp(self):
+        super().setUp()
+        self.sync = self.root / "sync-status.json"
+
+    def write(self, age_hours, result="ok", now=T0):
+        stamp = (now - timedelta(hours=age_hours)).isoformat(timespec="seconds")
+        self.sync.write_text(json.dumps({"last_sync_at": stamp, "result": result}), encoding="utf-8")
+
+    def test_fresh_ok_is_live(self):
+        self.write(1)
+        row = sync_status.sync_row(self.sync, T0)
+        self.assertEqual(row["status"], "LIVE")
+        self.assertEqual(row["lane"], "fleet-sync")
+        self.assertEqual(row["role"], "skills library sync on this machine")
+        self.assertEqual(set(row), {"lane", "status", "last_seen", "detail", "role"})
+
+    def test_ok_but_seven_hours_old_is_failed_and_says_silent(self):
+        self.write(7)
+        row = sync_status.sync_row(self.sync, T0)
+        self.assertEqual(row["status"], "FAILED")
+        self.assertIn("silent", row["detail"])
+        self.assertIn("7 hours", row["detail"])
+
+    def test_failed_result_is_failed(self):
+        self.write(0.1, result="failed")
+        self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
+
+    def test_unknown_result_is_failed(self):
+        self.write(0.1, result="maybe")
+        self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
+
+    def test_missing_file_is_failed(self):
+        row = sync_status.sync_row(self.sync, T0)
+        self.assertEqual(row["status"], "FAILED")
+        self.assertIn("no status file", row["detail"])
+
+    def test_corrupt_file_is_failed(self):
+        self.sync.write_text("{not json", encoding="utf-8")
+        self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
+        self.sync.write_text(json.dumps({"result": "ok"}), encoding="utf-8")
+        self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
+        self.sync.write_text(json.dumps({"last_sync_at": "yesterday", "result": "ok"}), encoding="utf-8")
+        self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
+
+    def test_future_timestamp_is_failed(self):
+        self.write(-3)
+        self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
+
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, "-B", str(OPS / "sync_status.py"), *args],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_record_cli_round_trips(self):
+        done = self.run_cli("record", "--path", str(self.sync), "--result", "ok", "--detail", "in sync")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        data = json.loads(self.sync.read_text(encoding="utf-8"))
+        self.assertEqual(data["result"], "ok")
+        self.assertEqual(data["detail"], "in sync")
+        now = datetime.now().astimezone()
+        self.assertEqual(sync_status.sync_row(self.sync, now)["status"], "LIVE")
+        self.assertFalse((self.root / "sync-status.json.tmp").exists())
+        self.run_cli("record", "--path", str(self.sync), "--result", "failed")
+        self.assertEqual(sync_status.sync_row(self.sync, now)["status"], "FAILED")
+
+    def test_record_cli_rejects_other_results(self):
+        self.assertNotEqual(self.run_cli("record", "--path", str(self.sync), "--result", "fine").returncode, 0)
+        self.assertFalse(self.sync.exists())
+
+    def test_tick_with_failed_sync_is_degraded(self):
+        self.write(7)
+        self.tick(sync_status_path=self.sync)
+        state = self.state()
+        row = [r for r in state["lane_table"] if r["lane"] == "fleet-sync"][0]
+        self.assertEqual(row["status"], "FAILED")
+        self.assertEqual(state["tick_status"], "DEGRADED")
+        self.assertIn("FAILED", (self.ops / "STATUS.html").read_text(encoding="utf-8"))
+
+    def test_tick_with_live_sync_stays_ok(self):
+        self.write(1)
+        self.tick(sync_status_path=self.sync)
+        self.assertEqual(self.state()["tick_status"], "OK")
+
+    def test_failed_sync_never_beats_the_alert(self):
+        self.write(7)
+        self.set_heart_age(3600, T0)
+        self.tick(sync_status_path=self.sync)
+        self.assertEqual(self.state()["tick_status"], "BLOCKED")
+
+    def test_tick_without_the_flag_has_no_sync_row(self):
+        self.tick()
+        self.assertNotIn("fleet-sync", [r["lane"] for r in self.state()["lane_table"]])
+
+    def test_cli_flag_wires_the_row(self):
+        self.write(7, now=datetime.now().astimezone())
+        done = subprocess.run(
+            [sys.executable, "-B", str(OPS / "tick.py"), "--dir", str(self.ops), "--once",
+             "--heartbeat", str(self.heart), "--sync-status", str(self.sync)],
+            capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("fleet-sync", [r["lane"] for r in self.state()["lane_table"]])
+
+
+# --- U5: model receipts hook. Metadata only; never the command, prompt or output text.
+HOOK = OPS / "receipts_hook.py"
+RECEIPT_KEYS = {"time", "lane", "requested_model", "actual_model", "worktree", "cost_estimate", "source"}
+
+
+class ReceiptsHook(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "sub" / "model-receipts.jsonl"
+
+    def fire(self, payload, raw=None):
+        env = dict(os.environ, MC_RECEIPTS_PATH=str(self.path))
+        done = subprocess.run([sys.executable, "-B", str(HOOK)], input=raw if raw is not None else json.dumps(payload),
+                              capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(done.stderr, "")
+        return done
+
+    def rows(self):
+        if not self.path.exists():
+            return []
+        return [json.loads(x) for x in self.path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+    def bash(self, command, response=None):
+        return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/work/tree",
+                "tool_response": response or {"stdout": "", "stderr": ""}}
+
+    def test_agent_call_writes_one_row_with_the_seven_keys(self):
+        self.fire({"tool_name": "Agent", "tool_input": {"model": "sonnet", "prompt": "do it"},
+                   "cwd": "/work/tree", "tool_response": {"content": "done"}})
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(set(rows[0]), RECEIPT_KEYS)
+        self.assertEqual(rows[0]["lane"], "claude-subagent")
+        self.assertEqual(rows[0]["requested_model"], "sonnet")
+        self.assertEqual(rows[0]["actual_model"], "UNKNOWN")
+        self.assertEqual(rows[0]["worktree"], "/work/tree")
+        self.assertIsNone(rows[0]["cost_estimate"])
+        self.assertEqual(rows[0]["source"], "not measured")
+
+    def test_task_without_model_is_inherit(self):
+        self.fire({"tool_name": "Task", "tool_input": {"prompt": "x"}, "cwd": "/w"})
+        self.assertEqual(self.rows()[0]["requested_model"], "inherit")
+
+    def test_codex_bash_call_is_lane_codex_with_model_flag(self):
+        self.fire(self.bash("codex exec -m gpt-5-codex 'review this'"))
+        row = self.rows()[0]
+        self.assertEqual(set(row), RECEIPT_KEYS)
+        self.assertEqual((row["lane"], row["requested_model"], row["actual_model"]), ("codex", "gpt-5-codex", "UNKNOWN"))
+
+    def test_cursor_and_review_lanes(self):
+        self.fire(self.bash("FOO=1 agent --model=composer-2 -p hi && echo done"))
+        self.fire(self.bash("python3 skills/pr-release-gate/scripts/independent_review.py --pr 5"))
+        lanes_seen = [(r["lane"], r["requested_model"]) for r in self.rows()]
+        self.assertEqual(lanes_seen, [("cursor", "composer-2"), ("review", "default")])
+
+    def test_actual_model_read_from_output_when_named(self):
+        self.fire(self.bash("codex exec hi", {"stdout": "header\nmodel: gpt-5-codex\nrest", "stderr": ""}))
+        self.assertEqual(self.rows()[0]["actual_model"], "gpt-5-codex")
+
+    def test_words_that_only_mention_codex_make_no_row(self):
+        for cmd in ("echo codex", "cat /Users/x/.codex/config.toml", "ls ~/codex", "grep -r agent .",
+                    "git log --oneline", "echo hi # codex exec", "codex login status"):
+            self.fire(self.bash(cmd))
+        self.assertEqual(self.rows(), [])
+
+    def test_other_tools_make_no_row(self):
+        self.fire({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": "/w"})
+        self.assertEqual(self.rows(), [])
+
+    def test_malformed_json_exits_0_silently_and_logs_error_row(self):
+        self.fire(None, raw="{not json")
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(set(rows[0]), {"time", "kind", "detail"})
+        self.assertEqual(rows[0]["kind"], "receipt_hook_error")
+        self.assertEqual(rows[0]["detail"], "JSONDecodeError")
+
+    def test_non_object_json_is_an_error_row_too(self):
+        self.fire(None, raw="[1, 2]")
+        self.assertEqual(self.rows()[0]["kind"], "receipt_hook_error")
+
+    def test_unwritable_receipts_path_still_exits_0_silently(self):
+        blocker = Path(self._tmp.name) / "file"
+        blocker.write_text("x", encoding="utf-8")
+        self.path = blocker / "child" / "r.jsonl"  # parent is a file: cannot be created
+        self.fire({"tool_name": "Agent", "tool_input": {}, "cwd": "/w"})
+
+    def test_command_prompt_and_output_text_never_stored(self):
+        marker = "SECRET-MARKER-123"
+        self.fire(self.bash(f"codex exec -m gpt-5 'token {marker}'", {"stdout": f"model: gpt-5\n{marker}", "stderr": marker}))
+        self.fire({"tool_name": "Agent", "tool_input": {"prompt": marker, "description": marker, "model": "opus"},
+                   "cwd": "/w", "tool_response": {"content": marker}})
+        self.fire(self.bash(f"codex exec --model {marker}"))
+        self.assertTrue(self.rows())
+        self.assertNotIn(marker, self.path.read_text(encoding="utf-8"))
+
+    def test_differing_models_also_write_a_substitution_row(self):
+        self.fire({"tool_name": "Agent", "tool_input": {"model": "opus"}, "cwd": "/w",
+                   "tool_response": {"model": "claude-sonnet-5-5"}})
+        kinds = [r.get("kind") for r in self.rows()]
+        self.assertEqual(kinds.count("model_substitution"), 1)
+        sub = [r for r in self.rows() if r.get("kind") == "model_substitution"][0]
+        self.assertEqual((sub["requested_model"], sub["actual_model"]), ("opus", "claude-sonnet-5-5"))
+
+    def test_alias_matching_the_full_id_is_not_a_substitution(self):
+        self.fire({"tool_name": "Agent", "tool_input": {"model": "opus"}, "cwd": "/w",
+                   "tool_response": {"model": "claude-opus-5"}})
+        self.assertEqual([r.get("kind") for r in self.rows()], [None])

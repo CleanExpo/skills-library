@@ -2,6 +2,7 @@
 """Gatehouse operations tick: one entry point, run every 15 minutes by ONE LaunchAgent.
 
   tick.py --dir OPS_DIR [--once] [--baton FILE] [--heartbeat FILE] [--ledger FILE] [--receipts FILE]
+          [--sync-status FILE]
 
 Each run, in order: probe the lanes (lanes.py), run the heartbeat watchdog, then write
   OPS_DIR/state.json       atomic; exactly six top-level keys
@@ -27,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lanes  # noqa: E402
+import sync_status  # noqa: E402
 
 TICK_INTERVAL_S = 900
 HEARTBEAT_LIMIT_S = 20 * 60
@@ -97,7 +99,7 @@ def watchdog(heartbeat: Path, ledger: Path, ops_dir: Path, now: datetime, mem: d
 
 
 def run_tick(ops_dir, now: datetime, probes: dict, heartbeat, ledger, baton=None,
-             receipts=None, interval: int = TICK_INTERVAL_S) -> dict:
+             receipts=None, interval: int = TICK_INTERVAL_S, sync_status_path=None) -> dict:
     ops_dir = Path(ops_dir)
     ops_dir.mkdir(parents=True, exist_ok=True)
     receipts = Path(receipts) if receipts else ops_dir / "model-receipts.jsonl"
@@ -113,6 +115,8 @@ def run_tick(ops_dir, now: datetime, probes: dict, heartbeat, ledger, baton=None
 
     memory = read_json(ops_dir / "lane-memory.json", {})
     rows, lane_mem = lanes.collect(probes, memory.get("lanes", {}), now_iso, receipts)
+    if sync_status_path:
+        rows.append(sync_status.sync_row(sync_status_path, now))
     wd_mem = dict(memory.get("watchdog", {}))
     check = watchdog(heartbeat, ledger, ops_dir, now, wd_mem)
     check["previous_tick_missed"] = missed
@@ -162,7 +166,7 @@ table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--mut);font-weight:600;font-size:13px}
 .s-LIVE{color:var(--ok);font-weight:700}.s-DEGRADED{color:var(--warn);font-weight:700}
-.s-DOWN{color:var(--bad);font-weight:700}.s-NOT_PROBED{color:var(--na);font-weight:700}
+.s-DOWN,.s-FAILED{color:var(--bad);font-weight:700}.s-NOT_PROBED{color:var(--na);font-weight:700}
 .inc{color:#fff;background:var(--bad);padding:0 6px;border-radius:4px;margin-left:6px;font-size:12px}
 dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:18px 0}
 dt{color:var(--mut)}dd{margin:0;word-break:break-word}
@@ -250,12 +254,13 @@ def main(argv=None) -> int:
     ap.add_argument("--heartbeat", help="heartbeat text file to watch (default OPS_DIR/heartbeat.txt)")
     ap.add_argument("--ledger", help="ledger file to snapshot on an alert (default OPS_DIR/ledger.md)")
     ap.add_argument("--receipts", help="receipts JSONL (default OPS_DIR/model-receipts.jsonl)")
+    ap.add_argument("--sync-status", help="fleet sync status JSON; adds the fleet-sync row (default: no row)")
     args = ap.parse_args(argv)
     ops = Path(args.dir)
     state = run_tick(
         ops_dir=ops, now=datetime.now().astimezone(), probes=lanes.default_probes(),
         heartbeat=args.heartbeat or ops / "heartbeat.txt", ledger=args.ledger or ops / "ledger.md",
-        baton=args.baton, receipts=args.receipts)
+        baton=args.baton, receipts=args.receipts, sync_status_path=args.sync_status)
     print(f"tick {state['tick_at']} {state['tick_status']}")
     return 0
 

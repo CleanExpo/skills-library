@@ -163,11 +163,13 @@ def collect(probes: dict, memory: dict, now_iso: str, receipts: Path) -> tuple[l
 
 
 def tick_status(rows: list[dict], alert_active: bool) -> str:
-    """BLOCKED if the watchdog alert is active; DEGRADED if codex or claude is not LIVE; else OK.
-    Only the core lanes are read here. No other lane can change the result."""
+    """BLOCKED if the watchdog alert is active; DEGRADED if codex or claude is not LIVE or the
+    fleet-sync row (when present) is FAILED; else OK. No other lane can change the result."""
     if alert_active:
         return "BLOCKED"
     state = {r["lane"]: r["status"] for r in rows}
+    if state.get("fleet-sync") == "FAILED":
+        return "DEGRADED"
     return "DEGRADED" if any(state.get(lane) != "LIVE" for lane in CORE_LANES) else "OK"
 
 

@@ -93,11 +93,13 @@ class StateFile(Base):
     def test_atomic_write_survives_simulated_crash(self):
         self.tick()
         before = (self.ops / "state.json").read_bytes()
+        names_before = sorted(p.name for p in self.ops.iterdir())
         with mock.patch("tick.os.replace", side_effect=OSError("disk gone")):
             with self.assertRaises(OSError):
                 self.tick(now=T0 + timedelta(minutes=15))
         self.assertEqual((self.ops / "state.json").read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in self.ops.glob("*.tmp")), [])
+        # Any temp name, not just *.tmp: a leaked temp file is any new entry in the folder.
+        self.assertEqual(sorted(p.name for p in self.ops.iterdir()), names_before)
 
     def test_crash_in_probe_phase_leaves_old_state(self):
         self.tick()
@@ -654,6 +656,16 @@ class SyncStatus(Base):
         self.write(-3)
         self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
 
+    def test_record_crash_leaves_old_file_and_no_temp_file(self):
+        sync_status.record(self.sync, "ok", "first", now=T0)
+        before = self.sync.read_bytes()
+        names_before = sorted(p.name for p in self.sync.parent.iterdir())
+        with mock.patch("sync_status.os.replace", side_effect=OSError("disk gone")):
+            with self.assertRaises(OSError):
+                sync_status.record(self.sync, "failed", "second", now=T0)
+        self.assertEqual(self.sync.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.sync.parent.iterdir()), names_before)
+
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-B", str(OPS / "sync_status.py"), *args],
                               capture_output=True, text=True, timeout=30)
@@ -666,7 +678,8 @@ class SyncStatus(Base):
         self.assertEqual(data["detail"], "in sync")
         now = datetime.now().astimezone()
         self.assertEqual(sync_status.sync_row(self.sync, now)["status"], "LIVE")
-        self.assertFalse((self.root / "sync-status.json.tmp").exists())
+        self.assertEqual([p.name for p in self.sync.parent.iterdir() if p.name.startswith("sync-status.json")],
+                         ["sync-status.json"])
         self.run_cli("record", "--path", str(self.sync), "--result", "failed")
         self.assertEqual(sync_status.sync_row(self.sync, now)["status"], "FAILED")
 

@@ -93,11 +93,13 @@ class StateFile(Base):
     def test_atomic_write_survives_simulated_crash(self):
         self.tick()
         before = (self.ops / "state.json").read_bytes()
+        names_before = sorted(p.name for p in self.ops.iterdir())
         with mock.patch("tick.os.replace", side_effect=OSError("disk gone")):
             with self.assertRaises(OSError):
                 self.tick(now=T0 + timedelta(minutes=15))
         self.assertEqual((self.ops / "state.json").read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in self.ops.glob("*.tmp")), [])
+        # Any temp name, not just *.tmp: a leaked temp file is any new entry in the folder.
+        self.assertEqual(sorted(p.name for p in self.ops.iterdir()), names_before)
 
     def test_crash_in_probe_phase_leaves_old_state(self):
         self.tick()
@@ -654,6 +656,16 @@ class SyncStatus(Base):
         self.write(-3)
         self.assertEqual(sync_status.sync_row(self.sync, T0)["status"], "FAILED")
 
+    def test_record_crash_leaves_old_file_and_no_temp_file(self):
+        sync_status.record(self.sync, "ok", "first", now=T0)
+        before = self.sync.read_bytes()
+        names_before = sorted(p.name for p in self.sync.parent.iterdir())
+        with mock.patch("sync_status.os.replace", side_effect=OSError("disk gone")):
+            with self.assertRaises(OSError):
+                sync_status.record(self.sync, "failed", "second", now=T0)
+        self.assertEqual(self.sync.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in self.sync.parent.iterdir()), names_before)
+
     def run_cli(self, *args):
         return subprocess.run([sys.executable, "-B", str(OPS / "sync_status.py"), *args],
                               capture_output=True, text=True, timeout=30)
@@ -666,7 +678,8 @@ class SyncStatus(Base):
         self.assertEqual(data["detail"], "in sync")
         now = datetime.now().astimezone()
         self.assertEqual(sync_status.sync_row(self.sync, now)["status"], "LIVE")
-        self.assertFalse((self.root / "sync-status.json.tmp").exists())
+        self.assertEqual([p.name for p in self.sync.parent.iterdir() if p.name.startswith("sync-status.json")],
+                         ["sync-status.json"])
         self.run_cli("record", "--path", str(self.sync), "--result", "failed")
         self.assertEqual(sync_status.sync_row(self.sync, now)["status"], "FAILED")
 
@@ -819,6 +832,79 @@ class ReceiptsHook(unittest.TestCase):
         self.fire({"tool_name": "Agent", "tool_input": {"model": "opus"}, "cwd": "/w",
                    "tool_response": {"model": "claude-opus-5-5"}})
         self.assertEqual([r.get("kind") for r in self.rows()], [None])
+
+
+class OpsCorrectness(unittest.TestCase):
+    def test_future_fleet_timestamp_alerts_with_clock_skew_allowance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for seconds, alert in ((86400, True), (300, False), (301, True)):
+                with self.subTest(seconds=seconds):
+                    seen = (T0 + timedelta(seconds=seconds)).isoformat()
+                    fleet_probe.stamp(root, "host", {"machines": [
+                        {"host": "host", "status": "online", "last_seen": seen}]}, T0)
+                    check = tick.watchdog(root / "fleet-heartbeat.txt", root / "ledger.md",
+                                          root, T0, {})
+                    self.assertEqual(check["alert"], alert)
+                    if alert:
+                        self.assertEqual(check["alert_kind"], "future_timestamp")
+                        self.assertLess(check["heartbeat_age_seconds"], 0)
+
+    def test_api_check_rejects_multiline_banned_hosts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            planted = Path(tmp) / "planted.py"
+            for host in ("openrouter.ai/api/v1", "OPENROUTER.AI/api/v1"):
+                with self.subTest(host=host):
+                    planted.write_text('urlopen("https://" +\n    "' + host + '")\n',
+                                       encoding="utf-8")
+                    done = subprocess.run([sys.executable, "-B", str(OPS / "check_no_api_lane_probe.py"),
+                                           "--root", tmp], capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("planted.py", done.stdout)
+
+    def test_checks_reject_unreadable_utf8_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "invalid.py").write_bytes(b"\xff\xfe")
+            for script in ("check_no_api_lane_probe.py", "check_no_emoji.py"):
+                with self.subTest(script=script):
+                    done = subprocess.run([sys.executable, "-B", str(OPS / script), "--root", tmp],
+                                          capture_output=True, text=True)
+                    self.assertEqual(done.returncode, 1, done.stdout)
+                    self.assertIn("invalid.py", done.stdout)
+                    self.assertIn("unreadable file", done.stdout)
+
+    def test_concurrent_json_writers_use_distinct_temporary_files(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        for writer in ("tick", "sync_status", "mixed"):
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "status.json"
+                barrier = Barrier(2)
+                real_replace = os.replace
+                sources = []
+
+                def replace(source, target):
+                    sources.append(Path(source))
+                    barrier.wait(timeout=10)
+                    real_replace(source, target)
+
+                def write(index):
+                    if writer == "tick" or (writer == "mixed" and index == 0):
+                        tick.atomic(path, json.dumps({"writer": index}))
+                    else:
+                        sync_status.record(path, "ok", str(index), now=T0)
+                    return json.loads(path.read_text(encoding="utf-8"))
+
+                with mock.patch.object(os, "replace", side_effect=replace):
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        futures = [pool.submit(write, i) for i in range(2)]
+                        results = [future.result(timeout=15) for future in futures]
+                self.assertTrue(all(isinstance(result, dict) for result in results))
+                self.assertIsInstance(json.loads(path.read_text(encoding="utf-8")), dict)
+                self.assertEqual(len(set(sources)), 2)
+                self.assertTrue(all(source.parent == path.parent for source in sources))
+                self.assertEqual(list(Path(tmp).iterdir()), [path])
 
 
 if __name__ == "__main__":

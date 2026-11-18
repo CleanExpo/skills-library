@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Exit 0 only if no file in this folder probes the openrouter or abliteration lanes.
 
-A violation is a line that names "openrouter.ai" or "abliteration" AND carries a network-call
-marker (urlopen, requests, curl, http:// or https://). This file and any tests folder are
-skipped. Usage: check_no_api_lane_probe.py [--root DIR]   (default: the folder this file is in)
+A banned host (openrouter.ai) anywhere in a file is a violation. The generic lane name
+"abliteration" is a violation on a line carrying a network-call marker (urlopen, requests,
+curl, http:// or https://). This file and any tests folder are skipped. Usage: check_no_api_lane_probe.py [--root DIR]   (default: the folder this file is in)
 """
 from __future__ import annotations
 
@@ -22,12 +22,14 @@ def scan(root: Path, skip: Path | None = None) -> list[str]:
                 or path.suffix in (".pyc",) or "__pycache__" in path.parts:
             continue
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
+            found.append(f"{path.relative_to(root)}: unreadable file")
             continue
-        for number, line in enumerate(lines, 1):
+        for number, line in enumerate(text.splitlines(), 1):
             low = line.lower()
-            if any(w in low for w in LANE_WORDS) and any(m in low for m in CALL_MARKERS):
+            if "openrouter.ai" in low or (any(w in low for w in LANE_WORDS)
+                                          and any(m in low for m in CALL_MARKERS)):
                 found.append(f"{path.relative_to(root)}:{number}: {line.strip()[:100]}")
     return found
 

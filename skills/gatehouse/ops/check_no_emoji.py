@@ -26,6 +26,7 @@ def scan(root: Path, skip: Path | None = None) -> list[str]:
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
+            found.append(f"{path.relative_to(root)}: unreadable file")
             continue
         for number, line in enumerate(text.splitlines(), 1):
             bad = sorted({f"U+{ord(c):04X}" for c in line if is_emoji(c)})

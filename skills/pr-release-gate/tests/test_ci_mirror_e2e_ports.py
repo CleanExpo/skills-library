@@ -58,6 +58,12 @@ class E2EPortTests(unittest.TestCase):
         mirror.STATE = Path(tempfile.mkdtemp(prefix="ci-mirror-state-", dir="/tmp"))
         self.root = Path(tempfile.mkdtemp(prefix="ci-mirror-e2e-", dir="/tmp"))
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        # A Playwright job also gets a private copy of the browser cache; these tests are about
+        # ports, so no copy is made (on the Mini the cache resolves under /Volumes, which the
+        # mirror refuses to launch from).
+        browsers = mock.patch.object(mirror, "playwright_browsers", return_value=None)
+        browsers.start()
+        self.addCleanup(browsers.stop)
 
     def tearDown(self):
         shutil.rmtree(mirror.STATE, ignore_errors=True)

@@ -457,6 +457,22 @@ class HostPathAndGitleaksTests(unittest.TestCase):
         self.assertNotIn("curl", out)
         self.assertIn("git --no-banner", out)
 
+    def test_foreign_gitleaks_fetch_accepts_a_windows_native_path(self):
+        # A Windows path holds backslashes ("\U" in C:\Users). Used as an re replacement string it
+        # raised "bad escape \U" and crashed the whole mirror run (19/11/2026, UNI-3467).
+        native = r"C:\Users\Example User\AppData\Local\Microsoft\WinGet\Links\gitleaks.exe"
+        script = (
+            'curl -sSfL -o "$RUNNER_TEMP/tarball" https://example.invalid/gitleaks_1_linux_x64.tar.gz\n'
+            'tar -xzf "$RUNNER_TEMP/tarball" -C "$RUNNER_TEMP" gitleaks\n'
+            '"$RUNNER_TEMP/gitleaks" git --no-banner .\n'
+        )
+        with mock.patch.object(mirror, "_host_is_linux_x64", return_value=False), \
+             mock.patch.object(mirror, "usable_native_gitleaks", return_value=native):
+            out = mirror.adapt_gitleaks_fetch(script)
+        self.assertIn(native, out)
+        self.assertNotIn("curl", out)
+        self.assertIn("git --no-banner", out)
+
     def test_foreign_gitleaks_fetch_without_native_binary_fails_closed(self):
         script = (
             "curl -sSfL -o t gitleaks_1_linux_x64.tar.gz\n"

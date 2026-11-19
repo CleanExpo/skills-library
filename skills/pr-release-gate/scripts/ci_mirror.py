@@ -865,9 +865,11 @@ def adapt_gitleaks_fetch(script: str) -> str:
         f"cp {shlex.quote(native)} \"$RUNNER_TEMP/gitleaks\"\n"
         "chmod +x \"$RUNNER_TEMP/gitleaks\"\n"
     )
+    # A function, not a string: re reads backslashes in a string replacement as escapes, and a
+    # Windows path such as C:\Users\... raised "bad escape \U" here (19/11/2026, UNI-3467 mirror).
     rewritten, n = re.subn(
         r"(?:curl|wget)\b[\s\S]*?\btar\b[^\n]*\bgitleaks[^\n]*\n",
-        replacement, script, count=1)
+        lambda _m: replacement, script, count=1)
     if n != 1:
         raise Unrunnable(
             "workflow fetches linux_x64 gitleaks on a non-Linux-x64 host, and the "

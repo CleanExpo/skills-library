@@ -72,8 +72,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    went red on route-smoke coverage and gitleaks). Never open a PR, or hand Phill a link, while
    GitHub's checks on the head are red or pending.
 
-4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
-   agent or its subagents. **Subscription accounts only, never API keys** (founder,
+4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
+   in parallel, fix all, ONE verdict round. Fresh context, never the implementing agent or
+   its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
    1. **Codex on the ChatGPT Pro login**: `independent_review.py --lane codex`. A
@@ -97,17 +98,16 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
      among them, `0 findings` reported. Always compare files-reviewed against
      `git diff --name-only`.
    - **Prove the reviewer can fail before quoting its pass.** Plant a real defect in the same
-     content type and confirm it fires. Four such controls (TypeScript, `.mjs`, markdown,
-     Python) took minutes and are what makes a clean verdict evidence rather than silence.
+     content type and confirm it fires; that makes a clean verdict evidence, not silence.
 
    Use the brief template in
    [`references/reviewer-brief.md`](references/reviewer-brief.md) — the brief carries only
-   what varies (SHAs, scope, budget, known facts); the template carries the report contract
-   and the review rubric, including the mutation-control requirement.
+   what varies (SHAs, scope, budget, known facts); the template carries the contract and
+   rubric, mutation control included.
    **Complete when:** the reviewer writes a SHA-bound report matching
    [`references/reviewer-report-schema.md`](references/reviewer-report-schema.md).
 
-5. **Drain findings.** P0/P1 block release: fix, rerun every affected gate, new commit, new
+5. **Drain findings.** Drain the whole sweep list at once. P0/P1 block release: fix, rerun every affected gate, new commit, new
    SHA back to the reviewer — a PASS for an older SHA is invalid. If the reviewer is
    unavailable or crashes, queue the work and stop; never self-certify. P2 findings do not
    block (founder stopping rule, 03/08/2026): file each as a tracked ticket; the reviewer

@@ -378,7 +378,8 @@ class MutantRecordTests(unittest.TestCase):
         old_lanes, old_argv = runner.LANES, sys.argv
         runner.LANES = [("cursor", bad_lane), ("gemini", next_lane)]
         sys.argv = ["independent_review.py", "--brief", str(brief), "--base", commit,
-                    "--head", commit, "--repo", str(root), "--out", str(root / "r.json")]
+                    "--head", commit, "--repo", str(root), "--out", str(root / "r.json"),
+                    "--skip-discovery", "test fixture: mutant chain rule under test"]
         try:
             rc = runner.main()
         finally:
@@ -411,6 +412,14 @@ class CommitShaTests(unittest.TestCase):
         self.brief = self.root / "brief.md"
         self.brief.write_text("Review this diff.\nFAILURE-PATH INVENTORY: not applicable - test fixture brief")
         self.out = self.root / "report.json"
+        # Verdict mode needs a discovery sweep on record (20/11/2026). These tests are about
+        # SHA resolution, so they get a fixture record rather than a skip.
+        env = patch.dict(os.environ, {"PR_GATE_DISCOVERY_DIR": str(self.root / "discovery")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.record = runner.write_discovery_record(
+            self.work, self.base, self.head, {"lanes_with_report": ["fixture"]})
+        self.stamp = {"mode": "verdict", "discovery": {"record": str(self.record)}}
 
     def git(self, *args):
         return subprocess.check_output(
@@ -440,7 +449,7 @@ class CommitShaTests(unittest.TestCase):
         self.assertEqual(code, 0)
         lane.assert_called_once()
         self.assertEqual(json.loads(self.out.read_text()),
-                         {"base_sha": self.base, "head_sha": self.head})
+                         {"base_sha": self.base, "head_sha": self.head, **self.stamp})
 
     def test_unknown_sha_exits_before_lane(self):
         for flag in ("--base", "--head"):
@@ -458,7 +467,7 @@ class CommitShaTests(unittest.TestCase):
         self.assertEqual(code, 0)
         lane.assert_called_once()
         self.assertEqual(json.loads(self.out.read_text()),
-                         {"base_sha": self.base, "head_sha": self.head})
+                         {"base_sha": self.base, "head_sha": self.head, **self.stamp})
 
 
 if __name__ == "__main__":

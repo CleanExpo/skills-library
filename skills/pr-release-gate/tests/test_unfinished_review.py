@@ -97,7 +97,8 @@ class StaleReportTests(unittest.TestCase):
         old_lanes, old_argv = runner.LANES, sys.argv
         runner.LANES = [("codex", lane)]
         sys.argv = ["independent_review.py", "--brief", str(brief), "--base", sha,
-                    "--head", sha, "--repo", str(root), "--out", str(out)]
+                    "--head", sha, "--repo", str(root), "--out", str(out),
+                    "--skip-discovery", "test fixture: leftover-report rule under test"]
         try:
             rc = runner.main()
         finally:

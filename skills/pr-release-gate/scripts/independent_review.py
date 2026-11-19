@@ -29,7 +29,11 @@ probe declared OpenRouter absent estate-wide because it checked shell env and
 
     usage: independent_review.py --brief <path> --base <sha> --head <sha>
                                 [--out <path>] [--repo <dir>] [--lane <name>]
+                                [--mode verdict|discover] [--skip-discovery <reason>]
                                 [--list-lanes]
+
+Verdict mode (the default) refuses to start until discovery_sweep.py has recorded a
+discover-mode sweep for this merge-base, unless --skip-discovery names a reason.
 
 Exit 0 only when a schema-1 report exists on disk. Exit 2 when every lane failed,
 with the per-lane reason printed so the blocker is named rather than guessed.
@@ -1416,6 +1420,89 @@ def _inventory_problem(brief: str) -> str | None:
     return INVENTORY_RULE
 
 
+# ── discovery-first review (founder, 20/11/2026) ────────────────────────────
+# RA-8468 took 8+ serial rounds: each verdict round found the next instance of the same
+# defect class. The default is now: every lane sweeps IN PARALLEL in discover mode and
+# lists every defect (discovery_sweep.py), the builder fixes the whole list in one pass,
+# then ONE verdict round confirms. This section is the single owner of the discovery
+# record's location and format; discovery_sweep.py writes through it and verdict mode
+# reads through it.
+DISCOVERY_BRIEF = Path(__file__).resolve().parent.parent / "references" / "discovery-brief.md"
+MODES = ("verdict", "discover")
+
+
+def discovery_dir() -> Path:
+    """PR_GATE_DISCOVERY_DIR overrides the location (tests); never a repo path."""
+    override = os.environ.get("PR_GATE_DISCOVERY_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return HOME / ".local" / "state" / "pr-release-gate" / "discovery"
+
+
+def merge_base_of(workdir: Path, base: str, head: str) -> str:
+    """The record key. Stable across the fix commits that follow a sweep, which is why it
+    is the merge-base and not the head. Falls back to base when git cannot answer, so the
+    sweep and the verdict check always compute the same key from the same inputs."""
+    p = subprocess.run(["git", "-C", str(workdir), "merge-base", base, head],
+                       capture_output=True, text=True)
+    sha = p.stdout.strip()
+    return sha if p.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else base
+
+
+def current_branch(workdir: Path) -> str:
+    ref = subprocess.run(["git", "-C", str(workdir), "symbolic-ref", "-q", "--short", "HEAD"],
+                         capture_output=True, text=True).stdout.strip()
+    return ref or "detached"
+
+
+def discovery_record_path(merge_base: str, branch: str) -> Path:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", branch).strip("_") or "detached"
+    return discovery_dir() / f"{merge_base}__{slug}.json"
+
+
+def write_discovery_record(workdir: Path, base: str, head: str, payload: dict) -> Path:
+    mb = merge_base_of(workdir, base, head)
+    branch = current_branch(workdir)
+    record = {"schema": 1, "mode": "discover", "merge_base": mb, "branch": branch,
+              "base_sha": base, "head_sha": head,
+              "created_at": datetime.now(timezone.utc).isoformat(), **payload}
+    path = discovery_record_path(mb, branch)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2))
+    return path
+
+
+def find_discovery_record(workdir: Path, base: str, head: str) -> Path | None:
+    """A record for this merge-base (any branch name: a review copy is often detached) that
+    names at least one lane report. A record with no report is not a sweep that happened."""
+    mb = merge_base_of(workdir, base, head)
+    folder = discovery_dir()
+    if not folder.is_dir():
+        return None
+    for path in sorted(folder.glob(f"{mb}__*.json")):
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if (isinstance(rec, dict) and rec.get("merge_base") == mb
+                and rec.get("mode") == "discover" and rec.get("lanes_with_report")):
+            return path
+    return None
+
+
+def _stamp_report(out: Path, fields: dict) -> str | None:
+    """Write runner-owned fields into the accepted report. None on success, else why not."""
+    try:
+        d = json.loads(out.read_text(encoding="utf-8-sig"))
+        if not isinstance(d, dict):
+            return "report is not a JSON object"
+        d.update(fields)
+        out.write_text(json.dumps(d, indent=2))
+    except (OSError, ValueError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1432,6 +1519,14 @@ def main() -> int:
                          "(repeatable). Recorded as diff_coverage.scope_paths")
     ap.add_argument("--list-lanes", action="store_true",
                     help="report which lanes have a resolvable credential, and exit")
+    ap.add_argument("--mode", choices=MODES, default="verdict",
+                    help="discover: list EVERY defect (appends references/discovery-brief.md); "
+                         "the report is marked mode=discover and is never release evidence. "
+                         "verdict (default): refuses to start without a discovery record for "
+                         "this merge-base; run discovery_sweep.py first")
+    ap.add_argument("--skip-discovery", metavar="REASON",
+                    help="verdict mode only: run without a discovery record; the reason is "
+                         "recorded in the report")
     args = ap.parse_args()
 
     if args.list_lanes:
@@ -1459,11 +1554,23 @@ def main() -> int:
         if not getattr(args, required):
             ap.error(f"--{required} is required unless --list-lanes is given")
 
+    if args.skip_discovery is not None:
+        if args.mode != "verdict":
+            ap.error("--skip-discovery applies to verdict mode only")
+        if not args.skip_discovery.strip():
+            ap.error("--skip-discovery needs a non-empty reason")
+
     brief = Path(args.brief).read_text()
     problem = _inventory_problem(brief)
     if problem:
         print(problem)
         return 3
+    if args.mode == "discover":
+        try:
+            brief = brief + "\n\n" + DISCOVERY_BRIEF.read_text()
+        except OSError as exc:
+            print(f"discover mode refused: cannot read {DISCOVERY_BRIEF}: {exc}")
+            return 3
     SCOPE_PATHS.extend(args.paths)
     workdir = Path(args.repo).resolve()
     out = Path(args.out).resolve()
@@ -1508,6 +1615,29 @@ def main() -> int:
               "it as a record) and run again.")
         return 3
 
+    # Discovery first (founder, 20/11/2026). A verdict round with no sweep behind it is the
+    # serial loop that cost RA-8468 eight rounds; it is refused unless a reason is recorded.
+    record = None
+    if args.mode == "discover":
+        stamp = {"mode": "discover"}
+    elif args.skip_discovery is not None:
+        stamp = {"mode": "verdict", "discovery": {"skipped": args.skip_discovery.strip()}}
+    else:
+        record = find_discovery_record(workdir, args.base, args.head)
+        stamp = {"mode": "verdict", "discovery": {"record": str(record)}}
+    if args.mode == "verdict" and args.skip_discovery is None and record is None:
+        mb = merge_base_of(workdir, args.base, args.head)
+        print("REFUSING TO START A VERDICT ROUND: no discovery sweep is recorded for this "
+              f"repository at merge-base {mb} (looked in {discovery_dir()}).")
+        print("Run every lane in discover mode first, fix the whole list in one pass, then "
+              "come back for one verdict round:")
+        print(f"  python3 {Path(__file__).resolve().parent / 'discovery_sweep.py'} "
+              f"--brief {args.brief} --base {args.base} --head {args.head} "
+              f"--repo {workdir} --out-dir <dir>")
+        print('Or, when a sweep genuinely does not apply, pass --skip-discovery "<reason>"; '
+              "the reason is written into the report.")
+        return 3
+
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
     if args.lane:
         order = {n: i for i, n in enumerate(args.lane)}
@@ -1520,6 +1650,16 @@ def main() -> int:
             ok, why = fn(brief, workdir, out, args.base, args.head)
         except Exception as exc:  # noqa: BLE001 - a crashing lane must not kill the chain
             ok, why = False, f"lane raised {type(exc).__name__}: {exc}"
+        if ok:
+            # The runner, not the model, says what kind of report this is. If the mark
+            # cannot be written, the report is moved aside: an unmarked discover report
+            # would read as verdict evidence.
+            problem = _stamp_report(out, stamp)
+            if problem:
+                if out.exists():
+                    out.replace(out.with_name(out.name + ".unstamped"))
+                print(f"[lane] {name} report could not be marked {stamp}: {problem}")
+                return 2
         if ok:
             print(f"[lane] {name} PRODUCED A REPORT: {why}")
             print(f"[report] {out}")

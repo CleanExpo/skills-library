@@ -1838,6 +1838,15 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
     # utf-8-sig: codex on Windows writes the report with a BOM, and the runner moves those
     # bytes here unchanged. A BOM-less file reads the same (LIB-REVIEW-BOM-REGRESSED).
     review = json.loads(path.read_text(encoding="utf-8-sig"))
+    # Discovery-first review (20/11/2026): a discover-mode report lists defects to fix; it
+    # is never a release verdict. Allow-list, not deny-list: only an absent mode (reports
+    # written before modes existed) or "verdict" is release evidence.
+    mode = review.get("mode", "verdict")
+    if mode != "verdict":
+        raise ValueError(
+            f"review report mode is {mode!r}, not 'verdict': a discovery sweep report is a "
+            "defect list for the builder, never release evidence. Fix the list, then run ONE "
+            "verdict round (independent_review.py --mode verdict) and issue on that report.")
     if review.get("schema") != REVIEW_SCHEMA:
         raise ValueError(
             f"review schema must be {REVIEW_SCHEMA} for a PASS (got "

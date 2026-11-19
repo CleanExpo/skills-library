@@ -14,7 +14,7 @@ surfaced the next instance of the same defect class. The default is now:
    Every routed lane (OpenRouter once per model in `usage_policy.allowed_models`) runs
    `independent_review.py --mode discover` in its own detached worktree, with a hard time
    limit (`--timeout`, default 3900 s). Discover mode appends
-   [`discovery-brief.md`](discovery-brief.md): list EVERY defect with a reproduction,
+   the discovery brief that `--mode discover` appends: list EVERY defect with a reproduction,
    grouped by class, P2s in `other_findings`. Output:
    - `<dir>/<lane>.json` per lane, and `<dir>/discovery-findings.json`: every finding tagged
      with its lane, grouped by same class or same file with overlapping title.

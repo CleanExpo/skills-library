@@ -132,6 +132,21 @@ class E2EPortTests(unittest.TestCase):
             env = mirror.e2e_port_env({}, reserved={50101})
         self.assertEqual([env[n] for n in NAMES], ["50102", "50103", "50104"])
 
+    def test_a_port_named_anywhere_in_the_job_env_is_never_handed_out(self):
+        # Review of b62ebf5a (P1): APP_URL=http://localhost:50102 kept 50102 free to hand out,
+        # because only whole values were compared. Every number in any env value is reserved.
+        draws = iter([50102, 5433, 50103, 50104, 50105])
+        env = {"APP_URL": "http://localhost:50102/app", "DATABASE_URL": "postgresql://u@h:5433/db"}
+        with mock.patch.object(mirror, "free_port", side_effect=lambda: next(draws)):
+            out = mirror.e2e_port_env(env)
+        self.assertEqual([out[n] for n in NAMES], ["50103", "50104", "50105"])
+
+    def test_a_url_port_in_the_workflow_env_reaches_the_reservation(self):
+        draws = iter([50102, 50103, 50104, 50105])
+        with mock.patch.object(mirror, "free_port", side_effect=lambda: next(draws)):
+            out = self._run(wf_env={"APP_URL": "http://localhost:50102"})
+        self.assertEqual([out["p1"], out["p2"], out["p3"]], ["50103", "50104", "50105"])
+
     def test_a_port_a_remapped_service_took_is_never_an_e2e_port(self):
         # r1 P1: start_services moved a busy 5432 to a free port; the E2E ports are chosen after
         # that and must exclude it, even when the OS offers the same number again.

@@ -2274,10 +2274,15 @@ def e2e_port_env(env: dict, reserved=()) -> dict:
     repository's Playwright config reads them with its own defaults. GitHub never sets them,
     so GitHub's runs are unchanged; a value already in `env` is kept.
 
-    `reserved` holds ports this job already uses (a remapped service's host port), which are
-    never handed out even when the OS offers the same number again (review r1 of 38b21382)."""
+    A port is never handed out if the job already names it. Rather than guess which values are
+    ports (a whole-value match missed APP_URL=http://localhost:50102, review of b62ebf5a), every
+    run of digits in every env value is reserved, plus `reserved` (a remapped service's host
+    port, review r1 of 38b21382). Reserving a number that was not a port only costs a redraw.
+    Limit: a port written only in a file or a command line is not seen here; it is the same
+    bind race start_services already accepts."""
     out: dict = {}
-    taken = {str(v) for v in env.values()} | {str(p) for p in reserved}
+    taken = {d for v in env.values() for d in re.findall(r"\d+", str(v))}
+    taken |= {str(p) for p in reserved}
     for name in E2E_PORT_NAMES:
         if env.get(name):
             continue

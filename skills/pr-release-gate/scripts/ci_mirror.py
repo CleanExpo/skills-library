@@ -2260,6 +2260,40 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+E2E_PORT_NAMES = ("E2E_PORT", "E2E_PORT_2", "E2E_PORT_3")
+
+
+def e2e_port_env(env: dict, reserved=()) -> dict:
+    """Free ports for the app servers a job's E2E tests start, one per name not already set.
+
+    On GitHub each job has a whole machine, so a Playwright webServer on localhost:3000 always
+    binds. On this Mac another session's dev server may hold it: on 19/11/2026 CARSI's
+    e2e-tests failed twice ("http://localhost:3000 is already used") about 20 minutes into a
+    receipt run, and waiting is a race because the Claude desktop app restarts its preview
+    server. The mirror cannot move a port a repository hard-codes, so it offers these and the
+    repository's Playwright config reads them with its own defaults. GitHub never sets them,
+    so GitHub's runs are unchanged; a value already in `env` is kept.
+
+    A port is never handed out if the job already names it. Rather than guess which values are
+    ports (a whole-value match missed APP_URL=http://localhost:50102, review of b62ebf5a), every
+    run of digits in every env value is reserved, plus `reserved` (a remapped service's host
+    port, review r1 of 38b21382). Reserving a number that was not a port only costs a redraw.
+    Limit: a port written only in a file or a command line is not seen here; it is the same
+    bind race start_services already accepts."""
+    out: dict = {}
+    taken = {d for v in env.values() for d in re.findall(r"\d+", str(v))}
+    taken |= {str(p) for p in reserved}
+    for name in E2E_PORT_NAMES:
+        if env.get(name):
+            continue
+        port = str(free_port())
+        while port in taken:
+            port = str(free_port())
+        taken.add(port)
+        out[name] = port
+    return out
+
+
 def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
     """Start each `services:` container with Docker, as the Actions runner does, and wait
     for its healthcheck. Raises Unrunnable with the reason when Docker cannot do it.
@@ -2420,6 +2454,14 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
         drop_copy(browser_copy)
         return record("*", "FAIL", f"cannot run locally: {exc}")
     env.update(remap_env(env, ctx.port_map))
+    if job_uses_playwright(job):
+        # After services, so a remapped service port is never handed out (review r1 of
+        # 38b21382). Only for Playwright jobs, and a host that refuses loopback binds (a review
+        # sandbox) keeps the repo's own default ports instead of failing every job.
+        try:
+            env.update(e2e_port_env(env, reserved=ctx.port_map.values()))
+        except OSError:
+            pass
     ctx.step_groups = []
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)

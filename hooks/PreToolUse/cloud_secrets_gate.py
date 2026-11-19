@@ -340,6 +340,47 @@ def _token_like(seg: str) -> bool:
     return len(seg) >= 8 and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg)
 
 
+# Two narrow allow-lists for published documents, UNI-3477 (20/11/2026). CARSI evidence
+# ledgers cite https://www.safeworkaustralia.gov.au/.../model-whs-regulations-1_september_2024.pdf
+# under source_url. Its 41-character file name tripped the 20+ segment rule in
+# _token_like, and the 17-letter host label safeworkaustralia tripped the random-run
+# rule, so the gate refused grep and python3 on every ledger.
+#
+# No clearance by SHAPE. Two review rounds proved a shape rule admits a secret of the
+# same shape: lower-case word groups cleared a grouped reset token
+# (/reset-password/tqmx-vlpr-ncwe-jkhd-szfy) and a token used as a host label; a
+# document-file suffix then cleared the same token written as tqmx-vlpr-ncwe-jkhd-szfy.pdf.
+# Any shape a public file name can take, a generated token can take too.
+#
+# So clearance is by ORIGIN: PUBLIC_DOCUMENT_HOSTS is a list of exact host names, never a
+# suffix or a pattern, so widening it stays a visible decision, the way
+# NOT_A_CREDENTIAL_KEY is. On a listed host the token-shaped path segment rule and the
+# random-run rule are skipped, because those hosts publish documents and do not put
+# credentials in a path. Query strings and userinfo are still refused there, by
+# PUBLIC_URL, before anything else runs. Each entry names its evidence.
+#
+#   www.safeworkaustralia.gov.au
+#     Safe Work Australia, the national WHS regulator. CARSI's evidence ledgers cite its
+#     model WHS regulations PDF; the 41-character file name and the 17-letter host label
+#     each read as random, and the gate refused grep and python3 on every ledger,
+#     20/11/2026 (UNI-3477). Confirmed public by the address itself, a gov.au site.
+#
+# Given up, stated so nobody has to discover it: a secret placed in the PATH of a URL on
+# a listed host is no longer refused by this function. Every other host is judged
+# exactly as before.
+#
+# This limit is a founder ruling, not an oversight. Three review rounds (UNI-3477) each
+# found a token the clearance let through, because the address CARSI needs is refused by
+# the same two rules that refuse tokens. Phill ruled on 20/11/2026, "Accept the narrower
+# rule": on an exact, reviewed list of government regulator hosts, a plain https URL with
+# no query string, no fragment and no user:pass@ is public. A review blocks a new entry
+# added without evidence, or a change that lets a query string, fragment, userinfo or
+# webhook through, not the path limit above.
+PUBLIC_DOCUMENT_HOSTS = frozenset({
+    "www.safeworkaustralia.gov.au",
+})
+
+
 def is_bare_public_url(val: str) -> bool:
     if not PUBLIC_URL.fullmatch(val):
         return False
@@ -351,6 +392,11 @@ def is_bare_public_url(val: str) -> bool:
     if any((host == h or host.endswith("." + h)) and path.startswith(pp)
            for h, pp in _WEBHOOK_PATHS):
         return False
+    # See PUBLIC_DOCUMENT_HOSTS: an exact, listed origin, not a shape. The origin is
+    # matched as written, https only, no port, lower case, so http://, :8443 and
+    # WWW.SafeWorkAustralia.gov.au fall through to the ordinary rules below.
+    if any(val.startswith("https://" + h + "/") for h in PUBLIC_DOCUMENT_HOSTS):
+        return True
     if any(_token_like(seg) for seg in path.split("/") if seg):
         return False
     return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))

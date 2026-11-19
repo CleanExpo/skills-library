@@ -141,6 +141,78 @@ LONG_SEG_SRC = _url_fixture(
 PLAIN_VERSIONED_SRC = _url_fixture(
     "plain_versioned_script.py", "SERVICE" + "_URL", "https://api.prodhost.net/v1/models")
 
+
+# CARSI course evidence ledgers (20/11/2026). One JSON row per source, with the public
+# regulator address under `source_url`. The Safe Work Australia file name is 41
+# characters, so the 20+ character segment rule read it as a token and the gate refused
+# `grep` and `python3` on every ledger. Clearance is by exact listed host
+# (PUBLIC_DOCUMENT_HOSTS), never by shape: two review rounds showed every shape a file
+# name can take, a generated token can take too.
+def _ledger_fixture(name, url):
+    path = os.path.join(TMP, name)
+    row = {"id": "E1", "claim": "Silica dust exposure standard", "source_type": "regulation",
+           "source" + "_url": url, "retrieved": "2026-11-20"}
+    open(path, "w").write(json.dumps(row) + "\n")
+    return path
+
+
+LEDGER_SWA = _ledger_fixture(
+    "evidence-ledger.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/2024-11/"
+    "model-whs-regulations-1_september_2024.pdf")
+LEDGER_NZ = _ledger_fixture(
+    "evidence-ledger-nz.jsonl",
+    "https://www.legislation.govt.nz/regulation/public/2016/0013/latest/whole.html")
+LEDGER_QUERY_PARAM = _ledger_fixture(
+    "ledger-token-query.jsonl",
+    "https://files.prodhost.net/model-whs-regulations-2024.pdf?token=" + "Zk9QmWvNxYpLrTs")
+LEDGER_USERINFO = _ledger_fixture(
+    "ledger-userinfo.jsonl",
+    "https://admin:" + "Zk9QmWvNxYpLrTs" + "@files.prodhost.net/model-whs-regulations-2024.pdf")
+LEDGER_MIXED_PIECE = _ledger_fixture(
+    "ledger-mixed-piece.jsonl", "https://files.prodhost.net/dl/Xk9QmWv-N2xYpL-rTs7Qa.pdf")
+LEDGER_CASED_RUN = _ledger_fixture(
+    "ledger-cased-run.jsonl", "https://files.prodhost.net/dl/kQmWvNxYpLrTsZbc-data.pdf")
+LEDGER_DIGIT_HOST = _ledger_fixture(
+    "ledger-digit-host.jsonl", "https://k3y9x7q2m4n8p1w5z6.prodhost.net/files/report.pdf")
+# Review round 1 (Codex, 20/11/2026): shape alone cleared a grouped reset token in the
+# path and a token used as a host label. Both must stay refused.
+LEDGER_RESET_GROUPS = _ledger_fixture(
+    "ledger-reset-groups.jsonl", "https://files.prodhost.net/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_ALPHA_HOST = _ledger_fixture(
+    "ledger-alpha-host.jsonl", "https://tqmxvlprncwejkhdszfy.files.prodhost.net/download/report.pdf")
+LEDGER_DOC_NOT_LAST = _ledger_fixture(
+    "ledger-doc-not-last.jsonl", "https://files.prodhost.net/tqmx-vlpr-ncwe-jkhd-szfy.pdf/view")
+# Review round 2 (Codex, 20/11/2026): a document suffix cleared the same grouped token.
+LEDGER_RESET_PDF = _ledger_fixture(
+    "ledger-reset-pdf.jsonl", "https://files.prodhost.net/reset-password/tqmx-vlpr-ncwe-jkhd-szfy.pdf")
+# The origin decides: the SAME regulator file name on an unlisted host stays refused,
+# and a query string on the listed host stays refused.
+LEDGER_SWA_NAME_ELSEWHERE = _ledger_fixture(
+    "ledger-swa-name-elsewhere.jsonl",
+    "https://files.prodhost.net/sites/default/files/2024-11/model-whs-regulations-1_september_2024.pdf")
+LEDGER_SWA_QUERY = _ledger_fixture(
+    "ledger-swa-query.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/x.pdf?sig=" + "Zk9QmWvNxYpLrTs")
+LEDGER_SWA_FRAGMENT = _ledger_fixture(
+    "ledger-swa-fragment.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/x.pdf#" + "Zk9QmWvNxYpLrTs")
+LEDGER_SWA_USERINFO = _ledger_fixture(
+    "ledger-swa-userinfo.jsonl",
+    "https://admin:" + "Zk9QmWvNxYpLrTs" + "@www.safeworkaustralia.gov.au/x.pdf")
+# Ruled review round (Codex, 20/11/2026): the listed-host clearance accepted http://, a
+# port and upper-case spellings of the host. Only the exact https origin is cleared, so
+# each of these keeps the token in its path refused.
+LEDGER_SWA_HTTP = _ledger_fixture(
+    "ledger-swa-http.jsonl",
+    "http://www.safeworkaustralia.gov.au/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_SWA_PORT = _ledger_fixture(
+    "ledger-swa-port.jsonl",
+    "https://www.safeworkaustralia.gov.au:8443/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_SWA_UPPER = _ledger_fixture(
+    "ledger-swa-upper.jsonl",
+    "https://WWW.SafeWorkAustralia.gov.au/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+
 CASES = [
     # (expect, label, tool, tool_input)
     # --- review round 1d17806 -------------------------------------------------
@@ -694,6 +766,43 @@ CASES = [
     (2, "mixed letters+digits path segment of 8", "Bash", {"command": f"python3 {MIXED_SEG_SRC}"}),
     (2, "path segment of 20+ characters", "Bash", {"command": f"python3 {LONG_SEG_SRC}"}),
     (0, "plain versioned API base URL", "Bash", {"command": f"python3 {PLAIN_VERSIONED_SRC}"}),
+    # course evidence ledgers: a public file name made of words is not a token
+    (0, "evidence ledger, Safe Work Australia PDF under source_url", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA}"}),
+    (0, "evidence ledger read by python3", "Bash",
+     {"command": f"python3 -c 'import sys; print(open(sys.argv[1]).read())' {LEDGER_SWA}"}),
+    (0, "evidence ledger, NZ legislation page under source_url", "Bash",
+     {"command": f"grep -c source {LEDGER_NZ}"}),
+    (2, "source_url carrying ?token=", "Bash", {"command": f"grep -c source {LEDGER_QUERY_PARAM}"}),
+    (2, "source_url carrying user:pass@", "Bash", {"command": f"grep -c source {LEDGER_USERINFO}"}),
+    (2, "source_url file name with mixed-case letter+digit pieces", "Bash",
+     {"command": f"grep -c source {LEDGER_MIXED_PIECE}"}),
+    (2, "source_url file name with a 16-char mixed-case run", "Bash",
+     {"command": f"grep -c source {LEDGER_CASED_RUN}"}),
+    (2, "source_url host label of 16+ letters and digits", "Bash",
+     {"command": f"grep -c source {LEDGER_DIGIT_HOST}"}),
+    (2, "source_url grouped reset token in the path (review round 1)", "Bash",
+     {"command": f"grep -c source {LEDGER_RESET_GROUPS}"}),
+    (2, "source_url letters-only token as a non-government host label (review round 1)", "Bash",
+     {"command": f"grep -c source {LEDGER_ALPHA_HOST}"}),
+    (2, "source_url document name that is not the last segment", "Bash",
+     {"command": f"grep -c source {LEDGER_DOC_NOT_LAST}"}),
+    (2, "source_url grouped reset token with a .pdf suffix (review round 2)", "Bash",
+     {"command": f"grep -c source {LEDGER_RESET_PDF}"}),
+    (2, "source_url regulator file name on an unlisted host", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_NAME_ELSEWHERE}"}),
+    (2, "source_url on the listed host carrying ?sig=", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_QUERY}"}),
+    (2, "source_url on the listed host carrying a #fragment", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_FRAGMENT}"}),
+    (2, "source_url on the listed host carrying user:pass@", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_USERINFO}"}),
+    (2, "source_url token on the listed host over http://", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_HTTP}"}),
+    (2, "source_url token on the listed host with a :8443 port", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_PORT}"}),
+    (2, "source_url token on the listed host spelled in upper case", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_UPPER}"}),
     # --- shell redirects and `find` paths are not CLI arguments (17/11/2026) ----
     # `vercel --version 2>&1` was refused as `vercel 2`, and a `find` over the global
     # npm folder as `vercel d`: the word vercel was a path, `d` was `-type d`.

@@ -1155,7 +1155,7 @@ def _extract_json(text: str) -> dict | None:
     return best if best_score > 0 else None
 
 
-OPENROUTER_MAX_TOKENS = 16000
+OPENROUTER_MAX_TOKENS = 64000  # reasoning models spent 16000 on thinking alone (20/11/2026)
 
 
 def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
@@ -1230,7 +1230,15 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
         return False, f"unexpected response shape: {json.dumps(d)[:200]}"
     obj = _extract_json(text or "")
     if obj is None:
-        return False, f"no JSON object in the response: {(text or '')[:200]}"
+        # Name the cause: an empty reply with finish_reason "length" means the model
+        # spent the whole output allowance reasoning, a sizing fault, not a verdict.
+        finish = d["choices"][0].get("finish_reason")
+        usage = d.get("usage") or {}
+        details = usage.get("completion_tokens_details") or {}
+        return False, (f"no JSON object in the response (finish_reason={finish}, "
+                       f"completion_tokens={usage.get('completion_tokens')}, "
+                       f"reasoning_tokens={details.get('reasoning_tokens')}, "
+                       f"cost={usage.get('cost')}): {(text or '')[:200]}")
     obj["reviewer_agent"] = f"openrouter/{model}"  # the runner, not the model, names the lane (RA-7876)
     _stamp_reviewed_at(obj)
     out.write_text(json.dumps(obj, indent=2))

@@ -392,8 +392,10 @@ def is_bare_public_url(val: str) -> bool:
     if any((host == h or host.endswith("." + h)) and path.startswith(pp)
            for h, pp in _WEBHOOK_PATHS):
         return False
-    # See PUBLIC_DOCUMENT_HOSTS: an exact, listed origin, not a shape.
-    if host in PUBLIC_DOCUMENT_HOSTS:
+    # See PUBLIC_DOCUMENT_HOSTS: an exact, listed origin, not a shape. The origin is
+    # matched as written, https only, no port, lower case, so http://, :8443 and
+    # WWW.SafeWorkAustralia.gov.au fall through to the ordinary rules below.
+    if any(val.startswith("https://" + h + "/") for h in PUBLIC_DOCUMENT_HOSTS):
         return True
     if any(_token_like(seg) for seg in path.split("/") if seg):
         return False

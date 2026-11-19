@@ -200,6 +200,18 @@ LEDGER_SWA_FRAGMENT = _ledger_fixture(
 LEDGER_SWA_USERINFO = _ledger_fixture(
     "ledger-swa-userinfo.jsonl",
     "https://admin:" + "Zk9QmWvNxYpLrTs" + "@www.safeworkaustralia.gov.au/x.pdf")
+# Ruled review round (Codex, 20/11/2026): the listed-host clearance accepted http://, a
+# port and upper-case spellings of the host. Only the exact https origin is cleared, so
+# each of these keeps the token in its path refused.
+LEDGER_SWA_HTTP = _ledger_fixture(
+    "ledger-swa-http.jsonl",
+    "http://www.safeworkaustralia.gov.au/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_SWA_PORT = _ledger_fixture(
+    "ledger-swa-port.jsonl",
+    "https://www.safeworkaustralia.gov.au:8443/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_SWA_UPPER = _ledger_fixture(
+    "ledger-swa-upper.jsonl",
+    "https://WWW.SafeWorkAustralia.gov.au/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
 
 CASES = [
     # (expect, label, tool, tool_input)
@@ -785,6 +797,12 @@ CASES = [
      {"command": f"grep -c source {LEDGER_SWA_FRAGMENT}"}),
     (2, "source_url on the listed host carrying user:pass@", "Bash",
      {"command": f"grep -c source {LEDGER_SWA_USERINFO}"}),
+    (2, "source_url token on the listed host over http://", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_HTTP}"}),
+    (2, "source_url token on the listed host with a :8443 port", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_PORT}"}),
+    (2, "source_url token on the listed host spelled in upper case", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_UPPER}"}),
     # --- shell redirects and `find` paths are not CLI arguments (17/11/2026) ----
     # `vercel --version 2>&1` was refused as `vercel 2`, and a `find` over the global
     # npm folder as `vercel d`: the word vercel was a path, `d` was `-type d`.

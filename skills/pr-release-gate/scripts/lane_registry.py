@@ -121,16 +121,19 @@ LANES: list[dict] = [
         "transport": "http",
         "capabilities": [CORROBORATION],
         "cost_class": "metered",
-        # Founder 19/11/2026 ("Approve, $5/day cap"): independent code reviews may run
-        # through OpenRouter, orchestrated by Claude, capped at $5/day, repository code
-        # only. Recorded in API_KEY_EXCEPTIONS below; every other API-key lane stays off.
+        # Founder 19/11/2026 ("Approve, $5/day cap") and 20/11/2026 (the two named
+        # models): independent code reviews run through OpenRouter on exactly these
+        # models, orchestrated by Claude, capped at $5/day in code, repository code only.
+        # Recorded in API_KEY_EXCEPTIONS below; every other API-key lane stays off.
         "enabled": True,
         "credential": {"kind": "secret", "env": "OPENROUTER_API_KEY"},
-        "usage_policy": {"free_models_only": True, "daily_cap_usd": 5},
+        "usage_policy": {
+            "allowed_models": ["moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017"],
+            "daily_cap_usd": 5,
+        },
         "note": "Corroboration only: no shell, so it cannot discharge mutation-control. "
-                "Free-model harness only; a non ':free' model is refused by the lane itself, "
-                "so it spends nothing. A paid model needs its own reviewed change that "
-                "enforces daily_cap_usd in code.",
+                "Any model not in allowed_models is refused by the lane itself; each request "
+                "is refused if today's spend plus its worst case would pass daily_cap_usd.",
     },
 ]
 
@@ -139,8 +142,8 @@ LANES: list[dict] = [
 # founder ruling that allows it. An allow-list, so a new API-key lane is refused by
 # default rather than slipping through because nobody added it to a deny-list.
 API_KEY_EXCEPTIONS = {
-    "openrouter": "founder 19/11/2026: code reviews only, Claude orchestrates, $5/day cap, "
-                  "free models only (research use stays closed, UNI-3469)",
+    "openrouter": "founder 19/11/2026: code reviews only, Claude orchestrates, $5/day cap; "
+                  "20/11/2026: models Kimi k3.1-pro and DeepSeek v4.1-flash-1017 only",
 }
 
 

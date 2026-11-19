@@ -1155,35 +1155,68 @@ def _extract_json(text: str) -> dict | None:
     return best if best_score > 0 else None
 
 
+OPENROUTER_MAX_TOKENS = 16000
+
+
+def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
+                            max_tokens: int) -> str | None:
+    """Refuse unless today's spend plus this request's worst case stays under the cap.
+
+    Fails CLOSED: if spend or pricing cannot be read, the request is refused, because
+    an unreadable meter is not evidence of headroom. Worst case = every prompt char as
+    a token (an overestimate) plus max_tokens of output, at the model's listed prices.
+    Two reviews started at the same moment each see the same spend, so concurrent runs
+    can exceed the cap by at most one worst-case request each.
+    """
+    try:
+        auth = {"Authorization": f"Bearer {key}"}
+        req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers=auth)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            spent = float(json.loads(r.read())["data"]["usage_daily"])
+        with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
+            models = {m["id"]: m for m in json.loads(r.read())["data"]}
+        price = models[model]["pricing"]
+        worst = len(prompt) * float(price["prompt"]) + max_tokens * float(price["completion"])
+    except Exception as exc:  # noqa: BLE001 - fail closed on any unreadable meter
+        return f"spend cap could not be checked ({type(exc).__name__}: {exc}); refusing to spend"
+    if spent + worst > cap:
+        return (f"daily cap: ${spent:.4f} spent today + ${worst:.4f} worst case for this "
+                f"request would exceed ${cap:.2f}; refused")
+    print(f"[cap] ${spent:.4f} spent today; this request at most ${worst:.4f}; cap ${cap:.2f}",
+          flush=True)
+    return None
+
+
 def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
     key = resolve_secret("OPENROUTER_API_KEY")
     if not key:
         return False, "OPENROUTER_API_KEY not found in env or any known file"
-    # FREE MODELS ONLY (founder directive, 18/09/2026, restated 21/09/2026):
-    # OpenRouter is the free-model harness. This lane previously defaulted to the
-    # paid openai/gpt-5.6-sol (~$1/review) and on 21/09/2026 a release review hit
-    # HTTP 402 asking for credits. The default now comes from the measured `free`
-    # tier in swarm_tiers.json, and any model without the ":free" suffix is refused
-    # before a request is made, env override included. Paid OpenRouter is a founder
-    # spend decision, never a fallback.
-    try:
-        free_tier = json.loads(Path(__file__).with_name("swarm_tiers.json").read_text())
-        default_free = free_tier["tiers"]["free"]["models"][0]["id"]
-    except Exception as exc:  # noqa: BLE001 - no measured free model = no lane
-        return False, f"free tier unreadable in swarm_tiers.json: {exc}"
-    model = os.environ.get("PR_GATE_OPENROUTER_MODEL", default_free)
-    if not model.endswith(":free"):
-        return False, (f"refused paid OpenRouter model {model!r}: OpenRouter is the free-model "
-                       "harness only (founder directive); pick a ':free' model")
+    # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11/2026). The founder named
+    # exactly two review models: Kimi (moonshotai/kimi-k3.1-pro) and DeepSeek
+    # (deepseek/deepseek-v4.1-flash-1017). This replaces the earlier free-models-only
+    # rule (18/09/2026). The list and the cap live in lane_registry (one owner); any
+    # other model, env override included, is refused before a request is made.
+    policy = (lane_registry.lane("openrouter") or {}).get("usage_policy", {})
+    allowed = list(policy.get("allowed_models") or [])
+    cap = float(policy.get("daily_cap_usd") or 0)
+    if not allowed or cap <= 0:
+        return False, "openrouter lane has no allowed_models or daily_cap_usd in lane_registry"
+    model = os.environ.get("PR_GATE_OPENROUTER_MODEL", allowed[0])
+    if model not in allowed:
+        return False, (f"refused OpenRouter model {model!r}: only the founder-named review "
+                       f"models are allowed ({', '.join(allowed)})")
     diff_block, diff_note, coverage = _diff_block(workdir, base, head)
     if not diff_block:
         return False, diff_note
     prompt = brief + diff_block + _report_instruction(base, head, f"openrouter/{model}")
+    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS)
+    if refusal:
+        return False, refusal
     try:
         d = _http_json(
             "https://openrouter.ai/api/v1/chat/completions",
             {"model": model, "messages": [{"role": "user", "content": prompt}],
-             "temperature": 0.1, "max_tokens": 16000},
+             "temperature": 0.1, "max_tokens": OPENROUTER_MAX_TOKENS},
             {"Authorization": f"Bearer {key}",
              "HTTP-Referer": "https://github.com/CleanExpo",
              "X-Title": "pr-release-gate independent review"})

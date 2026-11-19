@@ -10,6 +10,7 @@ round-trip every timestamp shape through both, so the two cannot disagree again.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -115,7 +116,12 @@ class ApiLanesStampReviewedAtTests(unittest.TestCase):
         with mock.patch.object(runner, "resolve_secret", return_value="test-key"), \
              mock.patch.object(runner, "_diff_block",
                                return_value=("DIFF", "diff 4 chars", coverage)), \
-             mock.patch.object(runner, "_http_json", return_value=http):
+             mock.patch.object(runner, "_http_json", return_value=http), \
+             mock.patch.object(runner, "_openrouter_cap_refusal", return_value=None), \
+             mock.patch.dict(os.environ, {"PR_GATE_OPENROUTER_MODEL": "moonshotai/kimi-k3.1-pro"}):
+            # The spend cap and the model allow-list have their own tests
+            # (test_api_key_lanes_disabled.py); here they are held open so the
+            # timestamp behaviour is tested without a network call.
             ok, why = getattr(runner, f"lane_{lane}")("brief", root, out, BASE, HEAD)
         written = json.loads(out.read_text()) if out.exists() else {}
         return ok, why, written

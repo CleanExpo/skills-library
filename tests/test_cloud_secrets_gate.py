@@ -174,6 +174,14 @@ LEDGER_CASED_RUN = _ledger_fixture(
     "ledger-cased-run.jsonl", "https://files.prodhost.net/dl/kQmWvNxYpLrTsZbc-data.pdf")
 LEDGER_DIGIT_HOST = _ledger_fixture(
     "ledger-digit-host.jsonl", "https://k3y9x7q2m4n8p1w5z6.prodhost.net/files/report.pdf")
+# Review round 1 (Codex, 20/11/2026): shape alone cleared a grouped reset token in the
+# path and a token used as a host label. Both must stay refused.
+LEDGER_RESET_GROUPS = _ledger_fixture(
+    "ledger-reset-groups.jsonl", "https://files.prodhost.net/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_ALPHA_HOST = _ledger_fixture(
+    "ledger-alpha-host.jsonl", "https://tqmxvlprncwejkhdszfy.files.prodhost.net/download/report.pdf")
+LEDGER_DOC_NOT_LAST = _ledger_fixture(
+    "ledger-doc-not-last.jsonl", "https://files.prodhost.net/tqmx-vlpr-ncwe-jkhd-szfy.pdf/view")
 
 CASES = [
     # (expect, label, tool, tool_input)
@@ -743,6 +751,12 @@ CASES = [
      {"command": f"grep -c source {LEDGER_CASED_RUN}"}),
     (2, "source_url host label of 16+ letters and digits", "Bash",
      {"command": f"grep -c source {LEDGER_DIGIT_HOST}"}),
+    (2, "source_url grouped reset token in the path (review round 1)", "Bash",
+     {"command": f"grep -c source {LEDGER_RESET_GROUPS}"}),
+    (2, "source_url letters-only token as a non-government host label (review round 1)", "Bash",
+     {"command": f"grep -c source {LEDGER_ALPHA_HOST}"}),
+    (2, "source_url document name that is not the last segment", "Bash",
+     {"command": f"grep -c source {LEDGER_DOC_NOT_LAST}"}),
     # --- shell redirects and `find` paths are not CLI arguments (17/11/2026) ----
     # `vercel --version 2>&1` was refused as `vercel 2`, and a `find` over the global
     # npm folder as `vercel d`: the word vercel was a path, `d` was `-type d`.

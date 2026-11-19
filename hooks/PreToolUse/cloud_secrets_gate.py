@@ -340,21 +340,33 @@ def _token_like(seg: str) -> bool:
     return len(seg) >= 8 and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg)
 
 
-# A path segment written as words: two or more pieces joined by - _ or . where every
-# piece is lower-case letters alone or digits alone, as a published file name reads
-# (model-whs-regulations-1_september_2024.pdf). Read on the segment as written, before
-# any lower-casing, so a piece that mixes case, or letters with digits, keeps the
-# segment token-shaped. CARSI evidence ledgers, 20/11/2026: the Safe Work Australia
-# regulations PDF is a 41-character segment, and the 20+ rule in _token_like refused
-# grep and python3 on every ledger that cited it.
+# Two narrow allow-lists for published documents, UNI-3477 (20/11/2026). CARSI evidence
+# ledgers cite https://www.safeworkaustralia.gov.au/.../model-whs-regulations-1_september_2024.pdf
+# under source_url. Its 41-character file name tripped the 20+ segment rule in
+# _token_like, and the 17-letter host label safeworkaustralia tripped the random-run
+# rule, so the gate refused grep and python3 on every ledger.
 #
-# Given up, stated so nobody has to discover it: a code made only of lower-case letter
-# groups or digit groups joined by separators (abcd-efgh-ijkl-mnop) in the path of a
-# bare https address is no longer refused by THIS rule, and nor is a host label of 16+
-# lower-case letters alone (see the end of is_bare_public_url). A query string,
-# userinfo, a webhook host, a 16+ run in the path, or a 16+ host run carrying a digit
-# or a capital still refuses the address.
-WORDS_SEGMENT = re.compile(r"(?:[a-z]+|[0-9]+)(?:[-_.](?:[a-z]+|[0-9]+))+")
+# The first cut cleared any segment or host label by SHAPE (lower-case word groups),
+# and review showed the shape admits a secret: a grouped reset token
+# (/reset-password/tqmx-vlpr-ncwe-jkhd-szfy) and a token used as a host label. So these
+# are allow-lists, not shape guesses:
+#
+#   DOCUMENT_NAME  only the LAST path segment, and only when it names a document file:
+#                  lower-case word or digit pieces joined by - _ or . ending in a
+#                  document extension. A reset or access link names no file.
+#   PUBLIC_SECTOR_HOSTS  a host run of lower-case letters alone is cleared only when
+#                  the host sits under a government suffix. Those names are assigned
+#                  by a registry, not generated per user.
+#
+# Given up, stated so nobody has to discover it: a secret written as lower-case word
+# groups AND given a document extension as the last path segment
+# (/dl/tqmx-vlpr-ncwe.pdf) is no longer refused by the segment rule. Left refused on
+# purpose: a long letters-only host label outside a government suffix
+# (australianstandardsonline.com.au), and capitalised file names (Model-WHS.pdf).
+DOCUMENT_NAME = re.compile(
+    r"(?:[a-z]+|[0-9]+)(?:[-_.](?:[a-z]+|[0-9]+))*"
+    r"\.(?:pdf|html?|docx?|xlsx?|csv|txt|rtf|odt|pptx?)")
+PUBLIC_SECTOR_HOSTS = ("gov.au", "govt.nz", "gov.uk", "gov")
 
 
 def is_bare_public_url(val: str) -> bool:
@@ -369,15 +381,17 @@ def is_bare_public_url(val: str) -> bool:
     if any((host == h or host.endswith("." + h)) and path.startswith(pp)
            for h, pp in _WEBHOOK_PATHS):
         return False
-    if any(_token_like(seg) and not WORDS_SEGMENT.fullmatch(seg)
-           for seg in raw_path.split("/") if seg):
+    segs = [seg for seg in raw_path.split("/") if seg]
+    last = len(segs) - 1 if segs and not raw_path.endswith("/") else -1
+    if any(_token_like(seg) and not (i == last and DOCUMENT_NAME.fullmatch(seg))
+           for i, seg in enumerate(segs)):
         return False
-    # A host label is a name someone registered, written in lower case:
-    # safeworkaustralia is 17 letters with 12 distinct and read as random. A host run
-    # that is lower-case letters alone is cleared; one with a digit or a capital is
-    # still judged, and so is every run in the path.
+    # See PUBLIC_SECTOR_HOSTS. A host run with a digit or a capital is still judged on
+    # any host, and every run in the path always is.
     host_raw = rest.split("/", 1)[0]
-    runs = [r for r in RANDOM_RUN.findall(host_raw) if not (r.isalpha() and r.islower())]
+    public_sector = any(host == h or host.endswith("." + h) for h in PUBLIC_SECTOR_HOSTS)
+    runs = [r for r in RANDOM_RUN.findall(host_raw)
+            if not (public_sector and r.isalpha() and r.islower())]
     runs += RANDOM_RUN.findall(raw_path)
     return not any(len(set(r)) >= 10 for r in runs)
 

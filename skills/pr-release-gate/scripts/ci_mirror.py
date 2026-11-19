@@ -1311,8 +1311,13 @@ def repo_slug(root: Path) -> str:
 def repo_variables(root: Path) -> dict[str, str]:
     """Repository Actions VARIABLES (vars.*), which are not secret. Workflows gate jobs on
     them (e.g. vars.E2E_ENABLED), so guessing them would run or skip the wrong jobs."""
-    proc = subprocess.run(["gh", "variable", "list", "--json", "name,value"], cwd=root,
-                          capture_output=True, text=True)
+    try:
+        proc = subprocess.run(["gh", "variable", "list", "--json", "name,value"], cwd=root,
+                              capture_output=True, text=True)
+    except OSError:
+        # gh not installed is the same answer as gh failing: the variables are unlisted
+        # (no vars.__listed__ marker), never a crash of the whole run. UNI-3470.
+        return {}
     if proc.returncode != 0:
         return {}
     found = {f"vars.{v['name']}": str(v.get("value", "")) for v in json.loads(proc.stdout or "[]")}

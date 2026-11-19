@@ -319,6 +319,7 @@
     "swiftui-iphone-duo": "library",
     "swiftui-liquid-glass": "library",
     "sync-claude-sessions": "library",
+    "system-state": "library",
     "tao": "library",
     "tao-boomerang": "pi-dev-ops",
     "tao-codebase-wiki": "pi-dev-ops",

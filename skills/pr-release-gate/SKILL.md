@@ -86,9 +86,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
       stdin, sharing nothing with the builder. It is single-vendor, so the PR body must say
       "cross-vendor pass ran single-vendor fresh-context" and name why 1 and 2 were refused.
 
-   Never reach for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an
-   OpenAI or Anthropic API key) to fill the slot, and never probe for one. `swarm_review.py`
-   and those lanes are retired from routing; `lane_registry.py` holds them disabled.
+   Never reach for or probe an API-key lane (MiniMax, Gemini, DeepSeek/BytePlus, OpenAI or
+   Anthropic keys); `lane_registry.py` holds them disabled. Sole exception:
+   [`openrouter`](references/openrouter-lane.md), corroboration only.
    One lane being unavailable is **not** a reason to stop: take the next one above.
 
    **Two rules for any reviewer, from measured failures:**

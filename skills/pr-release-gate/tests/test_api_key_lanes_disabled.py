@@ -48,6 +48,14 @@ class ApiKeyLanesDisabledTests(unittest.TestCase):
         self.assertFalse(lane_registry.api_key_route_allowed(fake))
         self.assertTrue(lane_registry.api_key_route_allowed(lane_registry.lane("openrouter")))
 
+    def test_enabling_an_unlisted_api_key_lane_does_not_route_it(self):
+        from unittest import mock
+        flipped = [dict(l, enabled=True) if l["id"] == "gemini" else l for l in lane_registry.LANES]
+        with mock.patch.object(lane_registry, "LANES", flipped):
+            routed = {l["id"] for l in lane_registry.ordered()}
+        self.assertNotIn("gemini", routed)
+        self.assertIn("openrouter", routed)  # positive control: the excepted lane still routes
+
     def test_openrouter_is_routed_on_the_two_named_models_with_cap(self):
         row = lane_registry.lane("openrouter")
         self.assertIn("openrouter", {l["id"] for l in lane_registry.ordered()})

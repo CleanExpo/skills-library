@@ -162,7 +162,11 @@ def lane(lane_id: str) -> dict | None:
 def ordered(enabled_only: bool = True) -> list[dict]:
     """Lanes in cost-law order. Ties keep their declared order, so a deliberate
     ordering inside one cost class is preserved rather than sorted arbitrarily."""
-    rows = [l for l in LANES if l["enabled"] or not enabled_only]
+    # Routing is where the API-key allow-list is enforced: an enabled secret lane that
+    # is not in API_KEY_EXCEPTIONS is never routed, so flipping "enabled" alone cannot
+    # open an API-key lane (Codex review, 20/11/2026).
+    rows = [l for l in LANES
+            if not enabled_only or (l["enabled"] and api_key_route_allowed(l))]
     return sorted(rows, key=lambda l: COST_ORDER[l["cost_class"]])
 
 

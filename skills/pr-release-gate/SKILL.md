@@ -64,10 +64,6 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    every `pull_request` workflow whose paths match the change, with `services:` containers
    started in Docker. A step that cannot run locally FAILs unless it is exempted with a reason
    in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
-   Each mirrored job gets three free ports, `E2E_PORT`, `E2E_PORT_2` and `E2E_PORT_3` (a
-   value the workflow sets wins). A repo whose Playwright webServer would otherwise clash with
-   another session's dev server on this machine reads them with its own defaults, e.g.
-   `const port = process.env.E2E_PORT ?? '3000'`; GitHub never sets them.
    `issue` runs it and binds the PASS into the receipt, `verify` refuses a receipt without it,
    and `gh pr ready` is refused until GitHub's own checks on the head are all green. Phill gets
    a PR link only after that, never while checks are pending. A workflow that runs on `push`

@@ -340,20 +340,46 @@ def _token_like(seg: str) -> bool:
     return len(seg) >= 8 and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg)
 
 
+# A path segment written as words: two or more pieces joined by - _ or . where every
+# piece is lower-case letters alone or digits alone, as a published file name reads
+# (model-whs-regulations-1_september_2024.pdf). Read on the segment as written, before
+# any lower-casing, so a piece that mixes case, or letters with digits, keeps the
+# segment token-shaped. CARSI evidence ledgers, 20/11/2026: the Safe Work Australia
+# regulations PDF is a 41-character segment, and the 20+ rule in _token_like refused
+# grep and python3 on every ledger that cited it.
+#
+# Given up, stated so nobody has to discover it: a code made only of lower-case letter
+# groups or digit groups joined by separators (abcd-efgh-ijkl-mnop) in the path of a
+# bare https address is no longer refused by THIS rule, and nor is a host label of 16+
+# lower-case letters alone (see the end of is_bare_public_url). A query string,
+# userinfo, a webhook host, a 16+ run in the path, or a 16+ host run carrying a digit
+# or a capital still refuses the address.
+WORDS_SEGMENT = re.compile(r"(?:[a-z]+|[0-9]+)(?:[-_.](?:[a-z]+|[0-9]+))+")
+
+
 def is_bare_public_url(val: str) -> bool:
     if not PUBLIC_URL.fullmatch(val):
         return False
     rest = val.split("://", 1)[1]
     host = rest.split("/", 1)[0].split(":", 1)[0].lower()
-    path = "/" + rest.split("/", 1)[1].lower() if "/" in rest else ""
+    raw_path = "/" + rest.split("/", 1)[1] if "/" in rest else ""
+    path = raw_path.lower()
     if any(host == h or host.endswith("." + h) for h in _WEBHOOK_HOSTS):
         return False
     if any((host == h or host.endswith("." + h)) and path.startswith(pp)
            for h, pp in _WEBHOOK_PATHS):
         return False
-    if any(_token_like(seg) for seg in path.split("/") if seg):
+    if any(_token_like(seg) and not WORDS_SEGMENT.fullmatch(seg)
+           for seg in raw_path.split("/") if seg):
         return False
-    return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
+    # A host label is a name someone registered, written in lower case:
+    # safeworkaustralia is 17 letters with 12 distinct and read as random. A host run
+    # that is lower-case letters alone is cleared; one with a digit or a capital is
+    # still judged, and so is every run in the path.
+    host_raw = rest.split("/", 1)[0]
+    runs = [r for r in RANDOM_RUN.findall(host_raw) if not (r.isalpha() and r.islower())]
+    runs += RANDOM_RUN.findall(raw_path)
+    return not any(len(set(r)) >= 10 for r in runs)
 
 
 # Key names that CONTAIN a credential word but carry a LABEL, never a value.

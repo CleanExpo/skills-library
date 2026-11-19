@@ -121,13 +121,35 @@ LANES: list[dict] = [
         "transport": "http",
         "capabilities": [CORROBORATION],
         "cost_class": "metered",
-        "enabled": False,  # founder 26/10/2026: subscription accounts only, never API keys ("We are using Accounts not API calls")
+        # Founder 19/11/2026 ("Approve, $5/day cap"): independent code reviews may run
+        # through OpenRouter, orchestrated by Claude, capped at $5/day, repository code
+        # only. Recorded in API_KEY_EXCEPTIONS below; every other API-key lane stays off.
+        "enabled": True,
         "credential": {"kind": "secret", "env": "OPENROUTER_API_KEY"},
-        "usage_policy": {"free_models_only": True},
-        "note": "Uncapped metered key; reached deliberately and last. Free-model harness "
-                "only — a non ':free' model is refused by the lane itself.",
+        "usage_policy": {"free_models_only": True, "daily_cap_usd": 5},
+        "note": "Corroboration only: no shell, so it cannot discharge mutation-control. "
+                "Free-model harness only; a non ':free' model is refused by the lane itself, "
+                "so it spends nothing. A paid model needs its own reviewed change that "
+                "enforces daily_cap_usd in code.",
     },
 ]
+
+# The founder's 26/10/2026 rule is "subscription accounts only, never API keys". A lane
+# that authenticates with a secret may be routed ONLY if it is named here with the
+# founder ruling that allows it. An allow-list, so a new API-key lane is refused by
+# default rather than slipping through because nobody added it to a deny-list.
+API_KEY_EXCEPTIONS = {
+    "openrouter": "founder 19/11/2026: code reviews only, Claude orchestrates, $5/day cap, "
+                  "free models only (research use stays closed, UNI-3469)",
+}
+
+
+def uses_api_key(row: dict) -> bool:
+    return row["credential"].get("kind") == "secret"
+
+
+def api_key_route_allowed(row: dict) -> bool:
+    return not uses_api_key(row) or row["id"] in API_KEY_EXCEPTIONS
 
 
 def lane(lane_id: str) -> dict | None:
@@ -178,8 +200,9 @@ def _self_test(require_refusal_control: bool) -> int:
           "a shell-less lane claiming mutation would defeat the guard")
 
     order = [l["id"] for l in ordered()]
-    check(all(l["credential"].get("kind") != "secret" for l in ordered()),
-          "no routed lane authenticates with an API key (founder, 26/10/2026)", f"order={order}")
+    check(all(api_key_route_allowed(l) for l in ordered()),
+          "no routed lane authenticates with an API key unless founder-excepted "
+          "(26/10/2026 rule, 19/11/2026 openrouter exception)", f"order={order}")
     check(order[:1] == ["codex"], "Codex (ChatGPT Pro login) is tried first", f"order={order}")
 
     if require_refusal_control:

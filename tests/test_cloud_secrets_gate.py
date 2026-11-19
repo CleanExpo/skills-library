@@ -194,6 +194,12 @@ LEDGER_SWA_NAME_ELSEWHERE = _ledger_fixture(
 LEDGER_SWA_QUERY = _ledger_fixture(
     "ledger-swa-query.jsonl",
     "https://www.safeworkaustralia.gov.au/sites/default/files/x.pdf?sig=" + "Zk9QmWvNxYpLrTs")
+LEDGER_SWA_FRAGMENT = _ledger_fixture(
+    "ledger-swa-fragment.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/x.pdf#" + "Zk9QmWvNxYpLrTs")
+LEDGER_SWA_USERINFO = _ledger_fixture(
+    "ledger-swa-userinfo.jsonl",
+    "https://admin:" + "Zk9QmWvNxYpLrTs" + "@www.safeworkaustralia.gov.au/x.pdf")
 
 CASES = [
     # (expect, label, tool, tool_input)
@@ -775,6 +781,10 @@ CASES = [
      {"command": f"grep -c source {LEDGER_SWA_NAME_ELSEWHERE}"}),
     (2, "source_url on the listed host carrying ?sig=", "Bash",
      {"command": f"grep -c source {LEDGER_SWA_QUERY}"}),
+    (2, "source_url on the listed host carrying a #fragment", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_FRAGMENT}"}),
+    (2, "source_url on the listed host carrying user:pass@", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_USERINFO}"}),
     # --- shell redirects and `find` paths are not CLI arguments (17/11/2026) ----
     # `vercel --version 2>&1` was refused as `vercel 2`, and a `find` over the global
     # npm folder as `vercel d`: the word vercel was a path, `d` was `-type d`.

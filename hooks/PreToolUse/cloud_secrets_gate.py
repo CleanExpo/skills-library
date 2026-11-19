@@ -368,6 +368,14 @@ def _token_like(seg: str) -> bool:
 # Given up, stated so nobody has to discover it: a secret placed in the PATH of a URL on
 # a listed host is no longer refused by this function. Every other host is judged
 # exactly as before.
+#
+# This limit is a founder ruling, not an oversight. Three review rounds (UNI-3477) each
+# found a token the clearance let through, because the address CARSI needs is refused by
+# the same two rules that refuse tokens. Phill ruled on 20/11/2026, "Accept the narrower
+# rule": on an exact, reviewed list of government regulator hosts, a plain https URL with
+# no query string, no fragment and no user:pass@ is public. A review blocks a new entry
+# added without evidence, or a change that lets a query string, fragment, userinfo or
+# webhook through, not the path limit above.
 PUBLIC_DOCUMENT_HOSTS = frozenset({
     "www.safeworkaustralia.gov.au",
 })

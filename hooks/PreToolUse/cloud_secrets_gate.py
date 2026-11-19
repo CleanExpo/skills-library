@@ -346,27 +346,31 @@ def _token_like(seg: str) -> bool:
 # _token_like, and the 17-letter host label safeworkaustralia tripped the random-run
 # rule, so the gate refused grep and python3 on every ledger.
 #
-# The first cut cleared any segment or host label by SHAPE (lower-case word groups),
-# and review showed the shape admits a secret: a grouped reset token
-# (/reset-password/tqmx-vlpr-ncwe-jkhd-szfy) and a token used as a host label. So these
-# are allow-lists, not shape guesses:
+# No clearance by SHAPE. Two review rounds proved a shape rule admits a secret of the
+# same shape: lower-case word groups cleared a grouped reset token
+# (/reset-password/tqmx-vlpr-ncwe-jkhd-szfy) and a token used as a host label; a
+# document-file suffix then cleared the same token written as tqmx-vlpr-ncwe-jkhd-szfy.pdf.
+# Any shape a public file name can take, a generated token can take too.
 #
-#   DOCUMENT_NAME  only the LAST path segment, and only when it names a document file:
-#                  lower-case word or digit pieces joined by - _ or . ending in a
-#                  document extension. A reset or access link names no file.
-#   PUBLIC_SECTOR_HOSTS  a host run of lower-case letters alone is cleared only when
-#                  the host sits under a government suffix. Those names are assigned
-#                  by a registry, not generated per user.
+# So clearance is by ORIGIN: PUBLIC_DOCUMENT_HOSTS is a list of exact host names, never a
+# suffix or a pattern, so widening it stays a visible decision, the way
+# NOT_A_CREDENTIAL_KEY is. On a listed host the token-shaped path segment rule and the
+# random-run rule are skipped, because those hosts publish documents and do not put
+# credentials in a path. Query strings and userinfo are still refused there, by
+# PUBLIC_URL, before anything else runs. Each entry names its evidence.
 #
-# Given up, stated so nobody has to discover it: a secret written as lower-case word
-# groups AND given a document extension as the last path segment
-# (/dl/tqmx-vlpr-ncwe.pdf) is no longer refused by the segment rule. Left refused on
-# purpose: a long letters-only host label outside a government suffix
-# (australianstandardsonline.com.au), and capitalised file names (Model-WHS.pdf).
-DOCUMENT_NAME = re.compile(
-    r"(?:[a-z]+|[0-9]+)(?:[-_.](?:[a-z]+|[0-9]+))*"
-    r"\.(?:pdf|html?|docx?|xlsx?|csv|txt|rtf|odt|pptx?)")
-PUBLIC_SECTOR_HOSTS = ("gov.au", "govt.nz", "gov.uk", "gov")
+#   www.safeworkaustralia.gov.au
+#     Safe Work Australia, the national WHS regulator. CARSI's evidence ledgers cite its
+#     model WHS regulations PDF; the 41-character file name and the 17-letter host label
+#     each read as random, and the gate refused grep and python3 on every ledger,
+#     20/11/2026 (UNI-3477). Confirmed public by the address itself, a gov.au site.
+#
+# Given up, stated so nobody has to discover it: a secret placed in the PATH of a URL on
+# a listed host is no longer refused by this function. Every other host is judged
+# exactly as before.
+PUBLIC_DOCUMENT_HOSTS = frozenset({
+    "www.safeworkaustralia.gov.au",
+})
 
 
 def is_bare_public_url(val: str) -> bool:
@@ -374,26 +378,18 @@ def is_bare_public_url(val: str) -> bool:
         return False
     rest = val.split("://", 1)[1]
     host = rest.split("/", 1)[0].split(":", 1)[0].lower()
-    raw_path = "/" + rest.split("/", 1)[1] if "/" in rest else ""
-    path = raw_path.lower()
+    path = "/" + rest.split("/", 1)[1].lower() if "/" in rest else ""
     if any(host == h or host.endswith("." + h) for h in _WEBHOOK_HOSTS):
         return False
     if any((host == h or host.endswith("." + h)) and path.startswith(pp)
            for h, pp in _WEBHOOK_PATHS):
         return False
-    segs = [seg for seg in raw_path.split("/") if seg]
-    last = len(segs) - 1 if segs and not raw_path.endswith("/") else -1
-    if any(_token_like(seg) and not (i == last and DOCUMENT_NAME.fullmatch(seg))
-           for i, seg in enumerate(segs)):
+    # See PUBLIC_DOCUMENT_HOSTS: an exact, listed origin, not a shape.
+    if host in PUBLIC_DOCUMENT_HOSTS:
+        return True
+    if any(_token_like(seg) for seg in path.split("/") if seg):
         return False
-    # See PUBLIC_SECTOR_HOSTS. A host run with a digit or a capital is still judged on
-    # any host, and every run in the path always is.
-    host_raw = rest.split("/", 1)[0]
-    public_sector = any(host == h or host.endswith("." + h) for h in PUBLIC_SECTOR_HOSTS)
-    runs = [r for r in RANDOM_RUN.findall(host_raw)
-            if not (public_sector and r.isalpha() and r.islower())]
-    runs += RANDOM_RUN.findall(raw_path)
-    return not any(len(set(r)) >= 10 for r in runs)
+    return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
 
 
 # Key names that CONTAIN a credential word but carry a LABEL, never a value.

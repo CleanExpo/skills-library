@@ -145,8 +145,9 @@ PLAIN_VERSIONED_SRC = _url_fixture(
 # CARSI course evidence ledgers (20/11/2026). One JSON row per source, with the public
 # regulator address under `source_url`. The Safe Work Australia file name is 41
 # characters, so the 20+ character segment rule read it as a token and the gate refused
-# `grep` and `python3` on every ledger. A file name made of words is not a token; a
-# segment that mixes case or letters and digits inside one piece still is.
+# `grep` and `python3` on every ledger. Clearance is by exact listed host
+# (PUBLIC_DOCUMENT_HOSTS), never by shape: two review rounds showed every shape a file
+# name can take, a generated token can take too.
 def _ledger_fixture(name, url):
     path = os.path.join(TMP, name)
     row = {"id": "E1", "claim": "Silica dust exposure standard", "source_type": "regulation",
@@ -182,6 +183,17 @@ LEDGER_ALPHA_HOST = _ledger_fixture(
     "ledger-alpha-host.jsonl", "https://tqmxvlprncwejkhdszfy.files.prodhost.net/download/report.pdf")
 LEDGER_DOC_NOT_LAST = _ledger_fixture(
     "ledger-doc-not-last.jsonl", "https://files.prodhost.net/tqmx-vlpr-ncwe-jkhd-szfy.pdf/view")
+# Review round 2 (Codex, 20/11/2026): a document suffix cleared the same grouped token.
+LEDGER_RESET_PDF = _ledger_fixture(
+    "ledger-reset-pdf.jsonl", "https://files.prodhost.net/reset-password/tqmx-vlpr-ncwe-jkhd-szfy.pdf")
+# The origin decides: the SAME regulator file name on an unlisted host stays refused,
+# and a query string on the listed host stays refused.
+LEDGER_SWA_NAME_ELSEWHERE = _ledger_fixture(
+    "ledger-swa-name-elsewhere.jsonl",
+    "https://files.prodhost.net/sites/default/files/2024-11/model-whs-regulations-1_september_2024.pdf")
+LEDGER_SWA_QUERY = _ledger_fixture(
+    "ledger-swa-query.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/x.pdf?sig=" + "Zk9QmWvNxYpLrTs")
 
 CASES = [
     # (expect, label, tool, tool_input)
@@ -757,6 +769,12 @@ CASES = [
      {"command": f"grep -c source {LEDGER_ALPHA_HOST}"}),
     (2, "source_url document name that is not the last segment", "Bash",
      {"command": f"grep -c source {LEDGER_DOC_NOT_LAST}"}),
+    (2, "source_url grouped reset token with a .pdf suffix (review round 2)", "Bash",
+     {"command": f"grep -c source {LEDGER_RESET_PDF}"}),
+    (2, "source_url regulator file name on an unlisted host", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_NAME_ELSEWHERE}"}),
+    (2, "source_url on the listed host carrying ?sig=", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_QUERY}"}),
     # --- shell redirects and `find` paths are not CLI arguments (17/11/2026) ----
     # `vercel --version 2>&1` was refused as `vercel 2`, and a `find` over the global
     # npm folder as `vercel d`: the word vercel was a path, `d` was `-type d`.

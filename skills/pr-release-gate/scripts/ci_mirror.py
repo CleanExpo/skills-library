@@ -2263,7 +2263,7 @@ def free_port() -> int:
 E2E_PORT_NAMES = ("E2E_PORT", "E2E_PORT_2", "E2E_PORT_3")
 
 
-def e2e_port_env(env: dict) -> dict:
+def e2e_port_env(env: dict, reserved=()) -> dict:
     """Free ports for the app servers a job's E2E tests start, one per name not already set.
 
     On GitHub each job has a whole machine, so a Playwright webServer on localhost:3000 always
@@ -2272,9 +2272,12 @@ def e2e_port_env(env: dict) -> dict:
     receipt run, and waiting is a race because the Claude desktop app restarts its preview
     server. The mirror cannot move a port a repository hard-codes, so it offers these and the
     repository's Playwright config reads them with its own defaults. GitHub never sets them,
-    so GitHub's runs are unchanged; a value already in `env` is kept."""
+    so GitHub's runs are unchanged; a value already in `env` is kept.
+
+    `reserved` holds ports this job already uses (a remapped service's host port), which are
+    never handed out even when the OS offers the same number again (review r1 of 38b21382)."""
     out: dict = {}
-    taken = {str(v) for v in env.values()}
+    taken = {str(v) for v in env.values()} | {str(p) for p in reserved}
     for name in E2E_PORT_NAMES:
         if env.get(name):
             continue
@@ -2435,9 +2438,7 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
         if copy:
             env["PLAYWRIGHT_BROWSERS_PATH"] = copy
         ctx.env = env
-        declared = {k: ctx.sub(v) for k, v in {**(wf.get("env") or {}), **(job.get("env") or {})}.items()}
-        env.update(e2e_port_env(declared))
-        env.update(declared)
+        env.update({k: ctx.sub(v) for k, v in {**(wf.get("env") or {}), **(job.get("env") or {})}.items()})
     except Unrunnable as exc:
         drop_copy(browser_copy)
         return record("*", "FAIL", str(exc))
@@ -2448,6 +2449,14 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
         drop_copy(browser_copy)
         return record("*", "FAIL", f"cannot run locally: {exc}")
     env.update(remap_env(env, ctx.port_map))
+    if job_uses_playwright(job):
+        # After services, so a remapped service port is never handed out (review r1 of
+        # 38b21382). Only for Playwright jobs, and a host that refuses loopback binds (a review
+        # sandbox) keeps the repo's own default ports instead of failing every job.
+        try:
+            env.update(e2e_port_env(env, reserved=ctx.port_map.values()))
+        except OSError:
+            pass
     ctx.step_groups = []
     try:
         run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)

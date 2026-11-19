@@ -108,6 +108,27 @@ class ApiKeyLanesDisabledTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(msg, "daily cap: refused")
 
+    def test_reasoning_is_capped_below_the_output_allowance(self):
+        # DeepSeek once spent the whole allowance reasoning and wrote no report.
+        import independent_review as ir
+        from unittest import mock
+        sent = {}
+
+        def capture(url, payload, headers, timeout=900):
+            sent.update(payload)
+            return {"choices": [{"message": {"content": "no report"}, "finish_reason": "stop"}]}
+
+        env = {"PR_GATE_OPENROUTER_MODEL": "deepseek/deepseek-v4.1-flash-1017",
+               "OPENROUTER_API_KEY": "test-placeholder-not-a-key"}
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, env), \
+                mock.patch.object(ir, "_http_json", capture), \
+                mock.patch.object(ir, "_diff_block", lambda *a: ("DIFF", "note", {})), \
+                mock.patch.object(ir, "_openrouter_cap_refusal", lambda *a: None):
+            ok, msg = ir.lane_openrouter("brief", Path(d), Path(d) / "out.json", "a" * 40, "b" * 40)
+        self.assertFalse(ok)
+        self.assertIn("finish_reason=stop", msg)
+        self.assertLess(sent["reasoning"]["max_tokens"], sent["max_tokens"])
+
     def test_cap_check_fails_closed_and_counts_worst_case(self):
         import independent_review as ir
         from unittest import mock

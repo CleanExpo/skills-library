@@ -1156,6 +1156,9 @@ def _extract_json(text: str) -> dict | None:
 
 
 OPENROUTER_MAX_TOKENS = 64000  # reasoning models spent 16000 on thinking alone (20/11/2026)
+# DeepSeek v4.1 then spent all 64000 on reasoning too, so reasoning gets its own
+# ceiling and the rest of the allowance is left for the written report.
+OPENROUTER_REASONING_MAX_TOKENS = 24000
 
 
 def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
@@ -1216,7 +1219,8 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
         d = _http_json(
             "https://openrouter.ai/api/v1/chat/completions",
             {"model": model, "messages": [{"role": "user", "content": prompt}],
-             "temperature": 0.1, "max_tokens": OPENROUTER_MAX_TOKENS},
+             "temperature": 0.1, "max_tokens": OPENROUTER_MAX_TOKENS,
+             "reasoning": {"max_tokens": OPENROUTER_REASONING_MAX_TOKENS}},
             {"Authorization": f"Bearer {key}",
              "HTTP-Referer": "https://github.com/CleanExpo",
              "X-Title": "pr-release-gate independent review"})

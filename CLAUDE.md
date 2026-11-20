@@ -59,15 +59,13 @@ Before git push, gh pr create, gh pr ready or gh pr merge, read and satisfy skil
 
 **Standing exception: TypeSafe Jev API is authorised (founder, 28/10/2026).** Agents may call TypeSafe Jev (`api.typesafe.ai`, model `jev-latest`) with `TYPESAFE_API_KEY` for triage of missing tests, enhancements, security and speed work, without asking again. Limits that still bind: $20/day cap with a hard `--max-usd` on every run; only files in a committed `.jev-approved.json` are sent; Jev answers are advisory and never clear or block an action; CCW code or data only with Toby's written approval. The key is read from its store at run time (Keychain item `typesafe-api-key`, or the Pi-Dev-Ops Vercel/GitHub secret) and is never written into code, prompts, logs or this file. This exception covers Jev only; every other API-key lane stays forbidden.
 
-**Standing exception to the subscription rule: OpenRouter (founder, 19-20/11/2026).** Only `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash-1017`: code review at $5/day, CARSI course research at $20/day. Corroboration only; never the independent shell-capable review. Every other OpenRouter use stays closed.
+20/11/2026 rules: see founder-rule-background.md
 
 Use current installed lane_registry.py to discover eligible review lanes. Diagnose the first unavailable lane and choose the next explicitly; exhaust authorized independent lanes before calling review unavailable. Do not repeatedly run a default chain into a metered lane. Free/included subscription capacity comes first; current zero-incremental-spend tasks prohibit metered fallback. Claude/ChatGPT subscription access has limits. Authentication status, a configured model, process exit zero, and a token estimate each prove only that observation. Inspect the actual complete report and current account/quota evidence. Never buy credits or switch subscription work to API-key billing to resolve a usage/authentication error.
 
 Push only with the required receipt. Before opening/readying a PR, GitHub itself must run the exact pushed SHA's required checks successfully; local checks do not establish this. In reports, distinguish local checks, unpushed commits, pushed HEAD, GitHub check result and draft/ready state. A failing/unstarted CI job, dirty tree, skipped required check, unresolved rejection or stale receipt cannot be reported green.
 
 Default: human merge only. Project policy may strengthen these gates. Mesh runner exemption applies only to its own new/fast-forward refs/heads/mesh/* push touching no other branch, never PR creation/ready/merge or another agent's push. A committed regular .pr-release-gate-exempt tree entry is the only repository exemption recognized by the gate; never manufacture an exemption for this task.
-
-Solo founder (20/11/2026): Phill is the only human gate; never ask for a second human approver. Gates, receipt and Never self-certify are unchanged.
 
 UG-AUTONOMY-001 is limited to CleanExpo/Unite-Group, CARSI and RestoreAssist: automatic merge requires exact final HEAD; all required checks; every rejection repaired and independently re-reviewed; Claude builder and standalone Codex reviewer; unanimous eligible hash-bound Board approval; constitutional verifier; approved infrastructure; tested rollback; and post-action verification. Head drift, missing/stale/failed/skipped evidence, incomplete vote, unresolved rejection, cost ambiguity, absent rollback or constitutional conflict fails closed. New/increased direct cost, constitutional amendment, founder-only credentials/privileges, unresolved authority conflicts, or irreversible work without tested rollback remain founder-gated. No other project inherits this exception.
 
@@ -99,10 +97,6 @@ For TradeHall / CleanExpo247-Coastal-Pavilion work, the owner requires the actua
 
 Reproduce one selected reference in actual 3D, compare matched camera captures, correct geometry, products, materials, lighting, planting, composition and readability, then apply that quality across the requested scope. Continue authorised implementation and verification until the requested result is reached; missing final acceptance does not stop independent improvements. Record remaining differences honestly. Review actual rendered footage before delivery; below-standard renders may be labelled previews only. Report technical completion separately. Final visual acceptance belongs to the owner and must cover the exact rendered artifact; agents may not fabricate it. Preserve existing release, rights and spending boundaries.
 
-
-## Ownership, Supabase and production identity (founder rule, 20/11/2026)
-
-Own work from idea to shipped; ask Phill only for founder-only steps, in one list. Supabase authority is given: use reviewed migrations, never create the break-glass file. Prove production from the live app: `restoreassist-prod-2026` is the RestoreAssist sandbox. Detail: skills/context-cockpit/references/founder-rule-background.md.
 
 ## Brand logos and visual checking — founder rule, 25/10/2026
 

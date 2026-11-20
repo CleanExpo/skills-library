@@ -182,9 +182,32 @@ def identity(cwd=None):
 
 
 def done_root(ident):
-    if not ident.get("git_root"):
+    """The repository's Done tree, or None. ONE owner for "where is the tree".
+
+    UNI-2667 review round 1 (codex, 7dcf57f6): with `.claude` linked outside the
+    repository, `init` built the tree there and preflight anchored contract writes to
+    the far side of the link. A root that resolves anywhere except
+    <real git root>/.claude/done is refused here, so every caller fails closed on it
+    instead of each one re-deriving a containment check.
+    """
+    if not ident.get("git_root") or done_root_escapes(ident):
         return None
     return os.path.join(ident["git_root"], ".claude", "done")
+
+
+def done_root_escapes(ident):
+    """True when <git root>/.claude/done resolves outside the repository (a symlink or
+    junction on .claude or .claude/done). A path that cannot be resolved counts as
+    escaping."""
+    git_root = ident.get("git_root")
+    if not git_root:
+        return False
+    try:
+        want = os.path.join(os.path.realpath(git_root), ".claude", "done")
+        got = os.path.realpath(os.path.join(git_root, ".claude", "done"))
+    except (OSError, ValueError):
+        return True
+    return os.path.normcase(want) != os.path.normcase(got)
 
 
 # Estate scope (UNI-2667, founder decision 20/11/2026): in a Unite-Group-owned repository a
@@ -516,13 +539,98 @@ def integrity(cwd=None):
 
 
 # ---------------------------------------------------------------------- preflight
-READONLY_PREFIXES = (
-    "git status", "git log", "git diff", "git show", "git rev-parse", "git ls-files",
-    "git ls-remote", "git branch", "git remote", "git config --get", "git cat-file",
-    "ls", "dir", "cat", "head", "tail", "wc", "grep", "rg", "find", "stat", "file",
-    "echo", "pwd", "which", "type", "printf", "sort", "uniq", "cut", "awk", "sed -n",
-    "node --version", "python --version", "npm ls", "claude --version", "claude doctor",
-)
+# READ-ONLY COMMANDS: AN ALLOW-LIST OF SHAPES, NOT A PREFIX PLUS A DENY-LIST.
+#
+# The old rule was "starts with a known prefix, and contains nothing on the deny-list".
+# It leaked four times, each patched alone: `find . -delete` and `git branch -D` (deny-
+# list grew), `python-evil` (P0 at f49594d4), and `git remote set-url` (UNI-2667 review
+# round 1, codex, 7dcf57f6), which rewrote the origin owner so estate scope read the new
+# owner and allowed product edits. A prefix grants every argument that follows it, so
+# the deny-list had to name every way each tool can write; it never could.
+#
+# Now: no shell operator outside quotes at all, then argv[0] must be listed below and
+# EVERY argument must fit that tool's rule. An argument nobody listed is denied. The
+# failure direction is "blocked read", never "silent write".
+
+# Tools that cannot write or run a program through any argument; only the shell can
+# make them write, and shell operators are refused before this table is consulted.
+_RO_ANY_ARGS = frozenset(("ls", "dir", "cat", "head", "tail", "wc", "grep", "stat",
+                          "echo", "pwd", "which", "type", "printf", "cut"))
+# Exact commands, no further arguments.
+_RO_EXACT = frozenset((("node", "--version"), ("python", "--version"),
+                       ("claude", "--version"), ("claude", "doctor")))
+# find: every action primary that writes a file, deletes, or runs a program.
+_FIND_ACTIONS = ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
+                 "-fprintf", "-fls")
+# sed -n with one print script: "5p", "1,20p", "$p". Anything else (w, W, e, s///w,
+# -i) can write or execute.
+_SED_PRINT = re.compile(r"^(\d+|\$)?(,(\d+|\$))?p$")
+_GIT_ANY_ARGS = frozenset(("status", "rev-parse", "ls-files", "cat-file"))
+_GIT_LOGLIKE = frozenset(("log", "diff", "show"))          # minus the writing options
+_GIT_BRANCH_FLAGS = frozenset(("-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose",
+                               "--show-current", "--list", "-l", "--no-color"))
+_GIT_BRANCH_VALUE_FLAGS = ("--format=", "--sort=", "--contains=", "--no-contains=",
+                           "--merged=", "--no-merged=", "--points-at=")
+_GIT_CONFIG_SCOPE = frozenset(("--local", "--global", "--system", "--show-origin",
+                               "--show-scope", "--null", "-z"))
+
+
+def _git_args_read_only(args):
+    if not args:
+        return False
+    sub, rest = args[0], args[1:]
+    if sub in _GIT_ANY_ARGS:
+        return True
+    if sub in _GIT_LOGLIKE:
+        return not any(a.startswith(("--output", "--ext-diff")) for a in rest)
+    if sub == "ls-remote":
+        return not any(a.startswith(("--upload-pack", "-u")) for a in rest)
+    if sub == "branch":
+        listing = "--list" in rest or "-l" in rest
+        for a in rest:
+            if a in _GIT_BRANCH_FLAGS or a.startswith(_GIT_BRANCH_VALUE_FLAGS):
+                continue
+            if listing and not a.startswith("-"):
+                continue                  # a pattern for --list
+            return False
+        return True
+    if sub == "remote":
+        return (rest in ([], ["-v"], ["--verbose"])
+                or (len(rest) == 2 and rest[0] in ("get-url", "show"))
+                or (len(rest) == 3 and rest[:2] in (["get-url", "--all"], ["show", "-n"])))
+    if sub == "config":
+        i = 0
+        while i < len(rest) and rest[i] in _GIT_CONFIG_SCOPE:
+            i += 1
+        q = rest[i:]
+        return ((len(q) == 2 and q[0] in ("--get", "--get-all", "--get-regexp"))
+                or q in (["--list"], ["-l"]))
+    return False
+
+
+def _argv_read_only(argv):
+    tool = os.path.basename(argv[0]).lower()
+    if tool.endswith(".exe"):
+        tool = tool[:-4]
+    args = argv[1:]
+    if (tool,) + tuple(a.lower() for a in args) in _RO_EXACT:
+        return True
+    if tool in _RO_ANY_ARGS:
+        return True
+    if tool == "git":
+        return _git_args_read_only(args)
+    if tool == "find":
+        return not any(a.lower() in _FIND_ACTIONS for a in args)
+    if tool == "rg":
+        return not any(a.startswith("--pre") for a in args)
+    if tool == "file":
+        return not any(a in ("-C", "--compile") for a in args)
+    if tool == "sed":
+        return (len(args) >= 2 and args[0] == "-n" and bool(_SED_PRINT.match(args[1]))
+                and not any(a.startswith("-") for a in args[2:]))
+    if tool == "npm":
+        return args[:1] == ["ls"]
+    return False
 
 
 DESTRUCTIVE_SUBSTRINGS = (
@@ -543,19 +651,26 @@ DESTRUCTIVE_SUBSTRINGS = (
 def command_is_readonly(cmd: str) -> bool:
     """Conservative allowlist. Unknown means mutation-capable, which means denied.
 
-    This is deliberately dumb. A cleverer parser is a bigger attack surface, and
-    the failure direction of a dumb allowlist is 'blocked work', not 'silent write'.
+    One command only: any shell operator outside single quotes (pipe, redirect, `;`,
+    `&`, subshell, `$`, backtick, newline) is refused before the table is read, because
+    it is how a listed tool is made to write or a second command is started. Glob `*`
+    and `?` stay allowed: they only expand to file names. Then the argv must fit the
+    shape table above, argument by argument.
     """
-    c = " ".join((cmd or "").split()).lower()
+    c = (cmd or "").strip()
     if not c:
         return False
-    for bad in DESTRUCTIVE_SUBSTRINGS:
-        if bad in c:
+    if _unquoted_specials(c) - {"*", "?"}:
+        return False
+    low = " ".join(c.split()).lower()
+    for bad in DESTRUCTIVE_SUBSTRINGS:      # defence in depth only; can never allow
+        if bad in low:
             return False
-    # Prefix match on a TOKEN boundary. Bare startswith let "find . -delete" ride in
-    # on the "find" prefix and "git branch -D x" on "git branch"; a prefix that is
-    # not followed by end-of-string or a space is a different command.
-    return any(c == p or c.startswith(p + " ") for p in READONLY_PREFIXES)
+    try:
+        argv = shlex.split(c)
+    except ValueError:
+        return False                        # unbalanced quotes: unparseable
+    return bool(argv) and _argv_read_only(argv)
 
 
 SHELL_SPECIALS = set(";&|<>`$()*?[]{}!\n\r")
@@ -935,6 +1050,11 @@ def preflight(tool_name: str, payload: dict, cwd=None):
             res.update(reason="UNPROVEN: could not read remote.origin.url, so estate "
                               "ownership is unknown - failing closed")
             return res
+        if scope and done_root_escapes(ident):
+            res.update(reason=".claude/done resolves outside the repository (symlink or "
+                              "junction) - a tree elsewhere is never this repository's "
+                              "contract; remove the link")
+            return res
         if scope:
             # Founder decision 20/11/2026 (UNI-2667): fail closed. The way out is the
             # authorised bootstrap, which creates the tree and grants nothing else.
@@ -1067,44 +1187,109 @@ def init(cwd=None, authorised_by=None):
     if not ident.get("git_root"):
         return {"error": "not a git repository; refusing to guess a project root"}, 1
     root = done_root(ident)
-    bootstrap = None
-    if not os.path.isdir(root):
-        # UNI-2667 bootstrap. In an estate repository the first tree is created only
-        # with a named authoriser, and every bootstrap is appended to an audit log
-        # outside the repository. It creates the tree and nothing else: no contract is
-        # locked, so product edits stay DENIED until `start` + `lock`.
-        scope = estate_scope(ident)
-        if scope is None:
-            return {"error": "UNPROVEN: estate ownership unreadable; bootstrap refused"}, 2
-        if scope:
-            who = (authorised_by or "").strip()
-            if not who:
-                return {"error": "bootstrap refused: this is a Unite-Group repository with "
-                                 "no .claude/done tree; rerun as `donectl init "
-                                 "--authorised-by \"<who/ticket>\"`"}, 2
-            bootstrap = {"schema": SCHEMA, "event": "done-bootstrap", "at_utc": utc(),
-                         "authorised_by": who, "git_root": ident["git_root"],
-                         "remote_origin": ident.get("remote_origin"),
-                         "branch": ident.get("branch"), "head": ident.get("head")}
+    if root is None:
+        return {"error": ".claude/done resolves outside the repository (symlink or "
+                         "junction); refusing to build a tree there"}, 2
+    if os.path.isdir(root):
+        # An existing tree: fill in any missing parts. Not a bootstrap, so no audit row.
+        made = [os.path.join(os.path.relpath(root, ident["git_root"]), m) if m else
+                os.path.relpath(root, ident["git_root"]) for m in _fill_tree(root)]
+        return {"schema": SCHEMA, "git_root": ident["git_root"], "created": made}, 0
+
+    # UNI-2667 bootstrap. In an estate repository the first tree is created only with a
+    # named authoriser, and every bootstrap is appended to an audit log outside the
+    # repository. It creates the tree and nothing else: no contract is locked, so
+    # product edits stay DENIED until `start` + `lock`.
+    audit = None
+    scope = estate_scope(ident)
+    if scope is None:
+        return {"error": "UNPROVEN: estate ownership unreadable; bootstrap refused"}, 2
+    if scope:
+        who = (authorised_by or "").strip()
+        if not who:
+            return {"error": "bootstrap refused: this is a Unite-Group repository with "
+                             "no .claude/done tree; rerun as `donectl init "
+                             "--authorised-by \"<who/ticket>\"`"}, 2
+        audit = {"schema": SCHEMA, "event": "done-bootstrap", "at_utc": utc(),
+                 "authorised_by": who, "git_root": ident["git_root"],
+                 "remote_origin": ident.get("remote_origin"),
+                 "branch": ident.get("branch"), "head": ident.get("head")}
+    return _bootstrap_tree(ident, root, audit)
+
+
+def _fill_tree(base):
+    """Create the tree's folders and ACTIVE.json under `base`; return what was new,
+    relative to `base` ("" is `base` itself)."""
     made = []
     for sub in ("", "protocol", "schemas", "bin", "work"):
-        p = os.path.join(root, sub) if sub else root
+        p = os.path.join(base, sub) if sub else base
         if not os.path.isdir(p):
             os.makedirs(p, exist_ok=True)
-            made.append(os.path.relpath(p, ident["git_root"]))
-    active = os.path.join(root, "ACTIVE.json")
+            made.append(sub)
+    active = os.path.join(base, "ACTIVE.json")
     if not os.path.exists(active):
         with open(active, "w", encoding="utf-8") as f:
             json.dump({"schema": SCHEMA, "by_identity": {}, "default": None,
                        "created_at_utc": utc()}, f, indent=2)
-        made.append(os.path.relpath(active, ident["git_root"]))
-    out = {"schema": SCHEMA, "git_root": ident["git_root"], "created": made}
-    if bootstrap:
-        bootstrap["created"] = made
-        log = os.path.join(os.path.expanduser("~"), ".claude", "state", "done-bootstrap.jsonl")
-        os.makedirs(os.path.dirname(log), exist_ok=True)
-        with open(log, "a", encoding="utf-8") as f:
-            f.write(json.dumps(bootstrap, sort_keys=True) + "\n")
+        made.append("ACTIVE.json")
+    return made
+
+
+def bootstrap_audit_path():
+    return os.path.join(os.path.expanduser("~"), ".claude", "state", "done-bootstrap.jsonl")
+
+
+def _bootstrap_tree(ident, root, audit):
+    """All or nothing. UNI-2667 review round 1 (codex, 7dcf57f6): the tree was created
+    BEFORE the audit row, so a failed audit write left an unaudited tree, and a later
+    init saw the tree and skipped the audit. Now the tree is built in a staging folder
+    beside it, the audit row is written and flushed, and only then is the staging folder
+    renamed into place. Any failure removes everything this call created."""
+    rel_root = os.path.relpath(root, ident["git_root"])
+    parent = os.path.dirname(root)
+    made_parent = not os.path.isdir(parent)
+    stage = None
+    audited = False
+    log = bootstrap_audit_path()
+    try:
+        os.makedirs(parent, exist_ok=True)
+        stage = tempfile.mkdtemp(prefix=".done-bootstrap-", dir=parent)
+        created = [os.path.join(rel_root, m) if m else rel_root for m in _fill_tree(stage)]
+        if not created or created[0] != rel_root:
+            created.insert(0, rel_root)
+        # Containment again, after creating the parent: a link swapped in meanwhile
+        # must not receive the tree.
+        if done_root(ident) is None:
+            raise OSError(".claude/done resolves outside the repository")
+        if audit is not None:
+            audit["created"] = created
+            os.makedirs(os.path.dirname(log), exist_ok=True)
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(audit, sort_keys=True) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            audited = True
+        os.rename(stage, root)
+        stage = None
+    except OSError as e:
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+        if made_parent:
+            try:
+                os.rmdir(parent)
+            except OSError:
+                pass
+        if audited:
+            try:
+                with open(log, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"schema": SCHEMA, "event": "done-bootstrap-aborted",
+                                        "at_utc": utc(), "git_root": ident["git_root"],
+                                        "error": str(e)}, sort_keys=True) + "\n")
+            except OSError:
+                pass
+        return {"error": "bootstrap failed and nothing was created: %s" % e}, 1
+    out = {"schema": SCHEMA, "git_root": ident["git_root"], "created": created}
+    if audit is not None:
         out["bootstrap_audit"] = log
     return out, 0
 

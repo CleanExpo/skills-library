@@ -227,6 +227,113 @@ class FailClosedDoneGate(unittest.TestCase):
         self.assertIn("estate repo with NO done tree: mutation must DENY", names)
         self.assertEqual(rc, 0, out)
 
+    # ------------------------------------------- review round 1 (codex, 7dcf57f6)
+    # Finding 1: `git remote set-url` rode the "git remote" prefix, then estate scope
+    # read the NEW owner and allowed product edits. Same kind as the earlier leaks
+    # (`find -delete`, `git branch -D`, `python-evil`): a prefix match plus a deny-list.
+    # These pin the structural allow-list, in both directions.
+    LEAKS = (
+        ("Bash", "git remote set-url origin https://github.com/octocat/r.git"),
+        ("Bash", "git remote add other https://github.com/octocat/r.git"),
+        ("Bash", "git remote rename origin old"),
+        ("Bash", "git remote remove origin"),
+        ("Bash", "git config --get x --add remote.origin.url y"),
+        ("Bash", "git branch new-branch"),
+        ("Bash", "git branch --set-upstream-to=origin/main"),
+        ("Bash", "git diff --output=x.txt"),
+        ("Bash", "git log --output=x.txt"),
+        ("Bash", "git ls-remote --upload-pack=touch origin"),
+        ("Bash", "git -c core.pager=less log"),
+        ("Bash", "uniq a.txt b.txt"),
+        ("Bash", "sort -o b.txt a.txt"),
+        ("Bash", "sed -n 'w b.txt' a.txt"),
+        ("Bash", "awk 'BEGIN{system(\"id\")}'"),
+        ("Bash", "rg --pre=sh x"),
+        ("Bash", "find . -fls out.txt"),
+        ("Bash", "file -C -m x"),
+        ("PowerShell", "git status | Out-File x"),
+        ("PowerShell", "ls (Remove-Item a.txt)"),
+    )
+    STILL_READ_ONLY = (
+        "git status --porcelain", "git log --oneline -5", "git diff HEAD~1",
+        "git show HEAD", "git remote -v", "git remote get-url origin", "git branch",
+        "git branch -a", "git branch --show-current", "git config --get remote.origin.url",
+        "git rev-parse HEAD", "ls", "ls -la", "cat a.txt", "grep -n a a.txt",
+        "sed -n 1,5p a.txt", "find . -name '*.py'", "wc -l a.txt", "pwd",
+    )
+
+    def test_mutating_commands_are_not_read_only(self):
+        r = self.repo()
+        for tool, cmd in self.LEAKS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decide(tool, {"command": cmd}, r), "DENY")
+
+    def test_read_only_commands_stay_available(self):
+        r = self.repo()
+        for cmd in self.STILL_READ_ONLY:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decide("Bash", {"command": cmd}, r), "ALLOW")
+
+    def test_remote_rewrite_cannot_reopen_the_gate(self):
+        # The reviewer's exact sequence, end to end.
+        r = self.repo()
+        self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "DENY")
+        self.assertEqual(decide("Bash", {"command": "git remote set-url origin "
+                                                    "https://github.com/octocat/r.git"}, r),
+                         "DENY")
+
+    # Finding 2: init created the tree, then failed writing the audit row, and a later
+    # init saw the tree and skipped the audit. A tree must never exist without its row.
+    def test_audit_failure_creates_nothing_and_retry_is_audited(self):
+        r = self.repo()
+        log = os.path.join(self.home, ".claude", "state", "done-bootstrap.jsonl")
+        os.makedirs(log)                        # a directory where the file must go
+        p = sh([sys.executable, DONECTL, "init", "--authorised-by", "UNI-2667 test"], r, self.env)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(r, ".claude", "done")), p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(r, ".claude")), "parent left behind")
+        os.rmdir(log)
+        self.bootstrap(r)
+        with open(log, encoding="utf-8") as f:
+            rows = [json.loads(ln) for ln in f if ln.strip()]
+        self.assertEqual([x["event"] for x in rows], ["done-bootstrap"])
+        self.assertTrue(os.path.isfile(os.path.join(r, ".claude", "done", "ACTIVE.json")))
+
+    # Finding 3: with .claude linked outside the repository, init wrote the tree there.
+    def link_claude_outside(self, r):
+        outside = tempfile.mkdtemp(prefix="done-outside-")
+        self.made.append(outside)
+        link = os.path.join(r, ".claude")
+        try:
+            os.symlink(outside, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if os.name != "nt":
+                raise
+            # No symlink privilege on this Windows account: a junction needs none.
+            p = sh(["cmd", "/c", "mklink", "/J", link, outside])
+            if p.returncode != 0:
+                self.fail("could not create a symlink or junction: " + p.stdout + p.stderr)
+        return outside
+
+    def test_bootstrap_refuses_a_done_root_outside_the_repo(self):
+        r = self.repo()
+        outside = self.link_claude_outside(r)
+        p = sh([sys.executable, DONECTL, "init", "--authorised-by", "UNI-2667 test"], r, self.env)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(os.listdir(outside), [])
+        # A crash also leaves `outside` empty (the old code raised FileExistsError on
+        # Windows), so the refusal must be the deliberate one, naming its cause.
+        self.assertIn("outside the repository", json.loads(p.stdout).get("error", ""),
+                      p.stdout + p.stderr)
+
+    def test_writes_through_a_linked_done_root_are_denied(self):
+        r = self.repo()
+        outside = self.link_claude_outside(r)
+        os.makedirs(os.path.join(outside, "done", "work"))   # a tree that lives elsewhere
+        tgt = os.path.join(r, ".claude", "done", "work", "x.json")
+        self.assertEqual(decide("Write", {"file_path": tgt}, r), "DENY")
+        self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "DENY")
+
 
 class ReleaseEvidenceControls(unittest.TestCase):
     """Receipt, review and retry controls the directive lists beside the Done gate.

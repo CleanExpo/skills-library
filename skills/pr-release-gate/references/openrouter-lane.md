@@ -17,7 +17,11 @@ The `openrouter` lane is the one API-key lane routed for independent code review
   read stops resolution rather than falling back. A 401 names the store that supplied the key.
 - `swarm_review.py` and `swarm_bench.py` read the environment only, on purpose: neither
   enforces `allowed_models` or the daily cap, so they must not reach the Keychain key.
-- Scope: repository code only; no client or claim data.
+- Scope: repository code only; no client or claim data. Enforced in code by
+  `_openrouter_scope_refusal`, before the key is read or any request is made: every changed file
+  must be a source, config or repo-doc type (`OPENROUTER_CODE_SUFFIXES` / `OPENROUTER_CODE_NAMES`,
+  an allow-list). A `.txt`, `.csv`, `.pdf`, image or unknown file refuses the lane; narrow with
+  `--paths` or use a shell lane. Named limit: the content of an allowed file is not inspected.
 - Authority: the same Keychain item also serves CARSI course research (reopened 20/11/2026, its
   own $20/day cap). That rule's "every other OpenRouter use stays closed" does not close this
   lane: Phill confirmed on 20/11/2026 that code reviews keep Kimi and DeepSeek, and the Mini

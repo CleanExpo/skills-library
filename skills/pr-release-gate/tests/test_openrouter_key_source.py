@@ -192,6 +192,7 @@ class CapCheckMessages(unittest.TestCase):
         with mock.patch.object(runner, "resolve_secret_source",
                                return_value=(FILE_VALUE, self.SOURCE)), \
                 mock.patch.object(runner, "_diff_block", return_value=("diff", "note", {})), \
+                mock.patch.object(runner, "_openrouter_scope_refusal", return_value=None), \
                 mock.patch.object(runner, "_report_instruction", return_value=""), \
                 mock.patch.object(runner.urllib.request, "urlopen",
                                   side_effect=self._urlopen(key_error=self._http(401))):

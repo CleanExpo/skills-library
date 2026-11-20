@@ -1307,7 +1307,49 @@ def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
     return None
 
 
+# REPOSITORY CODE ONLY (founder scope for this lane, 19-20/11/2026). An allow-list, not a
+# deny-list: a changed file reaches OpenRouter only when its type is source, config or repo
+# documentation. Anything else (.txt, .csv, .pdf, images, exports) refuses the whole lane
+# before any request, the cap check included. Named limit: the CONTENT of an allowed file
+# is not inspected, so data pasted into a .json or .md fixture is not caught here.
+OPENROUTER_CODE_SUFFIXES = frozenset({
+    ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".mdx",
+    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".sh", ".bash", ".zsh", ".ps1", ".sql",
+    ".prisma", ".graphql", ".css", ".scss", ".html", ".swift", ".kt", ".go", ".rs",
+    ".java", ".rb", ".php", ".vue", ".svelte",
+})
+OPENROUTER_CODE_NAMES = frozenset({
+    "Dockerfile", "Makefile", "Procfile", "LICENSE", "CODEOWNERS", ".gitignore",
+    ".gitattributes", ".editorconfig", ".nvmrc", ".npmrc", ".dockerignore",
+    "requirements.txt", "requirements-dev.txt", "test-manifest.txt",
+})
+
+
+def _openrouter_scope_refusal(workdir: Path, base: str, head: str) -> str | None:
+    """None when every changed file is repository code; otherwise the refusal text."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(workdir), "diff", "--name-only", base, head,
+             "--", *DIFF_EXCLUDE, *SCOPE_PATHS],
+            text=True, capture_output=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return f"refused OpenRouter: changed files unreadable ({type(exc).__name__})"
+    if proc.returncode != 0:
+        return f"refused OpenRouter: changed files unreadable (git exit {proc.returncode})"
+    outside = [p for p in proc.stdout.splitlines() if p and not (
+        Path(p).name in OPENROUTER_CODE_NAMES
+        or Path(p).suffix.lower() in OPENROUTER_CODE_SUFFIXES)]
+    if outside:
+        shown = ", ".join(outside[:10]) + (" ..." if len(outside) > 10 else "")
+        return ("refused OpenRouter: the lane sends repository code only, and these changed "
+                f"files are not a code type: {shown}. Narrow with --paths or use a shell lane.")
+    return None
+
+
 def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
+    refusal = _openrouter_scope_refusal(workdir, base, head)
+    if refusal:
+        return False, refusal
     key, source = resolve_secret_source("OPENROUTER_API_KEY")
     if not key:
         return False, (f"OPENROUTER_API_KEY not resolved: {source}" if source else

@@ -117,6 +117,7 @@ class ApiLanesStampReviewedAtTests(unittest.TestCase):
              mock.patch.object(runner, "_diff_block",
                                return_value=("DIFF", "diff 4 chars", coverage)), \
              mock.patch.object(runner, "_http_json", return_value=http), \
+             mock.patch.object(runner, "_openrouter_scope_refusal", return_value=None), \
              mock.patch.object(runner, "_openrouter_cap_refusal", return_value=None), \
              mock.patch.dict(os.environ, {"PR_GATE_OPENROUTER_MODEL": "moonshotai/kimi-k3.1-pro"}):
             # The spend cap and the model allow-list have their own tests

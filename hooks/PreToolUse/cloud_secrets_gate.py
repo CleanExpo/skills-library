@@ -1487,7 +1487,9 @@ def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
 #     script is an s/// chain (no -f, no --expression, no `-e e`), or a program on
 #     _DATA_ONLY given short options only (long options are where `sort
 #     --compress-program` and `rg --pre` live);
-#   * redirections are allowed, to a target that expands nothing.
+#   * input redirections only, to a target that expands nothing; and every segment's
+#     output stays on the screen (_output_stays_on_screen: no output redirect, a pipe
+#     only into stdout-only filters), so sed never writes the text to a file.
 # Anything else, including a launcher or a path as the program, keeps the old judgement.
 _SED = {"sed", "gsed"}
 _SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
@@ -1495,9 +1497,15 @@ _SED_SUB = re.compile(
     r"[ \t]*(?:" + _SED_ADDR + r"(?:[ \t]*,[ \t]*" + _SED_ADDR + r")?[ \t]*)?"
     r"s([^\\\n\sA-Za-z0-9])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1"
     r"[gpiIM0-9]*[ \t]*")
-# sed options that neither run nor read a script: -n, -E, -r, -s, -u, -z in any cluster,
-# -i with an attached suffix, and BSD's `-i ''`. -e is read with its script.
-_SED_FLAGS = re.compile(r"-[nErsuz]+|-i[A-Za-z0-9._~-]*")
+# sed options that neither run nor read a script nor write a file: -n, -E, -r, -s, -u,
+# -z in any cluster. -e is read with its script. NOT -i / --in-place, in any spelling:
+# NAMED LIMIT (Codex review of fda2ae98, lead ruling 20/11/2026). `sed -i '' 's/.*/<a
+# credential command>/' later-run.sh` stages a script a later, uninspected call runs,
+# so text sed writes into a file stays judged, and the 12:00 `sed -i` notes.md false
+# alarm that started this change is refused again. Only sed output that stays on the
+# screen (_output_stays_on_screen, the one owner) is data. `w`/`W` were never on the
+# allow-list: _SED_SUB's flags are [gpiIM0-9] and a `w` command is not an s/// chain.
+_SED_FLAGS = re.compile(r"-[nErsuz]+")
 # Programs that copy, count or filter text and run none of it, given short options only.
 _DATA_ONLY = frozenset({"cat", "tee", "grep", "egrep", "fgrep", "head", "tail", "wc",
                         "sort", "uniq", "cut", "tr", "nl"})
@@ -1574,10 +1582,8 @@ def _inert_sed_segment(seg: list[str]) -> bool:
                     return False
                 scripts += 1
                 i += 1
-            elif w == "-i" and i + 1 < len(words) and words[i + 1] == "":
-                i += 1  # BSD `-i ''`: no backup suffix
             elif not _SED_FLAGS.fullmatch(w):
-                return False  # -f, --expression, -l, anything not known inert
+                return False  # -i, -f, --expression, -l, anything not known inert
         elif scripts == 0 and not implicit:
             # GNU sed reads the first operand as the script only when no -e is given;
             # if an -e follows, this word is a file and the -e script is checked too
@@ -1596,7 +1602,8 @@ def _inert_pipeline(command: str, segments: list[list[str]]) -> bool:
     if "\n" in command or "\r" in command:
         return False
     return bool(segments) and all(
-        _inert_sed_segment(seg) or _data_only_segment(seg) for seg in segments)
+        (_inert_sed_segment(seg) or _data_only_segment(seg)) and _output_stays_on_screen(seg)
+        for seg in segments)
 
 
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
@@ -1860,6 +1867,8 @@ def _output_stays_on_screen(seg: list[str]) -> bool:
     program = _program(seg)
     if program in _SCREEN_ONLY:
         return True
+    if program in _SED:
+        return _inert_sed_segment(seg)  # no -i, no w: writes only to stdout
     words = _words_without_redirects(seg[1:], _HEREDOC_OPS)
     return (program == "tee" and words is not None
             and all(w.startswith("-") and w != "-" for w in words))

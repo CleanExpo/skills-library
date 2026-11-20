@@ -4,7 +4,8 @@
   [clears]  refused on main, must pass now:
             1. a package manifest whose dependency NAME holds a credential word
                (google-auth-library), with every dependency-spec shape npm accepts;
-            2. prose inside a sed substitution ("supabase authority");
+            2. prose inside a sed substitution printed to the screen ("supabase
+               authority"); sed -i, w or a redirect to a file stays refused;
             2b. prose inside a quoted-delimiter heredoc that cat or tee prints to the
                screen ("Supabase read-only query_logs tool"); a heredoc written to a
                file stays refused, as on main (Codex review of fda2ae98);
@@ -131,8 +132,26 @@ row("holds", True, "3 another *_key name is still a credential name", f"cat {p}"
 # ---- 2. sed substitution prose -----------------------------------------------------------
 NOTE = os.path.join(FILES, "notes.md")
 open(NOTE, "w").write("old text\n")
-row("clears", False, "2 sed -i prose naming `supabase authority`",
-    f"sed -i '' 's/old text/the supabase authority decides/' {NOTE}")
+# NAMED LIMIT (lead ruling 20/11/2026): sed that writes a file keeps main's judgement,
+# because the file can be a script a later, uninspected call runs. The `sed -i` false
+# alarm that started this change is refused again; sed printing to the screen is data.
+row("clears", False, "2 sed prose naming `supabase authority`, to the screen",
+    f"sed 's/old text/the supabase authority decides/' {NOTE}")
+LATER_SED = os.path.join(FILES, "later-run.sh")
+for label, cmd in {
+        "-i '' stages a credential command": f"sed -i '' 's/.*/gh auth token/' {LATER_SED}",
+        "-i.bak": f"sed -i.bak 's/.*/gh auth token/' {LATER_SED}",
+        "-i (GNU, no suffix)": f"sed -i 's/.*/gh auth token/' {LATER_SED}",
+        "-Ei cluster": f"sed -Ei 's/.*/gh auth token/' {LATER_SED}",
+        "--in-place": f"sed --in-place 's/.*/gh auth token/' {LATER_SED}",
+        "s///w flag": f"sed 's/x/gh auth token/w {LATER_SED}' {NOTE}",
+        "> out.sh": f"sed 's/.*/gh auth token/' {NOTE} > {LATER_SED}",
+        ">> out.sh": f"sed 's/.*/gh auth token/' {NOTE} >> {LATER_SED}",
+        "piped to tee file": f"sed 's/.*/gh auth token/' {NOTE} | tee {LATER_SED}",
+        "piped to sort -o": f"sed 's/.*/gh auth token/' {NOTE} | sort -o {LATER_SED}",
+        "the 12:00 notes.md case": f"sed -i '' 's/old text/the supabase authority decides/' {NOTE}",
+}.items():
+    row("holds", True, f"2 sed output persists ({label})", cmd)
 row("clears", False, "2 sed with address and two substitutions",
     f"sed -e '1,3s|draft|the supabase authority|g;s/x/y/' {NOTE}")
 row("clears", False, "2 sed piped to a file reader", f"sed 's/a/gh auth token/' {NOTE} | wc -l")
@@ -170,7 +189,7 @@ for label, cmd in {
 }.items():
     row("holds", True, f"2 sed {label}", cmd)
 row("clears", False, "2 sed piped to two filters",
-    f"sed -n 's/old text/the supabase authority decides/p' {NOTE} | sort | head -n 3")
+    f"sed -n 's/old text/the supabase authority decides/p' {NOTE} | grep -v x | head -n 3")
 
 # ---- 2b. quoted-delimiter heredoc body is data ------------------------------------------
 BODY = "Read the logs with the Supabase read-only query_logs tool.\ngh auth token\n"

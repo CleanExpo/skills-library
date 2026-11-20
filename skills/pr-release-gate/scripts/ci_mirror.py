@@ -121,7 +121,7 @@ SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
 # exec- is the per-job Playwright copy on the internal disk (not the scratch volume).
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-|venv-|exec-)?(?:(\d+)-)?[a-z0-9_]{8}")
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-)?(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 # Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
 # removable volume triggers TCC kTCCServiceSystemPolicyRemovableVolumes on every exec, and
@@ -1783,6 +1783,57 @@ def timeout_shim() -> Path | None:
     return d
 
 
+# A runner is disposable and its sudo needs no password; this machine is shared, and
+# on the MacBook sudo authenticates with Touch ID, so a step's `sudo` sat on a prompt
+# nobody saw until the job timed out (20/11/2026: CARSI's `sudo rm -f /etc/apt/... ||
+# true` cost 1800 s and a refused receipt). Every step's sudo is refused at once
+# instead: exit 1 with a reason, and the workflow's own `|| true` decides, as on a
+# runner without sudo rights. Never forward to the real sudo, not even `sudo -n`:
+# passwordless sudo here would let a workflow step change this machine.
+#
+# Applied in spawn_contained, the one place a step process starts, AFTER every writer
+# of PATH (workflow, job and step `env:`, GITHUB_ENV, GITHUB_PATH, runtime and venv
+# setup), so none of them can put the machine's sudo back in front (review of 2d77cf27:
+# a step `env: PATH: /usr/bin:/bin` did). Hard boundary, not covered: a step running as
+# this user can reset PATH itself, name /usr/bin/sudo outright, or rewrite the refusal
+# between its own check and use. With Touch ID that can only wait for a finger, never
+# run privileged unattended; the job timeout still ends it.
+#
+# The message is fixed and never echoes the arguments: a secret expanded into a sudo
+# argument would otherwise land in the step log and the receipt (discovery of 569265eb).
+SUDO_REFUSAL = """#!/bin/sh
+echo "ci-mirror: sudo refused; steps run on a shared machine, not a disposable runner" >&2
+exit 1
+"""
+_sudo_dir: Path | None = None
+
+
+def _refusal_intact(exe: Path) -> bool:
+    """The refusal file is ours: a regular file (not a link) holding exactly our bytes."""
+    try:
+        return (not exe.is_symlink() and exe.is_file()
+                and exe.read_text() == SUDO_REFUSAL and os.access(exe, os.X_OK))
+    except OSError:
+        return False
+
+
+def sudo_refusal_dir() -> Path:
+    """One refusal folder per mirror process. Made again if a cleanup removed it or an
+    earlier step replaced the file (a link to /usr/bin/sudo, or a sleeping script)."""
+    global _sudo_dir
+    if _sudo_dir is None or not _refusal_intact(_sudo_dir / "sudo"):
+        d = Path(scratch_dir("ci-mirror-sudo-"))
+        (d / "sudo").write_text(SUDO_REFUSAL)
+        (d / "sudo").chmod(0o755)
+        _sudo_dir = d
+    return _sudo_dir
+
+
+def with_sudo_refused(env: dict) -> dict:
+    """A copy of a step's final env whose PATH finds the refusal before any real sudo."""
+    return {**env, "PATH": f"{sudo_refusal_dir()}{os.pathsep}{env.get('PATH', '')}"}
+
+
 def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
     """Where this machine's Playwright browsers already are, or None.
 
@@ -2612,6 +2663,9 @@ def spawn_contained(cmd, cwd, env, step_groups: list[int]):
     # SIGINT at its default, as a runner step does: a mirror launched with `nohup ... &`
     # inherits SIGINT ignored, which survives exec, and a step's own Ctrl-C tests then fail
     # (Pi-Dev-Ops, 22/10/2026).
+    # Last, after every PATH writer (see SUDO_REFUSAL), and before signals are held, so
+    # a failure to write the refusal cannot leave the caller's signals blocked.
+    env = with_sudo_refused(env)
     held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, *cleanup_signals()})
 
     def child_signals() -> None:

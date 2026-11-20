@@ -87,6 +87,48 @@ def test_the_installed_hook_reads_the_board_with_its_installed_reader(tmp):
     assert r.returncode == 0 and "[J1] mine" in r.stdout, r.stdout + r.stderr
 
 
+def _module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("isk", INSTALLER)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+def test_two_updates_in_the_same_second_keep_both_backups(tmp):
+    from pathlib import Path
+    m = _module()
+    src, d = Path(tmp) / "src.py", Path(tmp) / "hook.py"
+    d.write_text("v0\n")
+    src.write_text("v1\n"); m.install_one(src, d, "STAMP")
+    src.write_text("v2\n"); m.install_one(src, d, "STAMP")
+    backups = sorted(n for n in os.listdir(tmp) if n.startswith("hook.py.bak-shared-knowledge-STAMP"))
+    assert len(backups) == 2, backups
+    assert sorted(open(os.path.join(tmp, b)).read() for b in backups) == ["v0\n", "v1\n"], backups
+
+
+def test_a_symlinked_destination_is_refused_not_replaced(tmp):
+    from pathlib import Path
+    m = _module()
+    src, real, d = Path(tmp) / "src.py", Path(tmp) / "real.py", Path(tmp) / "hook.py"
+    src.write_text("new\n"); real.write_text("old\n"); d.symlink_to(real)
+    try:
+        m.install_one(src, d, "S")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("symlink dest was replaced")
+    assert d.is_symlink() and real.read_text() == "old\n"
+
+
+def test_a_matching_but_non_executable_copy_is_drift_and_is_repaired(tmp):
+    dest = os.path.join(tmp, "bin")
+    assert run("--dest", dest).returncode == 0
+    os.chmod(os.path.join(dest, "sot_hook.py"), 0o644)
+    assert run("--check", "--dest", dest).returncode == 1
+    assert run("--dest", dest).returncode == 0
+    assert os.access(os.path.join(dest, "sot_hook.py"), os.X_OK)
+
+
 TESTS = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 
 if __name__ == "__main__":

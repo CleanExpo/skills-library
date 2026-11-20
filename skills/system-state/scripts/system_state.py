@@ -162,7 +162,7 @@ def read_board(board_file: str | None, mini: str, machine: str, wip_limit: int) 
     pat = machine_pattern(machine)
     count = lambda s: sum(1 for j in jobs if j.get("status") == s)
     mine = [j for j in jobs if j.get("status") == "doing"
-            and pat.search("%s %s" % (j.get("claimed_by") or "", j.get("assigned_to") or ""))]
+            and any(pat.search(str(j.get(f) or "")) for f in ("claimed_by", "assigned_to"))]
     over = len(mine) > wip_limit
     lines = ["Source: %s (board updated %s)" % (where, data.get("updated", "?")),
              "Whole board: %d doing, %d todo, %d blocked, %d review." % (

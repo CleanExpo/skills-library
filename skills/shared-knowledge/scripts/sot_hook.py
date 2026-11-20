@@ -102,14 +102,20 @@ def grok_notes():
 # RA-8118: context is a budget. 16,000 characters (about 4,000 tokens, 0.4% of a 1M window, 2% of a 200k one)
 # holds every founder section in SHARED-KNOWLEDGE on 20/11/2026 (21 sections, 13,838 characters) with
 # headroom. Past it, the oldest rules are named, not dropped silently, and `rules-check` exits 1.
-FOUNDER_BUDGET = int(os.environ.get("SOT_FOUNDER_BUDGET", "16000"))
+def _budget():
+    try:
+        return int(os.environ.get("SOT_FOUNDER_BUDGET", "16000"))
+    except ValueError:
+        return 16000
+FOUNDER_BUDGET = _budget()
 MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 def heading_date(h):
     """(y, m, d) named in a heading, or (0, 0, 0). Formats seen: 2026-11-20, 20/11/2026, Oct 26, 2026."""
     m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", h)
     if m: return int(m.group(1)), int(m.group(2)), int(m.group(3))
     m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", h)
-    if m: return int(m.group(3)), int(m.group(2)), int(m.group(1))
+    if m and 1 <= int(m.group(2)) <= 12 and 1 <= int(m.group(1)) <= 31:
+        return int(m.group(3)), int(m.group(2)), int(m.group(1))
     m = re.search(r"\b([A-Za-z]{3})[a-z]*\.? (\d{1,2}),? (\d{4})", h)
     if m and m.group(1).lower() in MONTHS: return int(m.group(3)), MONTHS[m.group(1).lower()], int(m.group(2))
     return 0, 0, 0
@@ -119,7 +125,11 @@ def founder_rules(sk, budget=None):
     A section runs from its heading to the next heading of any level. Newest first by the date in the heading;
     undated last, file order among equals. Whole sections only, while they fit the budget; the rest are named."""
     budget = FOUNDER_BUDGET if budget is None else budget
-    heads = [i for i, l in enumerate(sk) if l.startswith("#")] + [len(sk)]
+    fence, heads = False, []
+    for i, l in enumerate(sk):
+        if l.lstrip().startswith(("```", "~~~")): fence = not fence
+        elif l.startswith("#") and not fence: heads.append(i)
+    heads.append(len(sk))
     secs = [(sk[a], "\n".join(sk[a:b]).rstrip()) for a, b in zip(heads, heads[1:])
             if "HARD RULE" in sk[a] or "Phill" in sk[a]]
     order = sorted(range(len(secs)), key=lambda k: (tuple(-x for x in heading_date(secs[k][0])), k))

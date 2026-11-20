@@ -78,6 +78,7 @@ run  skills/estate-sync/scripts/test_strip_autogit_hooks.py
 run  skills/shared-knowledge/tests/test_sot.py
 run  skills/shared-knowledge/tests/test_sot_portable.py
 run  skills/shared-knowledge/tests/test_install_shared_knowledge.py
+run  skills/shared-knowledge/tests/test_sot_review_fixes.py
 run  skills/skill-watch/tests/test_capability_passport.py
 run  skills/estate-sync/scripts/test_symlinks.py
 run  skills/estate-tidy/tests/test_estate_tidy.py

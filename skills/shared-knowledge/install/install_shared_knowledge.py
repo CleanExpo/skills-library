@@ -52,6 +52,10 @@ def drift(src: Path, dest: Path) -> list[tuple[str, str]]:
             out.append((name, "source %s missing" % s))
         elif not d.is_file():
             out.append((name, "not installed at %s" % d))
+        elif d.is_symlink():
+            out.append((name, "installed %s is a symlink; replace it with a regular file" % d))
+        elif not os.access(d, os.X_OK):
+            out.append((name, "installed %s is not executable" % d))
         elif sha256(s) != sha256(d):
             out.append((name, "installed %s differs from source (installed %s, source %s)"
                         % (d, sha256(d)[:12], sha256(s)[:12])))
@@ -69,16 +73,31 @@ def check(src: Path, dest: Path) -> int:
     return 0
 
 
+def reserve_backup(d: Path, stamp: str) -> Path:
+    """Create (exclusively) and return a backup path that did not exist, so an earlier backup is never
+    overwritten, even by a second install in the same second or a concurrent installer."""
+    for n in range(10000):
+        b = d.with_name("%s.bak-shared-knowledge-%s%s" % (d.name, stamp, "" if n == 0 else "-%d" % n))
+        try:
+            os.close(os.open(b, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644))
+            return b
+        except FileExistsError:
+            continue
+    raise OSError("no free backup name for %s" % d)
+
+
 def install_one(s: Path, d: Path, stamp: str) -> str:
     """Copy one file if it differs. Returns a line saying what happened. Raises on failure."""
     want = sha256(s)
-    if d.is_file() and sha256(d) == want:
+    if d.is_symlink():
+        raise OSError("%s is a symlink; refusing to replace it with a regular file" % d)
+    if d.is_file() and sha256(d) == want and os.access(d, os.X_OK):
         return "unchanged %s (%s)" % (d, want[:12])
     msg = "installed %s (%s)" % (d, want[:12])
     if d.exists():
-        backup = d.with_name("%s.bak-shared-knowledge-%s" % (d.name, stamp))
-        shutil.copy2(d, backup)
-        os.chmod(backup, 0o644)
+        backup = reserve_backup(d, stamp)
+        with open(d, "rb") as r, open(backup, "wb") as w:
+            shutil.copyfileobj(r, w)
         msg = "updated %s (%s -> %s), backup %s" % (d, sha256(backup)[:12], want[:12], backup)
     fd, tmp = tempfile.mkstemp(dir=str(d.parent), prefix=".%s-" % d.name)
     try:

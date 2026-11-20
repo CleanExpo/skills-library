@@ -67,7 +67,7 @@ def read_ops_file(ops: str, name: str, mini: str, timeout: float, runner=None, p
         path = os.path.join(ops, name)
         if not ops_local(ops):
             rc, out, err = runner(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", mini,
-                                   "cat '%s'" % path.replace("'", "")], timeout)
+                                   "cat '" + path.replace("'", "'\"'\"'") + "'"], timeout)
             if rc != 0:
                 raise Unavailable("%s is not on this machine and ssh %s failed (exit %s): %s"
                                   % (path, mini, rc, _one_line(err or out)))
@@ -96,4 +96,7 @@ def load_jobs(ops: str, mini: str, timeout: float, runner=None, board_file: str 
     jobs = data.get("jobs") if isinstance(data, dict) else None
     if not isinstance(jobs, list):
         raise Unavailable("%s has no jobs list" % where)
-    return [j for j in jobs if isinstance(j, dict)], data, where
+    for i, j in enumerate(jobs):
+        if not isinstance(j, dict):
+            raise Unavailable("%s job %d is %s, not an object" % (where, i, type(j).__name__))
+    return jobs, data, where

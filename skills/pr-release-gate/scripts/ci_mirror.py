@@ -121,7 +121,7 @@ SWEEP_EVERY_S = 3600
 # What this file names its scratch dirs, pid included since 12/10/2026 (group 1). The
 # legacy shapes carry no pid; tempfile's random tail is always 8 of [a-z0-9_].
 # exec- is the per-job Playwright copy on the internal disk (not the scratch volume).
-SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|artifacts-|venv-|exec-)?(?:(\d+)-)?[a-z0-9_]{8}")
+SCRATCH_NAME = re.compile(r"ci-mirror-(?:home-|job-|runner-temp-|rt-|timeout-|sudo-|artifacts-|venv-|exec-)?(?:(\d+)-)?[a-z0-9_]{8}")
 _scratch: list[str] = []
 # Isolated browser copies must not live under /Volumes: launching a Chromium binary from a
 # removable volume triggers TCC kTCCServiceSystemPolicyRemovableVolumes on every exec, and
@@ -1783,6 +1783,26 @@ def timeout_shim() -> Path | None:
     return d
 
 
+# A runner is disposable and its sudo needs no password; this machine is shared, and
+# on the MacBook sudo authenticates with Touch ID, so a step's `sudo` sat on a prompt
+# nobody saw until the job timed out (20/11/2026: CARSI's `sudo rm -f /etc/apt/... ||
+# true` cost 1800 s and a refused receipt). Every step's sudo is refused at once
+# instead: exit 1 with a reason, and the workflow's own `|| true` decides, as on a
+# runner without sudo rights. Never forward to the real sudo, not even `sudo -n`:
+# passwordless sudo here would let a workflow step change this machine.
+SUDO_REFUSAL = """#!/bin/sh
+echo "ci-mirror: sudo refused; steps run on a shared machine, not a disposable runner: sudo $*" >&2
+exit 1
+"""
+
+
+def sudo_refusal_dir() -> Path:
+    d = Path(scratch_dir("ci-mirror-sudo-"))
+    (d / "sudo").write_text(SUDO_REFUSAL)
+    (d / "sudo").chmod(0o755)
+    return d
+
+
 def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
     """Where this machine's Playwright browsers already are, or None.
 
@@ -2086,6 +2106,9 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
         # Windows (the mirror had already crashed in `which`); reaching it with ":" would
         # have fused the shim dir and the first real PATH entry into one unusable element.
         path = f"{shim}{os.pathsep}{path}"
+    # Ahead of every system directory, so the machine's sudo is never reached. The job
+    # venv still comes first (it holds the job's python, never a sudo).
+    path = f"{sudo_refusal_dir()}{os.pathsep}{path}"
     venv = venv_bindir(root)
     if venv.is_dir():
         path = f"{venv}{os.pathsep}{path}"

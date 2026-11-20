@@ -100,20 +100,58 @@ def _is_placeholder(candidate: str) -> bool:
     return not candidate or candidate.lower().startswith(("your_", "your-", "<", "sk-or-v1-xxx"))
 
 
-def _keychain_secret(service: str) -> str | None:
-    """Read a generic-password item. The value comes back on a captured pipe only: never
-    printed, never on any process's argv. None when absent, locked, or not on macOS."""
+def _clean_value(raw: str) -> str | None:
+    """One owner for normalising a stored secret, whatever store it came from: surrounding
+    whitespace and quotes removed, placeholders treated as absent."""
+    candidate = raw.strip().strip('"').strip("'").strip()
+    return None if _is_placeholder(candidate) else candidate
+
+
+SECURITY_ITEM_NOT_FOUND = 44   # `security` exit status for errSecItemNotFound
+KEYCHAIN_TIMEOUT_S = 15        # a locked keychain can prompt; never hang the lane on it
+
+
+class KeychainRead:
+    """Typed result of one Keychain read. `status` is found, absent, failed or unsupported.
+
+    `detail` is built only from the exit status or an exception's TYPE NAME, never from
+    stdout, stderr or an exception message, so the value cannot reach any message built
+    from this object. `value` is set only when status is found."""
+
+    def __init__(self, status: str, value: str | None = None, detail: str = ""):
+        self.status, self.value, self.detail = status, value, detail
+
+    def __repr__(self) -> str:  # never the value
+        return f"KeychainRead(status={self.status!r}, detail={self.detail!r})"
+
+
+def _read_keychain(service: str) -> KeychainRead:
+    """The ONE Keychain reader. Owns the timeout, decoding, and the absent-versus-failed
+    distinction. Reads bytes on a captured pipe: the value is never printed, never on any
+    process's argv, and never attached to a raised exception."""
     if sys.platform != "darwin":
-        return None
+        return KeychainRead("unsupported", detail="not macOS")
     try:
         proc = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
-                              capture_output=True, text=True, timeout=15)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+                              capture_output=True, timeout=KEYCHAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return KeychainRead("failed", detail=f"security timed out after {KEYCHAIN_TIMEOUT_S}s")
+    except OSError as exc:
+        return KeychainRead("failed", detail=f"security could not run ({type(exc).__name__})")
+    if proc.returncode == SECURITY_ITEM_NOT_FOUND:
+        return KeychainRead("absent", detail="item not found")
     if proc.returncode != 0:
-        return None
-    value = proc.stdout.strip()
-    return None if _is_placeholder(value) else value
+        return KeychainRead("failed", detail=f"security exit {proc.returncode}")
+    try:
+        text = proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None  # handled below, outside the except, so no exception chain holds bytes
+    if text is None:
+        return KeychainRead("failed", detail="item value is not UTF-8")
+    value = _clean_value(text)
+    if value is None:
+        return KeychainRead("absent", detail="item holds a placeholder or is empty")
+    return KeychainRead("found", value=value)
 
 
 def _source_label(path: Path) -> str:
@@ -124,27 +162,33 @@ def _source_label(path: Path) -> str:
 
 
 def resolve_secret_source(name: str) -> tuple[str | None, str | None]:
-    """(value, where it came from): environment, then CREDENTIAL_SOURCES in order.
+    """(value, label): environment, then CREDENTIAL_SOURCES in order. Never raises.
 
     The label names the store, never the value, so a rejected key traces to the store
-    that supplied it. Returns (None, None) rather than raising."""
-    val = os.environ.get(name)
-    if val and val.strip():
-        return val.strip(), f"environment variable {name}"
+    that supplied it. A Keychain item that EXISTS but cannot be read (locked, denied,
+    timed out, undecodable) stops resolution: the files behind it hold retired keys, so
+    substituting one would turn an unreadable store into a misleading 401. Then the
+    result is (None, <why the Keychain item could not be read>). Nothing found anywhere
+    is (None, None)."""
+    val = _clean_value(os.environ.get(name) or "")
+    if val:
+        return val, f"environment variable {name}"
     pattern = re.compile(rf"^{re.escape(name)}=(.+)$")
     for source in CREDENTIAL_SOURCES.get(name, []):
         if isinstance(source, KeychainItem):
-            val = _keychain_secret(source.service)
-            if val:
-                return val, f"Keychain item {source.service}"
+            read = _read_keychain(source.service)
+            if read.status == "found":
+                return read.value, f"Keychain item {source.service}"
+            if read.status == "failed":
+                return None, (f"Keychain item {source.service} could not be read "
+                              f"({read.detail}); not falling back to files")
             continue
         try:
             for line in source.read_text().splitlines():
                 m = pattern.match(line.strip())
                 if m:
-                    candidate = m.group(1).strip().strip('"').strip("'")
-                    # Skip obvious placeholders rather than failing downstream.
-                    if not _is_placeholder(candidate):
+                    candidate = _clean_value(m.group(1))
+                    if candidate:
                         return candidate, _source_label(source)
         except (OSError, UnicodeDecodeError):
             continue
@@ -1216,6 +1260,21 @@ OPENROUTER_MAX_TOKENS = 64000  # reasoning models spent 16000 on thinking alone 
 OPENROUTER_REASONING_MAX_TOKENS = 24000
 
 
+CAP_KEY_STEP = "GET /api/v1/key"  # the only cap-check request that carries the key
+
+
+def _cap_check_failure(step: str, exc: BaseException, source: str) -> str:
+    """The one place a cap-check failure becomes text. Built from the failing step, the
+    HTTP status and the exception's TYPE NAME only: never str(exc), a response body or
+    the key. A key is called rejected only when the request that carried it says so."""
+    code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+    if step == CAP_KEY_STEP and code in (401, 403):
+        return (f"key from {source} rejected ({code}) by OpenRouter at {step}; spend cap "
+                f"could not be checked; refusing to spend")
+    what = f"HTTP {code}" if code is not None else type(exc).__name__
+    return f"spend cap could not be checked ({step}: {what}); refusing to spend"
+
+
 def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
                             max_tokens: int, source: str = "an unnamed source") -> str | None:
     """Refuse unless today's spend plus this request's worst case stays under the cap.
@@ -1226,23 +1285,20 @@ def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
     Two reviews started at the same moment each see the same spend, so concurrent runs
     can exceed the cap by at most one worst-case request each.
     """
+    step = CAP_KEY_STEP
     try:
         auth = {"Authorization": f"Bearer {key}"}
         req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers=auth)
         with urllib.request.urlopen(req, timeout=30) as r:
             spent = float(json.loads(r.read())["data"]["usage_daily"])
+        step = "GET /api/v1/models"
         with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
             models = {m["id"]: m for m in json.loads(r.read())["data"]}
+        step = f"pricing for {model}"
         price = models[model]["pricing"]
         worst = len(prompt) * float(price["prompt"]) + max_tokens * float(price["completion"])
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            # Name the store, never the value, so the next diagnosis takes seconds.
-            return (f"key from {source} rejected ({exc.code}) by OpenRouter; spend cap "
-                    f"could not be checked; refusing to spend")
-        return f"spend cap could not be checked ({type(exc).__name__}: {exc}); refusing to spend"
     except Exception as exc:  # noqa: BLE001 - fail closed on any unreadable meter
-        return f"spend cap could not be checked ({type(exc).__name__}: {exc}); refusing to spend"
+        return _cap_check_failure(step, exc, source)
     if spent + worst > cap:
         return (f"daily cap: ${spent:.4f} spent today + ${worst:.4f} worst case for this "
                 f"request would exceed ${cap:.2f}; refused")
@@ -1254,7 +1310,8 @@ def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
 def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
     key, source = resolve_secret_source("OPENROUTER_API_KEY")
     if not key:
-        return False, "OPENROUTER_API_KEY not found in env, Keychain or any known file"
+        return False, (f"OPENROUTER_API_KEY not resolved: {source}" if source else
+                       "OPENROUTER_API_KEY not found in env, Keychain or any known file")
     # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11/2026). The founder named
     # exactly two review models: Kimi (moonshotai/kimi-k3.1-pro) and DeepSeek
     # (deepseek/deepseek-v4.1-flash-1017). This replaces the earlier free-models-only

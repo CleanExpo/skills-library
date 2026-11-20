@@ -11,5 +11,10 @@ The `openrouter` lane is the one API-key lane routed for independent code review
 - Role: corroboration only. It has no shell, so it never fills the shell slot in step 4 and
   cannot discharge mutation-control.
 - Run: `independent_review.py --lane openrouter` with `PR_GATE_OPENROUTER_MODEL` set to one of
-  the two models. The key is read from env at run time and never printed.
+  the two models. The key is resolved at run time and never printed: `OPENROUTER_API_KEY` in
+  the environment, then the macOS Keychain item `openrouter-api-key`, then the files in
+  `CREDENTIAL_SOURCES` (which hold retired keys). A Keychain item that exists but cannot be
+  read stops resolution rather than falling back. A 401 names the store that supplied the key.
+- `swarm_review.py` and `swarm_bench.py` read the environment only, on purpose: neither
+  enforces `allowed_models` or the daily cap, so they must not reach the Keychain key.
 - Scope: repository code only; no client or claim data.

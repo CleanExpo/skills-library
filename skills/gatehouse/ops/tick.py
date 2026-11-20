@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_io  # noqa: E402
 import lanes  # noqa: E402
 import sync_status  # noqa: E402
 
@@ -40,27 +41,13 @@ REFRESH_S = 60
 
 
 def atomic(path: Path, text: str) -> None:
-    """Write via a temp file and os.replace. A failure leaves the old file whole and no temp file."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=path.name + ".", delete=False) as out:
-            tmp = Path(out.name)
-            out.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            if tmp is not None:
-                tmp.unlink()
-        except OSError:
-            pass
-        raise
+    """Write via a temp file and replace. A failure leaves the old file whole and no temp file."""
+    atomic_io.write_text(path, text)
 
 
 def read_json(path: Path, default):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(atomic_io.read_text(path))
     except (OSError, ValueError):
         return default
 

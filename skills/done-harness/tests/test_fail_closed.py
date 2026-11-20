@@ -91,6 +91,19 @@ class FailClosedDoneGate(unittest.TestCase):
         r = self.repo(ESTATE_SSH)
         self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "DENY")
 
+    def test_no_tree_ssh_host_alias_is_also_estate(self):
+        # Multi-account machines use ~/.ssh/config aliases; the owner, not the host, decides.
+        for remote in ("git@github.com-work:CleanExpo/fixture-repo.git",
+                       "ssh://git@github.com/cleanexpo/fixture-repo",
+                       "https://github.com/CLEANEXPO/fixture-repo"):
+            with self.subTest(remote=remote):
+                r = self.repo(remote)
+                self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "DENY")
+
+    def test_lookalike_owner_is_not_estate(self):
+        r = self.repo("https://github.com/CleanExpo-fork/fixture-repo.git")
+        self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "ALLOW")
+
     def test_no_tree_read_only_stays_available(self):
         r = self.repo()
         self.assertEqual(decide("Read", {"file_path": os.path.join(r, "a.txt")}, r), "ALLOW")

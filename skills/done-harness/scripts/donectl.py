@@ -192,7 +192,14 @@ def done_root(ident):
 # owners read from remote.origin.url, so a new estate repository is covered the day it is
 # cloned. ONE owner for this rule: preflight, init and selftest all call estate_scope().
 ESTATE_OWNERS = ("cleanexpo",)
-_GITHUB_OWNER = re.compile(r"github\.com[:/]+([^/]+)/", re.IGNORECASE)
+
+
+def remote_owner(url):
+    """The owner segment of a remote URL: the path part before the repository name.
+    Host-agnostic on purpose: an ~/.ssh/config alias such as git@github.com-work:Owner/r.git
+    must not turn an estate repository into a foreign one (that would fail OPEN)."""
+    parts = [p for p in re.split(r"[/:]", (url or "").strip().rstrip("/")) if p]
+    return parts[-2].lower() if len(parts) >= 2 else ""
 
 
 def estate_scope(ident):
@@ -216,8 +223,7 @@ def estate_scope(ident):
         return False  # git's documented "key not set": no origin remote
     if rc != 0:
         return None
-    m = _GITHUB_OWNER.search(url or "")
-    return bool(m and m.group(1).lower() in ESTATE_OWNERS)
+    return remote_owner(url) in ESTATE_OWNERS
 
 
 # ------------------------------------------------------------------------- status

@@ -113,7 +113,7 @@ class ApiLanesStampReviewedAtTests(unittest.TestCase):
                 else {"choices": [{"message": {"content": text}}]})
         coverage = {"total_chars": 4, "shown_chars": 4, "truncated": False,
                     "excluded_files": [], "scope_paths": [], "unseen_files": []}
-        with mock.patch.object(runner, "resolve_secret", return_value="test-key"), \
+        with mock.patch.object(runner, "resolve_secret_source", return_value=("test-key", "test")), \
              mock.patch.object(runner, "_diff_block",
                                return_value=("DIFF", "diff 4 chars", coverage)), \
              mock.patch.object(runner, "_http_json", return_value=http), \

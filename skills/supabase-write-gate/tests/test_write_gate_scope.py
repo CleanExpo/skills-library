@@ -1035,6 +1035,13 @@ class McpAllowListUnchanged(GateCase):
             ("execute_sql", {"project_id": "p", "query": "SELECT 1; DROP TABLE x;"}, 2),
             ("list_tables", {"project_id": "p"}, 0),
             ("execute_sql", {"project_id": "p", "query": "SELECT count(*) FROM users;"}, 0),
+            # Log reads (20/11/2026): query_logs runs read-only ClickHouse SQL over the
+            # project's log stream (the vendor's schema says so), and was refused, so
+            # agents could not read production logs. Lookalike writes stay denied.
+            ("query_logs", {"project_id": "p", "sql": "select count(*) from logs"}, 0),
+            ("get_logs", {"project_id": "p", "service": "api"}, 0),
+            ("delete_logs", {"project_id": "p"}, 2),
+            ("query_logs_write", {"project_id": "p", "sql": "x"}, 2),
         ]
         for bare, tool_input, expected in cases:
             with self.subTest(tool=bare, tool_input=tool_input):

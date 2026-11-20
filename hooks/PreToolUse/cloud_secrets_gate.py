@@ -429,6 +429,56 @@ NOT_A_CREDENTIAL_KEY = frozenset({
     "github" "_server_url",
 })
 
+# Names where KEY is the head of a LABEL, not of a credential. Exact names only, like
+# NOT_A_CREDENTIAL_KEY, but weaker: the name is read as an ADJACENT name, so the value
+# still decides (looks_generated) and a generated value parked here is still refused.
+#
+#   filler_key
+#     skills/guardian/scripts/pc-board.py writes f"{repo}:{task}" (synthex-main:TESTS)
+#     into every backlog-filler job on the ops board, to stop the same filler being
+#     queued twice. 18 characters and KEY as the head of the name, so the gate refused
+#     reading a copy of jobs.json, 20/11/2026. Confirmed a label on the Mini by shape
+#     only (3 pieces, longest 7, separators `-` and `:`, no digits), never by value.
+LABEL_KEY = frozenset({"filler" "_key"})
+
+# A DEPENDENCY NAME IS NOT A CREDENTIAL NAME (20/11/2026). JSON_SECRET reads AUTH, KEY,
+# TOKEN ... anywhere in a key, so a package manifest naming google-auth-library or
+# next-auth was a "JSON object holding a secret-shaped key" whenever its spec ran to 16
+# characters (an npm alias, a git ref, an override reference), and grep and cat on
+# RestoreAssist's package.json were refused. Both halves must hold to clear a pair:
+#   the key is spelled as an npm package name (lower case, `-` `.` `~`, optional
+#   @scope/; no `_`, which is how config keys are spelled), and
+#   the value is a dependency spec by grammar: a semver range, npm:<pkg>@<range>,
+#   $<the same key> (an overrides reference), workspace:, file:/link:/portal: with a
+#   path, or github:/gitlab:/bitbucket:<owner>/<repo>[#<ref>].
+# And then the value must still not look generated (a commit id after `#` set aside),
+# so a token written as a prerelease tag, an alias version or a git ref is refused.
+_NPM_PKG = r"(?:@[a-z0-9][a-z0-9.~-]*/)?[a-z0-9][a-z0-9.~-]*"
+NPM_PACKAGE_NAME = re.compile(_NPM_PKG)
+_SEMVER = (r"v?(?:\d{1,9}|[xX*])(?:\.(?:\d{1,9}|[xX*])){0,2}"
+           r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+_COMPARATOR = r"(?:\^|~>?|>=|<=|>|<|=)?[ ]*" + _SEMVER
+_RANGE = (_COMPARATOR + r"(?:[ ]+-[ ]+" + _SEMVER + r"|[ ]*\|\|[ ]*" + _COMPARATOR
+          + r"|[ ]+" + _COMPARATOR + r")*")
+DEPENDENCY_SPEC = re.compile(
+    r"(?:" + _RANGE + r"|\*|latest|next"
+    r"|npm:" + _NPM_PKG + r"@(?:" + _RANGE + r"|latest)"
+    r"|workspace:(?:\*|\^|~|" + _RANGE + r")"
+    r"|(?:file|link|portal):[A-Za-z0-9._~/@-]+"
+    r"|(?:github|gitlab|bitbucket):[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+"
+    r"(?:#(?:semver:" + _RANGE + r"|[A-Za-z0-9._/-]+))?)")
+_COMMIT_REF = re.compile(r"#[0-9a-f]{7,40}$")
+
+
+def is_dependency_spec(key: str, val: str) -> bool:
+    """The key names a package and the value says which version of it to install."""
+    if not NPM_PACKAGE_NAME.fullmatch(key):
+        return False
+    if val.startswith("$"):
+        return val[1:] == key
+    return (bool(DEPENDENCY_SPEC.fullmatch(val))
+            and not looks_generated(_COMMIT_REF.sub("", val)))
+
 # base64 `data:` blocks in a k8s Secret carry the value in encoded form, so no
 # plaintext rule can see them. The MANIFEST shape is the evidence instead.
 K8S_SECRET_DOC = re.compile(
@@ -680,6 +730,8 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
         return True
     if is_timestamp(val) or is_credential_reference(name, val):
         return False
+    if name.lower() in LABEL_KEY:
+        return looks_generated(val)
     return name_is_credential(name, always) or looks_generated(val)
 
 
@@ -817,6 +869,8 @@ def holds_live_credentials(path: Path) -> str | None:
         if is_placeholder(val) or len(set(val)) < 5:
             continue
         if is_bare_public_url(val):
+            continue
+        if is_dependency_spec(key, val):
             continue
         if not plausibly_a_credential(key, val, ALWAYS_JSON):
             continue
@@ -1413,11 +1467,62 @@ def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
     return out
 
 
+# A SED SUBSTITUTION'S TEXT IS DATA (20/11/2026). `sed -i '' 's/old/the supabase
+# authority decides/' notes.md` was refused as `supabase authority`. sed runs a command
+# only through the `e` command or flag (GNU) and writes through `w`, so an ALLOW-LIST
+# of the script shape that cannot do either: one or more `[address]s<d>pattern<d>
+# replacement<d>[gpiIM0-9]` joined by `;`, on one line. Anything else (another command,
+# another flag, a newline) is judged as before. Never exempt when the segment can run a
+# substitution while the shell expands it, or when any segment of the command is a
+# shell, launcher or interpreter that could run sed's output (`sed ... | sh`).
+_SED = {"sed", "gsed"}
+_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
+_SED_SUB = re.compile(
+    r"[ \t]*(?:" + _SED_ADDR + r"(?:[ \t]*,[ \t]*" + _SED_ADDR + r")?[ \t]*)?"
+    r"s([^\\\n\sA-Za-z0-9])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1"
+    r"[gpiIM0-9]*[ \t]*")
+_EXPANDS = re.compile(r"\$\s*\(|`|[<>=]\s*\(")
+
+
+def _is_sed_substitution(tok: str) -> bool:
+    pos = 0
+    while True:
+        m = _SED_SUB.match(tok, pos)
+        if not m:
+            return False
+        pos = m.end()
+        if pos == len(tok):
+            return True
+        if tok[pos] != ";":
+            return False
+        pos += 1
+        if pos == len(tok):
+            return True
+
+
+def _runs_text(segments: list[list[str]]) -> bool:
+    """Some segment is a program that runs text it is given, or runs a file by path."""
+    for seg in segments:
+        real = _strip_wrappers(seg)
+        head = _word(real[0]) if real else ""
+        # the head as typed: _strip_wrappers canonicalises `.` to "" and a path to its
+        # basename, and real is always a suffix of seg
+        raw = seg[len(seg) - len(real)] if real else ""
+        if (head in _SHELLS or head in _RELAUNCH or head in _RUNS_ITS_ARGUMENTS
+                or head == "source" or _INTERP.match(head)
+                or raw in {".", "source"} or "/" in raw):
+            return True
+    return False
+
+
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
     for tokens in segments:
         real = _strip_wrappers(tokens)
         name = _word(real[0]) if real else ""
         text = " ".join(tokens)
+        if name in _SED and not _EXPANDS.search(text) and not _runs_text(segments):
+            tokens = tokens[:len(tokens) - len(real) + 1] + [
+                "_" if _is_sed_substitution(t) else t for t in real[1:]]
         # the splitter spaces `$(` apart, so match it with optional whitespace
         # ...and process substitution `<(`, `>(`, zsh `=(`: each runs a command, so
         # a segment carrying one is judged whole (review round 18)
@@ -1636,14 +1741,83 @@ def bash_reason(command: str) -> str | None:
     return reason
 
 
-# Heredoc bodies are judged exactly like any other command text. Making a cat/tee body
-# inert was tried and reverted: it let a credential command (and write-then-run) through
-# the gate, and every redirect form after the delimiter had to be chased. Known,
-# deliberate over-block: prose that begins a heredoc line with a vendor name ("Docker on
-# the Mini") is refused. Write prose with the Write tool instead.
+# Heredoc bodies were judged exactly like any other command text. Making a cat/tee body
+# inert was tried here and reverted: it let a credential command (and write-then-run)
+# through, and every redirect form after the delimiter had to be chased.
+#
+# A QUOTED-DELIMITER BODY GIVEN TO A DATA CONSUMER IS DATA (20/11/2026). `cat >> notes
+# <<'EOF'` with "the Supabase read-only query_logs tool" in it was refused as
+# `supabase read-only`. With a quoted delimiter the shell expands nothing in the body,
+# and cat or tee only copy it. This gate does not decide that again: it asks the
+# supabase write gate, whose split_heredocs is the one owner of "who consumes this
+# body" (a shell or a pipe into one keeps the body; an interpreter's body comes back
+# separately and is judged here as before; only a KNOWN data consumer's body is
+# blanked). This gate adds only refusals to use it at all: any unquoted delimiter
+# (its body expands $VAR and $( )), a marker line holding a quote, backslash, `#`, `$`
+# or backtick before `<<` (a marker that may sit inside quotes), and process
+# substitution anywhere. If that module cannot load, nothing is blanked: the old
+# over-block, never a pass.
+_QUOTED_HEREDOC_HINT = re.compile(r"<<-?\s*['\"]")
+_HEREDOC_OWNER: list = []
+
+
+def _heredoc_owner():
+    """supabase_write_gate.py beside this file, loaded once, by path."""
+    if not _HEREDOC_OWNER:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                            "supabase_write_gate.py")
+        spec = importlib.util.spec_from_file_location("_cloud_gate_heredoc_owner", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _HEREDOC_OWNER.append(mod)
+    return _HEREDOC_OWNER[0]
+
+
+def _data_heredocs_blanked(command: str) -> str:
+    if "<<" not in command or not _QUOTED_HEREDOC_HINT.search(command):
+        return command
+    if re.search(r"[<>]\(", command):
+        return command
+    try:
+        owner = _heredoc_owner()
+        marks = list(owner.HEREDOC.finditer(command))
+        if not marks:
+            return command
+        for m in marks:
+            if not m.group(1):
+                return command
+            prefix = command[command.rfind("\n", 0, m.start()) + 1:m.start()]
+            if any(c in prefix for c in "'\"\\#$`"):
+                return command
+        shell, foreign = owner.split_heredocs(command)
+    except Exception:  # noqa: BLE001 -- unknown keeps the body judged
+        return command
+    if foreign:
+        return command  # an interpreter owns a body: judge the command as written
+    # WRITE-THEN-RUN IN ONE COMMAND stays judged (review of 7c1a0b84): if anything left
+    # in the command runs text or a file by path (bash f.sh, source f, ./f.sh, xargs,
+    # python3 ...), the body is kept. Across two calls this gate never judged a script
+    # file it is asked to run, so a heredoc adds nothing the Write tool did not have.
+    # Line by line: _segments reads a newline as a space, which folded `bash f.sh` on the
+    # line after the terminator into the cat segment. A line that cannot be tokenised is
+    # unknown, and unknown keeps the body.
+    segments: list[list[str]] = []
+    for line in shell.split("\n"):
+        if line.strip():
+            parsed = _segments(line)
+            if not parsed:
+                return command
+            segments += parsed
+    if not segments or _runs_text(segments):
+        return command
+    return shell
+
+
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
+    command = _data_heredocs_blanked(command)
     segments = _segments(command)
     tokenised = bool(segments)
     if not segments:

@@ -95,11 +95,15 @@ except BaseException:  # noqa: BLE001 - a gate that cannot load has not consente
     os._exit(2)
 
 # Read-only Supabase MCP tools. Anything not named here is denied.
+# query_logs (20/11/2026): the vendor schema describes it as "a custom read-only
+# ClickHouse SQL query against a Supabase project's unified logs stream", capped at a
+# 24-hour window. It reads the log stream, not the database, so it is a read whatever
+# its SQL says; it was refused and agents could not check production logs.
 READ_TOOLS = frozenset({
     "list_projects", "get_project", "get_project_url", "get_cost", "confirm_cost",
     "list_organizations", "get_organization", "get_publishable_keys",
     "list_tables", "list_extensions", "list_migrations", "list_edge_functions",
-    "get_edge_function", "get_advisors", "get_logs", "search_docs",
+    "get_edge_function", "get_advisors", "get_logs", "query_logs", "search_docs",
     "list_branches", "generate_typescript_types",
 })
 

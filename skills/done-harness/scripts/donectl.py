@@ -1057,7 +1057,8 @@ def preflight(tool_name: str, payload: dict, cwd=None):
             # `donectl init` (UNI-2667). A Write may build a contract inside a
             # bootstrapped tree; it may not conjure the tree, or use a hand-made folder,
             # and skip the bootstrap record.
-            if inside and (tree_is_bootstrapped(root) or estate_scope(ident) is False):
+            if inside and (tree_authority(ident, root)[0] is True if os.path.isdir(root)
+                           else estate_scope(ident) is False):
                 res.update(decision="ALLOW",
                            reason="write inside this repo's .claude/done (contract construction)")
                 return res
@@ -1105,18 +1106,10 @@ def preflight(tool_name: str, payload: dict, cwd=None):
                           "/done gate is out of scope here")
         return res
 
-    if not tree_is_bootstrapped(root):
-        scope = estate_scope(ident)
-        if scope is None:
-            res.update(reason="UNPROVEN: could not read remote.origin.url, so estate "
-                              "ownership is unknown - failing closed")
-            return res
-        if scope:
-            res.update(reason=".claude/done has no %s, so it was not made by the "
-                              "authorised bootstrap - a folder is not permission. Run "
-                              "`donectl init --authorised-by \"<who/ticket>\"`"
-                       % BOOTSTRAP_MARKER)
-            return res
+    ok, why = tree_authority(ident, root)
+    if ok is not True:
+        res.update(reason=why)
+        return res
 
     if st["contract_status"] != "LOCKED":
         res.update(reason=f"no locked contract (state={st['contract_status']}): "
@@ -1241,7 +1234,7 @@ def init(cwd=None, authorised_by=None):
         return {"error": ".claude/done resolves outside the repository (symlink or "
                          "junction); refusing to build a tree there"}, 2
     scope = estate_scope(ident)
-    if os.path.isdir(root) and (scope is False or tree_is_bootstrapped(root)):
+    if os.path.isdir(root) and tree_authority(ident, root)[0] is True:
         # A bootstrapped tree: fill in any missing parts. Not a bootstrap, so no audit row.
         made = [os.path.join(os.path.relpath(root, ident["git_root"]), m) if m else
                 os.path.relpath(root, ident["git_root"]) for m in _fill_tree(root)]
@@ -1280,6 +1273,30 @@ BOOTSTRAP_MARKER = "BOOTSTRAP.json"
 
 def tree_is_bootstrapped(root):
     return bool(root) and os.path.isfile(os.path.join(root, BOOTSTRAP_MARKER))
+
+
+def tree_authority(ident, root):
+    """ONE owner for "may this existing tree be used?". Returns (ok, reason).
+
+    ok True: usable. ok False: refused (estate repo, no marker). ok None: UNPROVEN.
+
+    UNI-2667 review round 4 (codex, 8e1cefc0): preflight checked the marker but
+    `_require_tree`, used by every driver command, checked only the folder. The driver
+    is always let through preflight and `verify` runs arbitrary recipes, so on a
+    hand-made tree a recipe forged the marker the stricter check trusted. Preflight,
+    `init` and `_require_tree` now all call this, and none re-derives it.
+    """
+    if tree_is_bootstrapped(root):
+        return True, None
+    scope = estate_scope(ident)
+    if scope is None:
+        return None, ("UNPROVEN: could not read remote.origin.url, so estate ownership "
+                      "is unknown - failing closed")
+    if scope:
+        return False, (".claude/done has no %s, so it was not made by the authorised "
+                       "bootstrap - a folder is not permission. Run `donectl init "
+                       "--authorised-by \"<who/ticket>\"`" % BOOTSTRAP_MARKER)
+    return True, None
 
 
 def _marker_body(audit):
@@ -1706,6 +1723,9 @@ def _require_tree(cwd=None):
     root = done_root(ident)
     if not root or not os.path.isdir(root):
         return None, None, ({"error": "no .claude/done tree at the root; run `init` first"}, 1)
+    ok, why = tree_authority(ident, root)
+    if ok is not True:
+        return None, None, ({"error": why}, 2)
     return ident, root, None
 
 

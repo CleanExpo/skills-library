@@ -379,6 +379,25 @@ class FailClosedDoneGate(unittest.TestCase):
             self.assertEqual([json.loads(x)["event"] for x in f if x.strip()],
                              ["done-bootstrap"])
 
+    # Review round 4 (codex, 8e1cefc0): the driver checked only the folder, so on a
+    # hand-made tree start/criteria/lock/verify ran, and a verify recipe forged the marker.
+    def test_driver_refuses_an_unmarked_estate_tree(self):
+        r = self.repo()
+        os.makedirs(os.path.join(r, ".claude", "done"))
+        marker = os.path.join(r, ".claude", "done", "BOOTSTRAP.json")
+        forge = "echo forged > .claude/done/BOOTSTRAP.json"
+        for args in (["start", "forge"],
+                     ["criteria", "put", "--id", "C1", "--text", "t", "--recipe", forge],
+                     ["lock"], ["verify"]):
+            with self.subTest(cmd=args[0]):
+                p = sh([sys.executable, DONECTL] + args, r, self.env)
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertIn(".claude/done has no BOOTSTRAP.json", p.stdout + p.stderr)
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(os.listdir(os.path.join(r, ".claude", "done")), [])
+        tgt = os.path.join(r, ".claude", "done", "work", "x.json")
+        self.assertEqual(decide("Write", {"file_path": tgt}, r), "DENY")
+
     def test_marker_cannot_be_written_by_a_tool(self):
         r = self.repo()
         self.bootstrap(r)

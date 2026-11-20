@@ -191,6 +191,47 @@ def classify(text):
     return "unknown"
 
 
+# A test runner's own final summary ("Tests  3 failed | 40 passed", "== 3 failed, 2 passed in 1s =="):
+# a count of one or more failures at the start of a line. Read only for a command that runs a runner.
+RUNNER_CMD = re.compile(r"\b(?:pytest|vitest|jest|(?:npm|pnpm|yarn|bun)(?:\s+run)?\s+test|make\s+test)\b")
+RUNNER_SUMMARY = re.compile(r"(?mi)^[ =]*(?:test(?:s| files)\b:?\s+)?[1-9]\d* failed\b")
+UNREADABLE_CMD = "<unreadable post-bash hook input>"
+
+
+def outcome(data, cmd):
+    """(failed, text, cls) for THIS run, from the harness's structured result only.
+
+    PostToolUseFailure means the command did not return success; `error` is its own output.
+    PostToolUse means it returned, unless the response carries a nonzero exit code or an
+    interrupted flag, or has no readable response (fail closed). Words in the output never
+    decide failure: output often quotes an earlier run (a tailed log full of old FAIL lines).
+    The one text rule is a test runner's own summary line, for a command that runs a runner,
+    because `|| true` or a pipe can turn a red suite into exit 0. `text` only names the class.
+    """
+    resp = data.get("tool_response")
+    if data.get("hook_event_name") == "PostToolUseFailure":
+        err = data.get("error")
+        text = err if isinstance(err, str) else (resp if isinstance(resp, str) else "")
+        return True, text, classify(text)
+    if not isinstance(resp, dict):
+        return True, "no structured tool_response (fail closed)", "unknown"
+    stdout, stderr = resp.get("stdout"), resp.get("stderr")
+    text = "%s\n%s" % (stdout if isinstance(stdout, str) else "", stderr if isinstance(stderr, str) else "")
+    for key in ("exit_code", "exitCode", "returncode"):
+        if resp.get(key) is not None:
+            try:
+                code = int(resp[key])
+            except (TypeError, ValueError):
+                return True, "unreadable %s %r (fail closed)" % (key, resp[key]), "unknown"
+            if code != 0:
+                return True, text, classify(text)
+    if resp.get("interrupted") is True:
+        return True, text, classify(text)
+    if RUNNER_CMD.search(cmd) and isinstance(stdout, str) and RUNNER_SUMMARY.search(stdout):
+        return True, text, "test-fail"
+    return False, text, "unknown"
+
+
 def sig(cmd, cls, repo):
     return "%s::%s::%s" % (repo, normalize(cmd), cls)
 
@@ -202,9 +243,10 @@ def repo_of(cwd):
 def read_input():
     try:
         raw = sys.stdin.read()
-        return json.loads(raw) if raw.strip() else {}
+        obj = json.loads(raw) if raw.strip() else {}
     except Exception:
-        return {}
+        return {"_unreadable": True}  # post-bash fails closed on this; other modes ignore it
+    return obj if isinstance(obj, dict) else {"_unreadable": True}
 
 
 def out(obj):
@@ -326,18 +368,15 @@ def mode_pre_bash(d, data):
 
 
 def mode_post_bash(d, data):
-    ti = data.get("tool_input") or {}
-    cmd = ti.get("command") or ""
-    if not cmd or not SCOPE.search(cmd):
-        return
-    resp = data.get("tool_response")
-    text = json.dumps(resp) if not isinstance(resp, str) else resp
+    if data.get("_unreadable"):
+        cmd, failed, text, cls_guess = UNREADABLE_CMD, True, "hook input was not a readable JSON object", "unknown"
+    else:
+        ti = data.get("tool_input") or {}
+        cmd = ti.get("command") or ""
+        if not cmd or not SCOPE.search(cmd):
+            return
+        failed, text, cls_guess = outcome(data, cmd)
     text = (text or "")[:4000]
-    # Failed only if the harness said so, or the output carries a specific CLASSES
-    # fingerprint. The old generic word list banked ZERO-EXIT commands whose output
-    # merely contained those words, including positive-control pairs.
-    cls_guess = classify(text)
-    failed = (data.get("hook_event_name") == "PostToolUseFailure") or (cls_guess != "unknown")
     repo = repo_of(data.get("cwd"))
     norm = normalize(cmd)
 

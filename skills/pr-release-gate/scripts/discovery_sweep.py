@@ -21,7 +21,8 @@ runs once per model in lane_registry usage_policy.allowed_models. Then:
                                       (PR_GATE_DISCOVERY_DIR overrides the folder)
 
 An unavailable lane is reported, not fatal. Exit 0 when at least one lane produced a
-report; exit 2 when none did (no record is written); exit 3 on a refused start.
+report; exit 2 when none did (no record is written); exit 3 on a refused start,
+including a brief independent_review would refuse (checked once, before any lane).
 A discover report is never release evidence: pr_release_gate.py refuses mode=discover.
 """
 from __future__ import annotations
@@ -250,6 +251,14 @@ def main(argv: list[str] | None = None) -> int:
                     help=f"hard time limit per lane, seconds (default {DEFAULT_TIMEOUT_S})")
     ap.add_argument("--lane", action="append", help="restrict to these lanes (repeatable)")
     args = ap.parse_args(argv)
+
+    # The brief check runs ONCE, here, through independent_review's own function, before
+    # any lane starts. 20/11/2026: a brief every lane refused launched four lanes, each
+    # refused at start, and the round produced zero reviews.
+    problem = ir.brief_problem(args.brief)
+    if problem:
+        print(f"REFUSING TO START: no lane was launched.\n{problem}")
+        return 3
 
     repo = Path(args.repo).resolve()
     for flag in ("base", "head"):

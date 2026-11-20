@@ -4,6 +4,18 @@ Founder direction, 20/11/2026. Reviews used to run as a serial loop: build, a re
 one to three defects, fix, re-review. On RA-8468 that took 8+ rounds, because each round
 surfaced the next instance of the same defect class. The default is now:
 
+0. **Preflight, before committing or requesting review** (founder, 20/11/2026: "how does it
+   even get to the reviews with these simple mistakes?"). In skills-library:
+
+   ```bash
+   python3 <worktree>/scripts/preflight.py --brief <brief.md>
+   ```
+
+   In seconds it runs the fast static checks estate-checks.yml runs (test-manifest coverage,
+   skill best-practices, refs, fork size, listing), read from that workflow, plus the brief
+   check the lanes use. It prints PASS or each failure with its fix. The sweep below also
+   checks the brief once before starting any lane, and exits 3 without launching one.
+
 1. **Discovery sweep, every lane in parallel.**
 
    ```bash

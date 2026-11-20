@@ -51,6 +51,7 @@ run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
 run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
+run  scripts/test_preflight.py
 run  skills/capture-intent/tests/test_stage_intent.py
 run  skills/upgrade-system/tests/test_repeat_rate.py
 run  skills/grill-me/tests/test_check_grill_sources.py

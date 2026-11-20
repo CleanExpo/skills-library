@@ -1391,9 +1391,20 @@ def _probe_credential(row: dict | None) -> str:
 
 INVENTORY_RULE = ("review brief refused: it has no FAILURE-PATH INVENTORY section "
                   "(see SKILL.md, 'Before the first review: failure-path inventory').")
-_INV_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?FAILURE-PATH INVENTORY(?!\s*:\s*not applicable)\s*(?:[:(].*)?$")
-_INV_NA = re.compile(r"^\s*FAILURE-PATH INVENTORY: not applicable - (\S.*)$")
+INVENTORY_FIX = ("Fix: add a heading line 'FAILURE-PATH INVENTORY' (any case, '#' allowed) "
+                 "followed by at least 3 lines naming each exit path, async race and "
+                 "reader/writer of the affected data with the test that covers it; or, for a "
+                 "docs-only change, the one line 'FAILURE-PATH INVENTORY: not applicable - <why>'.")
+# Case-insensitive (20/11/2026): a brief headed "## Failure-path inventory" carried a full
+# inventory and every lane refused it, a whole round lost to capitalisation. The rule is
+# that the section exists and has content; its casing never told a reviewer anything.
+_INV_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?FAILURE-PATH INVENTORY(?!\s*:\s*not applicable)\s*(?:[:(].*)?$",
+                       re.IGNORECASE)
+_INV_NA = re.compile(r"^\s*FAILURE-PATH INVENTORY: not applicable - (\S.*)$", re.IGNORECASE)
 _CAPS_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?[^a-z\s][^a-z]*$")
+# A markdown heading always ends the section, blank line or not, so the next section's
+# lines ("## Report contract" and its body) cannot be counted as the inventory's.
+_MD_HEAD = re.compile(r"^\s*#{1,6}\s+\S")
 
 
 def _inventory_problem(brief: str) -> str | None:
@@ -1410,14 +1421,28 @@ def _inventory_problem(brief: str) -> str | None:
             continue
         body, prev_blank = 0, False
         for nxt in lines[i + 1:]:
+            if _MD_HEAD.match(nxt):
+                break
             if prev_blank and nxt.strip() and _CAPS_HEAD.match(nxt) and sum(c.isalpha() for c in nxt) >= 3:
                 break
             body += bool(nxt.strip())
             prev_blank = not nxt.strip()
         if body >= 3:
             return None
-        return f"{INVENTORY_RULE} The section has {body} non-empty lines; it needs at least 3."
-    return INVENTORY_RULE
+        return (f"{INVENTORY_RULE} The section has {body} non-empty lines; it needs at least 3."
+                f"\n{INVENTORY_FIX}")
+    return f"{INVENTORY_RULE}\n{INVENTORY_FIX}"
+
+
+def brief_problem(path) -> str | None:
+    """The one brief check every caller runs: independent_review itself, discovery_sweep
+    before it spawns any lane, and scripts/preflight.py before review is requested.
+    None when the brief at `path` is usable, else the reason and the exact fix."""
+    try:
+        text = Path(path).read_text()
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"review brief refused: cannot read {path}: {exc}"
+    return _inventory_problem(text)
 
 
 # ── discovery-first review (founder, 20/11/2026) ────────────────────────────
@@ -1560,11 +1585,11 @@ def main() -> int:
         if not args.skip_discovery.strip():
             ap.error("--skip-discovery needs a non-empty reason")
 
-    brief = Path(args.brief).read_text()
-    problem = _inventory_problem(brief)
+    problem = brief_problem(args.brief)
     if problem:
         print(problem)
         return 3
+    brief = Path(args.brief).read_text()
     if args.mode == "discover":
         try:
             brief = brief + "\n\n" + DISCOVERY_BRIEF.read_text()

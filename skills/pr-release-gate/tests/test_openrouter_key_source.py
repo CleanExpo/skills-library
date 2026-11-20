@@ -94,7 +94,7 @@ class SourceOrder(_Isolated):
 
     def test_falls_back_to_the_file_only_when_the_item_is_absent(self):
         (value, source), _ = self.resolve(_security(returncode=44, stdout=b""))
-        self.assertEqual((value, source), (FILE_VALUE, str(self.env_file)))
+        self.assertEqual((value, source), (FILE_VALUE, runner._source_label(self.env_file)))
 
     def test_environment_wins_and_the_keychain_is_not_read(self):
         with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "inert-env-value"}):

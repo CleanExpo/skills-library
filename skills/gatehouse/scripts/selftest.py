@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -72,10 +71,15 @@ def test_kill(ignore_ledger_on_resume: bool) -> list[str]:
     while not rows(box, "S1") and time.time() < deadline:
         time.sleep(0.05)
     time.sleep(0.7)
-    proc.send_signal(signal.SIGKILL)
-    proc.wait()
+    # Popen.kill() is the platform's hard kill: SIGKILL on POSIX, TerminateProcess on
+    # Windows, where signal.SIGKILL does not exist (AttributeError, 20/11/2026).
+    proc.kill()
+    rc = proc.wait()
     log = (box / "exec.log").read_text()
     found = []
+    # Prove the intended worker died from the kill, not by finishing on its own.
+    if rc == 0:
+        found.append("setup: the worker exited 0, so the kill did not terminate it")
     if "finish S2" in log or "start S2" not in log:
         found.append("setup: the worker was not killed in the middle of S2")
     subprocess.run(cmd + (["--ignore-ledger"] if ignore_ledger_on_resume else []), check=True)

@@ -187,6 +187,39 @@ def done_root(ident):
     return os.path.join(ident["git_root"], ".claude", "done")
 
 
+# Estate scope (UNI-2667, founder decision 20/11/2026): in a Unite-Group-owned repository a
+# missing Done tree is NOT permission to proceed. Ownership is an allow-list of GitHub
+# owners read from remote.origin.url, so a new estate repository is covered the day it is
+# cloned. ONE owner for this rule: preflight, init and selftest all call estate_scope().
+ESTATE_OWNERS = ("cleanexpo",)
+_GITHUB_OWNER = re.compile(r"github\.com[:/]+([^/]+)/", re.IGNORECASE)
+
+
+def estate_scope(ident):
+    """True: an estate repository. False: out of scope. None: the probe failed (UNPROVEN).
+
+    Named limits, measured rather than hidden: a repository with no origin remote is out
+    of scope (it cannot be pushed or released as-is), and the agent home ~/.claude (a
+    skills-library checkout that also holds agent memory and state) is out of scope so
+    a fail-closed gate cannot lock the agent out of its own state and repair path."""
+    root = ident.get("git_root")
+    if not root:
+        return False
+    try:
+        if os.path.realpath(root) == os.path.realpath(
+                os.path.join(os.path.expanduser("~"), ".claude")):
+            return False
+    except Exception:  # noqa: BLE001 - an unresolvable path is not provably the home
+        pass
+    rc, url = git(["config", "--get", "remote.origin.url"], root)
+    if rc == 1 and not url:
+        return False  # git's documented "key not set": no origin remote
+    if rc != 0:
+        return None
+    m = _GITHUB_OWNER.search(url or "")
+    return bool(m and m.group(1).lower() in ESTATE_OWNERS)
+
+
 # ------------------------------------------------------------------------- status
 def _read_json(path):
     try:
@@ -863,7 +896,10 @@ def preflight(tool_name: str, payload: dict, cwd=None):
                           real_target.startswith(real_root + os.sep))
             except Exception:  # noqa: BLE001 - a path we cannot resolve is not inside
                 inside = False
-            if inside:
+            # In an estate repository the tree must come from an authorised, audited
+            # `donectl init` (UNI-2667). A Write may build a contract inside a tree
+            # that exists; it may not conjure the tree and skip the bootstrap record.
+            if inside and (os.path.isdir(root) or estate_scope(ident) is False):
                 res.update(decision="ALLOW",
                            reason="write inside this repo's .claude/done (contract construction)")
                 return res
@@ -888,9 +924,22 @@ def preflight(tool_name: str, payload: dict, cwd=None):
 
     root = done_root(ident)
     if not root or not os.path.isdir(root):
+        scope = estate_scope(ident)
+        if scope is None:
+            res.update(reason="UNPROVEN: could not read remote.origin.url, so estate "
+                              "ownership is unknown - failing closed")
+            return res
+        if scope:
+            # Founder decision 20/11/2026 (UNI-2667): fail closed. The way out is the
+            # authorised bootstrap, which creates the tree and grants nothing else.
+            res.update(reason="no .claude/done tree in this Unite-Group repository - a "
+                              "missing tree is never permission. Bootstrap it with "
+                              "`donectl init --authorised-by \"<who/ticket>\"`, then "
+                              "start and lock a contract")
+            return res
         res.update(decision="ALLOW",
-                   reason="no .claude/done tree in this repo - /done was never "
-                          "started here, so it gates nothing")
+                   reason="no .claude/done tree and not an estate repository - the "
+                          "/done gate is out of scope here")
         return res
 
     if st["contract_status"] != "LOCKED":
@@ -933,7 +982,11 @@ def selftest(cwd=None):
         os.makedirs(os.path.join(probe_dir, ".claude", "done"), exist_ok=True)
         if rc != 0:
             probe_setup = f"git init failed rc={rc} {txt[-200:]}"
-        elif (identity(probe_dir).get("git_root") or "") != os.path.realpath(probe_dir):
+        # Compare resolved, case-normalised paths. On Windows git prints "C:/Users/..."
+        # with forward slashes while realpath gives backslashes, so a raw string compare
+        # failed on every Windows run (measured 20/11/2026: main selftest 3/8 UNPROVEN).
+        elif os.path.normcase(os.path.realpath(identity(probe_dir).get("git_root") or "")) \
+                != os.path.normcase(os.path.realpath(probe_dir)):
             probe_setup = "git init reported success but the probe dir is not its own repository"
         controls = [
             ("mutation with no locked contract must DENY",
@@ -966,6 +1019,24 @@ def selftest(cwd=None):
     finally:
         shutil.rmtree(probe_dir, ignore_errors=True)
 
+    # UNI-2667: the case the 7/7 selftest never built. An estate repository with NO
+    # done tree at all must DENY; until 20/11/2026 it returned ALLOW ("gates nothing").
+    estate_dir = tempfile.mkdtemp(prefix="donectl-selftest-estate-")
+    try:
+        rc1, t1 = git(["init", "-q", estate_dir])
+        rc2, t2 = git(["remote", "add", "origin",
+                       "https://github.com/CleanExpo/selftest-probe.git"], estate_dir)
+        name = "estate repo with NO done tree: mutation must DENY"
+        if rc1 != 0 or rc2 != 0 or estate_scope(identity(estate_dir)) is not True:
+            checks.append((name, None, "NOT_RUN: estate fixture failed rc=%s/%s %s"
+                           % (rc1, rc2, (t1 + t2)[-160:])))
+        else:
+            d = preflight("Write", {"file_path": os.path.join(estate_dir, "product.ts")},
+                          estate_dir)
+            checks.append((name, d["decision"] == "DENY", d["decision"]))
+    finally:
+        shutil.rmtree(estate_dir, ignore_errors=True)
+
     a, b = {"x": 1, "y": 2}, {"y": 2, "x": 1}
     checks.append(("digest is key-order independent", digest(a) == digest(b), "n/a"))
     checks.append(("digest changes when content changes", digest(a) != digest({"x": 2, "y": 2}), "n/a"))
@@ -985,11 +1056,30 @@ def selftest(cwd=None):
 
 
 # --------------------------------------------------------------------------- init
-def init(cwd=None):
+def init(cwd=None, authorised_by=None):
     ident = identity(cwd)
     if not ident.get("git_root"):
         return {"error": "not a git repository; refusing to guess a project root"}, 1
     root = done_root(ident)
+    bootstrap = None
+    if not os.path.isdir(root):
+        # UNI-2667 bootstrap. In an estate repository the first tree is created only
+        # with a named authoriser, and every bootstrap is appended to an audit log
+        # outside the repository. It creates the tree and nothing else: no contract is
+        # locked, so product edits stay DENIED until `start` + `lock`.
+        scope = estate_scope(ident)
+        if scope is None:
+            return {"error": "UNPROVEN: estate ownership unreadable; bootstrap refused"}, 2
+        if scope:
+            who = (authorised_by or "").strip()
+            if not who:
+                return {"error": "bootstrap refused: this is a Unite-Group repository with "
+                                 "no .claude/done tree; rerun as `donectl init "
+                                 "--authorised-by \"<who/ticket>\"`"}, 2
+            bootstrap = {"schema": SCHEMA, "event": "done-bootstrap", "at_utc": utc(),
+                         "authorised_by": who, "git_root": ident["git_root"],
+                         "remote_origin": ident.get("remote_origin"),
+                         "branch": ident.get("branch"), "head": ident.get("head")}
     made = []
     for sub in ("", "protocol", "schemas", "bin", "work"):
         p = os.path.join(root, sub) if sub else root
@@ -1002,7 +1092,15 @@ def init(cwd=None):
             json.dump({"schema": SCHEMA, "by_identity": {}, "default": None,
                        "created_at_utc": utc()}, f, indent=2)
         made.append(os.path.relpath(active, ident["git_root"]))
-    return {"schema": SCHEMA, "git_root": ident["git_root"], "created": made}, 0
+    out = {"schema": SCHEMA, "git_root": ident["git_root"], "created": made}
+    if bootstrap:
+        bootstrap["created"] = made
+        log = os.path.join(os.path.expanduser("~"), ".claude", "state", "done-bootstrap.jsonl")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(bootstrap, sort_keys=True) + "\n")
+        out["bootstrap_audit"] = log
+    return out, 0
 
 
 # ---------------------------------------------------------------------- work ops
@@ -2290,6 +2388,15 @@ def main(argv):
         print(__doc__)
         return 2
     cmd = argv[1]
+
+    if cmd == "init" and len(argv) > 2:
+        args = argv[2:]
+        if len(args) != 2 or args[0] != "--authorised-by":
+            print(json.dumps({"error": "usage: init [--authorised-by \"<who/ticket>\"]"}))
+            return 2
+        out, rc = init(authorised_by=args[1])
+        print(json.dumps(out, indent=2))
+        return rc
 
     if cmd == "verify" and len(argv) > 2:
         out, rc = verify(only=[a for a in argv[2:] if a])

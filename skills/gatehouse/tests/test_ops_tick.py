@@ -18,6 +18,7 @@ from unittest import mock
 OPS = Path(__file__).resolve().parent.parent / "ops"
 sys.path.insert(0, str(OPS))
 
+import atomic_io  # noqa: E402
 import lanes  # noqa: E402
 import tick  # noqa: E402
 
@@ -885,8 +886,13 @@ class OpsCorrectness(unittest.TestCase):
                 sources = []
 
                 def replace(source, target):
+                    # Force the FIRST rename of each writer to collide. A Windows retry
+                    # of the same source (atomic_io.replace) must not wait for a partner
+                    # that has already finished.
+                    first = Path(source) not in sources
                     sources.append(Path(source))
-                    barrier.wait(timeout=10)
+                    if first:
+                        barrier.wait(timeout=10)
                     real_replace(source, target)
 
                 def write(index):
@@ -894,7 +900,7 @@ class OpsCorrectness(unittest.TestCase):
                         tick.atomic(path, json.dumps({"writer": index}))
                     else:
                         sync_status.record(path, "ok", str(index), now=T0)
-                    return json.loads(path.read_text(encoding="utf-8"))
+                    return json.loads(atomic_io.read_text(path))
 
                 with mock.patch.object(os, "replace", side_effect=replace):
                     with ThreadPoolExecutor(max_workers=2) as pool:

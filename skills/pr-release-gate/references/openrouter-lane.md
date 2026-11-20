@@ -18,3 +18,7 @@ The `openrouter` lane is the one API-key lane routed for independent code review
 - `swarm_review.py` and `swarm_bench.py` read the environment only, on purpose: neither
   enforces `allowed_models` or the daily cap, so they must not reach the Keychain key.
 - Scope: repository code only; no client or claim data.
+- Authority: the same Keychain item also serves CARSI course research (reopened 20/11/2026, its
+  own $20/day cap). That rule's "every other OpenRouter use stays closed" does not close this
+  lane: Phill confirmed on 20/11/2026 that code reviews keep Kimi and DeepSeek, and the Mini
+  SHARED-KNOWLEDGE entry was corrected to say so.

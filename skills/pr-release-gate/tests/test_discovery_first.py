@@ -1,0 +1,307 @@
+"""Discovery-first review (founder, 20/11/2026).
+
+RA-8468 took 8+ serial review rounds because each round found the next instance of the same
+defect class. Now every lane sweeps in parallel in discover mode (discovery_sweep.py), the
+builder fixes the whole list, and ONE verdict round confirms. Three guards hold that shape:
+
+1. A discover report is never release evidence: pr_release_gate.load_review refuses it.
+2. A verdict round refuses to start without a discovery record for the merge-base, unless
+   --skip-discovery names a reason, which is written into the report.
+3. The sweep merges every lane's findings, tagged with the lane, grouped by class and by
+   same-file overlapping title, and records the sweep only when a lane produced a report.
+
+No network, no real codex: lanes are stubs and the sweep's launcher is replaced.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import discovery_sweep as sweep  # noqa: E402
+import independent_review as runner  # noqa: E402
+import pr_release_gate as gate  # noqa: E402
+
+from test_independent_review_reviewed_at import _pass_report  # noqa: E402
+
+KIMI, DEEPSEEK = "moonshotai/kimi-k3.1-pro", "deepseek/deepseek-v4.1-flash-1017"
+
+
+def _git_repo(root: Path) -> tuple[Path, str, str]:
+    repo = root / "repo"
+    repo.mkdir()
+
+    def run(*a):
+        return subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    run("init", "-q")
+    run("config", "user.email", "t@example.invalid")
+    run("config", "user.name", "t")
+    (repo / "one.py").write_text("x = 1\n")
+    run("add", "one.py")
+    run("commit", "-qm", "base")
+    base = run("rev-parse", "HEAD")
+    (repo / "one.py").write_text("x = 2\n")
+    run("commit", "-qam", "head")
+    return repo, base, run("rev-parse", "HEAD")
+
+
+class _RepoCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo, self.base, self.head = _git_repo(self.root)
+        self.state = self.root / "discovery-state"
+        env = patch.dict(os.environ, {"PR_GATE_DISCOVERY_DIR": str(self.state)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def good_review(self) -> dict:
+        report = _pass_report(base_sha=self.base, head_sha=self.head, reviewer_agent="codex",
+                              coverage={"reviewed": ["one.py"], "not_reviewed": []})
+        report["schema"] = gate.REVIEW_SCHEMA
+        return report
+
+
+class DiscoverReportIsNotReleaseEvidenceTests(_RepoCase):
+    def _load(self, **overrides):
+        report = self.good_review()
+        report.update(overrides)
+        path = self.root / "report.json"
+        path.write_text(json.dumps(report))
+        return gate.load_review(path, "claude", self.base, self.head, self.repo)
+
+    def test_control_a_report_without_mode_or_with_verdict_mode_is_accepted(self):
+        self.assertEqual(self._load()["verdict"], "PASS")
+        self.assertEqual(self._load(mode="verdict")["verdict"], "PASS")
+
+    def test_a_discover_report_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            self._load(mode="discover")
+        self.assertIn("never release evidence", str(caught.exception))
+
+    def test_an_unknown_mode_is_refused_too(self):
+        with self.assertRaises(ValueError) as caught:
+            self._load(mode="draft")
+        self.assertIn("not 'verdict'", str(caught.exception))
+
+
+class VerdictNeedsDiscoveryTests(_RepoCase):
+    def setUp(self):
+        super().setUp()
+        self.brief = self.root / "brief.md"
+        self.brief.write_text("Review this.\nFAILURE-PATH INVENTORY: not applicable - test fixture")
+        self.out = self.root / "out.json"
+        self.briefs: list[str] = []
+
+    def run_main(self, *extra) -> tuple[int, str]:
+        def lane(brief, workdir, out, base, head):
+            self.briefs.append(brief)
+            out.write_text(json.dumps(self.good_review()))
+            return True, "stub report"
+
+        argv = ["independent_review.py", "--brief", str(self.brief), "--repo", str(self.repo),
+                "--base", self.base, "--head", self.head, "--out", str(self.out), *extra]
+        buf = io.StringIO()
+        with patch.object(sys, "argv", argv), patch.object(runner, "SCOPE_PATHS", []), \
+                patch.object(runner, "LANES", [("stub", lane)]), \
+                contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                code = runner.main()
+            except SystemExit as exc:
+                code = exc.code
+        return code, buf.getvalue()
+
+    def report(self) -> dict:
+        return json.loads(self.out.read_text())
+
+    def test_verdict_without_a_record_refuses_and_names_the_sweep(self):
+        code, text = self.run_main()
+        self.assertEqual(code, 3)
+        self.assertEqual(self.briefs, [], "a lane ran with no discovery record")
+        self.assertIn("discovery_sweep.py", text)
+        self.assertFalse(self.out.exists())
+
+    def test_verdict_with_a_record_runs_and_is_release_evidence(self):
+        record = runner.write_discovery_record(self.repo, self.base, self.head,
+                                               {"lanes_with_report": ["codex"]})
+        code, text = self.run_main()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len(self.briefs), 1)
+        self.assertEqual(self.report()["mode"], "verdict")
+        self.assertEqual(self.report()["discovery"], {"record": str(record)})
+        gate.load_review(self.out, "claude", self.base, self.head, self.repo)  # accepted
+
+    def test_a_record_for_another_merge_base_does_not_count(self):
+        path = runner.write_discovery_record(self.repo, self.base, self.head,
+                                             {"lanes_with_report": ["codex"]})
+        rec = json.loads(path.read_text())
+        rec["merge_base"] = "f" * 40
+        path.unlink()
+        (self.state / f"{'f' * 40}__{path.name.split('__', 1)[1]}").write_text(json.dumps(rec))
+        code, _ = self.run_main()
+        self.assertEqual(code, 3)
+        self.assertEqual(self.briefs, [])
+
+    def test_a_record_with_no_lane_report_does_not_count(self):
+        runner.write_discovery_record(self.repo, self.base, self.head, {"lanes_with_report": []})
+        code, _ = self.run_main()
+        self.assertEqual(code, 3)
+        self.assertEqual(self.briefs, [])
+
+    def test_skip_discovery_runs_and_records_the_reason(self):
+        code, text = self.run_main("--skip-discovery", "hotfix: sweep lanes all at quota")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.report()["mode"], "verdict")
+        self.assertEqual(self.report()["discovery"], {"skipped": "hotfix: sweep lanes all at quota"})
+
+    def test_skip_discovery_needs_a_reason(self):
+        code, _ = self.run_main("--skip-discovery", "   ")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.briefs, [])
+
+    def test_discover_mode_needs_no_record_appends_the_brief_and_is_refused_as_evidence(self):
+        code, text = self.run_main("--mode", "discover")
+        self.assertEqual(code, 0, text)
+        self.assertIn("DISCOVERY MODE", self.briefs[0])
+        self.assertIn("Every input field", self.briefs[0])
+        self.assertEqual(self.report()["mode"], "discover")
+        # The same stub output that the verdict test accepts is refused once it came from a
+        # discover run: the runner's mark is what the receipt reads.
+        with self.assertRaises(ValueError) as caught:
+            gate.load_review(self.out, "claude", self.base, self.head, self.repo)
+        self.assertIn("never release evidence", str(caught.exception))
+
+
+def _finding(title, file, cls, severity="P1"):
+    return {"severity": severity, "title": title, "file": file, "line": 1,
+            "quoted_line": "x = 2", "reproduction": "r", "suggested_fix": "f", "class": cls}
+
+
+class SweepTests(_RepoCase):
+    LANES = [("codex", None), ("cursor", None), ("openrouter", None)]
+
+    def setUp(self):
+        super().setUp()
+        self.brief = self.root / "brief.md"
+        self.brief.write_text("FAILURE-PATH INVENTORY: not applicable - test fixture")
+        self.out_dir = self.root / "sweep"
+        self.launched: list[dict] = []
+        lanes = patch.object(runner, "LANES", self.LANES)
+        lanes.start()
+        self.addCleanup(lanes.stop)
+
+    def fake_launch(self, reports: dict, mark: str = "discover"):
+        """reports: job id -> (blocking, other) findings, or None for an unavailable lane."""
+        def launch(cmd, env, cwd, timeout, log):
+            arg = dict(zip(cmd, cmd[1:]))
+            lane = arg["--lane"]
+            job = lane if lane != "openrouter" else f"openrouter/{env['PR_GATE_OPENROUTER_MODEL']}"
+            self.launched.append({"job": job, "mode": arg["--mode"], "timeout": timeout,
+                                  "cwd_head": subprocess.run(
+                                      ["git", "-C", str(cwd), "rev-parse", "HEAD"],
+                                      capture_output=True, text=True).stdout.strip()})
+            log.write_text("")
+            found = reports.get(job)
+            if found is None:
+                log.write_text("codex not on PATH\n")
+                return 2, "codex not on PATH"
+            blocking, other = found
+            Path(arg["--out"]).write_text(json.dumps({
+                "schema": 1, "mode": mark, "base_sha": self.base, "head_sha": self.head,
+                "reviewer_agent": job, "verdict": "FAIL" if blocking else "PASS",
+                "blocking_findings": blocking, "other_findings": other}))
+            return 0, ""
+        return launch
+
+    def run_sweep(self, reports, mark="discover"):
+        argv = ["--brief", str(self.brief), "--base", self.base, "--head", self.head,
+                "--repo", str(self.repo), "--out-dir", str(self.out_dir), "--timeout", "7"]
+        buf = io.StringIO()
+        with patch.object(sweep, "_launch", self.fake_launch(reports, mark)), \
+                contextlib.redirect_stdout(buf):
+            code = sweep.main(argv)
+        return code, buf.getvalue()
+
+    def test_openrouter_runs_once_per_allowed_model(self):
+        jobs = {j["id"]: j for j in sweep.plan_jobs()}
+        self.assertEqual(sorted(jobs), sorted(["codex", "cursor", f"openrouter/{KIMI}",
+                                               f"openrouter/{DEEPSEEK}"]))
+        self.assertEqual(jobs[f"openrouter/{KIMI}"]["env"], {"PR_GATE_OPENROUTER_MODEL": KIMI})
+
+    def test_sweep_merges_tags_and_groups_and_records(self):
+        reports = {
+            "codex": ([_finding("Amount accepts NaN", "pay.py", "unvalidated-amount")], []),
+            f"openrouter/{KIMI}": ([_finding("NaN amount is accepted", "pay.py", "input-validation")],
+                                   [_finding("Error message leaks stack trace", "api.py", "info-leak", "P2")]),
+            f"openrouter/{DEEPSEEK}": ([_finding("Negative quantity accepted", "cart.py",
+                                                 "Unvalidated Amount")], []),
+            "cursor": None,  # unavailable: reported, not fatal
+        }
+        code, text = self.run_sweep(reports)
+        self.assertEqual(code, 0, text)
+        # every lane ran in discover mode, in a worktree at head, under the time limit
+        self.assertEqual(sorted(x["job"] for x in self.launched),
+                         sorted(j["id"] for j in sweep.plan_jobs()))
+        self.assertTrue(all(x["mode"] == "discover" and x["timeout"] == 7 and
+                            x["cwd_head"] == self.head for x in self.launched))
+        merged = json.loads((self.out_dir / sweep.FINDINGS_NAME).read_text())
+        self.assertEqual(merged["findings_total"], 4)
+        lanes_by_title = {f["title"]: f["lane"] for g in merged["groups"] for f in g["findings"]}
+        self.assertEqual(lanes_by_title["Amount accepts NaN"], "codex")
+        self.assertEqual(lanes_by_title["NaN amount is accepted"], f"openrouter/{KIMI}")
+        groups = sorted(sorted(f["title"] for f in g["findings"]) for g in merged["groups"])
+        self.assertEqual(groups, [
+            ["Amount accepts NaN", "NaN amount is accepted", "Negative quantity accepted"],
+            ["Error message leaks stack trace"]])
+        self.assertEqual(merged["by_class"]["unvalidated-amount"], 2)  # "Unvalidated Amount" normalised
+        unavailable = [r for r in merged["lanes"] if r["status"] == "unavailable"]
+        self.assertEqual([r["job"] for r in unavailable], ["cursor"])
+        self.assertIn("codex not on PATH", unavailable[0]["reason"])
+        self.assertIn("unavailable  cursor", text)
+        records = list(self.state.glob("*.json"))
+        self.assertEqual(len(records), 1)
+        rec = json.loads(records[0].read_text())
+        self.assertEqual(rec["merge_base"], self.base)
+        self.assertEqual(sorted(rec["lanes_with_report"]),
+                         sorted(["codex", f"openrouter/{KIMI}", f"openrouter/{DEEPSEEK}"]))
+        self.assertIsNotNone(runner.find_discovery_record(self.repo, self.base, self.head))
+        self.assertEqual(subprocess.run(["git", "-C", str(self.repo), "worktree", "list"],
+                                        capture_output=True, text=True).stdout.count("\n"), 1,
+                         "a lane worktree was left behind")
+
+    def test_zero_reports_exit_nonzero_and_write_no_record(self):
+        code, text = self.run_sweep({})
+        self.assertEqual(code, 2, text)
+        self.assertEqual(list(self.state.glob("*.json")) if self.state.exists() else [], [])
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+
+    def test_a_report_not_marked_discover_is_not_merged_or_recorded(self):
+        code, text = self.run_sweep({"codex": ([_finding("x", "a.py", "c")], [])}, mark="verdict")
+        self.assertEqual(code, 2, text)
+        merged = json.loads((self.out_dir / sweep.FINDINGS_NAME).read_text())
+        self.assertEqual(merged["findings_total"], 0)
+        self.assertEqual([p["job"] for p in merged["report_problems"]], ["codex"])
+
+    def test_leftover_reports_refuse_the_sweep(self):
+        self.out_dir.mkdir()
+        (self.out_dir / "codex.json").write_text("{}")
+        code, text = self.run_sweep({"codex": ([], [])})
+        self.assertEqual(code, 3)
+        self.assertEqual(self.launched, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

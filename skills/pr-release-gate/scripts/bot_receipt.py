@@ -485,7 +485,11 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         report = work / "reviewer-report.json"
         report.unlink(missing_ok=True)
         r = step("review", [sys.executable, str(REVIEW), "--brief", str(brief), "--base", base, "--head", head,
-                            "--out", str(report), "--repo", str(wt), "--lane", REVIEW_LANE], wt, 3600)
+                            "--out", str(report), "--repo", str(wt), "--lane", REVIEW_LANE,
+                            # A classify()-allowlisted pin-only bot bump has no defect classes
+                            # to sweep for; the skip is recorded in the report.
+                            "--skip-discovery", f"bot_receipt: allowlisted {kind} pin-only bump"],
+                     wt, 3600)
         if r.returncode or not report.is_file():
             return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"
         verdict = json.loads(report.read_text())

@@ -6,11 +6,11 @@
 background step sat on a fingerprint prompt nobody saw until the 1800 s job timeout,
 and the receipt was refused for a step GitHub passes in a second.
 
-A runner is disposable; this machine is shared, so the mirror must never run a step's
-sudo. base_env puts a refusing `sudo` first on every step's PATH: it exits 1 straight
-away with a reason, and the workflow's own `|| true` decides, as on a runner without
-sudo rights. These controls check where `sudo` resolves BEFORE running anything, so on
-code without the refusal they fail without ever invoking the real sudo.
+The refusal is applied where a step process starts, after every writer of PATH, so a
+workflow, job or step `env:`, GITHUB_ENV or GITHUB_PATH cannot put the machine's sudo
+back in front (review of 2d77cf27). Every control first asks a step where `sudo`
+resolves with `command -v`, which never runs it, so on code without the refusal these
+tests fail without invoking the real sudo.
 """
 import os
 import shutil
@@ -24,52 +24,83 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
+REAL_SUDO = shutil.which("sudo", path=os.environ.get("PATH", "/usr/bin:/bin"))
+
 
 @unittest.skipIf(os.name != "posix", "the refusal is a POSIX shell script on a bash PATH")
 class SudoRefusedTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="ci-mirror-sudo-"))
+        self.root = Path(tempfile.mkdtemp(prefix="ci-mirror-sudo-test "))
         self.addCleanup(shutil.rmtree, self.root, True)
         self.ctx = mirror.Ctx(self.root, "b", "h", "br", "main")
         self.files = {k: self.root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
         for f in self.files.values():
             f.write_text("")
         self.env = mirror.base_env(self.root, self.ctx, self.files)
+        self.out = self.root / "resolved"
 
-    def _step_sudo(self) -> str:
-        found = shutil.which("sudo", path=self.env["PATH"])
-        self.assertIsNotNone(found, "no sudo at all on the step PATH")
-        real = shutil.which("sudo", path=os.environ.get("PATH", "/usr/bin:/bin"))
-        # Checked before anything runs: on code without the refusal this is the
-        # system sudo, and running it is exactly the hang being guarded against.
-        self.assertNotEqual(os.path.realpath(found), os.path.realpath(real) if real else None,
-                            "a step's `sudo` resolves to the machine's real sudo")
-        return found
+    def _step(self, run, env=None, step_env=None):
+        step = {"run": run}
+        if step_env:
+            step["env"] = step_env
+        return mirror.run_step(step, {}, {}, self.root, self.ctx,
+                               self.env if env is None else env, self.files, 60)
 
-    def test_step_sudo_is_the_refusal_not_the_machine_sudo(self):
-        self._step_sudo()
+    def _resolves_to_refusal(self, env=None, step_env=None):
+        """Where a step's `sudo` resolves, asked without running it."""
+        status, detail = self._step(f'command -v sudo > "{self.out}" || true', env, step_env)
+        self.assertEqual(status, "PASS", detail)
+        found = self.out.read_text().strip()
+        self.assertTrue(found, "no sudo on the step PATH at all")
+        if REAL_SUDO:
+            self.assertNotEqual(os.path.realpath(found), os.path.realpath(REAL_SUDO),
+                                "a step's `sudo` resolves to the machine's real sudo")
+        self.assertIn("ci-mirror-sudo-", found)
+
+    def test_default_step_path_finds_the_refusal(self):
+        self._resolves_to_refusal()
+
+    def test_step_env_path_cannot_put_the_real_sudo_first(self):
+        # the reviewer's reproduction: step `env: PATH: /usr/bin:/bin`
+        self._resolves_to_refusal(step_env={"PATH": "/usr/bin:/bin"})
+
+    def test_job_env_path_cannot_put_the_real_sudo_first(self):
+        self._resolves_to_refusal(env={**self.env, "PATH": "/usr/bin:/bin"})
+
+    def test_github_path_cannot_put_the_real_sudo_first(self):
+        status, detail = self._step('echo /usr/bin >> "$GITHUB_PATH"')
+        self.assertEqual(status, "PASS", detail)
+        self._resolves_to_refusal()
+
+    def test_github_env_path_cannot_put_the_real_sudo_first(self):
+        status, detail = self._step('echo "PATH=/usr/bin:/bin" >> "$GITHUB_ENV"')
+        self.assertEqual(status, "PASS", detail)
+        self._resolves_to_refusal()
 
     def test_housekeeping_sudo_with_or_true_passes_fast_and_removes_nothing(self):
-        self._step_sudo()
+        self._resolves_to_refusal()
         target = self.root / "microsoft-prod.list"
         target.write_text("keep me")
         start = time.time()
-        status, detail = mirror.run_step(
-            {"run": f'sudo rm -f "{target}" \\\n  "{self.root}/azure-cli.list" || true'},
-            {}, {}, self.root, self.ctx, self.env, self.files, 60)
+        status, detail = self._step(
+            f'sudo rm -f "{target}" \\\n  "{self.root}/azure-cli.list" || true')
         self.assertEqual(status, "PASS", detail)
         self.assertLess(time.time() - start, 20)
         self.assertTrue(target.exists(), "the refused sudo still removed the file")
 
     def test_bare_sudo_fails_fast_and_says_why(self):
-        self._step_sudo()
+        self._resolves_to_refusal()
         start = time.time()
-        status, detail = mirror.run_step({"run": "sudo true"}, {}, {}, self.root, self.ctx,
-                                         self.env, self.files, 60)
+        status, detail = self._step("sudo true")
         self.assertEqual(status, "FAIL")
         self.assertLess(time.time() - start, 20)
-        self.assertIn("sudo", detail)
+        self.assertIn("sudo refused", detail)
         self.assertNotIn("timed out", detail)
+
+    def test_the_callers_env_is_not_changed(self):
+        before = dict(self.env)
+        self._resolves_to_refusal()
+        self.assertEqual(self.env.get("PATH"), before.get("PATH"))
 
 
 if __name__ == "__main__":

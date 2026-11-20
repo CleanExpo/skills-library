@@ -1790,17 +1790,34 @@ def timeout_shim() -> Path | None:
 # instead: exit 1 with a reason, and the workflow's own `|| true` decides, as on a
 # runner without sudo rights. Never forward to the real sudo, not even `sudo -n`:
 # passwordless sudo here would let a workflow step change this machine.
+#
+# Applied in spawn_contained, the one place a step process starts, AFTER every writer
+# of PATH (workflow, job and step `env:`, GITHUB_ENV, GITHUB_PATH, runtime and venv
+# setup), so none of them can put the machine's sudo back in front (review of 2d77cf27:
+# a step `env: PATH: /usr/bin:/bin` did). Hard boundary, not covered: a step script
+# that resets PATH itself or names /usr/bin/sudo outright. With Touch ID that can only
+# wait for a finger, never run privileged unattended; the job timeout still ends it.
 SUDO_REFUSAL = """#!/bin/sh
 echo "ci-mirror: sudo refused; steps run on a shared machine, not a disposable runner: sudo $*" >&2
 exit 1
 """
+_sudo_dir: Path | None = None
 
 
 def sudo_refusal_dir() -> Path:
-    d = Path(scratch_dir("ci-mirror-sudo-"))
-    (d / "sudo").write_text(SUDO_REFUSAL)
-    (d / "sudo").chmod(0o755)
-    return d
+    """One refusal folder per mirror process, made again if a cleanup removed it."""
+    global _sudo_dir
+    if _sudo_dir is None or not (_sudo_dir / "sudo").is_file():
+        d = Path(scratch_dir("ci-mirror-sudo-"))
+        (d / "sudo").write_text(SUDO_REFUSAL)
+        (d / "sudo").chmod(0o755)
+        _sudo_dir = d
+    return _sudo_dir
+
+
+def with_sudo_refused(env: dict) -> dict:
+    """A copy of a step's final env whose PATH finds the refusal before any real sudo."""
+    return {**env, "PATH": f"{sudo_refusal_dir()}{os.pathsep}{env.get('PATH', '')}"}
 
 
 def playwright_browsers(environ: dict, home: Path, platform: str) -> str | None:
@@ -2106,9 +2123,6 @@ def base_env(root: Path, ctx: Ctx, files: dict[str, Path]) -> dict:
         # Windows (the mirror had already crashed in `which`); reaching it with ":" would
         # have fused the shim dir and the first real PATH entry into one unusable element.
         path = f"{shim}{os.pathsep}{path}"
-    # Ahead of every system directory, so the machine's sudo is never reached. The job
-    # venv still comes first (it holds the job's python, never a sudo).
-    path = f"{sudo_refusal_dir()}{os.pathsep}{path}"
     venv = venv_bindir(root)
     if venv.is_dir():
         path = f"{venv}{os.pathsep}{path}"
@@ -2642,6 +2656,7 @@ def spawn_contained(cmd, cwd, env, step_groups: list[int]):
         signal.signal(signal.SIGQUIT, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
+    env = with_sudo_refused(env)  # last, after every PATH writer (see SUDO_REFUSAL)
     try:
         child = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

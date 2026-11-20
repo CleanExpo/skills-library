@@ -365,6 +365,21 @@ def _token_like(seg: str) -> bool:
 #     each read as random, and the gate refused grep and python3 on every ledger,
 #     20/11/2026 (UNI-3477). Confirmed public by the address itself, a gov.au site.
 #
+#   UNI-3499 (20/11/2026). The other government sites CARSI cites, spelled exactly as
+#   its Hard Floor Care lesson source lists write them (data/courses/hard-floor-care/
+#   v1-draft/courses-catalog.json at 4ba3109d, citation count in brackets). Each answered
+#   https on 20/11/2026 (police.govt.nz with a 403 bot check). Each is a gov.au or govt.nz
+#   site, so confirmed public by the address itself:
+#     www.worksafe.govt.nz         WorkSafe New Zealand, the NZ WHS regulator (4)
+#     www.legislation.govt.nz      NZ Parliamentary Counsel Office legislation (3)
+#     www.epa.nsw.gov.au           NSW Environment Protection Authority (3)
+#     www.asbestos.nsw.gov.au      NSW Government asbestos information (1)
+#     www.poisonsinfo.nsw.gov.au   NSW Poisons Information Centre (1)
+#     www.ird.govt.nz              NZ Inland Revenue (1)
+#     www.police.govt.nz           New Zealand Police (1)
+#   Left out on purpose: classic.austlii.edu.au, poisons.co.nz, www.resene.com,
+#   www.tnstone.com.au and res.cloudinary.com are cited but are not government sites.
+#
 # Given up, stated so nobody has to discover it: a secret placed in the PATH of a URL on
 # a listed host is no longer refused by this function. Every other host is judged
 # exactly as before.
@@ -378,6 +393,13 @@ def _token_like(seg: str) -> bool:
 # webhook through, not the path limit above.
 PUBLIC_DOCUMENT_HOSTS = frozenset({
     "www.safeworkaustralia.gov.au",
+    "www.worksafe.govt.nz",
+    "www.legislation.govt.nz",
+    "www.epa.nsw.gov.au",
+    "www.asbestos.nsw.gov.au",
+    "www.poisonsinfo.nsw.gov.au",
+    "www.ird.govt.nz",
+    "www.police.govt.nz",
 })
 
 

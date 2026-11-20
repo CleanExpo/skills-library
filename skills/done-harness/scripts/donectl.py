@@ -539,34 +539,65 @@ def integrity(cwd=None):
 
 
 # ---------------------------------------------------------------------- preflight
-# READ-ONLY COMMANDS: AN ALLOW-LIST OF SHAPES, NOT A PREFIX PLUS A DENY-LIST.
+# READ-ONLY COMMANDS: GRAMMAR-NEUTRAL WORDS, THEN AN ALLOW-LIST OF OPTIONS PER TOOL.
 #
-# The old rule was "starts with a known prefix, and contains nothing on the deny-list".
-# It leaked four times, each patched alone: `find . -delete` and `git branch -D` (deny-
-# list grew), `python-evil` (P0 at f49594d4), and `git remote set-url` (UNI-2667 review
-# round 1, codex, 7dcf57f6), which rewrote the origin owner so estate scope read the new
-# owner and allowed product edits. A prefix grants every argument that follows it, so
-# the deny-list had to name every way each tool can write; it never could.
+# Kind K1 in UNI-2667 (see the evidence kind table): this classifier let a mutating
+# command through seven times. A prefix plus a deny-list leaked four times (`find
+# -delete`, `git branch -D`, `python-evil`, `git remote set-url`). An argv shape table
+# behind a bash-grammar quote scan leaked twice more in review round 2 (codex,
+# 07982dec): PowerShell reads a backslash as text, so `git status \| Out-File x` ran a
+# pipe that the bash scan called escaped; and tools kept "any argument" rules, so
+# options that run programs (`git diff --textconv`) were allowed by default.
 #
-# Now: no shell operator outside quotes at all, then argv[0] must be listed below and
-# EVERY argument must fit that tool's rule. An argument nobody listed is denied. The
-# failure direction is "blocked read", never "silent write".
+# The two shells this gate serves disagree about quoting, escapes, commas, `@`, `%` and
+# globs. So a read-only command may use NONE of them: each whitespace-separated word
+# must match _PLAIN_WORD, which bash and PowerShell both read as one literal argument.
+# argv[0] must be a bare tool name. Every OPTION must be on that tool's allow-list; a
+# tool listed with no option list takes any option only because it has none that writes
+# or runs a program. Anything not listed is denied. Blocked reads still have the
+# Read/Grep/Glob tools, which this gate never stops.
+#
+# Named limit K4: git runs programs named in git config (textconv is on by default for
+# `git diff` and `git log`), and a bare name resolves through PATH. With the gate closed
+# no agent route here can write git config or a PATH directory; see the kind table.
+_PLAIN_WORD = re.compile(r"^[A-Za-z0-9._/:=+~^-]+$")
 
-# Tools that cannot write or run a program through any argument; only the shell can
-# make them write, and shell operators are refused before this table is consulted.
+# Tools with no option that writes a file or runs a program: any option, any operand.
 _RO_ANY_ARGS = frozenset(("ls", "dir", "cat", "head", "tail", "wc", "grep", "stat",
                           "echo", "pwd", "which", "type", "printf", "cut"))
 # Exact commands, no further arguments.
 _RO_EXACT = frozenset((("node", "--version"), ("python", "--version"),
-                       ("claude", "--version"), ("claude", "doctor")))
-# find: every action primary that writes a file, deletes, or runs a program.
-_FIND_ACTIONS = ("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0",
-                 "-fprintf", "-fls")
-# sed -n with one print script: "5p", "1,20p", "$p". Anything else (w, W, e, s///w,
-# -i) can write or execute.
-_SED_PRINT = re.compile(r"^(\d+|\$)?(,(\d+|\$))?p$")
-_GIT_ANY_ARGS = frozenset(("status", "rev-parse", "ls-files", "cat-file"))
-_GIT_LOGLIKE = frozenset(("log", "diff", "show"))          # minus the writing options
+                       ("claude", "--version"), ("claude", "doctor"), ("npm", "ls")))
+_FIND_OPTS = frozenset(("-name", "-iname", "-path", "-ipath", "-type", "-maxdepth",
+                        "-mindepth", "-size", "-mtime", "-newer", "-print", "-not",
+                        "-o", "-a", "-L", "-H", "-P"))
+
+# git: each subcommand's options, exact or by prefix (the part before a value).
+_GIT_LOG_OPTS = {"--oneline", "--stat", "--shortstat", "--numstat", "--name-only",
+                 "--name-status", "--graph", "--decorate", "--all", "--no-merges",
+                 "--merges", "--first-parent", "--reverse", "-p", "--patch", "--no-patch",
+                 "-n", "--no-color", "--abbrev-commit", "--no-decorate"}
+_GIT_LOG_PREFIX = ("--max-count=", "--format=", "--pretty=", "--since=", "--until=",
+                   "--author=", "--date=", "--decorate=", "--color=never")
+_GIT_DIFF_OPTS = {"--stat", "--shortstat", "--numstat", "--name-only", "--name-status",
+                  "--cached", "--staged", "--check", "-p", "--patch", "--no-color", "-w",
+                  "--ignore-all-space", "--no-ext-diff", "--no-textconv", "--summary"}
+_GIT_DIFF_PREFIX = ("--unified=", "--diff-filter=", "--stat=", "--color=never", "-U")
+_GIT_OPTS = {
+    "status": ({"-s", "--short", "-b", "--branch", "-sb", "--porcelain", "--porcelain=v1",
+                "--porcelain=v2", "-uno", "-unormal", "-uall", "--ignored", "-v",
+                "--untracked-files=no", "--untracked-files=normal",
+                "--untracked-files=all"}, ()),
+    "log": (_GIT_LOG_OPTS | _GIT_DIFF_OPTS, _GIT_LOG_PREFIX + _GIT_DIFF_PREFIX),
+    "show": (_GIT_LOG_OPTS | _GIT_DIFF_OPTS, _GIT_LOG_PREFIX + _GIT_DIFF_PREFIX),
+    "diff": (_GIT_DIFF_OPTS, _GIT_DIFF_PREFIX),
+    "rev-parse": ({"--abbrev-ref", "--short", "--show-toplevel", "--git-dir",
+                   "--git-common-dir", "--is-inside-work-tree", "--verify",
+                   "--symbolic-full-name", "--show-prefix", "-q", "--quiet"},
+                  ("--short=",)),
+    "ls-files": ({"-m", "-o", "-d", "-s", "-c", "--modified", "--others", "--deleted",
+                  "--cached", "--stage", "--exclude-standard", "--full-name"}, ()),
+}
 _GIT_BRANCH_FLAGS = frozenset(("-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose",
                                "--show-current", "--list", "-l", "--no-color"))
 _GIT_BRANCH_VALUE_FLAGS = ("--format=", "--sort=", "--contains=", "--no-contains=",
@@ -575,16 +606,29 @@ _GIT_CONFIG_SCOPE = frozenset(("--local", "--global", "--system", "--show-origin
                                "--show-scope", "--null", "-z"))
 
 
+def _opts_allowed(args, exact, prefixes, digits_ok=False):
+    """Every argument starting with '-' is a listed option; operands are free. After
+    `--` everything is an operand (a path), which git and find both honour."""
+    for a in args:
+        if a == "--":
+            return True
+        if not a.startswith("-"):
+            continue
+        if a in exact or (prefixes and a.startswith(prefixes)):
+            continue
+        if digits_ok and a[1:].isdigit():
+            continue                       # `git log -5`
+        return False
+    return True
+
+
 def _git_args_read_only(args):
     if not args:
         return False
     sub, rest = args[0], args[1:]
-    if sub in _GIT_ANY_ARGS:
-        return True
-    if sub in _GIT_LOGLIKE:
-        return not any(a.startswith(("--output", "--ext-diff")) for a in rest)
-    if sub == "ls-remote":
-        return not any(a.startswith(("--upload-pack", "-u")) for a in rest)
+    if sub in _GIT_OPTS:
+        exact, prefixes = _GIT_OPTS[sub]
+        return _opts_allowed(rest, exact, prefixes, digits_ok=sub in ("log", "show"))
     if sub == "branch":
         listing = "--list" in rest or "-l" in rest
         for a in rest:
@@ -596,8 +640,7 @@ def _git_args_read_only(args):
         return True
     if sub == "remote":
         return (rest in ([], ["-v"], ["--verbose"])
-                or (len(rest) == 2 and rest[0] in ("get-url", "show"))
-                or (len(rest) == 3 and rest[:2] in (["get-url", "--all"], ["show", "-n"])))
+                or (len(rest) == 2 and rest[0] == "get-url"))
     if sub == "config":
         i = 0
         while i < len(rest) and rest[i] in _GIT_CONFIG_SCOPE:
@@ -609,7 +652,10 @@ def _git_args_read_only(args):
 
 
 def _argv_read_only(argv):
-    tool = os.path.basename(argv[0]).lower()
+    tool = argv[0]
+    if "/" in tool or tool.startswith("."):
+        return False                       # a path, not a tool name
+    tool = tool.lower()
     if tool.endswith(".exe"):
         tool = tool[:-4]
     args = argv[1:]
@@ -620,16 +666,7 @@ def _argv_read_only(argv):
     if tool == "git":
         return _git_args_read_only(args)
     if tool == "find":
-        return not any(a.lower() in _FIND_ACTIONS for a in args)
-    if tool == "rg":
-        return not any(a.startswith("--pre") for a in args)
-    if tool == "file":
-        return not any(a in ("-C", "--compile") for a in args)
-    if tool == "sed":
-        return (len(args) >= 2 and args[0] == "-n" and bool(_SED_PRINT.match(args[1]))
-                and not any(a.startswith("-") for a in args[2:]))
-    if tool == "npm":
-        return args[:1] == ["ls"]
+        return _opts_allowed(args, _FIND_OPTS, ())
     return False
 
 
@@ -651,26 +688,18 @@ DESTRUCTIVE_SUBSTRINGS = (
 def command_is_readonly(cmd: str) -> bool:
     """Conservative allowlist. Unknown means mutation-capable, which means denied.
 
-    One command only: any shell operator outside single quotes (pipe, redirect, `;`,
-    `&`, subshell, `$`, backtick, newline) is refused before the table is read, because
-    it is how a listed tool is made to write or a second command is started. Glob `*`
-    and `?` stay allowed: they only expand to file names. Then the argv must fit the
-    shape table above, argument by argument.
+    Every word must be a plain word (see _PLAIN_WORD): no quote, escape, operator, glob,
+    comma or `@`, so bash and PowerShell split it into the same argv. Then argv[0] must
+    be a bare listed tool and every option must be on that tool's allow-list.
     """
-    c = (cmd or "").strip()
-    if not c:
-        return False
-    if _unquoted_specials(c) - {"*", "?"}:
-        return False
-    low = " ".join(c.split()).lower()
+    argv = (cmd or "").split()
+    if not argv or not all(_PLAIN_WORD.match(w) for w in argv):
+        return False                        # quotes, escapes, operators: not plain words
+    low = " ".join(argv).lower()
     for bad in DESTRUCTIVE_SUBSTRINGS:      # defence in depth only; can never allow
         if bad in low:
             return False
-    try:
-        argv = shlex.split(c)
-    except ValueError:
-        return False                        # unbalanced quotes: unparseable
-    return bool(argv) and _argv_read_only(argv)
+    return _argv_read_only(argv)
 
 
 SHELL_SPECIALS = set(";&|<>`$()*?[]{}!\n\r")

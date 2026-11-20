@@ -253,13 +253,27 @@ class FailClosedDoneGate(unittest.TestCase):
         ("Bash", "file -C -m x"),
         ("PowerShell", "git status | Out-File x"),
         ("PowerShell", "ls (Remove-Item a.txt)"),
+        # Review round 2 (codex, 07982dec): bash quoting rules applied to PowerShell, and
+        # git options that run programs named in git config.
+        ("PowerShell", "git status \\| Out-File x"),
+        ("Bash", "git diff --textconv"),
+        ("Bash", "git cat-file --filters HEAD:a.txt"),
+        # Same kind, other grammar differences between the two shells.
+        ("PowerShell", "git log x,--output=y"),
+        ("PowerShell", "git log @a"),
+        ("PowerShell", "git log --% --output=y"),
+        ("Bash", "git log *"),
+        ("Bash", "git log 'x' --output=y"),
+        ("Bash", "C:/tmp/git status"),
+        ("Bash", "./ls"),
     )
     STILL_READ_ONLY = (
         "git status --porcelain", "git log --oneline -5", "git diff HEAD~1",
         "git show HEAD", "git remote -v", "git remote get-url origin", "git branch",
         "git branch -a", "git branch --show-current", "git config --get remote.origin.url",
         "git rev-parse HEAD", "ls", "ls -la", "cat a.txt", "grep -n a a.txt",
-        "sed -n 1,5p a.txt", "find . -name '*.py'", "wc -l a.txt", "pwd",
+        "find . -name x.py", "wc -l a.txt", "pwd", "git log --stat -n 3",
+        "git diff --cached --name-only", "git status -sb", "head -5 a.txt",
     )
 
     def test_mutating_commands_are_not_read_only(self):

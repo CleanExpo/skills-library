@@ -186,6 +186,13 @@ for label, cmd in {
         "written then run by busybox": f"sed {SUB} > {RUN} && busybox sh {RUN}",
         "written, run on the next line": f"sed {SUB} > {RUN}\nash {RUN}",
         "through a launcher into sh": f"sudo sed {SUB} | sh",
+        # the one-line rule on its own: _segments reads the newline as a space, so the
+        # eval on line 2 would fold into the sed segment and its s///-shaped argument,
+        # which eval runs as `s/x/` then the credential command, would be blanked
+        # every sed in the pipeline is checked, not only the one whose text is blanked
+        "piped to a second sed that executes": f"sed {SUB} | sed e",
+        "then eval of an s///-shaped string on the next line":
+            f"sed 's/a/b/' {NOTE}\neval 's/x/;gh auth token;/'",
 }.items():
     row("holds", True, f"2 sed {label}", cmd)
 row("clears", False, "2 sed piped to two filters",
@@ -246,6 +253,8 @@ for label, cmd in {
     row("holds", True, f"2b write-then-run in one command ({label})",
         f"cat > {SCRIPT_OUT} <<'EOF'\ngh auth token\nEOF\n{cmd}")
 row("holds", True, "2b heredoc piped to busybox sh", f"cat <<'EOF' | busybox sh\n{BODY}EOF")
+row("holds", True, "2b heredoc piped to sed e, which executes each line",
+    f"cat <<'EOF' | sed e\n{BODY}EOF")
 row("holds", True, "2b heredoc piped through cat $(sh), which reads the pipe",
     f"cat <<'EOF' | cat $(sh)\n{BODY}EOF")
 row("holds", True, "2b heredoc piped to sort --compress-program",

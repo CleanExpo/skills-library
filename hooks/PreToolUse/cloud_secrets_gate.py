@@ -1483,13 +1483,11 @@ def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
 # exemption below asks the same helpers):
 #   * one line, and no word that expands as the shell reads it ($, backtick, parentheses:
 #     `cat $(sh)` reads the pipe as its stdin and runs it);
-#   * every segment is either a sed whose every option is on _SED_FLAGS and whose every
-#     script is an s/// chain (no -f, no --expression, no `-e e`), or a program on
-#     _DATA_ONLY given short options only (long options are where `sort
-#     --compress-program` and `rg --pre` live);
-#   * input redirections only, to a target that expands nothing; and every segment's
-#     output stays on the screen (_output_stays_on_screen: no output redirect, a pipe
-#     only into stdout-only filters), so sed never writes the text to a file.
+#   * every segment passes _output_stays_on_screen, the one owner: a sed whose every
+#     option is on _SED_FLAGS and whose every script is an s/// chain (no -f, no
+#     --expression, no `-e e`, no -i), a filter on _SCREEN_ONLY, or tee with no file;
+#     input redirections only, to a target that expands nothing; so the text is never
+#     run and never written to a file.
 # Anything else, including a launcher or a path as the program, keeps the old judgement.
 _SED = {"sed", "gsed"}
 _SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
@@ -1506,9 +1504,13 @@ _SED_SUB = re.compile(
 # screen (_output_stays_on_screen, the one owner) is data. `w`/`W` were never on the
 # allow-list: _SED_SUB's flags are [gpiIM0-9] and a `w` command is not an s/// chain.
 _SED_FLAGS = re.compile(r"-[nErsuz]+")
-# Programs that copy, count or filter text and run none of it, given short options only.
-_DATA_ONLY = frozenset({"cat", "tee", "grep", "egrep", "fgrep", "head", "tail", "wc",
-                        "sort", "uniq", "cut", "tr", "nl"})
+# THE ONE SET of programs either exemption may run beside its text: filters that write
+# only to stdout and run none of it. Not sort (-o FILE, --compress-program) or uniq (its
+# second operand is an output file); tee only with no file (_output_stays_on_screen).
+# An ALLOW-LIST: a program not named here may run or write what it reads.
+_SCREEN_ONLY = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut",
+                          "tr", "nl"})
+_OUTPUT_OPS = frozenset({">", ">>", ">|", "&>", "&>>", "<>", ">&"})
 _REDIRECTS = frozenset({">", ">>", "<", ">&", "<&", ">|", "&>", "&>>", "<>"})
 _EXPANDING = frozenset("$`()")
 
@@ -1557,11 +1559,22 @@ def _program(seg: list[str]) -> str:
     return _word(seg[0])
 
 
-def _data_only_segment(seg: list[str], extra_ops: frozenset = frozenset()) -> bool:
-    if _program(seg) not in _DATA_ONLY:
+def _output_stays_on_screen(seg: list[str], extra_ops: frozenset = frozenset()) -> bool:
+    """THE ONE OWNER for both exemptions: this segment runs nothing and cannot write
+    what it reads to a file. No word expands; no output redirect (2>&1 included, an
+    over-block); and the program is on _SCREEN_ONLY, is tee with no file, or is a sed
+    _inert_sed_segment accepts (no -i, no w, every script an s/// chain)."""
+    if any(t in _OUTPUT_OPS for t in seg):
         return False
     words = _words_without_redirects(seg[1:], extra_ops)
-    return words is not None and not any(w.startswith("--") and w != "--" for w in words)
+    if words is None:
+        return False
+    program = _program(seg)
+    if program in _SCREEN_ONLY:
+        return True
+    if program in _SED:
+        return _inert_sed_segment(seg)
+    return program == "tee" and all(w.startswith("-") and w != "-" for w in words)
 
 
 def _inert_sed_segment(seg: list[str]) -> bool:
@@ -1601,9 +1614,7 @@ def _inert_pipeline(command: str, segments: list[list[str]]) -> bool:
     `busybox sh f` on the next line would be one segment."""
     if "\n" in command or "\r" in command:
         return False
-    return bool(segments) and all(
-        (_inert_sed_segment(seg) or _data_only_segment(seg)) and _output_stays_on_screen(seg)
-        for seg in segments)
+    return bool(segments) and all(_output_stays_on_screen(seg) for seg in segments)
 
 
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
@@ -1852,26 +1863,6 @@ _QUOTED_HEREDOC_HINT = re.compile(r"<<-?\s*['\"]")
 _HEREDOC_OWNER: list = []
 _HEREDOC_OPS = frozenset({"<<"})  # `<<<` is a here-string: its next LINE is a command
 _HEREDOC_DATA = frozenset({"cat", "tee"})
-# Filters that write only to stdout. Not tee with a file, sort (-o FILE) or uniq (its
-# second operand is an output file). An ALLOW-LIST: a program not named here may write.
-_SCREEN_ONLY = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut",
-                          "tr", "nl"})
-_OUTPUT_OPS = frozenset({">", ">>", ">|", "&>", "&>>", "<>", ">&"})
-
-
-def _output_stays_on_screen(seg: list[str]) -> bool:
-    """Nothing in this segment can write what it reads to a file: no output redirect
-    (2>&1 included, an over-block), and a stdout-only filter, or tee with no file."""
-    if any(t in _OUTPUT_OPS for t in seg):
-        return False
-    program = _program(seg)
-    if program in _SCREEN_ONLY:
-        return True
-    if program in _SED:
-        return _inert_sed_segment(seg)  # no -i, no w: writes only to stdout
-    words = _words_without_redirects(seg[1:], _HEREDOC_OPS)
-    return (program == "tee" and words is not None
-            and all(w.startswith("-") and w != "-" for w in words))
 
 
 def _heredoc_owner():
@@ -1918,7 +1909,7 @@ def _data_heredocs_blanked(command: str) -> str:
     # `busybox sh f`, `ash f`, `pwsh -File f`, `make` and `awk -f f` after the
     # terminator each ran the body that had been blanked; split_heredocs also blanks for
     # mail, patch, git and the rest of its DATA_CONSUMERS. Now every segment on every
-    # line must be a text filter the sed exemption also accepts (_data_only_segment, the
+    # line must be a text filter the sed exemption also accepts (_output_stays_on_screen, the
     # one owner), and the segment that owns a heredoc must be cat or tee. Line by line:
     # _segments reads a newline as a space. A line that cannot be tokenised is unknown,
     # and unknown keeps the body.
@@ -1934,7 +1925,7 @@ def _data_heredocs_blanked(command: str) -> str:
         if not parsed:
             return command
         for seg in parsed:
-            if not _data_only_segment(seg, _HEREDOC_OPS) or not _output_stays_on_screen(seg):
+            if not _output_stays_on_screen(seg, _HEREDOC_OPS):
                 return command
             if "<<" in seg and _program(seg) not in _HEREDOC_DATA:
                 return command

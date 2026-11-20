@@ -32,6 +32,10 @@ class SudoRefusedTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="ci-mirror-sudo-test "))
         self.addCleanup(shutil.rmtree, self.root, True)
+        # Step logs go under this test's folder, never the user's real state folder.
+        self.state = self.root / "state"
+        self.addCleanup(setattr, mirror, "STATE", mirror.STATE)
+        mirror.STATE = self.state
         self.ctx = mirror.Ctx(self.root, "b", "h", "br", "main")
         self.files = {k: self.root / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
         for f in self.files.values():
@@ -101,6 +105,52 @@ class SudoRefusedTests(unittest.TestCase):
         before = dict(self.env)
         self._resolves_to_refusal()
         self.assertEqual(self.env.get("PATH"), before.get("PATH"))
+
+    def test_refusal_never_echoes_the_arguments(self):
+        # a secret expanded into a sudo argument must not reach the detail or the log
+        self._resolves_to_refusal()
+        canary = "FAKE_CANARY_8264"
+        status, detail = self._step(f"sudo env TOKEN={canary} true")
+        self.assertEqual(status, "FAIL")
+        self.assertIn("sudo refused", detail)
+        self.assertNotIn(canary, detail)
+        logs = [p for p in self.state.rglob("*") if p.is_file()]
+        self.assertTrue(logs, "no step log was written, so the log was not checked")
+        for log in logs:
+            self.assertNotIn(canary, log.read_text(errors="replace"), str(log))
+
+    def test_a_failed_refusal_write_leaves_signals_unblocked(self):
+        import signal
+        from unittest import mock
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+        with mock.patch.object(mirror, "sudo_refusal_dir", side_effect=PermissionError("ro")):
+            with self.assertRaises(PermissionError):
+                mirror.spawn_contained(["true"], self.root, dict(self.env), [])
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, []), before)
+
+    def test_the_refusal_is_made_again_after_a_cleanup_removes_it(self):
+        first = mirror.sudo_refusal_dir()
+        shutil.rmtree(first)
+        self._resolves_to_refusal()
+        self.assertNotEqual(Path(self.out.read_text().strip()).parent, first)
+
+    def test_a_refusal_replaced_by_a_link_is_not_trusted(self):
+        first = mirror.sudo_refusal_dir()
+        (first / "sudo").unlink()
+        (first / "sudo").symlink_to(REAL_SUDO or "/bin/sh")
+        self._resolves_to_refusal()
+        self.assertNotEqual(Path(self.out.read_text().strip()).parent, first)
+
+    def test_a_refusal_rewritten_to_wait_is_not_trusted(self):
+        # a sleeping script in its place would bring the 1800 s hang back
+        first = mirror.sudo_refusal_dir()
+        (first / "sudo").write_text("#!/bin/sh\nsleep 600\n")
+        start = time.time()
+        status, _ = self._step("sudo true || true")
+        self.assertEqual(status, "PASS")
+        self.assertLess(time.time() - start, 20)
+        self._resolves_to_refusal()
+        self.assertNotEqual(Path(self.out.read_text().strip()).parent, first)
 
 
 if __name__ == "__main__":

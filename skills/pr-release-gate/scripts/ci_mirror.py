@@ -1794,20 +1794,34 @@ def timeout_shim() -> Path | None:
 # Applied in spawn_contained, the one place a step process starts, AFTER every writer
 # of PATH (workflow, job and step `env:`, GITHUB_ENV, GITHUB_PATH, runtime and venv
 # setup), so none of them can put the machine's sudo back in front (review of 2d77cf27:
-# a step `env: PATH: /usr/bin:/bin` did). Hard boundary, not covered: a step script
-# that resets PATH itself or names /usr/bin/sudo outright. With Touch ID that can only
-# wait for a finger, never run privileged unattended; the job timeout still ends it.
+# a step `env: PATH: /usr/bin:/bin` did). Hard boundary, not covered: a step running as
+# this user can reset PATH itself, name /usr/bin/sudo outright, or rewrite the refusal
+# between its own check and use. With Touch ID that can only wait for a finger, never
+# run privileged unattended; the job timeout still ends it.
+#
+# The message is fixed and never echoes the arguments: a secret expanded into a sudo
+# argument would otherwise land in the step log and the receipt (discovery of 569265eb).
 SUDO_REFUSAL = """#!/bin/sh
-echo "ci-mirror: sudo refused; steps run on a shared machine, not a disposable runner: sudo $*" >&2
+echo "ci-mirror: sudo refused; steps run on a shared machine, not a disposable runner" >&2
 exit 1
 """
 _sudo_dir: Path | None = None
 
 
+def _refusal_intact(exe: Path) -> bool:
+    """The refusal file is ours: a regular file (not a link) holding exactly our bytes."""
+    try:
+        return (not exe.is_symlink() and exe.is_file()
+                and exe.read_text() == SUDO_REFUSAL and os.access(exe, os.X_OK))
+    except OSError:
+        return False
+
+
 def sudo_refusal_dir() -> Path:
-    """One refusal folder per mirror process, made again if a cleanup removed it."""
+    """One refusal folder per mirror process. Made again if a cleanup removed it or an
+    earlier step replaced the file (a link to /usr/bin/sudo, or a sleeping script)."""
     global _sudo_dir
-    if _sudo_dir is None or not (_sudo_dir / "sudo").is_file():
+    if _sudo_dir is None or not _refusal_intact(_sudo_dir / "sudo"):
         d = Path(scratch_dir("ci-mirror-sudo-"))
         (d / "sudo").write_text(SUDO_REFUSAL)
         (d / "sudo").chmod(0o755)
@@ -2649,6 +2663,9 @@ def spawn_contained(cmd, cwd, env, step_groups: list[int]):
     # SIGINT at its default, as a runner step does: a mirror launched with `nohup ... &`
     # inherits SIGINT ignored, which survives exec, and a step's own Ctrl-C tests then fail
     # (Pi-Dev-Ops, 22/10/2026).
+    # Last, after every PATH writer (see SUDO_REFUSAL), and before signals are held, so
+    # a failure to write the refusal cannot leave the caller's signals blocked.
+    env = with_sudo_refused(env)
     held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, *cleanup_signals()})
 
     def child_signals() -> None:
@@ -2656,7 +2673,6 @@ def spawn_contained(cmd, cwd, env, step_groups: list[int]):
         signal.signal(signal.SIGQUIT, signal.SIG_DFL)
         signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
-    env = with_sudo_refused(env)  # last, after every PATH writer (see SUDO_REFUSAL)
     try:
         child = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

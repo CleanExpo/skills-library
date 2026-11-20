@@ -66,9 +66,20 @@ HOME = Path.home()
 
 # ── credential resolution ───────────────────────────────────────────────────
 # Ordered. First hit wins. Never logged, never echoed, never passed on argv.
+class KeychainItem:
+    """A macOS Keychain generic-password item, named by its service. Consulted on darwin only."""
+
+    def __init__(self, service: str):
+        self.service = service
+
+
 CREDENTIAL_SOURCES = {
     "OPENROUTER_API_KEY": [
-        HOME / ".hermes/.env",              # the estate's densest secret store
+        # Founder-approved store (20/11/2026). The files below come after it because
+        # ~/.hermes/.env held a retired key that won the old file-first order, and both
+        # OpenRouter review lanes then failed the cap check with HTTP 401.
+        KeychainItem("openrouter-api-key"),
+        HOME / ".hermes/.env",
         HOME / ".claude/.env",
         HOME / "Unite-Group/.env.local",
         HOME / "Synthex/.env.local",
@@ -85,24 +96,64 @@ CREDENTIAL_SOURCES = {
 }
 
 
-def resolve_secret(name: str) -> str | None:
-    """Environment first, then the known files. Returns None rather than raising."""
+def _is_placeholder(candidate: str) -> bool:
+    return not candidate or candidate.lower().startswith(("your_", "your-", "<", "sk-or-v1-xxx"))
+
+
+def _keychain_secret(service: str) -> str | None:
+    """Read a generic-password item. The value comes back on a captured pipe only: never
+    printed, never on any process's argv. None when absent, locked, or not on macOS."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        proc = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
+                              capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout.strip()
+    return None if _is_placeholder(value) else value
+
+
+def _source_label(path: Path) -> str:
+    try:
+        return "~/" + str(path.relative_to(HOME))
+    except ValueError:
+        return str(path)
+
+
+def resolve_secret_source(name: str) -> tuple[str | None, str | None]:
+    """(value, where it came from): environment, then CREDENTIAL_SOURCES in order.
+
+    The label names the store, never the value, so a rejected key traces to the store
+    that supplied it. Returns (None, None) rather than raising."""
     val = os.environ.get(name)
     if val and val.strip():
-        return val.strip()
+        return val.strip(), f"environment variable {name}"
     pattern = re.compile(rf"^{re.escape(name)}=(.+)$")
-    for path in CREDENTIAL_SOURCES.get(name, []):
+    for source in CREDENTIAL_SOURCES.get(name, []):
+        if isinstance(source, KeychainItem):
+            val = _keychain_secret(source.service)
+            if val:
+                return val, f"Keychain item {source.service}"
+            continue
         try:
-            for line in path.read_text().splitlines():
+            for line in source.read_text().splitlines():
                 m = pattern.match(line.strip())
                 if m:
                     candidate = m.group(1).strip().strip('"').strip("'")
                     # Skip obvious placeholders rather than failing downstream.
-                    if candidate and not candidate.lower().startswith(("your_", "your-", "<", "sk-or-v1-xxx")):
-                        return candidate
+                    if not _is_placeholder(candidate):
+                        return candidate, _source_label(source)
         except (OSError, UnicodeDecodeError):
             continue
-    return None
+    return None, None
+
+
+def resolve_secret(name: str) -> str | None:
+    """The value only; see resolve_secret_source for the order."""
+    return resolve_secret_source(name)[0]
 
 
 # ── report validation — the ONLY thing that counts as success ───────────────
@@ -1166,7 +1217,7 @@ OPENROUTER_REASONING_MAX_TOKENS = 24000
 
 
 def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
-                            max_tokens: int) -> str | None:
+                            max_tokens: int, source: str = "an unnamed source") -> str | None:
     """Refuse unless today's spend plus this request's worst case stays under the cap.
 
     Fails CLOSED: if spend or pricing cannot be read, the request is refused, because
@@ -1184,6 +1235,12 @@ def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
             models = {m["id"]: m for m in json.loads(r.read())["data"]}
         price = models[model]["pricing"]
         worst = len(prompt) * float(price["prompt"]) + max_tokens * float(price["completion"])
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            # Name the store, never the value, so the next diagnosis takes seconds.
+            return (f"key from {source} rejected ({exc.code}) by OpenRouter; spend cap "
+                    f"could not be checked; refusing to spend")
+        return f"spend cap could not be checked ({type(exc).__name__}: {exc}); refusing to spend"
     except Exception as exc:  # noqa: BLE001 - fail closed on any unreadable meter
         return f"spend cap could not be checked ({type(exc).__name__}: {exc}); refusing to spend"
     if spent + worst > cap:
@@ -1195,9 +1252,9 @@ def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
 
 
 def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
-    key = resolve_secret("OPENROUTER_API_KEY")
+    key, source = resolve_secret_source("OPENROUTER_API_KEY")
     if not key:
-        return False, "OPENROUTER_API_KEY not found in env or any known file"
+        return False, "OPENROUTER_API_KEY not found in env, Keychain or any known file"
     # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11/2026). The founder named
     # exactly two review models: Kimi (moonshotai/kimi-k3.1-pro) and DeepSeek
     # (deepseek/deepseek-v4.1-flash-1017). This replaces the earlier free-models-only
@@ -1216,7 +1273,7 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
     if not diff_block:
         return False, diff_note
     prompt = brief + diff_block + _report_instruction(base, head, f"openrouter/{model}")
-    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS)
+    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS, source)
     if refusal:
         return False, refusal
     try:
@@ -1229,6 +1286,8 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
              "HTTP-Referer": "https://github.com/CleanExpo",
              "X-Title": "pr-release-gate independent review"})
     except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return False, f"key from {source} rejected ({exc.code}) by OpenRouter"
         return False, f"HTTP {exc.code}: {exc.read()[:200].decode(errors='replace')}"
     except Exception as exc:  # noqa: BLE001 - report the blocker, never swallow it
         return False, f"{type(exc).__name__}: {exc}"

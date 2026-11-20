@@ -646,14 +646,15 @@ CASES = [
      {"command": f"cat {TOKEN_PLAIN}"}),
     (2, "a private key block", "Bash", {"command": f"cat {PEM}"}),
     # --- hooks audit 30/10/2026 ----------------------------------------------
-    # Was a KNOWN, DELIBERATE OVER-BLOCK (review of 7c1a0b84: inert bodies let a cat/tee
-    # heredoc carry write-then-run past the gate). 20/11/2026: a QUOTED-delimiter body
-    # given only to cat or tee is data, decided by supabase_write_gate.split_heredocs,
-    # and the body is kept whenever anything in the same command runs text or a file
-    # (write-then-run rows below and in test_cloud_secrets_gate_false_alarms.py hold).
-    (0, "sentence-case vendor name in a quoted cat heredoc is data", "Bash",
+    # KNOWN, DELIBERATE OVER-BLOCK: prose that starts with a vendor name inside a heredoc
+    # is judged like code. Making heredoc bodies inert let a cat/tee heredoc carry a
+    # credential command (and write-then-run) past the gate, twice (review of 7c1a0b84).
+    # Write prose with the Write tool instead. 20/11/2026: still refused, because the
+    # body is written to a FILE (Codex review of fda2ae98); only a body that stays on
+    # the screen is data (test_cloud_secrets_gate_false_alarms.py).
+    (2, "sentence-case vendor name in a heredoc is judged like code (known over-block)", "Bash",
      {"command": "cat > /tmp/x.md <<'EOF'\nDocker on the Mini runs the sandbox.\nEOF"}),
-    (0, "mid-sentence vendor name in a quoted cat heredoc is data", "Bash",
+    (2, "mid-sentence vendor name in a heredoc is judged like code (known over-block)", "Bash",
      {"command": "cat > /tmp/x.md <<'EOF'\nWe run Docker on the Mini.\nEOF"}),
     (2, "docker compose still blocks", "Bash", {"command": "docker compose up -d"}),
     (2, "docker exec inside bash -c still blocks", "Bash",
@@ -729,13 +730,14 @@ CASES = [
     (2, "a capitalised launcher after an argument verb", "Bash",
      {"command": "cp a Xargs docker logs c"}),
     # Round-2 review of 7c1a0b84 pinned "heredoc bodies are never inert". 20/11/2026: a
-    # quoted-delimiter body given only to cat or tee, with nothing in the command that
-    # runs text, prints or writes the words and runs nothing, so it is data (0). Every
-    # row that RUNS the body (then-run, shell owner, pipe to a shell, unquoted $( ),
-    # a command after the terminator) still blocks.
+    # quoted-delimiter body given only to cat or tee that stays on the SCREEN prints the
+    # words and runs nothing, so it is data (0). Every row that RUNS the body (then-run,
+    # shell owner, pipe to a shell, unquoted $( ), a command after the terminator) or
+    # WRITES it to a file, where a later call can run it (Codex review of fda2ae98),
+    # still blocks.
     (0, "cat heredoc carrying gh auth token as text", "Bash",
      {"command": "cat <<'EOF'\ngh auth token\nEOF"}),
-    (0, "tee heredoc carrying gh auth token as text", "Bash",
+    (2, "tee heredoc carrying gh auth token", "Bash",
      {"command": "tee /tmp/x.sh <<'EOF'\ngh auth token\nEOF"}),
     (0, "cat heredoc carrying a docker exec as text", "Bash",
      {"command": "cat <<'EOF'\ndocker exec x env\nEOF"}),
@@ -743,17 +745,17 @@ CASES = [
      {"command": "cat > /tmp/r.sh <<'EOF'\ngh auth token\nEOF\nbash /tmp/r.sh"}),
     (2, "unquoted cat heredoc carrying gh auth token is judged", "Bash",
      {"command": "cat <<EOF\ngh auth token\nEOF"}),
-    (0, "cat heredoc with > redirect after the delimiter, not run", "Bash",
+    (2, "cat heredoc with > redirect after the delimiter", "Bash",
      {"command": "cat <<'EOF' > /tmp/r.sh\ngh auth token\nEOF"}),
-    (0, "cat heredoc with 2> redirect after the delimiter", "Bash",
+    (2, "cat heredoc with 2> redirect after the delimiter", "Bash",
      {"command": "cat <<'EOF' 2> /tmp/e\ngh auth token\nEOF"}),
-    (0, "tee heredoc with > redirect after the delimiter, not run", "Bash",
+    (2, "tee heredoc with > redirect after the delimiter", "Bash",
      {"command": "tee /tmp/r.sh <<'EOF' > /dev/null\ngh auth token\nEOF"}),
     (0, "capitalised vendor words in a quoted cat heredoc are text", "Bash",
      {"command": "cat <<'EOF'\nGh auth token\nEOF"}),
     (0, "heredoc fed to cat with capitalised vendor names at line start", "Bash",
      {"command": "cat <<'EOF'\nDocker on the Mini\nAws is slow\nGh is fine\nEOF"}),
-    (0, "heredoc fed to tee with a vendor name at line start", "Bash",
+    (2, "heredoc fed to tee with a vendor name at line start", "Bash",
      {"command": "tee /tmp/x.md <<'EOF'\nDocker on the Mini\nEOF"}),
     (2, "heredoc fed to bash is code", "Bash",
      {"command": "bash <<'EOF'\nDocker exec x env\nEOF"}),

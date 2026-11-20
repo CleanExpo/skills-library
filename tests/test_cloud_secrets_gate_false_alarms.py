@@ -5,8 +5,9 @@
             1. a package manifest whose dependency NAME holds a credential word
                (google-auth-library), with every dependency-spec shape npm accepts;
             2. prose inside a sed substitution ("supabase authority");
-            2b. prose inside a quoted-delimiter heredoc written by cat ("Supabase
-               read-only query_logs tool");
+            2b. prose inside a quoted-delimiter heredoc that cat or tee prints to the
+               screen ("Supabase read-only query_logs tool"); a heredoc written to a
+               file stays refused, as on main (Codex review of fda2ae98);
             3. the ops board's filler_key, a dedup label `<repo>:<TASK>`.
   [holds]   must stay refused: a generated value under the same names, a dependency
             spec carrying a token, a sed script that executes (`e` flag) or whose
@@ -173,11 +174,32 @@ row("clears", False, "2 sed piped to two filters",
 
 # ---- 2b. quoted-delimiter heredoc body is data ------------------------------------------
 BODY = "Read the logs with the Supabase read-only query_logs tool.\ngh auth token\n"
-row("clears", False, "2b cat >> file <<'EOF' prose (12:00 AEST case)",
-    f"cat >> {NOTE} <<'EOF'\n- Check production through the Supabase read-only query_logs tool.\nEOF")
-row("clears", False, "2b cat <<'EOF' > file with a CLI line as data",
-    f"cat <<'EOF' > {NOTE}\n{BODY}EOF")
-row("clears", False, "2b tee <<\"EOF\" double-quoted delimiter", f"tee {NOTE} <<\"EOF\"\n{BODY}EOF")
+# A body is data only when it cannot persist (Codex review of fda2ae98, P0, lead ruling):
+# written to a file, it is a script a later call can run, and that later call's script
+# is never inspected. So every heredoc that reaches a file keeps main's judgement, and
+# the 12:00 AEST case (`cat >> notes <<'EOF'`) is refused again, as on main.
+row("clears", False, "2b cat <<'EOF' to the screen, prose",
+    "cat <<'EOF'\n- Check production through the Supabase read-only query_logs tool.\nEOF")
+row("clears", False, "2b tee <<\"EOF\" with no file, double-quoted delimiter",
+    f"tee -a <<\"EOF\"\n{BODY}EOF")
+row("clears", False, "2b cat heredoc piped to head", f"cat <<'EOF' | head -n 2\n{BODY}EOF")
+LATER = os.path.join(FILES, "later-run.sh")
+for label, cmd in {
+        "Codex repro: cat > later-run.sh": f"cat > {LATER} <<'EOF'\ngh auth token\nEOF",
+        "cat >> file": f"cat >> {LATER} <<'EOF'\ngh auth token\nEOF",
+        "cat >>file, no space": f"cat >>{LATER} <<'EOF'\ngh auth token\nEOF",
+        "cat <<'EOF' > file": f"cat <<'EOF' > {LATER}\n{BODY}EOF",
+        "cat 1> file": f"cat <<'EOF' 1> {LATER}\n{BODY}EOF",
+        "cat &> file": f"cat <<'EOF' &> {LATER}\n{BODY}EOF",
+        "tee file": f"tee {LATER} <<'EOF'\n{BODY}EOF",
+        "tee -a file": f"tee -a {LATER} <<\"EOF\"\n{BODY}EOF",
+        "cat piped to tee file": f"cat <<'EOF' | tee {LATER}\n{BODY}EOF",
+        "cat piped to sort -o file": f"cat <<'EOF' | sort -o {LATER}\n{BODY}EOF",
+        "cat piped to uniq with an output file": f"cat <<'EOF' | uniq - {LATER}\n{BODY}EOF",
+        "cat piped to a filter redirected to a file": f"cat <<'EOF' | head -n 9 > {LATER}\n{BODY}EOF",
+        "12:00 AEST case, cat >> notes": f"cat >> {NOTE} <<'EOF'\n- Check production through the Supabase read-only query_logs tool.\nEOF",
+}.items():
+    row("holds", True, f"2b heredoc output persists ({label})", cmd)
 row("holds", True, "2b heredoc piped to a shell", f"cat <<'EOF' | bash\n{BODY}EOF")
 row("holds", True, "2b heredoc owned by a shell", f"bash <<'EOF'\n{BODY}EOF")
 row("holds", True, "2b heredoc owned by python", f"python3 <<'EOF'\nimport os\nos.system('gh auth token')\nEOF")

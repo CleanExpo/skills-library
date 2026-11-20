@@ -1845,6 +1845,24 @@ _QUOTED_HEREDOC_HINT = re.compile(r"<<-?\s*['\"]")
 _HEREDOC_OWNER: list = []
 _HEREDOC_OPS = frozenset({"<<"})  # `<<<` is a here-string: its next LINE is a command
 _HEREDOC_DATA = frozenset({"cat", "tee"})
+# Filters that write only to stdout. Not tee with a file, sort (-o FILE) or uniq (its
+# second operand is an output file). An ALLOW-LIST: a program not named here may write.
+_SCREEN_ONLY = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut",
+                          "tr", "nl"})
+_OUTPUT_OPS = frozenset({">", ">>", ">|", "&>", "&>>", "<>", ">&"})
+
+
+def _output_stays_on_screen(seg: list[str]) -> bool:
+    """Nothing in this segment can write what it reads to a file: no output redirect
+    (2>&1 included, an over-block), and a stdout-only filter, or tee with no file."""
+    if any(t in _OUTPUT_OPS for t in seg):
+        return False
+    program = _program(seg)
+    if program in _SCREEN_ONLY:
+        return True
+    words = _words_without_redirects(seg[1:], _HEREDOC_OPS)
+    return (program == "tee" and words is not None
+            and all(w.startswith("-") and w != "-" for w in words))
 
 
 def _heredoc_owner():
@@ -1895,6 +1913,11 @@ def _data_heredocs_blanked(command: str) -> str:
     # one owner), and the segment that owns a heredoc must be cat or tee. Line by line:
     # _segments reads a newline as a space. A line that cannot be tokenised is unknown,
     # and unknown keeps the body.
+    # AND THE BODY MUST NOT PERSIST (Codex review of fda2ae98, P0; lead ruling). `cat >
+    # later-run.sh <<'EOF'` with a credential command in it staged a script that a later
+    # `sh later-run.sh` runs, and this gate never inspects a script it is asked to run.
+    # So the body is data only when nothing in the command can write it to a file:
+    # _output_stays_on_screen, below, is the one owner of that.
     for line in lines.split("\n"):
         if not line.strip():
             continue
@@ -1902,7 +1925,7 @@ def _data_heredocs_blanked(command: str) -> str:
         if not parsed:
             return command
         for seg in parsed:
-            if not _data_only_segment(seg, _HEREDOC_OPS):
+            if not _data_only_segment(seg, _HEREDOC_OPS) or not _output_stays_on_screen(seg):
                 return command
             if "<<" in seg and _program(seg) not in _HEREDOC_DATA:
                 return command

@@ -93,7 +93,8 @@ class ApiKeyLanesDisabledTests(unittest.TestCase):
         env = {"PR_GATE_OPENROUTER_MODEL": model, "OPENROUTER_API_KEY": "test-placeholder-not-a-key"}
         patches = [mock.patch.dict(os.environ, env),
                    mock.patch.object(ir, "_http_json", no_network),
-                   mock.patch.object(ir, "_diff_block", lambda *a: ("DIFF", "note", {}))]
+                   mock.patch.object(ir, "_diff_block", lambda *a: ("DIFF", "note", {})),
+                   mock.patch.object(ir, "_openrouter_scope_refusal", lambda *a: None)]
         if cap_refusal is not None:
             patches.append(mock.patch.object(ir, "_openrouter_cap_refusal", lambda *a: cap_refusal))
         with tempfile.TemporaryDirectory() as d:
@@ -131,6 +132,7 @@ class ApiKeyLanesDisabledTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, env), \
                 mock.patch.object(ir, "_http_json", capture), \
                 mock.patch.object(ir, "_diff_block", lambda *a: ("DIFF", "note", {})), \
+                mock.patch.object(ir, "_openrouter_scope_refusal", lambda *a: None), \
                 mock.patch.object(ir, "_openrouter_cap_refusal", lambda *a: None):
             ok, msg = ir.lane_openrouter("brief", Path(d), Path(d) / "out.json", "a" * 40, "b" * 40)
         self.assertFalse(ok)

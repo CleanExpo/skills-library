@@ -66,9 +66,20 @@ HOME = Path.home()
 
 # ── credential resolution ───────────────────────────────────────────────────
 # Ordered. First hit wins. Never logged, never echoed, never passed on argv.
+class KeychainItem:
+    """A macOS Keychain generic-password item, named by its service. Consulted on darwin only."""
+
+    def __init__(self, service: str):
+        self.service = service
+
+
 CREDENTIAL_SOURCES = {
     "OPENROUTER_API_KEY": [
-        HOME / ".hermes/.env",              # the estate's densest secret store
+        # Founder-approved store (20/11/2026). The files below come after it because
+        # ~/.hermes/.env held a retired key that won the old file-first order, and both
+        # OpenRouter review lanes then failed the cap check with HTTP 401.
+        KeychainItem("openrouter-api-key"),
+        HOME / ".hermes/.env",
         HOME / ".claude/.env",
         HOME / "Unite-Group/.env.local",
         HOME / "Synthex/.env.local",
@@ -85,24 +96,108 @@ CREDENTIAL_SOURCES = {
 }
 
 
-def resolve_secret(name: str) -> str | None:
-    """Environment first, then the known files. Returns None rather than raising."""
-    val = os.environ.get(name)
-    if val and val.strip():
-        return val.strip()
+def _is_placeholder(candidate: str) -> bool:
+    return not candidate or candidate.lower().startswith(("your_", "your-", "<", "sk-or-v1-xxx"))
+
+
+def _clean_value(raw: str) -> str | None:
+    """One owner for normalising a stored secret, whatever store it came from: surrounding
+    whitespace and quotes removed, placeholders treated as absent."""
+    candidate = raw.strip().strip('"').strip("'").strip()
+    return None if _is_placeholder(candidate) else candidate
+
+
+SECURITY_ITEM_NOT_FOUND = 44   # `security` exit status for errSecItemNotFound
+KEYCHAIN_TIMEOUT_S = 15        # a locked keychain can prompt; never hang the lane on it
+
+
+class KeychainRead:
+    """Typed result of one Keychain read. `status` is found, absent, failed or unsupported.
+
+    `detail` is built only from the exit status or an exception's TYPE NAME, never from
+    stdout, stderr or an exception message, so the value cannot reach any message built
+    from this object. `value` is set only when status is found."""
+
+    def __init__(self, status: str, value: str | None = None, detail: str = ""):
+        self.status, self.value, self.detail = status, value, detail
+
+    def __repr__(self) -> str:  # never the value
+        return f"KeychainRead(status={self.status!r}, detail={self.detail!r})"
+
+
+def _read_keychain(service: str) -> KeychainRead:
+    """The ONE Keychain reader. Owns the timeout, decoding, and the absent-versus-failed
+    distinction. Reads bytes on a captured pipe: the value is never printed, never on any
+    process's argv, and never attached to a raised exception."""
+    if sys.platform != "darwin":
+        return KeychainRead("unsupported", detail="not macOS")
+    try:
+        proc = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
+                              capture_output=True, timeout=KEYCHAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return KeychainRead("failed", detail=f"security timed out after {KEYCHAIN_TIMEOUT_S}s")
+    except OSError as exc:
+        return KeychainRead("failed", detail=f"security could not run ({type(exc).__name__})")
+    if proc.returncode == SECURITY_ITEM_NOT_FOUND:
+        return KeychainRead("absent", detail="item not found")
+    if proc.returncode != 0:
+        return KeychainRead("failed", detail=f"security exit {proc.returncode}")
+    try:
+        text = proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None  # handled below, outside the except, so no exception chain holds bytes
+    if text is None:
+        return KeychainRead("failed", detail="item value is not UTF-8")
+    value = _clean_value(text)
+    if value is None:
+        return KeychainRead("absent", detail="item holds a placeholder or is empty")
+    return KeychainRead("found", value=value)
+
+
+def _source_label(path: Path) -> str:
+    try:
+        return "~/" + str(path.relative_to(HOME))
+    except ValueError:
+        return str(path)
+
+
+def resolve_secret_source(name: str) -> tuple[str | None, str | None]:
+    """(value, label): environment, then CREDENTIAL_SOURCES in order. Never raises.
+
+    The label names the store, never the value, so a rejected key traces to the store
+    that supplied it. A Keychain item that EXISTS but cannot be read (locked, denied,
+    timed out, undecodable) stops resolution: the files behind it hold retired keys, so
+    substituting one would turn an unreadable store into a misleading 401. Then the
+    result is (None, <why the Keychain item could not be read>). Nothing found anywhere
+    is (None, None)."""
+    val = _clean_value(os.environ.get(name) or "")
+    if val:
+        return val, f"environment variable {name}"
     pattern = re.compile(rf"^{re.escape(name)}=(.+)$")
-    for path in CREDENTIAL_SOURCES.get(name, []):
+    for source in CREDENTIAL_SOURCES.get(name, []):
+        if isinstance(source, KeychainItem):
+            read = _read_keychain(source.service)
+            if read.status == "found":
+                return read.value, f"Keychain item {source.service}"
+            if read.status == "failed":
+                return None, (f"Keychain item {source.service} could not be read "
+                              f"({read.detail}); not falling back to files")
+            continue
         try:
-            for line in path.read_text().splitlines():
+            for line in source.read_text().splitlines():
                 m = pattern.match(line.strip())
                 if m:
-                    candidate = m.group(1).strip().strip('"').strip("'")
-                    # Skip obvious placeholders rather than failing downstream.
-                    if candidate and not candidate.lower().startswith(("your_", "your-", "<", "sk-or-v1-xxx")):
-                        return candidate
+                    candidate = _clean_value(m.group(1))
+                    if candidate:
+                        return candidate, _source_label(source)
         except (OSError, UnicodeDecodeError):
             continue
-    return None
+    return None, None
+
+
+def resolve_secret(name: str) -> str | None:
+    """The value only; see resolve_secret_source for the order."""
+    return resolve_secret_source(name)[0]
 
 
 # ── report validation — the ONLY thing that counts as success ───────────────
@@ -1165,8 +1260,23 @@ OPENROUTER_MAX_TOKENS = 64000  # reasoning models spent 16000 on thinking alone 
 OPENROUTER_REASONING_MAX_TOKENS = 24000
 
 
+CAP_KEY_STEP = "GET /api/v1/key"  # the only cap-check request that carries the key
+
+
+def _cap_check_failure(step: str, exc: BaseException, source: str) -> str:
+    """The one place a cap-check failure becomes text. Built from the failing step, the
+    HTTP status and the exception's TYPE NAME only: never str(exc), a response body or
+    the key. A key is called rejected only when the request that carried it says so."""
+    code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+    if step == CAP_KEY_STEP and code in (401, 403):
+        return (f"key from {source} rejected ({code}) by OpenRouter at {step}; spend cap "
+                f"could not be checked; refusing to spend")
+    what = f"HTTP {code}" if code is not None else type(exc).__name__
+    return f"spend cap could not be checked ({step}: {what}); refusing to spend"
+
+
 def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
-                            max_tokens: int) -> str | None:
+                            max_tokens: int, source: str = "an unnamed source") -> str | None:
     """Refuse unless today's spend plus this request's worst case stays under the cap.
 
     Fails CLOSED: if spend or pricing cannot be read, the request is refused, because
@@ -1175,17 +1285,20 @@ def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
     Two reviews started at the same moment each see the same spend, so concurrent runs
     can exceed the cap by at most one worst-case request each.
     """
+    step = CAP_KEY_STEP
     try:
         auth = {"Authorization": f"Bearer {key}"}
         req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers=auth)
         with urllib.request.urlopen(req, timeout=30) as r:
             spent = float(json.loads(r.read())["data"]["usage_daily"])
+        step = "GET /api/v1/models"
         with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
             models = {m["id"]: m for m in json.loads(r.read())["data"]}
+        step = f"pricing for {model}"
         price = models[model]["pricing"]
         worst = len(prompt) * float(price["prompt"]) + max_tokens * float(price["completion"])
     except Exception as exc:  # noqa: BLE001 - fail closed on any unreadable meter
-        return f"spend cap could not be checked ({type(exc).__name__}: {exc}); refusing to spend"
+        return _cap_check_failure(step, exc, source)
     if spent + worst > cap:
         return (f"daily cap: ${spent:.4f} spent today + ${worst:.4f} worst case for this "
                 f"request would exceed ${cap:.2f}; refused")
@@ -1194,10 +1307,53 @@ def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
     return None
 
 
+# REPOSITORY CODE ONLY (founder scope for this lane, 19-20/11/2026). An allow-list, not a
+# deny-list: a changed file reaches OpenRouter only when its type is source, config or repo
+# documentation. Anything else (.txt, .csv, .pdf, images, exports) refuses the whole lane
+# before any request, the cap check included. Named limit: the CONTENT of an allowed file
+# is not inspected, so data pasted into a .json or .md fixture is not caught here.
+OPENROUTER_CODE_SUFFIXES = frozenset({
+    ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".mdx",
+    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".sh", ".bash", ".zsh", ".ps1", ".sql",
+    ".prisma", ".graphql", ".css", ".scss", ".html", ".swift", ".kt", ".go", ".rs",
+    ".java", ".rb", ".php", ".vue", ".svelte",
+})
+OPENROUTER_CODE_NAMES = frozenset({
+    "Dockerfile", "Makefile", "Procfile", "LICENSE", "CODEOWNERS", ".gitignore",
+    ".gitattributes", ".editorconfig", ".nvmrc", ".npmrc", ".dockerignore",
+    "requirements.txt", "requirements-dev.txt", "test-manifest.txt",
+})
+
+
+def _openrouter_scope_refusal(workdir: Path, base: str, head: str) -> str | None:
+    """None when every changed file is repository code; otherwise the refusal text."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(workdir), "diff", "--name-only", base, head,
+             "--", *DIFF_EXCLUDE, *SCOPE_PATHS],
+            text=True, capture_output=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return f"refused OpenRouter: changed files unreadable ({type(exc).__name__})"
+    if proc.returncode != 0:
+        return f"refused OpenRouter: changed files unreadable (git exit {proc.returncode})"
+    outside = [p for p in proc.stdout.splitlines() if p and not (
+        Path(p).name in OPENROUTER_CODE_NAMES
+        or Path(p).suffix.lower() in OPENROUTER_CODE_SUFFIXES)]
+    if outside:
+        shown = ", ".join(outside[:10]) + (" ..." if len(outside) > 10 else "")
+        return ("refused OpenRouter: the lane sends repository code only, and these changed "
+                f"files are not a code type: {shown}. Narrow with --paths or use a shell lane.")
+    return None
+
+
 def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
-    key = resolve_secret("OPENROUTER_API_KEY")
+    refusal = _openrouter_scope_refusal(workdir, base, head)
+    if refusal:
+        return False, refusal
+    key, source = resolve_secret_source("OPENROUTER_API_KEY")
     if not key:
-        return False, "OPENROUTER_API_KEY not found in env or any known file"
+        return False, (f"OPENROUTER_API_KEY not resolved: {source}" if source else
+                       "OPENROUTER_API_KEY not found in env, Keychain or any known file")
     # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11/2026). The founder named
     # exactly two review models: Kimi (moonshotai/kimi-k3.1-pro) and DeepSeek
     # (deepseek/deepseek-v4.1-flash-1017). This replaces the earlier free-models-only
@@ -1216,7 +1372,7 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
     if not diff_block:
         return False, diff_note
     prompt = brief + diff_block + _report_instruction(base, head, f"openrouter/{model}")
-    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS)
+    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS, source)
     if refusal:
         return False, refusal
     try:
@@ -1229,6 +1385,8 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
              "HTTP-Referer": "https://github.com/CleanExpo",
              "X-Title": "pr-release-gate independent review"})
     except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return False, f"key from {source} rejected ({exc.code}) by OpenRouter"
         return False, f"HTTP {exc.code}: {exc.read()[:200].decode(errors='replace')}"
     except Exception as exc:  # noqa: BLE001 - report the blocker, never swallow it
         return False, f"{type(exc).__name__}: {exc}"

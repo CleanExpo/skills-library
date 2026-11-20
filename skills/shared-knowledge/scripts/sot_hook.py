@@ -14,6 +14,13 @@ try:
 except ImportError:   # the PC runs Windows; importing fcntl there crashed every PC session start and stop (26/10/2026)
     fcntl = None
     import msvcrt
+# The board reader and machine matcher are shared with system_state.py and installed beside this file.
+# Guarded, so a copy installed without it still fails open at start/end; board and show report it.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import sot_board
+except ImportError as e:
+    sot_board, SOT_BOARD_ERR = None, e
 
 
 class Deadline(BaseException):
@@ -92,57 +99,94 @@ def grok_notes():
                 "Top and latest: %s\n" % (n, age, FENCE, " | ".join(dict.fromkeys(heads[:1] + heads[-2:]))))
     except Exception:
         return ""
-def founder_head(sk):
-    """Sections in the top 45 lines whose heading names Phill or a HARD RULE: founder rules ride along in full.
-    Everything else in SHARED-KNOWLEDGE is pulled on demand, not injected (RA-8118: context is a budget)."""
-    out, keep = [], False
-    for line in sk[:45]:
-        if line.startswith("#"):
-            keep = "HARD RULE" in line or "Phill" in line
-        if keep:
-            out.append(line)
-    return "\n".join(out)
+# RA-8118: context is a budget. 16,000 characters (about 4,000 tokens, 0.4% of a 1M window, 2% of a 200k one)
+# holds every founder section in SHARED-KNOWLEDGE on 20/11/2026 (21 sections, 13,838 characters) with
+# headroom. Past it, the oldest rules are named, not dropped silently, and `rules-check` exits 1.
+FOUNDER_BUDGET = int(os.environ.get("SOT_FOUNDER_BUDGET", "16000"))
+MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+def heading_date(h):
+    """(y, m, d) named in a heading, or (0, 0, 0). Formats seen: 2026-11-20, 20/11/2026, Oct 26, 2026."""
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", h)
+    if m: return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", h)
+    if m: return int(m.group(3)), int(m.group(2)), int(m.group(1))
+    m = re.search(r"\b([A-Za-z]{3})[a-z]*\.? (\d{1,2}),? (\d{4})", h)
+    if m and m.group(1).lower() in MONTHS: return int(m.group(3)), MONTHS[m.group(1).lower()], int(m.group(2))
+    return 0, 0, 0
+def founder_rules(sk, budget=None):
+    """(text, dropped headings). Every section whose heading says HARD RULE or names Phill, wherever it sits
+    (20/11/2026: rules appended past line 45 never reached a session, so Phill repeated a grant six times).
+    A section runs from its heading to the next heading of any level. Newest first by the date in the heading;
+    undated last, file order among equals. Whole sections only, while they fit the budget; the rest are named."""
+    budget = FOUNDER_BUDGET if budget is None else budget
+    heads = [i for i, l in enumerate(sk) if l.startswith("#")] + [len(sk)]
+    secs = [(sk[a], "\n".join(sk[a:b]).rstrip()) for a, b in zip(heads, heads[1:])
+            if "HARD RULE" in sk[a] or "Phill" in sk[a]]
+    order = sorted(range(len(secs)), key=lambda k: (tuple(-x for x in heading_date(secs[k][0])), k))
+    keep, dropped, used = set(), [], 0
+    for k in order:
+        n = len(secs[k][1]) + 1
+        if used + n <= budget: keep.add(k); used += n
+        else: dropped.append(re.sub(r"^#+\s*", "", secs[k][0]).strip()[:80])
+    return "\n".join(secs[k][1] for k in order if k in keep), dropped
+def dropped_line(dropped):
+    return ("%d founder rules not injected (over the %d-character budget; read them in %s/SHARED-KNOWLEDGE.md): %s\n"
+            % (len(dropped), FOUNDER_BUDGET, OPS, " | ".join(dropped))) if dropped else ""
 def me():
     return {"pc": "PC", "mini": "Mini", "macbook": "Mac"}.get(MACHINE.lower().split("-")[0], MACHINE)
-def my_jobs(d):
+def mine(j, *fields):
+    """This machine's name in any of the fields, matched the way system_state matches it (sot_board)."""
+    pat = sot_board.machine_pattern(me())
+    return any(pat.search(str(j.get(f) or "")) for f in fields)
+def my_jobs(jobs):
     rows = []
-    for j in d.get("jobs", []):
+    for j in jobs:
         st = j.get("status", "")
         # 28/10 DR4: a blank assigned_to used to count as mine, so every session got every lane's jobs.
-        mine = (j.get("assigned_to") or "") == me() or me().lower() in str(j.get("owner") or "").lower()
-        if st in ("doing", "todo", "open") and mine or (st == "doing" and j.get("claimed_by") == me()):
+        if st in ("doing", "todo", "open") and mine(j, "assigned_to", "owner") or (st == "doing" and mine(j, "claimed_by")):
             rows.append(j)
     return rows
+BOARD_TIMEOUT = max(2, DEADLINE_S - 5)   # the ssh read must give up before the SIGALRM deadline does
+def jobs():
+    """(jobs, where): local file when the Mini drive is here, else `ssh MINI cat`. Raises sot_board.Unavailable."""
+    if sot_board is None:
+        raise RuntimeError("sot_board.py is missing beside %s (%s); run install_shared_knowledge.py" % (__file__, SOT_BOARD_ERR))
+    rows, _, where = sot_board.load_jobs(OPS, MINI, BOARD_TIMEOUT)
+    return rows, where
 def board():
     """`sot_hook.py board`: one line per open/claimed job for this machine (what start used to inject)."""
+    js, where = jobs()
     rows = "\n".join("- [%s] %s (%s, owner=%s, claimed_by=%s)" % (j.get("id"), (j.get("title") or "")[:90], j.get("status"),
                      j.get("owner") or j.get("assigned_to"), j.get("claimed_by"))
-                     for j in my_jobs(json.load(open(OPS + "/jobs.json"))))
-    return rows or "- none"
+                     for j in my_jobs(js))
+    return "Board for %s, read from %s:\n%s" % (me(), where, rows or "- none")
 def show(jid):
     """`sot_hook.py show <id>`: the full card for one job, pulled when the session works it."""
-    for j in json.load(open(OPS + "/jobs.json")).get("jobs", []):
+    js, where = jobs()
+    for j in js:
         if j.get("id") == jid:
             return json.dumps(j, indent=1, ensure_ascii=False)
-    return "no job %s on %s/jobs.json" % (re.sub(r"[^A-Za-z0-9._-]", "", jid)[:40], OPS)
+    return "no job %s on %s" % (re.sub(r"[^A-Za-z0-9._-]", "", jid)[:40], where)
 def context():
     sk = open(OPS + "/SHARED-KNOWLEDGE.md", encoding="utf-8").read().splitlines()
-    rows = my_jobs(json.load(open(OPS + "/jobs.json")))
+    rules, dropped = founder_rules(sk)
+    if dropped: log("founder-rules-dropped %d" % len(dropped))
+    rows = my_jobs(jobs()[0])
     # A job id is agent-written and this line sits before FENCE: keep only id characters, never text or newlines.
     claimed = [re.sub(r"[^A-Za-z0-9._-]", "", str(j.get("id")))[:40] for j in rows
-               if j.get("status") == "doing" and j.get("claimed_by") == me()]
+               if j.get("status") == "doing" and mine(j, "claimed_by")]
     counts = ", ".join("%d %s" % (sum(j.get("status") == s for j in rows), s) for s in ("open", "todo", "doing"))
     pull = "python3 ~/.local/bin/sot_hook.py"
     return ("SOURCE OF TRUTH (%s/%s). Board: %s/jobs.json. Learnings: %s/SHARED-KNOWLEDGE.md.\n"
             "Rule: read board first, claim a job (status doing + claimed_by) before work, hand off by writing result + a line 'LESSON: <text>' in your final message "
             "(a lesson is held until Phill approves it).\n"
             "Board for %s: %s. Pull, don't carry: `%s board` lists them, `%s show <id>` prints one card "
-            "(off the Mini: `ssh %s %s show <id>`). Update the card, not the transcript.\n"
+            "(both work on any machine; off the Mini they read the board over ssh). Update the card, not the transcript.\n"
             # Claimed ids are agent-written, so they sit after FENCE with the rest of the advisory data.
             "%s%sJob ids claimed here (agent-written): %s\n"
-            "--- SHARED-KNOWLEDGE founder rules (rest of the file: read on demand) ---\n%s"
-            % (MACHINE, TOOL, OPS, OPS, me(), counts, pull, pull, MINI, pull,
-               grok_notes(), FENCE, ", ".join(claimed) or "none", founder_head(sk)))
+            "--- SHARED-KNOWLEDGE founder rules, newest first (rest of the file: read on demand) ---\n%s%s"
+            % (MACHINE, TOOL, OPS, OPS, me(), counts, pull, pull,
+               grok_notes(), FENCE, ", ".join(claimed) or "none", dropped_line(dropped), rules))
 def emit(ctx):
     if TOOL == "cursor": print(json.dumps({"additional_context": ctx}))
     else: print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ctx}}))
@@ -260,13 +304,35 @@ def ship(new):
                 end = 0
             set_cursor(SENT, end)
         return rc
+def unavailable(why):
+    """board/show could not read the board: say so on stdout and exit 2. Never an empty board."""
+    try: log("unavailable %r" % (why,))
+    except Exception: pass
+    print("UNAVAILABLE: %s" % " ".join(str(why).split())[:300])
+    sys.exit(2)
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "ctx": print(context()); log("ctx-served"); return
-    if mode in ("board", "show"):   # pull on demand; off the Mini, run them there over ssh
+    if mode in ("board", "show"):   # pull on demand; off the Mini the board is read over ssh
+        # Not a session hook, so it does not fail open: a board it could not read says UNAVAILABLE and exits
+        # non-zero (20/11/2026: off the Mini this printed nothing and exited 0, which read as "no jobs").
+        try:
+            body = board() if mode == "board" else show(sys.argv[2] if len(sys.argv) > 2 else "")
+        except Exception as e:
+            unavailable(e)
         # Everything a pull prints can carry agent-written text (titles, cards, an echoed id), so FENCE goes
         # here, once, ahead of every branch, never inside one of them.
-        print(FENCE + (board() if mode == "board" else show(sys.argv[2] if len(sys.argv) > 2 else "")))
+        print(FENCE + body)
+        return
+    if mode == "rules-check":   # drift signal: exit 1 when a founder rule does not fit the start budget
+        try:
+            sk, where = sot_board.read_ops_file(OPS, "SHARED-KNOWLEDGE.md", MINI, BOARD_TIMEOUT)
+            rules, dropped = founder_rules(sk.splitlines())
+        except Exception as e:
+            unavailable(e)
+        if dropped:
+            print("DRIFT: " + dropped_line(dropped).strip()); sys.exit(1)
+        print("OK: every founder rule in %s is injected at start (%d of %d characters)" % (where, len(rules), FOUNDER_BUDGET))
         return
     if mode == "ingest":
         # Review r3: the sender drops its spool on rc 0, so a staging write that failed must not exit 0.
@@ -311,6 +377,8 @@ if __name__ == "__main__":
                 time.strftime("%Y-%m-%dT%H:%M:%S%z"), MACHINE, TOOL, DEADLINE_S, sys.argv[1:2]))
         except Exception: pass
         if sys.argv[1:2] == ["ingest"]: sys.exit(1)   # the sender keeps its spool and retries
+        if sys.argv[1:2] in (["board"], ["show"], ["rules-check"]):
+            print("UNAVAILABLE: ops read did not finish within %ss" % DEADLINE_S); sys.exit(2)
         if TOOL == "cursor" and "end" in sys.argv: print("{}")
     except Exception as e:
         try: log("fail-open %r" % e)

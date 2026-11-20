@@ -2883,7 +2883,18 @@ QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S = "CI_MIRROR_QUEUE_REFRESH_S", 60.0
 # so about 1 run in 100 trips it legitimately. A warning, never a kill: the holder is
 # another session's release, and only that session (or Phill) may stop it.
 WARN_MIN_ENV, DEFAULT_WARN_MIN = "CI_MIRROR_WARN_MIN", 60.0
+# Slots (20/11/2026). One lock meant one mirror per machine, and on 19-20/11 RestoreAssist
+# PRs waited hours behind each other's mirrors on a 10-core Mini that had room for more.
+# The lock is now SLOTS lock files; the queue still decides who goes next, and the first in
+# line takes any free slot. Slot 0 is the old `.mirror.lock`, so an older copy of this file
+# still excludes against one slot. Every run already has its own scratch, pid-named Docker
+# services and remapped ports; the one thing two runs must not share is a worktree (each
+# removes the ignored files it made), so a run never starts beside one in its own repo.
+# Default: a third of the cores, at most 3 (3 on the Mini). CI_MIRROR_SLOTS=1 restores
+# one-at-a-time.
+SLOTS_ENV, MAX_SLOTS = "CI_MIRROR_SLOTS", 16
 _held_lock = None
+_held_slot = None
 # Windows has no flock. `msvcrt.locking` gives the two properties the queue actually needs:
 # one holder at a time, and the kernel drops the lock when that holder dies however it dies,
 # TerminateProcess included -- so a ticket whose lock can be taken still means an owner that
@@ -2966,8 +2977,38 @@ def _queue_dir() -> Path:
     return STATE / "queue"
 
 
-def _holder_file() -> Path:
-    return STATE / ".mirror.holder.json"
+def _slot_count() -> int:
+    default = max(1, min(3, (os.cpu_count() or 1) // 3))
+    raw = os.environ.get(SLOTS_ENV)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if 1 <= value <= MAX_SLOTS:
+        return value
+    print(f"ci_mirror: {SLOTS_ENV}={raw!r} is not a whole number from 1 to {MAX_SLOTS}; "
+          f"using {default}", file=sys.stderr)
+    return default
+
+
+def _slot_lock_file(slot: int) -> Path:
+    return STATE / (".mirror.lock" if slot == 0 else f".mirror.lock.{slot}")
+
+
+def _holder_file(slot: int = 0) -> Path:
+    return STATE / (".mirror.holder.json" if slot == 0 else f".mirror.holder.{slot}.json")
+
+
+def _take_free_slot(slots: int):
+    """(slot, open locked handle) for the lowest free slot, or (None, None) when all are held."""
+    for slot in range(slots):
+        handle = open(_slot_lock_file(slot), "w")
+        if _try_lock(handle):
+            return slot, handle
+        handle.close()  # our own handle never held it, so closing releases nobody's lock
+    return None, None
 
 
 def _span(seconds: float) -> str:
@@ -3031,27 +3072,35 @@ def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
     return ahead, total
 
 
-def _live_holder() -> dict | None:
+def _live_holder(slot: int = 0) -> dict | None:
     # Through _pid_alive, not os.kill directly: on Windows a pid that is gone raises an
     # OSError neither branch below caught (see _win_pid_alive). _pid_alive keeps the old
     # answers -- a process we may not signal counts as alive, as PermissionError did.
     try:
-        holder = json.loads(_holder_file().read_text())
+        holder = json.loads(_holder_file(slot).read_text())
         alive = _pid_alive(int(holder["pid"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return holder if alive else None
 
 
+def _live_holders(slots: int) -> list[dict]:
+    return [h for h in (_live_holder(i) for i in range(slots)) if h]
+
+
 def _report_wait(position: int, total: int, waited: float, bound_min: float,
-                 first: dict | None = None) -> None:
-    holder = _live_holder()
-    if holder:
-        running = time.time() - float(holder.get("started", time.time()))
-        held = f"held by pid {holder.get('pid')} (repo {holder.get('repo')}) running {_span(running)}"
+                 first: dict | None = None, slots: int = 1, own_repo: dict | None = None) -> None:
+    holders = _live_holders(slots)
+    now = time.time()
+    if holders:
+        held = f"{len(holders)} of {slots} slots in use: " + ", ".join(
+            f"pid {h.get('pid')} (repo {h.get('repo')}) running "
+            f"{_span(now - float(h.get('started', now)))}" for h in holders)
     else:
-        running = 0.0
         held = "holder unrecorded (an older ci_mirror, or the lock is between runs)"
+    if own_repo:
+        held += (f"; waiting for the mirror already running in the same worktree "
+                 f"(pid {own_repo.get('pid')})")
     # A first-in-line waiter that never takes a free lock (a suspended session keeps its
     # ticket alive) holds up everyone behind it with no holder to name, so name it.
     if first:
@@ -3059,12 +3108,14 @@ def _report_wait(position: int, total: int, waited: float, bound_min: float,
                  f"waiting {_span(time.time() - float(first.get('since', time.time())))}")
     print(f"ci_mirror: queued for the machine-wide mirror lock: position {position} of {total}; "
           f"{held}; this run has waited {_span(waited)}", file=sys.stderr, flush=True)
-    if holder and running > bound_min * 60:
-        print(f"ci_mirror: WARNING: the mirror holding the lock (pid {holder.get('pid')}, repo "
-              f"{holder.get('repo')}) has been running {_span(running)}, longer than the "
-              f"{bound_min:g}-minute bound ({WARN_MIN_ENV}). It is not killed automatically; "
-              f"check it with: ps -o pid,etime,command -p {holder.get('pid')}",
-              file=sys.stderr, flush=True)
+    for holder in holders:
+        running = now - float(holder.get("started", now))
+        if running > bound_min * 60:
+            print(f"ci_mirror: WARNING: the mirror holding the lock (pid {holder.get('pid')}, repo "
+                  f"{holder.get('repo')}) has been running {_span(running)}, longer than the "
+                  f"{bound_min:g}-minute bound ({WARN_MIN_ENV}). It is not killed automatically; "
+                  f"check it with: ps -o pid,etime,command -p {holder.get('pid')}",
+                  file=sys.stderr, flush=True)
     if waited > bound_min * 60:
         print(f"ci_mirror: WARNING: this run has waited {_span(waited)} for the mirror lock, "
               f"longer than the {bound_min:g}-minute bound ({WARN_MIN_ENV}); it is position "
@@ -3072,8 +3123,8 @@ def _report_wait(position: int, total: int, waited: float, bound_min: float,
               file=sys.stderr, flush=True)
 
 
-def _record_holder(repo: str) -> None:
-    target = _holder_file()
+def _record_holder(repo: str, slot: int = 0) -> None:
+    target = _holder_file(slot)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
                                "started": time.time()}))
@@ -3081,8 +3132,8 @@ def _record_holder(repo: str) -> None:
 
 
 def acquire_mirror_lock(repo: str):
-    global _held_lock
-    lock = open(STATE / ".mirror.lock", "w")
+    global _held_lock, _held_slot
+    slots = _slot_count()
     # A mirror started by one of this mirror's own steps must not wait for the lock its
     # parent holds: on 24/09/2026 the release gate's tests did exactly that and the suite
     # step deadlocked until its 900s timeout. It does not queue either: its parent is the
@@ -3090,26 +3141,36 @@ def acquire_mirror_lock(repo: str):
     # The marker only matters when the lock is busy: a stray CI_MIRROR_NESTED=1 in an
     # operator's shell still takes a free lock, so it cannot bypass serialisation.
     if os.environ.get("CI_MIRROR_NESTED") == "1":
-        if not _try_lock(lock):
+        slot, lock = _take_free_slot(slots)
+        if lock is None:
             print("ci_mirror: nested inside a running mirror; not waiting for its lock", flush=True)
-            _held_lock = lock
-            return lock
-        _record_holder(repo)
-        _held_lock = lock
+            return None
+        _record_holder(repo, slot)
+        _held_lock, _held_slot = lock, slot
         return lock
     poll = _env_float(QUEUE_POLL_ENV, DEFAULT_QUEUE_POLL_S)
     refresh = _env_float(QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S)
     bound = _env_float(WARN_MIN_ENV, DEFAULT_WARN_MIN)
+    mine = str(Path(repo).resolve())
     path, ticket = _join_queue(repo)
     try:
         start, last = time.time(), None
         while True:
             ahead, total = _queue_ahead(path)
-            if not ahead and _try_lock(lock):  # first in line: only now may it take the lock
-                break
+            same = None
+            if not ahead:  # first in line: only now may it take a slot
+                same = next((h for h in _live_holders(slots) if h.get("repo") == mine), None)
+                if same is None:
+                    slot, lock = _take_free_slot(slots)
+                    if lock is not None:
+                        # Recorded while this ticket still stands first, so the next in
+                        # line can never see the slot taken but the worktree unrecorded.
+                        _record_holder(repo, slot)
+                        break
             now = time.time()
             if last is None or now - last >= refresh:
-                _report_wait(len(ahead) + 1, total, now - start, bound, ahead[0] if ahead else None)
+                _report_wait(len(ahead) + 1, total, now - start, bound,
+                             ahead[0] if ahead else None, slots, same)
                 last = now
             time.sleep(poll)
         if last is not None:
@@ -3122,24 +3183,24 @@ def acquire_mirror_lock(repo: str):
         # prober that reads it as dead removes it, which is what this line was about to do.
         ticket.close()
         path.unlink(missing_ok=True)
-    _record_holder(repo)
-    _held_lock = lock
+    _held_lock, _held_slot = lock, slot
     return lock
 
 
 def release_mirror_lock() -> None:
     """Forget the holder record, then the lock -- in that order, so a record removed here
     can never be the next holder's."""
-    global _held_lock
+    global _held_lock, _held_slot
     if _held_lock is None:
         return
+    record = _holder_file(_held_slot or 0)
     try:
-        if json.loads(_holder_file().read_text()).get("pid") == os.getpid():
-            _holder_file().unlink(missing_ok=True)
+        if json.loads(record.read_text()).get("pid") == os.getpid():
+            record.unlink(missing_ok=True)
     except (OSError, ValueError, AttributeError):
         pass
     _held_lock.close()
-    _held_lock = None
+    _held_lock, _held_slot = None, None
 
 
 def _parser() -> argparse.ArgumentParser:

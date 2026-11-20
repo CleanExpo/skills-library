@@ -1046,10 +1046,18 @@ def preflight(tool_name: str, payload: dict, cwd=None):
                           real_target.startswith(real_root + os.sep))
             except Exception:  # noqa: BLE001 - a path we cannot resolve is not inside
                 inside = False
+            # The bootstrap marker is written by `donectl init` alone. A tool that could
+            # write it could grant itself the bootstrap (UNI-2667 review round 3).
+            if inside and os.path.normcase(real_target) == os.path.normcase(
+                    os.path.join(real_root, BOOTSTRAP_MARKER)):
+                res.update(reason="%s is written only by `donectl init "
+                                  "--authorised-by`; no tool may write it" % BOOTSTRAP_MARKER)
+                return res
             # In an estate repository the tree must come from an authorised, audited
-            # `donectl init` (UNI-2667). A Write may build a contract inside a tree
-            # that exists; it may not conjure the tree and skip the bootstrap record.
-            if inside and (os.path.isdir(root) or estate_scope(ident) is False):
+            # `donectl init` (UNI-2667). A Write may build a contract inside a
+            # bootstrapped tree; it may not conjure the tree, or use a hand-made folder,
+            # and skip the bootstrap record.
+            if inside and (tree_is_bootstrapped(root) or estate_scope(ident) is False):
                 res.update(decision="ALLOW",
                            reason="write inside this repo's .claude/done (contract construction)")
                 return res
@@ -1096,6 +1104,19 @@ def preflight(tool_name: str, payload: dict, cwd=None):
                    reason="no .claude/done tree and not an estate repository - the "
                           "/done gate is out of scope here")
         return res
+
+    if not tree_is_bootstrapped(root):
+        scope = estate_scope(ident)
+        if scope is None:
+            res.update(reason="UNPROVEN: could not read remote.origin.url, so estate "
+                              "ownership is unknown - failing closed")
+            return res
+        if scope:
+            res.update(reason=".claude/done has no %s, so it was not made by the "
+                              "authorised bootstrap - a folder is not permission. Run "
+                              "`donectl init --authorised-by \"<who/ticket>\"`"
+                       % BOOTSTRAP_MARKER)
+            return res
 
     if st["contract_status"] != "LOCKED":
         res.update(reason=f"no locked contract (state={st['contract_status']}): "
@@ -1219,31 +1240,103 @@ def init(cwd=None, authorised_by=None):
     if root is None:
         return {"error": ".claude/done resolves outside the repository (symlink or "
                          "junction); refusing to build a tree there"}, 2
-    if os.path.isdir(root):
-        # An existing tree: fill in any missing parts. Not a bootstrap, so no audit row.
+    scope = estate_scope(ident)
+    if os.path.isdir(root) and (scope is False or tree_is_bootstrapped(root)):
+        # A bootstrapped tree: fill in any missing parts. Not a bootstrap, so no audit row.
         made = [os.path.join(os.path.relpath(root, ident["git_root"]), m) if m else
                 os.path.relpath(root, ident["git_root"]) for m in _fill_tree(root)]
         return {"schema": SCHEMA, "git_root": ident["git_root"], "created": made}, 0
 
-    # UNI-2667 bootstrap. In an estate repository the first tree is created only with a
+    # UNI-2667 bootstrap. In an estate repository a tree is bootstrapped only with a
     # named authoriser, and every bootstrap is appended to an audit log outside the
     # repository. It creates the tree and nothing else: no contract is locked, so
     # product edits stay DENIED until `start` + `lock`.
-    audit = None
-    scope = estate_scope(ident)
+    #
+    # Review round 3 (codex, 9fa1a15e): a hand-made empty .claude/done took the
+    # "existing tree" branch above and was filled with no authoriser and no audit row.
+    # A folder is not authority. The marker below is, and only this path writes it.
     if scope is None:
         return {"error": "UNPROVEN: estate ownership unreadable; bootstrap refused"}, 2
+    audit = None
     if scope:
         who = (authorised_by or "").strip()
         if not who:
-            return {"error": "bootstrap refused: this is a Unite-Group repository with "
-                             "no .claude/done tree; rerun as `donectl init "
+            return {"error": "bootstrap refused: this is a Unite-Group repository and "
+                             ".claude/done has no bootstrap marker; rerun as `donectl init "
                              "--authorised-by \"<who/ticket>\"`"}, 2
         audit = {"schema": SCHEMA, "event": "done-bootstrap", "at_utc": utc(),
                  "authorised_by": who, "git_root": ident["git_root"],
                  "remote_origin": ident.get("remote_origin"),
                  "branch": ident.get("branch"), "head": ident.get("head")}
+    if os.path.isdir(root):
+        return _mark_existing_tree(ident, root, audit)
     return _bootstrap_tree(ident, root, audit)
+
+
+# The authority for a tree in an estate repository: written only by `init` inside the
+# audited bootstrap, never by a Write/Edit tool (preflight denies that path).
+BOOTSTRAP_MARKER = "BOOTSTRAP.json"
+
+
+def tree_is_bootstrapped(root):
+    return bool(root) and os.path.isfile(os.path.join(root, BOOTSTRAP_MARKER))
+
+
+def _marker_body(audit):
+    return audit if audit is not None else {"schema": SCHEMA, "event": "done-init",
+                                            "at_utc": utc(), "authorised_by": None}
+
+
+def _append_audit(log, row):
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _audit_aborted(log, ident, err):
+    try:
+        _append_audit(log, {"schema": SCHEMA, "event": "done-bootstrap-aborted",
+                            "at_utc": utc(), "git_root": ident["git_root"],
+                            "error": str(err)})
+    except OSError:
+        pass
+
+
+def _mark_existing_tree(ident, root, audit):
+    """Bootstrap a tree that exists without a marker (hand-made, or made before the
+    marker existed). Nothing already in it is removed: it may hold real contracts.
+    Order: audit row, then the marker by atomic replace, then any missing parts."""
+    rel_root = os.path.relpath(root, ident["git_root"])
+    log = bootstrap_audit_path()
+    marker = os.path.join(root, BOOTSTRAP_MARKER)
+    tmp = None
+    audited = False
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".bootstrap-", dir=root)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(_marker_body(audit), f, indent=2, sort_keys=True)
+        if done_root(ident) is None:
+            raise OSError(".claude/done resolves outside the repository")
+        if audit is not None:
+            audit["created"] = [os.path.join(rel_root, BOOTSTRAP_MARKER)]
+            _append_audit(log, audit)
+            audited = True
+        os.replace(tmp, marker)
+        tmp = None
+    except OSError as e:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+        if audited:
+            _audit_aborted(log, ident, e)
+        return {"error": "bootstrap failed and nothing was created: %s" % e}, 1
+    made = [os.path.join(rel_root, BOOTSTRAP_MARKER)] + [
+        os.path.join(rel_root, m) for m in _fill_tree(root) if m]
+    out = {"schema": SCHEMA, "git_root": ident["git_root"], "created": made}
+    if audit is not None:
+        out["bootstrap_audit"] = log
+    return out, 0
 
 
 def _fill_tree(base):
@@ -1286,17 +1379,17 @@ def _bootstrap_tree(ident, root, audit):
         created = [os.path.join(rel_root, m) if m else rel_root for m in _fill_tree(stage)]
         if not created or created[0] != rel_root:
             created.insert(0, rel_root)
+        created.append(os.path.join(rel_root, BOOTSTRAP_MARKER))
         # Containment again, after creating the parent: a link swapped in meanwhile
         # must not receive the tree.
         if done_root(ident) is None:
             raise OSError(".claude/done resolves outside the repository")
         if audit is not None:
             audit["created"] = created
-            os.makedirs(os.path.dirname(log), exist_ok=True)
-            with open(log, "a", encoding="utf-8") as f:
-                f.write(json.dumps(audit, sort_keys=True) + "\n")
-                f.flush()
-                os.fsync(f.fileno())
+        with open(os.path.join(stage, BOOTSTRAP_MARKER), "w", encoding="utf-8") as f:
+            json.dump(_marker_body(audit), f, indent=2, sort_keys=True)
+        if audit is not None:
+            _append_audit(log, audit)
             audited = True
         os.rename(stage, root)
         stage = None
@@ -1309,13 +1402,7 @@ def _bootstrap_tree(ident, root, audit):
             except OSError:
                 pass
         if audited:
-            try:
-                with open(log, "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"schema": SCHEMA, "event": "done-bootstrap-aborted",
-                                        "at_utc": utc(), "git_root": ident["git_root"],
-                                        "error": str(e)}, sort_keys=True) + "\n")
-            except OSError:
-                pass
+            _audit_aborted(log, ident, e)
         return {"error": "bootstrap failed and nothing was created: %s" % e}, 1
     out = {"schema": SCHEMA, "git_root": ident["git_root"], "created": created}
     if audit is not None:

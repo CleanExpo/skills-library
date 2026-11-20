@@ -348,6 +348,57 @@ class FailClosedDoneGate(unittest.TestCase):
         self.assertEqual(decide("Write", {"file_path": tgt}, r), "DENY")
         self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "DENY")
 
+    # Review round 3 (codex, 9fa1a15e): a hand-made empty .claude/done let `init` fill the
+    # tree with no authoriser and no audit row. A folder is not authority; the marker the
+    # audited bootstrap writes is.
+    def test_hand_made_tree_init_needs_authorisation(self):
+        r = self.repo()
+        os.makedirs(os.path.join(r, ".claude", "done"))
+        p = sh([sys.executable, DONECTL, "init"], r, self.env)
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertEqual(os.listdir(os.path.join(r, ".claude", "done")), [])
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".claude", "state",
+                                                     "done-bootstrap.jsonl")))
+
+    def test_hand_made_tree_grants_no_writes(self):
+        r = self.repo()
+        os.makedirs(os.path.join(r, ".claude", "done", "work"))
+        tgt = os.path.join(r, ".claude", "done", "work", "x.json")
+        self.assertEqual(decide("Write", {"file_path": tgt}, r), "DENY")
+        self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "DENY")
+
+    def test_hand_made_tree_authorised_init_is_audited_and_marked(self):
+        r = self.repo()
+        os.makedirs(os.path.join(r, ".claude", "done"))
+        self.bootstrap(r)
+        marker = os.path.join(r, ".claude", "done", "BOOTSTRAP.json")
+        with open(marker, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["authorised_by"], "UNI-2667 test")
+        log = os.path.join(self.home, ".claude", "state", "done-bootstrap.jsonl")
+        with open(log, encoding="utf-8") as f:
+            self.assertEqual([json.loads(x)["event"] for x in f if x.strip()],
+                             ["done-bootstrap"])
+
+    def test_marker_cannot_be_written_by_a_tool(self):
+        r = self.repo()
+        self.bootstrap(r)
+        marker = os.path.join(r, ".claude", "done", "BOOTSTRAP.json")
+        for tool in ("Write", "Edit"):
+            with self.subTest(tool=tool):
+                self.assertEqual(decide(tool, {"file_path": marker}, r), "DENY")
+
+    def test_locked_contract_without_marker_is_denied(self):
+        r = self.repo()
+        self.bootstrap(r)
+        sh([sys.executable, DONECTL, "start", "marker test"], r, self.env)
+        sh([sys.executable, DONECTL, "criteria", "put", "--id", "C1", "--text", "t",
+            "--recipe", "git status"], r, self.env)
+        lk = sh([sys.executable, DONECTL, "lock"], r, self.env)
+        self.assertEqual(lk.returncode, 0, lk.stdout + lk.stderr)
+        self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "ALLOW")
+        os.remove(os.path.join(r, ".claude", "done", "BOOTSTRAP.json"))
+        self.assertEqual(decide("Edit", {"file_path": os.path.join(r, "a.txt")}, r), "DENY")
+
 
 class ReleaseEvidenceControls(unittest.TestCase):
     """Receipt, review and retry controls the directive lists beside the Done gate.

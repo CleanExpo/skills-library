@@ -32,17 +32,24 @@ name: estate-checks
 # on GitHub BEFORE a pull request is opened; the release gate refuses `gh pr create` until
 # it is.
 #
-# ONE RUN PER COMMIT (UNI-3501, 20/11/2026). This used to trigger on `pull_request` as
-# well. The push run and the PR run of the same commit have different refs
-# (refs/heads/X and refs/pull/N/merge), so the concurrency group below never collapsed
-# them, and every commit on a branch with an open PR ran the whole suite twice on the
-# one Mini. Measured 17-20/11: 17 of 33 commits ran twice, the PR twin used 336 of 775
-# runner minutes (43%), and queue waits reached 140 minutes. `push` alone is enough: it
-# covers every branch, and the required `checks` context attaches to the head commit
-# from either event. What is no longer tested is the merge-with-main ref; the release
+# ONE RUN PER COMMIT (UNI-3501, 20/11/2026). This used to trigger on every
+# `pull_request` event. The push run and the PR run of the same commit have different
+# refs (refs/heads/X and refs/pull/N/merge), so the concurrency group below never
+# collapsed them, and every commit on a branch with an open PR ran the whole suite
+# twice on the one Mini. Measured 17-20/11: 17 of 33 commits ran twice, the PR twin
+# used 336 of 775 runner minutes (43%), and queue waits reached 140 minutes.
+#
+# So a new commit runs once, from `push`; the PR's `synchronize` event (the twin) no
+# longer starts a run. The required `checks` context attaches to the head commit from
+# either event. `opened` and `reopened` stay: GitHub counts a required check only if it
+# passed in the past seven days, so a PR opened (or reopened) long after its last push
+# must get a fresh run without a code change. That costs one extra run per PR, not one
+# per commit. What a push run does not test is the merge-with-main ref; the release
 # gate already requires green on the exact pushed commit.
 on:
   push:
+  pull_request:
+    types: [opened, reopened]
 
 # No `paths:` filter, on purpose. Every filter is a bet about where a fault can
 # appear, and every one of these faults appeared somewhere nobody predicted.

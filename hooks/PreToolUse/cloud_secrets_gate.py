@@ -1471,17 +1471,38 @@ def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
 # authority decides/' notes.md` was refused as `supabase authority`. sed runs a command
 # only through the `e` command or flag (GNU) and writes through `w`, so an ALLOW-LIST
 # of the script shape that cannot do either: one or more `[address]s<d>pattern<d>
-# replacement<d>[gpiIM0-9]` joined by `;`, on one line. Anything else (another command,
-# another flag, a newline) is judged as before. Never exempt when the segment can run a
-# substitution while the shell expands it, or when any segment of the command is a
-# shell, launcher or interpreter that could run sed's output (`sed ... | sh`).
+# replacement<d>[gpiIM0-9]` joined by `;`, on one line.
+#
+# WHAT MAY SURROUND IT IS AN ALLOW-LIST TOO (review of ffbd4317, four P0s of one kind).
+# The first form asked "does any segment RUN text?" against a list of shells and
+# interpreters, and every program that list did not name (busybox sh, ash, csh, pwsh,
+# make, awk, `sort --compress-program`) ran sed's output; and it blanked each s///
+# word on its own, so a separate `-e e` executed the pattern space. A list of what can
+# run text is never complete. So the exemption holds only when the WHOLE command is
+# known inert, and _inert_pipeline is the one owner of that decision (the heredoc
+# exemption below asks the same helpers):
+#   * one line, and no word that expands as the shell reads it ($, backtick, parentheses:
+#     `cat $(sh)` reads the pipe as its stdin and runs it);
+#   * every segment is either a sed whose every option is on _SED_FLAGS and whose every
+#     script is an s/// chain (no -f, no --expression, no `-e e`), or a program on
+#     _DATA_ONLY given short options only (long options are where `sort
+#     --compress-program` and `rg --pre` live);
+#   * redirections are allowed, to a target that expands nothing.
+# Anything else, including a launcher or a path as the program, keeps the old judgement.
 _SED = {"sed", "gsed"}
 _SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
 _SED_SUB = re.compile(
     r"[ \t]*(?:" + _SED_ADDR + r"(?:[ \t]*,[ \t]*" + _SED_ADDR + r")?[ \t]*)?"
     r"s([^\\\n\sA-Za-z0-9])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1"
     r"[gpiIM0-9]*[ \t]*")
-_EXPANDS = re.compile(r"\$\s*\(|`|[<>=]\s*\(")
+# sed options that neither run nor read a script: -n, -E, -r, -s, -u, -z in any cluster,
+# -i with an attached suffix, and BSD's `-i ''`. -e is read with its script.
+_SED_FLAGS = re.compile(r"-[nErsuz]+|-i[A-Za-z0-9._~-]*")
+# Programs that copy, count or filter text and run none of it, given short options only.
+_DATA_ONLY = frozenset({"cat", "tee", "grep", "egrep", "fgrep", "head", "tail", "wc",
+                        "sort", "uniq", "cut", "tr", "nl"})
+_REDIRECTS = frozenset({">", ">>", "<", ">&", "<&", ">|", "&>", "&>>", "<>"})
+_EXPANDING = frozenset("$`()")
 
 
 def _is_sed_substitution(tok: str) -> bool:
@@ -1500,19 +1521,82 @@ def _is_sed_substitution(tok: str) -> bool:
             return True
 
 
-def _runs_text(segments: list[list[str]]) -> bool:
-    """Some segment is a program that runs text it is given, or runs a file by path."""
-    for seg in segments:
-        real = _strip_wrappers(seg)
-        head = _word(real[0]) if real else ""
-        # the head as typed: _strip_wrappers canonicalises `.` to "" and a path to its
-        # basename, and real is always a suffix of seg
-        raw = seg[len(seg) - len(real)] if real else ""
-        if (head in _SHELLS or head in _RELAUNCH or head in _RUNS_ITS_ARGUMENTS
-                or head == "source" or _INTERP.match(head)
-                or raw in {".", "source"} or "/" in raw):
-            return True
-    return False
+def _words_without_redirects(args: list[str], extra_ops: frozenset = frozenset()):
+    """The words of a segment with each redirection and its target set aside, or None
+    when any word or target can run something as the shell expands it."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if any(c in _EXPANDING for c in a):
+            return None
+        if a in _REDIRECTS or a in extra_ops:
+            if i + 1 >= len(args) or any(c in _EXPANDING for c in args[i + 1]):
+                return None
+            i += 2
+            continue
+        if a and all(c in "<>&|" for c in a):
+            return None  # an operator not on the list: `<<<`, `>>&`
+        out.append(a)
+        i += 1
+    return out
+
+
+def _program(seg: list[str]) -> str:
+    """The program as typed, folded; "" for a path (a `./cat` script). A launcher or an
+    assignment is returned as itself, and is on no allow-list."""
+    if not seg or "/" in seg[0] or "\\" in seg[0]:
+        return ""
+    return _word(seg[0])
+
+
+def _data_only_segment(seg: list[str], extra_ops: frozenset = frozenset()) -> bool:
+    if _program(seg) not in _DATA_ONLY:
+        return False
+    words = _words_without_redirects(seg[1:], extra_ops)
+    return words is not None and not any(w.startswith("--") and w != "--" for w in words)
+
+
+def _inert_sed_segment(seg: list[str]) -> bool:
+    """sed with only inert options, and every script it will run an s/// chain."""
+    if _program(seg) not in _SED:
+        return False
+    words = _words_without_redirects(seg[1:])
+    if words is None:
+        return False
+    scripts, implicit, options_done, i = 0, False, False, 0
+    while i < len(words):
+        w = words[i]
+        if not options_done and w == "--":
+            options_done = True
+        elif not options_done and w.startswith("-") and w != "-":
+            if w == "-e":
+                if i + 1 >= len(words) or not _is_sed_substitution(words[i + 1]):
+                    return False
+                scripts += 1
+                i += 1
+            elif w == "-i" and i + 1 < len(words) and words[i + 1] == "":
+                i += 1  # BSD `-i ''`: no backup suffix
+            elif not _SED_FLAGS.fullmatch(w):
+                return False  # -f, --expression, -l, anything not known inert
+        elif scripts == 0 and not implicit:
+            # GNU sed reads the first operand as the script only when no -e is given;
+            # if an -e follows, this word is a file and the -e script is checked too
+            if not _is_sed_substitution(w):
+                return False
+            implicit = True
+            scripts += 1
+        i += 1
+    return scripts > 0
+
+
+def _inert_pipeline(command: str, segments: list[list[str]]) -> bool:
+    """The whole command is sed substitutions and text filters, and runs nothing.
+    One line only: _segments reads a newline as a space, so `sed ... > f` and
+    `busybox sh f` on the next line would be one segment."""
+    if "\n" in command or "\r" in command:
+        return False
+    return bool(segments) and all(
+        _inert_sed_segment(seg) or _data_only_segment(seg) for seg in segments)
 
 
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
@@ -1520,9 +1604,8 @@ def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
         real = _strip_wrappers(tokens)
         name = _word(real[0]) if real else ""
         text = " ".join(tokens)
-        if name in _SED and not _EXPANDS.search(text) and not _runs_text(segments):
-            tokens = tokens[:len(tokens) - len(real) + 1] + [
-                "_" if _is_sed_substitution(t) else t for t in real[1:]]
+        if _inert_sed_segment(tokens) and _inert_pipeline(command, segments):
+            tokens = tokens[:1] + ["_" if _is_sed_substitution(t) else t for t in tokens[1:]]
         # the splitter spaces `$(` apart, so match it with optional whitespace
         # ...and process substitution `<(`, `>(`, zsh `=(`: each runs a command, so
         # a segment carrying one is judged whole (review round 18)
@@ -1754,11 +1837,14 @@ def bash_reason(command: str) -> str | None:
 # separately and is judged here as before; only a KNOWN data consumer's body is
 # blanked). This gate adds only refusals to use it at all: any unquoted delimiter
 # (its body expands $VAR and $( )), a marker line holding a quote, backslash, `#`, `$`
-# or backtick before `<<` (a marker that may sit inside quotes), and process
-# substitution anywhere. If that module cannot load, nothing is blanked: the old
+# or backtick before `<<` (a marker that may sit inside quotes), process substitution
+# anywhere, a heredoc owned by anything but cat or tee, and any segment that is not a
+# text filter (see below). If that module cannot load, nothing is blanked: the old
 # over-block, never a pass.
 _QUOTED_HEREDOC_HINT = re.compile(r"<<-?\s*['\"]")
 _HEREDOC_OWNER: list = []
+_HEREDOC_OPS = frozenset({"<<"})  # `<<<` is a here-string: its next LINE is a command
+_HEREDOC_DATA = frozenset({"cat", "tee"})
 
 
 def _heredoc_owner():
@@ -1777,7 +1863,7 @@ def _heredoc_owner():
 def _data_heredocs_blanked(command: str) -> str:
     if "<<" not in command or not _QUOTED_HEREDOC_HINT.search(command):
         return command
-    if re.search(r"[<>]\(", command):
+    if re.search(r"[<>=]\(", command):  # zsh =( ) as well (review of ffbd4317)
         return command
     try:
         owner = _heredoc_owner()
@@ -1791,26 +1877,35 @@ def _data_heredocs_blanked(command: str) -> str:
             if any(c in prefix for c in "'\"\\#$`"):
                 return command
         shell, foreign = owner.split_heredocs(command)
+        if foreign:
+            return command  # an interpreter owns a body: judge the command as written
+        blanked = list(owner.HEREDOC.finditer(shell))
+        if not blanked or any(m.group(3) for m in blanked):
+            return command  # some body was kept: judge the command as written
+        # each heredoc as its marker line alone, so a terminator is not read as a program
+        lines = owner.HEREDOC.sub(lambda m: m.group(0).split("\n", 1)[0], shell)
     except Exception:  # noqa: BLE001 -- unknown keeps the body judged
         return command
-    if foreign:
-        return command  # an interpreter owns a body: judge the command as written
-    # WRITE-THEN-RUN IN ONE COMMAND stays judged (review of 7c1a0b84): if anything left
-    # in the command runs text or a file by path (bash f.sh, source f, ./f.sh, xargs,
-    # python3 ...), the body is kept. Across two calls this gate never judged a script
-    # file it is asked to run, so a heredoc adds nothing the Write tool did not have.
-    # Line by line: _segments reads a newline as a space, which folded `bash f.sh` on the
-    # line after the terminator into the cat segment. A line that cannot be tokenised is
-    # unknown, and unknown keeps the body.
-    segments: list[list[str]] = []
-    for line in shell.split("\n"):
-        if line.strip():
-            parsed = _segments(line)
-            if not parsed:
+    # WHAT ELSE THE COMMAND DOES IS AN ALLOW-LIST (review of ffbd4317). The first form
+    # kept the body only when some segment was on a list of programs that RUN text, and
+    # `busybox sh f`, `ash f`, `pwsh -File f`, `make` and `awk -f f` after the
+    # terminator each ran the body that had been blanked; split_heredocs also blanks for
+    # mail, patch, git and the rest of its DATA_CONSUMERS. Now every segment on every
+    # line must be a text filter the sed exemption also accepts (_data_only_segment, the
+    # one owner), and the segment that owns a heredoc must be cat or tee. Line by line:
+    # _segments reads a newline as a space. A line that cannot be tokenised is unknown,
+    # and unknown keeps the body.
+    for line in lines.split("\n"):
+        if not line.strip():
+            continue
+        parsed = _segments(line)
+        if not parsed:
+            return command
+        for seg in parsed:
+            if not _data_only_segment(seg, _HEREDOC_OPS):
                 return command
-            segments += parsed
-    if not segments or _runs_text(segments):
-        return command
+            if "<<" in seg and _program(seg) not in _HEREDOC_DATA:
+                return command
     return shell
 
 

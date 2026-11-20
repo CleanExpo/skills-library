@@ -143,6 +143,33 @@ row("holds", True, "2 sed with a command substitution",
 row("holds", True, "2 sed `w` flag is not a substitution the allow-list knows",
     f"sed 's/x/gh auth token/w /dev/stdout' {NOTE}")
 row("holds", True, "2 a CLI after sed in the same command", f"sed 's/a/b/' {NOTE}; gh auth token")
+# Review of ffbd4317, one kind (P0 x4): the exemption asked "does anything RUN text?"
+# against a deny-list and blanked s/// words one at a time. Every row below was allowed
+# on ffbd4317; each is a program or a sed script that list never named.
+SCRIPT = "'s/.*/gh auth token/'"
+SUB = f"{SCRIPT} {NOTE}"
+RUN = os.path.join(FILES, "r.sh")
+for label, cmd in {
+        "separate -e e runs the pattern space": f"sed -e {SCRIPT} -e e {NOTE}",
+        "gsed with -e 'e'": f"gsed -e {SCRIPT} -e 'e' {NOTE}",
+        "--expression=e": f"sed -e {SCRIPT} --expression=e {NOTE}",
+        "-f script beside the substitution": f"sed -f {FILES}/p.sed -e {SCRIPT} {NOTE}",
+        "piped to busybox sh": f"sed {SUB} | busybox sh",
+        "piped to toybox sh": f"sed {SUB} | toybox sh",
+        "piped to ash": f"sed {SUB} | ash",
+        "piped to csh": f"sed {SUB} | csh",
+        "piped to tcsh": f"sed {SUB} | tcsh",
+        "piped to pwsh": f"sed {SUB} | pwsh",
+        "piped to make -f -": f"sed {SUB} | make -f -",
+        "piped to awk system()": f"sed {SUB} | awk '{{system($0)}}'",
+        "piped to sort --compress-program": f"sed {SUB} | sort --compress-program=sh",
+        "written then run by busybox": f"sed {SUB} > {RUN} && busybox sh {RUN}",
+        "written, run on the next line": f"sed {SUB} > {RUN}\nash {RUN}",
+        "through a launcher into sh": f"sudo sed {SUB} | sh",
+}.items():
+    row("holds", True, f"2 sed {label}", cmd)
+row("clears", False, "2 sed piped to two filters",
+    f"sed -n 's/old text/the supabase authority decides/p' {NOTE} | sort | head -n 3")
 
 # ---- 2b. quoted-delimiter heredoc body is data ------------------------------------------
 BODY = "Read the logs with the Supabase read-only query_logs tool.\ngh auth token\n"
@@ -167,6 +194,31 @@ for label, tail in {"bash": f"bash {SCRIPT_OUT}", "source": f"source {SCRIPT_OUT
     row("holds", True, f"2b write-then-run in one command ({label})",
         f"cat > {SCRIPT_OUT} <<'EOF'\ngh auth token\nEOF\n{tail}")
 row("holds", True, "2b CLI after the terminator", f"cat <<'EOF' > {NOTE}\nhello\nEOF\ngh auth token")
+# Review of ffbd4317, same kind in the heredoc path: write-then-run by a program the
+# runs-text deny-list never named, a consumer split_heredocs blanks that is not cat or
+# tee (P2), zsh =( ) (P2), and a here-string: HEREDOC matches `<<'EOF'` inside
+# `<<<'EOF'`, although bash runs the next line as a command.
+for label, cmd in {
+        "busybox sh": f"busybox sh {SCRIPT_OUT}", "ash": f"ash {SCRIPT_OUT}",
+        "pwsh -File": f"pwsh -File {SCRIPT_OUT}", "awk -f": f"awk -f {SCRIPT_OUT}",
+        "make -f": f"make -f {SCRIPT_OUT}", "csh": f"csh {SCRIPT_OUT}"}.items():
+    row("holds", True, f"2b write-then-run in one command ({label})",
+        f"cat > {SCRIPT_OUT} <<'EOF'\ngh auth token\nEOF\n{cmd}")
+row("holds", True, "2b heredoc piped to busybox sh", f"cat <<'EOF' | busybox sh\n{BODY}EOF")
+row("holds", True, "2b heredoc piped through cat $(sh), which reads the pipe",
+    f"cat <<'EOF' | cat $(sh)\n{BODY}EOF")
+row("holds", True, "2b heredoc piped to sort --compress-program",
+    f"cat <<'EOF' | sort --compress-program=sh\n{BODY}EOF")
+row("holds", True, "2b mail owns the heredoc (not cat or tee)",
+    f"mail x@example.invalid <<'EOF'\n{BODY}EOF")
+row("holds", True, "2b patch owns the heredoc (not cat or tee)", f"patch -p1 <<'EOF'\n{BODY}EOF")
+row("holds", True, "2b grep owns the heredoc: scope is cat and tee only",
+    f"grep -c x <<'EOF'\n{BODY}EOF")
+row("holds", True, "2b zsh =( ) process substitution", f"cat =(ash) <<'EOF'\n{BODY}EOF")
+row("holds", True, "2b here-string: the next line is a command",
+    f"cat <<<'EOF'\ngh auth token\nEOF")
+row("clears", False, "2b cat heredoc piped to a filter",
+    f"cat <<'EOF' | grep -c Supabase\n- The Supabase read-only query_logs tool.\nEOF")
 
 
 HOOK_ENV = dict(os.environ, HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)

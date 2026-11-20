@@ -40,7 +40,7 @@ Phill said these rules apply globally: every machine, every repo, every agent. T
 
 - Ownership: "without needing me to babysit you". "If something has a failure and it was merged, it's not on me, it's on you".
 - Solo founder: there is no second human. Asking for a second human approver stalls every PR; the second and third reviews are the independent model lanes, enforced by nexus/release-receipt.
-- OpenRouter review lane: approved 19/11/2026 with a $5/day cap; on 20/11/2026 Phill fixed the two models (Kimi `moonshotai/kimi-k3.1-pro`, DeepSeek `deepseek/deepseek-v4.1-flash-1017`) after free models were picked instead and wasted his time. Detail: skills/pr-release-gate/references/openrouter-lane.md.
+- OpenRouter review lane: approved 19/11/2026 with a $5/day cap; on 20/11/2026 Phill fixed the two models (Kimi `moonshotai/kimi-k3.1-pro`, DeepSeek `deepseek/deepseek-v4.1-flash-1017`) after free models were picked instead and wasted his time. CARSI course research may use the same two models at $20/day; no other OpenRouter use. It is a standing exception to the subscription-only rule. Detail: skills/pr-release-gate/references/openrouter-lane.md.
 - Supabase: full authority, given six times on 20/11/2026. The supabase-write-gate break-glass file stays a hand-written founder file; that authority is exercised through reviewed migrations and the deploy pipeline, not by creating the file.
 - Production identity: a project named "prod" is not proof. `restoreassist-prod-2026` is the RestoreAssist sandbox; read the live app's configured project before acting.
 - Cheap checks first: "spend the time now to save 10x time later".

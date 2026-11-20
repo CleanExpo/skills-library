@@ -212,6 +212,49 @@ LEDGER_SWA_PORT = _ledger_fixture(
 LEDGER_SWA_UPPER = _ledger_fixture(
     "ledger-swa-upper.jsonl",
     "https://WWW.SafeWorkAustralia.gov.au/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+# UNI-3499 (20/11/2026): the other government hosts CARSI's Hard Floor Care lesson
+# sources cite, each written as CARSI writes it. Every path below has a 20+ character
+# segment or a letters-and-digits piece, so each is refused by the ordinary rules and
+# reads through only because its exact https origin is listed.
+LEDGER_GOV = {
+    host: _ledger_fixture("ledger-gov-" + host.replace(".", "-") + ".jsonl", "https://" + host + path)
+    for host, path in (
+        ("www.worksafe.govt.nz", "/assets/Uploads/documents/guidance/WKS3291-silica-dust-gpg.pdf"),
+        ("www.legislation.govt.nz", "/regulation/public/2016/0016/latest/DLM6727530.html"),
+        ("www.epa.nsw.gov.au", "/-/media/epa/corporate-site/resources/waste/22p3762-waste-classification.pdf"),
+        ("www.asbestos.nsw.gov.au", "/removal-and-disposal/safe-asbestos-removal-at-home"),
+        ("www.poisonsinfo.nsw.gov.au", "/resources/household-chemical-exposure-first-aid"),
+        ("www.ird.govt.nz", "/income-tax/income-tax-for-businesses-and-organisations"),
+        ("www.police.govt.nz", "/advice-services/businesses-and-workplaces/report-workplace"),
+    )
+}
+# The listed origin is exact: the same host without www stays refused.
+LEDGER_GOV_BARE = _ledger_fixture(
+    "ledger-gov-bare.jsonl", "https://worksafe.govt.nz/assets/Uploads/documents/guidance/WKS3291-silica-dust-gpg.pdf")
+# Discovery sweep (UNI-3499): every listed host gets the same refusals, generated from
+# the list, so a host added later cannot ship without them. Each value carries a
+# grouped token in its path; only the exact https://<host>/ origin may clear it.
+_GROUPED_PATH = "/reset-password/tqmx-vlpr-ncwe-jkhd-szfy"
+_PLANTED = "Zk9QmWvNxYpLrTs"
+LISTED_HOSTS = ["www.safeworkaustralia.gov.au", *LEDGER_GOV]
+NOT_THE_EXACT_ORIGIN = {
+    "http://": lambda h: "http://" + h + _GROUPED_PATH,
+    ":443 port": lambda h: "https://" + h + ":443" + _GROUPED_PATH,
+    "upper case": lambda h: "https://" + h.upper() + _GROUPED_PATH,
+    "trailing dot": lambda h: "https://" + h + "." + _GROUPED_PATH,
+    "without www": lambda h: "https://" + h.removeprefix("www.") + _GROUPED_PATH,
+    "as a prefix": lambda h: "https://x" + h + _GROUPED_PATH,
+    "as a subdomain": lambda h: "https://" + h + ".prodhost.net" + _GROUPED_PATH,
+    "?token=": lambda h: "https://" + h + "/x.pdf?token=" + _PLANTED,
+    "#fragment": lambda h: "https://" + h + "/x.pdf#" + _PLANTED,
+    "user:pass@": lambda h: "https://admin:" + _PLANTED + "@" + h + "/x.pdf",
+}
+LEDGER_NOT_EXACT = [
+    (h, spelling, _ledger_fixture(
+        "ledger-not-exact-" + h.replace(".", "-") + "-" + str(i) + ".jsonl", make(h)))
+    for h in LISTED_HOSTS
+    for i, (spelling, make) in enumerate(NOT_THE_EXACT_ORIGIN.items())
+]
 
 CASES = [
     # (expect, label, tool, tool_input)
@@ -803,6 +846,12 @@ CASES = [
      {"command": f"grep -c source {LEDGER_SWA_PORT}"}),
     (2, "source_url token on the listed host spelled in upper case", "Bash",
      {"command": f"grep -c source {LEDGER_SWA_UPPER}"}),
+    *[(0, f"evidence ledger, listed government host {h} (UNI-3499)", "Bash",
+       {"command": f"grep -c source {path}"}) for h, path in LEDGER_GOV.items()],
+    (2, "source_url on a listed host written without www (UNI-3499)", "Bash",
+     {"command": f"grep -c source {LEDGER_GOV_BARE}"}),
+    *[(2, f"source_url token on listed host {h}, {spelling} (UNI-3499)", "Bash",
+       {"command": f"grep -c source {path}"}) for h, spelling, path in LEDGER_NOT_EXACT],
     # --- shell redirects and `find` paths are not CLI arguments (17/11/2026) ----
     # `vercel --version 2>&1` was refused as `vercel 2`, and a `find` over the global
     # npm folder as `vercel d`: the word vercel was a path, `d` was `-type d`.

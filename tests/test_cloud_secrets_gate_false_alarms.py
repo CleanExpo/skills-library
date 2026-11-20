@@ -270,6 +270,31 @@ row("holds", True, "2b here-string: the next line is a command",
 row("clears", False, "2b cat heredoc piped to a filter",
     f"cat <<'EOF' | grep -c Supabase\n- The Supabase read-only query_logs tool.\nEOF")
 
+# ---- K5: an exemption matches the LITERAL program word (Codex review of 2ca9428c, P0) ----
+# _word folded `cat.cmd` to cat, so its body was blanked. Every spelling below is a
+# different program, a path, a quoted or escaped word, a wrapper or an assignment
+# prefix, and must keep main's judgement.
+for label, owner in {
+        "cat.cmd": "cat.cmd", "cat.bat": "cat.bat", "cat.exe": "cat.exe",
+        "cat.ps1": "cat.ps1", "CAT": "CAT", "Cat": "Cat", "/bin/cat": "/bin/cat",
+        "./cat": "./cat", "quoted \"cat\"": "\"cat\"", "single-quoted 'cat'": "'cat'",
+        "escaped c\\at": "c\\at", "env cat": "env cat", "command cat": "command cat",
+        "builtin cat": "builtin cat", "exec cat": "exec cat", "nice cat": "nice cat",
+        "sudo cat": "sudo cat", "time cat": "time cat", "VAR=1 cat": "VAR=1 cat",
+        "glob c?t": "c?t"}.items():
+    row("holds", True, f"2b heredoc owner spelled {label}", f"{owner} <<'EOF'\n{BODY}EOF")
+for label, filt in {"head.cmd": "head.cmd -n 2", "HEAD": "HEAD -n 2",
+                    "/usr/bin/head": "/usr/bin/head -n 2", "\"head\"": "\"head\" -n 2",
+                    "env head": "env head -n 2"}.items():
+    row("holds", True, f"2b heredoc piped to {label}", f"cat <<'EOF' | {filt}\n{BODY}EOF")
+for label, prog in {"sed.exe": "sed.exe", "SED": "SED", "/usr/bin/sed": "/usr/bin/sed",
+                    "./sed": "./sed", "\"sed\"": "\"sed\"", "env sed": "env sed",
+                    "command sed": "command sed", "VAR=1 sed": "VAR=1 sed"}.items():
+    row("holds", True, f"2 sed spelled {label}", f"{prog} 's/.*/gh auth token/' {NOTE}")
+for label, filt in {"head.cmd": "head.cmd", "WC": "WC -l", "/usr/bin/wc": "/usr/bin/wc -l",
+                    "env wc": "env wc -l", "xargs wc": "xargs wc -l"}.items():
+    row("holds", True, f"2 sed piped to {label}", f"sed 's/.*/gh auth token/' {NOTE} | {filt}")
+
 
 HOOK_ENV = dict(os.environ, HOME=FAKE_HOME, USERPROFILE=FAKE_HOME)
 

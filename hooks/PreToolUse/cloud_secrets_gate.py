@@ -1551,12 +1551,38 @@ def _words_without_redirects(args: list[str], extra_ops: frozenset = frozenset()
     return out
 
 
+# AN EXEMPTION MATCHES THE LITERAL PROGRAM WORD (Codex review of 2ca9428c, P0, kind K5).
+# _program folded the word through _word, which strips .exe/.cmd/.bat/.ps1 and case, so
+# `cat.cmd <<'EOF'` was read as cat and its body blanked. Normalising is right for the
+# REFUSING rules (they may over-match) and wrong for an exemption (it must under-match).
+# So an exemption compares the word byte for byte with its set: no folding, no suffix,
+# no basename. A path, a wrapper (env, command, sudo...) or an assignment prefix is
+# simply not on any set. The tokeniser removes quotes and backslashes, so _literal_heads
+# also checks each segment's program word as TYPED (`"cat"`, `c\at`).
+# NAMED LIMIT L-path-shadow: a binary literally named `cat` earlier on PATH is trusted
+# as cat, exactly as on main; not introduced here.
 def _program(seg: list[str]) -> str:
-    """The program as typed, folded; "" for a path (a `./cat` script). A launcher or an
-    assignment is returned as itself, and is on no allow-list."""
-    if not seg or "/" in seg[0] or "\\" in seg[0]:
-        return ""
-    return _word(seg[0])
+    """The program word exactly as tokenised; membership in a set is the whole test."""
+    return seg[0] if seg else ""
+
+
+def _literal_heads(text: str, segments: list[list[str]]) -> bool:
+    """Every segment's program word was typed with no quote or escape: the raw words
+    (shlex non-POSIX keeps quotes and backslashes) equal the tokenised ones."""
+    try:
+        lexer = shlex.shlex(text, posix=False, punctuation_chars=True)
+        lexer.commenters = ""
+        lexer.whitespace_split = True
+        raw: list[list[str]] = [[]]
+        for tok in lexer:
+            if tok in {"|", "||", "&&", ";", "&", "|&", "\n"}:
+                raw.append([])
+            else:
+                raw[-1].append(tok)
+    except ValueError:
+        return False
+    raw = [s for s in raw if s]
+    return len(raw) == len(segments) and all(r[0] == s[0] for r, s in zip(raw, segments))
 
 
 def _output_stays_on_screen(seg: list[str], extra_ops: frozenset = frozenset()) -> bool:
@@ -1614,7 +1640,8 @@ def _inert_pipeline(command: str, segments: list[list[str]]) -> bool:
     `busybox sh f` on the next line would be one segment."""
     if "\n" in command or "\r" in command:
         return False
-    return bool(segments) and all(_output_stays_on_screen(seg) for seg in segments)
+    return (bool(segments) and _literal_heads(command, segments)
+            and all(_output_stays_on_screen(seg) for seg in segments))
 
 
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
@@ -1922,7 +1949,7 @@ def _data_heredocs_blanked(command: str) -> str:
         if not line.strip():
             continue
         parsed = _segments(line)
-        if not parsed:
+        if not parsed or not _literal_heads(line, parsed):
             return command
         for seg in parsed:
             if not _output_stays_on_screen(seg, _HEREDOC_OPS):

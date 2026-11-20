@@ -1544,6 +1544,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         isolate_mirror_home(self)
         env = {k: v for k, v in os.environ.items() if k != "CI_MIRROR_NESTED"}
         env["PR_RELEASE_GATE_MIN_FREE_GB"] = "0"  # this probes the lock, not the disk
+        env["CI_MIRROR_SLOTS"] = "1"  # one slot: a free second slot would hide a shared HOME
         # A real run, not `--help`: since 22/10/2026 `--help` answers before the lock is
         # touched, so it would return here even with the isolation gone.
         tmp, repo, _base, head = self._repo()

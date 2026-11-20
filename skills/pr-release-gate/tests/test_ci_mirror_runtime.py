@@ -120,7 +120,8 @@ class DiskFloorTests(unittest.TestCase):
                 out = Path(raw) / "report.json"
                 # real HOME: no stale sweep of this machine's temp dirs inside a 60 s test
                 env = {**os.environ, "PR_RELEASE_GATE_MIN_FREE_GB": "1e12",
-                       "CI_MIRROR_STALE_HOURS": "0"}
+                       "CI_MIRROR_STALE_HOURS": "0",
+                       "CI_MIRROR_SLOTS": "1"}  # one slot: the held lock is the whole machine's
                 env.pop("CI_MIRROR_NESTED", None)
                 proc = subprocess.run(
                     [sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", raw,

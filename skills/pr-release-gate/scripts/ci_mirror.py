@@ -865,9 +865,11 @@ def adapt_gitleaks_fetch(script: str) -> str:
         f"cp {shlex.quote(native)} \"$RUNNER_TEMP/gitleaks\"\n"
         "chmod +x \"$RUNNER_TEMP/gitleaks\"\n"
     )
+    # A function, not a string: re reads backslashes in a string replacement as escapes, and a
+    # Windows path such as C:\Users\... raised "bad escape \U" here (19/11/2026, UNI-3467 mirror).
     rewritten, n = re.subn(
         r"(?:curl|wget)\b[\s\S]*?\btar\b[^\n]*\bgitleaks[^\n]*\n",
-        replacement, script, count=1)
+        lambda _m: replacement, script, count=1)
     if n != 1:
         raise Unrunnable(
             "workflow fetches linux_x64 gitleaks on a non-Linux-x64 host, and the "
@@ -1309,8 +1311,13 @@ def repo_slug(root: Path) -> str:
 def repo_variables(root: Path) -> dict[str, str]:
     """Repository Actions VARIABLES (vars.*), which are not secret. Workflows gate jobs on
     them (e.g. vars.E2E_ENABLED), so guessing them would run or skip the wrong jobs."""
-    proc = subprocess.run(["gh", "variable", "list", "--json", "name,value"], cwd=root,
-                          capture_output=True, text=True)
+    try:
+        proc = subprocess.run(["gh", "variable", "list", "--json", "name,value"], cwd=root,
+                              capture_output=True, text=True)
+    except OSError:
+        # gh not installed is the same answer as gh failing: the variables are unlisted
+        # (no vars.__listed__ marker), never a crash of the whole run. UNI-3470.
+        return {}
     if proc.returncode != 0:
         return {}
     found = {f"vars.{v['name']}": str(v.get("value", "")) for v in json.loads(proc.stdout or "[]")}

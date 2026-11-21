@@ -5,6 +5,7 @@ only the reviewer process: later git restoration probes must not erase its input
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import subprocess
 import tempfile
@@ -44,9 +45,17 @@ def captured_brief() -> str:
             seen["brief"] = kw.get("input", "")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    real_run, real_which = subprocess.run, review.which
+    @contextlib.contextmanager
+    def plain_copy(candidate, commit, out):
+        # Stands in for the git review copy (UNI-3363, covered by test_review_lane_tmpdir.py),
+        # which needs a real commit; this test reads only the brief.
+        with tempfile.TemporaryDirectory() as d:
+            yield Path(d)
+
+    real_run, real_which, real_copy = subprocess.run, review.which, review.review_copy
     subprocess.run = fake_run
     review.which = lambda name: "/usr/bin/true"
+    review.review_copy = plain_copy
     try:
         with tempfile.TemporaryDirectory() as td:
             work = Path(td)
@@ -55,6 +64,7 @@ def captured_brief() -> str:
     finally:
         subprocess.run = real_run
         review.which = real_which
+        review.review_copy = real_copy
     return seen.get("brief", "")
 
 

@@ -24,7 +24,21 @@ BASE, HEAD = "a" * 40, "b" * 40
 STALE_BRIEF = "Review this.\nbase_sha: " + "f" * 40 + "\nWRITE THE REPORT ONLY TO THE --out PATH.\n"
 
 
+@contextlib.contextmanager
+def _plain_review_copy(candidate, commit, out):
+    """Stands in for the git review copy (UNI-3363), which needs a real commit and is covered by
+    test_review_lane_tmpdir.py. These tests are about run facts and quota, so the reviewer just
+    gets an empty folder of its own as its working directory."""
+    with tempfile.TemporaryDirectory() as d:
+        yield Path(d)
+
+
 class RunFactsTests(unittest.TestCase):
+    def setUp(self):
+        p = patch.object(runner, "review_copy", _plain_review_copy)
+        p.start()
+        self.addCleanup(p.stop)
+
     def _capture(self, lane: str) -> str:
         """Run the lane against a fake CLI that records what it was given, then exits."""
         root = Path(tempfile.mkdtemp())
@@ -317,6 +331,9 @@ class RestoreHeadTests(unittest.TestCase):
                 git = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t"]
                 subprocess.run(git[:3] + ["init", "-q", "-b", "rel-branch"], check=True)
                 subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+                # a real head, so the codex lane really launches (in its review copy, UNI-3363)
+                head = subprocess.run(git[:3] + ["rev-parse", "HEAD"], capture_output=True,
+                                      text=True, check=True).stdout.strip()
                 fake = root / "fake-cli"
                 fake.write_text("#!/bin/sh\ngit checkout -q --detach\ncat >/dev/null\nexit 0\n")
                 fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
@@ -325,7 +342,7 @@ class RestoreHeadTests(unittest.TestCase):
                 runner.resolve_secret = lambda name: "mm-test-key"
                 runner._minimax_quota = lambda key: (True, "quota 90%")
                 try:
-                    getattr(runner, f"lane_{lane}")("brief", work, root / "out.json", BASE, HEAD)
+                    getattr(runner, f"lane_{lane}")("brief", work, root / "out.json", BASE, head)
                 finally:
                     runner.which, runner.resolve_secret, runner._minimax_quota = saved
                 ref = subprocess.run(["git", "-C", str(work), "symbolic-ref", "-q", "HEAD"],

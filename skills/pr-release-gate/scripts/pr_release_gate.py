@@ -1638,7 +1638,33 @@ def release_targets(command: str, default: str | None = None) -> list[str | None
     return []
 
 
-def ensure_branch_not_reused(root: Path) -> None:
+PR_HISTORY_LIMIT = 200
+PR_STATES = ("OPEN", "CLOSED", "MERGED")
+
+
+def pre_push_branches(path: str | Path) -> list[str]:
+    """The destination branches named in the ref lines git hands its pre-push hook.
+
+    `git push origin HEAD:other` publishes to `other`, which the checked-out branch name
+    does not show (UNI-3381). A deletion (all-zero local sha) publishes nothing and is
+    skipped; refs outside refs/heads/* are not branches. A line that is not four fields
+    (two hex shas, a refs/ destination) is unreadable and refuses, never "nothing to check"."""
+    names = []
+    for line in Path(path).read_text().splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if (len(parts) != 4 or not parts[2].startswith("refs/")
+                or not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)
+                           for sha in (parts[1], parts[3]))):
+            raise ValueError(f"unreadable pre-push ref line: {line[:200]!r}")
+        _local_ref, local_sha, remote_ref, _remote_sha = parts
+        if remote_ref.startswith("refs/heads/") and set(local_sha) != {"0"}:
+            names.append(remote_ref[len("refs/heads/"):])
+    return names
+
+
+def ensure_branch_not_reused(root: Path, destinations: list[str] | tuple[str, ...] = ()) -> None:
     """Refuse a branch whose name a CLOSED or MERGED pull request already used.
 
     The one owner of this rule. It runs when a receipt is issued, when a PR is created AND,
@@ -1648,11 +1674,21 @@ def ensure_branch_not_reused(root: Path) -> None:
     GitHub on 12/11 by exactly that push (card 1PCT-PUSH-GATE-ALLOWS-PUSH-TO-A-MERGED-PULL-
     REQUEST-BRANCH). The question is asked of GitHub by head NAME, so a merged PR whose branch
     GitHub has already deleted still refuses. A read that fails or does not parse is UNKNOWN
-    and refuses; it is never treated as "no prior PR"."""
-    branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    and refuses; it is never treated as "no prior PR".
+
+    UNI-3381: `destinations` are the branches a push actually publishes to (from git's
+    pre-push ref lines); each is checked as well as the checked-out branch. An entry that is
+    not an object, or a state outside OPEN/CLOSED/MERGED, is UNKNOWN and refuses. A full
+    page of PR_HISTORY_LIMIT results may hide older matches, so it refuses too."""
+    for branch in dict.fromkeys([run_git("symbolic-ref", "--short", "HEAD", cwd=root),
+                                 *destinations]):
+        _ensure_one_branch_not_reused(root, branch)
+
+
+def _ensure_one_branch_not_reused(root: Path, branch: str) -> None:
     result = subprocess.run(
-        ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "200",
-         "--json", "number,state,mergedAt"],
+        ["gh", "pr", "list", "--head", branch, "--state", "all",
+         "--limit", str(PR_HISTORY_LIMIT), "--json", "number,state,mergedAt"],
         cwd=root, text=True, capture_output=True, check=False,
     )
     detail = (result.stderr or "").strip().splitlines()[-1:] or [f"exit {result.returncode}"]
@@ -1663,11 +1699,17 @@ def ensure_branch_not_reused(root: Path) -> None:
         prior = json.loads(result.stdout)
         if not isinstance(prior, list):
             raise ValueError("not a list")
+        if any(not isinstance(item, dict) or item.get("state") not in PR_STATES
+               for item in prior):
+            raise ValueError("an entry is not a PR with state OPEN, CLOSED or MERGED")
+        if len(prior) >= PR_HISTORY_LIMIT:
+            raise ValueError(f"{len(prior)} results reached the limit of {PR_HISTORY_LIMIT}; "
+                             "older PRs may be missing")
     except ValueError as exc:
         raise ValueError(f"could not verify prior PR history for branch {branch!r} "
-                         f"(UNKNOWN, refused): unreadable gh output ({exc})") from None
-    used = [item for item in prior if isinstance(item, dict)
-            and (item.get("state") in ("CLOSED", "MERGED") or item.get("mergedAt"))]
+                         f"(UNKNOWN, refused): gh output not usable ({exc})") from None
+    used = [item for item in prior
+            if item.get("state") in ("CLOSED", "MERGED") or item.get("mergedAt")]
     if used:
         found = ", ".join(f"#{item.get('number')} {item.get('state')}" for item in used[:5])
         raise ValueError(f"branch {branch!r} was used by a closed, merged or superseded PR "
@@ -2752,7 +2794,8 @@ def vault_exemption(root: Path) -> bool:
 
 
 def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
-                   validated: dict | None = None) -> int:
+                   validated: dict | None = None,
+                   destinations: list[str] | tuple[str, ...] = ()) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -2770,7 +2813,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     root, head, base = repo_state(root)
     # Re-read the branch's PR history at push time, not only at receipt issue: a PR can merge
     # between the two, and a push then re-creates the branch GitHub deleted.
-    ensure_branch_not_reused(root)
+    ensure_branch_not_reused(root, destinations)
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")
@@ -3671,7 +3714,9 @@ def main() -> int:
     issue_parser.add_argument("--primary-agent", required=True, choices=("claude", "codex"))
     issue_parser.add_argument("--review-report", required=True)
     issue_parser.add_argument("--test", action="append", default=[])
-    sub.add_parser("verify")
+    verify_parser = sub.add_parser("verify")
+    # git's pre-push hook passes the ref lines it was handed (UNI-3381).
+    verify_parser.add_argument("--pre-push-refs", default=None)
     sub.add_parser("hook")
     provision_parser = sub.add_parser("provision")
     provision_parser.add_argument("--repo-path", default=None)
@@ -3692,7 +3737,8 @@ def main() -> int:
     if args.action == "issue":
         return issue(args)
     if args.action == "verify":
-        return verify_receipt()
+        return verify_receipt(destinations=pre_push_branches(args.pre_push_refs)
+                              if args.pre_push_refs else ())
     if args.action == "provision":
         provision(provision_root(args.repo_path))
         return 0

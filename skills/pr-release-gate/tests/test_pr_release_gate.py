@@ -294,7 +294,7 @@ class GateTests(unittest.TestCase):
             gate.KEY_PATH.write_bytes(b"test-key")
             # This repo has no GitHub remote, so the push-time PR-history read (its own tests:
             # test_push_refuses_merged_branch.py) is stubbed to reach the signature check.
-            gate.ensure_branch_not_reused = lambda root: None
+            gate.ensure_branch_not_reused = lambda root, *_: None
             try:
                 with self.assertRaisesRegex(ValueError, "signature"):
                     gate.verify_receipt(repo, rerun_tests=False)
@@ -1650,7 +1650,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 # ensure_branch_not_reused shells out to `gh`, which has nothing to talk
                 # to against a throwaway local-only fixture repo; that check is not what
                 # this test is about, so it is isolated here rather than dragged in.
-                gate.ensure_branch_not_reused = lambda root: None
+                gate.ensure_branch_not_reused = lambda root, *_: None
                 try:
                     gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
                     gate.KEY_PATH.write_bytes(b"test-key")
@@ -1687,7 +1687,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
                 gate.STATE_DIR = Path(state_raw)
                 gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
-                gate.ensure_branch_not_reused = lambda root: None
+                gate.ensure_branch_not_reused = lambda root, *_: None
                 try:
                     gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
                     gate.KEY_PATH.write_bytes(b"test-key")
@@ -1727,7 +1727,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
                 gate.STATE_DIR = Path(state_raw)
                 gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
-                gate.ensure_branch_not_reused = lambda root: None
+                gate.ensure_branch_not_reused = lambda root, *_: None
                 try:
                     gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
                     gate.KEY_PATH.write_bytes(b"test-key")
@@ -1770,7 +1770,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as wt_raw, tempfile.TemporaryDirectory() as state_raw:
             gate.STATE_DIR = Path(state_raw)
             gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
-            gate.ensure_branch_not_reused = lambda root: None
+            gate.ensure_branch_not_reused = lambda root, *_: None
             gate.KEY_PATH.write_bytes(b"test-key")
             os.environ["PR_RELEASE_GATE_MIN_FREE_GB"] = floor
             os.chdir(repo)
@@ -1945,6 +1945,21 @@ class PrePushHookExemptionTests(unittest.TestCase):
         return subprocess.run(["sh", str(self.hook), "origin", "https://github.com/o/r.git"],
                               input=stdin, cwd=self.repo, text=True,
                               capture_output=True, env=env)
+
+    def test_the_gate_is_handed_the_ref_lines(self):
+        """UNI-3381: `git push origin HEAD:other` publishes to `other`, which only the ref
+        lines name. The gate must receive them, so it can check that branch's PR history."""
+        stub = Path(self.tmp.name) / "gate_stub.py"
+        seen = Path(self.tmp.name) / "seen.txt"
+        stub.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "i = args.index('--pre-push-refs')\n"
+            f"Path({str(seen)!r}).write_text(Path(args[i + 1]).read_text())\n"
+            "sys.exit(3)\n")
+        result = self._push((self.new, "refs/heads/other-name", ZERO))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("refs/heads/other-name", seen.read_text())
 
     def test_a_new_mesh_branch_is_waved_through_and_says_so(self):
         result = self._push((self.new, "refs/heads/mesh/pc/ra-1-abc", ZERO))

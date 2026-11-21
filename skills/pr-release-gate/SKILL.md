@@ -27,8 +27,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
 1. **Refresh.** Fetch the target branch. Start from current `origin/main`; never reuse a
    closed, merged or superseded PR branch. Check existing open and closed PRs for the head
-   branch before creating another. Every push re-checks this: a MERGED or CLOSED PR on the
-   branch name, or a failed read, refuses.
+   branch before creating another. Every push re-checks this, for the checked-out branch and
+   every destination branch the push names (`HEAD:other`): a MERGED or CLOSED PR on the name,
+   a failed or odd read, or a full page of 200 results refuses.
    **Complete when:** the base SHA and branch history are current and recorded.
 
 2. **Prove a real delta.** Do not trust GitHub's three-dot display or a whole-tree comparison

@@ -42,7 +42,7 @@ Per item, each stage has an exit check. An item never advances on a claim, only 
 8. **Fix loop**: on FAIL, fix, then back to 5. **Max `max_review_rounds` (3).** Then park the item with the findings and move on.
 9. **Receipt**: `pr_release_gate.py issue --primary-agent claude --review-report <abs> --test ...`, then `verify`.
 10. **Push + draft PR**: plain `git push -u origin <branch>` from the worktree cwd. `gh pr create --draft --body-file <file>` from the repo cwd.
-11. **Ready**: `gh pr ready` only when every CI check is green. Otherwise go back to 5 with the CI log. Park after two identical CI failures.
+11. **Hold as draft**: never mark the PR ready (UNI-2440; Phill clicks Ready, then Merge). Wait until every CI check on the head is green, then report it as green and waiting for Phill. Otherwise go back to 5 with the CI log. Park after two identical CI failures.
 12. **Report**: add a row to the morning report, with the item's contract status (`DONE`,
     `DONE_WITH_CONCERNS`, `BLOCKED` or `NEEDS_CONTEXT`) and its evidence.
 

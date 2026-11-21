@@ -121,8 +121,8 @@ it only for the historical-backlog case the guard names explicitly, and say so i
 
 ## What breaks without this
 
-The estate auto-readies draft PRs and squash-merges on green within minutes (see `merge-gate`). A
-guard failure holds the PR UNSTABLE, so it will not auto-merge — good — but it also means every
+Agents open draft PRs and never mark them ready (UNI-2440, see `merge-gate`); Phill readies and
+merges. A guard failure holds the PR UNSTABLE, so it cannot merge — good — but it also means every
 locally-gated push that skipped these guards becomes a manual round-trip: diagnose the CI log, fix,
 re-commit, re-review, re-receipt, re-push. Running the guards up front turns that loop into one
 clean push.

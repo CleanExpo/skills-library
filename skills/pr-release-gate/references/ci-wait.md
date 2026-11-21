@@ -4,6 +4,9 @@ Rule of 12/11/2026. All sessions on this account share one GitHub API allowance 
 an hour). On 12/11 watchers spent it, and `gh run watch` exited 1 (HTTP 403) on a run that
 was only queued.
 
+Never open a PR, or hand Phill a link, while GitHub's checks on the head are red or pending.
+The PR you open is a draft (UNI-2440); Phill clicks Ready, then Merge.
+
 ## How to wait
 
 Run the waiter in the background:

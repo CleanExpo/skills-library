@@ -1,20 +1,34 @@
 ---
 name: merge-gate
-description: Use before opening any PR, pushing to a shared branch, or merging in this estate — where automation force-readies draft PRs and squash-merges them on green within minutes, so opening a PR is authorising its merge. Fires when about to run gh pr create / gh pr ready / gh pr merge, or push to a deploy-on-push branch.
+description: Use before opening any PR, pushing to a shared branch, or merging in this estate. Agents open draft PRs only and never mark one ready (UNI-2440); Phill clicks Ready, then Merge, and a merge can follow his click within seconds, so the branch must be complete and green before the PR opens. Fires when about to run gh pr create / gh pr merge, or push to a deploy-on-push branch.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
-# merge-gate — opening a PR here *is* merging it
+# merge-gate — open a PR only when it is ready to merge
 
-The estate runs an autonomous **auto-merge** (an automation acting as the `CleanExpo`
-account) that **force-readies draft PRs and squash-merges them on green, within minutes of
-open**. `--draft` does **not** hold it; the "explicit merge authority" gate does **not** stop
-it. So the only control point you actually own is **before the PR opens**. This skill moves the
-full quality bar to that point and turns a hazard into a safe fast-ship — *when* the standard is
-met first.
+**Agents never mark a PR ready (UNI-2440, Phill ruled 22/11/2026: "Yes that was me; add the
+lock").** Open every PR with `gh pr create --draft` and leave it a draft; the pr-release-gate
+hook refuses `gh pr ready` (except `--undo`), the GraphQL ready mutation and a PR opened
+without `--draft`. GitHub cannot merge a draft, so the draft holds until Phill clicks Ready,
+then Merge.
 
-Verified 2026-07-10: draft PRs #545 and #546 were both flipped to ready by `CleanExpo` and
-merged on green; #545 (spec-only) merged in the gap **between** opening the draft and pushing the
+**Correction (UNI-2440 investigation, 21/11/2026, Linear comment fb8660f5).** This skill used
+to say an estate automation marks draft PRs ready and squash-merges them on green. The
+evidence does not support that. Of the readies and merges examined on 21/11, some were our
+own Claude builders (a ready script, `gh pr ready --undo`); the rest were unattributed
+actions by the CleanExpo account with no app attached, seconds after Phill acted, and Phill
+confirmed on 22/11 that they were his. The 5-second ready-then-merge pattern matches his own
+clicks (RestoreAssist #2574). Ruled out: GitHub native auto-merge (off on CARSI, Unite-Group
+and RestoreAssist), Actions workflows, GitHub Apps, webhooks, receipt-autopublish,
+pr-shepherd, Hermes (paused jobs), the Mini's cycle, mesh and nightshift jobs, and Codex
+sessions. Not searched: the Windows PC and cloud containers. Every actor is the one CleanExpo
+account, so GitHub cannot tell Phill from an agent; that is why the lock is in our hook.
+
+The pre-open gate below still stands: a merge can follow Phill's click within seconds, so the
+branch must be the whole, verified change before the PR opens.
+
+Recorded 2026-07-10 (cause not established by the 21/11 investigation): draft PRs #545 and
+#546 were flipped to ready by `CleanExpo` and merged on green; #545 (spec-only) merged in the gap **between** opening the draft and pushing the
 code, shipping a half-PR and stranding the implementation. Full worked example + the exact
 detection/recovery commands are in [`references/playbook.md`](references/playbook.md) — read it
 before you diagnose a premature or truncated merge.
@@ -48,9 +62,9 @@ deploy-on-push branch):
 5. **Standards clean** — brand/licence rules hold ([[no-coach8-in-branding]], AU-English,
    [[carsi-designations-not-iicrc]], [[carsi-cec-requires-iicrc-approval]]); no secrets; no
    unrelated files.
-6. **Authority reconciled** — because open ≈ merge, settle merge authority *before* opening.
-   If the auto-merge will fire regardless, tell the founder plainly and rely on #3 (flag-off) as
-   the safety net — never on the draft flag or the authority gate holding.
+6. **Authority reconciled** — open it as a draft and never mark it ready (UNI-2440). Merge
+   authority is Phill's: he clicks Ready, then Merge. Keep #3 (flag-off) as the safety net for
+   the seconds between his click and the merge.
 
 **Completion criterion:** all six true, output pasted → push the final tip → `gh pr create`.
 Any one false → do not open; fix first.
@@ -77,7 +91,10 @@ Unite-Group, 03/11/2026: branch `fix/uni-3177-port-env` was pushed at 08:25 UTC 
 from the branch name. It merged on green at 08:38. The pushing agent's own `gh pr create` came
 after the merge and was refused (the branch was already merged). The job that opens the PR was
 not identified: no PR-creating entry in the Mini's crontab or LaunchAgents, or the MacBook's
-crontab (UNVERIFIED, card UG-AUTO-PR-ON-PUSH).
+crontab (UNVERIFIED, card UG-AUTO-PR-ON-PUSH). The UNI-2440 investigation (21/11/2026) found
+no automation that opens, readies or merges PRs (the Windows PC and cloud containers were not
+searched). Keep the practice below as a precaution, not as
+proof that such a job exists.
 - Treat `git push` of any branch as `gh pr merge`. The whole pre-open gate above applies
   BEFORE THE PUSH, not before the PR. Here the gated commit was already complete, so nothing
   incomplete merged. That was luck of sequencing, not a control.
@@ -110,7 +127,8 @@ but posted the blocker as a plain comment and kept the fix commit local. A plain
 - Read which checks are **Required** from branch protection before deciding anything.
   A failing Vercel preview is ignorable only when it is not required, the same project
   builds green on `main`, and the failure names no file you changed. `pr-release-gate`'s
-  all-green rule still governs `gh pr ready`. Never `--admin` past a required check.
+  all-green rule decides when a draft is reported green to Phill; agents never mark it
+  ready (UNI-2440). Never `--admin` past a required check.
 - Conflict on a file both sides changed: default to `main`'s version (`--theirs`) for
   infrastructure files (`package.json`, lockfiles, `prisma/schema.prisma`, config); keep
   the branch's version (`--ours`) only for feature files `main` never touched.

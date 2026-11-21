@@ -1,6 +1,6 @@
 ---
 name: pr-release-gate
-description: Use before any git push, pull-request creation or ready-for-review action, including autonomous loops and follow-up fixes.
+description: Use before any git push or pull-request creation, including autonomous loops and follow-up fixes. Agents never ready a PR.
 allowed-tools: Read, Grep, Glob, Bash
 ---
 
@@ -8,6 +8,9 @@ allowed-tools: Read, Grep, Glob, Bash
 
 Opening a PR is a release boundary, not a progress update. Never push or open a PR merely
 because implementation stopped.
+
+**Agents never mark a PR ready (UNI-2440).** Open it with `gh pr create --draft`; Phill
+clicks Ready, then Merge. The hook refuses any other ready (`ready_lock_reason`).
 
 ## Gate
 
@@ -20,7 +23,7 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
   If it is already In Progress with someone else's claim, stop and report; do not double-handle.
   Branch name: `uni-NNNN-<slug>` (or Linear's `phillmcgurk/uni-NNNN-...`). The board job
   (ops/jobs.json) carries `"linear": "UNI-NNNN"`; pc-board.py refuses claims without it.
-- **At gate pass (receipt issued, PR ready):** set the issue **In Review** and attach the PR link.
+- **At gate pass (receipt issued, draft PR open):** set the issue **In Review** and attach the PR link.
 - **After merge:** set **Done** with a comment giving the merge commit SHA and what shipped. A
   superseded PR is closed and noted on the issue.
 **Complete when:** the issue state matches reality at each of these three points.
@@ -65,12 +68,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    started in Docker. A step that cannot run locally FAILs unless it is exempted with a reason
    in the repo's `.github/ci-mirror.exempt.json` or `ci-mirror-exempt/<owner>__<repo>.json`.
    `issue` runs it and binds the PASS into the receipt, `verify` refuses a receipt without it,
-   and `gh pr ready` is refused until GitHub's own checks on the head are all green. Phill gets
+   and the PR stays a draft (UNI-2440). Phill gets
    a PR link only after that, never while checks are pending. A workflow that runs on `push`
    but not `pull_request` (Unite-Group's whole `ci.yml`) IS mirrored too, job by job, when its
    push filters match the branch (28/10/2026, after #1315 got a receipt with ci.yml unrun and
-   went red on route-smoke coverage and gitleaks). Never open a PR, or hand Phill a link, while
-   GitHub's checks on the head are red or pending.
+   went red on route-smoke coverage and gitleaks).
 
 4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
    in parallel, fix all, ONE verdict round. Fresh context, never the implementing agent or
@@ -160,15 +162,14 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    policy, partial pagination or candidate/policy drift
    blocks. Re-running resumes the unchanged candidate without pushing or reissuing evidence;
    a failed POST can recover only when the actual trusted latest status proves success.
-   `pr-create` and the create/ready hook invoke this handoff automatically when policy requires
+   `pr-create` and the create hook invoke this handoff automatically when policy requires
    the receipt; publication failure prevents the PR action. The original push guard remains.
    Raw `attest` remains available, but its POST exit alone is not publication readback proof.
    The branch read is the local branch's `origin` upstream when one is configured, else the
    local branch name. Publication refuses any `GIT_*` variable other
    than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set.
    BEHIND main: `gh pr update-branch <n>`, then `resign-after-update`, never a local merge
-   ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it draft until fresh remote checks
-   for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
+   ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it a draft (UNI-2440). Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
    Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).
 
@@ -191,7 +192,7 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    `python3 scripts/pr_merge_ready.py --repo <owner/repo> --pr <n> --head <sha> --wait 900`
    prints `PR_MERGE_READY`. It needs the Codex receipt on that head (it waits; none by
    the end is NOT_READY), zero open threads and `mergeStateStatus` CLEAN (rules: script
-   docstring). Codex, not CodeRabbit (founder, 16/11/2026): never wait on, request or
+   docstring); a draft reads NOT_READY by design (UNI-2440). Codex, not CodeRabbit (founder, 16/11/2026): never wait on, request or
    report CodeRabbit. An open thread is work: fix it (new head, back through this gate)
    or reply with evidence and resolve it, then rerun.
 

@@ -3,8 +3,10 @@
 When required, the exact-head `nexus/release-receipt` status is published through
 `pr_release_gate.py publish --repo-path <worktree>` after the verified candidate is pushed.
 The controller validates policy and reads back the latest trusted status; it does not push,
-issue review evidence or merge. `pr-create` and create/ready hooks perform this handoff when
-required. Publication success alone does not satisfy the merge conditions below.
+issue review evidence or merge. `pr-create` and the create hook perform this handoff when
+required. Since UNI-2440 (Phill, 22/11/2026) agents never mark a PR ready: every agent PR
+stays a draft until Phill clicks Ready. GitHub cannot merge a draft, so the automatic lane
+below cannot complete without that click; how it resumes is Phill's ruling to make. Publication success alone does not satisfy the merge conditions below.
 
 The default lane stops for human merge. The sole founder-ratified exception is
 `UG-AUTONOMY-001` (24/07/2026) for **CleanExpo/Unite-Group, CARSI and RestoreAssist**. In those

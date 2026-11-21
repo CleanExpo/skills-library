@@ -3,6 +3,13 @@
 Copy-paste commands for detection, post-merge verification, and recovery, plus the 2026-07-10
 worked example. `SKILL.md` holds the discipline; this holds the mechanics.
 
+## Contents
+- Detect the automation (know the environment before you push)
+- Pause it for sustained work (reversible)
+- Post-merge verification (run every time)
+- Recovery — stranded or truncated by a premature merge
+- Worked example — CARSI #545 / #546, 2026-07-10
+
 ## Detect the automation (know the environment before you push)
 
 The tell is a merge/ready event authored by the **owner account** (`CleanExpo`) that you did not
@@ -22,13 +29,20 @@ git fetch origin main -q
 git cat-file -e origin/main:<path/to/a/changed/file> && echo "content ON main" || echo "NOT on main"
 ```
 
-If you see `ready_for_review by CleanExpo` on a PR you opened as draft, the automation is live:
-plan every PR as an immediate merge.
+If you see `ready_for_review by CleanExpo` on a PR you opened as draft, do not assume an
+automation did it. The UNI-2440 investigation (21/11/2026, Linear comment fb8660f5) found such
+events came from our own builders or were unattributed CleanExpo-account actions seconds after
+Phill acted, which Phill confirmed on 22/11 were his; no bot was found (the Windows PC and cloud containers were not searched). Since 22/11/2026 the
+pr-release-gate hook refuses an agent's ready, so a ready event an agent did not refuse came
+from a human click, a session without the hook, or a tool the hook does not cover. Record it
+on UNI-2440 with the event id.
 
 ## Pause it for sustained work (reversible)
 
-The automation is the [[nexus-mesh]] work bus; treat pausing as a reversible stopgap, not a
-teardown ([[hermes-gateway-is-core-not-autopr]]).
+Historical (before UNI-2440): this section assumed the automation was the [[nexus-mesh]] work
+bus. On 21/11/2026 every Hermes job that readies or merges was already paused, and none was
+found acting. Treat pausing as a reversible stopgap, not a teardown
+([[hermes-gateway-is-core-not-autopr]]).
 
 ```bash
 hermes cron list                 # find the auto-merge / autogit job id

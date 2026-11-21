@@ -46,7 +46,9 @@ class Resp:
 
 
 class FakePage:
-    """Fires the queued requestfailed / response events during goto, like Playwright."""
+    """Fires the queued requestfailed / response events during goto, like Playwright. The
+    main frame's `load` fires first: sidebar prefetches are cancelled after load, and since
+    GP-702 an RSC abort before load is not exempt (see test_visual_handoff_gp702.py)."""
 
     def __init__(self, failed=(), responses=()):
         self.handlers, self.failed, self.responses = {}, list(failed), list(responses)
@@ -55,6 +57,8 @@ class FakePage:
         self.handlers.setdefault(event, []).append(fn)
 
     def goto(self, url, **_):
+        for fn in self.handlers.get("load", []):
+            fn(self)
         for r in self.failed:
             for fn in self.handlers.get("requestfailed", []):
                 fn(r)

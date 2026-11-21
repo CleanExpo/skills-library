@@ -46,7 +46,33 @@ SCRIPTS = Path(__file__).resolve().parent
 GATE = SCRIPTS / "pr_release_gate.py"
 REVIEW = SCRIPTS / "independent_review.py"
 STATE = Path.home() / ".local/state/pr-shepherd/bot-receipt"
-WORKTREES = Path.home() / ".claude-worktrees"
+# Where the disposable review worktrees go. BOT_RECEIPT_WORKTREES wins; else the MacBook's
+# documented external-SSD root (also scanned by receipt_autopublish) when it is writable;
+# else ~/.claude-worktrees, which is read-only on the MacBook (16/11/2026 Permission denied).
+SSD_WORKTREES = Path("/Volumes/MacBook SSD EXT/claude-worktrees")
+
+
+def default_worktree_root() -> Path:
+    override = os.environ.get("BOT_RECEIPT_WORKTREES")
+    if override:
+        return Path(override).expanduser()
+    if SSD_WORKTREES.is_dir() and os.access(SSD_WORKTREES, os.W_OK | os.X_OK):
+        return SSD_WORKTREES
+    return Path.home() / ".claude-worktrees"
+
+
+WORKTREES = default_worktree_root()
+
+
+def worktree_root_problem(root: Path) -> str | None:
+    """None when worktrees can be made under root, else one line saying why not."""
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return f"worktree root {root} cannot be created ({exc.strerror or exc})"
+    if not os.access(root, os.W_OK | os.X_OK):
+        return f"worktree root {root} is not writable"
+    return None
 NVM = Path.home() / ".nvm/versions/node"
 REVIEW_LANE = "codex"
 BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
@@ -448,6 +474,9 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
 
 
 def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str, str]:
+    problem = worktree_root_problem(WORKTREES)
+    if problem:  # refuse before any step runs, not mid-run when the worktree is added
+        return "failed", f"{problem}; set BOT_RECEIPT_WORKTREES to a writable directory"
     tag = f"{repo.split('/')[-1]}-{number}-{head[:8]}"
     work = STATE / tag
     work.mkdir(parents=True, exist_ok=True)

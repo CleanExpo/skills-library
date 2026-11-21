@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -303,6 +304,34 @@ class LaneAgainstARealRepo(unittest.TestCase):
         after = subprocess.run(["git", "rev-parse", f"bot-receipt/7-{head[:8]}"], cwd=self.local,
                                capture_output=True, text=True)
         self.assertEqual(after.stdout, before)
+
+    def test_unwritable_worktree_root_is_refused_up_front(self):
+        # 16/11/2026: ~/.claude-worktrees was read-only on the MacBook and the lane died mid-run
+        # at the worktree step with a bare "Permission denied".
+        head = self.branch("dependabot/a", wf(NEW))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ro"
+            root.mkdir()
+            root.chmod(0o555)
+            try:
+                if os.access(root, os.W_OK):
+                    self.skipTest("running as a user that ignores directory permissions")
+                with mock.patch.object(bot, "WORKTREES", root), \
+                        mock.patch.object(bot, "STATE", Path(tmp) / "state"):
+                    result, why = bot._run_gate("o/r", str(self.local), 7, head, "dependabot/a", "t", head, "actions")
+            finally:
+                root.chmod(0o755)
+            self.assertEqual(result, "failed")
+            self.assertIn("not writable", why)
+            self.assertIn("BOT_RECEIPT_WORKTREES", why)
+            self.assertFalse((Path(tmp) / "state").exists(), "refusal must precede any work")
+
+    def test_override_env_names_the_worktree_root(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"BOT_RECEIPT_WORKTREES": tmp}):
+            fresh = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fresh)
+            self.assertEqual(fresh.WORKTREES, Path(tmp))
 
     def test_check_diff_is_the_bound_test(self):
         good = self.branch("dependabot/a", wf(NEW))

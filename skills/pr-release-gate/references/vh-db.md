@@ -1,5 +1,10 @@
 # Visual handoff: the one exempt failure, and a throwaway database
 
+## Contents
+- [Cancelled Next.js prefetches are counted, not failed](#cancelled-nextjs-prefetches-are-counted-not-failed)
+- [Dev-only overlay noise is opt-in](#dev-only-overlay-noise-is-opt-in)
+- [Throwaway database](#throwaway-database)
+
 Detail for "Visual handoff" in `SKILL.md`. Phill approved both changes on 21/11/2026 (UNI-3506).
 Neither one changes a guard.
 

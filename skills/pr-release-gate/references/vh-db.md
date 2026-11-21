@@ -1,5 +1,10 @@
 # Visual handoff: the one exempt failure, and a throwaway database
 
+## Contents
+- [Cancelled Next.js prefetches are counted, not failed](#cancelled-nextjs-prefetches-are-counted-not-failed)
+- [Dev-only overlay noise is opt-in](#dev-only-overlay-noise-is-opt-in)
+- [Throwaway database](#throwaway-database)
+
 Detail for "Visual handoff" in `SKILL.md`. Phill approved both changes on 21/11/2026 (UNI-3506).
 Neither one changes a guard.
 
@@ -7,13 +12,37 @@ Neither one changes a guard.
 
 Every signed-in RestoreAssist page failed the check on 26 to 31 "failed requests". Each one was
 a sidebar `?_rsc=` prefetch that Chromium cancelled with `net::ERR_ABORTED`. An untouched
-control page, /dashboard/help, failed in exactly the same way. The check now exempts one shape
-only (`failed_request()` in `visual_handoff.py`): a same-origin request carrying the `_rsc`
-query key or the `rsc: 1` / `next-router-prefetch` header, whose failure text is exactly
-`net::ERR_ABORTED`. Each result records the count as `ignoredRscAborts` and lists the URLs.
-REPORT.md prints the total. Page errors, console errors, HTTP >= 400 responses, broken images,
-videos that do not play, a non-RSC abort and an RSC request that fails any other way all still
-fail the check.
+control page, /dashboard/help, failed in exactly the same way. CARSI hit the same thing on
+every auth and admin page (GP-702, 32 sidebar `/admin?_rsc=` aborts on GP-689). The check
+exempts one shape only (`failed_request()` in `visual_handoff.py`), and ALL of these must hold:
+
+- same origin as `--base`;
+- failure text exactly `net::ERR_ABORTED`;
+- a Next.js prefetch: the `_rsc` query key, the `rsc: 1` / `next-router-prefetch` header, or a
+  `purpose` / `sec-purpose` header naming `prefetch`;
+- sent as `fetch`, `xhr` or `other`. An aborted document, script, stylesheet, image or font
+  always fails, whatever its URL or headers say;
+- cancelled after the main frame's document response arrived (including at page close). An
+  abort before that fails. Not after `load`: when a slow image held `load` back 3 s, Next.js
+  still hydrated and cancelled every prefetch at about 0.06 s, so a `load` anchor failed pages
+  that main passed.
+
+Each result records the count as `ignoredRscAborts` and lists the URLs. REPORT.md prints the
+total. Page errors, console errors, HTTP >= 400 responses, broken images, videos that do not
+play, a non-prefetch abort and a prefetch that fails any other way all still fail the check.
+On a real Next.js 16.4.2 production build (21/11/2026), every sidebar prefetch abort was a
+`fetch` with both RSC headers, fired before `goto` returned: about 0.5 s after `load` on a fast
+page, and about 3 s before `load` when a slow image delayed it.
+
+## Dev-only overlay noise is opt-in
+
+In dev mode CARSI's Reticle overlay tries `ws://localhost:4400/reticle` and logs three
+"WebSocket connection ... failed" console errors per view. These fail the check by default.
+`--allow-dev-overlay-origin ws://localhost:4400` (repeatable) ignores only console errors that
+start "WebSocket connection to '<URL>' failed" where the URL's scheme, host and port equal the
+named origin exactly. The value must be `scheme://host:port` with an explicit port and no path.
+Ignored errors are counted as `ignoredDevOverlayErrors` and the opted-in origins are listed in
+report.json and REPORT.md. Never pass it for a production capture.
 
 ## Throwaway database
 

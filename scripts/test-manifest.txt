@@ -118,6 +118,7 @@ run  skills/pr-release-gate/tests/test_pr_merge_ready.py
 run  skills/pr-release-gate/tests/test_ci_wait.py
 run  skills/pr-release-gate/tests/test_visual_handoff_ignore.py
 run  skills/pr-release-gate/tests/test_visual_handoff_rsc.py
+run  skills/pr-release-gate/tests/test_visual_handoff_gp702.py
 run  skills/pr-release-gate/tests/test_ephemeral_db.py
 run  skills/pr-release-gate/tests/test_reviewer_fail_rule.py
 run  skills/pr-release-gate/tests/test_ci_mirror_queue.py

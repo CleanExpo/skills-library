@@ -202,9 +202,9 @@ class GateTests(unittest.TestCase):
             self.assertEqual(gate.release_targets(command, "/runtime-a"), [], command)
         for command in (
             "gh -RCleanExpo/X pr create --draft",
-            "gh --repo=CleanExpo/X pr ready 12",
-            "GH_REPO=CleanExpo/X gh pr create",
-            "GH_REPO='CleanExpo/X' gh pr ready 12",
+            "gh --repo=CleanExpo/X pr merge 12",  # a ready is refused first by UNI-2440
+            "GH_REPO=CleanExpo/X gh pr create --draft",
+            "GH_REPO='CleanExpo/X' gh pr merge 12",
             "env GH_REPO=CleanExpo/X gh pr merge 12",
         ):
             payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
@@ -216,7 +216,7 @@ class GateTests(unittest.TestCase):
             self.assertIn("target repo", result.stderr, command)
         inherited = subprocess.run(
             ["python3", str(ROOT / "scripts/pr_release_gate.py"), "hook"],
-            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}}),
+            input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create --draft"}}),
             text=True, capture_output=True, check=False,
             env=dict(os.environ, GH_REPO="CleanExpo/X"),
         )

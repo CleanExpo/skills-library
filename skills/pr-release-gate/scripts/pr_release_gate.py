@@ -999,7 +999,7 @@ def is_draft_undo(command: str) -> bool:
         return False
     tokens = segments[0]
     tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
-    return gh_pr_action(tokens) == "ready" and "--undo" in tokens
+    return gh_pr_action(tokens) == "ready" and _last_bool_flag(tokens, ("--undo",), "ready")
 
 
 def gh_pr_action(tokens: list[str]) -> str | None:
@@ -1538,6 +1538,8 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
                 method = (method or ("POST" if has_fields else "GET")).upper()
                 # A query or #fragment is never part of the path the request is sent to.
                 path = re.split(r"[?#]", endpoint or "", maxsplit=1)[0].rstrip("/")
+                if _READY_MUTATION.search(" ".join(rest)):
+                    return READY_LOCK_MESSAGE
                 if _PR_MUTATIONS.search(" ".join(rest)):
                     return "gh api PR mutation"
                 if path.endswith("/merge") or (
@@ -1547,6 +1549,480 @@ def hidden_release_reason(command: str, cwd: str | None = None, depth: int = 0) 
                         and method in ("POST", "PUT", "PATCH", "DELETE")):
                     return "gh api writes to a pull request"
     return None
+
+
+# --- UNI-2440: agents never mark a PR ready (Phill, ruled 22/11/2026) ----------------------
+# Every ready seen on CleanExpo PRs on 21/11 came from our own builders (a ready script, then
+# a merge seconds after a human click), and GitHub cannot tell Phill from an agent: both act
+# as the CleanExpo account. GitHub refuses to merge a draft, so a draft stays held until
+# Phill clicks Ready and then Merge. This is the one owner of that rule: the hook calls it
+# before every other decision, and hidden_release_reason returns the same message for the
+# GraphQL mutation. It only ever refuses; it waives nothing.
+# Scope: commands run through this hook (the Bash tool), in every spelling the normaliser
+# reaches, including gh aliases and every shell file the command line names (a script
+# operand, --rcfile / --init-file, BASH_ENV / ENV). Out of scope (named limits): other tools
+# (connectors, a browser), other HTTP clients holding a token, Python or Node scripts, gh
+# extensions, code fed to a shell without a file operand (`bash < f`, `cat f | bash`,
+# `bash <(...)`, `eval "$(cat f)"`), command words built from several variables, files run
+# without being named on the command line (~/.bashrc, ~/.zshenv, git hooks, Makefile or
+# package.json scripts), a file changed between the hook's read and the run, cloud sessions
+# without this hook, and the human override variable. It is a tripwire for ordinary agent
+# commands, not containment of a determined actor.
+READY_LOCK_MESSAGE = ("Agents never mark a PR ready; leave it as a draft for Phill "
+                      "(UNI-2440, ruled 22/11/2026).")
+_READY_MUTATION = re.compile(r"markPullRequestReadyForReview", re.I)
+_READY_RAW = re.compile(r"\bgh\b.*\bpr\b.*\b(?:ready|create)\b")
+# A `$` the shell expands: anything outside single quotes. GraphQL's own `$var` lives inside
+# single quotes in any query that works, so this does not refuse an ordinary read.
+_SHELL_EXPANSION = re.compile(r"\$[\w{(@*#?!-]")
+_SCRIPT_SHEBANG = re.compile(r"^#!.*\b(?:ba|z|da|k)?sh\b")
+# The hook runs before every Bash call, so a script it reads is capped: a larger one is
+# "unchecked" and refused rather than stalling the call (about 6 s at this size under load).
+_MAX_SCRIPT_BYTES = 256_000
+# Set by ready_lock_reason: True when the typed command could write a file before running it
+# (another segment, a redirect, a newline). Only then is a missing script "unchecked"; a lone
+# `bash missing.sh` runs nothing.
+_LOCK_CAN_WRITE = True
+_MAX_READY_DEPTH = 3
+# gh's own top-level commands. Any other word is an alias (read and expanded below) or an
+# extension (a named limit).
+_GH_BUILTINS = _GH_NO_RELEASE | {"pr", "extension", "ext", "alias", "preview", "agent-task",
+                                 "accessibility", "copilot"}
+
+
+# gh options that take a value, per `gh pr` action (gh 2.x help). Their value is never a flag:
+# `--body "--draft"` is a body, not --draft (Codex discovery, UNI-2440 round 1). Global
+# -R/--repo and --hostname apply to every action.
+_GH_PR_VALUE_FLAGS = {
+    "create": {"-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base", "-H",
+               "--head", "-a", "--assignee", "-l", "--label", "-m", "--milestone", "-p",
+               "--project", "-r", "--reviewer", "-T", "--template", "--recover", "--attach"},
+    "ready": set(),
+}
+# The boolean options of the same actions (gh 2.103.2 `--help`, read 22/11/2026). Together
+# with the value sets these are an allow-list: an option outside both is unknown, the reader
+# cannot tell whether it consumes the next word, so it answers False and the lock refuses.
+_GH_PR_BOOL_FLAGS = {
+    "create": {"-d", "--draft", "--dry-run", "-e", "--editor", "-f", "--fill", "--fill-first",
+               "--fill-verbose", "--no-maintainer-edit", "-w", "--web"},
+    "ready": {"--undo"},
+}
+_GH_GLOBAL_VALUE_FLAGS = {"-R", "--repo", "--hostname"}
+_GH_GLOBAL_BOOL_FLAGS = {"-h", "--help"}
+
+
+def _last_bool_flag(tokens: list[str], names: tuple[str, ...], action: str = "") -> bool:
+    """True when the LAST spelling of a boolean flag turns it on (pflag: last wins).
+
+    Read the way pflag reads it: a value-taking option consumes its value (`--body --draft`
+    sets no draft), short options combine (`-dt x` is -d and -t x), `--` ends the options,
+    and `--undo --undo=false` leaves undo off. Any option outside the action's known sets
+    makes the answer False, so an unknown option can never make a flag look present."""
+    value_flags = _GH_GLOBAL_VALUE_FLAGS | _GH_PR_VALUE_FLAGS.get(action, set())
+    known = value_flags | _GH_GLOBAL_BOOL_FLAGS | _GH_PR_BOOL_FLAGS.get(action, set())
+    longs = {n for n in names if n.startswith("--")}
+    shorts = {n[1] for n in names if not n.startswith("--")}
+    state, index = None, 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token == "--":
+            break
+        if token.startswith("--"):
+            name, eq, value = token.partition("=")
+            if name not in known:
+                return False
+            if name in longs:
+                state = (value.lower() in ("true", "1", "t")) if eq else True
+            elif name in value_flags and not eq:
+                index += 1  # its value
+            continue
+        if token.startswith("-") and len(token) > 1:
+            for position, character in enumerate(token[1:], start=1):
+                if "-" + character not in known:
+                    return False
+                if character in shorts:
+                    state = True
+                elif "-" + character in value_flags:
+                    if position == len(token) - 1:
+                        index += 1  # value is the next word
+                    break  # the rest of this word is the value
+    return bool(state)
+
+
+def _single_quotes_removed(text: str) -> str:
+    out, quoted = [], False
+    for character in text:
+        if character == "'":
+            quoted = not quoted
+        elif not quoted:
+            out.append(character)
+    return "".join(out)
+
+
+# Characters the shell expands in a file operand, so the literal text is not the file it runs.
+_SHELL_EXPANDS = re.compile(r"[$`*?\[]")
+
+
+def _file_for_check(path_text: str, cwd: str | None) -> tuple[str, str | None]:
+    """The one reader of a file the lock must inspect (a script, a GraphQL body).
+
+    ("text", contents) when read whole; ("absent", None) when no such file exists, so the
+    command cannot run it; ("unchecked", None) when it may run but cannot be inspected: the
+    operand is shell-expanded ($VAR, `...`, a glob), the file is over the size limit, or
+    reading it failed. Callers refuse "unchecked" (Codex discovery, UNI-2440 round 1: a
+    1.2 MB script and `bash "$SCRIPT"` were both read as "nothing to run")."""
+    if _SHELL_EXPANDS.search(path_text):
+        return "unchecked", None
+    try:
+        path = Path(path_text).expanduser()  # `~nosuchuser/x` raises RuntimeError
+        if not path.is_absolute():
+            path = Path(cwd or os.getcwd()) / path
+        if not path.is_file():
+            return ("unchecked", None) if path.exists() else ("absent", None)
+        if path.stat().st_size > _MAX_SCRIPT_BYTES:
+            return "unchecked", None
+        return "text", path.read_text(errors="replace")
+    except (OSError, RuntimeError, ValueError):
+        return "unchecked", None
+
+
+def _is_shell_script_path(path_text: str, cwd: str | None) -> bool:
+    """A program run by path is a shell script when named *.sh/.bash/.zsh or its first line
+    is a shell shebang. Only the first bytes are read, so a large binary is never 'unchecked'.
+    A missing or unreadable file counts as a shell script, so it reaches the full check and
+    fails closed (a command can write the file and then run it)."""
+    if path_text.endswith((".sh", ".bash", ".zsh")):
+        return True
+    try:
+        path = Path(path_text).expanduser()
+        if not path.is_absolute():
+            path = Path(cwd or os.getcwd()) / path
+        with path.open("rb") as handle:
+            head = handle.read(256).split(b"\n", 1)[0].decode("utf-8", "replace")
+    except (OSError, RuntimeError, ValueError):
+        return True
+    return bool(_SCRIPT_SHEBANG.match(head))
+
+
+def _readable(path_text: str, cwd: str | None) -> str | None:
+    """A GraphQL body's contents, or None when it cannot be checked (absent counts: fail closed)."""
+    status, text = _file_for_check(path_text, cwd)
+    return text if status == "text" else None
+
+
+def _gh_alias_expansion(word: str) -> tuple[bool, str | None]:
+    """(read ok, expansion or None) for a gh alias, from `gh alias list`."""
+    try:
+        proc = subprocess.run(["gh", "alias", "list"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False, None
+    if proc.returncode != 0:
+        # gh prints "no aliases configured" to stderr with a non-zero exit.
+        return ("no aliases" in (proc.stderr or "").lower()), None
+    for line in proc.stdout.splitlines():
+        name, sep, expansion = line.partition(":")
+        if sep and name.strip() == word:
+            return True, expansion.strip()
+    return True, None
+
+
+def _json_strings(bodies: list) -> list[str]:
+    """Every string (keys and values) inside each body that parses as JSON."""
+    found: list[str] = []
+
+    def walk(value) -> None:
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                found.append(str(key))
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    for body in bodies:
+        if not isinstance(body, str):
+            continue
+        for text in (body, body.partition("=")[2]):
+            try:
+                walk(json.loads(text))
+            except (ValueError, RecursionError):
+                continue
+    return found
+
+
+def _ready_lock_api(tokens: list[str], line: str, cwd: str | None) -> str | None:
+    """`gh api ...` (tokens start at `api`): the GraphQL ready mutation, or draft=false by REST."""
+    endpoint, bodies, fields, position = None, [], [], 1
+    while position < len(tokens):
+        token = tokens[position]
+        flag = token.split("=", 1)[0]
+        # One reader for every spelling of a value option, as pflag reads them: `-F v`,
+        # `-F=v`, `--field=v` and the joined short form `-Fv` (Codex verdict round 3).
+        if token.startswith("-") and flag in _GH_API_VALUE_FLAGS:
+            value = token.split("=", 1)[1] if "=" in token else (
+                tokens[position + 1] if position + 1 < len(tokens) else "")
+            position += 1 if "=" in token else 2
+        elif not token.startswith("--") and len(token) > 2 and token[:2] in _GH_API_VALUE_FLAGS:
+            flag, value = token[:2], token[2:]
+            position += 1
+        else:
+            flag = None
+        if flag is not None:
+            if flag == "--input":
+                if value == "-":
+                    return READY_LOCK_MESSAGE + " (a request body read from stdin cannot be checked)"
+                bodies.append(value and _readable(value, cwd))
+            elif flag in _GH_API_FIELD_FLAGS:
+                key, _, field_value = value.partition("=")
+                fields.append((key, field_value))
+                if field_value.startswith("@"):
+                    if field_value == "@-":
+                        return READY_LOCK_MESSAGE + " (a field read from stdin cannot be checked)"
+                    bodies.append(_readable(field_value[1:], cwd))
+                else:
+                    bodies.append(value)
+            continue
+        if endpoint is None and not token.startswith("-"):
+            endpoint = token
+        position += 1
+    path = re.split(r"[?#]", endpoint or "", maxsplit=1)[0].rstrip("/")
+    if path == "graphql" or path.endswith("/graphql"):
+        if any(body is None for body in bodies):
+            return READY_LOCK_MESSAGE + " (a GraphQL body file could not be read)"
+        # A JSON body can spell the name with \u escapes; search its decoded strings too.
+        if _READY_MUTATION.search(" ".join(bodies + tokens + _json_strings(bodies))):
+            return READY_LOCK_MESSAGE
+        if _SHELL_EXPANSION.search(_single_quotes_removed(line)):
+            return READY_LOCK_MESSAGE + " (a GraphQL call built from shell variables cannot be checked)"
+    elif re.search(r"/pulls/[^/]+$", path):
+        # REST cannot un-draft today, but a draft value other than a plain `true` is refused as
+        # a ready; draft=true (back to draft) is left to the other API rules.
+        drafts = [value for key, value in fields if key == "draft"]
+        if drafts and drafts[-1].lower() != "true":
+            return READY_LOCK_MESSAGE
+    return None
+
+
+def _script_file(tokens: list[str]) -> str | None:
+    """The shell script a segment runs (`bash x.sh`, `source x.sh`, `./x.sh`), or None."""
+    name = _command_name(tokens[0])
+    if name in ("source", ".") and len(tokens) > 1:
+        return tokens[1]
+    if name in _INTERPRETER_SHELLS:
+        position = 1
+        while position < len(tokens):
+            token = tokens[position]
+            if token in ("-c", "--command") or (token.startswith("-") and not token.startswith("--")
+                                                and "c" in token[1:]):
+                return None  # -c text is read by the normaliser
+            if token in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+                position += 2
+                continue
+            if token.startswith(("-", "+")):
+                position += 1
+                continue
+            if token.startswith(("<", ">")) or re.match(r"\d*[<>]", token):
+                return None  # code on stdin (`bash <<EOF`, `bash < f`): a named limit
+            return token
+        return None
+    if "/" in tokens[0]:
+        return tokens[0]
+    return None
+
+
+def _ready_lock_any(raw: list[str], line: str, cwd: str | None, depth: int,
+                    in_argument: bool = False) -> str | None:
+    """One segment: its own command, a gh command starting at ANY later word (`find -exec`,
+    `flock X`, `then`, `{`), and any multi-word argument read as shell text (`cmd.exe /c`,
+    `powershell -Command`). Plain git / gh and data-only programs (echo, grep, cat ...) are
+    read only as themselves, the same skip the release walker uses (_decided_elsewhere)."""
+    reason = _ready_lock_segment(raw, line, cwd, depth, in_argument)
+    if reason or not raw or _decided_elsewhere(raw):
+        return reason
+    for start in range(1, len(raw)):
+        for segment in normalise_segment(raw[start:])[0]:
+            # A later word is read only as gh or a shell (`time bash r.sh`, `then bash r.sh`),
+            # never as a bare path: `chmod +x ./ready.sh` runs no script. A later `bash` may
+            # be only an argument (`brew install bash zsh`), so its script is refused only
+            # when read and found to hold a ready (in_argument leniency).
+            name = _command_name(segment[0]) if segment else ""
+            if name == "gh" or name in _INTERPRETER_SHELLS:
+                reason = _ready_lock_segment(segment, line, cwd, depth,
+                                             in_argument or name != "gh")
+                if reason:
+                    return reason
+    if depth < _MAX_READY_DEPTH:
+        for token in raw[1:]:
+            if any(character.isspace() for character in token):
+                # An argument is only possibly shell text (`sed 's/a/$(x)/'` is not), so a
+                # script it names is refused only when it is read and holds a ready.
+                reason = _ready_lock_text(token, cwd, depth + 1, in_argument=True)
+                if reason:
+                    return reason
+    return None
+
+
+def _ready_lock_segment(tokens: list[str], line: str, cwd: str | None, depth: int,
+                        in_argument: bool = False) -> str | None:
+    cut = next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))
+    tokens = tokens[:cut]
+    if not tokens:
+        return None
+    name = _command_name(tokens[0])
+    if name == "gh":
+        tokens = ["gh"] + tokens[1:]
+        word = gh_command_word(tokens)
+        if word is None:
+            return None
+        if _VARIABLE_WORD.search(word):
+            return READY_LOCK_MESSAGE + " (a variable gh command cannot be checked)"
+        if word == "pr":
+            action = gh_pr_action(tokens) or ""
+            if _VARIABLE_WORD.search(action):
+                return READY_LOCK_MESSAGE + " (a variable gh pr action cannot be checked)"
+            if action == "ready" and not _last_bool_flag(tokens, ("--undo",), "ready"):
+                return READY_LOCK_MESSAGE
+            if action == "create" and not _last_bool_flag(tokens, ("--draft", "-d"), "create"):
+                return READY_LOCK_MESSAGE + " Open it with `gh pr create --draft`."
+            return None
+        if word == "api":
+            return _ready_lock_api(tokens[tokens.index("api"):], line, cwd)
+        if word not in _GH_BUILTINS:
+            read_ok, expansion = _gh_alias_expansion(word)
+            if not read_ok:
+                return READY_LOCK_MESSAGE + f" (could not read gh aliases to check `gh {word}`)"
+            if expansion is None:
+                return None  # an extension: named limit
+            if depth >= _MAX_READY_DEPTH:
+                return READY_LOCK_MESSAGE + " (alias chain too deep to check)"
+            rest = tokens[tokens.index(word) + 1:]
+            if expansion.startswith("!"):
+                return _ready_lock_text(expansion[1:] + " " + shlex.join(rest), cwd, depth + 1)
+            return _ready_lock_text("gh " + expansion + " " + shlex.join(rest), cwd, depth + 1)
+        return None
+    if _VARIABLE_WORD.search(tokens[0]) and {"pr", "api", "ready"} & set(tokens[1:]):
+        return READY_LOCK_MESSAGE + " (a variable command word cannot be checked)"
+    script = _script_file(tokens)
+    if script is None:
+        return None
+    if script == tokens[0] and name not in ("source", ".") and not _SHELL_EXPANDS.search(script) \
+            and not _is_shell_script_path(script, cwd):
+        return None  # a program run by path (a binary, a Python script): named limit
+    status, text = _file_for_check(script, cwd)
+    if status == "absent" and "/" not in script and name in _INTERPRETER_SHELLS:
+        found = shutil.which(script)  # bash also looks the script up on PATH
+        status, text = (_file_for_check(found, cwd) if found and _is_shell_script_path(found, cwd)
+                        else ("absent", None))
+    # Absent counts as unchecked when the command could write the script first
+    # (`printf ... > r.sh; bash r.sh`); a lone `bash missing.sh` runs nothing.
+    if status == "absent" and not _LOCK_CAN_WRITE:
+        return None
+    if status in ("unchecked", "absent") and in_argument:
+        return None
+    if status in ("unchecked", "absent"):
+        return READY_LOCK_MESSAGE + f" (the script `{script}` cannot be checked)"
+    if text is None:
+        return None
+    if depth >= _MAX_READY_DEPTH:
+        return READY_LOCK_MESSAGE + " (scripts nested too deep to check)"
+    # A proven-data heredoc inside the script is text it writes, as at the top level.
+    reason = _ready_lock_text(data_heredocs_removed(text), cwd, depth + 1)
+    return f"{reason} Found in `{script}`." if reason else None
+
+
+def _ready_lock_text(text: str, cwd: str | None, depth: int = 0, in_argument: bool = False) -> str | None:
+    """Why `text` (a command line or a script) would mark a PR ready, or None."""
+    joined = re.sub(r"\\\r?\n", " ", text)
+    for line in joined.splitlines():
+        if not line.strip():
+            continue
+        segments = shell_segments(line)
+        if not segments:
+            # A line the lexer cannot read (an open quote spanning lines): fail closed. Only
+            # text before a `#` can count as --undo / --draft.
+            code = line.split("#", 1)[0]
+            if _READY_RAW.search(line) and "--undo" not in code and "--draft" not in code:
+                return READY_LOCK_MESSAGE
+            if _READY_MUTATION.search(line):
+                return READY_LOCK_MESSAGE
+            continue
+        for raw in segments:
+            reason = _ready_lock_startup_files(raw, cwd, depth, in_argument)
+            if reason:
+                return reason
+        for tokens in shell_segments(normalised_command(line)):
+            reason = _ready_lock_any(tokens, line, cwd, depth, in_argument)
+            if reason:
+                return reason
+    return None
+
+
+# Files a command line tells a shell to run before or instead of its command, read from the
+# RAW words so a wrapper or `-c` cannot hide them (the normaliser replaces `bash --rcfile f
+# -ic true` with `true`). Codex verdict round, UNI-2440: `--rcfile` / `--init-file` ran a
+# ready past the lock. Kind table: this is the second "file the shell runs, not inspected"
+# finding (after the oversized / variable script), so every file the command line NAMES is
+# read through the one reader, _file_for_check, and refused when unchecked. A file the
+# command line does not name (~/.bashrc, ~/.zshenv, a git hook, a Makefile or package.json
+# script) is outside this lock: a named limit.
+_STARTUP_FILE_OPTIONS = ("--rcfile", "--init-file")
+_STARTUP_FILE_VARIABLES = ("BASH_ENV", "ENV")
+
+
+def _ready_lock_startup_files(raw: list[str], cwd: str | None, depth: int,
+                              in_argument: bool) -> str | None:
+    if not raw or os.path.basename(_first_word(raw)) in _DATA_ONLY:
+        return None
+    # Only a segment that runs a shell reads these: `ENV=$STAGE npm run build` is not one.
+    if not any(_command_name(token) in _INTERPRETER_SHELLS for token in raw):
+        return None
+    named: list[str] = []
+    for index, token in enumerate(raw):
+        option, eq, value = token.partition("=")
+        if option in _STARTUP_FILE_OPTIONS:
+            named.append(value if eq else (raw[index + 1] if index + 1 < len(raw) else ""))
+        elif option in _STARTUP_FILE_VARIABLES and eq:
+            named.append(value)
+        elif option == "ZDOTDIR" and eq:
+            if not in_argument:
+                return READY_LOCK_MESSAGE + " (ZDOTDIR points zsh at startup files that are not checked)"
+    for path_text in named:
+        if not path_text:
+            continue
+        status, text = _file_for_check(path_text, cwd)
+        if status == "absent" and not _LOCK_CAN_WRITE:
+            continue
+        if status in ("unchecked", "absent"):
+            if in_argument:
+                continue
+            return READY_LOCK_MESSAGE + f" (the startup file `{path_text}` cannot be checked)"
+        if depth >= _MAX_READY_DEPTH:
+            return READY_LOCK_MESSAGE + " (scripts nested too deep to check)"
+        reason = _ready_lock_text(data_heredocs_removed(text), cwd, depth + 1)
+        if reason:
+            return f"{reason} Found in `{path_text}`."
+    return None
+
+
+def ready_lock_reason(command: str, cwd: str | None = None) -> str | None:
+    """UNI-2440: the reason this command would mark a PR ready, or None. Refuses only."""
+    global _LOCK_CAN_WRITE
+    try:
+        segments = len(shell_segments(command))
+    except ValueError:
+        segments = 2  # unparseable: assume it can write
+    _LOCK_CAN_WRITE = segments != 1 or "\n" in command.strip() or ">" in command \
+        or bool(re.search(r"\b(?:tee|cp|mv|install|ln|dd|curl|wget)\b", command))
+    reason = _ready_lock_text(command, cwd)
+    # The mutation's name next to anything that can send it (gh, curl, wget, httpie) is
+    # refused whatever the shape, so a form the parser above missed still fails closed.
+    if reason is None and _READY_MUTATION.search(dequoted_text(command) + " " + command):
+        if any(invokes(command, word) for word in ("gh", "api", "curl", "wget", "http", "xh")):
+            reason = READY_LOCK_MESSAGE
+    return reason
 
 
 def is_branch_deletion_only(command: str) -> bool:
@@ -2972,6 +3448,15 @@ def _hook() -> int:
     hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
+    # UNI-2440 first, so every spelling of a ready gets the same plain answer, ahead of the
+    # WSL hand-off (a gate inside WSL may be older). Proven-data heredoc bodies are text.
+    try:
+        reason = ready_lock_reason(data_heredocs_removed(command), _HOOK_CWD)
+    except Exception as exc:  # noqa: BLE001 - the lock fails closed, never open
+        reason = f"{READY_LOCK_MESSAGE} (the lock could not check this command: {exc})"
+    if reason:
+        sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
+        return 2
     # A command run through wsl.exe executes inside WSL: its repository, git aliases and
     # receipt can be read only there, so a check here that reads them reads the wrong machine
     # ([Errno 2] on /home/u/repo). Its SHAPE is decided here, on the command as typed; the gate

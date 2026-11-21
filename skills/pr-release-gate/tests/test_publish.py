@@ -529,14 +529,17 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(gate.pr_create(args), 2)
         self.assertEqual(commands, [])
 
-    def test_hook_create_and_ready_cannot_forget_required_publication(self):
+    def test_hook_create_cannot_forget_required_publication(self):
+        # A ready is refused outright since UNI-2440, so only a draft create publishes.
         self.patch("remote_checks_problems", lambda *args: [])
-        for action in ("create", "ready"):
+        self.patch("head_github_problems", lambda *args, **kwargs: [])
+        for action in ("create --draft", "ready"):
             self.statuses = []
             payload = json.dumps({"tool_input": {"command": "gh pr " + action, "cwd": str(self.root)}})
-            with mock.patch.object(gate.sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(gate.hook(), 0)
-        self.assertEqual(self.posts, 2)
+            with mock.patch.object(gate.sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(gate.hook(), 0 if action.startswith("create") else 2, action)
+        self.assertEqual(self.posts, 1)
 
 
 if __name__ == "__main__":

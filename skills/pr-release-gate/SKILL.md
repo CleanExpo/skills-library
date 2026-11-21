@@ -210,7 +210,7 @@ Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/head
 1. Start the app (dev or preview) and run:
    `~/.local/share/visual-handoff-venv/bin/python ~/.claude/skills/pr-release-gate/scripts/visual_handoff.py --base http://HOST:PORT --routes /route1 /route2 --video-route /main-route --out ~/visual-handoff/<UNI-xxxx>`
    (Setup if missing: `python3 -m venv ~/.local/share/visual-handoff-venv && ~/.local/share/visual-handoff-venv/bin/pip install playwright && ~/.local/share/visual-handoff-venv/bin/playwright install chromium`.)
-2. It captures desktop 1440x900 + mobile 390x844 full-page PNGs per route, a ~10s webm+mp4 of the video route, and checks HTTP status, console/page errors, failed same-origin/image/media requests, broken images and videos that never play. Exit non-zero = FAIL = stop and fix.
+2. It captures desktop 1440x900 + mobile 390x844 full-page PNGs per route, a ~10s webm+mp4 of the video route, and checks HTTP status, console/page errors, failed same-origin/image/media requests, broken images and videos that never play. Non-zero exit = FAIL; fix it. Exemptions, temp DB: [vh-db](references/vh-db.md).
 3. Test the URL Phill will actually open (e.g. the LAN IP, not only localhost). LAN http can break assets (CSP upgrade-insecure-requests did this on 28/10).
 4. Look at the screenshots yourself before handoff. A PASS on an unstyled/bare-HTML page is a fail.
 5. NO BOT HANDS PHILL A URL WITHOUT THESE CAPTURES ATTACHED: send the screenshots + video (and REPORT.md result) with the link, and post REPORT.md to the Linear issue.

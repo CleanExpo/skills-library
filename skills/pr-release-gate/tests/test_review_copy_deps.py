@@ -43,6 +43,12 @@ FAKE_NPM = textwrap.dedent("""\
     log = os.environ["FAKE_NPM_LOG"]
     with open(log, "a") as fh:
         fh.write(os.getcwd() + "\\t" + " ".join(sys.argv[1:]) + "\\n")
+    if os.environ.get("FAKE_NPM_ESCAPE"):
+        # Plays an install script that writes to an absolute path no path check can see.
+        pathlib.Path(os.environ["FAKE_NPM_ESCAPE"]).write_text("escaped\\n")
+    if sys.argv[1:2] == ["run"]:
+        pathlib.Path("BUILT-HERE").write_text("built\\n")
+        sys.exit(0)
     if os.environ.get("FAKE_NPM_SLEEP"):
         time.sleep(float(os.environ["FAKE_NPM_SLEEP"]))
     code = int(os.environ.get("FAKE_NPM_EXIT", "0"))
@@ -74,7 +80,12 @@ def tree_digest(root: Path) -> dict:
     return out
 
 
-@unittest.skipUnless(NODE, "node is needed to run the fixture's test command")
+DARWIN = sys.platform == "darwin"
+
+
+@unittest.skipUnless(NODE and DARWIN, "needs node, and macOS: provisioning runs only under "
+                                       "sandbox-exec (off macOS it is refused and recorded, "
+                                       "see test_off_macos_nothing_is_provisioned)")
 class ReviewCopyDepsTests(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
@@ -214,6 +225,81 @@ class ReviewCopyDepsTests(unittest.TestCase):
                          "a write in the copy reached the candidate")
         self.assertIn("resolves outside the review copy", deps.lines[0])
 
+    # ── review round 2 (P1) and the design change: provisioning cannot write the candidate ──
+    def add_linked_package(self):
+        """Round 2's reproduction: a committed `file:` package whose folder is a committed symlink
+        into the candidate, with a build script and an entrypoint, so provision_steps builds it."""
+        real = self.repo / "realpkg"
+        real.mkdir()
+        (real / "package.json").write_text(json.dumps(
+            {"name": "realpkg", "main": "index.js", "scripts": {"build": "echo build"}}))
+        (real / "index.js").write_text("module.exports = 1;\n")
+        (self.repo / "pkg").symlink_to(real)
+        manifest = json.loads((self.repo / "package.json").read_text())
+        manifest["dependencies"]["realpkg"] = "file:./pkg"
+        (self.repo / "package.json").write_text(json.dumps(manifest))
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "linked package")
+
+    def test_a_linked_package_build_cannot_write_the_candidate_on_a_clean_install(self):
+        self.add_linked_package()
+        before = tree_digest(self.repo)
+        deps, _, _ = self.provision()
+        self.assertEqual(tree_digest(self.repo), before, "provisioning wrote the candidate")
+        self.assertFalse((self.repo / "realpkg" / "BUILT-HERE").exists())
+        self.assertTrue(deps.lines[0].startswith("deps not provisioned: "), deps.lines)
+        self.assertIn("outside the review copy", deps.lines[0])
+
+    def test_a_linked_package_build_cannot_write_the_candidate_on_the_clone_path(self):
+        self.add_linked_package()
+        self.install_in_candidate()
+        before = tree_digest(self.repo)
+        deps, _, _ = self.provision()
+        self.assertEqual(tree_digest(self.repo), before, "provisioning wrote the candidate")
+        self.assertTrue(deps.lines[0].startswith("deps not provisioned: "), deps.lines)
+
+    def test_an_install_script_writing_into_the_candidate_is_stopped_by_the_sandbox(self):
+        escape = self.repo / "escaped.txt"
+        with mock.patch.dict(os.environ, {"FAKE_NPM_ESCAPE": str(escape)}):
+            deps, _, _ = self.provision()
+        self.assertFalse(escape.exists(), "an install step wrote into the candidate")
+        self.assertTrue(deps.lines[0].startswith("deps not provisioned: "), deps.lines)
+
+    def test_control_the_escaping_install_script_does_write_when_not_sandboxed(self):
+        # Makes the test above able to fail: the same fake npm, run plainly, writes the file.
+        escape = self.repo / "escaped.txt"
+        REAL_RUN(["npm", "ci"], cwd=self.root, capture_output=True,
+                 env=dict(os.environ, FAKE_NPM_ESCAPE=str(escape)))
+        self.assertTrue(escape.exists())
+
+    def test_install_scripts_cannot_write_the_candidates_git_directory(self):
+        # A builder's candidate is a worktree: its shared git directory sits OUTSIDE the
+        # candidate folder, so denying the candidate alone would not cover it.
+        wt = self.root / "work tree"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(wt))
+        common = Path(git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        self.assertFalse(review._is_inside(common, wt), "fixture: the git dir must be outside")
+        escape = common / "escaped.txt"
+        with mock.patch.dict(os.environ, {"FAKE_NPM_ESCAPE": str(escape)}), \
+                review.review_copy(wt, "HEAD", self.out) as copy:
+            deps = review.provision_review_copy(wt, copy)
+        self.assertFalse(escape.exists(), "an install step wrote the candidate's git directory")
+        self.assertTrue(deps.lines[0].startswith("deps not provisioned: "), deps.lines)
+
+    def test_a_sandbox_that_does_not_deny_means_nothing_is_provisioned(self):
+        with mock.patch.object(review, "SANDBOX_PROFILE", "(version 1)(allow default)"):
+            deps, _, _ = self.provision()
+        self.assertEqual(self.npm_calls(), [], "an install ran without a working sandbox")
+        self.assertEqual(deps.lines, ["deps not provisioned: the sandbox canary wrote into a "
+                                      "protected folder, so the sandbox does not hold"])
+
+    def test_off_macos_nothing_is_provisioned(self):
+        with mock.patch.object(review.sys, "platform", "linux"):
+            deps, _, _ = self.provision()
+        self.assertEqual(self.npm_calls(), [])
+        self.assertEqual(deps.lines, ["deps not provisioned: no write-protection sandbox for "
+                                      "the candidate on linux"])
+
     def test_a_symlink_to_any_folder_outside_the_copy_is_not_cloned(self):
         self.install_in_candidate()
         elsewhere = self.root / "elsewhere"
@@ -328,7 +414,7 @@ class ReviewCopyDepsTests(unittest.TestCase):
             return review.lane_codex("brief", self.repo, self.out, BASE, head)
 
 
-@unittest.skipUnless(sys.platform != "win32", "venv layout differs on Windows")
+@unittest.skipUnless(sys.platform == "darwin", "provisioning runs only under sandbox-exec")
 class ReviewCopyPythonTests(unittest.TestCase):
     def test_root_requirements_get_a_venv_beside_the_copy(self):
         with tempfile.TemporaryDirectory() as t:

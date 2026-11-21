@@ -617,6 +617,79 @@ INSTALL_MARKERS = {"package-lock.json": ".package-lock.json",
                    "pnpm-lock.yaml": ".modules.yaml"}
 REVIEW_VENV = "review-venv"     # beside the copy, never inside it: the copy's tree stays clean
 CLONE_NOFOLLOW = 0x0001         # <sys/clonefile.h>
+# Every provisioning process runs under this macOS sandbox profile: anything may happen except a
+# write into the candidate or its git directory. Paths go in as -D parameters, never spliced in.
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_PROFILE = ('(version 1)(allow default)'
+                   '(deny file-write* (subpath (param "CANDIDATE")) (subpath (param "GITDIR")))')
+
+
+class Confinement:
+    """ONE OWNER for "provisioning never writes the candidate" (UNI-3518, review rounds 1 and 2).
+
+    Both review rounds found the same kind of defect by different routes: a write path from
+    provisioning into the candidate (round 1: a cloned symlink to the candidate's parent;
+    round 2: a committed `file:` package symlinked into the candidate, whose build then ran with
+    the candidate as its cwd). Checking each route is the losing game, so the rule is enforced
+    in two places that every route passes through:
+
+    - every process provisioning starts (installs, postinstall scripts, builds, pip) runs under
+      sandbox-exec with SANDBOX_PROFILE, so the OS refuses a write into the candidate or its git
+      directory whatever path led there, symlinks included;
+    - every write the runner makes itself (a clone's destination, its removal, a step's cwd, the
+      venv) is checked first: its real path must sit inside the review copy's holder folder.
+
+    A canary proves the sandbox really denies before anything runs. No sandbox (not macOS,
+    sandbox-exec missing, a runner that is itself sandboxed) means nothing is provisioned and
+    that reason is recorded; the reviewer then works as it did before UNI-3518."""
+
+    def __init__(self, candidate: Path, holder: Path):
+        self.candidate = Path(os.path.realpath(candidate))
+        self.holder = Path(os.path.realpath(holder))
+        gd = subprocess.run(["git", "-C", str(self.candidate), "rev-parse", "--git-common-dir"],
+                            capture_output=True, text=True).stdout.strip()
+        self.gitdir = Path(os.path.realpath(self.candidate / gd)) if gd else self.candidate / ".git"
+
+    def refusal(self, path: Path) -> str | None:
+        """Why the runner may not write `path`, or None. Judged on the real path of the path or
+        of its nearest existing parent, so a symlinked parent cannot carry the write out."""
+        probe = Path(path)
+        while not os.path.lexists(probe) and probe != probe.parent:
+            probe = probe.parent
+        real = Path(os.path.realpath(probe))
+        if _is_inside(real, self.holder):
+            return None
+        return f"{path} resolves to {real}, outside the review copy"
+
+    def argv(self, command: str) -> list[str]:
+        return [SANDBOX_EXEC, "-D", f"CANDIDATE={self.candidate}", "-D", f"GITDIR={self.gitdir}",
+                "-p", SANDBOX_PROFILE, "/bin/sh", "-c", command]
+
+    def problem(self) -> str | None:
+        """None when the sandbox demonstrably denies a write into a protected folder and allows
+        one in the holder; else why provisioning cannot be confined on this host."""
+        if sys.platform != "darwin":
+            return f"no write-protection sandbox for the candidate on {sys.platform}"
+        if not os.access(SANDBOX_EXEC, os.X_OK):
+            return f"{SANDBOX_EXEC} is not available"
+        guarded = Path(tempfile.mkdtemp(prefix="canary-guarded-", dir=str(self.holder)))
+        allowed = self.holder / "canary-allowed"
+        canary = [SANDBOX_EXEC, "-D", f"CANDIDATE={guarded}", "-D", f"GITDIR={guarded}",
+                  "-p", SANDBOX_PROFILE, "/bin/sh", "-c",
+                  f": > {shlex.quote(str(allowed))}; : > {shlex.quote(str(guarded / 'denied'))}"]
+        try:
+            p = subprocess.run(canary, capture_output=True, text=True, timeout=60)
+            if (guarded / "denied").exists():
+                return "the sandbox canary wrote into a protected folder, so the sandbox does not hold"
+            if not allowed.exists():
+                return ("the sandbox canary could not write in the review copy: "
+                        + " ".join((p.stderr or p.stdout).split())[-200:])
+            return None
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"the sandbox canary did not run: {type(exc).__name__}: {exc}"
+        finally:
+            shutil.rmtree(guarded, ignore_errors=True)
+            allowed.unlink(missing_ok=True)
 
 
 class CopyDeps:
@@ -654,7 +727,8 @@ def _sha256(path: Path) -> str:
 
 
 def _clone_tree(src: Path, dst: Path) -> str | None:
-    """Copy-on-write clone of `src` at `dst`. None on success, else why not.
+    """Copy-on-write clone (macOS clonefile) of `src` at `dst`. None on success, else why not.
+    Callers check `dst` with Confinement.refusal first: clonefile follows a symlinked parent.
 
     Copy-on-write only. A hardlink shares its bytes with the candidate, so a reviewer that
     edits a file under the copy's node_modules (a planted mutant, a patched dependency) would
@@ -667,13 +741,6 @@ def _clone_tree(src: Path, dst: Path) -> str | None:
         if libc.clonefile(os.fsencode(src), os.fsencode(dst), ctypes.c_uint32(CLONE_NOFOLLOW)):
             err = ctypes.get_errno()
             return f"clonefile failed: {os.strerror(err)} (errno {err})"
-        return None
-    if sys.platform.startswith("linux"):
-        p = subprocess.run(["cp", "-R", "--no-dereference", "--reflink=always", str(src), str(dst)],
-                           capture_output=True, text=True)
-        if p.returncode:
-            shutil.rmtree(dst, ignore_errors=True)
-            return f"reflink copy failed: {(p.stderr or p.stdout).strip()[-200:]}"
         return None
     return f"no copy-on-write clone on {sys.platform}"
 
@@ -723,13 +790,18 @@ def _fast_path_refusal(cand_project: Path, copy_project: Path, lockfile: str) ->
     return None
 
 
-def _run_step(command: str, cwd: Path, deadline: float, env: dict) -> str | None:
-    """Run one install step under the shared deadline. None on success, else why not. The whole
-    process group is killed on timeout: an install leaves children (postinstall, node-gyp)."""
+def _run_step(command: str, cwd: Path, deadline: float, env: dict,
+              guard: Confinement) -> str | None:
+    """Run one install step, confined (see Confinement), under the shared deadline. None on
+    success, else why not. The whole process group is killed on timeout: an install leaves
+    children (postinstall, node-gyp)."""
+    refused = guard.refusal(cwd)
+    if refused:
+        return f"`{command}` not started: its folder {refused}"
     left = deadline - datetime.now().timestamp()
     if left <= 0:
         return f"`{command}` not started: the {REVIEW_DEPS_TIMEOUT_S}s install limit was used up"
-    proc = subprocess.Popen(command, cwd=str(cwd), shell=True, env=env, text=True,
+    proc = subprocess.Popen(guard.argv(command), cwd=str(cwd), env=env, text=True,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, start_new_session=True)
     try:
@@ -777,13 +849,22 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
     provision step would run (pr_release_gate.provision_steps: npm ci / pnpm install
     --frozen-lockfile with the repo's workflow flags, then prisma generate and file: package
     builds). Python: a committed root requirements.txt gets a fresh virtualenv beside the copy.
-    Every step shares one REVIEW_DEPS_TIMEOUT_S limit. A step that fails is recorded as
-    "deps not provisioned: <reason>" and the review still runs."""
+    Every step shares one REVIEW_DEPS_TIMEOUT_S limit and runs under Confinement. A step that
+    fails is recorded as "deps not provisioned: <reason>" and the review still runs."""
     deps = CopyDeps()
     candidate, copy = Path(candidate).resolve(), Path(copy).resolve()
     deadline = datetime.now().timestamp() + REVIEW_DEPS_TIMEOUT_S
     p = subprocess.run(["git", "-C", str(copy), "ls-files", "-z"], capture_output=True, text=True)
     tracked = [x for x in p.stdout.split("\0") if x]
+    if not any(Path(rel).name in NODE_LOCKFILES for rel in tracked) \
+            and "requirements.txt" not in tracked:
+        deps.lines.append("none needed: no committed lockfile or root requirements.txt to install")
+        return deps
+    guard = Confinement(candidate, copy.parent)
+    problem = guard.problem()
+    if problem:
+        deps.lines.append(f"{NOT_PROVISIONED}{problem}")
+        return deps
     gate_problem = ""
     try:
         import pr_release_gate as gate   # lazy: one owner for install commands; it never imports us
@@ -791,8 +872,10 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
         gate = None
         gate_problem = f"cannot load pr_release_gate.provision_steps: {type(exc).__name__}: {exc}"
     # The gate's own provision environment (minus git-redirecting variables), non-interactive.
+    # pnpm: never hardlink from its store, whose files the candidate's node_modules may share.
     env = dict(gate.clean_test_env() if gate else os.environ,
-               CI="1", npm_config_audit="false", npm_config_fund="false")
+               CI="1", npm_config_audit="false", npm_config_fund="false",
+               npm_config_package_import_method="clone-or-copy")
     for project, lockfile in _node_projects(candidate, copy, tracked):
         where = f"node_modules at {project}"
         cand_dir, copy_dir = candidate / project, copy / project
@@ -817,7 +900,7 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
                 if nm.is_symlink():
                     why_not = f"the candidate's {nm.relative_to(candidate)} is a symlink"
                     break
-                why_not = _clone_tree(nm, target)
+                why_not = guard.refusal(target) or _clone_tree(nm, target)
                 if target.exists() or target.is_symlink():
                     cloned.append(target)       # removed below if the fast path is abandoned
                 if not why_not and (link := _link_leaving(target, copy)):
@@ -825,15 +908,17 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
                 if why_not:
                     break
         if why_not is None:
-            failed = next((r for c, s in steps[1:] if (r := _run_step(s, c, deadline, env))), None)
+            failed = next((r for c, s in steps[1:]
+                           if (r := _run_step(s, c, deadline, env, guard))), None)
             deps.lines.append(f"{NOT_PROVISIONED}{where}: {failed}" if failed else
                               f"{where}: copy-on-write clone of the candidate's "
                               f"({lockfile} sha256 matches)"
                               + (f", then {'; '.join(s for _, s in steps[1:])}" if steps[1:] else ""))
             continue
         for target in cloned:
-            shutil.rmtree(target, ignore_errors=True)
-        failed = next((r for c, s in steps if (r := _run_step(s, c, deadline, env))), None)
+            if not guard.refusal(target):
+                shutil.rmtree(target, ignore_errors=True)
+        failed = next((r for c, s in steps if (r := _run_step(s, c, deadline, env, guard))), None)
         if failed is None and not (copy_dir / "node_modules").is_dir():
             failed = f"`{steps[0][1]}` exited 0 but left no node_modules (UNI-3164)"
         deps.lines.append(f"{NOT_PROVISIONED}{where}: {failed}" if failed else
@@ -843,10 +928,10 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
         bindir = venv / ("Scripts" if os.name == "nt" else "bin")
         py = bindir / "python"
         failed = (_run_step(f"{shlex.quote(sys.executable)} -m venv {shlex.quote(str(venv))}",
-                            copy, deadline, env)
+                            copy, deadline, env, guard)
                   or _run_step(f"{shlex.quote(str(py))} -m pip install -q "
                                "--disable-pip-version-check -r requirements.txt",
-                               copy, deadline, env))
+                               copy, deadline, env, guard))
         if failed:
             deps.lines.append(f"{NOT_PROVISIONED}python venv for requirements.txt: {failed}")
         else:

@@ -101,7 +101,10 @@ evidence and answer it N/A with the reason; do not FAIL for it.
   candidate's `node_modules` when the committed lockfile matches, otherwise the gate's own
   `provision` install (`npm ci` / `pnpm install --frozen-lockfile`, prisma generate, `file:`
   builds), and a venv beside the copy for a root `requirements.txt`, all under one
-  `REVIEW_DEPS_TIMEOUT_S` limit (default 900 s). What it did is in the reviewer's run facts
+  `REVIEW_DEPS_TIMEOUT_S` limit (default 900 s). Every install process runs under macOS
+  `sandbox-exec` with writes to the candidate and its git directory denied, after a canary
+  proves the sandbox holds; off macOS, or when the sandbox is unavailable, nothing is
+  provisioned and that reason is recorded. What it did is in the reviewer's run facts
   and in the report's `review_copy_deps`; a failure reads `deps not provisioned: <reason>`.
   Only the builder-installed projects are covered (the root lockfile, and any nested one whose
   folder has `node_modules` in the candidate). Any other lane, or a manual dispatch, still

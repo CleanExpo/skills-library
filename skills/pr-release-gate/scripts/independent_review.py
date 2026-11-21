@@ -801,9 +801,12 @@ def _run_step(command: str, cwd: Path, deadline: float, env: dict,
     left = deadline - datetime.now().timestamp()
     if left <= 0:
         return f"`{command}` not started: the {REVIEW_DEPS_TIMEOUT_S}s install limit was used up"
-    proc = subprocess.Popen(guard.argv(command), cwd=str(cwd), env=env, text=True,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        proc = subprocess.Popen(guard.argv(command), cwd=str(cwd), env=env, text=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as exc:
+        return f"`{command}` could not start: {type(exc).__name__}: {exc}"
     try:
         output, _ = proc.communicate(timeout=left)
     except subprocess.TimeoutExpired:
@@ -840,6 +843,17 @@ def _node_projects(candidate: Path, copy: Path, tracked: list[str]) -> list[tupl
 
 
 def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
+    """See _provision. This boundary keeps the promise that provisioning never raises: anything
+    unexpected becomes a "deps not provisioned: " line and the review still runs."""
+    try:
+        return _provision(candidate, copy)
+    except Exception as exc:  # noqa: BLE001 - recorded, never a crash of the review lane
+        deps = CopyDeps()
+        deps.lines.append(f"{NOT_PROVISIONED}provisioning raised {type(exc).__name__}: {exc}")
+        return deps
+
+
+def _provision(candidate: Path, copy: Path) -> CopyDeps:
     """Install the candidate's dependencies in its review copy, matching the committed lockfile.
     ONE OWNER for the rule. Never raises and never writes the candidate.
 
@@ -856,9 +870,10 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
     deadline = datetime.now().timestamp() + REVIEW_DEPS_TIMEOUT_S
     p = subprocess.run(["git", "-C", str(copy), "ls-files", "-z"], capture_output=True, text=True)
     tracked = [x for x in p.stdout.split("\0") if x]
-    if not any(Path(rel).name in NODE_LOCKFILES for rel in tracked) \
-            and "requirements.txt" not in tracked:
-        deps.lines.append("none needed: no committed lockfile or root requirements.txt to install")
+    projects = _node_projects(candidate, copy, tracked)
+    if not projects and "requirements.txt" not in tracked:
+        deps.lines.append("none needed: no committed lockfile the builder installed, and no root "
+                          "requirements.txt")
         return deps
     guard = Confinement(candidate, copy.parent)
     problem = guard.problem()
@@ -876,7 +891,7 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
     env = dict(gate.clean_test_env() if gate else os.environ,
                CI="1", npm_config_audit="false", npm_config_fund="false",
                npm_config_package_import_method="clone-or-copy")
-    for project, lockfile in _node_projects(candidate, copy, tracked):
+    for project, lockfile in projects:
         where = f"node_modules at {project}"
         cand_dir, copy_dir = candidate / project, copy / project
         try:
@@ -912,7 +927,8 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
                            if (r := _run_step(s, c, deadline, env, guard))), None)
             deps.lines.append(f"{NOT_PROVISIONED}{where}: {failed}" if failed else
                               f"{where}: copy-on-write clone of the candidate's "
-                              f"({lockfile} sha256 matches)"
+                              f"({lockfile} sha256 matches and its install finished after "
+                              f"that lockfile; the installed bytes themselves are not re-verified)"
                               + (f", then {'; '.join(s for _, s in steps[1:])}" if steps[1:] else ""))
             continue
         for target in cloned:
@@ -938,8 +954,6 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
             deps.lines.append(f"python venv {venv} from requirements.txt (first on PATH)")
             deps.env = {"VIRTUAL_ENV": str(venv),
                         "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
-    if not deps.lines:
-        deps.lines.append("none needed: no committed lockfile or root requirements.txt to install")
     return deps
 
 

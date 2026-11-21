@@ -375,6 +375,33 @@ class ReviewCopyDepsTests(unittest.TestCase):
         self.assertEqual([c for c in self.npm_calls() if "vendor" in c], [])
         self.assertEqual(len(deps.lines), 1, deps.lines)
 
+    def test_only_a_vendored_lockfile_needs_no_sandbox_and_is_not_a_failure(self):
+        # Discovery P2: with no project selected, the sandbox check ran anyway and could turn a
+        # repo with nothing to install into "deps not provisioned".
+        for name in ("package-lock.json", "package.json"):
+            (self.repo / name).unlink()
+        (self.repo / "vendor").mkdir()
+        (self.repo / "vendor" / "package-lock.json").write_text("{}")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "vendored only")
+        with mock.patch.object(review.Confinement, "problem",
+                               side_effect=AssertionError("sandbox checked")):
+            deps, _, _ = self.provision()
+        self.assertTrue(deps.provisioned, deps.lines)
+        self.assertIn("none needed", deps.lines[0])
+
+    def test_a_step_that_cannot_start_is_recorded_not_raised(self):
+        with mock.patch.object(review.Confinement, "argv",
+                               return_value=[str(self.root / "no-such-sandbox"), "x"]):
+            deps, _, _ = self.provision()
+        self.assertTrue(deps.lines[0].startswith("deps not provisioned: node_modules at .: "
+                                                 "`npm ci` could not start: "), deps.lines)
+
+    def test_anything_unexpected_in_provisioning_is_recorded_not_raised(self):
+        with mock.patch.object(review, "_node_projects", side_effect=RuntimeError("boom")):
+            deps, _, _ = self.provision()
+        self.assertEqual(deps.lines, ["deps not provisioned: provisioning raised RuntimeError: boom"])
+
     def test_a_repo_with_nothing_to_install_starts_no_process(self):
         (self.repo / "package-lock.json").unlink()
         (self.repo / "package.json").unlink()

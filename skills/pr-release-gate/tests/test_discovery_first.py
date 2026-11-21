@@ -161,6 +161,60 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
         self.assertEqual(code, 3)
         self.assertEqual(self.briefs, [])
 
+    # UNI-3515: a verdict round runs in a detached review copy, so the record cannot be matched
+    # by branch name. It is matched by history: the sweep's head must be an ancestor of (or
+    # equal to) the head under review. A sibling branch on the same merge base never is.
+    def _git(self, *a):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t",
+                               "-c", "user.email=t@example.invalid", *a], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def _sibling_sweep(self) -> Path:
+        """Another change on the same merge base swept its own branch; leave HEAD detached on ours."""
+        self._git("checkout", "-q", "-b", "sibling", self.base)
+        (self.repo / "two.py").write_text("y = 1\n")
+        self._git("add", "two.py")
+        self._git("commit", "-qm", "sibling change")
+        sibling_head = self._git("rev-parse", "HEAD")
+        record = runner.write_discovery_record(self.repo, self.base, sibling_head,
+                                               {"lanes_with_report": ["codex"]})
+        self._git("checkout", "-q", "--detach", self.head)
+        return record
+
+    def test_a_sibling_branchs_record_on_the_same_merge_base_does_not_count(self):
+        sibling = self._sibling_sweep()
+        self.assertTrue(sibling.exists())
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+        code, text = self.run_main()
+        self.assertEqual(code, 3, text)
+        self.assertEqual(self.briefs, [], "a lane ran on another change's discovery record")
+
+    def test_our_own_record_still_counts_after_fix_commits_and_alongside_a_sibling(self):
+        mine = runner.write_discovery_record(self.repo, self.base, self.head,
+                                             {"lanes_with_report": ["codex"]})
+        self._git("checkout", "-q", "--detach", self.head)
+        self._sibling_sweep()
+        (self.repo / "one.py").write_text("x = 3\n")
+        self._git("commit", "-qam", "fix after sweep")
+        fixed = self._git("rev-parse", "HEAD")
+        self.assertEqual(runner.find_discovery_record(self.repo, self.base, fixed), mine)
+
+    def test_a_record_without_a_head_sha_does_not_count(self):
+        path = runner.write_discovery_record(self.repo, self.base, self.head,
+                                             {"lanes_with_report": ["codex"]})
+        rec = json.loads(path.read_text())
+        del rec["head_sha"]
+        path.write_text(json.dumps(rec))
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+
+    def test_a_record_whose_head_is_not_in_our_history_does_not_count(self):
+        path = runner.write_discovery_record(self.repo, self.base, self.head,
+                                             {"lanes_with_report": ["codex"]})
+        rec = json.loads(path.read_text())
+        rec["head_sha"] = "e" * 40
+        path.write_text(json.dumps(rec))
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+
     def test_skip_discovery_runs_and_records_the_reason(self):
         code, text = self.run_main("--skip-discovery", "hotfix: sweep lanes all at quota")
         self.assertEqual(code, 0, text)

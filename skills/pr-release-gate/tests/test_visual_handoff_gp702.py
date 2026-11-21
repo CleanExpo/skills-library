@@ -1,4 +1,4 @@
-"""GP-702: visual_handoff.py exempts only a cancelled Next.js prefetch, and only after load.
+"""GP-702: visual_handoff.py exempts only a cancelled Next.js prefetch, after the main document.
 
 Recorded on 21/11/2026 (GP-689, CARSI #1202):
 - Production build, /gp689-preview desktop: FAIL on 32 failed requests, every one a sidebar
@@ -10,7 +10,9 @@ Recorded on 21/11/2026 (GP-689, CARSI #1202):
 The rule is an allow-list. A failed request is benign only when ALL hold: same origin;
 net::ERR_ABORTED exactly; a Next.js prefetch (`_rsc` key, `rsc: 1` / `next-router-prefetch`
 header, or `purpose` / `sec-purpose: prefetch`); sent as fetch/xhr/other; and the abort fired
-after the page's main load event. Overlay noise is ignored only when the caller names its
+after the main frame's document response arrived. Not after `load`: on a Next.js 16.4.2
+production build with `load` held back 3 s by a slow image, every prefetch abort fired at about
+0.06 s, after the document response (0.01 s) and before `load` (3.02 s). Overlay noise is ignored only when the caller names its
 exact origin. These tests drive the real check() through a fake page that fires events in the
 order Playwright fires them, so no browser is needed.
 """
@@ -51,15 +53,27 @@ RETICLE = ("WebSocket connection to 'ws://localhost:4400/reticle' failed: "
            "Error in connection establishment: net::ERR_CONNECTION_REFUSED")
 
 
+MAIN_FRAME, CHILD_FRAME = object(), object()
+
+
 class Req:
-    def __init__(self, url, failure=ABORTED, headers=None, resource_type="fetch"):
+    def __init__(self, url, failure=ABORTED, headers=None, resource_type="fetch", frame=MAIN_FRAME,
+                 navigation=False):
         self.url, self.failure, self.resource_type = url, failure, resource_type
-        self.headers = headers or {}
+        self.headers, self.frame, self._nav = headers or {}, frame, navigation
+
+    def is_navigation_request(self):
+        return self._nav
 
 
 class Resp:
-    def __init__(self, url, status, resource_type="document"):
-        self.url, self.status, self.request = url, status, Req(url, None, resource_type=resource_type)
+    def __init__(self, url, status, resource_type="fetch", frame=MAIN_FRAME, navigation=False):
+        self.url, self.status = url, status
+        self.request = Req(url, None, resource_type=resource_type, frame=frame, navigation=navigation)
+
+
+def doc_response(url=f"{BASE}/gp689-preview", frame=MAIN_FRAME):
+    return Resp(url, 200, "document", frame=frame, navigation=True)
 
 
 class Msg:
@@ -68,14 +82,20 @@ class Msg:
 
 
 class FakePage:
-    """Fires events in Playwright's order: `before` failures while the document loads, then the
-    main frame's `load`, then `after` failures and console messages, then `at_close` failures
-    while the capture finishes (screenshot is the last call check() makes on the page)."""
+    """Fires events in Playwright's order: `pre_doc` responses and `before` failures before the
+    main document's response; the main document response; `pre_load` failures (hydrated and
+    prefetching while a slow image holds `load` back); other `responses`; the main frame's
+    `load`; console messages and `after` failures; then `at_close` failures while the capture
+    finishes (screenshot is the last call check() makes on the page)."""
 
-    def __init__(self, before=(), after=(), at_close=(), console=(), responses=()):
+    main_frame = MAIN_FRAME
+
+    def __init__(self, before=(), pre_load=(), after=(), at_close=(), console=(), responses=(),
+                 pre_doc=()):
         self.handlers = {}
-        self.before, self.after, self.at_close = list(before), list(after), list(at_close)
-        self.console, self.responses = list(console), list(responses)
+        self.before, self.pre_load = list(before), list(pre_load)
+        self.after, self.at_close = list(after), list(at_close)
+        self.console, self.responses, self.pre_doc = list(console), list(responses), list(pre_doc)
 
     def on(self, event, fn):
         self.handlers.setdefault(event, []).append(fn)
@@ -85,7 +105,12 @@ class FakePage:
             fn(*args)
 
     def goto(self, url, **_):
+        for r in self.pre_doc:
+            self.fire("response", r)
         for r in self.before:
+            self.fire("requestfailed", r)
+        self.fire("response", doc_response(url))
+        for r in self.pre_load:
             self.fire("requestfailed", r)
         for r in self.responses:
             self.fire("response", r)
@@ -124,6 +149,11 @@ class RecordedProdPrefetchAbortsPass(unittest.TestCase):
         self.assertEqual(issues, [])
         self.assertEqual(r["ignoredRscAborts"], 32)
 
+    def test_aborts_after_the_document_but_before_a_delayed_load_pass(self):
+        r, _ = run(pre_load=[Req(u) for u in RECORDED_PROD_ABORTS])
+        self.assertTrue(r["pass"], r["problems"])
+        self.assertEqual(r["ignoredRscAborts"], 32)
+
     def test_aborts_at_page_close_pass(self):
         r, _ = run(at_close=[Req(u) for u in RECORDED_PROD_ABORTS[:4]])
         self.assertTrue(r["pass"], r["problems"])
@@ -145,8 +175,13 @@ class EveryOtherFailureStillFails(unittest.TestCase):
         self.assertEqual(r.get("ignoredRscAborts", 0), 0)
         return r
 
-    def test_a_prefetch_aborted_before_the_main_load_still_fails(self):
+    def test_a_prefetch_aborted_before_the_main_document_response_still_fails(self):
         self.assertFails(before=[Req(RECORDED_PROD_ABORTS[0])])
+
+    def test_a_child_frame_document_does_not_count_as_the_main_document(self):
+        self.assertFails(pre_doc=[doc_response(f"{BASE}/embed", frame=CHILD_FRAME),
+                                  Resp(f"{BASE}/x.js", 200, "script", navigation=True)],
+                         before=[Req(RECORDED_PROD_ABORTS[0])])
 
     def test_an_aborted_document_still_fails_even_with_rsc_markers(self):
         self.assertFails(after=[Req(f"{BASE}/admin?_rsc=x", resource_type="document")])
@@ -172,7 +207,7 @@ class EveryOtherFailureStillFails(unittest.TestCase):
         self.assertEqual(r["failedRequests"], [f"HTTP 500 {BASE}/api/admin/users"])
         self.assertFails(after=[Req(f"{BASE}/logo.png", failure="net::ERR_FAILED", resource_type="image")])
 
-    def test_failed_request_fails_closed_when_the_caller_does_not_say_load_happened(self):
+    def test_failed_request_fails_closed_when_the_caller_does_not_say_the_document_arrived(self):
         self.assertEqual(vh.failed_request(RECORDED_PROD_ABORTS[0], "fetch", ABORTED, {}, "localhost:3691"),
                          "fail")
 

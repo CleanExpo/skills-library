@@ -12,8 +12,8 @@ requests (same-origin or media/image), broken <img>, <video> that never plays.
 One failed-request shape is allow-listed and COUNTED, not failed (UNI-3506, GP-702): a
 same-origin Next.js prefetch (`_rsc` query key, `rsc: 1` / `next-router-prefetch` header, or a
 `purpose` / `sec-purpose: prefetch` header), sent as fetch/xhr/other (never a document, script,
-stylesheet, image or font), that the browser cancelled with exactly net::ERR_ABORTED AFTER the
-page's main load event. See failed_request().
+stylesheet, image or font), that the browser cancelled with exactly net::ERR_ABORTED after the
+page's main document response arrived. See failed_request().
 Dev-only overlay noise (e.g. CARSI's Reticle socket, ws://localhost:4400) is never ignored by
 default; --allow-dev-overlay-origin ORIGIN ignores (and counts) only "WebSocket connection to
 '<ORIGIN>/...' failed" console errors whose scheme://host:port equals ORIGIN exactly.
@@ -78,20 +78,27 @@ def is_prefetch_request(url, headers):
 # request is never exempt, whatever its URL or headers say (GP-702).
 PREFETCH_TYPES = ("fetch", "xhr", "other")
 
-def failed_request(url, resource_type, failure, headers, origin, after_load=False):
+def failed_request(url, resource_type, failure, headers, origin, after_main_document=False):
     """'ignore', 'rsc-abort' or 'fail' for one requestfailed event.
 
     'rsc-abort' is the one allow-listed shape (UNI-3506, GP-702). ALL must hold: same origin;
     a Next.js prefetch (is_prefetch_request); sent as fetch/xhr/other; failure exactly
-    net::ERR_ABORTED; and the abort came after the page's main load event (after_load), as
-    sidebar prefetches are cancelled when navigation or page close supersedes them. It is
-    counted, never silent. Any other error, origin, type, timing or request still fails.
-    after_load defaults to False so a caller that does not track the load fails closed."""
+    net::ERR_ABORTED; and the abort came after the page's main document response arrived
+    (after_main_document), as sidebar prefetches are cancelled when navigation or page close
+    supersedes them. It is counted, never silent. Any other error, origin, type, timing or
+    request still fails. after_main_document defaults to False, so a caller that does not track
+    the main document fails closed.
+
+    Why the main document response and not the `load` event: Next.js hydrates, prefetches and
+    cancels before `load` whenever a slow image or iframe holds `load` back. Measured on a
+    Next.js 16.4.2 production build with `load` delayed 3 s: every abort fired at about 0.06 s,
+    after the document response (0.01 s) and long before `load` (3.02 s). Page script, and so a
+    prefetch, cannot start before the main document's response."""
     if any(s in url for s in IGNORE): return "ignore"
     # media range requests are routinely aborted by the browser; playback is checked separately
     if resource_type == "media" and failure and "ERR_ABORTED" in failure: return "ignore"
     same_origin = urlparse(url).netloc == origin
-    if (same_origin and after_load and resource_type in PREFETCH_TYPES
+    if (same_origin and after_main_document and resource_type in PREFETCH_TYPES
             and (failure or "").strip() == "net::ERR_ABORTED" and is_prefetch_request(url, headers)):
         return "rsc-abort"
     if same_origin or resource_type in ("image", "media"): return "fail"
@@ -140,11 +147,17 @@ def ignored_note(r):
     if d: parts.append(f"ignored {d} opted-in dev overlay console error(s)")
     return "; ".join(parts)
 
+def is_main_document(page, req):
+    """True for the main frame's navigation (document) request."""
+    return (req.resource_type == "document" and req.is_navigation_request()
+            and req.frame == page.main_frame)
+
 def check(page, base, route, view, out, issues, settle, dev_origins=()):
     origin = urlparse(base).netloc
     errs, fails, rsc_aborts, dev_noise = [], [], [], []
-    loaded = {"main": False}  # set by the main frame's load event (GP-702)
-    page.on("load", lambda *_: loaded.update(main=True))
+    # GP-702: set when the main frame's document response arrives (or, failing that, at load)
+    doc = {"seen": False}
+    page.on("load", lambda *_: doc.update(seen=True))
     def onconsole(m):
         if m.type != "error" or console_error_ignored(m.text, message_url(m.location)): return
         if dev_overlay_noise(m.text, dev_origins): dev_noise.append(m.text[:300])
@@ -153,11 +166,12 @@ def check(page, base, route, view, out, issues, settle, dev_origins=()):
     page.on("pageerror", lambda e: errs.append("pageerror: " + str(e)[:300]))
     def onfail(req):
         verdict = failed_request(req.url, req.resource_type, req.failure, req.headers, origin,
-                                 after_load=loaded["main"])
+                                 after_main_document=doc["seen"])
         if verdict == "rsc-abort": rsc_aborts.append(req.url[:200])
         elif verdict == "fail": fails.append(f"{req.resource_type} {req.url[:200]} {req.failure}")
     page.on("requestfailed", onfail)
     def onresp(resp):
+        if is_main_document(page, resp.request): doc.update(seen=True)
         f = failed_response(resp.url, resp.status, resp.request.resource_type, origin)
         if f: fails.append(f)
     page.on("response", onresp)
@@ -242,7 +256,7 @@ def main():
             note = ignored_note(r)
             f.write(f"- {'PASS' if r['pass'] else 'FAIL'} {r['route']} [{r['view']}] {'; '.join(r.get('problems', []))}"
                     f"{' (' + note + ')' if note else ''}\n")
-        f.write(f"\nIgnored cancelled Next.js RSC prefetches (net::ERR_ABORTED, same origin, after load): {ignored}\n")
+        f.write(f"\nIgnored cancelled Next.js RSC prefetches (net::ERR_ABORTED, same origin, after the main document): {ignored}\n")
         if dev_origins:
             f.write(f"Ignored dev overlay console errors (opted in: {', '.join(sorted(dev_origins))}): {dev_ignored}\n")
         f.write(f"\nVideo: {video}\n")

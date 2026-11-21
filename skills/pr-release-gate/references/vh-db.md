@@ -22,13 +22,17 @@ exempts one shape only (`failed_request()` in `visual_handoff.py`), and ALL of t
   `purpose` / `sec-purpose` header naming `prefetch`;
 - sent as `fetch`, `xhr` or `other`. An aborted document, script, stylesheet, image or font
   always fails, whatever its URL or headers say;
-- cancelled after the page's main `load` event (or at page close). An abort before load fails.
+- cancelled after the main frame's document response arrived (including at page close). An
+  abort before that fails. Not after `load`: when a slow image held `load` back 3 s, Next.js
+  still hydrated and cancelled every prefetch at about 0.06 s, so a `load` anchor failed pages
+  that main passed.
 
 Each result records the count as `ignoredRscAborts` and lists the URLs. REPORT.md prints the
 total. Page errors, console errors, HTTP >= 400 responses, broken images, videos that do not
 play, a non-prefetch abort and a prefetch that fails any other way all still fail the check.
-On a real Next.js 16.4.2 production build (21/11/2026), every sidebar prefetch abort fired
-about 0.5 s after `load` and before `goto` returned, as `fetch` with both RSC headers.
+On a real Next.js 16.4.2 production build (21/11/2026), every sidebar prefetch abort was a
+`fetch` with both RSC headers, fired before `goto` returned: about 0.5 s after `load` on a fast
+page, and about 3 s before `load` when a slow image delayed it.
 
 ## Dev-only overlay noise is opt-in
 

@@ -1,0 +1,334 @@
+"""The Codex review copy gets the candidate's dependencies before the reviewer starts (UNI-3518).
+
+Since UNI-3363 the reviewer runs in a disposable `git clone --shared` copy with no node_modules.
+On 21/11/2026 five reviews answered mutation-control, guard-falsification and
+clean-environment-suite N/A because the reviewer could not start the test runner ("vitest:
+command not found"). These tests hold the runner to four things:
+
+  - after provisioning, the copy can run the fixture's own test command;
+  - a lockfile that differs from the candidate's falls back to a clean install;
+  - a failed or timed-out install is recorded ("deps not provisioned: <reason>") in what the
+    reviewer is told and in the accepted report, never a silent N/A;
+  - the candidate is never written, including through the cloned node_modules.
+
+The package manager is a fake `npm` on PATH, so the tests need no network. It installs one
+dependency (`dep`) and records where it ran. `node` runs the fixture's test command.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import independent_review as review  # noqa: E402
+
+BASE = "a" * 40
+REAL_RUN = subprocess.run
+NODE = shutil.which("node")
+
+FAKE_NPM = textwrap.dedent("""\
+    #!/usr/bin/env python3
+    import os, pathlib, sys, time
+    log = os.environ["FAKE_NPM_LOG"]
+    with open(log, "a") as fh:
+        fh.write(os.getcwd() + "\\t" + " ".join(sys.argv[1:]) + "\\n")
+    if os.environ.get("FAKE_NPM_SLEEP"):
+        time.sleep(float(os.environ["FAKE_NPM_SLEEP"]))
+    code = int(os.environ.get("FAKE_NPM_EXIT", "0"))
+    if code:
+        print("npm ERR! fake install failure")
+        sys.exit(code)
+    nm = pathlib.Path("node_modules")
+    (nm / "dep").mkdir(parents=True, exist_ok=True)
+    (nm / "dep" / "index.js").write_text("module.exports = 42;\\n")
+    (nm / ".package-lock.json").write_text("{}")
+""")
+
+TEST_JS = "if (require('dep') !== 42) process.exit(3);\n"
+
+
+def git(cwd, *args):
+    return REAL_RUN(["git", *args], cwd=cwd, text=True, capture_output=True, check=True).stdout
+
+
+def tree_digest(root: Path) -> dict:
+    """Every file under `root` (symlinks as their target text) -> its bytes. The test's own judge."""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
+            p = os.path.join(dirpath, name)
+            rel = os.path.relpath(p, root)
+            out[rel] = ("link:" + os.readlink(p)) if os.path.islink(p) else Path(p).read_bytes()
+    return out
+
+
+@unittest.skipUnless(NODE, "node is needed to run the fixture's test command")
+class ReviewCopyDepsTests(unittest.TestCase):
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.addCleanup(self.t.cleanup)
+        self.root = Path(self.t.name).resolve()
+        self.bin = self.root / "fake bin"
+        self.bin.mkdir()
+        npm = self.bin / "npm"
+        npm.write_text(FAKE_NPM)
+        npm.chmod(0o755)
+        self.log = self.root / "npm.log"
+        env = {"PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}",
+               "FAKE_NPM_LOG": str(self.log)}
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.repo = self.make_repo()
+        self.outdir = self.root / "reports"
+        self.outdir.mkdir()
+        self.out = self.outdir / "report.json"
+
+    def make_repo(self) -> Path:
+        repo = self.root / "candi date"          # a space on purpose
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "t@t")
+        git(repo, "config", "user.name", "t")
+        (repo / ".gitignore").write_text("node_modules/\n")
+        (repo / "package.json").write_text(json.dumps(
+            {"name": "fixture", "version": "1.0.0", "scripts": {"test": "node test.js"},
+             "dependencies": {"dep": "1.0.0"}}))
+        (repo / "package-lock.json").write_text(json.dumps({"lockfileVersion": 3, "v": 1}))
+        (repo / "test.js").write_text(TEST_JS)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "fixture")
+        return repo
+
+    def install_in_candidate(self):
+        """The builder's own install, with a sentinel only the candidate's node_modules has."""
+        REAL_RUN(["npm", "ci"], cwd=self.repo, check=True, capture_output=True)
+        (self.repo / "node_modules" / "dep" / "CANDIDATE-SENTINEL").write_text("candidate\n")
+        self.log.unlink()
+
+    def npm_calls(self) -> list[str]:
+        if not self.log.is_file():
+            return []
+        return [line.split("\t")[0] for line in self.log.read_text().splitlines()]
+
+    def provision(self):
+        """provision_review_copy in a real review copy; returns (deps, digest of the copy's files)."""
+        with review.review_copy(self.repo, "HEAD", self.out) as copy:
+            deps = review.provision_review_copy(self.repo, copy)
+            ran = REAL_RUN([NODE, "test.js"], cwd=copy, capture_output=True, text=True)
+            copy_files = tree_digest(copy)
+        return deps, ran, copy_files
+
+    # ── after provisioning, the copy can run its test command ────────────────
+    def test_control_a_bare_copy_cannot_run_the_test_command(self):
+        with review.review_copy(self.repo, "HEAD", self.out) as copy:
+            ran = REAL_RUN([NODE, "test.js"], cwd=copy, capture_output=True, text=True)
+        self.assertNotEqual(ran.returncode, 0, "the fixture's test passes with no install, so it "
+                                               "cannot show that provisioning worked")
+
+    def test_the_reviewer_can_run_the_test_command_in_its_copy(self):
+        seen = {}
+
+        def reviewer(argv, kw):
+            seen["rc"] = REAL_RUN([NODE, "test.js"], cwd=kw["cwd"], capture_output=True).returncode
+            seen["brief"] = kw.get("input", "")
+
+        self.run_lane(reviewer)
+        self.assertEqual(seen.get("rc"), 0, "the reviewer's copy could not run `node test.js`")
+        self.assertIn("node_modules at .: clean `npm ci`", seen["brief"])
+
+    def test_clean_install_when_the_candidate_has_no_node_modules(self):
+        deps, ran, _ = self.provision()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertTrue(deps.provisioned, deps.lines)
+        self.assertEqual(len(self.npm_calls()), 1)
+        self.assertFalse((self.repo / "node_modules").exists(), "the install ran in the candidate")
+
+    # ── fast path, and the lockfile-mismatch fallback ────────────────────────
+    def test_matching_lockfile_clones_the_candidates_node_modules(self):
+        self.install_in_candidate()
+        probe = self.root / "probe-src"
+        probe.mkdir()
+        if review._clone_tree(probe, self.root / "probe-dst"):
+            self.skipTest("no copy-on-write clone on this filesystem; the fallback tests cover it")
+        deps, ran, copy_files = self.provision()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.npm_calls(), [], "a matching lockfile still ran an install")
+        self.assertIn("copy-on-write clone", deps.lines[0])
+        self.assertIn("node_modules/dep/CANDIDATE-SENTINEL", copy_files)
+
+    def test_a_lockfile_that_differs_falls_back_to_a_clean_install(self):
+        self.install_in_candidate()
+        # The candidate's working lockfile moves on; the copy is at the committed one.
+        (self.repo / "package-lock.json").write_text(json.dumps({"lockfileVersion": 3, "v": 2}))
+        deps, ran, copy_files = self.provision()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(len(self.npm_calls()), 1, "no clean install ran")
+        self.assertFalse(review._is_inside(Path(self.npm_calls()[0]), self.repo),
+                         "the clean install ran in the candidate")
+        self.assertIn("clean `npm ci`", deps.lines[0])
+        self.assertIn("package-lock.json at head differs from the candidate's", deps.lines[0])
+        self.assertNotIn("node_modules/dep/CANDIDATE-SENTINEL", copy_files,
+                         "the candidate's node_modules was used despite the lockfile mismatch")
+
+    def test_an_unfinished_candidate_install_is_not_cloned(self):
+        self.install_in_candidate()
+        (self.repo / "node_modules" / ".package-lock.json").unlink()
+        deps, ran, copy_files = self.provision()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("finished-install marker", deps.lines[0])
+        self.assertNotIn("node_modules/dep/CANDIDATE-SENTINEL", copy_files)
+
+    def test_a_symlink_back_into_the_candidate_is_not_cloned(self):
+        self.install_in_candidate()
+        (self.repo / "node_modules" / "escape").symlink_to(self.repo / "test.js")
+        deps, ran, copy_files = self.provision()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(len(self.npm_calls()), 1)
+        self.assertNotIn("node_modules/escape", copy_files)
+
+    # ── a failed install is reported, never a silent N/A ─────────────────────
+    def test_a_failed_install_is_recorded(self):
+        with mock.patch.dict(os.environ, {"FAKE_NPM_EXIT": "1"}):
+            deps, _, _ = self.provision()
+        self.assertFalse(deps.provisioned)
+        self.assertTrue(deps.lines[0].startswith("deps not provisioned: node_modules at .: "
+                                                 "`npm ci` exited 1"), deps.lines)
+        self.assertIn("npm ERR! fake install failure", deps.lines[0])
+
+    def test_a_failed_install_reaches_the_reviewer_and_the_accepted_report(self):
+        seen = {}
+
+        def reviewer(argv, kw):
+            seen["brief"] = kw.get("input", "")
+            Path(kw["cwd"], "reviewer-report.json").write_text(json.dumps(self.pass_report()))
+
+        with mock.patch.dict(os.environ, {"FAKE_NPM_EXIT": "1"}):
+            ok, why = self.run_lane(reviewer)
+        self.assertIn("deps not provisioned: node_modules at .: `npm ci` exited 1", seen["brief"])
+        self.assertTrue(ok, why)
+        stamped = json.loads(self.out.read_text())["review_copy_deps"]
+        self.assertFalse(stamped["provisioned"])
+        self.assertTrue(stamped["lines"][0].startswith("deps not provisioned: "), stamped)
+
+    def test_an_install_that_runs_too_long_is_stopped_and_recorded(self):
+        with mock.patch.dict(os.environ, {"FAKE_NPM_SLEEP": "60"}), \
+                mock.patch.object(review, "REVIEW_DEPS_TIMEOUT_S", 2):
+            started = time.monotonic()
+            deps, _, _ = self.provision()
+        self.assertLess(time.monotonic() - started, 30, "the install limit did not stop it")
+        self.assertIn("did not finish within the 2s install limit", deps.lines[0])
+        self.assertFalse(deps.provisioned)
+
+    # ── the candidate is never written ───────────────────────────────────────
+    def test_a_reviewer_that_edits_the_copys_node_modules_leaves_the_candidate_unchanged(self):
+        self.install_in_candidate()
+        before = tree_digest(self.repo)
+
+        def reviewer(argv, kw):
+            for f in (Path(kw["cwd"]) / "node_modules" / "dep").iterdir():
+                f.write_text("planted by the reviewer\n")
+            (Path(kw["cwd"]) / "node_modules" / "new-file").write_text("x")
+
+        self.run_lane(reviewer)
+        self.assertEqual(tree_digest(self.repo), before)
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_control_the_editing_reviewer_does_change_a_tree_it_writes(self):
+        # Makes the test above able to fail: the same edit, made in the candidate, is seen.
+        self.install_in_candidate()
+        before = tree_digest(self.repo)
+        (self.repo / "node_modules" / "dep" / "index.js").write_text("planted by the reviewer\n")
+        self.assertNotEqual(tree_digest(self.repo), before)
+
+    # ── scope ────────────────────────────────────────────────────────────────
+    def test_a_lockfile_nobody_installed_is_not_installed(self):
+        (self.repo / "vendor" / "tool").mkdir(parents=True)
+        (self.repo / "vendor" / "tool" / "package.json").write_text('{"name":"tool"}')
+        (self.repo / "vendor" / "tool" / "package-lock.json").write_text("{}")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "vendored")
+        deps, _, _ = self.provision()
+        self.assertEqual([c for c in self.npm_calls() if "vendor" in c], [])
+        self.assertEqual(len(deps.lines), 1, deps.lines)
+
+    def test_a_repo_with_nothing_to_install_starts_no_process(self):
+        (self.repo / "package-lock.json").unlink()
+        (self.repo / "package.json").unlink()
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", "no node")
+        with mock.patch.object(review, "_run_step", side_effect=AssertionError("spawned")):
+            deps, _, _ = self.provision()
+        self.assertTrue(deps.provisioned)
+        self.assertIn("none needed", deps.lines[0])
+
+    # ── helpers ──────────────────────────────────────────────────────────────
+    def pass_report(self) -> dict:
+        head = git(self.repo, "rev-parse", "HEAD").strip()
+        checklist = [{"id": cid, "verdict": "N/A", "evidence": f"read the diff for {cid}",
+                      "reason": "deps not provisioned: node_modules at .: `npm ci` exited 1"}
+                     if cid not in review.DESK_CHECKLIST_ITEMS else
+                     {"id": cid, "verdict": "PASS", "evidence": f"read the diff for {cid}"}
+                     for cid in sorted(review.CHECKLIST_IDS)]
+        return {"schema": 2, "implementation_agent": "claude", "reviewer_agent": "codex",
+                "reviewer_session_id": "s-1", "base_sha": BASE, "head_sha": head,
+                "verdict": "PASS", "blocking_findings": [], "checklist": checklist,
+                "coverage": {"reviewed": ["test.js"], "not_reviewed": []},
+                "reviewed_at": datetime.now(timezone.utc).isoformat()}
+
+    def run_lane(self, reviewer):
+        """lane_codex for real, with only the codex process replaced by `reviewer(argv, kw)`."""
+        def fake_run(argv, **kw):
+            if isinstance(argv, list) and argv and str(argv[0]).endswith("codex"):
+                reviewer(argv, kw)
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return REAL_RUN(argv, **kw)
+
+        head = git(self.repo, "rev-parse", "HEAD").strip()
+        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+                mock.patch.object(review, "_codex_limit_reached", return_value=None), \
+                mock.patch.object(review.subprocess, "run", side_effect=fake_run):
+            return review.lane_codex("brief", self.repo, self.out, BASE, head)
+
+
+@unittest.skipUnless(sys.platform != "win32", "venv layout differs on Windows")
+class ReviewCopyPythonTests(unittest.TestCase):
+    def test_root_requirements_get_a_venv_beside_the_copy(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t).resolve()
+            repo = root / "py repo"
+            repo.mkdir()
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, "config", "user.email", "t@t")
+            git(repo, "config", "user.name", "t")
+            (repo / "requirements.txt").write_text("# nothing to fetch: the test runs offline\n")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "py")
+            out = root / "reports" / "report.json"
+            with review.review_copy(repo, "HEAD", out) as copy:
+                deps = review.provision_review_copy(repo, copy)
+                self.assertTrue(deps.provisioned, deps.lines)
+                venv = Path(deps.env["VIRTUAL_ENV"])
+                self.assertFalse(review._is_inside(venv, copy), "the venv dirties the copy")
+                self.assertFalse(review._is_inside(venv, repo))
+                prefix = REAL_RUN(["python", "-c", "import sys; print(sys.prefix)"],
+                                  env=dict(os.environ, **deps.env), capture_output=True,
+                                  text=True).stdout.strip()
+                self.assertEqual(Path(prefix).resolve(), venv.resolve())
+                self.assertEqual(git(copy, "status", "--porcelain"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

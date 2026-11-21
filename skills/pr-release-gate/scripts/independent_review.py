@@ -46,6 +46,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -596,7 +597,264 @@ def review_copy(candidate: Path, commit: str, out: Path):
         shutil.rmtree(holder, ignore_errors=True)
 
 
-def _shell_run_facts(base: str, head: str, reviewer: str, temp_folder: Path | str | None = None) -> str:
+# ── dependencies in the review copy (UNI-3518) ──────────────────────────────
+# The copy from review_copy() is a bare checkout: no node_modules, no virtualenv. On 21/11/2026
+# five reviews (CARSI #1180, #1184, #1178, #1213 among them) answered mutation-control,
+# guard-falsification and clean-environment-suite N/A because the reviewer could not start the
+# test runner ("vitest: command not found"), or installed it inside the sandbox where Prisma's
+# postinstall could not write its cache. Those verdicts then rested on the builder's own runs.
+# provision_review_copy() installs before the reviewer starts, OUTSIDE its sandbox, and the
+# result is told to the reviewer and stamped into the report, so a missing install is a named
+# reason, never a silent N/A.
+REVIEW_DEPS_TIMEOUT_S = int(os.environ.get("REVIEW_DEPS_TIMEOUT_S", "900"))
+NOT_PROVISIONED = "deps not provisioned: "
+NODE_LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
+                  "bun.lockb")
+# What a finished install leaves in node_modules, per lockfile. A node_modules without it was
+# never completed, so it is not cloned.
+INSTALL_MARKERS = {"package-lock.json": ".package-lock.json",
+                   "npm-shrinkwrap.json": ".package-lock.json",
+                   "pnpm-lock.yaml": ".modules.yaml"}
+REVIEW_VENV = "review-venv"     # beside the copy, never inside it: the copy's tree stays clean
+CLONE_NOFOLLOW = 0x0001         # <sys/clonefile.h>
+
+
+class CopyDeps:
+    """What provision_review_copy() did: one line per project, plus env for the reviewer."""
+
+    def __init__(self):
+        self.lines: list[str] = []
+        self.env: dict[str, str] = {}
+
+    @property
+    def provisioned(self) -> bool:
+        return not any(line.startswith(NOT_PROVISIONED) for line in self.lines)
+
+    def record(self) -> dict:
+        return {"provisioned": self.provisioned, "lines": list(self.lines)}
+
+    def facts(self) -> str:
+        body = "\n".join(f"  - {line}" for line in self.lines)
+        return f"""
+Dependencies: the runner installed these in your copy before you started, outside your sandbox:
+{body}
+Use them to run the suites. Do not reinstall. Where a line reads "{NOT_PROVISIONED}...", a
+check that needs that project's suite may be answered N/A citing that exact line; any other
+N/A needs its own reason.
+"""
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _clone_tree(src: Path, dst: Path) -> str | None:
+    """Copy-on-write clone of `src` at `dst`. None on success, else why not.
+
+    Copy-on-write only. A hardlink shares its bytes with the candidate, so a reviewer that
+    edits a file under the copy's node_modules (a planted mutant, a patched dependency) would
+    change the candidate: the exact defect review_copy() exists to stop (UNI-3363). A plain
+    copy of a 1 GB node_modules is slower than a clean install, so it is not offered either."""
+    if sys.platform == "darwin":
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        if libc.clonefile(os.fsencode(src), os.fsencode(dst), ctypes.c_uint32(CLONE_NOFOLLOW)):
+            err = ctypes.get_errno()
+            return f"clonefile failed: {os.strerror(err)} (errno {err})"
+        return None
+    if sys.platform.startswith("linux"):
+        p = subprocess.run(["cp", "-R", "--no-dereference", "--reflink=always", str(src), str(dst)],
+                           capture_output=True, text=True)
+        if p.returncode:
+            shutil.rmtree(dst, ignore_errors=True)
+            return f"reflink copy failed: {(p.stderr or p.stdout).strip()[-200:]}"
+        return None
+    return f"no copy-on-write clone on {sys.platform}"
+
+
+def _links_into(tree: Path, candidate: Path) -> str | None:
+    """The first symlink under `tree` that resolves into the candidate, or None. A clone keeps
+    symlinks as they are, and an absolute one into the candidate is a write path back into it."""
+    for dirpath, dirnames, filenames in os.walk(tree):
+        for name in dirnames + filenames:
+            p = os.path.join(dirpath, name)
+            if os.path.islink(p) and _is_inside(Path(os.path.realpath(p)), candidate):
+                return p
+    return None
+
+
+def _node_modules_dirs(project: Path) -> list[Path]:
+    """Every node_modules under `project`, not descending into one (npm workspaces keep nested
+    ones beside their packages)."""
+    found = []
+    for dirpath, dirnames, _ in os.walk(project):
+        if "node_modules" in dirnames:
+            found.append(Path(dirpath) / "node_modules")
+        dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".git")]
+    return found
+
+
+def _fast_path_refusal(cand_project: Path, copy_project: Path, lockfile: str) -> str | None:
+    """Why the candidate's node_modules may not be cloned for this project, or None."""
+    nm = cand_project / "node_modules"
+    if nm.is_symlink():
+        return "the candidate's node_modules is a symlink"
+    if not nm.is_dir():
+        return "the candidate has no node_modules here"
+    cand_lock = cand_project / lockfile
+    if not cand_lock.is_file() or _sha256(cand_lock) != _sha256(copy_project / lockfile):
+        return f"{lockfile} at head differs from the candidate's"
+    marker = INSTALL_MARKERS.get(lockfile)
+    if not marker or not (nm / marker).is_file():
+        return f"the candidate's node_modules has no finished-install marker ({marker or 'none known'})"
+    if (nm / marker).stat().st_mtime < cand_lock.stat().st_mtime:
+        return f"the candidate's node_modules is older than its {lockfile}"
+    return None
+
+
+def _run_step(command: str, cwd: Path, deadline: float, env: dict) -> str | None:
+    """Run one install step under the shared deadline. None on success, else why not. The whole
+    process group is killed on timeout: an install leaves children (postinstall, node-gyp)."""
+    left = deadline - datetime.now().timestamp()
+    if left <= 0:
+        return f"`{command}` not started: the {REVIEW_DEPS_TIMEOUT_S}s install limit was used up"
+    proc = subprocess.Popen(command, cwd=str(cwd), shell=True, env=env, text=True,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        output, _ = proc.communicate(timeout=left)
+    except subprocess.TimeoutExpired:
+        try:
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:   # Windows: no process groups here; kill what we can
+                proc.kill()
+        except OSError:
+            pass
+        proc.communicate()
+        return f"`{command}` did not finish within the {REVIEW_DEPS_TIMEOUT_S}s install limit"
+    if proc.returncode:
+        tail = " ".join((output or "").split())[-200:]
+        return f"`{command}` exited {proc.returncode}: {tail}"
+    return None
+
+
+def _node_projects(candidate: Path, copy: Path, tracked: list[str]) -> list[tuple[str, str]]:
+    """`(project dir, lockfile)` to provision: the repository root's, and every other committed
+    lockfile whose project the builder installed (it has node_modules in the candidate). A
+    vendored or fixture lockfile nobody installed is not installed here either."""
+    projects = []
+    for rel in tracked:
+        parts = Path(rel).parts
+        if parts[-1] not in NODE_LOCKFILES or "node_modules" in parts:
+            continue
+        project = str(Path(*parts[:-1])) if len(parts) > 1 else "."
+        if any(p == project for p, _ in projects):
+            continue
+        if project == "." or (candidate / project / "node_modules").is_dir():
+            projects.append((project, parts[-1]))
+    return projects
+
+
+def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
+    """Install the candidate's dependencies in its review copy, matching the committed lockfile.
+    ONE OWNER for the rule. Never raises and never writes the candidate.
+
+    Node: for each project from _node_projects, clone the candidate's node_modules
+    copy-on-write when it was installed from the same lockfile (fast); otherwise, or when the
+    clone fails or would link back into the candidate, run the install the release gate's own
+    provision step would run (pr_release_gate.provision_steps: npm ci / pnpm install
+    --frozen-lockfile with the repo's workflow flags, then prisma generate and file: package
+    builds). Python: a committed root requirements.txt gets a fresh virtualenv beside the copy.
+    Every step shares one REVIEW_DEPS_TIMEOUT_S limit. A step that fails is recorded as
+    "deps not provisioned: <reason>" and the review still runs."""
+    deps = CopyDeps()
+    candidate, copy = Path(candidate).resolve(), Path(copy).resolve()
+    deadline = datetime.now().timestamp() + REVIEW_DEPS_TIMEOUT_S
+    p = subprocess.run(["git", "-C", str(copy), "ls-files", "-z"], capture_output=True, text=True)
+    tracked = [x for x in p.stdout.split("\0") if x]
+    gate_problem = ""
+    try:
+        import pr_release_gate as gate   # lazy: one owner for install commands; it never imports us
+    except Exception as exc:  # noqa: BLE001 - a broken import is a recorded reason, not a crash
+        gate = None
+        gate_problem = f"cannot load pr_release_gate.provision_steps: {type(exc).__name__}: {exc}"
+    # The gate's own provision environment (minus git-redirecting variables), non-interactive.
+    env = dict(gate.clean_test_env() if gate else os.environ,
+               CI="1", npm_config_audit="false", npm_config_fund="false")
+    for project, lockfile in _node_projects(candidate, copy, tracked):
+        where = f"node_modules at {project}"
+        cand_dir, copy_dir = candidate / project, copy / project
+        try:
+            steps = gate.provision_steps(copy_dir) if gate else None
+        except (ValueError, OSError) as exc:
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {exc}")
+            continue
+        if steps is None:
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {gate_problem}")
+            continue
+        if not steps:
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {lockfile} has no package.json beside it")
+            continue
+        why_not = _fast_path_refusal(cand_dir, copy_dir, lockfile)
+        cloned = []
+        if why_not is None:
+            for nm in _node_modules_dirs(cand_dir):
+                target = copy / nm.relative_to(candidate)
+                if not target.parent.is_dir() or target.exists():
+                    continue        # untracked parent (.next/standalone, ...) or already there
+                if nm.is_symlink():
+                    why_not = f"the candidate's {nm.relative_to(candidate)} is a symlink"
+                    break
+                why_not = _clone_tree(nm, target)
+                if target.exists() or target.is_symlink():
+                    cloned.append(target)       # removed below if the fast path is abandoned
+                if not why_not and (link := _links_into(target, candidate)):
+                    why_not = f"a symlink in the clone points into the candidate: {link}"
+                if why_not:
+                    break
+        if why_not is None:
+            failed = next((r for c, s in steps[1:] if (r := _run_step(s, c, deadline, env))), None)
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {failed}" if failed else
+                              f"{where}: copy-on-write clone of the candidate's "
+                              f"({lockfile} sha256 matches)"
+                              + (f", then {'; '.join(s for _, s in steps[1:])}" if steps[1:] else ""))
+            continue
+        for target in cloned:
+            shutil.rmtree(target, ignore_errors=True)
+        failed = next((r for c, s in steps if (r := _run_step(s, c, deadline, env))), None)
+        if failed is None and not (copy_dir / "node_modules").is_dir():
+            failed = f"`{steps[0][1]}` exited 0 but left no node_modules (UNI-3164)"
+        deps.lines.append(f"{NOT_PROVISIONED}{where}: {failed}" if failed else
+                          f"{where}: clean `{steps[0][1]}` (no clone: {why_not})")
+    if "requirements.txt" in tracked:
+        venv = copy.parent / REVIEW_VENV
+        bindir = venv / ("Scripts" if os.name == "nt" else "bin")
+        py = bindir / "python"
+        failed = (_run_step(f"{shlex.quote(sys.executable)} -m venv {shlex.quote(str(venv))}",
+                            copy, deadline, env)
+                  or _run_step(f"{shlex.quote(str(py))} -m pip install -q "
+                               "--disable-pip-version-check -r requirements.txt",
+                               copy, deadline, env))
+        if failed:
+            deps.lines.append(f"{NOT_PROVISIONED}python venv for requirements.txt: {failed}")
+        else:
+            deps.lines.append(f"python venv {venv} from requirements.txt (first on PATH)")
+            deps.env = {"VIRTUAL_ENV": str(venv),
+                        "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    if not deps.lines:
+        deps.lines.append("none needed: no committed lockfile or root requirements.txt to install")
+    return deps
+
+
+def _shell_run_facts(base: str, head: str, reviewer: str, temp_folder: Path | str | None = None,
+                     deps: CopyDeps | None = None) -> str:
     """The run's facts, appended LAST so they override the brief (25/09/2026: a brief whose
     top still carried round 1's base cost two reports, and one naming an --out path it never
     gave cost a Codex round). The API lanes get the same from _report_instruction.
@@ -614,6 +872,7 @@ need a temp folder (mkdtemp, mktemp -d, os.tmpdir(), test harnesses). Never crea
 inside the repository: a new untracked file there dirties the tree and the release receipt
 refuses it. The runner deletes that folder when your run ends.
 """ if temp_folder else ""
+    temp_line += deps.facts() if deps else ""
     return f"""
 
 ════════ RUN FACTS — THESE OVERRIDE ANY SHA, AGENT OR REPORT PATH ABOVE ════════
@@ -761,15 +1020,20 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     started = datetime.now().timestamp()
     try:
         with review_copy(workdir, head, out) as copy:
+            # Before the untracked snapshot: what the install adds is not reviewer evidence.
+            deps = provision_review_copy(workdir, copy)
+            print("[lane] review copy dependencies: " + " | ".join(deps.lines), file=sys.stderr)
             before = _untracked(copy)
             report = copy / "reviewer-report.json"
             try:
                 # The temp folder and every writable root are judged against the CANDIDATE.
                 with lane_environment(workdir, out) as (env, tmp):
+                    env.update(deps.env)
                     cmd, last_msg = _codex_cmd(exe, out, tmp, protect=workdir)
                     proc = subprocess.run(
                         cmd,
-                        input=brief + _shell_run_facts(base, head, "codex", temp_folder=tmp),
+                        input=brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
+                                                       deps=deps),
                         cwd=str(copy), text=True, env=env,
                         capture_output=True, timeout=3600,
                     )
@@ -786,6 +1050,12 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                 if ok:
                     if candidate != out:
                         out.write_bytes(candidate.read_bytes())
+                    # The runner, not the model, records what the copy had (UNI-3518).
+                    problem = _stamp_report(out, {"review_copy_deps": deps.record()})
+                    if problem:
+                        if out.exists():   # never left at --out for the next lane to judge
+                            out.replace(out.with_name(out.name + ".unstamped"))
+                        return False, f"report could not be marked with its dependencies: {problem}"
                     return True, why
                 if candidate != out:
                     _keep_copy_report(candidate, out, "reviewer-report.rejected.json")

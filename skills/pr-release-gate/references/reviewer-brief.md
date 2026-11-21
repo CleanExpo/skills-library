@@ -96,12 +96,19 @@ evidence and answer it N/A with the reason; do not FAIL for it.
   failure-path inventory"). Docs-only change: replace the section with one line,
   `FAILURE-PATH INVENTORY: not applicable - <reason>`.
 
-- Provision the review copy BEFORE dispatch, at the candidate head:
-  `python3 ~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py provision --repo-path <review copy>`.
-  `independent_review.py` does this for shell lanes when it is the runner, but only for a
-  `package.json` repo — `provision` does nothing for a Python-only repo, so create its venv
-  the way CI's install step does and record that in KNOWN FACTS. An unprovisioned copy makes
-  every suite item unrunnable, which is how reviewers were pushed into FAIL with no finding.
+- The Codex lane of `independent_review.py` provisions its own review copy before the
+  reviewer starts (UNI-3518, `provision_review_copy`): a copy-on-write clone of the
+  candidate's `node_modules` when the committed lockfile matches, otherwise the gate's own
+  `provision` install (`npm ci` / `pnpm install --frozen-lockfile`, prisma generate, `file:`
+  builds), and a venv beside the copy for a root `requirements.txt`, all under one
+  `REVIEW_DEPS_TIMEOUT_S` limit (default 900 s). What it did is in the reviewer's run facts
+  and in the report's `review_copy_deps`; a failure reads `deps not provisioned: <reason>`.
+  Only the builder-installed projects are covered (the root lockfile, and any nested one whose
+  folder has `node_modules` in the candidate). Any other lane, or a manual dispatch, still
+  needs `python3 ~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py provision --repo-path <review copy>`
+  and, for a Python repo, a venv made the way CI's install step makes it, recorded in KNOWN
+  FACTS. An unprovisioned copy makes every suite item unrunnable, which is how reviewers were
+  pushed into FAIL with no finding.
 - Fill the DISPATCHER CLEAN-ENV SUITE slot from your own `env -i` run at this exact head:
   the command, the counts, and the absolute path of the full output.
 - Pipe the brief via stdin with a trailing `-` (`codex exec --sandbox workspace-write - < brief`);

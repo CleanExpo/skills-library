@@ -395,7 +395,9 @@ class MutantRecordTests(unittest.TestCase):
         old_lanes, old_argv = runner.LANES, sys.argv
         runner.LANES = [("cursor", bad_lane), ("gemini", next_lane)]
         sys.argv = ["independent_review.py", "--brief", str(brief), "--base", commit,
-                    "--head", commit, "--repo", str(root), "--out", str(root / "r.json"),
+                    "--head", commit, "--repo", str(root),
+                    # --out outside the repo: main() refuses one inside it (UNI-3363)
+                    "--out", str(Path(tempfile.mkdtemp()) / "r.json"),
                     "--skip-discovery", "test fixture: mutant chain rule under test"]
         try:
             rc = runner.main()

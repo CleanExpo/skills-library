@@ -517,6 +517,29 @@ def _overlaps(a: Path, b: Path) -> bool:
     return _is_inside(a, b) or _is_inside(b, a)
 
 
+def _out_refusal(out: Path, candidate: Path) -> str | None:
+    """Why --out may not be used with this candidate, or None. ONE OWNER for the rule (UNI-3363).
+
+    Everything the runner writes for a review (the accepted report, the reviewer's moved
+    evidence, a refused or unvalidated report, Codex's last message) is placed at or beside
+    --out. An --out inside the candidate would put all of it back into the tree the review copy
+    exists to keep clean, so it is refused. main() checks it before any lane; the Codex
+    launchers check it again for direct callers."""
+    if _is_inside(Path(out).resolve().parent, candidate):
+        return (f"--out {out} is inside the candidate {candidate}; the review's report and "
+                "evidence would dirty the tree the receipt checks. Pass an --out outside it.")
+    return None
+
+
+def _keep_copy_report(report: Path, out: Path, name: str) -> None:
+    """Keep a report the run did not accept (refused, or left by a run that timed out) beside
+    --out as evidence, before the review copy holding it is removed. Never read as a verdict."""
+    if report.is_file():
+        keep = Path(out).parent / f"{Path(out).stem}-evidence" / name
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_bytes(report.read_bytes())
+
+
 @contextmanager
 def review_copy(candidate: Path, commit: str, out: Path):
     """A disposable copy of `candidate` at `commit`, for the reviewer to run in. ONE OWNER for the rule.
@@ -728,10 +751,18 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     exe = which("codex")
     if not exe:
         return False, "codex not on PATH"
+    out = Path(out).resolve()
+    refusal = _out_refusal(out, workdir)
+    if refusal:
+        return False, f"codex not launched: {refusal}"
+    if out.exists():
+        # Lessons K-E at lane level: a file already at --out would be judged as this run's report.
+        return False, f"codex not launched: a report from an earlier run is already at {out}"
     started = datetime.now().timestamp()
     try:
         with review_copy(workdir, head, out) as copy:
             before = _untracked(copy)
+            report = copy / "reviewer-report.json"
             try:
                 # The temp folder and every writable root are judged against the CANDIDATE.
                 with lane_environment(workdir, out) as (env, tmp):
@@ -744,23 +775,20 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
                     )
             except subprocess.TimeoutExpired:
                 _evict_new_untracked(copy, before, out)
+                _keep_copy_report(report, out, "reviewer-report.unvalidated.json")
                 return False, "codex timed out after 3600s"
             _evict_new_untracked(copy, before, out)
             # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
             # Judged while the copy still exists; it is removed when this block ends.
             rejected = ""
-            for candidate in (copy / "reviewer-report.json", out):
+            for candidate in (report, out):
                 ok, why = validate_report(candidate, base, head, "codex")
                 if ok:
                     if candidate != out:
                         out.write_bytes(candidate.read_bytes())
                     return True, why
-                if candidate != out and candidate.is_file():
-                    # A refused report is kept as evidence beside --out, never left to vanish
-                    # with the copy.
-                    keep = out.parent / f"{out.stem}-evidence" / "reviewer-report.rejected.json"
-                    keep.parent.mkdir(parents=True, exist_ok=True)
-                    keep.write_bytes(candidate.read_bytes())
+                if candidate != out:
+                    _keep_copy_report(candidate, out, "reviewer-report.rejected.json")
                 if why.startswith(MUTANT_REFUSAL):
                     return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
                 if candidate.is_file() and not rejected:
@@ -783,14 +811,14 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     return False, f"no valid report (exit {proc.returncode}): {tail}"
 
 
-def _codex_cmd(exe: str, out: Path, tmp: Path | None = None,
-               protect: Path | None = None) -> tuple[list[str], Path]:
+def _codex_cmd(exe: str, out: Path, tmp: Path | None = None, *,
+               protect: Path) -> tuple[list[str], Path]:
     """The codex argv, plus the file its last message is saved to.
 
-    UNI-3363: `protect` is the candidate worktree. No writable root (--add-dir) that is, sits
-    inside or contains it is ever emitted, so the sandbox cannot write the candidate even when
-    --out has its default in-tree value. The report does not need that root: the reviewer writes
-    it at the root of its review copy and the runner collects it from there.
+    UNI-3363: `protect` (required, so no caller can forget it) is the candidate worktree. No
+    writable root (--add-dir) that is, sits inside or contains it is ever emitted, so the sandbox
+    cannot write the candidate whatever --out is. The report does not need that root: the
+    reviewer writes it at the root of its review copy and the runner collects it from there.
 
     12/11/2026: with `tmp` (the folder from lane_environment) the sandbox may write it, and the
     login shell is turned off. Codex otherwise runs every command through `zsh -lc`, whose
@@ -812,11 +840,11 @@ def _codex_cmd(exe: str, out: Path, tmp: Path | None = None,
     out.parent.mkdir(parents=True, exist_ok=True)
     last_msg = out.with_name(out.stem + ".codex-last-message.txt")
     cmd = [exe, "exec", "--sandbox", "workspace-write"]
-    if protect is None or not _overlaps(out.parent, Path(protect)):
+    if not _overlaps(out.parent, Path(protect)):
         cmd += ["--add-dir", str(out.parent)]
     cmd += ["--output-last-message", str(last_msg)]
     if tmp is not None:
-        if protect is not None and _overlaps(Path(tmp), Path(protect)):
+        if _overlaps(Path(tmp), Path(protect)):
             raise ReviewTempError(f"temp folder {tmp} overlaps the candidate {protect}")
         cmd += ["--add-dir", str(Path(tmp).resolve()), "-c", "allow_login_shell=false"]
     if CODEX_REVIEW_MODEL:
@@ -845,6 +873,9 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
     exe = which("codex")
     if not exe:
         return "codex not on PATH"
+    refusal = _out_refusal(Path(out).resolve(), workdir)
+    if refusal:
+        return refusal
     nonce = uuid.uuid4().hex[:12]
     prompt = (
         "Environment check, not a review. Run this ONE shell command exactly as written, from the "
@@ -1774,7 +1805,9 @@ def main() -> int:
     ap.add_argument("--brief", help="path to the reviewer brief")
     ap.add_argument("--base", help="40-char base SHA")
     ap.add_argument("--head", help="40-char head SHA")
-    ap.add_argument("--out", default="reviewer-report.json")
+    ap.add_argument("--out", default="reviewer-report.json",
+                    help="where the accepted report is written; must be outside --repo "
+                         "(UNI-3363), so run from outside the repo or pass an absolute path")
     ap.add_argument("--repo", default=".",
                     help="the candidate worktree under review (the codex lane runs its reviewer "
                          "in a disposable copy of it at --head; the cursor lane runs in it)")
@@ -1880,6 +1913,11 @@ def main() -> int:
             print(f"  {p}")
         print("It is not evidence for this run. Move it out of the way (keep it if you need "
               "it as a record) and run again.")
+        return 3
+
+    refusal = _out_refusal(out, workdir)
+    if refusal:
+        print(f"REFUSING TO START: {refusal}")
         return 3
 
     # Discovery first (founder, 20/11/2026). A verdict round with no sweep behind it is the

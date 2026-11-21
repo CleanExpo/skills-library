@@ -57,10 +57,11 @@ def captured_brief() -> str:
     review.which = lambda name: "/usr/bin/true"
     review.review_copy = plain_copy
     try:
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as reports:
             work = Path(td)
+            # --out outside the candidate: the lane refuses one inside it (UNI-3363)
             review.lane_codex("CALLER BRIEF: review the diff.", work,
-                              work / "out.json", BASE, HEAD)
+                              Path(reports) / "out.json", BASE, HEAD)
     finally:
         subprocess.run = real_run
         review.which = real_which

@@ -37,10 +37,14 @@ CONFIRM BEFORE SENDING.
 
 - `mail-overseer` step 4 (replies): run it before create_draft. That skill file is not tracked in this repo yet, so
   its copy on each machine needs the same one-line pointer.
-- `telegram-draft-for-review`: run it on `draft_text` before posting for review.
+- `telegram-draft-for-review`: run it on `draft_text` before posting for review. That skill is vendored from
+  Pi-Dev-Ops, so the one-line pointer has to be added there upstream and re-vendored; it is not edited here.
 - Any other agent drafting for Phill (CCW, card enquiries, client replies).
 
 ## Not covered
+
+A link label can still hide a placeholder: `[amount](https://example.com)` is a valid link, so it passes. The
+check cannot tell a real label from a placeholder one without a word list, which is the design it avoids.
 
 Dated promises in a sent email (UNI-3421 fix item 3) are not tracked by this check. Record each promised date in the
 handoff with an owner until a tracker exists.

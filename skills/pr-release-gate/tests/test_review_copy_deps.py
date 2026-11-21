@@ -199,6 +199,31 @@ class ReviewCopyDepsTests(unittest.TestCase):
         self.assertEqual(len(self.npm_calls()), 1)
         self.assertNotIn("node_modules/escape", copy_files)
 
+    def test_a_symlink_to_a_folder_above_the_candidate_is_not_cloned(self):
+        # Review round 1 (P1): a link to the candidate's PARENT is not "inside" the candidate,
+        # yet the candidate is reachable through it, so a write via the copy changed it.
+        self.install_in_candidate()
+        (self.repo / "node_modules" / "parent-link").symlink_to(self.repo.parent)
+        before = (self.repo / "test.js").read_bytes()
+        with review.review_copy(self.repo, "HEAD", self.out) as copy:
+            deps = review.provision_review_copy(self.repo, copy)
+            through = copy / "node_modules" / "parent-link" / self.repo.name / "test.js"
+            if through.exists():
+                through.write_text("written through the copy\n")
+        self.assertEqual((self.repo / "test.js").read_bytes(), before,
+                         "a write in the copy reached the candidate")
+        self.assertIn("resolves outside the review copy", deps.lines[0])
+
+    def test_a_symlink_to_any_folder_outside_the_copy_is_not_cloned(self):
+        self.install_in_candidate()
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (self.repo / "node_modules" / "out-link").symlink_to(elsewhere)
+        deps, ran, copy_files = self.provision()
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertIn("resolves outside the review copy", deps.lines[0])
+        self.assertNotIn("node_modules/out-link", copy_files)
+
     # ── a failed install is reported, never a silent N/A ─────────────────────
     def test_a_failed_install_is_recorded(self):
         with mock.patch.dict(os.environ, {"FAKE_NPM_EXIT": "1"}):

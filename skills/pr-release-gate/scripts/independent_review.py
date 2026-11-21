@@ -678,13 +678,18 @@ def _clone_tree(src: Path, dst: Path) -> str | None:
     return f"no copy-on-write clone on {sys.platform}"
 
 
-def _links_into(tree: Path, candidate: Path) -> str | None:
-    """The first symlink under `tree` that resolves into the candidate, or None. A clone keeps
-    symlinks as they are, and an absolute one into the candidate is a write path back into it."""
+def _link_leaving(tree: Path, copy: Path) -> str | None:
+    """The first symlink under `tree` that resolves outside the review copy, or None.
+
+    An allow-list, not a deny-list. A clone keeps symlinks as they are, and any link that leaves
+    the copy is a write path out of it. Review round 1 (UNI-3518, P1): the first version refused
+    only links that resolved INTO the candidate, and a link to the candidate's parent folder let
+    a write through the copy change a tracked file. Links that stay in the copy (npm workspaces,
+    .bin, pnpm's .pnpm store) are the only ones a clone may keep."""
     for dirpath, dirnames, filenames in os.walk(tree):
         for name in dirnames + filenames:
             p = os.path.join(dirpath, name)
-            if os.path.islink(p) and _is_inside(Path(os.path.realpath(p)), candidate):
+            if os.path.islink(p) and not _is_inside(Path(os.path.realpath(p)), copy):
                 return p
     return None
 
@@ -768,7 +773,7 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
 
     Node: for each project from _node_projects, clone the candidate's node_modules
     copy-on-write when it was installed from the same lockfile (fast); otherwise, or when the
-    clone fails or would link back into the candidate, run the install the release gate's own
+    clone fails or holds a symlink that leaves the copy, run the install the release gate's own
     provision step would run (pr_release_gate.provision_steps: npm ci / pnpm install
     --frozen-lockfile with the repo's workflow flags, then prisma generate and file: package
     builds). Python: a committed root requirements.txt gets a fresh virtualenv beside the copy.
@@ -815,8 +820,8 @@ def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
                 why_not = _clone_tree(nm, target)
                 if target.exists() or target.is_symlink():
                     cloned.append(target)       # removed below if the fast path is abandoned
-                if not why_not and (link := _links_into(target, candidate)):
-                    why_not = f"a symlink in the clone points into the candidate: {link}"
+                if not why_not and (link := _link_leaving(target, copy)):
+                    why_not = f"a symlink in the clone resolves outside the review copy: {link}"
                 if why_not:
                     break
         if why_not is None:

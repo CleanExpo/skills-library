@@ -512,6 +512,90 @@ def lane_environment(workdir: Path, out: Path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _overlaps(a: Path, b: Path) -> bool:
+    """True when one folder is, or sits inside, the other."""
+    return _is_inside(a, b) or _is_inside(b, a)
+
+
+def _out_refusal(out: Path, candidate: Path) -> str | None:
+    """Why --out may not be used with this candidate, or None. ONE OWNER for the rule (UNI-3363).
+
+    Everything the runner writes for a review (the accepted report, the reviewer's moved
+    evidence, a refused or unvalidated report, Codex's last message) is placed at or beside
+    --out. An --out inside the candidate would put all of it back into the tree the review copy
+    exists to keep clean, so it is refused. main() checks it before any lane; the Codex
+    launchers check it again for direct callers."""
+    if _is_inside(Path(out).resolve().parent, candidate):
+        return (f"--out {out} is inside the candidate {candidate}; the review's report and "
+                "evidence would dirty the tree the receipt checks. Pass an --out outside it.")
+    return None
+
+
+def _keep_copy_report(report: Path, out: Path, name: str) -> None:
+    """Keep a report the run did not accept (refused, or left by a run that timed out) beside
+    --out as evidence, before the review copy holding it is removed. Never read as a verdict."""
+    if report.is_file():
+        keep = Path(out).parent / f"{Path(out).stem}-evidence" / name
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_bytes(report.read_bytes())
+
+
+@contextmanager
+def review_copy(candidate: Path, commit: str, out: Path):
+    """A disposable copy of `candidate` at `commit`, for the reviewer to run in. ONE OWNER for the rule.
+
+    UNI-3363 (12/11/2026): the Codex reviewer ran with the builder's worktree as its writable
+    workspace and reformatted 1,101 files during one review, wrote its report into the repo root,
+    and collided with a Done verify in the same tree. A reviewer is told it may plant mutants and
+    run tests, so it needs a tree it can write; that tree must never be the candidate.
+
+    The copy is `git clone --shared --no-checkout` then a detached checkout of `commit`: it has its
+    own .git inside the copy, borrows the candidate's objects read-only, registers nothing in the
+    candidate (no `git worktree add`, so no metadata to prune and no post-checkout hook of the
+    candidate runs), and is removed with one rmtree. It sits next to --out, or in the runner's temp
+    area when --out is inside the candidate. A copy that cannot be made, or that does not stand at
+    `commit`, raises ReviewTempError and the reviewer is NOT launched: falling back to the
+    candidate is the defect this exists to stop.
+    """
+    candidate = Path(candidate).resolve()
+    base = Path(out).resolve().parent
+    if _is_inside(base, candidate):
+        base = Path(tempfile.gettempdir())
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        holder = Path(tempfile.mkdtemp(prefix="review-copy-", dir=str(base))).resolve()
+    except OSError as exc:
+        raise ReviewTempError(f"cannot create a review copy folder under {base}: {exc}") from exc
+    copy = holder / "candidate"
+    try:
+        if _overlaps(holder, candidate):
+            raise ReviewTempError(f"review copy {holder} overlaps the candidate {candidate}")
+        want = subprocess.run(["git", "-C", str(candidate), "rev-parse", "--verify", "-q",
+                               f"{commit}^{{commit}}"], capture_output=True, text=True).stdout.strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", want):
+            raise ReviewTempError(f"{commit} does not name a commit in {candidate}")
+        env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1", GIT_TERMINAL_PROMPT="0")
+        quiet = ["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"]
+        steps = (
+            ["git", *quiet, "clone", "-q", "--shared", "--no-checkout", str(candidate), str(copy)],
+            ["git", *quiet, "-C", str(copy), "checkout", "-q", "--detach", want],
+        )
+        for step, argv in zip(("clone", "checkout"), steps):
+            p = subprocess.run(argv, capture_output=True, text=True, env=env,
+                               stdin=subprocess.DEVNULL)
+            if p.returncode != 0:
+                raise ReviewTempError(f"cannot make a review copy at {want[:12]}: git {step} "
+                                      f"exited {p.returncode}: "
+                                      f"{(p.stderr or p.stdout).strip()[-200:]}")
+        at = subprocess.run(["git", "-C", str(copy), "rev-parse", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+        if not copy.is_dir() or at != want:
+            raise ReviewTempError(f"review copy is at {at or 'nothing'}, wanted {want or commit}")
+        yield copy
+    finally:
+        shutil.rmtree(holder, ignore_errors=True)
+
+
 def _shell_run_facts(base: str, head: str, reviewer: str, temp_folder: Path | str | None = None) -> str:
     """The run's facts, appended LAST so they override the brief (25/09/2026: a brief whose
     top still carried round 1's base cost two reports, and one naming an --out path it never
@@ -661,45 +745,57 @@ CODEX_REVIEW_MODEL = os.environ.get("CODEX_REVIEW_MODEL", "gpt-6-sol")
 
 
 def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
+    """The Codex review. It runs in a disposable copy of `workdir` at `head`, never in `workdir`
+    itself (UNI-3363): whatever the reviewer writes, formats or plants stays in the copy, which
+    is removed when the lane returns. Its report and untracked evidence are collected first."""
     exe = which("codex")
     if not exe:
         return False, "codex not on PATH"
-    before = _untracked(workdir)
-    start = _head_state(workdir)
+    out = Path(out).resolve()
+    refusal = _out_refusal(out, workdir)
+    if refusal:
+        return False, f"codex not launched: {refusal}"
+    if out.exists():
+        # Lessons K-E at lane level: a file already at --out would be judged as this run's report.
+        return False, f"codex not launched: a report from an earlier run is already at {out}"
     started = datetime.now().timestamp()
     try:
-        with lane_environment(workdir, out) as (env, tmp):
-            cmd, last_msg = _codex_cmd(exe, out, tmp)
-            proc = subprocess.run(
-                cmd,
-                input=brief + _shell_run_facts(base, head, "codex", temp_folder=tmp),
-                cwd=str(workdir), text=True, env=env,
-                capture_output=True, timeout=3600,
-            )
+        with review_copy(workdir, head, out) as copy:
+            before = _untracked(copy)
+            report = copy / "reviewer-report.json"
+            try:
+                # The temp folder and every writable root are judged against the CANDIDATE.
+                with lane_environment(workdir, out) as (env, tmp):
+                    cmd, last_msg = _codex_cmd(exe, out, tmp, protect=workdir)
+                    proc = subprocess.run(
+                        cmd,
+                        input=brief + _shell_run_facts(base, head, "codex", temp_folder=tmp),
+                        cwd=str(copy), text=True, env=env,
+                        capture_output=True, timeout=3600,
+                    )
+            except subprocess.TimeoutExpired:
+                _evict_new_untracked(copy, before, out)
+                _keep_copy_report(report, out, "reviewer-report.unvalidated.json")
+                return False, "codex timed out after 3600s"
+            _evict_new_untracked(copy, before, out)
+            # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
+            # Judged while the copy still exists; it is removed when this block ends.
+            rejected = ""
+            for candidate in (report, out):
+                ok, why = validate_report(candidate, base, head, "codex")
+                if ok:
+                    if candidate != out:
+                        out.write_bytes(candidate.read_bytes())
+                    return True, why
+                if candidate != out:
+                    _keep_copy_report(candidate, out, "reviewer-report.rejected.json")
+                if why.startswith(MUTANT_REFUSAL):
+                    return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
+                if candidate.is_file() and not rejected:
+                    rejected = why
     except ReviewTempError as exc:
         return False, f"codex not launched: {exc}"
-    except subprocess.TimeoutExpired:
-        _restore_head(workdir, start)
-        _evict_new_untracked(workdir, before, out)
-        return False, "codex timed out after 3600s"
-    _restore_head(workdir, start)
-    _evict_new_untracked(workdir, before, out)
     blob = (proc.stdout or "") + (proc.stderr or "")
-    # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
-    rejected = ""
-    for candidate in (workdir / "reviewer-report.json", out):
-        ok, why = validate_report(candidate, base, head, "codex")
-        if ok:
-            if candidate != out:
-                # Move, byte-identical: a copy left in the candidate worktree dirties
-                # it and the release receipt then refuses ("dirty worktree").
-                out.write_bytes(candidate.read_bytes())
-                candidate.unlink()
-            return True, why
-        if why.startswith(MUTANT_REFUSAL):
-            return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
-        if candidate.is_file() and not rejected:
-            rejected = why
     if rejected:
         # A report exists but fails the contract (28/09/2026: a FAIL-with-no-blockers report
         # was logged as "quota exhausted").
@@ -715,8 +811,14 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     return False, f"no valid report (exit {proc.returncode}): {tail}"
 
 
-def _codex_cmd(exe: str, out: Path, tmp: Path | None = None) -> tuple[list[str], Path]:
+def _codex_cmd(exe: str, out: Path, tmp: Path | None = None, *,
+               protect: Path) -> tuple[list[str], Path]:
     """The codex argv, plus the file its last message is saved to.
+
+    UNI-3363: `protect` (required, so no caller can forget it) is the candidate worktree. No
+    writable root (--add-dir) that is, sits inside or contains it is ever emitted, so the sandbox
+    cannot write the candidate whatever --out is. The report does not need that root: the
+    reviewer writes it at the root of its review copy and the runner collects it from there.
 
     12/11/2026: with `tmp` (the folder from lane_environment) the sandbox may write it, and the
     login shell is turned off. Codex otherwise runs every command through `zsh -lc`, whose
@@ -737,9 +839,13 @@ def _codex_cmd(exe: str, out: Path, tmp: Path | None = None) -> tuple[list[str],
     out = Path(out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     last_msg = out.with_name(out.stem + ".codex-last-message.txt")
-    cmd = [exe, "exec", "--sandbox", "workspace-write",
-           "--add-dir", str(out.parent), "--output-last-message", str(last_msg)]
+    cmd = [exe, "exec", "--sandbox", "workspace-write"]
+    if not _overlaps(out.parent, Path(protect)):
+        cmd += ["--add-dir", str(out.parent)]
+    cmd += ["--output-last-message", str(last_msg)]
     if tmp is not None:
+        if _overlaps(Path(tmp), Path(protect)):
+            raise ReviewTempError(f"temp folder {tmp} overlaps the candidate {protect}")
         cmd += ["--add-dir", str(Path(tmp).resolve()), "-c", "allow_login_shell=false"]
     if CODEX_REVIEW_MODEL:
         cmd += ["-m", CODEX_REVIEW_MODEL]
@@ -767,6 +873,9 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
     exe = which("codex")
     if not exe:
         return "codex not on PATH"
+    refusal = _out_refusal(Path(out).resolve(), workdir)
+    if refusal:
+        return refusal
     nonce = uuid.uuid4().hex[:12]
     prompt = (
         "Environment check, not a review. Run this ONE shell command exactly as written, from the "
@@ -776,10 +885,14 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
         f'do command -v "$t"; done > "$TMPDIR/tools-{nonce}.txt"\n\n'
         "Do not change anything else and do not read other files.\n")
     try:
-        with lane_environment(workdir, out) as (env, tmp):
-            cmd, last_msg = _codex_cmd(exe, out.parent / f"preflight-{nonce}.json", tmp)
+        # Same isolation as the review (UNI-3363): a disposable copy at the candidate's HEAD,
+        # with the temp folder and writable roots judged against the candidate.
+        with review_copy(workdir, "HEAD", out) as copy, \
+                lane_environment(workdir, out) as (env, tmp):
+            cmd, last_msg = _codex_cmd(exe, out.parent / f"preflight-{nonce}.json", tmp,
+                                       protect=workdir)
             try:
-                proc = subprocess.run(cmd, input=prompt, cwd=str(workdir), text=True, env=env,
+                proc = subprocess.run(cmd, input=prompt, cwd=str(copy), text=True, env=env,
                                       capture_output=True, timeout=CODEX_PREFLIGHT_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 return f"the temp-folder preflight run timed out after {CODEX_PREFLIGHT_TIMEOUT_S}s"
@@ -1692,8 +1805,12 @@ def main() -> int:
     ap.add_argument("--brief", help="path to the reviewer brief")
     ap.add_argument("--base", help="40-char base SHA")
     ap.add_argument("--head", help="40-char head SHA")
-    ap.add_argument("--out", default="reviewer-report.json")
-    ap.add_argument("--repo", default=".", help="worktree the reviewer runs in")
+    ap.add_argument("--out", default="reviewer-report.json",
+                    help="where the accepted report is written; must be outside --repo "
+                         "(UNI-3363), so run from outside the repo or pass an absolute path")
+    ap.add_argument("--repo", default=".",
+                    help="the candidate worktree under review (the codex lane runs its reviewer "
+                         "in a disposable copy of it at --head; the cursor lane runs in it)")
     ap.add_argument("--lane", action="append",
                     help="restrict to these lanes, in order (repeatable)")
     ap.add_argument("--paths", action="append", default=[],
@@ -1796,6 +1913,11 @@ def main() -> int:
             print(f"  {p}")
         print("It is not evidence for this run. Move it out of the way (keep it if you need "
               "it as a record) and run again.")
+        return 3
+
+    refusal = _out_refusal(out, workdir)
+    if refusal:
+        print(f"REFUSING TO START: {refusal}")
         return 3
 
     # Discovery first (founder, 20/11/2026). A verdict round with no sweep behind it is the

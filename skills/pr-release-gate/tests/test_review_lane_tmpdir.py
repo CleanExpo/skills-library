@@ -47,6 +47,12 @@ def make_repo(root, name="review copy"):
     return repo
 
 
+def overlaps(a, b):
+    """The test's own judge of 'one folder is, or sits inside, the other' (not the runner's)."""
+    a, b = os.path.realpath(a), os.path.realpath(b)
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep) or b.startswith(a.rstrip(os.sep) + os.sep)
+
+
 class Harness:
     """Runs a real lane with subprocess.run replaced by `on_run(argv, kwargs)`; records what it saw."""
 
@@ -65,10 +71,11 @@ class Harness:
             return subprocess.CompletedProcess(argv, 1, "", "")
 
         exe = "/bin/codex" if self.lane == "lane_codex" else "/bin/cursor-agent"
+        head = git(self.repo, "rev-parse", "HEAD").strip()   # the review copy is made at a real commit
         with mock.patch.object(review, "which", return_value=exe), \
                 mock.patch.object(review, "_codex_limit_reached", return_value=None), \
                 mock.patch.object(review.subprocess, "run", side_effect=fake_run):
-            return getattr(review, self.lane)("brief", self.repo, self.out, BASE, HEAD)
+            return getattr(review, self.lane)("brief", self.repo, self.out, BASE, head)
 
     def lane_calls(self):
         return [c for c in self.calls if str(c[0][0]).endswith(("codex", "cursor-agent"))]
@@ -236,17 +243,231 @@ class LaneEnvironmentTests(unittest.TestCase):
         self.assertNotEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all"), "")
 
 
+class CandidateStaysUnchangedTests(unittest.TestCase):
+    """UNI-3363 (12/11/2026): a Codex review reformatted 1,101 files of the builder's worktree and
+    wrote its report into the repo root. The reviewer now runs in a disposable copy at head; the
+    candidate (the worktree passed as --repo) must come back byte-for-byte as it went in."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.root = Path(self.t.name).resolve()
+        self.repo = make_repo(self.root)
+        self.outdir = self.root / "reports"
+        self.outdir.mkdir()
+        self.out = self.outdir / "report.json"
+        self.addCleanup(self.t.cleanup)
+
+    def assert_candidate_unchanged(self):
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all", "--ignored"), "")
+        self.assertEqual((self.repo / "a.txt").read_bytes(), b"a\n")
+        self.assertEqual(len(git(self.repo, "worktree", "list", "--porcelain").split("worktree ")) - 1, 1,
+                         "a review copy is still registered against the candidate")
+
+    @staticmethod
+    def formatter(argv, kw):
+        """Plays the 12/11 reviewer: rewrites a tracked file, plants a file and drops its report,
+        all relative to the directory it was started in."""
+        cwd = Path(kw["cwd"])
+        (cwd / "a.txt").write_text("A, reformatted\n")
+        (cwd / "reviewer-evidence").mkdir()
+        (cwd / "reviewer-evidence" / "log.txt").write_text("mutant run\n")
+        (cwd / "reviewer-report.json").write_text("{}")
+
+    def test_a_reviewer_that_rewrites_files_leaves_the_candidate_clean(self):
+        Harness("lane_codex", self.repo, self.out, self.formatter).go()
+        self.assert_candidate_unchanged()
+
+    def test_the_reviewer_runs_in_a_copy_at_head_that_is_removed_afterwards(self):
+        seen = {}
+
+        def on_run(argv, kw):
+            cwd = Path(kw["cwd"])
+            seen["cwd"] = cwd
+            seen["head"] = git(cwd, "rev-parse", "HEAD").strip()
+
+        Harness("lane_codex", self.repo, self.out, on_run).go()
+        self.assertFalse(overlaps(seen["cwd"], self.repo), seen["cwd"])
+        self.assertEqual(seen["head"], git(self.repo, "rev-parse", "HEAD").strip())
+        self.assertFalse(seen["cwd"].exists(), "the review copy was not removed")
+        self.assertEqual([p for p in self.outdir.iterdir() if p.name.startswith("review-copy-")], [])
+
+    def test_the_reviewers_evidence_and_refused_report_are_kept_beside_out(self):
+        h = Harness("lane_codex", self.repo, self.out, self.formatter)
+        ok, why = h.go()
+        self.assertFalse(ok)
+        self.assertIn("report written but rejected", why)
+        ev = self.outdir / "report-evidence"
+        self.assertEqual((ev / "reviewer-evidence" / "log.txt").read_text(), "mutant run\n")
+        self.assertEqual((ev / "reviewer-report.rejected.json").read_text(), "{}")
+
+    def test_the_preflight_also_runs_in_a_copy(self):
+        def fake_run(argv, **kw):
+            if isinstance(argv, list) and argv and str(argv[0]).startswith("git"):
+                return REAL_RUN(argv, **kw)
+            self.formatter(argv, kw)
+            return subprocess.CompletedProcess(argv, 0, "DONE", "")
+
+        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+                mock.patch.object(review.subprocess, "run", side_effect=fake_run):
+            review._codex_tmp_preflight(self.repo, self.out)
+        self.assert_candidate_unchanged()
+
+    def test_no_copy_means_the_reviewer_is_not_launched(self):
+        # fail closed: never fall back to running in the candidate
+        h = Harness("lane_codex", self.repo, self.out)
+        with mock.patch.object(review, "review_copy", side_effect=review.ReviewTempError("no copy")):
+            ok, why = h.go()
+        self.assertFalse(ok)
+        self.assertIn("codex not launched: no copy", why)
+        self.assertEqual(h.lane_calls(), [])
+
+    def test_a_head_that_is_not_a_commit_is_refused_before_launch(self):
+        calls = []
+        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+                mock.patch.object(review.subprocess, "run",
+                                  side_effect=lambda a, **k: REAL_RUN(a, **k) if str(a[0]) == "git"
+                                  else calls.append(a)):
+            ok, why = review.lane_codex("brief", self.repo, self.out, BASE, "c" * 40)
+        self.assertFalse(ok)
+        self.assertIn("codex not launched", why)
+        self.assertEqual(calls, [])
+        self.assert_candidate_unchanged()
+
+    def test_control_the_fake_reviewer_does_dirty_a_tree_it_is_started_in(self):
+        # makes the clean-tree checks above able to fail: the same fake, run in the candidate
+        self.formatter([], {"cwd": str(self.repo)})
+        self.assertNotEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all"), "")
+
+
+class CodexWritableRootsTests(unittest.TestCase):
+    """UNI-3363: no Codex launch, preflight or review, may be started in the candidate or be given
+    a writable root (--add-dir) that is, sits inside, or contains the candidate. A cwd-relative fake
+    cannot catch an absolute-path write, so the sandbox argv itself is checked."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.root = Path(self.t.name).resolve()
+        self.repo = make_repo(self.root)
+        self.addCleanup(self.t.cleanup)
+
+    def outs(self):
+        yield "out next to the candidate", self.root / "reports" / "report.json"
+        yield "out folder that contains the candidate", self.root / "report.json"
+
+    def launches(self, out):
+        seen, results = [], []
+
+        def fake_run(argv, **kw):
+            if isinstance(argv, list) and argv and str(argv[0]).startswith("git"):
+                return REAL_RUN(argv, **kw)
+            seen.append((list(argv), Path(kw["cwd"])))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        head = git(self.repo, "rev-parse", "HEAD").strip()
+        with mock.patch.object(review, "which", return_value="/bin/codex"), \
+                mock.patch.object(review, "_codex_limit_reached", return_value=None), \
+                mock.patch.object(review.subprocess, "run", side_effect=fake_run):
+            results.append(review._codex_tmp_preflight(self.repo, out))
+            results.append(review.lane_codex("brief", self.repo, out, BASE, head))
+        self.results = results
+        return seen
+
+    def test_default_in_tree_out_is_refused_before_any_launch(self):
+        # Everything the runner writes goes at or beside --out; in the candidate it would dirty it.
+        seen = self.launches(self.repo / "reviewer-report.json")
+        self.assertEqual(seen, [], "codex was launched with --out inside the candidate")
+        self.assertIn("inside the candidate", self.results[0])
+        self.assertFalse(self.results[1][0])
+        self.assertIn("inside the candidate", self.results[1][1])
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_no_launch_can_write_the_candidate(self):
+        for label, out in self.outs():
+            with self.subTest(out=label):
+                seen = self.launches(out)
+                self.assertEqual(len(seen), 2, "expected one preflight and one review launch")
+                for argv, cwd in seen:
+                    self.assertFalse(overlaps(cwd, self.repo), f"started in {cwd}")
+                    roots = [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"]
+                    for r in roots:
+                        self.assertFalse(overlaps(Path(r), self.repo),
+                                         f"--add-dir {r} lets the sandbox write the candidate")
+                    self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace-write")
+                self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_a_temp_folder_that_overlaps_the_candidate_is_refused(self):
+        with self.assertRaises(review.ReviewTempError):
+            review._codex_cmd("/bin/codex", self.root / "r" / "o.json", self.repo / "tmp", protect=self.repo)
+
+    def test_the_candidate_must_be_named_on_every_command(self):
+        # a caller that forgets the candidate cannot get a command that might write it
+        with self.assertRaises(TypeError):
+            review._codex_cmd("/bin/codex", self.repo / "reviewer-report.json")
+
+    def test_an_out_folder_inside_the_candidate_is_never_a_writable_root(self):
+        cmd, _ = review._codex_cmd("/bin/codex", self.repo / "sub" / "r.json", protect=self.repo)
+        self.assertNotIn("--add-dir", cmd)
+
+    def test_main_refuses_an_out_inside_the_repo(self):
+        head = git(self.repo, "rev-parse", "HEAD").strip()
+        brief = self.root / "brief.md"
+        brief.write_text("FAILURE-PATH INVENTORY: not applicable - test fixture brief\n")
+        p = REAL_RUN([sys.executable, str(SCRIPTS / "independent_review.py"), "--brief", str(brief),
+                      "--base", head, "--head", head, "--repo", str(self.repo),
+                      "--out", str(self.repo / "reviewer-report.json"), "--lane", "codex",
+                      "--skip-discovery", "test"], capture_output=True, text=True, timeout=120,
+                     # no codex on PATH: if the refusal ever regresses, no real model is called
+                     env={**os.environ, "PATH": "/usr/bin:/bin"})
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("inside the candidate", p.stdout)
+
+
+class CodexLaneLeftoverTests(unittest.TestCase):
+    """Discovery round findings on UNI-3363: a report must never be lost, and never be stale."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.root = Path(self.t.name).resolve()
+        self.repo = make_repo(self.root)
+        self.outdir = self.root / "reports"
+        self.outdir.mkdir()
+        self.out = self.outdir / "report.json"
+        self.addCleanup(self.t.cleanup)
+
+    def test_a_report_written_before_a_timeout_is_kept(self):
+        def times_out(argv, kw):
+            (Path(kw["cwd"]) / "reviewer-report.json").write_text('{"half": true}')
+            raise subprocess.TimeoutExpired("codex", 3600)
+
+        ok, why = Harness("lane_codex", self.repo, self.out, times_out).go()
+        self.assertFalse(ok)
+        self.assertIn("timed out", why)
+        self.assertFalse(self.out.exists(), "an unvalidated report must not become the verdict")
+        kept = self.outdir / "report-evidence" / "reviewer-report.unvalidated.json"
+        self.assertEqual(kept.read_text(), '{"half": true}')
+        self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_a_report_already_at_out_is_refused_not_judged(self):
+        self.out.write_text("{}")
+        h = Harness("lane_codex", self.repo, self.out)
+        ok, why = h.go()
+        self.assertFalse(ok)
+        self.assertIn("earlier run", why)
+        self.assertEqual(h.lane_calls(), [])
+        self.assertEqual(self.out.read_text(), "{}")
+
+
 class CodexCmdTmpTests(unittest.TestCase):
     def test_without_tmp_the_command_is_unchanged(self):
         out = Path(tempfile.mkdtemp()) / "r.json"
-        cmd, _ = review._codex_cmd("/bin/codex", out)
+        cmd, _ = review._codex_cmd("/bin/codex", out, protect=Path(tempfile.mkdtemp()))
         self.assertNotIn("allow_login_shell=false", cmd)
         self.assertEqual(cmd.count("--add-dir"), 1)
 
     def test_tmp_adds_a_writable_root_before_the_stdin_marker(self):
         out = Path(tempfile.mkdtemp()) / "r.json"
         tmp = Path(tempfile.mkdtemp())
-        cmd, _ = review._codex_cmd("/bin/codex", out, tmp)
+        cmd, _ = review._codex_cmd("/bin/codex", out, tmp, protect=Path(tempfile.mkdtemp()))
         self.assertEqual(cmd[-1], "-")
         self.assertEqual(cmd.count("--add-dir"), 2)
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(out.parent.resolve()))
@@ -320,8 +541,13 @@ class CodexPreflightTests(unittest.TestCase):
         self.assertIn("Node mkdtemp", self.run_preflight(behaviour))
 
     def test_timeout_is_a_reason_not_a_pass(self):
+        def codex_times_out(argv, **kw):   # git (the review copy) runs for real; codex times out
+            if str(argv[0]) == "git":
+                return REAL_RUN(argv, **kw)
+            raise subprocess.TimeoutExpired("codex", 1)
+
         with mock.patch.object(review, "which", return_value="/bin/codex"), \
-                mock.patch.object(review.subprocess, "run", side_effect=subprocess.TimeoutExpired("codex", 1)):
+                mock.patch.object(review.subprocess, "run", side_effect=codex_times_out):
             why = review._codex_tmp_preflight(self.repo, self.out)
         self.assertIn("timed out", why)
 

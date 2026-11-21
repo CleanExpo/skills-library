@@ -61,7 +61,7 @@ class PublishTests(unittest.TestCase):
         # verify_receipt re-reads the branch's PR history through `gh` since 13/11/2026; these
         # tests fake every GitHub call, so that read is faked too (its own tests:
         # test_push_refuses_merged_branch.py).
-        self.patch("ensure_branch_not_reused", lambda root: None)
+        self.patch("ensure_branch_not_reused", lambda root, *_: None)
         self.patch("declares_exemption", lambda root: False)
         self.patch("verify_receipt", self.verify)
         self.patch("run_git", self.git)
@@ -512,7 +512,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.publish(), 2)
 
     def test_pr_create_cannot_forget_required_publication(self):
-        self.patch("ensure_branch_not_reused", lambda root: None)
+        self.patch("ensure_branch_not_reused", lambda root, *_: None)
         commands = []
         def run(command, **kwargs):
             commands.append(command)

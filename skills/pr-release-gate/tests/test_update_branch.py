@@ -250,7 +250,7 @@ def setUpModule() -> None:
     # the gate has the check, so the suite runs on either side of that change.
     if hasattr(gate, "ensure_branch_not_reused"):
         _SAVED["ensure_branch_not_reused"] = gate.ensure_branch_not_reused
-        gate.ensure_branch_not_reused = lambda root: None
+        gate.ensure_branch_not_reused = lambda root, *_: None
 
 
 def tearDownModule() -> None:

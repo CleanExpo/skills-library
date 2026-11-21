@@ -143,6 +143,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [brand-guardian](brand-guardian/SKILL.md) — Brand Guardian / Editorial Standards enforcer — quality gate for all non-code output before it reaches a client portal…
 - [client-portal-provision](client-portal-provision/SKILL.md) — Thin wrapper around the Pi-CEO Hour-1 provisioner.
 - [sow-draft](sow-draft/SKILL.md) — Drafts a milestone-based Statement of Work for a Unite-Group client.
+- [draft-guard](draft-guard/SKILL.md) — Pre-handoff check for any email or message draft Phill will send: refuses bracketed placeholders, unfinished markers and a recipient that is not a real sender on the thread.
 - [stripe-milestone-invoice](stripe-milestone-invoice/SKILL.md) — Creates a Stripe Customer + Product + AU GST Tax registration + Payment Link for the deposit milestone, plus draft…
 
 ## C-Suite & Portfolio Intelligence

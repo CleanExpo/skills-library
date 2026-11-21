@@ -62,6 +62,10 @@ This skill is the gate. It posts a draft to a private review chat (or a dedicate
 
 ## Safety bindings
 
+- **Placeholder check (UNI-3421):** before step 2, write `draft_text` to a file and run
+  `python3 ~/.claude/skills/draft-guard/scripts/check_draft.py --body-file <file>`. A draft with a bracketed
+  placeholder or an unfinished marker (TODO, TBC, TBD) is returned to the caller, never posted for review.
+
 - **Kill-switch:** when `TAO_SWARM_ENABLED=0`, drafts can still be *posted* to review chat (so the user sees what Pi-CEO would have done) but `status=sent` is not honoured — sends are halted at the send-call boundary.
 - **Rate limit:** drafts inherit the existing `<1 msg/s, <20/min/group` limit on review chat. If breached, drafts are queued in `telegram_drafts.jsonl` with `status=queued` and posted on the next available slot.
 - **PII redactor (Wave 2):** binds in front of *both* the review post and the eventual send. Wave 1 logs a warning if `pii-redactor` is missing but does not block the draft.

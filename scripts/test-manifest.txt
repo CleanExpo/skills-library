@@ -85,6 +85,7 @@ run  skills/estate-tidy/tests/test_estate_tidy.py
 run  skills/estate-tidy/tests/test_move_worktrees.py
 run  skills/fleet-compute/scripts/test_fleet.py
 run  skills/handover-commands/scripts/test_check_handover_cmd.py
+run  skills/draft-guard/scripts/test_check_draft.py
 run  scripts/test_weekly_failure_review.py
 run  skills/forge/tests/test_evidence_gate.py
 run  skills/guardian/tests/test_guardian_watcher.py

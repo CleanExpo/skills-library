@@ -1769,8 +1769,14 @@ def write_discovery_record(workdir: Path, base: str, head: str, payload: dict) -
 
 
 def find_discovery_record(workdir: Path, base: str, head: str) -> Path | None:
-    """A record for this merge-base (any branch name: a review copy is often detached) that
-    names at least one lane report. A record with no report is not a sweep that happened."""
+    """A record for this change that names at least one lane report. A record with no report
+    is not a sweep that happened.
+
+    The match is by history, never by branch name (UNI-3515): a review copy is detached, and
+    two changes on one merge-base would otherwise share a record. The record's head_sha must
+    be the head under review or an ancestor of it (fix commits follow a sweep). A record with
+    no head_sha, or one whose head is not in this history (a sibling branch, a rebase after
+    the sweep), is not this change's sweep, so a new sweep is required."""
     mb = merge_base_of(workdir, base, head)
     folder = discovery_dir()
     if not folder.is_dir():
@@ -1781,9 +1787,20 @@ def find_discovery_record(workdir: Path, base: str, head: str) -> Path | None:
         except (OSError, ValueError):
             continue
         if (isinstance(rec, dict) and rec.get("merge_base") == mb
-                and rec.get("mode") == "discover" and rec.get("lanes_with_report")):
+                and rec.get("mode") == "discover" and rec.get("lanes_with_report")
+                and _head_is_in_history(workdir, rec.get("head_sha"), head)):
             return path
     return None
+
+
+def _head_is_in_history(workdir: Path, swept_head, head: str) -> bool:
+    """True only when git itself says swept_head is head or an ancestor of it. Anything else,
+    including a missing sha or a git error, is False (fail closed)."""
+    if not isinstance(swept_head, str) or not re.fullmatch(r"[0-9a-f]{40}", swept_head):
+        return False
+    p = subprocess.run(["git", "-C", str(workdir), "merge-base", "--is-ancestor", swept_head, head],
+                       capture_output=True, text=True)
+    return p.returncode == 0
 
 
 def _stamp_report(out: Path, fields: dict) -> str | None:

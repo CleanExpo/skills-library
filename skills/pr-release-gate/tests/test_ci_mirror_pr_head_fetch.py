@@ -109,6 +109,24 @@ class PrHeadFetchTests(unittest.TestCase):
                 self.assertEqual(subprocess.run(["bash", "-n", "-c", run]).returncode, 0)
                 self.assertEqual(self._run(self.step(run))[0], "SKIP-setup")
 
+    def test_only_the_exact_allow_listed_lines_are_skipped(self):
+        """Founder ruling 23/11/2026 (reviews of cadb287b and 75882745): the skip is a literal
+        compare against a closed list of strings, not a parse, so text that git or bash
+        rejects (`--depth=0`) or that is merely a different spelling is run, never skipped."""
+        for run in ('git fetch --no-tags --depth=0 origin "$HEAD_SHA"',   # git: depth 0 invalid
+                    'git fetch --no-tags --depth=2 origin "$HEAD_SHA"',
+                    'git fetch --no-tags --depth=01 origin "$HEAD_SHA"',
+                    'git fetch --no-tags  --depth=1 origin "$HEAD_SHA"',  # double space
+                    'git fetch --quiet origin "$HEAD_SHA"',
+                    'git fetch --depth=1 --no-tags origin "$HEAD_SHA"',  # other order
+                    'git fetch --no-tags --depth=1 origin "$OTHER_SHA"',
+                    f'git fetch origin "{self.head}\'',
+                    'git fetch origin ${HEAD_SHA'):
+            with self.subTest(run=run):
+                self.assertNotEqual(self._run(self.step(run, {**ENV, "OTHER_SHA": self.head}))[0],
+                                    "SKIP-setup")
+        self.assertEqual(self._run(self.step(FETCH))[0], "SKIP-setup")
+
     def test_a_different_sha_ref_or_remote_is_not_skipped(self):
         for run, env in ((FETCH, {"HEAD_SHA": self.other}),
                          (f"git fetch origin {self.other}", ENV),

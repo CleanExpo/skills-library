@@ -1276,20 +1276,20 @@ def plain_setup(step: dict, ctx: "Ctx | None" = None) -> bool:
     return is_setup(step)
 
 
-# The one fetch a workflow makes of the PR head commit: `git fetch` with only these flags,
-# remote `origin`, and the commit as a literal sha or the step env variable that holds it.
-# Whole-line allowlist like PLAIN_SETUP_LINE: nothing else can ride along on it.
-# The target is ONE complete shell word from a closed list of paired forms, so a
-# syntax error (`"sha'`, `${VAR`) can never match and be skipped as green (review of
-# cadb287b). Single-quoted `'$VAR'` is absent: bash leaves it literal.
-_FETCH_HEAD_WORD = (
-    r"""(?:\$(?P<v1>[A-Za-z_]\w*)|\$\{(?P<v2>[A-Za-z_]\w*)\}"""
-    r"""|"\$(?P<v3>[A-Za-z_]\w*)"|"\$\{(?P<v4>[A-Za-z_]\w*)\}\""""
-    r"""|(?P<s1>[0-9a-f]{40})|"(?P<s2>[0-9a-f]{40})"|'(?P<s3>[0-9a-f]{40})')""")
-_FETCH_HEAD_LINE = re.compile(
-    r"git fetch(?:[ \t]+(?:--no-tags|--depth=\d+|--depth[ \t]+\d+|-q|--quiet))*[ \t]+origin"
-    rf"[ \t]+{_FETCH_HEAD_WORD}[ \t]*",
-    re.ASCII)
+# The one fetch a workflow makes of the PR head commit, as a closed list of exact strings
+# (founder ruling 23/11/2026). The line is compared byte for byte and nothing is parsed, so
+# text that bash or git would reject can never match. The ruled line is
+#   git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+# (RestoreAssist migration-merge-gate.yml); the rest are the plain forms of it tested in
+# test_ci_mirror_pr_head_fetch.py. Any other spelling runs as before.
+_FETCH_HEAD_PREFIXES = ("git fetch ", "git fetch --no-tags ", "git fetch --depth=1 ",
+                        "git fetch --no-tags --depth=1 ", "git fetch -q --depth 1 ")
+_FETCH_HEAD_VAR_WORDS = ('"$HEAD_SHA"', "$HEAD_SHA", '"${HEAD_SHA}"', "${HEAD_SHA}")
+
+
+def _fetch_head_lines(head: str) -> frozenset[str]:
+    words = (*_FETCH_HEAD_VAR_WORDS, head, f"'{head}'", f'"{head}"')
+    return frozenset(f"{p}origin {w}" for p in _FETCH_HEAD_PREFIXES for w in words)
 
 
 # Environment names that change what git or bash does with the same text. The skip reads the
@@ -1302,7 +1302,7 @@ _GIT_BASH_ENV = re.compile(r"(?:GIT_.*|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|XDG_C
 
 def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx",
                          job_env: dict | None = None) -> bool:
-    """True when the step's ENTIRE command is a plain `git fetch origin <PR head commit>` and
+    """True when the step's ENTIRE command is one exact allow-listed `git fetch origin <PR head>` line and
     that commit is already in this repository. The release gate mirrors CI before the push,
     so origin cannot have the head yet and the fetch fails ("not our ref") on every release
     (RestoreAssist migration-merge-gate.yml, 22/11/2026). With the commit here, skipping
@@ -1323,13 +1323,9 @@ def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx"
         return False
     lines = logical_lines(run)
     lines = [ln for ln in lines or [] if ln and not ln.startswith("#")]
-    m = _FETCH_HEAD_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
-    if not m:
+    if len(lines) != 1 or lines[0] not in _fetch_head_lines(head):
         return False
-    g = m.groupdict()
-    name = next((g[k] for k in ("v1", "v2", "v3", "v4") if g[k]), None)
-    target = env.get(name) if name else next(g[k] for k in ("s1", "s2", "s3") if g[k])
-    if target != head:
+    if "$" in lines[0] and env.get("HEAD_SHA") != head:
         return False
     return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{head}^{{commit}}"],
                           capture_output=True).returncode == 0

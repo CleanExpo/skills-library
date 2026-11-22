@@ -133,9 +133,13 @@ def test_a_legacy_lock_with_a_bad_timeout_fails_closed(repo):
     json.dump(lk, open(os.path.join(wdir, "lock.json"), "w"), indent=2)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "legacy lock")
+    # UNI-3504: status now applies the criterion rules to a lock, so this contract reads
+    # INVALID and verify refuses before any recipe runs (BLOCKED), naming the timeout. The
+    # property under test holds and is stronger: rc != 0, and None never reaches subprocess.
     out, rc = donectl.verify()
-    assert rc != 0 and out["verification_status"] == "FAIL", out
-    assert out["matrix"][0]["exit_code"] != 0 and "timeout" in out["matrix"][0]["reason"]
+    assert rc != 0 and out["verification_status"] == "BLOCKED", out
+    assert out["contract_status"] == "INVALID" and "timeout" in " ".join(out["reasons"]), out
+    assert "matrix" not in out, out
 
 
 def test_lock_refuses_duplicate_ids(repo):

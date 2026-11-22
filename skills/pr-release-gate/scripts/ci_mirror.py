@@ -1292,7 +1292,16 @@ _FETCH_HEAD_LINE = re.compile(
     re.ASCII)
 
 
-def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool:
+# Environment names that change what git or bash does with the same text. The skip reads the
+# EFFECTIVE env a real run would get (workflow, job, GITHUB_ENV and step), not the step alone
+# (review of 41ab9c8a: job-level GIT_DIR failed the real fetch while the mirror said SKIP-setup).
+# Named limit: a `git` placed earlier on PATH by another step is not detected.
+_GIT_BASH_ENV = re.compile(r"(?:GIT_.*|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|XDG_CONFIG_HOME"
+                           r"|LD_.*|DYLD_.*)", re.IGNORECASE)
+
+
+def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx",
+                         job_env: dict | None = None) -> bool:
     """True when the step's ENTIRE command is a plain `git fetch origin <PR head commit>` and
     that commit is already in this repository. The release gate mirrors CI before the push,
     so origin cannot have the head yet and the fetch fails ("not our ref") on every release
@@ -1305,7 +1314,7 @@ def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx"
     if step_shell(step, job, wf) not in (None, "bash") or step_dirs(step, job, wf, root, ctx) != [root]:
         return False
     env = step.get("env") or {}
-    if any(str(k).upper().startswith("GIT_") for k in env):
+    if any(_GIT_BASH_ENV.fullmatch(str(k)) for k in (*env, *(job_env or {}))):
         return False
     try:
         run = ctx.sub(str(step.get("run", "")))
@@ -2849,7 +2858,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
-            elif fetches_present_head(step, job, wf, root, ctx):
+            elif fetches_present_head(step, job, wf, root, ctx, env):
                 record_step(name, "SKIP-setup", "the PR head commit is already in this repository")
             elif is_setup(step) and not installs_browsers(step, ctx) \
                     and not needs_install(step, job, wf, root, ctx):

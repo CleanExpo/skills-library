@@ -42,17 +42,18 @@ class PrHeadFetchTests(unittest.TestCase):
         _git(str(self.root), "checkout", "-q", self.head)
         self.absent = "0123456789abcdef0123456789abcdef01234567"
 
-    def _run(self, step, head=None):
+    def _run(self, step, head=None, env=None, before=()):
         head = head or self.head
         ctx = mirror.Ctx(self.root, "b", head, "br", "main")
         files = {k: Path(self._tmp.name) / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
         for f in files.values():
             f.write_text("")
         rows = []
-        mirror.run_steps("wf", {}, "gate", {"steps": [step]}, self.root, ctx, {},
-                         {"PATH": "/usr/bin:/bin"}, files, 30,
+        mirror.run_steps("wf", {}, "gate", {"steps": [*before, step]}, self.root, ctx, {},
+                         {"PATH": "/usr/bin:/bin", "GITHUB_ENV": str(files["GITHUB_ENV"]),
+                          **(env or {})}, files, 30,
                          lambda name, status, detail="", secs=0.0: rows.append((status, detail)))
-        return rows[0]
+        return rows[-1]
 
     def step(self, run=FETCH, env=ENV):
         return {"name": "Fetch the PR head commit", "env": dict(env), "run": run}
@@ -79,6 +80,17 @@ class PrHeadFetchTests(unittest.TestCase):
                     FETCH + "\ncurl -s http://127.0.0.1:9/x"):
             with self.subTest(run=run):
                 self.assertNotEqual(self._run(self.step(run))[0], "SKIP-setup")
+
+    def test_a_workflow_job_or_github_env_that_changes_git_is_never_skipped(self):
+        """Review of 41ab9c8a: the real fetch fails under a job-level GIT_DIR; the mirror must
+        run it (and so fail it) rather than skip. The skip reads the effective env."""
+        for env in ({"GIT_DIR": "/nonexistent"}, {"git_work_tree": "/nonexistent"},
+                    {"BASH_ENV": "/nonexistent"}, {"XDG_CONFIG_HOME": "/nonexistent"}):
+            with self.subTest(env=env):
+                self.assertNotEqual(self._run(self.step(), env=env)[0], "SKIP-setup")
+        setter = {"name": "set", "run": 'printf "GIT_DIR=/nonexistent\\n" >> "$GITHUB_ENV"'}
+        self.assertEqual(self._run(self.step(), before=[setter])[0], "FAIL")
+        self.assertEqual(self._run(self.step(), env={"CI_NOTE": "x"})[0], "SKIP-setup")
 
     def test_a_line_bash_would_reject_is_never_skipped(self):
         """Review of cadb287b: `"sha'` and `${HEAD_SHA` are bash syntax errors, so GitHub fails

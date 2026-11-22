@@ -340,6 +340,12 @@ def status(cwd=None):
         st["reasons"].append("contract bytes changed since lock - digest mismatch")
         return st
 
+    problem = _contract_problem(wdir, contract)
+    if problem:
+        st["contract_status"] = "INVALID"
+        st["reasons"].append(problem)
+        return st
+
     pins_now = recipe_pins(root, wdir, contract)
     pin_problem = _pin_problem(lock, pins_now)
     if pin_problem:
@@ -2014,7 +2020,10 @@ def _evidence_log(work_id, head, cid, out):
 
 
 def _c_recipe(c):
-    return (c.get("recipe") or "").strip()
+    # A non-text recipe is never run: it reads as "no recipe", which verify reports
+    # UNPROVEN. status() names the bad contract first via _contract_problem (UNI-3504).
+    r = c.get("recipe")
+    return r.strip() if isinstance(r, str) else ""
 
 
 def _c_oracle(c):
@@ -2116,6 +2125,10 @@ def _lock(cwd=None):
         return {"error": "work item %s has no contract.json" % work_id}, 1
 
     present, existing = _read_lock(wdir)
+    problem = _contract_problem(wdir, contract) if contract.get("criteria") else None
+    if problem and present:
+        return {"error": problem + "; `revise` to open a corrected version",
+                "work_id": work_id}, 2
     if present:   # presence decides, never truthiness: an empty {} lock was overwritten (r3)
         if existing is None:
             return {"error": "lock.json for work item %s is present but unreadable; `lock` "
@@ -2155,6 +2168,9 @@ def _lock(cwd=None):
     if len(set(ids)) != len(ids):
         return {"error": "criterion ids must be unique; evidence is keyed by id",
                 "work_id": work_id}, 2
+    if problem:
+        return {"error": problem, "work_id": work_id,
+                "contract_path": os.path.join(wdir, "contract.json")}, 2
 
     lk = {"schema": SCHEMA, "work_id": work_id,
           "contract_digest": digest(contract),
@@ -2177,6 +2193,15 @@ def _lock(cwd=None):
 # ABSENT/DRAFT. These two commands write the DRAFT contract through donectl itself.
 # They never touch a LOCKED contract (that stays `revise`-only) and they validate each
 # criterion exactly as `lock` will, so a contract they write is one `lock` accepts.
+
+def _contract_problem(wdir, contract):
+    """The one shape check status() and lock() share; _criteria_problems owns the rules.
+    Names the file, so a person can find and fix it (UNI-3504)."""
+    problem = _criteria_problems((contract or {}).get("criteria"))
+    if not problem:
+        return None
+    return "invalid contract %s: %s" % (os.path.join(wdir, "contract.json"), problem)
+
 
 def _criteria_problems(criteria):
     """Same rules `lock` applies, plus: a recipe must be a string (RA-7838)."""

@@ -1279,9 +1279,16 @@ def plain_setup(step: dict, ctx: "Ctx | None" = None) -> bool:
 # The one fetch a workflow makes of the PR head commit: `git fetch` with only these flags,
 # remote `origin`, and the commit as a literal sha or the step env variable that holds it.
 # Whole-line allowlist like PLAIN_SETUP_LINE: nothing else can ride along on it.
+# The target is ONE complete shell word from a closed list of paired forms, so a
+# syntax error (`"sha'`, `${VAR`) can never match and be skipped as green (review of
+# cadb287b). Single-quoted `'$VAR'` is absent: bash leaves it literal.
+_FETCH_HEAD_WORD = (
+    r"""(?:\$(?P<v1>[A-Za-z_]\w*)|\$\{(?P<v2>[A-Za-z_]\w*)\}"""
+    r"""|"\$(?P<v3>[A-Za-z_]\w*)"|"\$\{(?P<v4>[A-Za-z_]\w*)\}\""""
+    r"""|(?P<s1>[0-9a-f]{40})|"(?P<s2>[0-9a-f]{40})"|'(?P<s3>[0-9a-f]{40})')""")
 _FETCH_HEAD_LINE = re.compile(
     r"git fetch(?:[ \t]+(?:--no-tags|--depth=\d+|--depth[ \t]+\d+|-q|--quiet))*[ \t]+origin"
-    r"""[ \t]+(?:"?\$\{?(?P<var>[A-Za-z_]\w*)\}?"?|["']?(?P<sha>[0-9a-f]{40})["']?)[ \t]*""",
+    rf"[ \t]+{_FETCH_HEAD_WORD}[ \t]*",
     re.ASCII)
 
 
@@ -1308,10 +1315,12 @@ def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx"
     lines = logical_lines(run)
     lines = [ln for ln in lines or [] if ln and not ln.startswith("#")]
     m = _FETCH_HEAD_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
-    if not m or (env.get(m.group("var")) if m.group("var") else m.group("sha")) != head:
+    if not m:
         return False
-    # a variable is expanded unquoted or in double quotes; '$X' in single quotes stays literal
-    if m.group("var") and "'" in lines[0]:
+    g = m.groupdict()
+    name = next((g[k] for k in ("v1", "v2", "v3", "v4") if g[k]), None)
+    target = env.get(name) if name else next(g[k] for k in ("s1", "s2", "s3") if g[k])
+    if target != head:
         return False
     return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{head}^{{commit}}"],
                           capture_output=True).returncode == 0

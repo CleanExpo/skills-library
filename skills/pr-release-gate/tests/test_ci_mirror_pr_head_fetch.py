@@ -80,12 +80,30 @@ class PrHeadFetchTests(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertNotEqual(self._run(self.step(run))[0], "SKIP-setup")
 
+    def test_a_line_bash_would_reject_is_never_skipped(self):
+        """Review of cadb287b: `"sha'` and `${HEAD_SHA` are bash syntax errors, so GitHub fails
+        the step; the mirror must not call them setup. Every skipped spelling parses in bash."""
+        bad = (f'git fetch origin "{self.head}\'', f"git fetch origin '{self.head}\"",
+               f'git fetch origin "{self.head}', "git fetch origin ${HEAD_SHA",
+               'git fetch origin "${HEAD_SHA"', 'git fetch origin "$HEAD_SHA',
+               'git fetch origin "$HEAD_SHA\'')
+        for run in bad:
+            with self.subTest(run=run):
+                self.assertNotEqual(subprocess.run(["bash", "-n", "-c", run]).returncode, 0)
+                self.assertNotEqual(self._run(self.step(run))[0], "SKIP-setup")
+        for run in ('git fetch origin "$HEAD_SHA"', "git fetch origin ${HEAD_SHA}",
+                    f"git fetch origin '{self.head}'", f'git fetch origin "{self.head}"'):
+            with self.subTest(run=run):
+                self.assertEqual(subprocess.run(["bash", "-n", "-c", run]).returncode, 0)
+                self.assertEqual(self._run(self.step(run))[0], "SKIP-setup")
+
     def test_a_different_sha_ref_or_remote_is_not_skipped(self):
         for run, env in ((FETCH, {"HEAD_SHA": self.other}),
                          (f"git fetch origin {self.other}", ENV),
                          ("git fetch origin main", ENV),
                          ('git fetch origin "$HEAD_SHA:refs/heads/x"', ENV),
                          ('git fetch evil "$HEAD_SHA"', ENV),
+                         ("git fetch origin $HEAD_SHA}", ENV),  # valid bash, a different word
                          ('git fetch --upload-pack=x origin "$HEAD_SHA"', ENV),
                          ("git fetch origin '$HEAD_SHA'", ENV)):
             with self.subTest(run=run, env=env):

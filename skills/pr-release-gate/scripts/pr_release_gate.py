@@ -3228,7 +3228,8 @@ def main_merge_chain(root: Path, receipted_head: str, new_head: str,
     """The one owner of "is new_head only GitHub merges of main on top of the receipted head?"
 
     Walks first parents from new_head back to receipted_head. Every commit on that walk must
-    be a two-parent merge whose second parent is on main, and the walk must end on the
+    be a two-parent merge whose second parent is on main and whose tree is exactly git's
+    clean merge of its parents (no edit of its own), and the walk must end on the
     receipted head itself. A chain of one is GitHub's single update-branch merge; a longer
     chain is the same merge done again after main moved (a red main, then its fix), with no
     re-sign in between. A plain commit anywhere in the chain, a merge of anything but main,
@@ -3252,6 +3253,27 @@ def main_merge_chain(root: Path, receipted_head: str, new_head: str,
                              f"{receipted_head[:12]} merges {parents[1][:12]}, which is not on "
                              "main; it is not GitHub's merge of main, so a fresh independent "
                              "review is required")
+        # The merge's tree must be exactly git's own clean merge of its parents. Without
+        # this, a merge can carry an edit of its own that the final patch-id cannot see:
+        # patch-id ignores hunk line numbers, so moving the reviewed edit to an identical
+        # block elsewhere keeps the same id (Codex review, 23/11/2026). A conflicted merge
+        # has a hand resolution nobody reviewed, so it refuses too; so does a git too old
+        # for `merge-tree --write-tree` (2.38+), since then nothing was checked.
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", "--no-messages",
+                                 parents[0], parents[1]], cwd=root, capture_output=True, text=True)
+        clean_tree = merged.stdout.split()[0] if merged.stdout.split() else ""
+        if merged.returncode == 1:
+            raise ValueError(f"merge {sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} did not merge cleanly; its conflict "
+                             "resolution was never reviewed, so a fresh independent review is required")
+        if merged.returncode or not SHA40.fullmatch(clean_tree):
+            raise ValueError(f"could not recompute merge {sha[:12]} with `git merge-tree "
+                             f"--write-tree` (needs git 2.38+): {merged.stderr.strip()[:200]}")
+        if run_git("rev-parse", f"{sha}^{{tree}}", cwd=root) != clean_tree:
+            raise ValueError(f"merge {sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} is an evil merge: its tree is not git's "
+                             "clean merge of its parents, so it carries an edit of its own; a "
+                             "fresh independent review is required")
         below = chain[index + 1][0] if index + 1 < len(chain) else receipted_head
         if parents[0] != below:
             raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "

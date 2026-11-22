@@ -437,12 +437,30 @@ class ResignAfterUpdateTests(unittest.TestCase):
         self.assert_refused_untouched(fx, GREEN, "which is not on main")
 
     def test_a_chain_whose_last_merge_changes_the_pr_diff_is_refused(self):
+        """Clean merges of main throughout, but main's second move touches the PR hunk's
+        context, so the PR's own diff changed: only the patch-id compare can see it."""
         fx = Fixture(self)
         fx.advance_main()
         fx.github_update_branch()
-        fx.advance_main("third.txt", "three\n")
-        fx.github_update_branch(tamper=PR_APP.replace("return 2", "return 4"))
+        fx.advance_main("app.py", BASE_APP.replace("VALUE = 0", "VALUE = 5"))
+        fx.github_update_branch()
         self.assert_refused_untouched(fx, GREEN, "changed the PR's own diff")
+
+    def test_an_evil_merge_hidden_inside_the_chain_is_refused(self):
+        """The first merge carries an extra file that main later lands identically, so the
+        structure and the final patch-id are both clean: only the merge-tree check sees it."""
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        git(fx.github, "fetch", "-q", "origin")
+        git(fx.github, "switch", "-q", "-C", "feature", "origin/feature")
+        (fx.github / "hidden.txt").write_text("hidden\n")
+        git(fx.github, "add", "hidden.txt")
+        git(fx.github, "commit", "-q", "--amend", "--no-edit")
+        git(fx.github, "push", "-q", "-f", "origin", "feature")
+        fx.advance_main("hidden.txt", "hidden\n")
+        fx.github_update_branch()
+        self.assert_refused_untouched(fx, GREEN, "is an evil merge")
 
     def assert_refused_untouched(self, fx: Fixture, checks: dict, words: str):
         before = gate.receipt_path(fx.work).read_bytes()
@@ -525,6 +543,68 @@ class MainMergeChainTests(unittest.TestCase):
         git(fx.work, "fetch", "-q", "origin")
         with self.assertRaisesRegex(ValueError, "does not reach that head"):
             gate.main_merge_chain(fx.work, fx.old_head, bypass)
+
+
+    def _repo(self) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.email", "test@example.com")
+        git(repo, "config", "user.name", "Test")
+        return repo
+
+    def test_an_evil_merge_that_relocates_the_reviewed_edit_is_refused(self):
+        """Codex round 1, 23/11/2026: two identical blocks; the reviewed edit is in block 1;
+        a merge moves it to block 2. patch-id ignores line numbers, so the PR's patch-id is
+        unchanged, yet the final tree is not main plus the reviewed change."""
+        repo = self._repo()
+        block = "".join(f"line {i}\n" for i in range(3)) + "flag=0\n" + "".join(
+            f"tail {i}\n" for i in range(3))
+        gap = "".join(f"gap {i}\n" for i in range(15))
+        (repo / "app.txt").write_text(block + gap + block)
+        base = commit(repo, "base")
+        git(repo, "switch", "-qc", "feature")
+        (repo / "app.txt").write_text(block.replace("flag=0", "flag=1") + gap + block)
+        reviewed = commit(repo, "reviewed")
+        git(repo, "switch", "-q", "main")
+        (repo / "main1.txt").write_text("m1\n")
+        commit(repo, "main 1")
+        git(repo, "switch", "-q", "feature")
+        git(repo, "merge", "-q", "--no-ff", "--no-edit", "main")
+        (repo / "app.txt").write_text(block + gap + block.replace("flag=0", "flag=1"))
+        git(repo, "add", "app.txt")
+        git(repo, "commit", "-q", "--amend", "--no-edit")
+        git(repo, "switch", "-q", "main")
+        (repo / "main2.txt").write_text("m2\n")
+        commit(repo, "main 2")
+        git(repo, "switch", "-q", "feature")
+        git(repo, "merge", "-q", "--no-ff", "--no-edit", "main")
+        final = git(repo, "rev-parse", "HEAD")
+        # The blind spot this test exists for: the patch-id alone cannot tell them apart.
+        self.assertEqual(gate.content_patch_id(repo, base, reviewed),
+                         gate.content_patch_id(repo, git(repo, "merge-base", final, "main"), final))
+        with self.assertRaisesRegex(ValueError, "is an evil merge"):
+            gate.main_merge_chain(repo, reviewed, final, main_ref="main")
+
+    def test_a_merge_resolved_by_hand_is_refused(self):
+        repo = self._repo()
+        (repo / "app.txt").write_text("value=0\n")
+        commit(repo, "base")
+        git(repo, "switch", "-qc", "feature")
+        (repo / "app.txt").write_text("value=1\n")
+        reviewed = commit(repo, "reviewed")
+        git(repo, "switch", "-q", "main")
+        (repo / "app.txt").write_text("value=2\n")
+        commit(repo, "main conflicts")
+        git(repo, "switch", "-q", "feature")
+        subprocess.run(["git", "merge", "-q", "--no-ff", "--no-edit", "main"], cwd=repo,
+                       capture_output=True)
+        (repo / "app.txt").write_text("value=1\n")
+        git(repo, "add", "app.txt")
+        git(repo, "commit", "-q", "--no-edit")
+        with self.assertRaisesRegex(ValueError, "did not merge cleanly"):
+            gate.main_merge_chain(repo, reviewed, git(repo, "rev-parse", "HEAD"), main_ref="main")
 
 
 class PatchIdTests(unittest.TestCase):

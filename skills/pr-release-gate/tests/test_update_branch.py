@@ -175,6 +175,26 @@ class Fixture:
         git(self.github, "push", "-q", "origin", "feature")
         return head
 
+    def feature_commit(self, path: str, text: str) -> str:
+        """A commit of the PR branch's own, pushed straight to GitHub (no review)."""
+        git(self.github, "fetch", "-q", "origin")
+        git(self.github, "switch", "-q", "-C", "feature", "origin/feature")
+        (self.github / path).write_text(text)
+        head = commit(self.github, f"own commit {path}")
+        git(self.github, "push", "-q", "origin", "feature")
+        return head
+
+    def merge_side_branch(self, path: str, text: str) -> str:
+        """Merge a branch that is NOT main into the PR branch: two parents, like an update."""
+        git(self.github, "fetch", "-q", "origin")
+        git(self.github, "switch", "-q", "-C", "side", "origin/main")
+        (self.github / path).write_text(text)
+        commit(self.github, f"side {path}")
+        git(self.github, "switch", "-q", "-C", "feature", "origin/feature")
+        git(self.github, "merge", "-q", "--no-ff", "--no-edit", "side")
+        git(self.github, "push", "-q", "origin", "feature")
+        return git(self.github, "rev-parse", "HEAD")
+
     def remote_head(self, branch: str) -> str:
         return git(self.bare, "rev-parse", f"refs/heads/{branch}")
 
@@ -294,6 +314,38 @@ class UpdateBranchHookTests(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("is not the receipted head", err)
 
+    def test_pr_head_two_main_merges_ahead_may_be_updated_again(self):
+        """23/11/2026, CARSI #1254 and five more: the first update's checks went red with
+        main, so the receipt could not follow; main's fix then needed a second update, which
+        the hook refused because the PR head was GitHub's first merge, not the receipt."""
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        fx.advance_main("third.txt", "three\n")
+        git(fx.work, "fetch", "-q", "origin")
+        with github(fx, GREEN, []):
+            rc, err = run_hook("gh pr update-branch 1254", fx.work)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("resign-after-update", err)
+
+    def test_pr_head_merge_not_in_clone_asks_for_a_fetch(self):
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        with github(fx, GREEN, []):
+            rc, err = run_hook("gh pr update-branch 1254", fx.work)
+        self.assertEqual(rc, 2)
+        self.assertIn("git fetch origin", err)
+
+    def test_pr_head_with_a_side_branch_merge_is_refused(self):
+        fx = Fixture(self)
+        fx.merge_side_branch("side.txt", "side\n")
+        git(fx.work, "fetch", "-q", "origin")
+        with github(fx, GREEN, []):
+            rc, err = run_hook("gh pr update-branch 1254", fx.work)
+        self.assertEqual(rc, 2)
+        self.assertIn("which is not on main", err)
+
     def test_rebase_repo_and_chained_forms_are_refused(self):
         fx = Fixture(self)
         for command, words in (
@@ -344,6 +396,53 @@ class ResignAfterUpdateTests(unittest.TestCase):
         self.assertEqual(validated["receipt"]["head_sha"], second)
         self.assertEqual(validated["receipt"]["carried"]["reviewed_head"], fx.old_head)
         self.assertEqual(validated["receipt"]["carried"]["previous_head"], first)
+
+    def test_two_main_merges_without_a_resign_between_carry_the_receipt(self):
+        """The stranded case: update, checks red (no resign), main moves, update again."""
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        fx.advance_main("third.txt", "three\n")
+        second = fx.github_update_branch()
+        with github(fx, GREEN, []):
+            rc, err = resign(fx)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(git(fx.work, "rev-parse", "HEAD"), second)
+        validated: dict = {}
+        self.assertEqual(gate.verify_receipt(fx.work, rerun_tests=False, validated=validated), 0)
+        self.assertEqual(validated["receipt"]["head_sha"], second)
+        self.assertEqual(validated["receipt"]["carried"]["reviewed_head"], fx.old_head)
+        self.assertEqual(validated["receipt"]["carried"]["previous_head"], fx.old_head)
+
+    def test_a_commit_of_its_own_hidden_inside_the_chain_is_refused(self):
+        """The hidden commit's change later lands on main identically, so the final patch-id
+        is unchanged: only the chain rule can see it."""
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        fx.feature_commit("hidden.txt", "hidden\n")
+        fx.advance_main("hidden.txt", "hidden\n")
+        fx.github_update_branch()
+        self.assert_refused_untouched(fx, GREEN, "is a commit of its own, not a merge")
+
+    def test_a_merge_of_a_branch_that_is_not_main_is_refused(self):
+        """The side branch's change also lands on main (another sha), so the final patch-id
+        is unchanged: only the second-parent check can see it."""
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        fx.merge_side_branch("side.txt", "side\n")
+        fx.advance_main("side.txt", "side\n")
+        fx.github_update_branch()
+        self.assert_refused_untouched(fx, GREEN, "which is not on main")
+
+    def test_a_chain_whose_last_merge_changes_the_pr_diff_is_refused(self):
+        fx = Fixture(self)
+        fx.advance_main()
+        fx.github_update_branch()
+        fx.advance_main("third.txt", "three\n")
+        fx.github_update_branch(tamper=PR_APP.replace("return 2", "return 4"))
+        self.assert_refused_untouched(fx, GREEN, "changed the PR's own diff")
 
     def assert_refused_untouched(self, fx: Fixture, checks: dict, words: str):
         before = gate.receipt_path(fx.work).read_bytes()
@@ -410,6 +509,22 @@ class ResignAfterUpdateTests(unittest.TestCase):
         gate.receipt_path(fx.work).write_text(json.dumps(receipt))
         with self.assertRaisesRegex(ValueError, "carried receipt"):
             gate.verify_receipt(fx.work, rerun_tests=False)
+
+
+class MainMergeChainTests(unittest.TestCase):
+    def test_a_merge_of_main_that_bypasses_the_receipted_head_is_refused(self):
+        """A merge of main whose first parent is below the receipted head (main's own
+        history) never reaches that head, even though every commit is a merge of main."""
+        fx = Fixture(self)
+        fx.advance_main()
+        git(fx.github, "fetch", "-q", "origin")
+        git(fx.github, "switch", "-q", "-C", "bypass", fx.old_base)
+        git(fx.github, "merge", "-q", "--no-ff", "--no-edit", "origin/main")
+        git(fx.github, "push", "-q", "origin", "bypass")
+        bypass = git(fx.github, "rev-parse", "HEAD")
+        git(fx.work, "fetch", "-q", "origin")
+        with self.assertRaisesRegex(ValueError, "does not reach that head"):
+            gate.main_merge_chain(fx.work, fx.old_head, bypass)
 
 
 class PatchIdTests(unittest.TestCase):

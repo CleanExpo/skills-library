@@ -3174,8 +3174,21 @@ def update_branch_hook(command: str, typed_command: str, release_view: str,
         head = validated["receipt"]["head_sha"]
         pr_head = pr_head_oid(selector, target)
         if pr_head != head:
-            raise ValueError(f"PR head {pr_head[:12]} is not the receipted head {head[:12]}; "
-                             "only a receipted PR head may be brought up to date")
+            # Main moved again after an update whose checks went red (so the receipt could
+            # not follow yet): the PR head is then GitHub's earlier merge, and updating once
+            # more is the way out. Allowed only when the same chain rule resign-after-update
+            # applies holds; the patch-id and green checks are still resign's to decide.
+            if subprocess.run(["git", "cat-file", "-e", f"{pr_head}^{{commit}}"],
+                              cwd=target, capture_output=True).returncode:
+                raise ValueError(f"PR head {pr_head[:12]} is not the receipted head {head[:12]} "
+                                 "and is not in this clone; run `git fetch origin` and retry. "
+                                 "Only a receipted PR head, or GitHub's merges of main on top of "
+                                 "it, may be brought up to date")
+            try:
+                main_merge_chain(target, head, pr_head)
+            except (ValueError, RuntimeError) as exc:
+                raise ValueError(f"PR head {pr_head[:12]} is not the receipted head {head[:12]} "
+                                 f"and not only merges of main on top of it: {exc}") from exc
         sys.stderr.write(
             f"PR release gate: update-branch allowed for receipted head {head[:12]}. Once GitHub's "
             f"checks on the new merge commit finish green, run: python3 {Path(__file__).resolve()} "
@@ -3208,6 +3221,43 @@ def content_patch_id(root: Path, base: str, head: str) -> str:
     if proc.returncode or not SHA40.fullmatch(value):
         raise ValueError(f"git patch-id gave no single id for {base[:12]}..{head[:12]}")
     return value
+
+
+def main_merge_chain(root: Path, receipted_head: str, new_head: str,
+                     main_ref: str = "refs/remotes/origin/main") -> list[str]:
+    """The one owner of "is new_head only GitHub merges of main on top of the receipted head?"
+
+    Walks first parents from new_head back to receipted_head. Every commit on that walk must
+    be a two-parent merge whose second parent is on main, and the walk must end on the
+    receipted head itself. A chain of one is GitHub's single update-branch merge; a longer
+    chain is the same merge done again after main moved (a red main, then its fix), with no
+    re-sign in between. A plain commit anywhere in the chain, a merge of anything but main,
+    or a walk that never reaches the receipted head refuses. The PR's own patch-id is the
+    caller's check (content_patch_id), never repeated here. Returns the chain, newest first."""
+    rows = run_git("rev-list", "--first-parent", "--parents", f"{receipted_head}..{new_head}",
+                   cwd=root).splitlines()
+    chain = [row.split() for row in rows]
+    if not chain:
+        raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "
+                         f"head {receipted_head[:12]}: it adds no commit on top of it; a fresh "
+                         "independent review is required")
+    for index, (sha, *parents) in enumerate(chain):
+        if len(parents) != 2:
+            raise ValueError(f"{sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} is a commit of its own, not a merge; it is "
+                             "not GitHub's merge of main, so a fresh independent review is required")
+        if subprocess.run(["git", "merge-base", "--is-ancestor", parents[1], main_ref],
+                          cwd=root).returncode:
+            raise ValueError(f"merge {sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} merges {parents[1][:12]}, which is not on "
+                             "main; it is not GitHub's merge of main, so a fresh independent "
+                             "review is required")
+        below = chain[index + 1][0] if index + 1 < len(chain) else receipted_head
+        if parents[0] != below:
+            raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "
+                             f"head {receipted_head[:12]}: its first-parent line does not reach "
+                             "that head; a fresh independent review is required")
+    return [sha for sha, *_ in chain]
 
 
 def check_carried(root: Path, base: str, head: str, carried: object) -> tuple[str, str]:
@@ -3252,7 +3302,8 @@ def resign_after_update(args) -> int:
     """Carry a receipt across GitHub's update-branch merge, or refuse and say why.
 
     Carries only when ALL hold: the local HEAD holds a valid receipt; GitHub's branch head is
-    a two-parent merge whose first parent is that head and whose second is on main; the PR's
+    reached from that head only by merges of main (main_merge_chain: one update-branch, or
+    several when main moved again before a re-sign, never a commit of its own); the PR's
     diff against main is byte-identical to the reviewed diff (patch-id --verbatim); and every
     GitHub check on the new head is finished and green. Then the local branch fast-forwards to
     the merge, the receipt is re-signed for it, the ledger records the carry, and the receipt
@@ -3282,12 +3333,7 @@ def resign_after_update(args) -> int:
                 f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=root)
         if run_git("rev-parse", f"refs/remotes/origin/{branch}", cwd=root) != new_head:
             raise ValueError(f"{branch} moved while re-signing; run it again")
-        parents = run_git("rev-list", "--parents", "-n", "1", new_head, cwd=root).split()[1:]
-        if len(parents) != 2 or parents[0] != old_head or subprocess.run(
-                ["git", "merge-base", "--is-ancestor", parents[1], "refs/remotes/origin/main"],
-                cwd=root).returncode:
-            raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "
-                             f"head {old_head[:12]}; a fresh independent review is required")
+        main_merge_chain(root, old_head, new_head)
         new_base = run_git("merge-base", new_head, "refs/remotes/origin/main", cwd=root)
         carried = old.get("carried") or {}
         reviewed_head = carried.get("reviewed_head", old_head)

@@ -17,7 +17,8 @@ Each step ends as exactly one of:
     PASS                     ran, exit 0
     FAIL                     ran and failed, OR could not be run and is not exempted
     SKIP-filter              GitHub would not run it for this change (paths/branches/if:)
-    SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally)
+    SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally),
+                             and a step that only fetches the PR head commit already held here
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
     UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason. NOT a pass and
@@ -1273,6 +1274,47 @@ def plain_setup(step: dict, ctx: "Ctx | None" = None) -> bool:
         if ln and not ln.startswith("#") and not PLAIN_SETUP_LINE.fullmatch(ln):
             return False
     return is_setup(step)
+
+
+# The one fetch a workflow makes of the PR head commit: `git fetch` with only these flags,
+# remote `origin`, and the commit as a literal sha or the step env variable that holds it.
+# Whole-line allowlist like PLAIN_SETUP_LINE: nothing else can ride along on it.
+_FETCH_HEAD_LINE = re.compile(
+    r"git fetch(?:[ \t]+(?:--no-tags|--depth=\d+|--depth[ \t]+\d+|-q|--quiet))*[ \t]+origin"
+    r"""[ \t]+(?:"?\$\{?(?P<var>[A-Za-z_]\w*)\}?"?|["']?(?P<sha>[0-9a-f]{40})["']?)[ \t]*""",
+    re.ASCII)
+
+
+def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx") -> bool:
+    """True when the step's ENTIRE command is a plain `git fetch origin <PR head commit>` and
+    that commit is already in this repository. The release gate mirrors CI before the push,
+    so origin cannot have the head yet and the fetch fails ("not our ref") on every release
+    (RestoreAssist migration-merge-gate.yml, 22/11/2026). With the commit here, skipping
+    drops nothing, the same reasoning as actions/checkout. Any other command, sha, ref or
+    remote, or a head not present, is not matched and runs as before."""
+    head = str(ctx.values.get("github.event.pull_request.head.sha", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or step.get("uses"):
+        return False
+    if step_shell(step, job, wf) not in (None, "bash") or step_dirs(step, job, wf, root, ctx) != [root]:
+        return False
+    env = step.get("env") or {}
+    if any(str(k).upper().startswith("GIT_") for k in env):
+        return False
+    try:
+        run = ctx.sub(str(step.get("run", "")))
+        env = {k: ctx.sub(str(v)) for k, v in env.items()}
+    except Unrunnable:
+        return False
+    lines = logical_lines(run)
+    lines = [ln for ln in lines or [] if ln and not ln.startswith("#")]
+    m = _FETCH_HEAD_LINE.fullmatch(lines[0]) if len(lines) == 1 else None
+    if not m or (env.get(m.group("var")) if m.group("var") else m.group("sha")) != head:
+        return False
+    # a variable is expanded unquoted or in double quotes; '$X' in single quotes stays literal
+    if m.group("var") and "'" in lines[0]:
+        return False
+    return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{head}^{{commit}}"],
+                          capture_output=True).returncode == 0
 
 
 def logical_lines(run: str) -> list[str] | None:
@@ -2798,6 +2840,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
+            elif fetches_present_head(step, job, wf, root, ctx):
+                record_step(name, "SKIP-setup", "the PR head commit is already in this repository")
             elif is_setup(step) and not installs_browsers(step, ctx) \
                     and not needs_install(step, job, wf, root, ctx):
                 # Skipped only when skipping drops nothing. Otherwise refused, never run:

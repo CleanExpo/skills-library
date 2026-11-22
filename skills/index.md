@@ -50,6 +50,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "build me a deck / poster / page / prototype" from a short prompt · "AI website" / "GBP to site" | `creative-director` · `ai-website` |
 | before any UI build / "Mobbin" · "/impeccable" de-slop a frontend · "SwiftUI" / "Liquid Glass" · foldable | `mobbin-ui-patterns` · `impeccable` · `swiftui-liquid-glass` · `swiftui-iphone-duo` |
 | "send invoice" / "stripe link" · "onboard {client}" · "SOW" / "draft scope" | `stripe-milestone-invoice` · `client-portal-provision` · `sow-draft` |
+| a draft email / reply / message for Phill to send (before saving or handing it over) | `draft-guard` |
 | "deploy" / "CI/CD" / "LaunchAgent" · "scheduled task" / "cron job" · "production is down" | `curator-deployment` · `curator-scheduled-tasks` · `vercel-prod-debug` |
 | "use the fleet" / "use both machines" / "split the work" · "/crew" · "resume the agent" | `fleet-compute` · `crew` · `persistent-subagents` |
 | handing Phill a command to run | `handover-commands` |

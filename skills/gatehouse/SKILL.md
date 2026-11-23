@@ -5,6 +5,9 @@ description: Run a multi-step build, fix or overnight job under Gatehouse, the o
 
 # Gatehouse
 
+> For build-to-PR work in CleanExpo repos, use repo-captain (`skills/repo-captain/SKILL.md`,
+> founder ruling 24/11/2026). Gatehouse stays for its other uses.
+
 Gatehouse is the name Phill gave on 15/11/2026 (RA-8100 run, decision D50) to the
 operating discipline the Mac Mini lead used to build RA-8100: golden rules, a
 decisions log, a ledger, a build baton, receipts and gates. That build merged as

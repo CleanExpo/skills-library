@@ -25,6 +25,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | names an external service, API, MCP connector or credential · "which credential" / "where does the key live" | `library` |
 | "is X ready to ship" / go-live / what's blocking launch · "ship the backlog" / "get X production ready" | `readiness-architect` · `gauntlet-ship` |
 | "/shipyard" / "run overnight" / "clear the shelf" / "finish these PRs" | `shipyard` |
+| "/repo-captain" / "captain for <repo>" / "run the <repo> PR queue" / any build-to-PR work in a CleanExpo repo (replaces tao, gatehouse, tier-orchestrator for this) | `repo-captain` (per-PR runner: `shipyard`) |
 | "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |
 | "/wayfinder" / too big for one session, too much fog to spec · "/waterline" / "get this out of my head" | `wayfinder` · `waterline` |
 | "/bench" / "engineering requirements" / "what am I missing" — before a spec becomes code | `engineering-requirements` |

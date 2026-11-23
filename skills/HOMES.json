@@ -253,6 +253,7 @@
     "remotion-render-pipeline": "pi-dev-ops",
     "remotion-screen-storyteller": "pi-dev-ops",
     "remotion-script": "pi-dev-ops",
+    "repo-captain": "library",
     "research": "library",
     "restoreassist-app-store-phase": "library",
     "restoreassist-scheduled-tasks": "library",

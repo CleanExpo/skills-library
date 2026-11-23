@@ -103,6 +103,21 @@ class PushBindsPushedRef(unittest.TestCase):
                 self.assertNotIn(LATER_CHECK, message)
                 self.assertTrue(message, "push was allowed through")
 
+    def test_only_named_harmless_flags_are_read(self):
+        # git accepts any unambiguous prefix of a long option (`--al` is `--all`), so a
+        # deny-list of flag spellings can never be complete: unknown flags must refuse.
+        for tail in ("--al origin", "--mir origin", "--tag origin", "--pru origin",
+                     "--follow origin", "--del origin main", "--no-such-flag origin",
+                     "-ux origin feature"):
+            with self.subTest(tail=tail):
+                message = self.verify(self.cmd(tail))
+                self.assertNotIn(LATER_CHECK, message)
+                self.assertTrue(message, "push was allowed through")
+        for tail in ("-u origin feature", "--set-upstream origin feature", "-q origin",
+                     "--dry-run origin feature", "-n origin feature"):
+            with self.subTest(control=tail):
+                self.assertIn(LATER_CHECK, self.verify(self.cmd(tail)))
+
     def test_unresolvable_forms_are_refused(self):
         for tail in ("--all origin", "--mirror origin", "origin +feature",
                      "origin +feature:refs/heads/main", "--tags origin",

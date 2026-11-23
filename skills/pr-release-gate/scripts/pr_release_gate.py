@@ -1626,8 +1626,9 @@ def is_branch_deletion_only(command: str) -> bool:
 #     (`pre_push_commits`); that is authoritative and covers --all, --mirror and any spelling.
 #   * the PreToolUse hook sees only text, so it reads a push by POSITIVE SHAPE (like
 #     is_branch_deletion_only) and refuses every form it cannot resolve to commits.
-PUSH_UNBINDABLE_FLAGS = {
-    "--all", "--mirror", "--tags", "--follow-tags", "--prune", "--delete", "-d",
+PUSH_HARMLESS_FLAGS = {
+    "-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "-n", "--dry-run",
+    "--porcelain", "--progress",
 }
 # `push.default` values under which a bare `git push` publishes the current branch only.
 PUSH_DEFAULT_CURRENT_ONLY = {"", "simple", "current", "upstream", "tracking"}
@@ -1651,10 +1652,12 @@ def push_refspec_sources(tokens: list[str]) -> list[str] | None:
             token.startswith(flag + "=") for flag in DELETION_VALUE_FLAGS
         ):
             return None  # git may be consuming the next token as this flag's value
-        if token in PUSH_UNBINDABLE_FLAGS:
-            return None
         if token.startswith("-"):
-            continue
+            # Allow-list: git accepts any unambiguous prefix of a long option (`--al` is
+            # `--all`), so no deny-list of spellings can be complete. Unknown flags refuse.
+            if token in PUSH_HARMLESS_FLAGS:
+                continue
+            return None
         operands.append(token)
     if "tag" in operands[1:]:
         return None  # `tag <name>` is a refspec spelling; a REMOTE named tag is operands[0]

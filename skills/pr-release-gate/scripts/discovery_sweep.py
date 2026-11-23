@@ -36,6 +36,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,18 +92,37 @@ def _launch(cmd: list[str], env: dict, cwd: Path, timeout: float, log: Path) -> 
     return proc.returncode, tail
 
 
+# UNI-3539: git reads every sibling's .git/worktrees/<name>/ folder during worktree add and
+# worktree remove, so two lane threads running them on the one repository at the same time fail
+# with "failed to read .git/worktrees/<name>/commondir" (seen on the runner 23/11/2026 as a
+# leaked worktree, and as a lane wrongly reported unavailable). One lock owns the rule: every
+# worktree add or remove of this sweep goes through it. It covers this process's lanes only; a
+# second sweep process on the same repository is a named limit, not covered here.
+_WORKTREE_LOCK = threading.Lock()
+
+
 def _job_worktree(repo: Path, head: str, scratch: Path, job_id: str) -> Path:
     wt = scratch / _slug(job_id)
-    p = subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", "-q", str(wt), head],
-                       capture_output=True, text=True)
-    if p.returncode != 0:
-        raise RuntimeError(f"git worktree add failed: {p.stderr.strip()[-200:]}")
+    with _WORKTREE_LOCK:
+        p = subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", "-q", str(wt), head],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            # git can create the admin folder before it fails: take the half-made one away
+            shutil.rmtree(wt, ignore_errors=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
+            raise RuntimeError(f"git worktree add failed: {p.stderr.strip()[-200:]}")
     return wt
 
 
 def _remove_worktree(repo: Path, wt: Path) -> None:
-    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)],
-                   capture_output=True, text=True)
+    with _WORKTREE_LOCK:
+        p = subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            # a refused remove must not leave the folder and its admin entry behind: delete the
+            # folder, then prune, so the entry has nothing left to point at
+            shutil.rmtree(wt, ignore_errors=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
 
 
 def run_job(job: dict, args, repo: Path, out_dir: Path, scratch: Path) -> dict:
@@ -290,8 +310,9 @@ def main(argv: list[str] | None = None) -> int:
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             results = list(pool.map(lambda j: run_job(j, args, repo, out_dir, scratch), jobs))
     finally:
-        subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
+        # delete the folder first: prune only drops entries whose folder is already gone
         shutil.rmtree(scratch, ignore_errors=True)
+        subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
 
     merged = merge(results, args.base, args.head)
     findings_path = out_dir / FINDINGS_NAME

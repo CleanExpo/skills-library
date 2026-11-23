@@ -1451,6 +1451,61 @@ DEFAULT_CRITERION_TIMEOUT = 900
 MAX_CRITERION_TIMEOUT = 7200
 REPORT_TAIL = 4000  # 400 lost the one line that named a surviving mutant (02/10/2026)
 
+# THE CRITERION TIMER STARTS WHEN THE HEAVY LOCK IS HELD, NOT WHEN THE QUEUE IS JOINED.
+# UNI-3542, seen three times on 23/11/2026 (RA-8109 C4, RA-8608 C1 and C2): recipes were
+# written `/usr/bin/lockf <ra-heavy.lock> /usr/bin/timeout N cmd`, so the criterion's own
+# time limit wrapped lockf and the time spent queued behind 10-19 other jobs counted
+# against the check. It hit its limit before it started and read FAILED, exit 124, on
+# correct code. A recipe that starts with that lockf prefix now has the lock taken by
+# heavy_lock.py (the one shared first-come-first-served queue; call it, never copy it),
+# and only the remainder runs under the criterion timer. If the lock is not held within
+# the wait cap the criterion did not run: UNPROVEN, never FAILED and never PROVEN.
+LOCK_WAIT_ENV = "DONECTL_LOCK_WAIT_S"
+DEFAULT_LOCK_WAIT = 14400  # 4 h: the worst queue seen was 9 h, under bare unordered lockf
+# Only the exact absolute lockf with flags whose meaning is kept (-k keep the file, -s
+# silent, -w open write-only, -t N wait cap) and one literal absolute path. Anything else
+# (-n, a $-expansion, a relative path) runs exactly as written, as before.
+_LOCKF_PREFIX = re.compile(
+    r"""\A\s*/usr/bin/lockf((?:\s+-[ksw]+|\s+-t\s*\d+)*)\s+"""
+    r"""(?:'(/[^']*)'|"(/[^"$`\\]*)"|(/[A-Za-z0-9_./+@%,=:-]+))\s+(?=\S)""")
+
+
+def _load_heavy_lock():
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "heavy_lock.py")
+        spec = importlib.util.spec_from_file_location("heavy_lock", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod if mod.available() else None
+    except Exception:  # noqa: BLE001 - no helper: recipes run as written, the old behaviour
+        return None
+
+
+def _recipe_lock(recipe):
+    """(lock path, wait cap or None, the recipe after the lockf prefix), or None.
+
+    The remainder is the raw tail of the recipe string, never a re-quoted join, so the
+    shell sees exactly what it saw before. Anything after the lockf command (`&& x`)
+    now also runs under the lock: more exclusion, never less."""
+    m = _LOCKF_PREFIX.match(recipe or "")
+    if not m:
+        return None
+    flags, path = m.group(1), m.group(2) or m.group(3) or m.group(4)
+    t = re.search(r"-t\s*(\d+)", flags)
+    rest = recipe[m.end():]
+    if not path or not rest.strip():
+        return None
+    return path, (int(t.group(1)) if t else None), rest
+
+
+def _lock_wait_cap():
+    try:
+        v = int(os.environ.get(LOCK_WAIT_ENV, DEFAULT_LOCK_WAIT))
+        return v if v >= 0 else DEFAULT_LOCK_WAIT
+    except ValueError:
+        return DEFAULT_LOCK_WAIT
+
 
 def _guid_bytes(d1: int, d2: int, d3: int, tail: bytes) -> bytes:
     """A Windows GUID's IN-MEMORY layout: three little-endian integers, then 8 bytes.
@@ -2429,15 +2484,50 @@ def _verify(cwd=None, only=None):
                            "exit_code": 2, "reason": "invalid timeout %r in the locked contract; "
                            "revise it (1-%d s)" % (c.get("timeout"), MAX_CRITERION_TIMEOUT)})
             continue
-        started = time.monotonic()
-        rc, out = _run(recipe, cwd=ident.get("git_root"), timeout=_c_timeout(c))
-        matrix.append({"id": cid, "required": required,
-                       "evidence": "PROVEN" if rc == 0 else "FAILED",
-                       "recipe": recipe, "exit_code": rc, "timeout_s": _c_timeout(c),
-                       "duration_s": round(time.monotonic() - started, 1),
-                       "output_digest": sha256_bytes(out.encode("utf-8", "replace")),
-                       "output_log": _evidence_log(work_id, head, cid, out),
-                       "output_tail": out[-REPORT_TAIL:]})
+        run_cmd, held, lock_info = recipe, None, {}
+        spec = _recipe_lock(recipe)
+        hl = _load_heavy_lock() if spec else None
+        if spec and hl:
+            lock_path, t_cap, rest = spec
+            cap = _lock_wait_cap() if t_cap is None else min(t_cap, _lock_wait_cap())
+
+            def _pos(p, n, _cid=cid, _lp=lock_path):  # stderr: stdout is the JSON report
+                sys.stderr.write("donectl: %s waiting for %s: position %d of %d\n"
+                                 % (_cid, _lp, p, n))
+                sys.stderr.flush()
+            t0 = time.monotonic()
+            try:
+                held = hl.acquire(lock_path, wait_s=cap, on_position=_pos,
+                                  label="donectl verify %s %s" % (work_id, cid))
+            except Exception as e:  # noqa: BLE001 - queue unusable: run as written, as before
+                lock_info = {"lock": lock_path, "lock_queue_error": "%s: %s" % (type(e).__name__, e)}
+            else:
+                lock_info = {"lock": lock_path, "lock_wait_s": round(time.monotonic() - t0, 1)}
+                if held is None:
+                    matrix.append(dict({"id": cid, "required": required, "evidence": "UNPROVEN",
+                                        "result": "DID_NOT_RUN_LOCK_WAIT", "recipe": recipe,
+                                        "timeout_s": _c_timeout(c), "lock_wait_cap_s": cap,
+                                        "reason": "did not run: lock wait - %s was still held "
+                                                  "after %ss in the queue; the recipe never "
+                                                  "started, so this is neither a pass nor a "
+                                                  "code failure" % (lock_path, cap)}, **lock_info))
+                    continue
+                lock_info["lock_queue_position"] = held.entry_position
+                run_cmd = rest
+        try:
+            started = time.monotonic()  # after the lock: queue time is not the check's time
+            rc, out = _run(run_cmd, cwd=ident.get("git_root"), timeout=_c_timeout(c))
+            duration = round(time.monotonic() - started, 1)
+        finally:
+            if held is not None:
+                held.release()
+        matrix.append(dict({"id": cid, "required": required,
+                            "evidence": "PROVEN" if rc == 0 else "FAILED",
+                            "recipe": recipe, "exit_code": rc, "timeout_s": _c_timeout(c),
+                            "duration_s": duration,
+                            "output_digest": sha256_bytes(out.encode("utf-8", "replace")),
+                            "output_log": _evidence_log(work_id, head, cid, out),
+                            "output_tail": out[-REPORT_TAIL:]}, **lock_info))
 
     # The tree must be the one measured at the start: a commit (autogit) or an edit
     # landing mid-run means later recipes measured something the verdict does not bind to.
@@ -2462,7 +2552,10 @@ def _verify(cwd=None, only=None):
         return {"schema": SCHEMA, "work_id": work_id, "observed_at_utc": utc(), "head": head,
                 "verification_status": "PARTIAL",
                 "note": "a subset run proves nothing about Done; run `verify` with no ids for that",
-                "subset_result": "PROVEN" if ok else "FAILED", "tree_moved": moved,
+                "subset_result": ("PROVEN" if ok else
+                                  "FAILED" if any(m["evidence"] == "FAILED" for m in matrix) or moved
+                                  else "NOT_RUN"),
+                "tree_moved": moved,
                 "matrix": matrix}, (0 if ok else 1)
 
     required = [m for m in matrix if m["required"]]
@@ -2474,7 +2567,13 @@ def _verify(cwd=None, only=None):
         vstatus, cev = "FAIL", "FAILED"
     elif any(m["evidence"] == "UNPROVEN" for m in required):
         vstatus, cev = "BLOCKED", "UNPROVEN"
-        blockers.append("a required criterion has no recipe")
+        waited = [m["id"] for m in required if m.get("result") == "DID_NOT_RUN_LOCK_WAIT"]
+        if waited:
+            blockers.append("did not run: lock wait (%s) - the heavy lock was not free within "
+                            "the wait cap (%s); rerun verify when the queue is shorter"
+                            % (", ".join(waited), LOCK_WAIT_ENV))
+        if len(waited) < sum(1 for m in required if m["evidence"] == "UNPROVEN"):
+            blockers.append("a required criterion has no recipe")
     else:
         vstatus, cev = "PASS", "PROVEN"
 

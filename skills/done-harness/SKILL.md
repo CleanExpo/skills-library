@@ -53,6 +53,19 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   `pr_release_gate.py issue` re-runs `verify`. Give the scope criterion a negative control
   (an older base must exit 1). Do not reach for `$(git merge-base ...)`: the release hook
   rejects `$()` around git (UNI-3329).
+- **Shared heavy locks (UNI-3542, 24/11/2026).** For a check that must queue on a shared
+  lock (`ra-heavy.lock`, `carsi-heavy.lock`), write the recipe as
+  `/usr/bin/lockf '<lock file>' <cmd>`, exactly that absolute path, a literal absolute
+  lock path, and optional `-k`, `-s`, `-w`, `-t N` only. `verify` takes that lock through
+  `scripts/heavy_lock.py` (first come, first served; crashed waiters removed) and starts
+  the criterion timer only once the lock is held, so queue time never reads as
+  `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h, or
+  `-t N`), the criterion is `UNPROVEN` with "did not run: lock wait" and `verify` is
+  `BLOCKED`, never FAIL and never PASS: rerun it later. Do not wrap the lockf in your own
+  `timeout`, and do not use `heavy_lock.py run` inside a recipe (its wait would count
+  against the timer again). Outside donectl, scripts call
+  `python3 heavy_lock.py run --lock <file> [--wait S] [--timeout S] -- <cmd>`, and
+  `python3 heavy_lock.py status --lock <file>` shows the holder and each waiter's position.
 - **Progress notes:** `python3 "$D" note "<what happened>"` appends to `notes.jsonl`
   with the clock time and HEAD stamped for you. Never type a timestamp by hand. A note
   proves nothing and changes no state.

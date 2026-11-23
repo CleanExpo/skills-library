@@ -1656,8 +1656,8 @@ def push_refspec_sources(tokens: list[str]) -> list[str] | None:
         if token.startswith("-"):
             continue
         operands.append(token)
-    if "tag" in operands:
-        return None
+    if "tag" in operands[1:]:
+        return None  # `tag <name>` is a refspec spelling; a REMOTE named tag is operands[0]
     sources = []
     for refspec in operands[1:]:
         if refspec.startswith("+"):
@@ -1690,6 +1690,17 @@ def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
         raise ValueError(
             "cannot read which commit this push publishes, so nothing binds it to the reviewed "
             "head; run it as `git push <remote> <branch>`")
+    # Refs git adds from CONFIGURATION, which the typed command never shows: a configured push
+    # refspec, a mirror remote, or followTags (any scope, any value that is not plainly off).
+    # One allow-list read of the config, applied to every push, empty refspec or not.
+    configured = subprocess.run(
+        ["git", "config", "--get-regexp", r"^(remote\..*\.(push|mirror)|push\.followtags)$"],
+        cwd=root, text=True, capture_output=True, check=False)
+    for line in configured.stdout.splitlines():
+        name, _, value = line.partition(" ")
+        if name.endswith(".push") or value.strip().lower() not in {"false", "no", "off", "0"}:
+            raise ValueError(f"git config `{name}` makes this push publish refs the command "
+                             "does not name, so nothing binds them to the reviewed head")
     if not sources:
         setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
                                  text=True, capture_output=True, check=False)

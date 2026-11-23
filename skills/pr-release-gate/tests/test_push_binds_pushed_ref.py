@@ -118,6 +118,27 @@ class PushBindsPushedRef(unittest.TestCase):
         self.assertNotIn(LATER_CHECK, message)
         self.assertIn("push.default", message)
 
+    def test_config_that_widens_or_redirects_a_push_is_refused(self):
+        # Class: git derives refs from configuration the typed command never shows.
+        for key, value in (("remote.origin.push", "otherbranch:refs/heads/leak"),
+                           ("remote.origin.mirror", "true"),
+                           ("push.followTags", "true"),
+                           ("push.default", "nothing")):
+            for tail in ("", "origin", "origin feature"):
+                if key == "push.default" and tail == "origin feature":
+                    continue  # a named refspec does not consult push.default
+                with self.subTest(key=key, tail=tail):
+                    git(self.root, "config", key, value)
+                    try:
+                        message = self.verify(self.cmd(tail))
+                    finally:
+                        git(self.root, "config", "--unset-all", key)
+                    self.assertNotIn(LATER_CHECK, message)
+                    self.assertTrue(message, "push was allowed through")
+
+    def test_remote_named_tag_with_a_bound_refspec_passes(self):
+        self.assertIn(LATER_CHECK, self.verify(self.cmd("tag HEAD:refs/heads/main")))
+
     def test_pre_push_commits_are_bound(self):
         other = git(self.root, "rev-parse", "otherbranch")
         zero = "0" * 40

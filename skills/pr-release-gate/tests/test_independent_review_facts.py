@@ -439,6 +439,10 @@ class CommitShaTests(unittest.TestCase):
         self.record = runner.write_discovery_record(
             self.work, self.base, self.head, {"lanes_with_report": ["fixture"]})
         self.stamp = {"mode": "verdict", "discovery": {"record": str(self.record)}}
+        # UNI-3540: no package.json here, so the static precheck records that it ran nothing.
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.stamp["static_precheck"] = runner.run_static_precheck(self.work, "", [], None)[0]
+        self.assertEqual(list(self.stamp["static_precheck"]), ["not_applicable"])
 
     def git(self, *args):
         return subprocess.check_output(

@@ -517,7 +517,10 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                             "--out", str(report), "--repo", str(wt), "--lane", REVIEW_LANE,
                             # A classify()-allowlisted pin-only bot bump has no defect classes
                             # to sweep for; the skip is recorded in the report.
-                            "--skip-discovery", f"bot_receipt: allowlisted {kind} pin-only bump"],
+                            "--skip-discovery", f"bot_receipt: allowlisted {kind} pin-only bump",
+                            # Its `issue` binds only check-diff, never lint (UNI-3540).
+                            "--skip-static-check",
+                            f"bot_receipt: allowlisted {kind} pin-only bump; issue runs check-diff"],
                      wt, 3600)
         if r.returncode or not report.is_file():
             return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"

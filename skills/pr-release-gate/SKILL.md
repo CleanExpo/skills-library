@@ -9,8 +9,6 @@ allowed-tools: Read, Grep, Glob, Bash
 Opening a PR is a release boundary, not a progress update. Never push or open a PR merely
 because implementation stopped.
 
-## Gate
-
 ## Linear tracking (hard rule, Phill 28/10/2026 18:23; adds a requirement, loosens nothing)
 
 Separate agents must not pick up the same work. Linear is the shared claim record.
@@ -73,7 +71,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    GitHub's checks on the head are red or pending.
 
 4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
-   in parallel, fix all, ONE verdict round. Fresh context, never the implementing agent or
+   in parallel, fix all, ONE verdict round. Lint and type-check pass first
+   (`--static-check`) or no lane runs. Fresh context, never the implementing agent or
    its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
@@ -100,10 +99,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    - **Prove the reviewer can fail before quoting its pass.** Plant a real defect in the same
      content type and confirm it fires; that makes a clean verdict evidence, not silence.
 
-   Use the brief template in
-   [`references/reviewer-brief.md`](references/reviewer-brief.md) — the brief carries only
-   what varies (SHAs, scope, budget, known facts); the template carries the contract and
-   rubric, mutation control included.
+   Brief template (contract, rubric, mutation control):
+   [`references/reviewer-brief.md`](references/reviewer-brief.md); the brief adds only what
+   varies (SHAs, scope, budget, facts).
    **Complete when:** the reviewer writes a SHA-bound report matching
    [`references/reviewer-report-schema.md`](references/reviewer-report-schema.md).
 

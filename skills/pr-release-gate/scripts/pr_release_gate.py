@@ -2440,6 +2440,60 @@ def provision_root(path: str | None) -> Path:
         return start
 
 
+# --- review-start static precheck (UNI-3540) -----------------------------------------------
+# WHY. On 23/11/2026 the CARSI GP-759 builder spent three Codex review rounds on commits that
+# `issue` then refused in seconds, because `npm run lint` failed on two unused test helpers
+# present since the first commit. The fix moved the head, so a fourth round only re-bound the
+# verdict. A review round is the expensive step; lint and type-check are cheap and decide the
+# receipt anyway. So independent_review.py and discovery_sweep.py call `static_precheck`
+# before any lane runs. It is `issue`'s own path -- provision(), then run_tests() -- not a
+# copy of it. `issue` takes its commands from --test; a review start takes the same strings
+# from --static-check, or derives them from the scripts the root package.json declares, run
+# with the package manager the repo declares (the same detection provision() uses).
+STATIC_CHECK_SCRIPTS = (("type-check", "typecheck"), ("lint",))
+STATIC_CHECK_RUNNERS = {"npm": "npm run", "pnpm": "pnpm run"}
+
+
+def static_check_commands(root: Path) -> list[str] | None:
+    """The type-check and lint commands the root package.json declares, in that order.
+
+    None when there is no package.json (nothing to derive from); [] when it declares neither
+    script (Unite-Group keeps them in apps/web, so the caller must name them). A manager this
+    gate cannot run is refused rather than guessed, as install_command() does."""
+    manifest = root / "package.json"
+    if not manifest.is_file():
+        return None
+    scripts = read_manifest(manifest).get("scripts")
+    scripts = scripts if isinstance(scripts, dict) else {}
+    names = [next((n for n in spellings if str(scripts.get(n, "")).strip()), None)
+             for spellings in STATIC_CHECK_SCRIPTS]
+    names = [n for n in names if n]
+    if not names:
+        return []
+    manager, source = declared_package_manager(root)
+    if manager not in STATIC_CHECK_RUNNERS:
+        raise ValueError(f"{source} declares {manager or 'no package manager'}, and the review "
+                         f"precheck runs scripts only with {sorted(STATIC_CHECK_RUNNERS)}; pass "
+                         "the commands with --static-check")
+    return [f"{STATIC_CHECK_RUNNERS[manager]} {name}" for name in names]
+
+
+def static_precheck(root: Path, head: str, commands: list[str]) -> None:
+    """Run `commands` the way `issue` runs --test, on the exact head under review.
+
+    Raises ValueError naming the failing command. The worktree must BE the head: lint reads
+    files on disk, so a dirty tree or another commit would measure something else."""
+    current = run_git("rev-parse", "HEAD", cwd=root)
+    if current != head:
+        raise ValueError(f"{root} is at {current}, not the head under review {head}; check "
+                         "that commit out in the worktree and run again")
+    if not clean(root):
+        raise ValueError(f"{root} is not clean, so lint and type-check would read files that "
+                         f"are not in {head}; commit or stash them and run again")
+    provision(root)
+    run_tests(root, [{"command": command, "exit_code": 0} for command in commands])
+
+
 def persist_review_report(review_path: Path, head: str) -> Path:
     """Copy the reviewer's report to a stable location outside any worktree.
 

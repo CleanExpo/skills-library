@@ -1812,12 +1812,17 @@ def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
 # passed on that worktree's receipt when X was never reviewed. The receipt lives in the git dir of
 # the worktree that has X checked out, so that worktree is the target. No --head keeps the shell's
 # directory (gh then uses the current branch). gh pr create's value-taking flags, so a cluster or
-# a value is never misread as --head:
-_GH_CREATE_VALUE_LONG = {"--assignee", "--base", "--body", "--body-file", "--head", "--label",
-                         "--milestone", "--project", "--reviewer", "--template", "--title",
-                         "--repo", "--hostname", "--recover"}
+# a value is never misread as --head. Taken from `gh pr create --help` (gh on the Mini, 24/11/2026).
+# Allow-list: a flag in neither set may take a value gh reads and this does not, so when a head
+# flag is present beside an unknown flag the branch cannot be read and the create is refused.
+_GH_CREATE_VALUE_LONG = {"--assignee", "--attach", "--base", "--body", "--body-file", "--head",
+                         "--label", "--milestone", "--project", "--reviewer", "--template",
+                         "--title", "--repo", "--hostname", "--recover"}
+_GH_CREATE_BOOL_LONG = {"--draft", "--dry-run", "--editor", "--fill", "--fill-first",
+                        "--fill-verbose", "--no-maintainer-edit", "--web", "--help"}
 _GH_CREATE_VALUE_SHORT = set("aBbFHlmprTtR")
-_GH_CREATE_BOOL_SHORT = set("dfew")
+_GH_CREATE_BOOL_SHORT = set("dfewh")
+_GH_HEAD_LIKE = re.compile(r"--head|-[A-Za-z]*H")
 
 
 def gh_create_head(tokens: list[str]) -> str | None:
@@ -1828,6 +1833,8 @@ def gh_create_head(tokens: list[str]) -> str | None:
     except ValueError:
         return None
     heads: list[str] = []
+    unknown: list[str] = []
+    tail = tokens[index:]
     while index < len(tokens):
         token = tokens[index]
         index += 1
@@ -1835,6 +1842,9 @@ def gh_create_head(tokens: list[str]) -> str | None:
             break
         if token.startswith("--"):
             flag, eq, value = token.partition("=")
+            if flag not in _GH_CREATE_VALUE_LONG | _GH_CREATE_BOOL_LONG:
+                unknown.append(token)
+                continue
             if flag in _GH_CREATE_VALUE_LONG and not eq:
                 if index >= len(tokens):
                     raise ValueError(f"`gh pr create {flag}` has no value")
@@ -1857,9 +1867,11 @@ def gh_create_head(tokens: list[str]) -> str | None:
                     heads.append(value[1:] if value.startswith("=") else value)
                 break
             if letter not in _GH_CREATE_BOOL_SHORT:
-                if "H" in token[position:]:
-                    raise ValueError(f"cannot read which branch `{token}` names")
+                unknown.append(token)
                 break
+    if unknown and any(_GH_HEAD_LIKE.match(token) for token in tail):
+        raise ValueError(f"cannot read which branch `gh pr create` names: {unknown[0]!r} is not a "
+                         "flag this gate knows, and it may take the next word as its value")
     if not heads:
         return None
     if len(set(heads)) != 1:

@@ -280,6 +280,25 @@ class ReceiptFollowsHeadBranch(Fixture):
                          [str(self.repo.resolve())])
         self.assertEqual(gate.release_targets("gh pr create -t -H", str(self.repo)),
                          [str(self.repo.resolve())])
+        # gh's --attach takes a value, so `--attach --head b` attaches a file named --head.
+        self.assertEqual(gate.release_targets("gh pr create --attach --head b", str(self.repo)),
+                         [str(self.repo.resolve())])
+        self.assertEqual(gate.release_targets("gh pr create --future-flag x", str(self.repo)),
+                         [str(self.repo.resolve())])
+
+    def test_value_flags_and_unknown_flags_beside_head(self):
+        self.assertEqual(
+            gate.release_targets("gh pr create --attach f.png --head b", str(self.repo)),
+            [str(self.wt_b.resolve())])
+        # A flag this gate does not know may swallow the next word, so the branch is unreadable.
+        for command in ("gh pr create --future-flag --head b", "gh pr create -X --head b",
+                        "gh pr create --head b --future-flag"):
+            with self.assertRaises(ValueError, msg=command):
+                gate.release_targets(command, str(self.repo))
+            self.receipt(self.wt_b)
+            code, err = self.hook(command, cwd=self.repo)
+            self.assertEqual(code, 2, command)
+            self.assertNotIn(LATER_CHECK, err, command)
 
 
 if __name__ == "__main__":

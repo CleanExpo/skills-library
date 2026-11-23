@@ -1493,9 +1493,11 @@ class ProvisioningTests(unittest.TestCase):
 
     def test_the_recorder_provisions_before_it_runs_any_test(self):
         """The receipt binds exit codes to a head; those exit codes must come from a
-        provisioned tree, so the call order inside `issue` is part of the contract."""
+        provisioned tree, so the call order inside `issue` is part of the contract. Since
+        RA-8585 the part of `issue` that runs after the cheap checks and the lock is
+        `issue_after_preflight`; the order inside it is what this reads."""
         source = (ROOT / "scripts" / "pr_release_gate.py").read_text(encoding="utf-8")
-        body = source.split("def issue(", 1)[1].split("\ndef ", 1)[0]
+        body = source.split("def issue_after_preflight(", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("provision(root)", body)
         self.assertLess(body.index("provision(root)"), body.index("run_tests(root"),
                         "tests are recorded before the artefacts they read are established")

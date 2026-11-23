@@ -2190,6 +2190,43 @@ def _stamp_report(out: Path, fields: dict) -> str | None:
     return None
 
 
+def run_static_precheck(workdir: Path, head: str, commands: list[str],
+                        skip: str | None) -> tuple[dict, str | None]:
+    """UNI-3540: the receipt's own lint and type-check, before any lane is spent.
+
+    Returns (what to stamp into the report, refusal or None). The work is
+    pr_release_gate.static_precheck -- `issue`'s provision + run path -- imported here, not
+    copied. A worktree with no package.json and no --static-check proceeds, and says that
+    nothing was checked; one with a package.json that declares neither script refuses until
+    the caller names the commands or records a reason to skip."""
+    if skip is not None:
+        print(f"[static precheck] skipped: {skip.strip()}", flush=True)
+        return {"skipped": skip.strip()}, None
+    import pr_release_gate as gate  # here, not at the top: pr_release_gate is the larger module
+    root = gate.provision_root(str(workdir))
+    try:
+        found = list(commands) or gate.static_check_commands(root)
+    except (ValueError, OSError) as exc:
+        return {}, str(exc)
+    if found is None:
+        note = (f"no package.json at {root} and no --static-check given, so no lint or "
+                "type-check was run before this review")
+        print(f"[static precheck] not applicable: {note}", flush=True)
+        return {"not_applicable": note}, None
+    if not found:
+        return {}, (f"{root / 'package.json'} declares no type-check, typecheck or lint script. "
+                    "Pass the commands you will give `issue --test`, e.g. --static-check "
+                    "'corepack pnpm@9.15.0 --dir apps/web run lint', or --skip-static-check "
+                    "\"<reason>\" (written into the report)")
+    print(f"[static precheck] {head[:12]}: {', '.join(found)} (no lane runs until these pass)",
+          flush=True)
+    try:
+        gate.static_precheck(root, head, found)
+    except (ValueError, RuntimeError, OSError) as exc:
+        return {}, str(exc)
+    return {"commands": found, "head_sha": head}, None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2218,6 +2255,13 @@ def main() -> int:
     ap.add_argument("--skip-discovery", metavar="REASON",
                     help="verdict mode only: run without a discovery record; the reason is "
                          "recorded in the report")
+    ap.add_argument("--static-check", action="append", default=[], metavar="CMD",
+                    help="a lint or type-check command to pass before any lane runs "
+                         "(repeatable; the strings you will give `issue --test`). Default: "
+                         "the type-check and lint scripts the root package.json declares")
+    ap.add_argument("--skip-static-check", metavar="REASON",
+                    help="run no lint or type-check before the lanes; the reason is recorded "
+                         "in the report")
     args = ap.parse_args()
 
     if args.list_lanes:
@@ -2250,6 +2294,11 @@ def main() -> int:
             ap.error("--skip-discovery applies to verdict mode only")
         if not args.skip_discovery.strip():
             ap.error("--skip-discovery needs a non-empty reason")
+    if args.skip_static_check is not None:
+        if not args.skip_static_check.strip():
+            ap.error("--skip-static-check needs a non-empty reason")
+        if args.static_check:
+            ap.error("--skip-static-check and --static-check cannot be combined")
 
     problem = brief_problem(args.brief)
     if problem:
@@ -2333,6 +2382,18 @@ def main() -> int:
         print('Or, when a sweep genuinely does not apply, pass --skip-discovery "<reason>"; '
               "the reason is written into the report.")
         return 3
+
+    # UNI-3540: last of the refusals, because it is the only one that takes minutes; first
+    # before the lanes, because they take far longer and `issue` would refuse this head anyway.
+    precheck, refusal = run_static_precheck(workdir, args.head, args.static_check,
+                                            args.skip_static_check)
+    if refusal:
+        print("REFUSING TO START: the receipt's own lint/type-check does not pass on this "
+              "head, so no review lane was called.")
+        print(f"  {refusal}")
+        print("Fix it, commit, and start the review on the new head.")
+        return 3
+    stamp["static_precheck"] = precheck
 
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
     if args.lane:

@@ -115,7 +115,10 @@ def run_job(job: dict, args, repo: Path, out_dir: Path, scratch: Path) -> dict:
     try:
         cmd = [sys.executable, str(REVIEW), "--mode", "discover", "--lane", job["lane"],
                "--brief", str(Path(args.brief).resolve()), "--base", args.base,
-               "--head", args.head, "--repo", str(wt), "--out", str(out)]
+               "--head", args.head, "--repo", str(wt), "--out", str(out),
+               # main() ran the precheck once on the candidate; each detached lane worktree
+               # has no node_modules, and re-provisioning it per lane would cost minutes each.
+               "--skip-static-check", args.lane_static_skip]
         env = {**os.environ, **job["env"]}
         code, tail = _launch(cmd, env, wt, args.timeout, log)
     finally:
@@ -250,7 +253,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S,
                     help=f"hard time limit per lane, seconds (default {DEFAULT_TIMEOUT_S})")
     ap.add_argument("--lane", action="append", help="restrict to these lanes (repeatable)")
+    ap.add_argument("--static-check", action="append", default=[], metavar="CMD",
+                    help="lint/type-check command run once before any lane (repeatable); "
+                         "see independent_review.py --static-check")
+    ap.add_argument("--skip-static-check", metavar="REASON",
+                    help="run no lint/type-check first; the reason goes into every report")
     args = ap.parse_args(argv)
+    if args.skip_static_check is not None and (not args.skip_static_check.strip()
+                                               or args.static_check):
+        ap.error("--skip-static-check needs a non-empty reason and no --static-check")
 
     # The brief check runs ONCE, here, through independent_review's own function, before
     # any lane starts. 20/11/2026: a brief every lane refused launched four lanes, each
@@ -269,6 +280,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"--{flag} {getattr(args, flag)} does not name exactly one commit in {repo}")
             return 3
         setattr(args, flag, sha)
+
+    # UNI-3540: once, on the candidate, before any worktree or lane exists.
+    precheck, refusal = ir.run_static_precheck(repo, args.head, args.static_check,
+                                               args.skip_static_check)
+    if refusal:
+        print("REFUSING TO START: the receipt's own lint/type-check does not pass on this "
+              f"head, so no lane was launched.\n  {refusal}")
+        return 3
+    args.lane_static_skip = f"discovery_sweep checked once at {args.head}: " + (
+        ", ".join(precheck["commands"]) if "commands" in precheck
+        else precheck.get("skipped") or precheck.get("not_applicable", ""))
 
     jobs = plan_jobs(args.lane)
     if not jobs:

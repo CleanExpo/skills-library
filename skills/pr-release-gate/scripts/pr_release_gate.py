@@ -1617,6 +1617,91 @@ def is_branch_deletion_only(command: str) -> bool:
     return len(operands) >= 2
 
 
+# --- what a push actually publishes (RA-7253) -----------------------------------------------
+# The receipt binds a COMMIT. It used to be compared only to `rev-parse HEAD`, a fact about the
+# local working tree, so a valid receipt at reviewed head Y also released `git push origin
+# HEAD~1:refs/heads/main` or another branch, each at rc=0 printing a PASS naming Y.
+# Two owners, one rule (every commit published must be the receipted head):
+#   * git's pre-push hook is handed the commit each ref will publish, already resolved by git
+#     (`pre_push_commits`); that is authoritative and covers --all, --mirror and any spelling.
+#   * the PreToolUse hook sees only text, so it reads a push by POSITIVE SHAPE (like
+#     is_branch_deletion_only) and refuses every form it cannot resolve to commits.
+PUSH_UNBINDABLE_FLAGS = {
+    "--all", "--mirror", "--tags", "--follow-tags", "--prune", "--delete", "-d",
+}
+# `push.default` values under which a bare `git push` publishes the current branch only.
+PUSH_DEFAULT_CURRENT_ONLY = {"", "simple", "current", "upstream", "tracking"}
+
+
+def push_refspec_sources(tokens: list[str]) -> list[str] | None:
+    """Source commit-ish of every ref a `git push` publishes; [] when no refspec is named;
+    None when the form is not recognised (the caller refuses)."""
+    if not tokens or tokens[0] != "git":
+        return None
+    rest = tokens[1:]
+    if rest[:1] == ["-C"]:
+        if len(rest) < 3:
+            return None
+        rest = rest[2:]
+    if rest[:1] != ["push"]:
+        return None
+    operands: list[str] = []
+    for token in rest[1:]:
+        if token in DELETION_VALUE_FLAGS or any(
+            token.startswith(flag + "=") for flag in DELETION_VALUE_FLAGS
+        ):
+            return None  # git may be consuming the next token as this flag's value
+        if token in PUSH_UNBINDABLE_FLAGS:
+            return None
+        if token.startswith("-"):
+            continue
+        operands.append(token)
+    if "tag" in operands:
+        return None
+    sources = []
+    for refspec in operands[1:]:
+        if refspec.startswith("+"):
+            return None  # a forced refspec rewrites a ref; never receipt-bound
+        source = refspec.split(":", 1)[0]
+        if not source:
+            return None  # `:refs/heads/x` deletes; no commit to bind
+        sources.append(source)
+    return sources
+
+
+def _require_commit_is_head(root: Path, name: str, rev: str, head: str) -> None:
+    try:
+        resolved = run_git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", cwd=root)
+    except Exception as exc:
+        raise ValueError(f"push source {name!r} does not resolve to a commit") from exc
+    if resolved != head:
+        raise ValueError(
+            f"this push publishes {name!r} = {resolved[:12]}, but the receipt reviewed "
+            f"{head[:12]}. The receipt binds a COMMIT, not the working tree.")
+
+
+def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
+    """Every commit the typed `git push` publishes must be the receipted head."""
+    segments = shell_segments(command)
+    if len(segments) != 1:
+        raise ValueError("a release push must be a single unchained command")
+    sources = push_refspec_sources(segments[0])
+    if sources is None:
+        raise ValueError(
+            "cannot read which commit this push publishes, so nothing binds it to the reviewed "
+            "head; run it as `git push <remote> <branch>`")
+    if not sources:
+        setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
+                                 text=True, capture_output=True, check=False)
+        default = setting.stdout.strip().lower() if setting.returncode == 0 else ""
+        if default not in PUSH_DEFAULT_CURRENT_ONLY:
+            raise ValueError(
+                f"`push.default={default}` publishes refs this command does not name")
+        sources = ["HEAD"]
+    for source in sources:
+        _require_commit_is_head(root, source, source, head)
+
+
 def release_targets(command: str, default: str | None = None) -> list[str | None]:
     current = str(Path(default or os.getcwd()).expanduser().resolve())
     segments = shell_segments(command)
@@ -1662,6 +1747,23 @@ def pre_push_branches(path: str | Path) -> list[str]:
         if remote_ref.startswith("refs/heads/") and set(local_sha) != {"0"}:
             names.append(remote_ref[len("refs/heads/"):])
     return names
+
+
+def pre_push_commits(path: str | Path) -> list[str]:
+    """The commit-ish of every ref git's pre-push hook says will be published (deletions
+    skipped). Same line grammar as pre_push_branches; an unreadable line refuses."""
+    shas = []
+    for line in Path(path).read_text().splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if (len(parts) != 4 or not parts[2].startswith("refs/")
+                or not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)
+                           for sha in (parts[1], parts[3]))):
+            raise ValueError(f"unreadable pre-push ref line: {line[:200]!r}")
+        if set(parts[1]) != {"0"}:
+            shas.append(parts[1])
+    return shas
 
 
 def ensure_branch_not_reused(root: Path, destinations: list[str] | tuple[str, ...] = ()) -> None:
@@ -2795,7 +2897,9 @@ def vault_exemption(root: Path) -> bool:
 
 def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
                    validated: dict | None = None,
-                   destinations: list[str] | tuple[str, ...] = ()) -> int:
+                   destinations: list[str] | tuple[str, ...] = (),
+                   push_command: str | None = None,
+                   pushed_commits: list[str] | tuple[str, ...] = ()) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -2829,6 +2933,12 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         raise ValueError("invalid receipt schema or repository")
     if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
         raise ValueError("receipt is stale for current HEAD or origin/main")
+    # RA-7253: `head` is now the receipted commit; hold what is actually published against it.
+    # After the exemption above, so a declared repository's pushes are still not read.
+    if push_command is not None:
+        assert_push_publishes_head(push_command, root, head)
+    for sha in pushed_commits:
+        _require_commit_is_head(root, sha[:12], sha, head)
     # A receipt carried across GitHub's update-branch merge (resign-after-update) holds the
     # review and mirror of the head that was actually reviewed; the carry is re-derived here,
     # never trusted from the file alone.
@@ -3104,7 +3214,7 @@ def _hook() -> int:
             )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
-        status = verify_receipt()
+        status = verify_receipt(**({"push_command": command} if is_push else {}))
         if status == 0 and any(a in ("create", "ready") for a in gh_actions):
             status = publish_if_required(target)
         if status == 0 and "create" in gh_actions:
@@ -3806,6 +3916,8 @@ def main() -> int:
         return issue(args)
     if args.action == "verify":
         return verify_receipt(destinations=pre_push_branches(args.pre_push_refs)
+                              if args.pre_push_refs else (),
+                              pushed_commits=pre_push_commits(args.pre_push_refs)
                               if args.pre_push_refs else ())
     if args.action == "provision":
         provision(provision_root(args.repo_path))

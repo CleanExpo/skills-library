@@ -56,6 +56,26 @@ surfaced the next instance of the same defect class. The default is now:
 A finding the verdict round still turns up is a missed class: fix every instance of that
 class, not only the one quoted.
 
+## Static precheck: lint and type-check before any lane (UNI-3540)
+
+On 23/11/2026 the CARSI GP-759 builder spent three Codex rounds on commits that `issue`
+refused in seconds because `npm run lint` failed. Now both `discovery_sweep.py` (once, on
+the candidate) and `independent_review.py` (both modes) run the repository's lint and
+type-check through `issue`'s own provision + run path before any lane, and exit 3 naming
+the failing command. No test suite runs at this step.
+
+- **Which commands.** `--static-check '<cmd>'` (repeatable): the same strings you will give
+  `issue --test`. Without it, the `type-check` (or `typecheck`) and `lint` scripts the root
+  `package.json` declares, run as `npm run` or `pnpm run` per the declared package manager.
+- **Unite-Group** declares neither at the root, so the review refuses until you pass them,
+  e.g. `--static-check 'corepack pnpm@9.15.0 --dir apps/web run type-check' --static-check
+  'corepack pnpm@9.15.0 --dir apps/web run lint'`.
+- **No package.json** (skills-library): nothing runs, and the report says so.
+- The worktree must be clean and at `--head`; anything else is refused, because lint reads
+  files on disk.
+- `--skip-static-check "<reason>"` runs nothing and writes the reason into the report as
+  `"static_precheck": {"skipped": ...}`; the sweep passes it to each lane with its own result.
+
 ## Discover reports are never release evidence
 
 The runner stamps every accepted report with `"mode"`. `pr_release_gate.py issue` and

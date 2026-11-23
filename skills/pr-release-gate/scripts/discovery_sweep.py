@@ -36,6 +36,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -91,18 +92,37 @@ def _launch(cmd: list[str], env: dict, cwd: Path, timeout: float, log: Path) -> 
     return proc.returncode, tail
 
 
+# UNI-3539: git reads every sibling's .git/worktrees/<name>/ folder during worktree add and
+# worktree remove, so two lane threads running them on the one repository at the same time fail
+# with "failed to read .git/worktrees/<name>/commondir" (seen on the runner 23/11/2026 as a
+# leaked worktree, and as a lane wrongly reported unavailable). One lock owns the rule: every
+# worktree add or remove of this sweep goes through it. It covers this process's lanes only; a
+# second sweep process on the same repository is a named limit, not covered here.
+_WORKTREE_LOCK = threading.Lock()
+
+
 def _job_worktree(repo: Path, head: str, scratch: Path, job_id: str) -> Path:
     wt = scratch / _slug(job_id)
-    p = subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", "-q", str(wt), head],
-                       capture_output=True, text=True)
-    if p.returncode != 0:
-        raise RuntimeError(f"git worktree add failed: {p.stderr.strip()[-200:]}")
+    with _WORKTREE_LOCK:
+        p = subprocess.run(["git", "-C", str(repo), "worktree", "add", "--detach", "-q", str(wt), head],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            # git can create the admin folder before it fails: take the half-made one away
+            shutil.rmtree(wt, ignore_errors=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
+            raise RuntimeError(f"git worktree add failed: {p.stderr.strip()[-200:]}")
     return wt
 
 
 def _remove_worktree(repo: Path, wt: Path) -> None:
-    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)],
-                   capture_output=True, text=True)
+    with _WORKTREE_LOCK:
+        p = subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            # a refused remove must not leave the folder and its admin entry behind: delete the
+            # folder, then prune, so the entry has nothing left to point at
+            shutil.rmtree(wt, ignore_errors=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
 
 
 def run_job(job: dict, args, repo: Path, out_dir: Path, scratch: Path) -> dict:
@@ -115,7 +135,10 @@ def run_job(job: dict, args, repo: Path, out_dir: Path, scratch: Path) -> dict:
     try:
         cmd = [sys.executable, str(REVIEW), "--mode", "discover", "--lane", job["lane"],
                "--brief", str(Path(args.brief).resolve()), "--base", args.base,
-               "--head", args.head, "--repo", str(wt), "--out", str(out)]
+               "--head", args.head, "--repo", str(wt), "--out", str(out),
+               # main() ran the precheck once on the candidate; each detached lane worktree
+               # has no node_modules, and re-provisioning it per lane would cost minutes each.
+               "--skip-static-check", args.lane_static_skip]
         env = {**os.environ, **job["env"]}
         code, tail = _launch(cmd, env, wt, args.timeout, log)
     finally:
@@ -250,7 +273,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S,
                     help=f"hard time limit per lane, seconds (default {DEFAULT_TIMEOUT_S})")
     ap.add_argument("--lane", action="append", help="restrict to these lanes (repeatable)")
+    ap.add_argument("--static-check", action="append", default=[], metavar="CMD",
+                    help="lint/type-check command run once before any lane (repeatable); "
+                         "see independent_review.py --static-check")
+    ap.add_argument("--skip-static-check", metavar="REASON",
+                    help="run no lint/type-check first; the reason goes into every report")
     args = ap.parse_args(argv)
+    if args.skip_static_check is not None and (not args.skip_static_check.strip()
+                                               or args.static_check):
+        ap.error("--skip-static-check needs a non-empty reason and no --static-check")
 
     # The brief check runs ONCE, here, through independent_review's own function, before
     # any lane starts. 20/11/2026: a brief every lane refused launched four lanes, each
@@ -269,6 +300,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"--{flag} {getattr(args, flag)} does not name exactly one commit in {repo}")
             return 3
         setattr(args, flag, sha)
+
+    # UNI-3540: once, on the candidate, before any worktree or lane exists.
+    precheck, refusal = ir.run_static_precheck(repo, args.head, args.static_check,
+                                               args.skip_static_check)
+    if refusal:
+        print("REFUSING TO START: the receipt's own lint/type-check does not pass on this "
+              f"head, so no lane was launched.\n  {refusal}")
+        return 3
+    args.lane_static_skip = f"discovery_sweep checked once at {args.head}: " + (
+        ", ".join(precheck["commands"]) if "commands" in precheck
+        else precheck.get("skipped") or precheck.get("not_applicable", ""))
 
     jobs = plan_jobs(args.lane)
     if not jobs:
@@ -290,8 +332,9 @@ def main(argv: list[str] | None = None) -> int:
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             results = list(pool.map(lambda j: run_job(j, args, repo, out_dir, scratch), jobs))
     finally:
-        subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
+        # delete the folder first: prune only drops entries whose folder is already gone
         shutil.rmtree(scratch, ignore_errors=True)
+        subprocess.run(["git", "-C", str(repo), "worktree", "prune"], capture_output=True)
 
     merged = merge(results, args.base, args.head)
     findings_path = out_dir / FINDINGS_NAME

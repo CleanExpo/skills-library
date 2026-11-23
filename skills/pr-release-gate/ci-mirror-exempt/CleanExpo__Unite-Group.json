@@ -105,6 +105,41 @@
       "step": "Upload coverage summary",
       "reason": "Uploads apps/web/coverage/coverage-summary.json, which only the web job's Test with coverage step writes. That step is a declared environment gap (UNI-3292: local v8 coverage on macOS arm64 sits under GitHub's 80% threshold for the identical suite). The upload has no `if: always()`, so on GitHub it only runs after coverage produced the file. Locally the file is never written. GitHub's own upload on the pushed head remains the evidence. The same-job `pnpm run test` (no coverage) still runs.",
       "test_gap": true
+    },
+    {
+      "workflow": "db-migrations.yml",
+      "job": "pr-dry-run",
+      "step": "supabase/setup-cli@1dedf2c611547ede7232d26866dd3c56ab903bbb",
+      "reason": "UNI-2757 db-migrations.yml pr-dry-run: needs the supabase/setup-cli action and a throwaway local Supabase stack (supabase start), which cannot be started from the local gate here. The drift-script tests, the file lint and the workflow contract still run locally in the same job. KNOWN GAP: the local-stack replay and schema lint are checked on GitHub only.",
+      "test_gap": true
+    },
+    {
+      "workflow": "db-migrations.yml",
+      "job": "pr-dry-run",
+      "step": "Create a local Supabase config",
+      "reason": "UNI-2757 db-migrations.yml pr-dry-run: needs the supabase/setup-cli action and a throwaway local Supabase stack (supabase start), which cannot be started from the local gate here. The drift-script tests, the file lint and the workflow contract still run locally in the same job. KNOWN GAP: the local-stack replay and schema lint are checked on GitHub only.",
+      "test_gap": true
+    },
+    {
+      "workflow": "db-migrations.yml",
+      "job": "pr-dry-run",
+      "step": "Start a throwaway local stack (applies every migration in order)",
+      "reason": "UNI-2757 db-migrations.yml pr-dry-run: needs the supabase/setup-cli action and a throwaway local Supabase stack (supabase start), which cannot be started from the local gate here. The drift-script tests, the file lint and the workflow contract still run locally in the same job. KNOWN GAP: the local-stack replay and schema lint are checked on GitHub only.",
+      "test_gap": true
+    },
+    {
+      "workflow": "db-migrations.yml",
+      "job": "pr-dry-run",
+      "step": "Lint the schema on the local stack",
+      "reason": "UNI-2757 db-migrations.yml pr-dry-run: needs the supabase/setup-cli action and a throwaway local Supabase stack (supabase start), which cannot be started from the local gate here. The drift-script tests, the file lint and the workflow contract still run locally in the same job. KNOWN GAP: the local-stack replay and schema lint are checked on GitHub only.",
+      "test_gap": true
+    },
+    {
+      "workflow": "db-migrations.yml",
+      "job": "pr-dry-run",
+      "step": "Drift check against the local stack",
+      "reason": "UNI-2757 db-migrations.yml pr-dry-run: needs the supabase/setup-cli action and a throwaway local Supabase stack (supabase start), which cannot be started from the local gate here. The drift-script tests, the file lint and the workflow contract still run locally in the same job. KNOWN GAP: the local-stack replay and schema lint are checked on GitHub only.",
+      "test_gap": true
     }
   ]
 }

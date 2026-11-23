@@ -49,6 +49,21 @@ def gate_cmd(gate):
             "while not os.path.exists(sys.argv[1]) and time.time()-t<60: time.sleep(0.05)", gate]
 
 
+HOLD_SRC = ("import os,sys,time\ns=time.time(); open(sys.argv[2],'w').close()\n"
+            "while not os.path.exists(sys.argv[1]) and time.time()-s<60: time.sleep(0.05)\n"
+            "if len(sys.argv) > 3: open(sys.argv[3],'a').write('%s %r %r\\n' % (sys.argv[4], s, time.time()))")
+
+
+def bare_holder(lock, gate, flags=("-k",), log=None, name="BARE"):
+    """A real /usr/bin/lockf holding `lock` until `gate` exists. Returns once it holds:
+    the held command itself writes a ready file, so no sleep stands in for "it has started"."""
+    ready = gate + ".ready"
+    extra = [log, name] if log else []
+    p = spawn([LOCKF] + list(flags) + [lock, PY, "-c", HOLD_SRC, gate, ready] + extra)
+    wait_for(lambda: os.path.exists(ready), "bare lockf holder to start")
+    return p
+
+
 def record_cmd(log, name, hold=0.0):
     """A command that appends `name start end` to log, holding for `hold` seconds."""
     return [PY, "-c",
@@ -122,15 +137,14 @@ def _bare_lockf_excludes_ticket_holder(tmp, flags):
     tag = "k" if flags else "nok"
     lock = os.path.join(tmp, "interop-%s.lock" % tag)
     log = os.path.join(tmp, "interop-%s.log" % tag)
-    bare = spawn([LOCKF] + flags + [lock] + record_cmd(log, "BARE", 3.0))
-    wait_for(lambda: os.path.exists(lock), "bare lockf to create the lock file")
-    time.sleep(0.2)  # lockf creates and locks the file in one open(O_EXLOCK)
+    gate = os.path.join(tmp, "interop-%s-gate" % tag)
+    bare = bare_holder(lock, gate, flags, log=log)
     ticket = hl_run(lock, record_cmd(log, "TICKET"))
-    # The ticket process must be live (queued, or already run) while bare still holds,
-    # or a slow interpreter start would make this pass without testing anything.
+    # Release only once the ticket process is live (queued, or wrongly already run).
     wait_for(lambda: waiters(lock) or "TICKET" in [r[0] for r in read_log(log)],
              "ticket process to reach the queue")
-    assert bare.poll() is None, "bare lockf finished before the ticket holder arrived; rerun"
+    time.sleep(0.5)  # a ticket holder that ignores the real lock runs inside this window
+    open(gate, "w").close()
     assert bare.wait(timeout=30) == 0
     assert ticket.wait(timeout=30) == 0, ticket.stderr.read()
     rows = dict((r[0], r[1:]) for r in read_log(log))
@@ -162,13 +176,15 @@ def test_a_ticket_holder_excludes_bare_lockf(tmp):
 def test_a_lock_wait_that_expires_never_runs_the_command(tmp):
     lock = os.path.join(tmp, "expire.lock")
     log = os.path.join(tmp, "expire.log")
-    bare = spawn([LOCKF, "-k", lock, "sleep", "3"])
-    wait_for(lambda: os.path.exists(lock), "bare holder")
-    time.sleep(0.2)
+    gate = os.path.join(tmp, "expire-gate")
+    bare = bare_holder(lock, gate)
     p = hl_run(lock, record_cmd(log, "RAN"), wait=0.5)
-    rc = p.wait(timeout=30)
-    err = p.stderr.read()
-    bare.wait(timeout=30)
+    try:
+        rc = p.wait(timeout=30)
+        err = p.stderr.read()
+    finally:
+        open(gate, "w").close()  # released only after the waiter has given up
+        bare.wait(timeout=30)
     assert rc == heavy_lock.EXIT_LOCK_WAIT and "did not run: lock wait" in err, (rc, err)
     assert read_log(log) == []
     assert heavy_lock.status(lock)["waiters"] == []
@@ -177,14 +193,16 @@ def test_a_lock_wait_that_expires_never_runs_the_command(tmp):
 def test_the_run_timeout_starts_after_the_lock_is_acquired(tmp):
     lock = os.path.join(tmp, "timer.lock")
     log = os.path.join(tmp, "timer.log")
-    bare = spawn([LOCKF, "-k", lock, "sleep", "2"])
-    wait_for(lambda: os.path.exists(lock), "bare holder")
-    time.sleep(0.2)
-    p = spawn([PY, HL, "run", "--lock", lock, "--timeout", "1.5", "--"]
-                         + record_cmd(log, "RAN", 0.5), stderr=subprocess.PIPE, text=True)
+    gate = os.path.join(tmp, "timer-gate")
+    bare = bare_holder(lock, gate)
+    p = spawn([PY, HL, "run", "--lock", lock, "--timeout", "5", "--"]
+              + record_cmd(log, "RAN", 0.1), stderr=subprocess.PIPE, text=True)
+    wait_for(lambda: len(waiters(lock)) == 1, "the timed job to queue")
+    time.sleep(6)  # queued longer than its whole time limit
+    open(gate, "w").close()
     rc = p.wait(timeout=30)
     bare.wait(timeout=30)
-    assert rc == 0, "a 0.5 s job with a 1.5 s limit failed after a 2 s queue wait: %s %s" % (
+    assert rc == 0, "a 0.1 s job with a 5 s limit failed after a 6 s queue wait: %s %s" % (
         rc, p.stderr.read())
 
 

@@ -272,13 +272,18 @@ def acquire(lock_path, wait_s=None, label="", on_position=None, poll_s=POLL_S):
                     fd = _try_real_lock(lock_path)
                     if fd is not None:
                         waited = round(time.monotonic() - started, 1)
-                        rec = {"pid": os.getpid(), "host": socket.gethostname(), "label": label,
-                               "seq": seq, "acquired_utc": _utc(), "waited_s": waited}
-                        tmp = os.path.join(qdir, "holder.json.tmp")
-                        with open(tmp, "w") as fh:
-                            fh.write(json.dumps(rec))
-                        os.replace(tmp, os.path.join(qdir, "holder.json"))
-                        os.unlink(path)
+                        try:
+                            rec = {"pid": os.getpid(), "host": socket.gethostname(),
+                                   "label": label, "seq": seq, "acquired_utc": _utc(),
+                                   "waited_s": waited}
+                            tmp = os.path.join(qdir, "holder.json.tmp")
+                            with open(tmp, "w") as fh:
+                                fh.write(json.dumps(rec))
+                            os.replace(tmp, os.path.join(qdir, "holder.json"))
+                            os.unlink(path)
+                        except BaseException:
+                            os.close(fd)  # never leak a held lock past a failed acquire
+                            raise
                         got = Held(fd, lock_path, waited, entry_position)
                         return got
             if on_position and (pos, len(names)) != last:

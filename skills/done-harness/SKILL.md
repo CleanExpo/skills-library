@@ -63,7 +63,10 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   `-t N`), the criterion is `UNPROVEN` with "did not run: lock wait" and `verify` is
   `BLOCKED`, never FAIL and never PASS: rerun it later. Do not wrap the lockf in your own
   `timeout`, and do not use `heavy_lock.py run` inside a recipe (its wait would count
-  against the timer again). Outside donectl, scripts call
+  against the timer again). An outer `timeout` around `donectl verify` itself recreates the
+  defect one level up: give it more than the lock wait cap, or lower the cap. Killing
+  `donectl` mid-recipe releases the lock while the recipe's process group may still run
+  (a named limit). Outside donectl, scripts call
   `python3 heavy_lock.py run --lock <file> [--wait S] [--timeout S] -- <cmd>`, and
   `python3 heavy_lock.py status --lock <file>` shows the holder and each waiter's position.
 - **Progress notes:** `python3 "$D" note "<what happened>"` appends to `notes.jsonl`

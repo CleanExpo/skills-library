@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 
@@ -19,6 +20,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import donectl  # noqa: E402
 from test_donectl_verify import crit, locked, make_repo  # noqa: E402
+import heavy_lock  # noqa: E402
+from test_heavy_lock import SPAWNED, bare_holder  # noqa: E402
 
 LOCKF = "/usr/bin/lockf"
 
@@ -29,29 +32,46 @@ def lock_file(tmp):
     return os.path.join(d, "ra-heavy.lock")
 
 
-def hold(lock, seconds):
-    p = subprocess.Popen([LOCKF, "-k", lock, "sleep", str(seconds)])
-    end = time.monotonic() + 10
-    while not os.path.exists(lock) and time.monotonic() < end:
-        time.sleep(0.05)
-    time.sleep(0.2)
-    return p
+def hold(lock, tmp):
+    """A real /usr/bin/lockf holding `lock` until release() is called. Returns once it holds."""
+    gate = os.path.join(tmp, "release.gate")
+    p = bare_holder(lock, gate)
+
+    def release():
+        open(gate, "w").close()
+        p.wait(timeout=30)
+    return release
+
+
+def release_after_queued(lock, release, seconds):
+    """In the background: once a waiter is in the queue, keep holding `seconds` more, then release."""
+    def run():
+        end = time.monotonic() + 60
+        while not heavy_lock.status(lock)["waiters"] and time.monotonic() < end:
+            time.sleep(0.05)
+        time.sleep(seconds)
+        release()
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    return th
 
 
 def test_a_lock_held_past_the_time_limit_is_not_a_code_failure(tmp):
     lock = lock_file(tmp)
     flag = os.path.join(os.environ["HOME"], "ran.flag")
     locked([crit("C1", "/usr/bin/lockf -k '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=2)])
-    holder = hold(lock, 4)  # held twice as long as the criterion may run
+    release = hold(lock, tmp)
+    th = release_after_queued(lock, release, 3)  # queued 3 s; the criterion may run 2 s
     try:
         out, rc = donectl.verify()
     finally:
-        holder.wait(timeout=30)
+        th.join(timeout=70)
+        release()
     m = out["matrix"][0]
     assert not (m.get("exit_code") == 124 and m["evidence"] == "FAILED"), (
         "queue time was counted against the check: %s" % m)
     assert m["evidence"] == "PROVEN" and rc == 0 and out["verification_status"] == "PASS", out
-    assert m["lock_wait_s"] >= 2.5 and m["duration_s"] < 2, m
+    assert m["lock_wait_s"] >= 3 and m["duration_s"] < 2, m
     assert m["recipe"].startswith("/usr/bin/lockf"), "the report must keep the recipe as locked"
     assert os.path.exists(flag)
 
@@ -60,14 +80,14 @@ def test_a_wait_past_the_cap_reports_did_not_run_never_failed_or_passed(tmp):
     lock = lock_file(tmp)
     flag = os.path.join(os.environ["HOME"], "ran.flag")
     locked([crit("C1", "/usr/bin/lockf '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=30)])
-    holder = hold(lock, 5)
+    release = hold(lock, tmp)  # held until both verifies have returned
     os.environ[donectl.LOCK_WAIT_ENV] = "1"
     try:
         out, rc = donectl.verify()
         part, prc = donectl.verify(only=["C1"])
     finally:
         os.environ.pop(donectl.LOCK_WAIT_ENV, None)
-        holder.wait(timeout=30)
+        release()
     m = out["matrix"][0]
     assert m["evidence"] == "UNPROVEN" and m["result"] == "DID_NOT_RUN_LOCK_WAIT", m
     assert "did not run: lock wait" in m["reason"] and "exit_code" not in m, m
@@ -91,7 +111,11 @@ def test_the_lock_is_released_after_the_recipe(tmp):
     lock = lock_file(tmp)
     locked([crit("C1", "/usr/bin/lockf -k '%s' /bin/sleep 5" % lock, timeout=1),
             crit("C2", "/usr/bin/lockf -k '%s' true" % lock)])
-    out, _ = donectl.verify()
+    os.environ[donectl.LOCK_WAIT_ENV] = "20"  # a leaked lock fails in 20 s, not 4 h
+    try:
+        out, _ = donectl.verify()
+    finally:
+        os.environ.pop(donectl.LOCK_WAIT_ENV, None)
     assert [m["evidence"] for m in out["matrix"]] == ["FAILED", "PROVEN"], out["matrix"]
     rc = subprocess.run([LOCKF, "-k", "-t", "0", lock, "true"]).returncode
     assert rc == 0, "the lock was still held after verify returned"
@@ -133,6 +157,11 @@ def main():
             print("FAIL " + name)
             traceback.print_exc()
         finally:
+            for p in SPAWNED:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait()
+            del SPAWNED[:]
             os.chdir(start_cwd)
             if home is not None:
                 os.environ["HOME"] = home

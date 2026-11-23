@@ -7,7 +7,7 @@ issue review evidence or merge. `pr-create` and create/ready hooks perform this 
 required. Publication success alone does not satisfy the merge conditions below.
 
 The default lane stops for human merge. The sole founder-ratified exception is
-`UG-AUTONOMY-001` (24/07/2026) for **CleanExpo/Unite-Group, CARSI and RestoreAssist**. In those
+`UG-AUTONOMY-001` (24/07/2026) for **CleanExpo/Unite-Group and RestoreAssist**. In those
 repositories only, an automatic merge controller may merge the exact reviewed PR head without
 another routine founder confirmation when all of these bind to the same immutable final SHA:
 
@@ -43,6 +43,18 @@ Failed checks and reviewer findings return to repair; they are not founder-appro
 New/increased cost, constitutional amendments, missing credentials/privileges, unresolved
 authority conflicts, or irreversible actions without tested rollback still stop for Phill.
 A candidate changing constitutional or release-authority controls cannot use the exception to
-authorise itself. Outside the three named repositories, human merge remains mandatory.
-`UG-AUTONOMY-001` changes only the final merge actor for its three named repositories; it does
+authorise itself. Outside the two named repositories, human merge remains mandatory.
+`UG-AUTONOMY-001` changes only the final merge actor for its two named repositories; it does
 not waive any gate.
+
+**CARSI is founder-merge only (Phill, 23/11/2026, by pop-up).** CARSI was removed from
+`UG-AUTONOMY-001` after a claude.ai/code cloud session readied and merged CARSI #1286 and #1287
+under the CleanExpo login within about a minute of green CI. Agents never mark a CleanExpo/CARSI
+PR ready and never merge one; `gh pr ready --undo` (back to draft) stays allowed. The hook
+refuses both ahead of the human override, the WSL hand-off and every receipt, so no lane lifts
+it. The repository list has one owner, `FOUNDER_ONLY_MERGE_REPOS` in `pr_release_gate.py`, read
+only through `founder_merge_reason()`; tests: `tests/test_founder_merge_only.py`.
+
+Named limit: this is a local PreToolUse hook. A claude.ai/code cloud session does not load this
+repository's hooks (CARSI's own `.claude/settings.json` registers only a SessionStart hook), so
+there the rule is text only, and only a GitHub-side control binds a cloud session.

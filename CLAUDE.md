@@ -65,7 +65,9 @@ Push only with the required receipt. Before opening/readying a PR, GitHub itself
 
 Default: human merge only. Project policy may strengthen these gates. Mesh runner exemption applies only to its own new/fast-forward refs/heads/mesh/* push touching no other branch, never PR creation/ready/merge or another agent's push. A committed regular .pr-release-gate-exempt tree entry is the only repository exemption recognized by the gate; never manufacture an exemption for this task.
 
-UG-AUTONOMY-001 is limited to CleanExpo/Unite-Group, CARSI and RestoreAssist: automatic merge requires exact final HEAD; all required checks; every rejection repaired and independently re-reviewed; Claude builder and standalone Codex reviewer; unanimous eligible hash-bound Board approval; constitutional verifier; approved infrastructure; tested rollback; and post-action verification. Head drift, missing/stale/failed/skipped evidence, incomplete vote, unresolved rejection, cost ambiguity, absent rollback or constitutional conflict fails closed. New/increased direct cost, constitutional amendment, founder-only credentials/privileges, unresolved authority conflicts, or irreversible work without tested rollback remain founder-gated. No other project inherits this exception.
+UG-AUTONOMY-001 is limited to CleanExpo/Unite-Group and RestoreAssist: automatic merge requires exact final HEAD; all required checks; every rejection repaired and independently re-reviewed; Claude builder and standalone Codex reviewer; unanimous eligible hash-bound Board approval; constitutional verifier; approved infrastructure; tested rollback; and post-action verification. Head drift, missing/stale/failed/skipped evidence, incomplete vote, unresolved rejection, cost ambiguity, absent rollback or constitutional conflict fails closed. New/increased direct cost, constitutional amendment, founder-only credentials/privileges, unresolved authority conflicts, or irreversible work without tested rollback remain founder-gated. No other project inherits this exception.
+
+CARSI: only Phill readies or merges its PRs (ruled 23/11/2026).
 
 ## Context, skills and continuity
 

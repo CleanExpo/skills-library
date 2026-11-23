@@ -158,6 +158,16 @@ RELEASE_ACTIONS = {"create", "ready", "merge"}
 # allowed: the receipted head must be the PR head, and `resign-after-update` decides whether
 # the receipt may follow the merge commit (12/11/2026, RestoreAssist#2543 stranded BEHIND).
 UPDATE_ACTIONS = {"update-branch"}
+# --- founder-only merge (Phill, 23/11/2026, by pop-up) -------------------------------------
+# The ONE list of repositories whose PRs only Phill marks ready or merges. Lower-case
+# owner/repo. Every reader calls founder_merge_reason(); nothing else names these repositories.
+# A claude.ai/code cloud session readied and merged CARSI #1286 and #1287 within a minute of
+# green CI, relying on CARSI being named in UG-AUTONOMY-001. No receipt, override or lane
+# lifts this rule; `gh pr ready --undo` (back to draft) stays allowed.
+FOUNDER_ONLY_MERGE_REPOS = frozenset({"cleanexpo/carsi"})
+FOUNDER_MERGE_MESSAGE = (
+    "CARSI merges are Phill's only (ruled 23/11/2026): agents never mark a CleanExpo/CARSI PR "
+    "ready and never merge one; leave it as a draft for Phill. `gh pr ready --undo` stays allowed")
 # --- branch-deletion exemption -------------------------------------------------------------
 # Refs a delete must never be waved through for, even with an explicit `--delete`. Deleting a
 # trunk is not cleanup, and `HEAD` resolves to whatever is checked out.
@@ -1027,6 +1037,68 @@ def gh_command_word(tokens: list[str]) -> str | None:
         flag = tokens[index].split("=", 1)[0]
         index += 2 if flag in value_flags and "=" not in tokens[index] else 1
     return tokens[index] if index < len(tokens) else None
+
+
+# owner/repo inside any word: a PR URL, an ssh or https remote, `--repo=`, `GH_REPO=`. The
+# look-behind stops `old-x/y` or `a.b/c` from yielding a shorter name than the word holds.
+_OWNER_REPO = re.compile(r"(?<![a-z0-9._-])([a-z0-9][a-z0-9-]*)/([a-z0-9._-]+)")
+
+
+def _names_founder_repo(text: str) -> bool:
+    for owner, name in _OWNER_REPO.findall(text.lower()):
+        name = name[:-4] if name.endswith(".git") else name
+        if f"{owner}/{name.rstrip('.')}" in FOUNDER_ONLY_MERGE_REPOS:
+            return True
+    return False
+
+
+def _founder_gated_segment(tokens: list[str]) -> bool:
+    """True for a `gh pr merge`, or a `gh pr ready` whose last --undo flag is not a plain on."""
+    tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
+    action = gh_pr_action(tokens)
+    if action == "merge":
+        return True
+    undo = [t for t in tokens if t == "--undo" or t.startswith("--undo=")]
+    return action == "ready" and not (undo and undo[-1] in ("--undo", "--undo=true"))
+
+
+def _remote_urls(cwd: str | None) -> list[str]:
+    """Every remote URL of the repository at `cwd`, raw and as git rewrites it. gh may resolve
+    the PR's repository from any remote (upstream before origin), so every one is read."""
+    where = ["-C", cwd] if cwd else []
+    urls: list[str] = []
+    for args in (["config", "--get-regexp", r"^remote\..*\.url$"], ["remote", "-v"]):
+        proc = subprocess.run(["git", *where, *args], text=True, capture_output=True, check=False)
+        if proc.returncode == 128 and "not a git repository" in proc.stderr:
+            return urls  # gh then has no repository but one the command itself names
+        if proc.returncode not in (0, 1):  # 1: config found no remote
+            raise ValueError(proc.stderr.strip()[:200] or f"git exit {proc.returncode}")
+        urls += proc.stdout.split()
+    return urls
+
+
+def founder_merge_reason(command: str, cwd: str | None) -> str | None:
+    """Why this command must be refused under the founder-only merge rule, or None.
+
+    Decided before any receipt, override or lane is read, so nothing can lift it. The
+    repository is read from every place gh takes it: a word of the command (PR URL, -R,
+    --repo, GH_REPO=), the GH_REPO variable, and every remote of the working directory.
+    """
+    try:
+        gated = [tokens for text in (command, normalised_command(command))
+                 for tokens in shell_segments(text) if _founder_gated_segment(tokens)]
+    except Exception:  # noqa: BLE001 - unparseable: fail closed only if it could be a PR action
+        return FOUNDER_MERGE_MESSAGE if GH_PR_ANY.search(command) else None
+    if not gated:
+        return None
+    words = [t[2:] if t.startswith("-R") and len(t) > 2 else t for tokens in gated for t in tokens]
+    if any(_names_founder_repo(w) for w in [*words, os.environ.get("GH_REPO", "")]):
+        return FOUNDER_MERGE_MESSAGE
+    try:
+        remotes = _remote_urls(cwd)
+    except (OSError, ValueError) as exc:
+        return f"{FOUNDER_MERGE_MESSAGE} (could not read this repository's remotes: {exc})"
+    return FOUNDER_MERGE_MESSAGE if any(_names_founder_repo(u) for u in remotes) else None
 
 
 # PR_WORD lets `pr-checks.yml` through as a file name. In the command-word position the same
@@ -2964,12 +3036,18 @@ def _hook() -> int:
     if not command.strip():
         sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
         return 2
+    hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
+    # Founder-only merge (23/11/2026) first: ahead of the human override, the WSL hand-off and
+    # every receipt, so no exception path reaches a CARSI ready or merge.
+    reason = founder_merge_reason(command, str(hook_cwd) if hook_cwd else None)
+    if reason:
+        sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
+        return 2
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
         invokes(command, "git") or invokes(command, "gh")
     ):
         log_human_override(command)
         return 0
-    hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
     # A command run through wsl.exe executes inside WSL: its repository, git aliases and

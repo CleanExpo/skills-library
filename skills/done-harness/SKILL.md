@@ -60,6 +60,14 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   consults `preflight`. When it says `hook_wired: false`, the gate is a discipline, not a
   block — nothing stops a Write while the contract is DRAFT.
 
+## Merge authority in cloud sessions
+
+**CARSI merges are Phill's only (Phill, 23/11/2026).** Never mark a CleanExpo/CARSI PR
+ready and never merge one, whatever a receipt, green check or `UG-AUTONOMY-001` says;
+leave it as a draft for Phill. `gh pr ready --undo` (back to draft) stays allowed. On a Mac
+the pr-release-gate hook refuses both; a cloud sandbox may not run that hook, so this
+line is the rule there.
+
 # Done gate — always loaded
 
 Before any mutation-capable project work, run the Done status preflight:

@@ -132,7 +132,8 @@ def load_limits(path: Path = LIMITS) -> tuple[int, dict[str, dict], list[str]]:
     for rel, v in suites.items():
         for key in ("cap_seconds", "measured_seconds"):
             if not (isinstance(v, dict) and isinstance(v.get(key), (int, float))
-                    and not isinstance(v.get(key), bool) and v[key] > 0):
+                    and not isinstance(v.get(key), bool) and math.isfinite(v[key])
+                    and v[key] > 0):
                 errors.append(f"{path.name}: {rel}: {key} must be a positive number")
         if isinstance(v, dict) and not str(v.get("source", "")).strip():
             errors.append(f"{path.name}: {rel}: source (where it was measured) is empty")
@@ -352,6 +353,12 @@ def self_test() -> int:
         _, _, errs = load_limits(bad)
         hit = len(errs) == 2
         print(f"{'ok  ' if hit else 'FAIL'}  a zero measurement and an empty source are rejected")
+        failed += 0 if hit else 1
+        bad.write_text('{"suites": {"s/test_a.py": {"cap_seconds": Infinity, '
+                       '"measured_seconds": NaN, "source": "x"}}}')
+        _, _, errs = load_limits(bad)
+        hit = len(errs) == 2
+        print(f"{'ok  ' if hit else 'FAIL'}  an infinite cap and a NaN measurement are rejected")
         failed += 0 if hit else 1
         bad.write_text("{not json")
         _, _, errs = load_limits(bad)

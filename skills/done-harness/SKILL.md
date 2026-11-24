@@ -55,9 +55,12 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   rejects `$()` around git (UNI-3329).
 - **Shared heavy locks (UNI-3542, 24/11/2026).** For a check that must queue on a shared
   lock (`ra-heavy.lock`, `carsi-heavy.lock`), write the recipe as
-  `/usr/bin/lockf '<lock file>' <cmd>`, exactly that absolute path, a literal absolute
-  lock path, and optional `-k`, `-s`, `-t N` only (any other form, `-w` included, runs as
-  written with the old timer). `verify` takes that lock through
+  `/usr/bin/lockf [-k] [-s] [-t N] '<lock file>' /absolute/command arg ...`: one simple
+  command naming an absolute program, plain or quoted words with no `$`, glob, operator,
+  redirection or newline. Only that shape is taken over, because only for it is the result
+  provably the same as bare lockf's (two review rounds found shapes where it was not; the
+  parity test runs every shape both ways). Any other form, `-w` included, runs as written
+  with the old timer: put `&&` chains inside a script and lock the script. `verify` takes that lock through
   `scripts/heavy_lock.py` (first come, first served; crashed waiters removed) and starts
   the criterion timer only once the lock is held, so queue time never reads as
   `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h, or

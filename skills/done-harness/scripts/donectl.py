@@ -1462,15 +1462,31 @@ REPORT_TAIL = 4000  # 400 lost the one line that named a surviving mutant (02/10
 # the wait cap the criterion did not run: UNPROVEN, never FAILED and never PROVEN.
 LOCK_WAIT_ENV = "DONECTL_LOCK_WAIT_S"
 DEFAULT_LOCK_WAIT = 14400  # 4 h: the worst queue seen was 9 h, under bare unordered lockf
-# An ALLOW-LIST of the flags heavy_lock reproduces exactly: -k (keep the file; heavy_lock
-# never removes it), -s (silent) and -t N (wait cap). Anything else runs exactly as
-# written, as before: -n, and -w, whose writable open can fail where heavy_lock's read-only
-# open succeeds (review P1 at daa99f8f: `lockf -w` on a 0444 file exits 73, the takeover
-# read PROVEN), a $-expansion, a relative path. Where heavy_lock cannot open the lock file
-# at all, it raises, and the recipe runs as written so lockf gives its own verdict.
+# THE TAKEOVER IS ONLY FOR RECIPES WHOSE RESULT IS, BY CONSTRUCTION, THE SAME. Two review
+# rounds found the same kind: a recipe shape where taking the lock in donectl gave a
+# different exit status from bare lockf, so a failing recipe read PROVEN (P1 at daa99f8f,
+# `lockf -w` on a read-only file; P1 at e8b1bd92, `lockf F cmd && test -e F`, where lockf
+# without -k had already unlinked F). Patching shapes one at a time is the deny-list that
+# keeps losing, so the takeover is an ALLOW-LIST of exactly one shape:
+#
+#     /usr/bin/lockf [-k] [-s] [-t N] <literal absolute path> </absolute/command> word ...
+#
+# one simple command and nothing else: words made only of plain characters or
+# single/double quotes with no expansion, separated by spaces or tabs. No operator,
+# redirection, newline, comment, expansion, glob, assignment or builtin can appear, so
+# nothing runs after lockf would have exited and the shell execs the same absolute
+# program with the same arguments lockf would. Bare lockf's status IS that program's
+# status, and so is the takeover's. -w and -n are out (their open can fail where
+# heavy_lock's succeeds). Where heavy_lock cannot open the lock file as lockf would, it
+# raises and the recipe runs as written. -t N expiring is UNPROVEN here, 75 FAILED bare:
+# deliberately never a pass. Every other recipe runs exactly as written, as before.
+_LOCKF_WORD = r"""(?:'[^']*'|"[^"$`\\]*"|[A-Za-z0-9_./+@%,=:-]+)"""
+_LOCKF_PATH = r"""(?:'(/[^']*)'|"(/[^"$`\\]*)"|(/[A-Za-z0-9_./+@%,=:-]+))"""
 _LOCKF_PREFIX = re.compile(
-    r"""\A\s*/usr/bin/lockf((?:\s+-[ks]+|\s+-t\s*\d+)*)\s+"""
-    r"""(?:'(/[^']*)'|"(/[^"$`\\]*)"|(/[A-Za-z0-9_./+@%,=:-]+))\s+(?=\S)""")
+    r"""\A[ \t]*/usr/bin/lockf((?:[ \t]+-[ks]+|[ \t]+-t[ \t]*\d+)*)[ \t]+"""
+    + _LOCKF_PATH + r"""[ \t]+"""
+    r"""(?=(?:'/[^']*'|"/[^"$`\\=]*"|/[A-Za-z0-9_./+@%,:-]+)(?:[ \t]|\Z))"""
+    r"""(?=(?:""" + _LOCKF_WORD + r"""(?:[ \t]+|\Z))+\Z)""")
 
 
 def _load_heavy_lock():
@@ -1488,9 +1504,8 @@ def _load_heavy_lock():
 def _recipe_lock(recipe):
     """(lock path, wait cap or None, the recipe after the lockf prefix), or None.
 
-    The remainder is the raw tail of the recipe string, never a re-quoted join, so the
-    shell sees exactly what it saw before. Anything after the lockf command (`&& x`)
-    now also runs under the lock: more exclusion, never less."""
+    The remainder is the raw tail of the recipe string, never a re-quoted join, and by
+    the shape _LOCKF_PREFIX admits it is one simple command naming an absolute program."""
     m = _LOCKF_PREFIX.match(recipe or "")
     if not m:
         return None

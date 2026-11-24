@@ -53,6 +53,27 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   `pr_release_gate.py issue` re-runs `verify`. Give the scope criterion a negative control
   (an older base must exit 1). Do not reach for `$(git merge-base ...)`: the release hook
   rejects `$()` around git (UNI-3329).
+- **Shared heavy locks (UNI-3542, 24/11/2026).** A check that must queue on a shared lock
+  (`ra-heavy.lock`, `carsi-heavy.lock`) names it in the criterion, not in the recipe:
+  `{"id": "C2", "text": "...", "recipe": "npm run type-check", "timeout": 1800,
+  "lock": "/Volumes/Mini Mini 2T Storage/hot/tmp/ra-heavy.lock"}` (or
+  `criteria put ... --lock <path>`). The path must be absolute and normal (no `..`, `.`,
+  `//` or trailing slash); `lock` refuses anything else. `verify` takes that lock through
+  `scripts/heavy_lock.py` (first come, first served; crashed waiters removed; still
+  exclusive with bare `/usr/bin/lockf` callers of the same file), starts the criterion
+  timer only once it is held, then runs the recipe exactly as written. Queue time never
+  reads as `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h),
+  or cannot be taken at all, the criterion is `UNPROVEN` ("did not run: lock wait" or
+  "lock error") and `verify` is `BLOCKED`, never FAIL and never PASS: rerun it later.
+  Do not also put `lockf` or `heavy_lock.py run` on the same file inside the recipe: the
+  recipe would wait on the lock verify already holds. A recipe written the old way,
+  `/usr/bin/lockf <file> cmd`, still runs exactly as written with the old timer; revise
+  such contracts to the `lock` field. An outer `timeout` around `donectl verify` recreates
+  the defect one level up: give it more than the lock wait cap, or lower the cap. Killing
+  `donectl` mid-recipe releases the lock while the recipe's process group may still run
+  (a named limit). Outside donectl, scripts call
+  `python3 heavy_lock.py run --lock <file> [--wait S] [--timeout S] -- <cmd>`, and
+  `python3 heavy_lock.py status --lock <file>` shows the holder and each waiter's position.
 - **Progress notes:** `python3 "$D" note "<what happened>"` appends to `notes.jsonl`
   with the clock time and HEAD stamped for you. Never type a timestamp by hand. A note
   proves nothing and changes no state.

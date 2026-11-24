@@ -24,7 +24,7 @@ Subcommands:
                 earlier item and its evidence stay on disk under work/<id>. When
                 status reads CONFLICTED (several unsuperseded contracts for this
                 identity), revise supersedes all of them with one new draft.
-  criteria put --id ID --text TEXT --recipe CMD [--timeout S] [--replace]
+  criteria put --id ID --text TEXT --recipe CMD [--timeout S] [--lock PATH] [--replace]
                 append one criterion to the DRAFT contract (RA-8141). Not `add`:
                 "add " contains the gate's "dd " denylist entry, so the mutation
                 gate would refuse it.
@@ -39,7 +39,9 @@ Subcommands:
   verify        run each criterion recipe and bind exit codes to the exact HEAD
   verify ID...  run only those criteria to diagnose; PARTIAL, never a PASS
                 (full output of every recipe: ~/.cache/donectl/<work>/<head>/<id>.log;
-                 a criterion may set "timeout": seconds, 1-7200, default 900)
+                 a criterion may set "timeout": seconds, 1-7200, default 900, and
+                 "lock": an absolute path to a shared lock taken first-come-first-served
+                 before the recipe runs; the timeout starts once it is held)
   resume        re-observe real state and replay the last recorded proof
   explain       plain-language account of the current contract
   doctor        harness self-test and enforcement status
@@ -1451,6 +1453,46 @@ DEFAULT_CRITERION_TIMEOUT = 900
 MAX_CRITERION_TIMEOUT = 7200
 REPORT_TAIL = 4000  # 400 lost the one line that named a surviving mutant (02/10/2026)
 
+# THE CRITERION TIMER STARTS WHEN THE HEAVY LOCK IS HELD, NOT WHEN THE QUEUE IS JOINED.
+# UNI-3542, seen three times on 23/11/2026 (RA-8109 C4, RA-8608 C1 and C2): recipes were
+# written `/usr/bin/lockf <ra-heavy.lock> /usr/bin/timeout N cmd`, so the criterion's own
+# time limit wrapped lockf and the time spent queued behind 10-19 other jobs counted
+# against the check. It hit its limit before it started and read FAILED, exit 124, on
+# correct code.
+#
+# A criterion now says which shared lock it needs: `"lock": "<absolute path>"`. verify
+# takes that lock through heavy_lock.py (the one shared first-come-first-served queue;
+# call it, never copy it), starts the criterion timer only once it is held, and then runs
+# the recipe EXACTLY as written. No recipe is ever parsed or rewritten. (A first design
+# recognised a `/usr/bin/lockf` prefix inside the recipe and ran the rest itself; three
+# review rounds each found a recipe shape where that gave a different result from bare
+# lockf, so a failing recipe read PROVEN. Founder ruling 24/11/2026: an explicit field.)
+# If the lock is not held within the wait cap, or cannot be taken at all, the recipe did
+# not run: UNPROVEN, never FAILED and never PROVEN. A criterion with no lock field runs as
+# it always has.
+LOCK_WAIT_ENV = "DONECTL_LOCK_WAIT_S"
+DEFAULT_LOCK_WAIT = 14400  # 4 h: the worst queue seen was 9 h, under bare unordered lockf
+
+
+def _load_heavy_lock():
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "heavy_lock.py")
+        spec = importlib.util.spec_from_file_location("heavy_lock", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod if mod.available() else None
+    except Exception:  # noqa: BLE001 - no helper: recipes run as written, the old behaviour
+        return None
+
+
+def _lock_wait_cap():
+    try:
+        v = int(os.environ.get(LOCK_WAIT_ENV, DEFAULT_LOCK_WAIT))
+        return v if v >= 0 else DEFAULT_LOCK_WAIT
+    except ValueError:
+        return DEFAULT_LOCK_WAIT
+
 
 def _guid_bytes(d1: int, d2: int, d3: int, tail: bytes) -> bytes:
     """A Windows GUID's IN-MEMORY layout: three little-endian integers, then 8 bytes.
@@ -1988,6 +2030,23 @@ def _c_text(c):
     return (c.get("statement") or c.get("text") or "").strip()
 
 
+_NO_LOCK = object()
+
+
+def _c_lock(c):
+    """The criterion's shared lock path; None = no lock asked for; _NO_LOCK = invalid.
+
+    An absolute, already-normal path (no `..`, `.`, `//` or trailing slash), so the file
+    verify locks is the file every other caller of that path locks."""
+    if "lock" not in c:
+        return None
+    v = c.get("lock")
+    if (not isinstance(v, str) or not v or not os.path.isabs(v) or "\0" in v
+            or v != os.path.normpath(v) or v.startswith("//")):
+        return _NO_LOCK
+    return v
+
+
 def _c_timeout(c):
     """Seconds a recipe may run: the contract's own `timeout`, else the default. None = invalid."""
     t = c.get("timeout", DEFAULT_CRITERION_TIMEOUT)
@@ -2151,6 +2210,10 @@ def _lock(cwd=None):
     if bad:
         return {"error": "a criterion timeout must be a whole number of seconds, 1-%d"
                          % MAX_CRITERION_TIMEOUT, "work_id": work_id, "criteria_bad_timeout": bad}, 2
+    bad = [c.get("id") or "<no id>" for c in criteria if _c_lock(c) is _NO_LOCK]
+    if bad:
+        return {"error": "a criterion lock must be an absolute, normalised file path",
+                "work_id": work_id, "criteria_bad_lock": bad}, 2
     ids = [c.get("id") for c in criteria]
     if len(set(ids)) != len(ids):
         return {"error": "criterion ids must be unique; evidence is keyed by id",
@@ -2197,6 +2260,8 @@ def _criteria_problems(criteria):
         if _c_timeout(c) is None:
             return "criterion %s: timeout must be a whole number of seconds, 1-%d" % (
                 cid, MAX_CRITERION_TIMEOUT)
+        if _c_lock(c) is _NO_LOCK:
+            return "criterion %s: lock must be an absolute, normalised file path" % cid
     ids = [c["id"] for c in criteria]
     if len(set(ids)) != len(ids):
         return "criterion ids must be unique; evidence is keyed by id"
@@ -2270,17 +2335,19 @@ def _save_criteria(wdir, contract, criteria):
             "next": "add more criteria, or run `lock`"}, 0
 
 
-def criteria_add(cid, text, recipe, timeout=None, replace=False, cwd=None):
+def criteria_add(cid, text, recipe, timeout=None, replace=False, cwd=None, lock=None):
     return _under_contract_lock(_criteria_add, cid, text, recipe, timeout=timeout,
-                                replace=replace, cwd=cwd)
+                                replace=replace, cwd=cwd, lock=lock)
 
 
-def _criteria_add(cid, text, recipe, timeout=None, replace=False, cwd=None):
+def _criteria_add(cid, text, recipe, timeout=None, replace=False, cwd=None, lock=None):
     crit = {"id": (cid or "").strip(), "text": (text or "").strip(), "recipe": (recipe or "").strip()}
     if not crit["id"] or not crit["text"] or not crit["recipe"]:
         return {"error": "criteria put needs --id, --text and --recipe, all non-empty"}, 2
     if timeout is not None:
         crit["timeout"] = timeout
+    if lock is not None:
+        crit["lock"] = lock
     wdir, contract, err = _draft_contract(cwd)
     if err:
         return err
@@ -2336,9 +2403,10 @@ def _authoring_cli(argv):
             p.add_argument("--text", required=True)
             p.add_argument("--recipe", required=True)
             p.add_argument("--timeout", type=int)
+            p.add_argument("--lock")
             p.add_argument("--replace", action="store_true")
             a = p.parse_args(rest)
-            return criteria_add(a.id, a.text, a.recipe, a.timeout, a.replace)
+            return criteria_add(a.id, a.text, a.recipe, a.timeout, a.replace, lock=a.lock)
         if noun == "contract" and verb == "set":
             p = _P(prog="donectl contract set", add_help=False)
             p.add_argument("--from", dest="src", required=True)
@@ -2429,15 +2497,64 @@ def _verify(cwd=None, only=None):
                            "exit_code": 2, "reason": "invalid timeout %r in the locked contract; "
                            "revise it (1-%d s)" % (c.get("timeout"), MAX_CRITERION_TIMEOUT)})
             continue
-        started = time.monotonic()
-        rc, out = _run(recipe, cwd=ident.get("git_root"), timeout=_c_timeout(c))
-        matrix.append({"id": cid, "required": required,
-                       "evidence": "PROVEN" if rc == 0 else "FAILED",
-                       "recipe": recipe, "exit_code": rc, "timeout_s": _c_timeout(c),
-                       "duration_s": round(time.monotonic() - started, 1),
-                       "output_digest": sha256_bytes(out.encode("utf-8", "replace")),
-                       "output_log": _evidence_log(work_id, head, cid, out),
-                       "output_tail": out[-REPORT_TAIL:]})
+        held, lock_info = None, {}
+        lock_path = _c_lock(c)
+        if lock_path is _NO_LOCK:  # a contract locked by an older donectl
+            matrix.append({"id": cid, "required": required, "evidence": "UNPROVEN",
+                           "result": "DID_NOT_RUN_LOCK_ERROR", "recipe": recipe,
+                           "reason": "did not run: invalid lock %r in the locked contract; "
+                                     "revise it" % (c.get("lock"),)})
+            continue
+        if lock_path is not None:
+            cap = _lock_wait_cap()
+
+            def _pos(p, n, _cid=cid, _lp=lock_path):  # stderr: stdout is the JSON report
+                sys.stderr.write("donectl: %s waiting for %s: position %d of %d\n"
+                                 % (_cid, _lp, p, n))
+                sys.stderr.flush()
+            t0 = time.monotonic()
+            hl = _load_heavy_lock()
+            err = None
+            if hl is None:
+                err = "heavy_lock.py is unavailable here (it needs fcntl.flock)"
+            else:
+                try:
+                    held = hl.acquire(lock_path, wait_s=cap, on_position=_pos,
+                                      label="donectl verify %s %s" % (work_id, cid))
+                except Exception as e:  # noqa: BLE001 - the lock could not be taken at all
+                    err = "%s: %s" % (type(e).__name__, e)
+            lock_info = {"lock": lock_path, "lock_wait_s": round(time.monotonic() - t0, 1)}
+            if err is not None:
+                matrix.append(dict({"id": cid, "required": required, "evidence": "UNPROVEN",
+                                    "result": "DID_NOT_RUN_LOCK_ERROR", "recipe": recipe,
+                                    "reason": "did not run: the lock %s could not be taken "
+                                              "(%s); the recipe never started" % (lock_path, err)},
+                                   **lock_info))
+                continue
+            if held is None:
+                matrix.append(dict({"id": cid, "required": required, "evidence": "UNPROVEN",
+                                    "result": "DID_NOT_RUN_LOCK_WAIT", "recipe": recipe,
+                                    "timeout_s": _c_timeout(c), "lock_wait_cap_s": cap,
+                                    "reason": "did not run: lock wait - %s was still held "
+                                              "after %ss in the queue; the recipe never "
+                                              "started, so this is neither a pass nor a "
+                                              "code failure" % (lock_path, cap)}, **lock_info))
+                continue
+            lock_info["lock_queue_position"] = held.entry_position
+        try:
+            started = time.monotonic()  # after the lock: queue time is not the check's time
+            rc, out = _run(recipe, cwd=ident.get("git_root"), timeout=_c_timeout(c))
+            duration = round(time.monotonic() - started, 1)
+        finally:
+            if held is not None:
+                held.release()
+        matrix.append(dict({"id": cid, "required": required,
+                            "evidence": "PROVEN" if rc == 0 else "FAILED",
+                            "recipe": recipe, "exit_code": rc, "timeout_s": _c_timeout(c),
+                            "duration_s": duration,
+                            "output_digest": sha256_bytes(out.encode("utf-8", "replace")),
+                            "output_log": _evidence_log(work_id, head, cid, out),
+                            "output_tail": out[-REPORT_TAIL:]}, **lock_info))
 
     # The tree must be the one measured at the start: a commit (autogit) or an edit
     # landing mid-run means later recipes measured something the verdict does not bind to.
@@ -2462,7 +2579,10 @@ def _verify(cwd=None, only=None):
         return {"schema": SCHEMA, "work_id": work_id, "observed_at_utc": utc(), "head": head,
                 "verification_status": "PARTIAL",
                 "note": "a subset run proves nothing about Done; run `verify` with no ids for that",
-                "subset_result": "PROVEN" if ok else "FAILED", "tree_moved": moved,
+                "subset_result": ("PROVEN" if ok else
+                                  "FAILED" if any(m["evidence"] == "FAILED" for m in matrix) or moved
+                                  else "NOT_RUN"),
+                "tree_moved": moved,
                 "matrix": matrix}, (0 if ok else 1)
 
     required = [m for m in matrix if m["required"]]
@@ -2474,7 +2594,18 @@ def _verify(cwd=None, only=None):
         vstatus, cev = "FAIL", "FAILED"
     elif any(m["evidence"] == "UNPROVEN" for m in required):
         vstatus, cev = "BLOCKED", "UNPROVEN"
-        blockers.append("a required criterion has no recipe")
+        waited = [m["id"] for m in required if m.get("result") == "DID_NOT_RUN_LOCK_WAIT"]
+        if waited:
+            blockers.append("did not run: lock wait (%s) - the heavy lock was not free within "
+                            "the wait cap (%s); rerun verify when the queue is shorter"
+                            % (", ".join(waited), LOCK_WAIT_ENV))
+        lockerr = [m["id"] for m in required if m.get("result") == "DID_NOT_RUN_LOCK_ERROR"]
+        if lockerr:
+            blockers.append("did not run: lock error (%s) - the criterion's lock could not "
+                            "be taken; see each reason" % ", ".join(lockerr))
+            waited = waited + lockerr
+        if len(waited) < sum(1 for m in required if m["evidence"] == "UNPROVEN"):
+            blockers.append("a required criterion has no recipe")
     else:
         vstatus, cev = "PASS", "PROVEN"
 

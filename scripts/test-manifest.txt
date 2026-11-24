@@ -63,10 +63,12 @@ run  skills/done-harness/install/test_kill_switch.py
 run  skills/done-harness/scripts/test_donectl_contract_write.py
 run  skills/done-harness/scripts/test_donectl_home_form.py
 run  skills/done-harness/scripts/test_donectl_identity_cwd.py
+run  skills/done-harness/scripts/test_donectl_lock_wait.py
 run  skills/done-harness/scripts/test_donectl_note.py
 run  skills/done-harness/scripts/test_donectl_recipe_pins.py
 run  skills/done-harness/scripts/test_donectl_resolve.py
 run  skills/done-harness/scripts/test_donectl_verify.py
+run  skills/done-harness/scripts/test_heavy_lock.py
 run  skills/done-harness/tests/test_fail_closed.py
 run  skills/done-harness/tests/test_recipe_path_hardening.py
 run  skills/enforcement-loop/install/test_install_enforcement_loop.py

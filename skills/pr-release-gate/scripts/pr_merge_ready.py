@@ -62,7 +62,11 @@ def gh(args):
     return json.loads(p.stdout)
 
 
-def fetch(repo, pr):
+def fetch(repo, pr, publisher=None):
+    """`publisher` is the receipt publisher's account id. Default: the account this machine's
+    gh is logged in as (the one `publish` posts as). The tier2-auto-merge workflow runs on
+    GITHUB_TOKEN, which cannot call /user, so it passes the id of the account listed in the
+    base branch's .github/receipt-publishers.txt instead."""
     owner, name = repo.split("/", 1)
     data = gh(["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}",
                "-f", f"name={name}", "-F", f"n={pr}"])
@@ -75,7 +79,7 @@ def fetch(repo, pr):
     if not isinstance(listed, list):
         raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
     p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
-    p["publisherId"] = publisher_id()
+    p["publisherId"] = publisher_id() if publisher is None else publisher
     return (p, *read_checks(repo, sha))
 
 

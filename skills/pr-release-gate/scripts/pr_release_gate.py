@@ -153,6 +153,8 @@ GH_PR_RELEASE = re.compile(
 )
 NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "close", "reopen", "review", "edit", "lock", "unlock"}
 RELEASE_ACTIONS = {"create", "ready", "merge"}
+# Refused for every agent whatever the receipt says (founder ruling 24/11/2026, R2).
+AGENT_FORBIDDEN_ACTIONS = {"ready", "merge"}
 # `gh pr update-branch` makes GitHub merge main into the PR branch. It publishes no local
 # code, but it moves the PR head off the receipted commit, so it is gated rather than
 # allowed: the receipted head must be the PR head, and `resign-after-update` decides whether
@@ -3123,6 +3125,24 @@ def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
     return 0
 
 
+def agent_forbidden_refusal(gh_actions: list) -> bool:
+    """True (and the refusal written) when the command merges or readies a PR.
+
+    No agent merges or marks a PR ready, receipt or not (founder ruling 24/11/2026, R2).
+    Before, `merge` went through verify_receipt and `ready` through the green-check test, so
+    an agent holding a receipt could do either. Tier 2 auto-merge is enabled only by the
+    tier2-auto-merge workflow on GITHUB_TOKEN; Tier 1, and every CARSI PR, waits for Phill.
+    `gh pr ready --undo` is decided before this and stays allowed."""
+    forbidden = sorted({a for a in gh_actions if a in AGENT_FORBIDDEN_ACTIONS})
+    if not forbidden:
+        return False
+    sys.stderr.write(
+        f"PR release gate BLOCKED: `gh pr {forbidden[0]}` is never run by an agent. Leave the "
+        "PR as a draft with its receipt published; the tier2-auto-merge workflow enables "
+        "auto-merge for Tier 2, and Phill readies or merges everything else.\n")
+    return True
+
+
 def hook() -> int:
     """The PreToolUse hook; every refusal is written to the shared block log."""
     return run_logged("pr_release_gate", _hook)
@@ -3225,6 +3245,9 @@ def _hook() -> int:
         # `gh pr update-branch` it is handed, against the repository WSL can read.
         if not _release_is_plain(shlex.join(wsl[2])):
             return 2
+        # Decided here too, whatever gate version WSL has (see agent_forbidden_refusal).
+        if agent_forbidden_refusal(gh_actions):
+            return 2
         return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     # `gh pr update-branch` moves the PR head, so it takes the same path as every other
@@ -3262,6 +3285,10 @@ def _hook() -> int:
     # model of each wrapper: only a plain git / gh release is decided. After the refusals
     # above, so their more specific messages win; before the receipt and the waiver below.
     if not _release_is_plain(data_heredocs_removed(typed_command)):
+        return 2
+    # After the shape refusals above (their more specific messages win), before any receipt
+    # check: no receipt makes an agent merge or ready a PR.
+    if agent_forbidden_refusal(gh_actions):
         return 2
     if has_update:
         return update_branch_hook(command, typed_command, release_view, gh_actions,

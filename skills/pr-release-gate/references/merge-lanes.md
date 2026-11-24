@@ -46,3 +46,18 @@ A candidate changing constitutional or release-authority controls cannot use the
 authorise itself. Outside the three named repositories, human merge remains mandatory.
 `UG-AUTONOMY-001` changes only the final merge actor for its three named repositories; it does
 not waive any gate.
+
+## Tier 2 auto-merge lane (founder ruling 24/11/2026, R2)
+
+A second exception, narrower than the above, for repositories that opt in by committing
+`.github/tier1-paths.txt` and a `tier2-auto-merge` caller workflow (pilot: skills-library):
+a **Tier 2** PR merges through GitHub auto-merge or the merge queue once it is not a draft and
+every required check plus `nexus/release-receipt` are green on its exact head. A **Tier 1** PR
+always waits for Phill. **CARSI** always waits for Phill, and `UG-AUTONOMY-001` does not reach
+CARSI merges either while this ruling stands (no agent readies or merges a CARSI PR).
+
+**No agent runs `gh pr merge` or `gh pr ready`, in any lane.** The release-gate hook refuses
+both. A merge controller under `UG-AUTONOMY-001` therefore cannot be an agent's shell command;
+it would have to be a workflow, like this lane. The only merge actors are Phill and the
+`tier2-auto-merge` workflow on `GITHUB_TOKEN`. Rules, trust boundary, the merge-queue receipt
+decision and the settings Phill switches on: [`auto-merge.md`](auto-merge.md).

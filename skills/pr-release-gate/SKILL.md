@@ -168,6 +168,15 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it draft until fresh remote checks
    for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
    conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
+
+   **No agent runs `gh pr merge` or `gh pr ready` (founder ruling 24/11/2026, R2).** The hook
+   refuses both, receipt or not (`--undo` stays allowed). Stop at a draft PR with its receipt
+   published. In a repo that has opted in, the `tier2-auto-merge` workflow enables auto-merge
+   for a Tier 2 PR once Phill marks it ready and every check plus the receipt are green on the
+   exact head. A Tier 1 PR gets one comment, "Tier 1: waits for Phill". CARSI never
+   auto-merges. The tier comes from `scripts/tier_classify.py` and the repo's
+   `.github/tier1-paths.txt`; call it, never judge the tier by hand
+   ([auto-merge.md](references/auto-merge.md)).
    Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).
 
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.

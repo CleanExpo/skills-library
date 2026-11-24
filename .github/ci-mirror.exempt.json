@@ -1,0 +1,12 @@
+{
+  "_comment": "Steps of skills-library's own workflows that the local CI mirror must not run, kept in the repo so the exemption ships in the same reviewed change as the workflow it covers. Older entries live in skills/pr-release-gate/ci-mirror-exempt/CleanExpo__skills-library.json, which the mirror reads from the INSTALLED copy (main), so a branch cannot add to it for its own run.",
+  "exempt": [
+    {
+      "workflow": "tier2-auto-merge.yml",
+      "job": "auto-merge",
+      "step": "*",
+      "reason": "Not a check of the code: the job acts on GitHub (enables auto-merge, enqueues, posts the one Tier 1 comment or the merge-queue receipt carry) with the workflow's GITHUB_TOKEN, through a reusable workflow that runs only on status, pull_request_target and merge_group events. Run locally it would act on a live PR, or fail for want of the event and token. Its decisions are pure functions tested by skills/pr-release-gate/tests/test_auto_merge.py and test_tier_classify.py, which the estate-checks job runs. The GitHub act layer itself is a declared gap until the first real Tier 2 PR (UNI-3547).",
+      "test_gap": true
+    }
+  ]
+}

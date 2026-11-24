@@ -46,10 +46,18 @@ name: estate-checks
 # must get a fresh run without a code change. That costs one extra run per PR, not one
 # per commit. What a push run does not test is the merge-with-main ref; the release
 # gate already requires green on the exact pushed commit.
+#
+# MERGE QUEUE (R2, 24/11/2026). With a merge queue on, GitHub builds a commit on
+# gh-readonly-queue/main/* and waits for the required checks to report on it; a check that
+# never runs on `merge_group` stalls the queue. `checks` (this job) therefore runs on
+# merge_group too. The other required context, nexus/release-receipt, is carried onto the
+# queue commit by tier2-auto-merge.yml only when that commit is exactly a receipted PR
+# head merged onto its parent (skills/pr-release-gate/scripts/auto_merge.py decide_queue).
 on:
   push:
   pull_request:
     types: [opened, reopened]
+  merge_group:
 
 # No `paths:` filter, on purpose. Every filter is a bet about where a fault can
 # appear, and every one of these faults appeared somewhere nobody predicted.

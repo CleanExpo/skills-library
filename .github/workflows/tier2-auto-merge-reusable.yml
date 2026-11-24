@@ -1,0 +1,103 @@
+name: tier2-auto-merge-reusable
+
+# Founder ruling 24/11/2026 (R2, "Yes, low-risk only"). A Tier 2 PR (docs, tests, internal
+# tooling and gate scripts, page copy, look and layout, dependency bumps) merges itself once
+# every required check and `nexus/release-receipt` are green on its exact head. A Tier 1 PR
+# gets one comment, "Tier 1: waits for Phill", and nothing else. Every CARSI PR waits for
+# Phill. No agent runs `gh pr merge` or `gh pr ready`: the release-gate hook refuses both, so
+# this workflow, on GITHUB_TOKEN, is the only thing that enables auto-merge.
+#
+# The rules live in skills/pr-release-gate/scripts/auto_merge.py (decisions) and
+# tier_classify.py (the tier). This file only gathers the event and calls them.
+#
+# TRUST BOUNDARY. Callers trigger on `status`, `pull_request_target` and `merge_group`; each
+# runs the workflow file from the base repository's default branch, never from the PR head.
+# This job checks out skills-library's scripts at `scripts-ref` (default main), never the PR
+# head, and the tier list and receipt-publisher list are read from the PR's BASE branch
+# through the API. No PR-head code runs here, so a PR cannot change what judges it.
+#
+# A caller outside skills-library needs Actions access to this private repository
+# (skills-library > Settings > Actions > General > Access: "Accessible from repositories in
+# the CleanExpo organization") and `scripts-token` able to read skills-library.
+
+on:
+  workflow_call:
+    inputs:
+      scripts-ref:
+        description: skills-library ref whose scripts decide (a branch of skills-library)
+        type: string
+        default: main
+    secrets:
+      scripts-token:
+        description: read token for CleanExpo/skills-library (not needed inside skills-library)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  decide:
+    # Refused here as well as in auto_merge.py: a CARSI caller never even starts the job.
+    if: ${{ !contains(github.repository, 'CARSI') && !contains(github.repository, 'carsi') }}
+    runs-on: [self-hosted, mini]
+    timeout-minutes: 10
+    permissions:
+      contents: write        # enablePullRequestAutoMerge / enqueuePullRequest
+      pull-requests: write   # same, and the one Tier 1 comment
+      statuses: write        # merge-queue receipt carry only
+      checks: read
+      actions: read
+    steps:
+      - name: Scripts from skills-library (never the PR head)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: CleanExpo/skills-library
+          ref: ${{ inputs.scripts-ref }}
+          path: .skills-library
+          token: ${{ secrets.scripts-token || github.token }}
+          persist-credentials: false
+          sparse-checkout: skills/pr-release-gate/scripts
+
+      - name: Repository objects for the merge-queue tree check
+        if: github.event_name == 'merge_group'
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          path: .target
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Decide and act
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_HOST: github.com
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          STATUS_CONTEXT: ${{ github.event.context }}
+          STATUS_STATE: ${{ github.event.state }}
+          STATUS_SHA: ${{ github.event.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          set -euo pipefail
+          # The Mini runner has no setup-python (no sudo); use the host's 3.11 as estate-checks does.
+          PY=$(command -v python3.11 || command -v python3)
+          S="$GITHUB_WORKSPACE/.skills-library/skills/pr-release-gate/scripts/auto_merge.py"
+          case "$EVENT" in
+            status)
+              if [ "$STATUS_CONTEXT" != "nexus/release-receipt" ] || [ "$STATUS_STATE" != "success" ]; then
+                echo "status $STATUS_CONTEXT=$STATUS_STATE: not a receipt success, nothing to do" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+              "$PY" -I "$S" pr --repo "$REPO" --sha "$STATUS_SHA" ;;
+            pull_request_target)
+              "$PY" -I "$S" pr --repo "$REPO" --pr "$PR_NUMBER" --head "$PR_HEAD" ;;
+            merge_group)
+              cd "$GITHUB_WORKSPACE/.target"
+              "$PY" -I "$S" queue --repo "$REPO" --head-sha "$MG_HEAD" --base-sha "$MG_BASE" --head-ref "$MG_REF" ;;
+            *)
+              echo "event $EVENT is not handled: nothing enabled" >> "$GITHUB_STEP_SUMMARY" ;;
+          esac

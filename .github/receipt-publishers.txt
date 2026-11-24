@@ -1,0 +1,7 @@
+# GitHub logins whose `nexus/release-receipt` status on a PR head counts for auto-merge.
+# Read from the BASE branch by skills/pr-release-gate/scripts/auto_merge.py.
+# Any writer, and any workflow holding `statuses: write`, can post a status with that
+# name; only a receipt from these accounts (posted by `pr_release_gate.py publish`) counts.
+# The status the queue job posts on a merge-queue commit comes from github-actions[bot],
+# which is deliberately NOT listed, so it can never stand in for a PR-head receipt.
+CleanExpo

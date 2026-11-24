@@ -1,0 +1,19 @@
+# Tier 1 paths for CleanExpo/skills-library. Read from the BASE branch by
+# skills/pr-release-gate/scripts/tier_classify.py (the one owner of the tier rule).
+# A PR touching any of these waits for Phill; it never auto-merges.
+# Globs: `**` crosses directories, `*` does not, a trailing `/` means everything under it.
+# The built-in patterns in tier_classify.py (migrations, auth, secrets, payments, ...) apply too.
+
+# The auto-merge machinery and its trust inputs. A control cannot authorise itself
+# (references/merge-lanes.md): a PR that changes what decides "Tier 2" is Tier 1.
+.github/
+skills/pr-release-gate/scripts/tier_classify.py
+skills/pr-release-gate/scripts/auto_merge.py
+skills/pr-release-gate/scripts/pr_release_gate.py
+skills/pr-release-gate/install/
+
+# Agent permission and refusal hooks, and the settings that register them.
+hooks/PreToolUse/
+settings.json
+skills/done-harness/install/
+skills/done-harness/scripts/donectl.py

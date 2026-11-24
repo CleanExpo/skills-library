@@ -183,8 +183,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set.
    BEHIND main: `gh pr update-branch <n>`, then `resign-after-update`, never a local merge
    ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it draft until fresh remote checks
-   for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
-   conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
+   for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed.
+   **No agent merges or readies a PR** (R2): who merges is in
+   [merge-lanes.md](references/merge-lanes.md) and [auto-merge.md](references/auto-merge.md).
    Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).
 
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.

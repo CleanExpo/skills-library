@@ -1001,7 +1001,15 @@ def is_draft_undo(command: str) -> bool:
         return False
     tokens = segments[0]
     tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
-    return gh_pr_action(tokens) == "ready" and "--undo" in tokens
+    # Allow-list of the whole command, not a search for `--undo` (UNI-3547 review round 2:
+    # `gh pr ready 54 --undo --undo=false` was waived, and gh's last boolean wins, so it
+    # marked the PR ready). Exactly `gh pr ready [<one selector>] --undo`, in either order.
+    if tokens[:3] != ["gh", "pr", "ready"]:
+        return False
+    rest = tokens[3:]
+    flags = [t for t in rest if t.startswith("-")]
+    selectors = [t for t in rest if not t.startswith("-")]
+    return flags == ["--undo"] and len(selectors) <= 1
 
 
 def gh_pr_action(tokens: list[str]) -> str | None:

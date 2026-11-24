@@ -78,8 +78,18 @@ class AgentMergeAndReadyRefused(unittest.TestCase):
             self.assertIn("tier2-auto-merge", err, command)
 
     def test_ready_undo_stays_allowed(self):
-        rc, err = self.run_hook("gh pr ready 54 --undo")
-        self.assertEqual(rc, 0, err)
+        for command in ("gh pr ready 54 --undo", "gh pr ready --undo 54", "gh pr ready --undo"):
+            rc, err = self.run_hook(command)
+            self.assertEqual(rc, 0, f"{command}: {err}")
+
+    def test_an_undo_that_is_not_only_undo_is_refused(self):
+        """Codex P1, round 2 (UNI-3547): gh's last boolean wins, so `--undo --undo=false`
+        marks the PR ready; it was waived because `--undo` appeared among the tokens."""
+        for command in ("gh pr ready 54 --undo --undo=false", "gh pr ready 54 --undo=false",
+                        "gh pr ready 54 --undo --undo", "gh pr ready 54 55 --undo",
+                        "gh pr ready 54 --undo -R CleanExpo/x", "gh pr ready 54 --undo=true"):
+            rc, err = self.run_hook(command)
+            self.assertEqual(rc, 2, f"{command!r} was allowed")
 
     def test_create_still_goes_through_the_receipt(self):
         """Positive control: the stubs above really do let a receipted release through,

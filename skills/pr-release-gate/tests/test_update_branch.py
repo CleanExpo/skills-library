@@ -352,7 +352,9 @@ class UpdateBranchHookTests(unittest.TestCase):
             ("gh pr update-branch 2543 --rebase", "--rebase"),
             ("gh pr update-branch 2543 --repo example/widget", "--repo"),
             ("gh pr update-branch 2543 && git push origin feature", "one plain command"),
-            ("gh pr update-branch 2543; gh pr merge 2543", "one plain command"),
+            # Since the founder ruling of 24/11/2026 (R2) any agent `gh pr merge` is refused
+            # before the update-branch path, so this chain is refused by that rule first.
+            ("gh pr update-branch 2543; gh pr merge 2543", "never run by an agent"),
         ):
             with self.subTest(command=command), github(fx, GREEN, []):
                 rc, err = run_hook(command, fx.work)

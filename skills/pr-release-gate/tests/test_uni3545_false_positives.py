@@ -2,8 +2,10 @@
 
 1. `gh pr create --body-file <path containing -Recovery->` was refused as `--repo`: the hook
    searched raw text for `-R`. Only a real `-R` / `--repo` flag token may refuse.
-2. `git push origin <sha>:refs/backup/<name>` was refused as a release push. A plain push whose
-   every destination is under refs/backup/ publishes no branch or tag and is not a release.
+2. `git push origin <sha>:refs/backup/<name>` was refused as a release push. NOT waived here:
+   two review rounds showed the hook cannot see a remote symbolic ref (live or dangling) that
+   turns such a push into a branch update, so it still needs a receipt (a named limit, pinned
+   by BackupRefPushStillNeedsAReceipt below).
 3. `gh pr create --head <branch>` was checked against the receipt and HEAD of the shell's
    current worktree, not the worktree that has <branch> checked out.
 
@@ -160,105 +162,14 @@ class RepoFlagIsAToken(Fixture):
         self.assertTrue(gate.gh_names_repo("gh pr create -R CleanExpo/X 'unterminated"))
 
 
-class BackupRefPush(Fixture):
-    """Case 2: a plain push whose every destination is refs/backup/* is not a release."""
+class BackupRefPushStillNeedsAReceipt(Fixture):
+    """Case 2 is a named limit: a refs/backup/* push is decided like every other push."""
 
-    def setUp(self):
-        super().setUp()
-        self.sha = git(self.repo, "rev-parse", "main")
-        # A real bare remote holding main, filled by fetch (no push, so no pre-push hook runs).
-        self.remote = self.base / "remote.git"
-        git(self.base, "init", "-q", "--bare", str(self.remote))
-        git(self.remote, "fetch", "-q", str(self.repo), "main:refs/heads/main")
-
-    def test_existing_remote_ref_is_not_waived(self):
-        """Codex P1 on dfec8e62: a remote refs/backup/alias that is a symbolic ref to
-        refs/heads/main made the waived push move main. Only a NEW ref is waived."""
-        git(self.remote, "symbolic-ref", "refs/backup/alias", "refs/heads/main")
-        git(self.remote, "update-ref", "refs/backup/plain", self.sha)
-        for command in (f"git push origin {self.sha}:refs/backup/alias",
-                        f"git push origin {self.sha}:refs/backup/plain",
-                        f"git push origin {self.sha}:refs/backup/new {self.sha}:refs/backup/alias"):
-            self.assertFalse(gate.is_backup_ref_push_only(command, self.repo), command)
-            code, err = self.hook(command)
-            self.assertEqual(code, 2, command)
-            self.assertNotIn("backup-ref push", err, command)
-
-    def test_unreadable_or_rewritten_remote_is_not_waived(self):
-        command = f"git push origin {self.sha}:refs/backup/x"
-        git(self.repo, "remote", "set-url", "origin", str(self.base / "missing.git"))
-        self.assertFalse(gate.is_backup_ref_push_only(command, self.repo))
-        git(self.repo, "remote", "set-url", "origin", str(self.remote))
-        for key, value in (("remote.origin.pushurl", str(self.base / "other.git")),
-                           (f"url.{self.base / 'other.git'}.pushInsteadOf", str(self.remote))):
-            git(self.repo, "config", key, value)
-            try:
-                self.assertFalse(gate.is_backup_ref_push_only(command, self.repo), key)
-            finally:
-                git(self.repo, "config", "--unset", key)
-        self.assertTrue(gate.is_backup_ref_push_only(command, self.repo))  # control
-
-    def test_backup_push_is_allowed(self):
-        for command in (
-            f"git push origin {self.sha}:refs/backup/main-before-rewrite",
-            f"git -C '{self.repo}' push origin {self.sha}:refs/backup/main-before-rewrite",
-            f"git push origin {self.sha}:refs/backup/a refs/heads/b:refs/backup/b",
-            f"git push -q origin main:refs/backup/x",
-        ):
-            code, err = self.hook(command)
-            self.assertEqual(code, 0, (command, err))
-            self.assertIn("backup-ref push", err, command)
-
-    def test_non_backup_or_unsafe_pushes_still_need_a_receipt(self):
-        refused = (
-            f"git push origin +{self.sha}:refs/backup/x",
-            f"git push --force origin {self.sha}:refs/backup/x",
-            f"git push -f origin {self.sha}:refs/backup/x",
-            f"git push --force-with-lease origin {self.sha}:refs/backup/x",
-            "git push origin :refs/backup/x",
-            "git push --mirror origin",
-            f"git push --all origin {self.sha}:refs/backup/x",
-            f"git push --tags origin {self.sha}:refs/backup/x",
-            f"git push --follow-tags origin {self.sha}:refs/backup/x",
-            f"git push origin {self.sha}:refs/heads/main",
-            f"git push origin {self.sha}:refs/tags/v1",
-            f"git push origin {self.sha}:main",
-            f"git push origin {self.sha}:refs/backup/x HEAD:refs/heads/a",
-            f"git push origin {self.sha}:refs/backup/x a",
-            f"git push origin {self.sha}:refs/backup/",
-            f"git push origin {self.sha}:refs/backup/../heads/main",
-            "git push origin 'refs/heads/*:refs/backup/*'",
-            "git push origin refs/backup/x",
-            f"git push {self.sha}:refs/backup/x",
-            f"git push -o ci.skip origin {self.sha}:refs/backup/x",
-            f"git push --repo=origin {self.sha}:refs/backup/x",
-            f"git push origin tag v1 {self.sha}:refs/backup/x",
-            f"git push origin {self.sha}:refs/backup/x && git push origin a",
-        )
-        for command in refused:
-            self.assertFalse(gate.is_backup_ref_push_only(command, self.repo), command)
-            code, err = self.hook(command)
-            self.assertEqual(code, 2, (command, err))
-            self.assertNotIn("backup-ref push", err, command)
-        # A delete is decided by the older branch-deletion rule (is_branch_deletion_only), never
-        # by the backup-ref waiver.
-        for command in ("git push --delete origin refs/backup/x", "git push -d origin refs/backup/x"):
-            self.assertFalse(gate.is_backup_ref_push_only(command, self.repo), command)
-            _code, err = self.hook(command)
-            self.assertNotIn("backup-ref push", err, command)
-
-    def test_configuration_that_adds_refs_is_refused(self):
-        command = f"git push origin {self.sha}:refs/backup/x"
-        for key, value in (("push.followTags", "true"), ("remote.origin.mirror", "true"),
-                           ("remote.origin.push", "refs/heads/*:refs/heads/*")):
-            git(self.repo, "config", key, value)
-            try:
-                self.assertFalse(gate.is_backup_ref_push_only(command, self.repo), key)
-                code, err = self.hook(command)
-                self.assertEqual(code, 2, key)
-                self.assertNotIn("backup-ref push", err, key)
-            finally:
-                git(self.repo, "config", "--unset", key)
+    def test_backup_push_still_needs_a_receipt(self):
+        sha = git(self.repo, "rev-parse", "main")
+        code, err = self.hook(f"git push origin {sha}:refs/backup/main-before-rewrite")
+        self.assertEqual(code, 2)
+        self.assertIn(NO_RECEIPT, err)
 
 
 class ReceiptFollowsHeadBranch(Fixture):
@@ -316,6 +227,19 @@ class ReceiptFollowsHeadBranch(Fixture):
                          [str(self.repo.resolve())])
         self.assertEqual(gate.release_targets("gh pr create --future-flag x", str(self.repo)),
                          [str(self.repo.resolve())])
+
+    def test_head_flag_before_create_is_refused(self):
+        self.receipt(self.repo)
+        for command in ("gh pr --head=b create", "gh --head=b pr create", "gh -Hb pr create",
+                        "gh pr -H b create --draft"):
+            # `gh pr -H b create` reads `b` as the subcommand, which the literal-subcommand
+            # rule refuses before any target is resolved; the others reach this reader.
+            if command != "gh pr -H b create --draft":
+                with self.assertRaises(ValueError, msg=command):
+                    gate.release_targets(command, str(self.repo))
+            code, err = self.hook(command, cwd=self.repo)
+            self.assertEqual(code, 2, command)
+            self.assertNotIn(LATER_CHECK, err, command)  # never bound to the shell's receipt
 
     def test_value_flags_and_unknown_flags_beside_head(self):
         self.assertEqual(

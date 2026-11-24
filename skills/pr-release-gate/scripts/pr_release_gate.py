@@ -1710,100 +1710,6 @@ def _require_commit_is_head(root: Path, name: str, rev: str, head: str) -> None:
             f"{head[:12]}. The receipt binds a COMMIT, not the working tree.")
 
 
-def configured_push_refs_problem(root: Path) -> str | None:
-    """Refs git adds from CONFIGURATION, which the typed command never shows: a configured push
-    refspec, a mirror remote, or followTags (any scope, any value that is not plainly off).
-    One allow-list read of the config, applied to every push the hook reads by its words."""
-    configured = subprocess.run(
-        ["git", "config", "--get-regexp", r"^(remote\..*\.(push|mirror)|push\.followtags)$"],
-        cwd=root, text=True, capture_output=True, check=False)
-    if configured.returncode not in (0, 1):  # 1 = no such key; anything else is UNKNOWN
-        return f"could not read this repository's push configuration (git exit {configured.returncode})"
-    for line in configured.stdout.splitlines():
-        name, _, value = line.partition(" ")
-        if name.endswith(".push") or value.strip().lower() not in {"false", "no", "off", "0"}:
-            return (f"git config `{name}` makes this push publish refs the command "
-                    "does not name, so nothing binds them to the reviewed head")
-    return None
-
-
-# --- backup-ref push (UNI-3545) ----------------------------------------------------------------
-# `git push origin <sha>:refs/backup/<name>` keeps a copy of a commit before a history rewrite. It
-# updates no branch and no tag, so it releases nothing and has no reviewed head to bind; demanding
-# a receipt refused it (CARSI, 23/11/2026). Read by POSITIVE SHAPE like is_branch_deletion_only:
-# only `git [-C <path>] push [harmless flags] <remote> <src>:refs/backup/<name>...`. Force, a `+`
-# refspec, a delete, --all/--mirror/--tags, a pattern, any value-taking flag, any refspec whose
-# destination is not refs/backup/<name>, configuration that adds refs, and a destination that
-# already exists on the push remote (it may be a symbolic ref to a branch) all fall through to the
-# receipt. Force and --no-verify are refused before this is consulted.
-BACKUP_REF_PREFIX = "refs/backup/"
-_BACKUP_PUSH_FLAGS = {"-q", "--quiet", "-v", "--verbose", "-n", "--dry-run", "--porcelain",
-                      "--progress"}
-
-
-def is_backup_ref_push_only(command: str, root: Path | str) -> bool:
-    if SHELL_SUBSTITUTION.search(command):
-        return False
-    segments = shell_segments(command)
-    if len(segments) != 1:
-        return False
-    tokens = segments[0]
-    if not tokens or tokens[0] != "git":
-        return False
-    rest = tokens[1:]
-    if rest[:1] == ["-C"]:
-        if len(rest) < 3:
-            return False
-        rest = rest[2:]
-    if rest[:1] != ["push"]:
-        return False
-    operands = []
-    for token in rest[1:]:
-        if token.startswith("-"):
-            if token in _BACKUP_PUSH_FLAGS:
-                continue
-            return False  # allow-list: git accepts abbreviations, so no deny-list is complete
-        operands.append(token)
-    if len(operands) < 2 or ":" in operands[0] or "tag" in operands[1:]:
-        return False
-    for refspec in operands[1:]:
-        if refspec.startswith("+") or refspec.count(":") != 1:
-            return False
-        source, destination = refspec.split(":")
-        name = destination[len(BACKUP_REF_PREFIX):]
-        if (not source or not destination.startswith(BACKUP_REF_PREFIX) or not name
-                or any(c in refspec for c in "*?[\\ ") or ".." in refspec
-                or "@{" in refspec or name.endswith(("/", ".lock"))):
-            return False
-    try:
-        return (configured_push_refs_problem(Path(root)) is None
-                and _backup_refs_are_new(Path(root), operands[0],
-                                         [refspec.split(":")[1] for refspec in operands[1:]]))
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def _backup_refs_are_new(root: Path, remote: str, destinations: list[str]) -> bool:
-    """True only when the push remote holds none of `destinations` (Codex P1 on dfec8e62).
-
-    An existing remote refs/backup/<name> may be a symbolic ref to refs/heads/main, and a push
-    to it then moves main. Only CREATING a ref is waived, so any existing ref of that name
-    (plain or symbolic; `ls-remote` without --refs lists both) falls through to the receipt.
-    `ls-remote` reads the fetch URL, so a remote whose push goes elsewhere (a pushurl, or any
-    pushInsteadOf rewrite) cannot be read here and is not waived. A failed read is not
-    "absent": it is not waived either."""
-    rewrites = subprocess.run(
-        ["git", "config", "--get-regexp", r"^(remote\..*\.pushurl|url\..*\.pushinsteadof)$"],
-        cwd=root, text=True, capture_output=True, check=False, timeout=30)
-    if rewrites.returncode != 1:  # 0 = a rewrite exists; anything else is UNKNOWN
-        return False
-    listing = subprocess.run(
-        ["git", "ls-remote", "--", remote, *destinations], cwd=root, text=True,
-        capture_output=True, check=False, timeout=60,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    return listing.returncode == 0 and not listing.stdout.strip()
-
-
 def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
     """Every commit the typed `git push` publishes must be the receipted head."""
     segments = shell_segments(command)
@@ -1814,9 +1720,17 @@ def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
         raise ValueError(
             "cannot read which commit this push publishes, so nothing binds it to the reviewed "
             "head; run it as `git push <remote> <branch>`")
-    problem = configured_push_refs_problem(root)
-    if problem:
-        raise ValueError(problem)
+    # Refs git adds from CONFIGURATION, which the typed command never shows: a configured push
+    # refspec, a mirror remote, or followTags (any scope, any value that is not plainly off).
+    # One allow-list read of the config, applied to every push, empty refspec or not.
+    configured = subprocess.run(
+        ["git", "config", "--get-regexp", r"^(remote\..*\.(push|mirror)|push\.followtags)$"],
+        cwd=root, text=True, capture_output=True, check=False)
+    for line in configured.stdout.splitlines():
+        name, _, value = line.partition(" ")
+        if name.endswith(".push") or value.strip().lower() not in {"false", "no", "off", "0"}:
+            raise ValueError(f"git config `{name}` makes this push publish refs the command "
+                             "does not name, so nothing binds them to the reviewed head")
     if not sources:
         setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
                                  text=True, capture_output=True, check=False)
@@ -1853,9 +1767,15 @@ def gh_create_head(tokens: list[str]) -> str | None:
     """The branch named by `--head` / `-H` in a `gh pr create` segment; None when none is named.
     Raises when the value cannot be read as one plain local branch name."""
     try:
-        index = tokens.index("create", tokens.index("pr", tokens.index("gh") + 1) + 1) + 1
+        gh_index = tokens.index("gh")
+        index = tokens.index("create", tokens.index("pr", gh_index + 1) + 1) + 1
     except ValueError:
         return None
+    # gh's flag parser also reads a flag placed before `create` (`gh pr --head=b create`), which
+    # this reader does not model; a head flag there is refused rather than skipped.
+    if any(_GH_HEAD_LIKE.match(token) for token in tokens[gh_index + 1:index - 1]):
+        raise ValueError("put --head after `gh pr create`; a head flag before `create` cannot be "
+                         "read, so no receipt can be bound to it")
     heads: list[str] = []
     unknown: list[str] = []
     tail = tokens[index:]
@@ -3482,14 +3402,6 @@ def _hook() -> int:
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
         return 0
-    if is_push and not has_gh_release:
-        push_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
-        push_targets = release_targets(command, str(push_cwd))
-        if (len(push_targets) == 1 and push_targets[0]
-                and is_backup_ref_push_only(command, push_targets[0])):
-            sys.stderr.write("PR release gate: backup-ref push (every destination is under "
-                             "refs/backup/), receipt waived; no other check was skipped\n")
-            return 0
     try:
         default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
         targets = release_targets(command, str(default_cwd))

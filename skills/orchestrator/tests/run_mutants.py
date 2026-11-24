@@ -6,6 +6,7 @@ against that copy. The unmutated copy must pass the whole suite first. Exit 0 on
 mutant is caught. A test that cannot be made to fail is not a control.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +75,17 @@ def run_tests(path, name=None, target="orchestrator"):
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
 
+def caught(rc, out, test):
+    """A mutant is caught only when its named test ran and itself failed.
+
+    A non-zero exit alone is not enough: a mutant that cannot be imported (syntax error,
+    missing name) also exits non-zero, with no test run, and would read as caught.
+    """
+    ran = re.search(r"^Ran (\d+) tests? in ", out, re.M)
+    named = re.search(r"^(FAIL|ERROR): %s \(" % re.escape(test), out, re.M)
+    return rc != 0 and bool(ran) and int(ran.group(1)) >= 1 and bool(named)
+
+
 def main():
     srcs = {t: open(v[0]).read() for t, v in TARGETS.items()}
     work = tempfile.mkdtemp(prefix="orch-mutants-")
@@ -95,14 +107,20 @@ def main():
                 failures.append(label)
                 print("%-34s ANCHOR MISSING (found %d times)" % (label, src.count(find)))
                 continue
+            mutated = src.replace(find, replace)
+            try:
+                compile(mutated, label, "exec")
+            except SyntaxError as e:
+                failures.append(label)
+                print("%-34s INVALID MUTANT (%s)" % (label, e.msg))
+                continue
             path = os.path.join(work, "m-%s.py" % label)
             with open(path, "w") as f:
-                f.write(src.replace(find, replace))
+                f.write(mutated)
             rc, out = run_tests(path, test, target)
-            ran = "Ran 0 tests" not in out
-            caught = rc != 0 and ran
-            print("%-34s %s exit=%d (%s)" % (label, "CAUGHT" if caught else "SURVIVED", rc, test))
-            if not caught:
+            ok = caught(rc, out, test)
+            print("%-34s %s exit=%d (%s)" % (label, "CAUGHT" if ok else "SURVIVED", rc, test))
+            if not ok:
                 failures.append(label)
     finally:
         shutil.rmtree(work, ignore_errors=True)

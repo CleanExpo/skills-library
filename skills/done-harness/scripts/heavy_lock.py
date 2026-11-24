@@ -41,9 +41,9 @@ Visibility:
 acquired within --wait seconds the command never runs and `run` exits 75 with
 "did not run: lock wait" on stderr: a result that is neither a pass nor a code failure.
 
-In a donectl criterion recipe, write `/usr/bin/lockf -k FILE /absolute/command args ...` (one
-simple command). donectl recognises that exact shape, takes the lock through this module,
-and starts the criterion timer only once the lock is held (see the done-harness SKILL.md).
+In a donectl criterion, set `"lock": "FILE"` and leave lockf out of the recipe. donectl
+takes the lock through this module, starts the criterion timer only once it is held, and
+runs the recipe as written (see the done-harness SKILL.md).
 """
 import json
 import os

@@ -1,10 +1,12 @@
-"""Controls for UNI-3542: a criterion's time limit starts when the heavy lock is held.
+"""Controls for UNI-3542: a criterion's time limit starts when its shared lock is held.
 
-Recipes are written `/usr/bin/lockf <shared lock> cmd`. Before UNI-3542 the criterion
-timer wrapped lockf, so time queued behind other jobs counted against the check and
-correct code read FAILED, exit 124 (RA-8109, RA-8608). Each test builds a real
-throwaway repository and contract through donectl, and holds the lock from a real
-separate /usr/bin/lockf process. Plain Python, as scripts/run-estate-checks.py runs it:
+Before UNI-3542 recipes were written `/usr/bin/lockf <shared lock> cmd`, so the criterion
+timer wrapped lockf, time queued behind other jobs counted against the check, and correct
+code read FAILED, exit 124 (RA-8109, RA-8608). A criterion now names its lock in a
+`"lock"` field; verify takes it first-come-first-served through heavy_lock.py, starts the
+timer once it is held, and runs the recipe exactly as written. Each test builds a real
+throwaway repository and contract through donectl and holds the lock from a real separate
+/usr/bin/lockf process. Plain Python, as scripts/run-estate-checks.py runs it:
     python3 skills/done-harness/scripts/test_donectl_lock_wait.py      (exit 1 on any failure)
 """
 import os
@@ -56,10 +58,14 @@ def release_after_queued(lock, release, seconds):
     return th
 
 
+def wait_env(seconds):
+    os.environ[donectl.LOCK_WAIT_ENV] = str(seconds)
+
+
 def test_a_lock_held_past_the_time_limit_is_not_a_code_failure(tmp):
     lock = lock_file(tmp)
     flag = os.path.join(os.environ["HOME"], "ran.flag")
-    locked([crit("C1", "/usr/bin/lockf -k '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=10)])
+    locked([crit("C1", "/usr/bin/touch '%s'" % flag, timeout=10, lock=lock)])
     release = hold(lock, tmp)
     th = release_after_queued(lock, release, 12)  # queued 12 s; the criterion may run 10 s
     try:
@@ -72,21 +78,19 @@ def test_a_lock_held_past_the_time_limit_is_not_a_code_failure(tmp):
         "queue time was counted against the check: %s" % m)
     assert m["evidence"] == "PROVEN" and rc == 0 and out["verification_status"] == "PASS", out
     assert m["lock_wait_s"] >= 12 and m["duration_s"] < 10, m
-    assert m["recipe"].startswith("/usr/bin/lockf"), "the report must keep the recipe as locked"
     assert os.path.exists(flag)
 
 
 def test_a_wait_past_the_cap_reports_did_not_run_never_failed_or_passed(tmp):
     lock = lock_file(tmp)
     flag = os.path.join(os.environ["HOME"], "ran.flag")
-    locked([crit("C1", "/usr/bin/lockf -k '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=30)])
+    locked([crit("C1", "/usr/bin/touch '%s'" % flag, timeout=30, lock=lock)])
     release = hold(lock, tmp)  # held until both verifies have returned
-    os.environ[donectl.LOCK_WAIT_ENV] = "1"
+    wait_env(1)
     try:
         out, rc = donectl.verify()
         part, prc = donectl.verify(only=["C1"])
     finally:
-        os.environ.pop(donectl.LOCK_WAIT_ENV, None)
         release()
     m = out["matrix"][0]
     assert m["evidence"] == "UNPROVEN" and m["result"] == "DID_NOT_RUN_LOCK_WAIT", m
@@ -99,137 +103,133 @@ def test_a_wait_past_the_cap_reports_did_not_run_never_failed_or_passed(tmp):
     assert not os.path.exists(flag), "the recipe ran without the lock"
 
 
+def test_a_lock_that_cannot_be_taken_never_runs_the_recipe(tmp):
+    flag = os.path.join(os.environ["HOME"], "ran.flag")
+    gone = os.path.join(tmp, "no-such-dir", "x.lock")
+    locked([crit("C1", "/usr/bin/touch '%s'" % flag, lock=gone)])
+    wait_env(20)
+    out, rc = donectl.verify()
+    m = out["matrix"][0]
+    assert m["evidence"] == "UNPROVEN" and m["result"] == "DID_NOT_RUN_LOCK_ERROR", m
+    assert rc == 1 and out["verification_status"] == "BLOCKED", out
+    assert not os.path.exists(flag) and not os.path.exists(os.path.dirname(gone)), (
+        "the recipe ran, or the helper created the missing directory")
+
+
 def test_the_time_limit_still_applies_once_the_lock_is_held(tmp):
-    lock = lock_file(tmp)
-    locked([crit("C1", "/usr/bin/lockf -k '%s' /bin/sleep 5" % lock, timeout=1)])
+    locked([crit("C1", "/bin/sleep 5", timeout=1, lock=lock_file(tmp))])
     out, _ = donectl.verify()
     m = out["matrix"][0]
     assert m["evidence"] == "FAILED" and m["exit_code"] == 124, m
 
 
-def test_the_lock_is_released_after_the_recipe(tmp):
+def test_the_lock_is_held_while_the_recipe_runs_and_released_after(tmp):
     lock = lock_file(tmp)
-    locked([crit("C1", "/usr/bin/lockf -k '%s' /bin/sleep 5" % lock, timeout=1),
-            crit("C2", "/usr/bin/lockf -k '%s' /usr/bin/true" % lock)])
-    os.environ[donectl.LOCK_WAIT_ENV] = "20"  # a leaked lock fails in 20 s, not 4 h
-    try:
-        out, _ = donectl.verify()
-    finally:
-        os.environ.pop(donectl.LOCK_WAIT_ENV, None)
-    assert [m["evidence"] for m in out["matrix"]] == ["FAILED", "PROVEN"], out["matrix"]
-    rc = subprocess.run([LOCKF, "-k", "-t", "0", lock, "true"]).returncode
+    # While C1 runs, a bare lockf on the same file must be refused (exit 75); after verify,
+    # it must succeed.
+    locked([crit("C1", "%s -k -t 0 '%s' /usr/bin/true; test $? -eq 75" % (LOCKF, lock),
+                 lock=lock),
+            crit("C2", "/bin/sleep 5", timeout=1, lock=lock),
+            crit("C3", "/usr/bin/true", lock=lock)])
+    wait_env(20)  # a leaked lock fails in 20 s, not 4 h
+    out, _ = donectl.verify()
+    assert [m["evidence"] for m in out["matrix"]] == ["PROVEN", "FAILED", "PROVEN"], out["matrix"]
+    rc = subprocess.run([LOCKF, "-k", "-t", "0", lock, "/usr/bin/true"]).returncode
     assert rc == 0, "the lock was still held after verify returned"
 
 
-def test_a_lockf_that_cannot_open_its_file_still_fails(tmp):
-    """Review P1 at daa99f8f: `lockf -w` on a read-only lock file exits 73, but the takeover
-    opened it read-only and certified the criterion PROVEN. Wherever bare lockf would fail
-    to open the file, the criterion must still read FAILED, never PROVEN."""
-    ro = os.path.join(tmp, "ro.lock")
-    open(ro, "w").close()
-    os.chmod(ro, 0o444)
-    gone = os.path.join(tmp, "no-such-dir", "x.lock")  # lockf cannot create it either
-    locked([crit("C1", "/usr/bin/lockf -w -k '%s' /usr/bin/true" % ro),
-            crit("C2", "/usr/bin/lockf -k '%s' /usr/bin/true" % gone)])
-    os.environ[donectl.LOCK_WAIT_ENV] = "20"
+def test_a_criterion_without_a_lock_runs_as_before(tmp):
+    """No lock field: no queue, no lock_* fields, the recipe and its timer exactly as on main."""
+    lock = lock_file(tmp)
+    release = hold(lock, tmp)  # even with a lock file held elsewhere, nothing waits on it
     try:
-        out, rc = donectl.verify()
-    finally:
-        os.environ.pop(donectl.LOCK_WAIT_ENV, None)
-    for m in out["matrix"]:
-        assert m["evidence"] == "FAILED" and m["exit_code"] != 0, m
-    assert rc == 1 and out["verification_status"] == "FAIL", out
-
-
-def test_every_recipe_shape_reads_as_bare_lockf_would(tmp):
-    """The design oracle for the kind found twice in review (P1 at daa99f8f, P1 at e8b1bd92):
-    for every shape, the takeover's verdict must equal what the recipe returns when run bare.
-    Each criterion is run bare through /bin/sh first, then through verify; PROVEN must hold
-    exactly when the bare run exits 0. A shape the takeover cannot reproduce must run as
-    written. Fresh lock paths per shape, because lockf without -k unlinks its file."""
-    d = os.path.join(tmp, "locks")
-    os.makedirs(d)
-    shapes = [
-        "/usr/bin/lockf '{L}' /usr/bin/true && /bin/test -e '{L}'",   # e8b1bd92 P1
-        "/usr/bin/lockf -k '{L}' exit 0",                               # builtin, no binary
-        "/usr/bin/lockf -k '{L}' FOO=1 /usr/bin/true",                  # assignment
-        "/usr/bin/lockf -k '{L}' ! /usr/bin/false",                     # keyword
-        "/usr/bin/lockf -k '{L}' true",                                 # name, not a path
-        "/usr/bin/lockf -k '{L}' /usr/bin/false || /usr/bin/true",      # operator after
-        "/usr/bin/lockf -k '{L}' /usr/bin/true\n/usr/bin/false",        # newline
-        "/usr/bin/lockf -k '{L}' /usr/bin/test $HOME = /nowhere",       # expansion
-        "/usr/bin/lockf '{L}' /usr/bin/true",                           # no -k: file unlinked
-        "/usr/bin/lockf -k '{L}' /usr/bin/true",                        # taken over, passes
-        "/usr/bin/lockf -ks '{L}' /usr/bin/false",                      # taken over, fails
-        "/usr/bin/lockf -k '{L}' /bin/test -e '{L}'",                   # taken over, file present
-        "/usr/bin/lockf -k '{D}/nodir/../{N}' /usr/bin/true",           # path lockf cannot open
-        "/usr/bin/lockf -k '{L}/' /usr/bin/true",                       # trailing slash
-        "/usr/bin/lockf -k -t 5 '{L}' /usr/bin/true",                   # taken over, wait cap
-    ]
-    crits, bare = [], {}
-    for i, shape in enumerate(shapes):
-        name = "s%d.lock" % i
-        recipe = shape.replace("{L}", os.path.join(d, name)).replace("{D}", d).replace("{N}", name)
-        cid = "S%d" % i
-        crits.append(crit(cid, recipe))
-        rc = subprocess.run(["/bin/sh", "-c", recipe], cwd=os.getcwd(),
-                            capture_output=True).returncode
-        # The lock file's fate after the run is part of the result: a later criterion can
-        # observe it (lockf without -k unlinks it; heavy_lock never does).
-        bare[cid] = (rc == 0, os.path.exists(os.path.join(d, name)))
-        for f in os.listdir(d):  # each verify run starts from the same files as the bare run
-            if f.startswith("s%d." % i):
-                p = os.path.join(d, f)
-                shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
-    locked(crits)
-    os.environ[donectl.LOCK_WAIT_ENV] = "20"
-    try:
+        locked([crit("C1", "/usr/bin/true"), crit("C2", "/bin/sleep 5", timeout=1)])
         out, _ = donectl.verify()
     finally:
-        os.environ.pop(donectl.LOCK_WAIT_ENV, None)
-    wrong = []
-    for i, m in enumerate(out["matrix"]):
-        ours = (m["evidence"] == "PROVEN", os.path.exists(os.path.join(d, "s%d.lock" % i)))
-        if ours != bare[m["id"]]:
-            wrong.append((m["id"], m["recipe"], "bare (pass, file)", bare[m["id"]], "verify", ours))
-    assert not wrong, "result differs from the bare run: %s" % wrong
-    taken = [m["id"] for m in out["matrix"] if "lock_wait_s" in m]
-    assert taken == ["S9", "S10", "S11", "S14"], taken  # the allow-listed shape, and only it
+        release()
+    for m in out["matrix"]:
+        assert not any(k.startswith("lock") for k in m) and "result" not in m, m
+    assert [m["evidence"] for m in out["matrix"]] == ["PROVEN", "FAILED"]
+    assert out["matrix"][1]["exit_code"] == 124
+    assert not os.path.exists(lock + ".queue")
 
 
-def test_only_the_exact_lockf_prefix_is_taken_over(tmp):
-    r = donectl._recipe_lock
-    assert r("/usr/bin/lockf -k '/a b/x.lock' /usr/bin/timeout 600 npx vitest run") == (
-        "/a b/x.lock", None, "/usr/bin/timeout 600 npx vitest run")
-    assert r('/usr/bin/lockf -k -t 30 "/a/x.lock" /usr/bin/env "a b" \'c d\' ') == (
-        "/a/x.lock", 30, '/usr/bin/env "a b" \'c d\' ')
-    for untouched in ("/usr/bin/lockf /a/x.lock /usr/bin/true",            # no -k
-                      "/usr/bin/lockf -s /a/x.lock /usr/bin/true",
-                      "/usr/bin/lockf -k /a/../x.lock /usr/bin/true",      # not normalised
-                      "/usr/bin/lockf -k /a/x.lock/ /usr/bin/true",
-                      "/usr/bin/lockf -k //a/x.lock /usr/bin/true",
-                      "/usr/bin/lockf -k /a/./x.lock /usr/bin/true",
-                      "/usr/bin/lockf -k /a/x.lock /usr/bin/a && /usr/bin/b",
-                      "/usr/bin/lockf -s /a/x.lock /bin/echo $HOME",
-                      "/usr/bin/lockf -k /a/x.lock /bin/ls *",
-                      "/usr/bin/lockf -k /a/x.lock /bin/echo hi > out",
-                      "/usr/bin/lockf -k /a/x.lock /bin/echo a;b",
-                      "/usr/bin/lockf -k /a/x.lock /bin/echo a # c",
-                      "/usr/bin/lockf -k /a/x.lock /bin/echo 'a'b",
-                      "/usr/bin/lockf -k /a/x.lock /bin/true\n/bin/false",
-                      "/usr/bin/lockf\n/a/x.lock /bin/true",
-                      "/usr/bin/lockf -k /a/x.lock X=1 /bin/true",
-                      "/usr/bin/lockf -k /a/x.lock exit 0",
-                      "/usr/bin/lockf -k /a/x.lock ~/bin/x",
-"/usr/bin/lockf -n /a/x.lock true",      # -n changes meaning
-                      "/usr/bin/lockf -w /a/x.lock true",      # -w needs a writable open
-                      "/usr/bin/lockf -kw /a/x.lock true",
-                      "/usr/bin/lockf \"$LOCK\" true",            # expansion
-                      "/usr/bin/lockf x.lock true",              # relative path
-                      "lockf /a/x.lock true",                    # name, not identity
-                      "/usr/bin/lockf /a/x.lock",                # no command
-                      "echo /usr/bin/lockf /a/x.lock true"):
-        assert r(untouched) is None, untouched
+def test_a_bad_lock_field_is_refused_at_lock_time(tmp):
+    work = os.path.join(os.getcwd(), ".claude", "done")
+    for bad in ("relative.lock", "/a/../b.lock", "/a/b.lock/", "//a/b.lock", "/a/./b.lock",
+                "", 5, None, True):
+        shutil.rmtree(os.path.join(work, "work"), ignore_errors=True)
+        open(os.path.join(work, "ACTIVE.json"), "w").write("{}")
+        out, rc = locked([crit("C1", "/usr/bin/true", lock=bad)])
+        assert rc == 2 and out.get("criteria_bad_lock") == ["C1"], (bad, out)
+
+
+# Recipes chosen to give different results depending on lock state, file state, shell
+# syntax and exit status. None depends on the caller's environment, which verify replaces.
+PARITY_RECIPES = [
+    "/usr/bin/true",
+    "/usr/bin/false",
+    "exit 0",
+    "exit 3",
+    "FOO=1 /usr/bin/true",
+    "! /usr/bin/false",
+    "/usr/bin/false || /usr/bin/true",
+    "/usr/bin/true && /usr/bin/false",
+    "/usr/bin/true\n/usr/bin/false",
+    "/bin/test -e '{L}'",
+    "/bin/test -e '{L}.queue'",
+    "{LOCKF} -k -t 0 '{L}' /usr/bin/true",
+    "{LOCKF} -t 0 '{L}' /usr/bin/true",
+    "{LOCKF} -k -t 0 '{L}' /usr/bin/true; test $? -eq 75",
+    "{LOCKF} -w -k -t 0 '{L}' /usr/bin/true",
+    "{LOCKF} -k -t 999999999999999999999999999999 '{L}' /usr/bin/true",
+    "{LOCKF} -k -t 0 '{D}/other.lock' /usr/bin/true",
+]
+
+
+def test_every_recipe_reads_as_it_does_bare_under_the_held_lock(tmp):
+    """The parity oracle (founder ruling 24/11/2026): for any recipe, verify's result with a
+    lock field equals running the same recipe bare while that lock is held. The bare run
+    holds the lock through heavy_lock itself, the way verify does, then runs the recipe
+    through /bin/sh with the environment verify gives it."""
+    d = os.path.join(tmp, "locks")
+    os.makedirs(d)
+    crits, bare = [], {}
+    for i, shape in enumerate(PARITY_RECIPES):
+        lock = os.path.join(d, "p%d.lock" % i)
+        recipe = shape.replace("{L}", lock).replace("{D}", d).replace("{LOCKF}", LOCKF)
+        cid = "P%d" % i
+        crits.append(crit(cid, recipe, lock=lock))
+        with heavy_lock.acquire(lock, wait_s=20) as held:
+            assert held is not None
+            rc, _ = donectl._run(recipe, cwd=os.getcwd(), timeout=60)
+        bare[cid] = rc
+    locked(crits)
+    wait_env(20)
+    out, _ = donectl.verify()
+    wrong = [(m["id"], m["recipe"], "bare rc", bare[m["id"]], "verify", m["evidence"])
+             for m in out["matrix"] if (bare[m["id"]] == 0) != (m["evidence"] == "PROVEN")]
+    assert not wrong, "verify differs from the bare run under the held lock: %s" % wrong
+    assert all(m.get("exit_code") == bare[m["id"]] for m in out["matrix"]), out["matrix"]
+    # Not vacuous: both outcomes occur, and the lock really was held during each recipe.
+    assert {m["evidence"] for m in out["matrix"]} == {"PROVEN", "FAILED"}
+    held_checks = [m for m in out["matrix"] if m["recipe"].endswith("test $? -eq 75")]
+    assert held_checks and all(m["evidence"] == "PROVEN" for m in held_checks), held_checks
+
+
+def test_no_recipe_is_parsed_or_rewritten(tmp):
+    """The recipe verify runs is the contract's string, byte for byte, lockf prefix or not."""
+    lock = lock_file(tmp)
+    log = os.path.join(os.environ["HOME"], "argv.log")
+    recipe = ("%s -k '%s' /bin/sh -c 'echo \"$0\" > \"%s\"' lockf-was-run"
+              % (LOCKF, lock + ".inner", log))
+    locked([crit("C1", recipe, lock=lock)])
+    wait_env(20)
+    out, rc = donectl.verify()
+    assert rc == 0 and out["matrix"][0]["recipe"] == recipe, out
+    assert open(log).read().strip() == "lockf-was-run"
+    assert os.path.exists(lock + ".inner"), "the recipe's own lockf never ran"
+    assert not hasattr(donectl, "_recipe_lock") and not hasattr(donectl, "_LOCKF_PREFIX")
 
 
 def main():
@@ -252,6 +252,7 @@ def main():
             print("FAIL " + name)
             traceback.print_exc()
         finally:
+            os.environ.pop(donectl.LOCK_WAIT_ENV, None)
             for p in SPAWNED:
                 if p.poll() is None:
                     p.kill()

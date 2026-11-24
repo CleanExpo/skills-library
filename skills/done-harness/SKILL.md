@@ -53,23 +53,23 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   `pr_release_gate.py issue` re-runs `verify`. Give the scope criterion a negative control
   (an older base must exit 1). Do not reach for `$(git merge-base ...)`: the release hook
   rejects `$()` around git (UNI-3329).
-- **Shared heavy locks (UNI-3542, 24/11/2026).** For a check that must queue on a shared
-  lock (`ra-heavy.lock`, `carsi-heavy.lock`), write the recipe as
-  `/usr/bin/lockf -k [-s] [-t N] '<lock file>' /absolute/command arg ...` (`-k` required, the
-  lock path absolute with no `..`, `.`, `//` or trailing slash): one simple
-  command naming an absolute program, plain or quoted words with no `$`, glob, operator,
-  redirection or newline. Only that shape is taken over, because only for it is the result
-  provably the same as bare lockf's (two review rounds found shapes where it was not; the
-  parity test runs every shape both ways). Any other form, `-w` included, runs as written
-  with the old timer: put `&&` chains inside a script and lock the script. `verify` takes that lock through
-  `scripts/heavy_lock.py` (first come, first served; crashed waiters removed) and starts
-  the criterion timer only once the lock is held, so queue time never reads as
-  `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h, or
-  `-t N`), the criterion is `UNPROVEN` with "did not run: lock wait" and `verify` is
-  `BLOCKED`, never FAIL and never PASS: rerun it later. Do not wrap the lockf in your own
-  `timeout`, and do not use `heavy_lock.py run` inside a recipe (its wait would count
-  against the timer again). An outer `timeout` around `donectl verify` itself recreates the
-  defect one level up: give it more than the lock wait cap, or lower the cap. Killing
+- **Shared heavy locks (UNI-3542, 24/11/2026).** A check that must queue on a shared lock
+  (`ra-heavy.lock`, `carsi-heavy.lock`) names it in the criterion, not in the recipe:
+  `{"id": "C2", "text": "...", "recipe": "npm run type-check", "timeout": 1800,
+  "lock": "/Volumes/Mini Mini 2T Storage/hot/tmp/ra-heavy.lock"}` (or
+  `criteria put ... --lock <path>`). The path must be absolute and normal (no `..`, `.`,
+  `//` or trailing slash); `lock` refuses anything else. `verify` takes that lock through
+  `scripts/heavy_lock.py` (first come, first served; crashed waiters removed; still
+  exclusive with bare `/usr/bin/lockf` callers of the same file), starts the criterion
+  timer only once it is held, then runs the recipe exactly as written. Queue time never
+  reads as `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h),
+  or cannot be taken at all, the criterion is `UNPROVEN` ("did not run: lock wait" or
+  "lock error") and `verify` is `BLOCKED`, never FAIL and never PASS: rerun it later.
+  Do not also put `lockf` or `heavy_lock.py run` on the same file inside the recipe: the
+  recipe would wait on the lock verify already holds. A recipe written the old way,
+  `/usr/bin/lockf <file> cmd`, still runs exactly as written with the old timer; revise
+  such contracts to the `lock` field. An outer `timeout` around `donectl verify` recreates
+  the defect one level up: give it more than the lock wait cap, or lower the cap. Killing
   `donectl` mid-recipe releases the lock while the recipe's process group may still run
   (a named limit). Outside donectl, scripts call
   `python3 heavy_lock.py run --lock <file> [--wait S] [--timeout S] -- <cmd>`, and

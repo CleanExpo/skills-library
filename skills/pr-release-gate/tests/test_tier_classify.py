@@ -87,6 +87,16 @@ class TierClassify(unittest.TestCase):
         # A neighbour the decision does not load stays Tier 2.
         self.assertEqual(self.tier(["skills/pr-release-gate/scripts/ci_wait.py"]), 2)
 
+    def test_a_new_file_named_like_a_loaded_module_is_tier1(self):
+        """Reserved by name, not by existing file: a NEW glob.py, datetime.py, a
+        pr_merge_ready/ package or a case variant would be loaded by the decision job."""
+        for name in ("glob.py", "datetime.py", "json.py", "Glob.PY", "pr_merge_ready/__init__.py",
+                     "receipt_autopublish.pyc", "subprocess.py", "tier_classify.py"):
+            path = f"skills/pr-release-gate/scripts/{name}"
+            self.assertEqual(self.tier([path]), 1, path)
+        self.assertEqual(self.tier(["skills/pr-release-gate/scripts/new_tool.py"]), 2)
+        self.assertEqual(self.tier(["skills/other/scripts/glob.py"]), 2)
+
     def test_a_new_import_is_covered_without_editing_a_list(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)

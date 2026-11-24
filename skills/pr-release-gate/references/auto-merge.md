@@ -41,8 +41,25 @@ branch through the API. No PR-head code runs. A PR cannot loosen what judges it 
 itself: every module the decision loads (`auto_merge.py` and the closure of its local imports,
 today `tier_classify.py`, `pr_merge_ready.py`, `receipt_autopublish.py`) is Tier 1, computed by
 `tier_classify.machinery_paths` from the imports, never kept by hand (a hand list missed two
-judges on review round 1). `.github/`, `pr_release_gate.py`, the hooks and `settings.json`
-are listed in `tier1-paths.txt`.
+judges on review round 1). Names are reserved, not only files: any file or folder in the
+scripts directory named like ANY module the decision imports (`glob`, `datetime`, a
+`pr_merge_ready/` package, any case or suffix) is Tier 1 (`reserved_names`), and
+`auto_merge.py` appends its folder to `sys.path` so it can never shadow the standard library.
+A PR whose base is not the default branch is refused, because both trust lists are read from
+the base. `.github/`, `pr_release_gate.py`, the hooks and `settings.json` are listed in
+`tier1-paths.txt`.
+
+## Named limits
+
+- The hook refuses `gh pr merge` and `gh pr ready`. It does not try to recognise the same
+  actions sent another way (`gh api` with a GraphQL mutation or the REST merge endpoint,
+  `curl` with a token). A text search for those cannot be complete (a query read from a
+  file, a variable in the path) and would refuse harmless commands that mention the words.
+  What still binds such a merge: branch protection requires `checks` and the exact-head
+  receipt, admins included.
+- `gh pr create` without `--draft` is still allowed with a receipt. A ready Tier 2 PR opened
+  that way would merge without Phill's Ready click. The release skill says to open drafts;
+  enforcing `--draft` in the hook is a follow-up on UNI-3547.
 
 Auto-merge is enabled with `expectedHeadOid`, bound to the head that was judged. Every new
 push re-runs the decision (`pull_request_target: synchronize`), and a head that is no longer

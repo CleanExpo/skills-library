@@ -41,7 +41,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+# Appended, not inserted first: a file in this folder named like a standard-library module
+# (glob.py, json.py) can never stand in for it. Local module names the decision loads are
+# also Tier 1 by name (tier_classify.reserved_names), so a PR cannot add or replace one.
+sys.path.append(str(Path(__file__).resolve().parent))
 
 import pr_merge_ready  # noqa: E402  (one owner of "ready to merge")
 import tier_classify  # noqa: E402  (one owner of the tier rule)
@@ -70,6 +73,7 @@ def excluded_repo(repo: str) -> str | None:
 def decide_pr(f: dict) -> dict:
     """Decide for one PR. `f` keys:
       repo, number, head_sha, want_head (the SHA the event named, or None), cross_repo,
+      base_is_default (the PR targets the repository's default branch),
       paths (list, or None when the file list could not be read whole), tier1_list (text or
       None), auto_merge_on, tier1_commented, switched_on (repo allows auto-merge or has a
       merge queue), merge_ready: (hard, pending) from
@@ -84,6 +88,12 @@ def decide_pr(f: dict) -> dict:
         return out
     if f.get("cross_repo") is not False:
         out["reasons"].append("PR head is not a branch of this repository (fork or unknown): refused")
+        out["disable"] = bool(f.get("auto_merge_on"))
+        return out
+    if f.get("base_is_default") is not True:
+        # The tier list and publisher list are read from the PR's base branch; only the
+        # default branch's copies are trusted, so a PR into any other base is refused.
+        out["reasons"].append("PR base is not the default branch: refused")
         out["disable"] = bool(f.get("auto_merge_on"))
         return out
     tier = tier_classify.classify(f.get("paths"), f.get("tier1_list"))
@@ -236,6 +246,7 @@ def gather_pr(repo: str, number: int, want_head: str | None) -> tuple[dict, dict
         "cross_repo": (pr["head"].get("repo") or {}).get("full_name") != repo,
         "auto_merge_on": pr.get("auto_merge") is not None,
         "node_id": pr["node_id"], "state": pr.get("state"),
+        "base_is_default": bool(base_ref) and base_ref == (pr["base"].get("repo") or {}).get("default_branch"),
     }
     facts["switched_on"] = switched_on(repo, pr["node_id"])
     if excluded_repo(repo) or facts["cross_repo"]:

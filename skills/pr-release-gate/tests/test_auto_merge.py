@@ -50,6 +50,7 @@ def pr_facts(**over):
     facts = {"repo": "CleanExpo/skills-library", "number": 5, "head_sha": HEAD, "want_head": want,
              "cross_repo": False, "paths": ["skills/seo/SKILL.md"], "tier1_list": LIST,
              "auto_merge_on": False, "tier1_commented": False, "switched_on": True,
+             "base_is_default": True,
              "merge_ready": mr.evaluate(pr, runs, statuses, want, workflow_runs=[])}
     facts.update(over)
     return facts
@@ -128,6 +129,26 @@ class DecidePr(unittest.TestCase):
 
     def test_tier1_comment_text(self):
         self.assertEqual(am.TIER1_COMMENT, "Tier 1: waits for Phill")
+
+    def test_base_other_than_the_default_branch_is_refused(self):
+        """Both trust lists are read from the PR's base; only main's copies are trusted."""
+        for value in (False, None):
+            d = am.decide_pr(pr_facts(base_is_default=value, auto_merge_on=True))
+            self.assertEqual((d["action"], d["disable"]), ("none", True), d)
+
+    def test_a_shadowing_module_in_the_scripts_folder_is_not_loaded(self):
+        """A datetime.py beside receipt_autopublish.py must not replace the standard library."""
+        import shutil
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            copy = Path(d) / "scripts"
+            shutil.copytree(ROOT / "scripts", copy)
+            (copy / "datetime.py").write_text("raise SystemExit('shadow module was loaded')\n", encoding="utf-8")
+            out = subprocess.run([sys.executable, "-I", str(copy / "auto_merge.py"), "--help"],
+                                 capture_output=True, text=True)
+            self.assertEqual(out.returncode, 0, out.stderr + out.stdout)
+            self.assertNotIn("shadow module", out.stderr + out.stdout)
 
     def test_settings_off_is_a_logged_no_op(self):
         """Before Phill switches auto-merge or the queue on, nothing is done and nothing fails."""

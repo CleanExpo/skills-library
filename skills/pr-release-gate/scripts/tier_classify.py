@@ -69,6 +69,36 @@ SCRIPTS_REPO_DIR = "skills/pr-release-gate/scripts"
 ENTRY_POINT = "auto_merge.py"
 
 
+def reserved_names(scripts_dir: Path | None = None) -> set[str]:
+    """Every top-level module name the auto-merge decision imports, local or not (json, glob,
+    pr_merge_ready, ...), lower-cased. A file or folder in the scripts directory with one of
+    these names would be loaded by the decision in place of the real module (UNI-3547:
+    machinery_paths alone protected only files that already exist, so a new `glob.py` beside
+    receipt_autopublish.py classified Tier 2 and then ran inside the decision job)."""
+    import ast
+    base = scripts_dir or Path(__file__).resolve().parent
+    names = set()
+    for rel in machinery_paths(base):
+        tree = ast.parse((base / rel.rsplit("/", 1)[1]).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(a.name.split(".")[0].lower() for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names.add(node.module.split(".")[0].lower())
+    names.update(p.rsplit("/", 1)[1].split(".")[0].lower() for p in machinery_paths(base))
+    return names
+
+
+def reserved_hit(path: str, reserved: set[str]) -> bool:
+    """True for any path in the scripts directory whose first component (file or folder, any
+    suffix, any case) carries a reserved module name."""
+    prefix = SCRIPTS_REPO_DIR + "/"
+    if not path.lower().startswith(prefix.lower()):
+        return False
+    first = path[len(prefix):].split("/", 1)[0]
+    return first.split(".", 1)[0].lower() in reserved
+
+
 def machinery_paths(scripts_dir: Path | None = None) -> set[str]:
     """Every local module the auto-merge decision loads, as repo paths: auto_merge.py and the
     whole closure of its same-directory imports (today tier_classify, pr_merge_ready,
@@ -165,14 +195,15 @@ def classify(paths: object, tier1_list_text: str | None, scripts_dir: Path | Non
             raise Unparseable("no changed paths: nothing to classify")
         checked = [_check_path(p) for p in paths]
         globs = [(g, _glob_to_regex(g)) for g in parse_tier1_list(tier1_list_text)]
-        machinery = machinery_paths(scripts_dir)
+        reserved = reserved_names(scripts_dir)
     except Unparseable as exc:
         return {"tier": 1, "reasons": [f"unknown input: {exc}"]}
     reasons = []
     for path in checked:
         low = path.lower()
-        if path in machinery:
-            reasons.append(f"{path}: loaded by the auto-merge decision (a judge cannot clear itself)")
+        if reserved_hit(path, reserved):
+            reasons.append(f"{path}: a module name the auto-merge decision loads "
+                           "(a judge cannot clear itself)")
             continue
         for needle, area in BUILTIN_PATTERNS:
             if needle in low:

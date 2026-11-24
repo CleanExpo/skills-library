@@ -45,6 +45,13 @@ def _load(name: str, path: Path):
 
 
 gate = _load("pr_release_gate_affected_under_test", ROOT / "scripts" / "pr_release_gate.py")
+
+# These fixtures have a hand-written refs/remotes/origin/main and no origin remote to fetch.
+# `issue` fetches main through one owner, fetch_origin_main; its own tests (with a real
+# bare origin) are in test_issue_merged_with_main.py. Here it returns the fixture's ref.
+gate.fetch_origin_main = lambda root: subprocess.run(
+    ["git", "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], cwd=root,
+    check=True, capture_output=True, text=True).stdout.strip()
 from test_pr_release_gate import passing_checklist  # noqa: E402
 
 os.environ.setdefault("PR_RELEASE_GATE_MIN_FREE_GB", "0")

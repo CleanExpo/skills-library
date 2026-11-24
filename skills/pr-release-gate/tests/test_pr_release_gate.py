@@ -28,6 +28,13 @@ def load(name: str, path: Path):
 
 
 gate = load("pr_release_gate", ROOT / "scripts" / "pr_release_gate.py")
+
+# These fixtures have a hand-written refs/remotes/origin/main and no origin remote to fetch.
+# `issue` fetches main through one owner, fetch_origin_main; its own tests (with a real
+# bare origin) are in test_issue_merged_with_main.py. Here it returns the fixture's ref.
+gate.fetch_origin_main = lambda root: subprocess.run(
+    ["git", "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], cwd=root,
+    check=True, capture_output=True, text=True).stdout.strip()
 mutant_cases = load("mutant_cases", ROOT / "tests" / "mutant_cases.py")
 PNPM_INSTALL = "pnpm install --frozen-lockfile --config.confirm-modules-purge=false"
 

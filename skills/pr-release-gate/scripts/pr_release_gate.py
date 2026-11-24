@@ -4369,6 +4369,49 @@ def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], li
     return runs, statuses
 
 
+class MissingRequiredCheck(ValueError):
+    """A required check has no run on the head at all (as against one that ran and failed)."""
+
+
+CONFLICTING_PR = "PR conflicts with main; GitHub cannot run CI. Rebuild or update the branch first"
+
+
+def pr_conflicts_with_main(root: Path, repo: str, head: str) -> bool:
+    """True only when GitHub itself says the open PR for exactly `head` cannot merge.
+
+    Ledger kind 2, 24/11/2026 09:24Z (CARSI #1348): GitHub runs no pull_request CI on a
+    conflicting PR, so its required checks are simply absent and publish said "absent or
+    wrong publisher". The commit's PR list carries mergeable=null; only pulls/N computes it
+    (#1348 read mergeable=false, mergeable_state=dirty). A diagnosis only: any failure,
+    a null (not yet computed) answer or no open PR on this head returns False, and the
+    caller keeps its own refusal. It never turns a refusal into a pass."""
+    try:
+        pulls = _publication_api(f"repos/{repo}/commits/{head}/pulls", root)
+        for pr in pulls if isinstance(pulls, list) else []:
+            if not isinstance(pr, dict) or pr.get("state") != "open" or type(pr.get("number")) is not int:
+                continue
+            if (pr.get("head") or {}).get("sha") != head:
+                continue
+            detail = _publication_api(f"repos/{repo}/pulls/{pr['number']}", root)
+            if (isinstance(detail, dict) and (detail.get("head") or {}).get("sha") == head
+                    and detail.get("mergeable") is False):
+                return True
+    except Exception:  # noqa: BLE001 - a failed diagnosis keeps the original refusal
+        return False
+    return False
+
+
+def checked_prerequisites(root: Path, repo: str, head: str, policy: list, runs: list,
+                          statuses: list) -> None:
+    """publication_prerequisites, naming a conflicting PR as the cause of an absent check."""
+    try:
+        publication_prerequisites(policy, runs, statuses)
+    except MissingRequiredCheck:
+        if pr_conflicts_with_main(root, repo, head):
+            raise ValueError(CONFLICTING_PR) from None
+        raise
+
+
 def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
     for context, app in policy:
         matching = [r for r in runs if r.get("name") == context and
@@ -4379,7 +4422,7 @@ def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
             if latest is not None and latest.get("state") != "success":
                 raise ValueError(f"required status {context}: {latest.get('state') or 'unknown'}")
             if not matching and (latest is None or app is not None):
-                raise ValueError(f"required check {context}: absent or wrong publisher")
+                raise MissingRequiredCheck(f"required check {context}: absent or wrong publisher")
         # Only our classic status is produced later. Any observed same-name check
         # still has to pass, including checks introduced during the POST/readback.
         for run in matching:
@@ -4428,13 +4471,13 @@ def publish(args) -> int:
         if any(c == RECEIPT_STATUS_CONTEXT and app is not None for c, app in policy[0]):
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or required-check policy changed; retry")
         # Re-observe checks as well: a rerun or newer failure must supersede old success.
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, head, runs)
         revalidated: dict = {}
         if verify_receipt(root, rerun_tests=False, validated=revalidated) != 0 or revalidated.get("receipt") != receipt:
@@ -4447,7 +4490,7 @@ def publish(args) -> int:
             rc = 0
         # The POST's exit alone is never success, including a lost acknowledgement.
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or policy drifted during attestation")

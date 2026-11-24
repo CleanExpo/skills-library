@@ -39,7 +39,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
-from test_pr_release_gate import gate, git, isolate_mirror_home, passing_checklist  # noqa: E402
+import importlib.util  # noqa: E402
+
+from test_pr_release_gate import git, isolate_mirror_home, passing_checklist  # noqa: E402
+
+# Its own instance: test_pr_release_gate's copy has fetch_origin_main stubbed for fixtures
+# without a remote, and these tests are the ones that exercise the real fetch.
+_spec = importlib.util.spec_from_file_location(
+    "pr_release_gate_merged_under_test", ROOT / "scripts" / "pr_release_gate.py")
+gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gate)
 
 os.environ.setdefault("PR_RELEASE_GATE_MIN_FREE_GB", "0")
 

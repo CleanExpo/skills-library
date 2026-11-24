@@ -161,11 +161,12 @@ def _prune(qdir, own=None):
 
 
 def _try_real_lock(lock_path):
-    """Non-blocking flock on the real lock file; the fd, or None while someone holds it."""
-    try:
-        fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666)
-    except OSError:
-        return None
+    """Non-blocking flock on the real lock file; the fd, or None while someone holds it.
+
+    Opens exactly as /usr/bin/lockf does without -n or -w (read-only, created if absent).
+    An open that fails raises: a lock file nobody can open is an error to report, never a
+    wait to time out, and never a pass (review P1 at daa99f8f)."""
+    fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
@@ -240,7 +241,14 @@ def acquire(lock_path, wait_s=None, label="", on_position=None, poll_s=POLL_S):
         raise RuntimeError("heavy_lock needs fcntl.flock (POSIX)")
     lock_path = os.path.abspath(lock_path)
     qdir = queue_dir(lock_path)
-    os.makedirs(qdir, exist_ok=True)
+    # Open the lock file exactly as lockf would BEFORE making anything: where lockf cannot
+    # (missing directory, no permission) this raises, and nothing here may create the
+    # parent directory that would let the open succeed (review P1 at daa99f8f).
+    os.close(os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666))
+    try:
+        os.mkdir(qdir)
+    except FileExistsError:
+        pass
     started = time.monotonic()
 
     # Create AND lock the ticket under the mutex: a pruner only looks under the mutex,

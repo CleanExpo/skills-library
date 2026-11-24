@@ -56,7 +56,8 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
 - **Shared heavy locks (UNI-3542, 24/11/2026).** For a check that must queue on a shared
   lock (`ra-heavy.lock`, `carsi-heavy.lock`), write the recipe as
   `/usr/bin/lockf '<lock file>' <cmd>`, exactly that absolute path, a literal absolute
-  lock path, and optional `-k`, `-s`, `-w`, `-t N` only. `verify` takes that lock through
+  lock path, and optional `-k`, `-s`, `-t N` only (any other form, `-w` included, runs as
+  written with the old timer). `verify` takes that lock through
   `scripts/heavy_lock.py` (first come, first served; crashed waiters removed) and starts
   the criterion timer only once the lock is held, so queue time never reads as
   `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h, or

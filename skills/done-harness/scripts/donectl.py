@@ -1462,11 +1462,14 @@ REPORT_TAIL = 4000  # 400 lost the one line that named a surviving mutant (02/10
 # the wait cap the criterion did not run: UNPROVEN, never FAILED and never PROVEN.
 LOCK_WAIT_ENV = "DONECTL_LOCK_WAIT_S"
 DEFAULT_LOCK_WAIT = 14400  # 4 h: the worst queue seen was 9 h, under bare unordered lockf
-# Only the exact absolute lockf with flags whose meaning is kept (-k keep the file, -s
-# silent, -w open write-only, -t N wait cap) and one literal absolute path. Anything else
-# (-n, a $-expansion, a relative path) runs exactly as written, as before.
+# An ALLOW-LIST of the flags heavy_lock reproduces exactly: -k (keep the file; heavy_lock
+# never removes it), -s (silent) and -t N (wait cap). Anything else runs exactly as
+# written, as before: -n, and -w, whose writable open can fail where heavy_lock's read-only
+# open succeeds (review P1 at daa99f8f: `lockf -w` on a 0444 file exits 73, the takeover
+# read PROVEN), a $-expansion, a relative path. Where heavy_lock cannot open the lock file
+# at all, it raises, and the recipe runs as written so lockf gives its own verdict.
 _LOCKF_PREFIX = re.compile(
-    r"""\A\s*/usr/bin/lockf((?:\s+-[ksw]+|\s+-t\s*\d+)*)\s+"""
+    r"""\A\s*/usr/bin/lockf((?:\s+-[ks]+|\s+-t\s*\d+)*)\s+"""
     r"""(?:'(/[^']*)'|"(/[^"$`\\]*)"|(/[A-Za-z0-9_./+@%,=:-]+))\s+(?=\S)""")
 
 

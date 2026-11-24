@@ -121,6 +121,26 @@ def test_the_lock_is_released_after_the_recipe(tmp):
     assert rc == 0, "the lock was still held after verify returned"
 
 
+def test_a_lockf_that_cannot_open_its_file_still_fails(tmp):
+    """Review P1 at daa99f8f: `lockf -w` on a read-only lock file exits 73, but the takeover
+    opened it read-only and certified the criterion PROVEN. Wherever bare lockf would fail
+    to open the file, the criterion must still read FAILED, never PROVEN."""
+    ro = os.path.join(tmp, "ro.lock")
+    open(ro, "w").close()
+    os.chmod(ro, 0o444)
+    gone = os.path.join(tmp, "no-such-dir", "x.lock")  # lockf cannot create it either
+    locked([crit("C1", "/usr/bin/lockf -w -k '%s' /usr/bin/true" % ro),
+            crit("C2", "/usr/bin/lockf -k '%s' /usr/bin/true" % gone)])
+    os.environ[donectl.LOCK_WAIT_ENV] = "20"
+    try:
+        out, rc = donectl.verify()
+    finally:
+        os.environ.pop(donectl.LOCK_WAIT_ENV, None)
+    for m in out["matrix"]:
+        assert m["evidence"] == "FAILED" and m["exit_code"] != 0, m
+    assert rc == 1 and out["verification_status"] == "FAIL", out
+
+
 def test_only_the_exact_lockf_prefix_is_taken_over(tmp):
     r = donectl._recipe_lock
     assert r("/usr/bin/lockf '/a b/x.lock' /usr/bin/timeout 600 npx vitest run") == (
@@ -129,6 +149,8 @@ def test_only_the_exact_lockf_prefix_is_taken_over(tmp):
         "/a/x.lock", 30, "npm run a && npm run b")
     assert r("/usr/bin/lockf -s /a/x.lock echo $HOME") == ("/a/x.lock", None, "echo $HOME")
     for untouched in ("/usr/bin/lockf -n /a/x.lock true",      # -n changes meaning
+                      "/usr/bin/lockf -w /a/x.lock true",      # -w needs a writable open
+                      "/usr/bin/lockf -kw /a/x.lock true",
                       "/usr/bin/lockf \"$LOCK\" true",            # expansion
                       "/usr/bin/lockf x.lock true",              # relative path
                       "lockf /a/x.lock true",                    # name, not identity

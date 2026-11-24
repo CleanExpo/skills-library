@@ -239,3 +239,4 @@ run  skills/explore/tests/test_explore.py
 run  skills/gatehouse/tests/test_gatehouse.py
 run  skills/gatehouse/tests/test_ops_tick.py
 run  skills/system-state/tests/test_system_state.py
+run  skills/repo-captain/tests/test_repo_captain.py

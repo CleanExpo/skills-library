@@ -23,6 +23,12 @@ JOBS = (("com.unite.orchestrator", [], 1800), ("com.unite.orchestrator-deadman",
 MINI_HOST_PREFIX = "phills-mac-mini"
 
 
+def launchd_path():
+    """User and Homebrew bin dirs before the system ones, with the home dir expanded (launchd does no ~)."""
+    return ":".join([os.path.join(HOME, ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin",
+                     "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
+
+
 def plist_bytes(label, extra, interval, state):
     return plistlib.dumps({
         "Label": label,
@@ -30,6 +36,8 @@ def plist_bytes(label, extra, interval, state):
         "StartInterval": interval,
         "RunAtLoad": True,
         "ProcessType": "Background",
+        # launchd otherwise runs the job with the bare system PATH; the lane CLIs live in ~/.local/bin.
+        "EnvironmentVariables": {"PATH": launchd_path()},
         # launchd opens these before Python's path guard runs, so they never name a file.
         "StandardOutPath": "/dev/null",
         "StandardErrorPath": "/dev/null",

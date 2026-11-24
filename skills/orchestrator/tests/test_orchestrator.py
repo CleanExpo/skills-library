@@ -300,6 +300,15 @@ class TestProbes(Base):
         for argv in seen:
             self.assertIn(argv, O.ALLOWED_ARGV)
 
+    def test_pc_probe_command_runs_on_windows_and_posix(self):
+        # The PC's ssh shell is cmd.exe, where `true` does not exist ("'true' is not recognized"),
+        # so a working ssh still read as UNREACHABLE. `exit` is built into cmd, PowerShell and sh.
+        argv = dict(O.PROBES)["pc"]
+        self.assertIn(argv, O.ALLOWED_ARGV)
+        remote = " ".join(argv[argv.index("pc") + 1:])
+        self.assertEqual(remote.split()[0], "exit")
+        self.assertEqual(subprocess.run(["/bin/sh", "-c", remote]).returncode, 0)
+
     def test_allow_list_rejects_other_commands(self):
         started = []
         mock.patch.object(subprocess, "Popen", side_effect=lambda *a, **kw: started.append(a)).start()

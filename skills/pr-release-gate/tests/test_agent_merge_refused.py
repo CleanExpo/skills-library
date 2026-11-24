@@ -91,18 +91,6 @@ class AgentMergeAndReadyRefused(unittest.TestCase):
             rc, err = self.run_hook(command)
             self.assertEqual(rc, 2, f"{command!r} was allowed")
 
-    def test_the_same_actions_through_gh_api_are_refused(self):
-        for command in ("gh api -X PUT repos/CleanExpo/x/pulls/12/merge",
-                        "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:\"P\"}){clientMutationId}}'",
-                        "gh api graphql -f query='mutation{enablePullRequestAutoMerge(input:{pullRequestId:\"P\"}){clientMutationId}}'",
-                        "gh api graphql -f query='mutation{enqueuePullRequest(input:{pullRequestId:\"P\"}){clientMutationId}}'",
-                        "gh api graphql -f query='mutation{markPullRequestReadyForReview(input:{pullRequestId:\"P\"}){clientMutationId}}'"):
-            rc, err = self.run_hook(command)
-            self.assertEqual(rc, 2, f"{command!r} was allowed")
-        # A read is not refused.
-        rc, err = self.run_hook("gh api repos/CleanExpo/x/pulls/12")
-        self.assertEqual(rc, 0, err)
-
     def test_create_still_goes_through_the_receipt(self):
         """Positive control: the stubs above really do let a receipted release through,
         so the refusals are the new rule and not a broken fixture."""

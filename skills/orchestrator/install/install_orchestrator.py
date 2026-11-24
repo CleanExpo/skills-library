@@ -29,10 +29,26 @@ def launchd_path():
                      "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
 
 
+# /usr/bin/python3 is the xcode-select shim: one file with dozens of hard links (DeRez, make, ...).
+# TCC sometimes resolves the job to another link that has no Removable Volumes grant, and refuses
+# the external drive (Mini, 24/11/2026 18:14). A real interpreter has one stable identity. Homebrew's
+# is the one the Mini's other agents already run and the one that holds the grant. The shim stays
+# last so a machine without Homebrew still installs.
+INTERPRETERS = ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3")
+
+
+def interpreter():
+    """First candidate that is an executable file; the last one is the fallback."""
+    for path in INTERPRETERS:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return INTERPRETERS[-1]
+
+
 def plist_bytes(label, extra, interval, state):
     return plistlib.dumps({
         "Label": label,
-        "ProgramArguments": ["/usr/bin/python3", SCRIPT] + extra,
+        "ProgramArguments": [interpreter(), SCRIPT] + extra,
         "StartInterval": interval,
         "RunAtLoad": True,
         "ProcessType": "Background",
@@ -105,7 +121,7 @@ def main(argv, agents=None, state=None, launchctl="launchctl"):
             if lc("bootstrap", domain, p) != 0:
                 print("install_orchestrator: bootstrap failed for %s" % label)
                 return 1
-    print("install_orchestrator: installed %s" % ", ".join(l for l, _, _ in JOBS))
+    print("install_orchestrator: installed %s (python: %s)" % (", ".join(l for l, _, _ in JOBS), interpreter()))
     return 0
 
 

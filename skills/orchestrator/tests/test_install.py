@@ -75,6 +75,34 @@ class TestInstall(unittest.TestCase):
             for key in ("StandardOutPath", "StandardErrorPath"):
                 self.assertEqual(p.get(key), "/dev/null", "%s %s" % (label, key))
 
+    def _exe(self, name):
+        path = os.path.join(self.tmp.name, "bin", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_plists_run_a_real_python_not_the_xcode_shim(self):
+        # /usr/bin/python3 is one of 78 hard links to the xcode-select shim. TCC sometimes resolves
+        # the job to another link (/usr/bin/DeRez, no grant) and refuses the external drive
+        # (Mini, 24/11/2026 18:14). The installer must prefer a real interpreter when one exists.
+        real = self._exe("python3")
+        with mock.patch.object(I, "INTERPRETERS", (real, "/usr/bin/python3")):
+            self.assertEqual(self.run_inst(), 0)
+        for label, raw in self.plists().items():
+            self.assertEqual(plistlib.loads(raw)["ProgramArguments"][0], real, label)
+
+    def test_interpreter_skips_missing_and_non_executable_candidates(self):
+        missing = os.path.join(self.tmp.name, "bin", "absent")
+        plain = self._exe("plain")
+        os.chmod(plain, 0o644)
+        last = self._exe("last")
+        with mock.patch.object(I, "INTERPRETERS", (missing, plain, last)):
+            self.assertEqual(self.run_inst(), 0)
+        for label, raw in self.plists().items():
+            self.assertEqual(plistlib.loads(raw)["ProgramArguments"][0], last, label)
+
     def test_launchd_path_finds_user_local_bin_first(self):
         # launchd gives a job the bare system PATH unless the plist sets one. On the Mini the
         # lane CLIs live in ~/.local/bin, so without it every probe exits 127 (binary_missing).

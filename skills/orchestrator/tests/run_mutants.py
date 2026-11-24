@@ -58,6 +58,20 @@ MUTANTS = [
      '    return ":".join(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin",\n'
      '                     os.path.join(HOME, ".local", "bin")])',
      "test_launchd_path_finds_user_local_bin_first", "installer"),
+    ("interpreter-xcode-shim", '        "ProgramArguments": [interpreter(), SCRIPT] + extra,',
+     '        "ProgramArguments": ["/usr/bin/python3", SCRIPT] + extra,',
+     "test_plists_run_a_real_python_not_the_xcode_shim", "installer"),
+    ("interpreter-ignores-exec-bit", "        if os.path.isfile(path) and os.access(path, os.X_OK):",
+     "        if os.path.isfile(path):", "test_interpreter_skips_missing_and_non_executable_candidates",
+     "installer"),
+    ("mirror-refusal-crashes-run", "    except OSError as e:\n        return \"failed: %s\" % type(e).__name__",
+     "    except ValueError as e:\n        return \"failed: %s\" % type(e).__name__",
+     "test_refused_mirror_keeps_the_run_result"),
+    ("mirror-refusal-hides-board-error", "    except OSError as e:\n        return \"failed: %s\" % type(e).__name__",
+     "    except ValueError as e:\n        return \"failed: %s\" % type(e).__name__",
+     "test_refused_mirror_does_not_hide_the_board_error"),
+    ("deadman-mirror-unguarded", "            write_mirror(cfg, banner + \"\\n\" + body)",
+     "            atomic_write(t, banner + \"\\n\" + body)", "test_deadman_survives_a_refused_mirror"),
 ]
 
 # target -> (source file, test module, variable the test module reads to load the mutated copy)

@@ -16,6 +16,7 @@ binding apart from a broken fixture (positive control), as in test_push_binds_pu
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib.util
 import io
@@ -27,6 +28,8 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("gate_uni3545", ROOT / "scripts/pr_release_gate.py")
@@ -179,7 +182,7 @@ class ReceiptFollowsHeadBranch(Fixture):
         self.receipt(self.wt_b)  # receipt only where `b` is checked out
         for command in ("gh pr create --draft --head b", "gh pr create --draft --head=b",
                         "gh pr create --draft -H b", "gh pr create --draft -Hb",
-                        "gh pr create -dH b", "gh pr create --head b --title t -B main"):
+                        "gh pr create -dH b", "gh pr create --head b --title t -B main -d"):
             self.assertEqual(gate.release_targets(command, str(self.repo)),
                              [str(self.wt_b.resolve())], command)
             code, err = self.hook(command, cwd=self.repo)
@@ -198,7 +201,8 @@ class ReceiptFollowsHeadBranch(Fixture):
 
     def test_branch_without_a_worktree_is_refused_by_name(self):
         self.receipt(self.repo)
-        for command in ("gh pr create --head c", "gh pr create --head no-such-branch"):
+        for command in ("gh pr create --draft --head c",
+                        "gh pr create --draft --head no-such-branch"):
             code, err = self.hook(command, cwd=self.repo)
             self.assertEqual(code, 2, command)
             self.assertNotIn(LATER_CHECK, err, command)
@@ -206,11 +210,13 @@ class ReceiptFollowsHeadBranch(Fixture):
 
     def test_unreadable_head_is_refused(self):
         self.receipt(self.repo)
-        for command in ("gh pr create --head owner:b", "gh pr create --head b --head a",
-                        "gh pr create --head", "gh pr create -H ''"):
+        for command in ("gh pr create -d --head owner:b", "gh pr create -d --head b --head a",
+                        "gh pr create -d --head", "gh pr create -d -H ''"):
             code, err = self.hook(command, cwd=self.repo)
             self.assertEqual(code, 2, command)
             self.assertNotIn(LATER_CHECK, err, command)
+            if command != "gh pr create -d --head":  # no value: the shared reader refuses first
+                self.assertNotIn("only as a draft", err, command)  # refused by the head reader
 
     def test_no_head_keeps_the_shell_worktree(self):
         self.assertEqual(gate.release_targets("gh pr create --draft", str(self.repo)),
@@ -254,6 +260,109 @@ class ReceiptFollowsHeadBranch(Fixture):
             code, err = self.hook(command, cwd=self.repo)
             self.assertEqual(code, 2, command)
             self.assertNotIn(LATER_CHECK, err, command)
+
+
+# --- UNI-3547: an agent opens a PR only as a draft -------------------------------------------
+# skills-library #286 added a Tier 2 auto-merge lane. Once repository auto-merge is on, a Tier 2
+# PR an agent opened READY could merge without Phill clicking Ready (#285, #287 and #290 were
+# all opened ready on 24/11/2026). The hook now refuses `gh pr create` unless gh itself would
+# read --draft as true, and the gate's own `pr-create` subcommand always passes --draft.
+DRAFT_REFUSAL = "only as a draft"
+
+
+class NonDraftCreateRefused(Fixture):
+    """Every spelling gh reads as NOT a draft is refused with the draft message, even with a
+    valid receipt in place (so the receipt cannot be what refuses it)."""
+
+    def test_non_draft_create_is_refused(self):
+        self.receipt(self.repo)
+        for command in (
+            "gh pr create --title t --body b",
+            "gh pr create --fill",
+            "gh pr create -f",
+            "gh pr create --draft=false --title t",         # gh: --draft=false is not a draft
+            "gh pr create --draft --draft=false --title t",  # the last value wins
+            "gh pr create -d=false --title t",
+            "gh pr create -d -d=0",
+            "gh pr create --draft=yes",                       # not a value gh reads as true
+            "gh pr create --title --draft --body b",          # --draft is the title's value
+            "gh pr create -t --draft",
+            "gh pr create -t d -b b",                         # `d` here is the title
+            "gh pr create --fill -- --draft",                 # after --, not a flag
+            "gh pr --draft create --title t",                 # before `create`: not read
+            "gh pr create --no-such-flag --draft",            # an unknown flag may take --draft
+            "gh pr create -X --draft",
+        ):
+            code, err = self.hook(command)
+            self.assertEqual(code, 2, command)
+            self.assertIn(DRAFT_REFUSAL, err, command)
+            self.assertNotIn(LATER_CHECK, err, command)
+
+    def test_non_draft_create_inside_wsl_is_refused_here(self):
+        """The rule is decided on this side, whatever gate version WSL has installed."""
+        asked = []
+        with mock.patch.object(gate, "wsl_delegated_hook", lambda *a, **k: asked.append(a) or 0):
+            code, err = self.hook("wsl.exe -d Ubuntu -- gh pr create --title t --body b")
+            self.assertEqual(code, 2)
+            self.assertIn(DRAFT_REFUSAL, err)
+            self.assertEqual(asked, [])
+            # positive control: the same call as a draft is handed to the WSL gate
+            code, err = self.hook("wsl.exe -d Ubuntu -- gh pr create --draft --title t --body b")
+            self.assertEqual(code, 0, err)
+            self.assertEqual(len(asked), 1)
+
+
+class DraftCreateReachesTheReceipt(Fixture):
+    """Positive control: a real draft passes the draft rule and goes on to the receipt check
+    (the fixture's receipt names an absent report, so it stops at LATER_CHECK)."""
+
+    def test_draft_create_is_not_refused_as_non_draft(self):
+        self.receipt(self.repo)
+        for command in (
+            "gh pr create --draft --title t --body b",
+            "gh pr create --title t --body b --draft",
+            "gh pr create -d --title t",
+            "gh pr create -df",
+            "gh pr create -fd",
+            "gh pr create -dt title",
+            "gh pr create --draft=true",
+            "gh pr create -d=true",
+            "gh pr create --draft=false --draft",            # the last value wins
+        ):
+            code, err = self.hook(command)
+            self.assertEqual(code, 2, command)
+            self.assertNotIn(DRAFT_REFUSAL, err, command)
+            self.assertIn(LATER_CHECK, err, command)
+
+
+class PrCreateSubcommandIsDraft(unittest.TestCase):
+    """Pin, not red-first: `pr_release_gate.py pr-create` already passes --draft (RA-7106). This
+    keeps it that way."""
+
+    def test_pr_create_subcommand_passes_draft(self):
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(gate, "verify_receipt", lambda *a, **k: 0), \
+                mock.patch.object(gate, "ensure_branch_not_reused", lambda *a, **k: None), \
+                mock.patch.object(gate, "publish_if_required", lambda *a, **k: 0), \
+                mock.patch.object(gate, "head_github_problems", lambda *a, **k: []), \
+                mock.patch.object(gate, "run_git", lambda *a, **k: "feature"), \
+                mock.patch.object(gate, "subprocess", SimpleNamespace(run=run)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            old = os.getcwd()
+            try:
+                args = argparse.Namespace(repo_path=tmp, base="main", title="--title-like",
+                                          body_file="body.md")
+                self.assertEqual(gate.pr_create(args), 0)
+            finally:
+                os.chdir(old)
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][:4], ["gh", "pr", "create", "--draft"])
 
 
 if __name__ == "__main__":

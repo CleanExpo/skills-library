@@ -1772,23 +1772,24 @@ _GH_CREATE_BOOL_LONG = {"--draft", "--dry-run", "--editor", "--fill", "--fill-fi
 _GH_CREATE_VALUE_SHORT = set("aBbFHlmprTtR")
 _GH_CREATE_BOOL_SHORT = set("dfewh")
 _GH_HEAD_LIKE = re.compile(r"--head|-[A-Za-z]*H")
+# gh reads a boolean flag value with Go's strconv.ParseBool, so `--draft=false` is NOT a draft.
+_GH_BOOL_TRUE = {"1", "t", "T", "TRUE", "true", "True"}
 
 
-def gh_create_head(tokens: list[str]) -> str | None:
-    """The branch named by `--head` / `-H` in a `gh pr create` segment; None when none is named.
-    Raises when the value cannot be read as one plain local branch name."""
+def _gh_create_flags(tokens: list[str]):
+    """The one reader of the flags after `create` in a `gh pr create` segment, used by the head
+    rule and the draft rule. None when the segment is not `gh pr create`; otherwise
+    (words before `create`, heads, unknown flags, draft, words after `create`). `draft` is the
+    value gh would give --draft: the last --draft / -d wins and `=false` turns it off."""
     try:
         gh_index = tokens.index("gh")
         index = tokens.index("create", tokens.index("pr", gh_index + 1) + 1) + 1
     except ValueError:
         return None
-    # gh's flag parser also reads a flag placed before `create` (`gh pr --head=b create`), which
-    # this reader does not model; a head flag there is refused rather than skipped.
-    if any(_GH_HEAD_LIKE.match(token) for token in tokens[gh_index + 1:index - 1]):
-        raise ValueError("put --head after `gh pr create`; a head flag before `create` cannot be "
-                         "read, so no receipt can be bound to it")
+    before = tokens[gh_index + 1:index - 1]
     heads: list[str] = []
     unknown: list[str] = []
+    draft = False
     tail = tokens[index:]
     while index < len(tokens):
         token = tokens[index]
@@ -1807,10 +1808,17 @@ def gh_create_head(tokens: list[str]) -> str | None:
                 index += 1
             if flag == "--head":
                 heads.append(value)
+            elif flag == "--draft":
+                draft = not eq or value in _GH_BOOL_TRUE
             continue
         if not token.startswith("-") or token == "-":
             continue
         for position, letter in enumerate(token[1:], start=1):
+            if letter == "d" and token[position + 1:position + 2] == "=":
+                draft = token[position + 2:] in _GH_BOOL_TRUE
+                break
+            if letter == "d":
+                draft = True
             if letter in _GH_CREATE_VALUE_SHORT:
                 value = token[position + 1:]
                 if not value:
@@ -1824,6 +1832,21 @@ def gh_create_head(tokens: list[str]) -> str | None:
             if letter not in _GH_CREATE_BOOL_SHORT:
                 unknown.append(token)
                 break
+    return before, heads, unknown, draft, tail
+
+
+def gh_create_head(tokens: list[str]) -> str | None:
+    """The branch named by `--head` / `-H` in a `gh pr create` segment; None when none is named.
+    Raises when the value cannot be read as one plain local branch name."""
+    flags = _gh_create_flags(tokens)
+    if flags is None:
+        return None
+    before, heads, unknown, _draft, tail = flags
+    # gh's flag parser also reads a flag placed before `create` (`gh pr --head=b create`), which
+    # this reader does not model; a head flag there is refused rather than skipped.
+    if any(_GH_HEAD_LIKE.match(token) for token in before):
+        raise ValueError("put --head after `gh pr create`; a head flag before `create` cannot be "
+                         "read, so no receipt can be bound to it")
     if unknown and any(_GH_HEAD_LIKE.match(token) for token in tail):
         raise ValueError(f"cannot read which branch `gh pr create` names: {unknown[0]!r} is not a "
                          "flag this gate knows, and it may take the next word as its value")
@@ -3706,6 +3729,45 @@ def agent_forbidden_refusal(gh_actions: list) -> bool:
     return True
 
 
+def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> bool:
+    """True (and the refusal written) when the command opens a PR that gh would not make a draft.
+
+    UNI-3547: with repository auto-merge on, the Tier 2 lane of skills-library #286 would merge
+    a ready Tier 2 PR without Phill clicking Ready. Every `gh pr create` segment must carry
+    --draft or -d after `create`, read by the same reader as --head; a value gh reads as false,
+    a flag before `create`, or an unknown flag that may swallow --draft as its value is refused."""
+    if "create" not in gh_actions:
+        return False
+    creates = [tokens for tokens in segments if gh_pr_action(tokens) == "create"]
+    problem = None if creates else "the PR create could not be read"
+    for tokens in creates:
+        try:
+            flags = _gh_create_flags(tokens)
+        except ValueError as exc:  # a value flag with no value: gh would refuse it too
+            flags, problem = None, str(exc)
+        if flags is None:
+            problem = problem or "the PR create could not be read"
+            break
+        before, _heads, unknown, draft, _tail = flags
+        early = [token for token in before if token.startswith("-")]
+        if early:
+            problem = f"put flags after `create`, not before it ({early[0]!r})"
+        elif unknown:
+            problem = (f"{unknown[0]!r} is not a flag this gate knows, and it may take --draft "
+                       "as its value")
+        elif not draft:
+            problem = "it carries no --draft, or a --draft gh reads as false"
+        if problem:
+            break
+    if not problem:
+        return False
+    sys.stderr.write(
+        f"PR release gate BLOCKED: an agent opens a PR only as a draft: {problem}. Run "
+        "`gh pr create --draft ...`. Tier 2 auto-merge would merge a ready PR without Phill "
+        "clicking Ready.\n")
+    return True
+
+
 def hook() -> int:
     """The PreToolUse hook; every refusal is written to the shared block log."""
     return run_logged("pr_release_gate", _hook)
@@ -3811,6 +3873,8 @@ def _hook() -> int:
         # Decided here too, whatever gate version WSL has (see agent_forbidden_refusal).
         if agent_forbidden_refusal(gh_actions):
             return 2
+        if non_draft_create_refusal(gh_actions, [wsl[2]]):
+            return 2
         return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
     # `gh pr update-branch` moves the PR head, so it takes the same path as every other
@@ -3850,8 +3914,10 @@ def _hook() -> int:
     if not _release_is_plain(data_heredocs_removed(typed_command)):
         return 2
     # After the shape refusals above (their more specific messages win), before any receipt
-    # check: no receipt makes an agent merge or ready a PR.
+    # check: no receipt makes an agent merge or ready a PR, or open one that is not a draft.
     if agent_forbidden_refusal(gh_actions):
+        return 2
+    if non_draft_create_refusal(gh_actions, shell_segments(command)):
         return 2
     if has_update:
         return update_branch_hook(command, typed_command, release_view, gh_actions,

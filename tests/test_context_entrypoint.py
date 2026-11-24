@@ -89,5 +89,15 @@ class ContextEntryPoint(unittest.TestCase):
         self.assertFalse(errors)
         self.assertEqual(sum(p.name == "done-gate.md" for p in files), 1)
 
+    def test_claude_md_is_additive_over_origin_main(self):
+        import subprocess
+        r = subprocess.run(["git", "show", "origin/main:CLAUDE.md"], cwd=ROOT,
+                           capture_output=True, text=True, check=False)
+        if r.returncode:
+            self.skipTest("origin/main not available: additive check UNKNOWN")
+        have = set((ROOT / "CLAUDE.md").read_text().split("\n"))
+        missing = [l for l in r.stdout.split("\n") if l not in have]
+        self.assertEqual(missing, [], "lines on origin/main missing from CLAUDE.md")
+
 if __name__ == "__main__":
     unittest.main()

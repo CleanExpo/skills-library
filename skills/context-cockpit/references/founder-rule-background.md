@@ -33,3 +33,20 @@ Phill: "doing the same thing 9 times and not thinking to dive deeper and actuall
 ## Repeated finding means fix the design: why
 
 Why: the vendor-routing register, 02-04/11/2026. Nine Codex rounds, about 50 findings, but only about four kinds. Each instance was patched alone: the guard grew to 1089 lines, the selftest to 111 cases, the mutation check passed 2 hours, and its timeout kill left a broken guard in the real file.
+
+## Ownership, solo founder, Supabase and production identity: 20/11/2026
+
+Phill said these rules apply globally: every machine, every repo, every agent. They live in CLAUDE.md under "Ownership, Supabase and production identity" and, for the solo-founder and OpenRouter lines, under "Release and financial boundaries".
+
+- Ownership: "without needing me to babysit you". "If something has a failure and it was merged, it's not on me, it's on you".
+- Solo founder: there is no second human. Asking for a second human approver stalls every PR; the second and third reviews are the independent model lanes, enforced by nexus/release-receipt.
+- OpenRouter review lane: approved 19/11/2026 with a $5/day cap; on 20/11/2026 Phill fixed the two models (Kimi `moonshotai/kimi-k3.1-pro`, DeepSeek `deepseek/deepseek-v4.1-flash-1017`) after free models were picked instead and wasted his time. CARSI course research may use the same two models at $20/day; no other OpenRouter use. It is a standing exception to the subscription-only rule. Detail: skills/pr-release-gate/references/openrouter-lane.md.
+- Supabase: full authority, given six times on 20/11/2026. The supabase-write-gate break-glass file stays a hand-written founder file; that authority is exercised through reviewed migrations and the deploy pipeline, not by creating the file.
+- Production identity: a project named "prod" is not proof. `restoreassist-prod-2026` is the RestoreAssist sandbox; read the live app's configured project before acting.
+- Cheap checks first: "spend the time now to save 10x time later".
+
+## Binding text of the 20/11/2026 rules (moved out of CLAUDE.md for the byte budget; these still bind)
+
+- **Standing exception to the subscription-only rule: OpenRouter (founder, 19-20/11/2026).** Only `moonshotai/kimi-k3.1-pro` and `deepseek/deepseek-v4.1-flash-1017`: code review at $5/day, CARSI course research at $20/day. Corroboration only; never the independent shell-capable review. Every other OpenRouter use stays closed.
+- **Solo founder (20/11/2026):** Phill is the only human gate; never ask for a second human approver. Gates, receipt and Never self-certify are unchanged.
+- **Ownership, Supabase and production identity (20/11/2026):** own work from idea to shipped; ask Phill only for founder-only steps, in one list. Supabase authority is given: use reviewed migrations, never create the break-glass file. Prove production from the live app: `restoreassist-prod-2026` is the RestoreAssist sandbox.

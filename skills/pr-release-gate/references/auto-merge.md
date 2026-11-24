@@ -37,9 +37,12 @@ for Phill; a wrong Tier 2 merges without him.
 The workflow triggers on `status`, `pull_request_target` and `merge_group`. Each runs the
 workflow file from the default branch, never from the PR head. It checks out skills-library's
 scripts at `main` and reads `tier1-paths.txt` and `receipt-publishers.txt` from the PR's BASE
-branch through the API. No PR-head code runs. The machinery (`.github/`, the classifier,
-`auto_merge.py`, `pr_release_gate.py`, the hooks and `settings.json`) is listed as Tier 1, so a
-PR cannot loosen what judges it and merge itself.
+branch through the API. No PR-head code runs. A PR cannot loosen what judges it and merge
+itself: every module the decision loads (`auto_merge.py` and the closure of its local imports,
+today `tier_classify.py`, `pr_merge_ready.py`, `receipt_autopublish.py`) is Tier 1, computed by
+`tier_classify.machinery_paths` from the imports, never kept by hand (a hand list missed two
+judges on review round 1). `.github/`, `pr_release_gate.py`, the hooks and `settings.json`
+are listed in `tier1-paths.txt`.
 
 Auto-merge is enabled with `expectedHeadOid`, bound to the head that was judged. Every new
 push re-runs the decision (`pull_request_target: synchronize`), and a head that is no longer

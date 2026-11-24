@@ -65,6 +65,44 @@ BUILTIN_PATTERNS: tuple[tuple[str, str], ...] = (
 )
 
 
+SCRIPTS_REPO_DIR = "skills/pr-release-gate/scripts"
+ENTRY_POINT = "auto_merge.py"
+
+
+def machinery_paths(scripts_dir: Path | None = None) -> set[str]:
+    """Every local module the auto-merge decision loads, as repo paths: auto_merge.py and the
+    whole closure of its same-directory imports (today tier_classify, pr_merge_ready,
+    receipt_autopublish). Computed from the code, never listed by hand.
+
+    A judge that a PR can change and then merge as Tier 2 has authorised itself (merge-lanes:
+    a control cannot authorise itself). A hand-kept list missed pr_merge_ready.py and
+    receipt_autopublish.py on the first review round (UNI-3547, Codex P1); this closure
+    cannot drift from the imports. An unreadable or unparseable module raises Unparseable,
+    so the whole PR is Tier 1."""
+    import ast
+    base = scripts_dir or Path(__file__).resolve().parent
+    seen: set[str] = set()
+    todo = [ENTRY_POINT]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            tree = ast.parse((base / name).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+            raise Unparseable(f"cannot read the auto-merge module {name}: {exc}")
+        for node in ast.walk(tree):
+            mods = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                    else [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level
+                    else [])
+            for mod in mods:
+                candidate = mod.split(".")[0] + ".py"
+                if (base / candidate).is_file():
+                    todo.append(candidate)
+    return {f"{SCRIPTS_REPO_DIR}/{n}" for n in seen}
+
+
 class Unparseable(ValueError):
     """Input this script cannot classify with certainty: the caller must treat it as Tier 1."""
 
@@ -119,18 +157,23 @@ def _check_path(path: object) -> str:
     return path
 
 
-def classify(paths: object, tier1_list_text: str | None) -> dict:
-    """{"tier": 1 or 2, "reasons": [...]}. Never raises for bad input: bad input is Tier 1."""
+def classify(paths: object, tier1_list_text: str | None, scripts_dir: Path | None = None) -> dict:
+    """{"tier": 1 or 2, "reasons": [...]}. Never raises for bad input: bad input is Tier 1.
+    `scripts_dir` is where the running auto-merge code lives (default: beside this file)."""
     try:
         if not isinstance(paths, (list, tuple)) or not paths:
             raise Unparseable("no changed paths: nothing to classify")
         checked = [_check_path(p) for p in paths]
         globs = [(g, _glob_to_regex(g)) for g in parse_tier1_list(tier1_list_text)]
+        machinery = machinery_paths(scripts_dir)
     except Unparseable as exc:
         return {"tier": 1, "reasons": [f"unknown input: {exc}"]}
     reasons = []
     for path in checked:
         low = path.lower()
+        if path in machinery:
+            reasons.append(f"{path}: loaded by the auto-merge decision (a judge cannot clear itself)")
+            continue
         for needle, area in BUILTIN_PATTERNS:
             if needle in low:
                 reasons.append(f"{path}: {area} (built-in '{needle}')")

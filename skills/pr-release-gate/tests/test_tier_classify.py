@@ -78,6 +78,31 @@ class TierClassify(unittest.TestCase):
                      "hooks/PreToolUse/anything.py", "settings.json"):
             self.assertEqual(self.tier([path]), 1, path)
 
+    def test_every_module_the_decision_loads_is_tier1(self):
+        """Codex P1, round 1 (UNI-3547): pr_merge_ready.py and receipt_autopublish.py judge
+        the receipt and readiness, were missing from the hand list, and classified Tier 2."""
+        for name in ("auto_merge.py", "tier_classify.py", "pr_merge_ready.py", "receipt_autopublish.py"):
+            path = f"skills/pr-release-gate/scripts/{name}"
+            self.assertEqual(self.tier([path]), 1, path)
+        # A neighbour the decision does not load stays Tier 2.
+        self.assertEqual(self.tier(["skills/pr-release-gate/scripts/ci_wait.py"]), 2)
+
+    def test_a_new_import_is_covered_without_editing_a_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            (base / "auto_merge.py").write_text("import helper_a\nfrom helper_b import x\n", encoding="utf-8")
+            (base / "helper_a.py").write_text("import helper_c\n", encoding="utf-8")
+            (base / "helper_b.py").write_text("x = 1\n", encoding="utf-8")
+            (base / "helper_c.py").write_text("", encoding="utf-8")
+            (base / "unused.py").write_text("", encoding="utf-8")
+            got = tc.machinery_paths(base)
+            self.assertEqual(got, {f"skills/pr-release-gate/scripts/{n}" for n in
+                                   ("auto_merge.py", "helper_a.py", "helper_b.py", "helper_c.py")})
+            self.assertEqual(tc.classify(["skills/pr-release-gate/scripts/helper_c.py"], LIST, base)["tier"], 1)
+            self.assertEqual(tc.classify(["skills/pr-release-gate/scripts/unused.py"], LIST, base)["tier"], 2)
+            (base / "helper_b.py").write_text("def (:\n", encoding="utf-8")
+            self.assertEqual(tc.classify(["README.md"], LIST, base)["tier"], 1)
+
     def test_repo_list_globs(self):
         listed = "lib/core/**\nconfig/*.yml\nvendor/\n"
         self.assertEqual(self.tier(["lib/core/a/b.ts"], listed), 1)

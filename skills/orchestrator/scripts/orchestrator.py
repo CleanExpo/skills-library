@@ -38,7 +38,7 @@ PROBES = (
     ("codex", ("codex", "login", "status")),
     ("cursor", ("agent", "status")),
     ("pc", ("ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5",
-            "-o", "ServerAliveCountMax=1", "pc", "true")),
+            "-o", "ServerAliveCountMax=1", "pc", "exit 0")),  # the PC shell is cmd.exe: no `true` there
 )
 TMUX = ("tmux", "list-sessions", "-F", "#{session_name} #{session_activity}")
 ALLOWED_ARGV = {argv for _, argv in PROBES} | {TMUX}

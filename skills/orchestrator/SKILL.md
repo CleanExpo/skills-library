@@ -16,6 +16,8 @@ A run gives up after 180 s (row `error: deadline`) and the deadman after 60 s (p
 
 Lane states mean only what the check proved: `LOGGED_IN`, `NOT_LOGGED_IN`, `UNREACHABLE`, `UNKNOWN`, each with a fixed reason (`keychain_locked`, `api_key_mode`, `timeout`, ...). Logged in is not the same as having quota left.
 
+Two false alarms fixed 24/11/2026 (UNI-3553). Both plists set `PATH` to `~/.local/bin` (expanded), `/opt/homebrew/bin`, `/usr/local/bin`, then the system dirs. Without it launchd gives the bare system PATH, every lane CLI exits 127 and the page shows `UNKNOWN (binary_missing)`. A plist change takes effect only after the installer runs again on the Mini. The `pc` probe runs `exit 0` over ssh because the PC's shell is cmd.exe, where `true` does not exist.
+
 ## Stop, start, undo
 
 - Stop just this: `touch ~/.local/state/orchestrator/ORCHESTRATOR-DISABLED` (next run writes a banner and stops). `~/.claude/HARD_STOP` pauses it along with every other agent.

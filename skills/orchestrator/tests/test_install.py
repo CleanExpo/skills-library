@@ -2,12 +2,13 @@
 import importlib.util
 import os
 import plistlib
+import shutil
 import tempfile
 import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-INSTALLER = os.path.join(HERE, "..", "install", "install_orchestrator.py")
+INSTALLER = os.environ.get("ORCH_INSTALLER_UNDER_TEST") or os.path.join(HERE, "..", "install", "install_orchestrator.py")
 
 
 def load():
@@ -73,6 +74,29 @@ class TestInstall(unittest.TestCase):
             p = plistlib.loads(raw)
             for key in ("StandardOutPath", "StandardErrorPath"):
                 self.assertEqual(p.get(key), "/dev/null", "%s %s" % (label, key))
+
+    def test_launchd_path_finds_user_local_bin_first(self):
+        # launchd gives a job the bare system PATH unless the plist sets one. On the Mini the
+        # lane CLIs live in ~/.local/bin, so without it every probe exits 127 (binary_missing).
+        home = os.path.join(self.tmp.name, "home")
+        local_bin = os.path.join(home, ".local", "bin")
+        os.makedirs(local_bin)
+        stub = os.path.join(local_bin, "claude")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(stub, 0o755)
+        with mock.patch.object(I, "HOME", home):
+            self.assertEqual(self.run_inst(), 0)
+        for label, raw in self.plists().items():
+            path = plistlib.loads(raw).get("EnvironmentVariables", {}).get("PATH", "")
+            dirs = path.split(":")
+            self.assertEqual(shutil.which("claude", path=path), stub, label)
+            for d in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
+                self.assertIn(d, dirs, label)
+            self.assertLess(dirs.index(local_bin), dirs.index("/usr/bin"), label)
+            self.assertLess(dirs.index("/usr/local/bin"), dirs.index("/usr/bin"), label)
+            self.assertNotIn("~", path, label)
+            self.assertNotIn("$", path, label)
 
     def test_uninstall_removes_plists_and_writes_marker(self):
         self.run_inst()

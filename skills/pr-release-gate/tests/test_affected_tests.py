@@ -64,12 +64,11 @@ def git(cwd: Path, *args: str) -> str:
 # A stand-in `npx`: records its arguments and whether the heavy lock is held at that moment
 # (the system lock tool, asked not to wait, exits 75 when another process holds the lock).
 FAKE_NPX = textwrap.dedent("""\
-    #!{python}
     import json, os, subprocess, sys
     probe = json.loads(os.environ["FAKE_PROBE"])
     held = subprocess.run(probe + [os.environ["FAKE_LOCK"], "true"]).returncode == 75
     with open(os.environ["FAKE_LOG"], "a") as fh:
-        fh.write(json.dumps({{"argv": sys.argv[1:], "lock_held": held}}) + "\\n")
+        fh.write(json.dumps({"argv": sys.argv[1:], "lock_held": held}) + "\\n")
     if sys.argv[1:3] == ["vitest", "related"] and os.environ.get("FAKE_NO_TESTS"):
         print("No test files found, exiting with code 0")
     """)
@@ -90,7 +89,12 @@ class Fixture(unittest.TestCase):
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         npx = bin_dir / "npx"
-        npx.write_text(FAKE_NPX.format(python=sys.executable))
+        # A shebang cannot hold a space, and CI-mirror's Python lives under a spaced path,
+        # so the stand-in is a /bin/sh wrapper that runs the Python body by quoted path.
+        body = bin_dir / "fake_npx.py"
+        body.write_text(FAKE_NPX)
+        npx.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} '
+                       f'{shlex.quote(str(body))} "$@"\n')
         npx.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                     "FAKE_LOG": str(self.log), "FAKE_LOCK": self.lock,

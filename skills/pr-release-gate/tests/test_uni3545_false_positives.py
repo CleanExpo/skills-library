@@ -166,6 +166,37 @@ class BackupRefPush(Fixture):
     def setUp(self):
         super().setUp()
         self.sha = git(self.repo, "rev-parse", "main")
+        # A real bare remote holding main, filled by fetch (no push, so no pre-push hook runs).
+        self.remote = self.base / "remote.git"
+        git(self.base, "init", "-q", "--bare", str(self.remote))
+        git(self.remote, "fetch", "-q", str(self.repo), "main:refs/heads/main")
+
+    def test_existing_remote_ref_is_not_waived(self):
+        """Codex P1 on dfec8e62: a remote refs/backup/alias that is a symbolic ref to
+        refs/heads/main made the waived push move main. Only a NEW ref is waived."""
+        git(self.remote, "symbolic-ref", "refs/backup/alias", "refs/heads/main")
+        git(self.remote, "update-ref", "refs/backup/plain", self.sha)
+        for command in (f"git push origin {self.sha}:refs/backup/alias",
+                        f"git push origin {self.sha}:refs/backup/plain",
+                        f"git push origin {self.sha}:refs/backup/new {self.sha}:refs/backup/alias"):
+            self.assertFalse(gate.is_backup_ref_push_only(command, self.repo), command)
+            code, err = self.hook(command)
+            self.assertEqual(code, 2, command)
+            self.assertNotIn("backup-ref push", err, command)
+
+    def test_unreadable_or_rewritten_remote_is_not_waived(self):
+        command = f"git push origin {self.sha}:refs/backup/x"
+        git(self.repo, "remote", "set-url", "origin", str(self.base / "missing.git"))
+        self.assertFalse(gate.is_backup_ref_push_only(command, self.repo))
+        git(self.repo, "remote", "set-url", "origin", str(self.remote))
+        for key, value in (("remote.origin.pushurl", str(self.base / "other.git")),
+                           (f"url.{self.base / 'other.git'}.pushInsteadOf", str(self.remote))):
+            git(self.repo, "config", key, value)
+            try:
+                self.assertFalse(gate.is_backup_ref_push_only(command, self.repo), key)
+            finally:
+                git(self.repo, "config", "--unset", key)
+        self.assertTrue(gate.is_backup_ref_push_only(command, self.repo))  # control
 
     def test_backup_push_is_allowed(self):
         for command in (

@@ -1733,7 +1733,8 @@ def configured_push_refs_problem(root: Path) -> str | None:
 # a receipt refused it (CARSI, 23/11/2026). Read by POSITIVE SHAPE like is_branch_deletion_only:
 # only `git [-C <path>] push [harmless flags] <remote> <src>:refs/backup/<name>...`. Force, a `+`
 # refspec, a delete, --all/--mirror/--tags, a pattern, any value-taking flag, any refspec whose
-# destination is not refs/backup/<name>, and configuration that adds refs all fall through to the
+# destination is not refs/backup/<name>, configuration that adds refs, and a destination that
+# already exists on the push remote (it may be a symbolic ref to a branch) all fall through to the
 # receipt. Force and --no-verify are refused before this is consulted.
 BACKUP_REF_PREFIX = "refs/backup/"
 _BACKUP_PUSH_FLAGS = {"-q", "--quiet", "-v", "--verbose", "-n", "--dry-run", "--porcelain",
@@ -1775,9 +1776,32 @@ def is_backup_ref_push_only(command: str, root: Path | str) -> bool:
                 or "@{" in refspec or name.endswith(("/", ".lock"))):
             return False
     try:
-        return configured_push_refs_problem(Path(root)) is None
-    except OSError:
+        return (configured_push_refs_problem(Path(root)) is None
+                and _backup_refs_are_new(Path(root), operands[0],
+                                         [refspec.split(":")[1] for refspec in operands[1:]]))
+    except (OSError, subprocess.SubprocessError):
         return False
+
+
+def _backup_refs_are_new(root: Path, remote: str, destinations: list[str]) -> bool:
+    """True only when the push remote holds none of `destinations` (Codex P1 on dfec8e62).
+
+    An existing remote refs/backup/<name> may be a symbolic ref to refs/heads/main, and a push
+    to it then moves main. Only CREATING a ref is waived, so any existing ref of that name
+    (plain or symbolic; `ls-remote` without --refs lists both) falls through to the receipt.
+    `ls-remote` reads the fetch URL, so a remote whose push goes elsewhere (a pushurl, or any
+    pushInsteadOf rewrite) cannot be read here and is not waived. A failed read is not
+    "absent": it is not waived either."""
+    rewrites = subprocess.run(
+        ["git", "config", "--get-regexp", r"^(remote\..*\.pushurl|url\..*\.pushinsteadof)$"],
+        cwd=root, text=True, capture_output=True, check=False, timeout=30)
+    if rewrites.returncode != 1:  # 0 = a rewrite exists; anything else is UNKNOWN
+        return False
+    listing = subprocess.run(
+        ["git", "ls-remote", "--", remote, *destinations], cwd=root, text=True,
+        capture_output=True, check=False, timeout=60,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    return listing.returncode == 0 and not listing.stdout.strip()
 
 
 def assert_push_publishes_head(command: str, root: Path, head: str) -> None:

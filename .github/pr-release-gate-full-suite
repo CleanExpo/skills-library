@@ -1,0 +1,1 @@
+checks  # estate-checks.yml job: runs every manifest suite (scripts/run-estate-checks.py)

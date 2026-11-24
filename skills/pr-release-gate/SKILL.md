@@ -50,8 +50,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    generated-artefact steps the repo declares (`prisma generate` for a schema), and builds
    every `file:`-linked package whose output a compiler resolves — each discovered by parsing
    the repository, none of it hardcoded. A provisioning step that fails blocks; it never warns.
-   Then run the repository's complete relevant definition of done: type-check, lint, tests,
-   build and project guards. Fix failures and repeat, at most three test-fix cycles before
+   Then run type-check, lint, build, project guards and the tests this change can affect
+   (R1, founder 24/11/2026: the full suite is proven by GitHub's required checks on the exact
+   head, not on the Mac; [affected-tests](references/affected-tests.md)). Fix failures and repeat, at most three test-fix cycles before
    reporting blocked. CI after opening a PR does not replace this step; the step 6 recorder
    provisions again before it binds any exit code to the head.
    **Complete when:** provisioning exits zero and every required local command exits zero on
@@ -123,8 +124,14 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
      --review-report <absolute-review-report.json> \
      --test '<repo type-check command>' \
      --test '<repo lint command>' \
-     --test '<repo test command>'
+     --affected-tests --heavy-lock <repo heavy-lock file>
    ```
+
+   `--affected-tests` adds one recorded command that runs only the tests this change can
+   affect, or the full suite under the heavy lock when that cannot be computed (root config,
+   deletion, no `.github/pr-release-gate-full-suite` declaration, zero tests found). The Node
+   check and the choice of a matching installed Node happen before any lock (UNI-3544).
+   `publish` then refuses until the declared full-suite check on the pushed head succeeded.
 
    `--primary-agent` is the agent releasing the change, and the report's `implementation_agent`
    must equal it — for a Dependabot or other bot-authored PR too, or `issue` refuses with

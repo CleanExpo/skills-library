@@ -2456,6 +2456,70 @@ def stop_services(names: list[str]) -> None:
         subprocess.run(["docker", "rm", "-f", "-v", *names], capture_output=True, text=True)
 
 
+# R1 (founder, 24/11/2026): the full suite is proven by GitHub's own required check on the
+# exact pushed head, never by this mirror. Two shapes would otherwise let a local PASS stand in
+# for it. A SHARDED job (`vitest --shard i/N` over a matrix): `first_matrix` runs only the first
+# entry, so a local PASS would cover one shard and read as the whole job (RestoreAssist RA-8625
+# splits unit tests 4 ways). And, when `issue` runs with --affected-tests, the job behind a
+# declared full-suite check (`--full-suite-gap NAME`, from .github/pr-release-gate-full-suite)
+# plus the matrix jobs it needs: the Mac ran the affected tests instead. Both are recorded as
+# counted SKIP-test-gap rows marked `"partial": true`, and the report then says
+# `"full_suite": false`. No local path can label them full.
+SHARD_FLAG = re.compile(r"--shard\b")
+
+
+def sharded_job(job: dict) -> bool:
+    """True when a step splits the suite with `--shard` (vitest, jest, playwright), or the
+    job's matrix has a key naming a shard. The second catches a split whose flag lives in a
+    package.json script or an env var, where the step text never says `--shard`."""
+    if any(SHARD_FLAG.search(str(step.get("run") or "")) for step in job.get("steps") or []):
+        return True
+    matrix = (job.get("strategy") or {}).get("matrix")
+    return isinstance(matrix, dict) and any("shard" in str(k).lower() for k in matrix)
+
+
+def only_test_steps(job: dict) -> bool:
+    """True when every step that is not setup runs tests. A declared full-suite job that also
+    holds other guards (a secret scan, a portability check) is run whole here instead: gapping
+    it would drop those guards from the local run. That is the fail-safe direction."""
+    for step in job.get("steps") or []:
+        name = str(step.get("name") or step.get("uses") or "")
+        if is_setup(step):
+            continue
+        if not runs_tests(step, name):
+            return False
+    return True
+
+
+def job_display_name(job_id: str, job: dict) -> str:
+    return str(job.get("name") or job_id)
+
+
+def full_suite_gap_reason(wf: dict, job_id: str, job: dict, gaps) -> str | None:
+    """Why this job is a partial (never full-suite) job here, or None."""
+    if sharded_job(job):
+        return ("PARTIAL: sharded test job (--shard); a local run would cover one shard of the "
+                "matrix, so it is not run here and never counts as the full suite. Full-suite "
+                "proof is GitHub's aggregate required check on the exact head")
+    if not gaps:
+        return None
+    if job_display_name(job_id, job) in gaps and only_test_steps(job):
+        return ("PARTIAL: affected tests ran locally instead of this full-suite job (R1); "
+                "full-suite proof is GitHub's required check on the exact head")
+    if (job.get("strategy") or {}).get("matrix"):
+        for other_id, other in (wf.get("jobs") or {}).items():
+            other = other or {}
+            if job_display_name(other_id, other) in gaps and job_id in needs_names(other):
+                return ("PARTIAL: matrix job behind the declared full-suite check "
+                        f"{job_display_name(other_id, other)!r}; affected tests ran locally (R1)")
+    return None
+
+
+def full_suite_covered(results: list[dict]) -> bool:
+    """False when any test job here was sharded or replaced by affected tests (R1)."""
+    return not any(r.get("partial") for r in results)
+
+
 def first_matrix(job: dict, ctx: Ctx) -> dict:
     matrix = ((job.get("strategy") or {}).get("matrix")) or {}
     if isinstance(matrix, str):
@@ -2518,6 +2582,13 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
     # inference about a job GitHub would not run: that is SKIP-filter, not exempt.
     if not ctx.condition(job.get("if")):
         return record("*", "SKIP-filter", f"job if: {job.get('if')}")
+    partial = full_suite_gap_reason(wf, job_id, job, getattr(ctx, "full_suite_gaps", ()))
+    if partial:
+        for name, entry in unavailable_steps(exempts, wf_name, job_id, job):
+            record(name, "UNAVAILABLE-host", entry["reason"])
+        record("*", "SKIP-test-gap", partial)
+        results[-1]["partial"] = True
+        return None
     whole = exemption_entry(exempts, wf_name, job_id, "*")
     if whole and whole.get("kind") == "unavailable":
         # Unavailable is not a skip: the run cannot be green, so the test-gap
@@ -3274,6 +3345,9 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--json", help="write the machine-readable result here")
     ap.add_argument("--only", action="append", default=[], help="limit to these workflow files")
+    ap.add_argument("--full-suite-gap", action="append", default=[],
+                    help="R1: name of a declared full-suite check whose job (and the matrix jobs "
+                         "it needs) is a counted partial gap because affected tests ran instead")
     return ap
 
 
@@ -3378,6 +3452,7 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     base_branch = github_base_branch(root, args.base)
     changed = [c for c in git(root, "diff", "--name-only", f"{base}...HEAD").splitlines() if c]
     ctx = Ctx(root, base, head, branch, base_branch)
+    ctx.full_suite_gaps = frozenset(getattr(args, "full_suite_gap", None) or ())
     stat = git(root, "diff", "--numstat", f"{base}...HEAD").splitlines()
     ctx.values.update({
         "github.event.pull_request.changed_files": str(len(changed)),
@@ -3440,6 +3515,9 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
               "changed_files": len(changed), "verdict": verdict, "results": results,
               "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results),
+              # R1: false whenever any test job was sharded or replaced by affected tests;
+              # then only GitHub's required check on the head proves the full suite.
+              "full_suite": full_suite_covered(results),
               "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results),
               "host_unavailable": len(unavailable),
               "host": {"platform": sys.platform, "hostname": socket.gethostname()}}

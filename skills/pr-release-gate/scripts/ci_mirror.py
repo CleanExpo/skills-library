@@ -3348,6 +3348,12 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--full-suite-gap", action="append", default=[],
                     help="R1: name of a declared full-suite check whose job (and the matrix jobs "
                          "it needs) is a counted partial gap because affected tests ran instead")
+    # For pr_release_gate's run on HEAD merged with main (a detached temporary worktree):
+    # GitHub runs only pull_request workflows on that merge, and the PR branch's name is not
+    # readable from a detached HEAD.
+    ap.add_argument("--pull-request-only", action="store_true",
+                    help="skip push-only workflows (they test the branch alone, not the merge)")
+    ap.add_argument("--head-ref", help="branch name for github.head_ref when HEAD is detached")
     return ap
 
 
@@ -3448,7 +3454,7 @@ def _clean_ignored_since(root: Path, before: set[str]) -> None:
 
 def _mirror(args, root: Path, head: str, out: Path) -> int:
     base = git(root, "merge-base", args.base, "HEAD")
-    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = getattr(args, "head_ref", None) or git(root, "rev-parse", "--abbrev-ref", "HEAD")
     base_branch = github_base_branch(root, args.base)
     changed = [c for c in git(root, "diff", "--name-only", f"{base}...HEAD").splitlines() if c]
     ctx = Ctx(root, base, head, branch, base_branch)
@@ -3481,6 +3487,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
             # (route-smoke coverage, gitleaks) that this mirror never ran. A push workflow that
             # GitHub will run for this branch is now mirrored job by job, like pull_request.
             push = push_trigger(wf)
+            if getattr(args, "pull_request_only", False):
+                continue
             if push is None or not push_applies(push, changed, branch):
                 continue
             why_not = None

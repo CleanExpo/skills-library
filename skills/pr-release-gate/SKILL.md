@@ -154,6 +154,14 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    Each `--test` command runs under `bash -o pipefail`, so a failing stage of a pipeline
    fails the command (RA-7254).
 
+   **`issue` also tests the branch merged with current main**, because GitHub's pull_request
+   run does (skills-library #289 passed locally and failed on GitHub, 24/11/2026). It fetches
+   origin main; a conflict refuses in the cheap checks, before any wait. A clean merge whose
+   tree differs from HEAD's gets the CI mirror's pull_request workflows in a temporary
+   detached worktree (removed afterwards, no ref changed); an identical tree skips that run.
+   `publish` names a conflicting PR ("PR conflicts with main; GitHub cannot run CI") instead
+   of "absent or wrong publisher".
+
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    keyed by head SHA before it signs the receipt (RA-7534). The disposable review
    worktree from step 4 is safe to remove immediately after this step — the receipt no

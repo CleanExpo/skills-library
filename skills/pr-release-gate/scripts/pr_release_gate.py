@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from urllib.parse import quote
 from collections import Counter
@@ -2796,21 +2797,25 @@ def append_ledger(line: dict) -> Path:
     return path
 
 
-def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()) -> dict:
+def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = (),
+                  report: Path | None = None, mirror_args: tuple[str, ...] = ()) -> dict:
     """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
 
     Founder, 19/09/2026: PR #782 passed this gate's recorded tests and reached him red,
     because the recorded tests were a subset of what GitHub runs. The subset was chosen by
     the session; the mirror is derived from the workflows, so it cannot be chosen smaller.
+
+    `report` and `mirror_args` are for the run on HEAD merged with main
+    (verify_merged_with_main); the branch's own run keeps the defaults.
     """
-    report = STATE_DIR / "ci-mirror" / f"{head}.json"
+    report = report or STATE_DIR / "ci-mirror" / f"{head}.json"
     # stderr is passed through as it arrives and kept for the messages below. Captured
     # whole, the mirror's queue position and overlong-holder warnings reached the session
     # only after the wait was over, which on 22/10/2026 was over an hour of silence.
     err_lines: list[str] = []
     gap_words = [w for name in full_suite_gaps for w in ("--full-suite-gap", name)]
     with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report),
-                           *gap_words],
+                           *gap_words, *mirror_args],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as mirror:
 
         def pump() -> None:
@@ -2874,6 +2879,129 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
     return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
             "verdict": "PASS", "steps": len(data.get("results", [])),
             "full_suite": data.get("full_suite", True) is not False}
+
+
+FETCH_TIMEOUT_SECONDS = 300
+MERGE_TREE_TIMEOUT_SECONDS = 300
+MERGE_IDENTITY = {"GIT_AUTHOR_NAME": "pr-release-gate", "GIT_AUTHOR_EMAIL": "pr-release-gate@localhost",
+                  "GIT_COMMITTER_NAME": "pr-release-gate", "GIT_COMMITTER_EMAIL": "pr-release-gate@localhost"}
+
+
+def fetch_origin_main(root: Path) -> str:
+    """Fetch origin's main and return the SHA fetched. The one place `issue` reads main.
+
+    FETCH_HEAD is read rather than refs/remotes/origin/main because the git directory is
+    shared by every worktree of the clone and another one may fetch in between; FETCH_HEAD
+    is this worktree's own. A failed or timed-out fetch refuses: "could not look" is never
+    read as "main has not moved"."""
+    try:
+        proc = subprocess.run(
+            ["git", "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+            cwd=root, capture_output=True, text=True, timeout=FETCH_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"could not fetch origin main within {FETCH_TIMEOUT_SECONDS}s, so this "
+                         "branch cannot be tested merged with current main (what GitHub's "
+                         "pull_request run tests); nothing was queued and no --test command ran") from None
+    if proc.returncode != 0:
+        raise ValueError("could not fetch origin main, so this branch cannot be tested merged with "
+                         "current main (what GitHub's pull_request run tests): "
+                         f"{proc.stderr.strip()[-300:]}; nothing was queued and no --test command ran")
+    return run_git("rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=root)
+
+
+def merge_with_main(root: Path, head: str) -> dict:
+    """HEAD merged with freshly fetched main, computed without touching any ref or file.
+
+    Ledger kind 2, 24/11/2026 07:08Z: skills-library #289 passed `issue` (tests and mirror on
+    the branch alone) and failed GitHub's required check, because GitHub's pull_request run
+    tests the branch MERGED with main and main had added a test after the branch's base.
+    `git merge-tree --write-tree` writes the merged tree as an object only: exit 0 clean,
+    1 with conflicts (a tree OID on the first line, conflicted paths after it). Anything
+    else, including an exit 1 with no tree (a bad revision), is an error and refuses."""
+    main = fetch_origin_main(root)
+    try:
+        proc = subprocess.run(
+            ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", main, head],
+            cwd=root, capture_output=True, text=True, timeout=MERGE_TREE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"git merge-tree did not finish within {MERGE_TREE_TIMEOUT_SECONDS}s merging "
+                         f"this branch with main {main[:12]}; nothing was queued") from None
+    lines = proc.stdout.splitlines()
+    tree = lines[0].strip() if lines else ""
+    if proc.returncode not in (0, 1) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree):
+        raise ValueError(f"could not merge this branch with main {main[:12]} to test it as GitHub "
+                         f"will (git merge-tree exit {proc.returncode}): {proc.stderr.strip()[-300:]}")
+    if proc.returncode == 1:
+        files = sorted({line.strip() for line in lines[1:] if line.strip()})
+        raise ValueError(f"this branch conflicts with current main ({main[:12]}) in "
+                         f"{', '.join(files) or 'unnamed paths'}. GitHub cannot run CI on a "
+                         "conflicting PR. Rebuild the branch from current main or update it, then "
+                         "run again; nothing was queued and no --test command ran")
+    same = tree == run_git("rev-parse", f"{head}^{{tree}}", cwd=root)
+    return {"main_sha": main, "merged_tree": tree, "same_as_head": same}
+
+
+def remove_temporary_worktree(root: Path, worktree: Path) -> None:
+    """Remove a worktree this gate added, whatever state it is in; never raises."""
+    subprocess.run(["git", "worktree", "remove", "--force", "--force", str(worktree)],
+                   cwd=root, capture_output=True, text=True)
+    if worktree.exists():
+        shutil.rmtree(worktree, ignore_errors=True)
+    subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True, text=True)
+
+
+def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
+                            full_suite_gaps: list[str] | tuple = ()) -> dict:
+    """Run the CI mirror on HEAD merged with main, as GitHub's pull_request run will.
+
+    The cheaper sound case first: when the merged tree IS HEAD's tree (main already in the
+    branch), the branch's own mirror run tested exactly these files, so nothing runs again.
+
+    Otherwise the merge becomes a commit object (`git commit-tree`, parents main and HEAD,
+    like GitHub's refs/pull/N/merge) checked out detached in a temporary worktree. No ref is
+    created or moved and nothing is merged locally. The worktree is removed in `finally`,
+    on a crash as on a pass. Only pull_request workflows run there: push workflows test the
+    branch alone on GitHub too, and the branch run already mirrored them. The session's
+    --test commands are not re-run: they may name the original worktree by absolute path or
+    bind --base/--head, so in the merged tree they would silently test the branch again;
+    the mirror is derived from the workflows GitHub will run."""
+    main, tree = merge["main_sha"], merge["merged_tree"]
+    if merge["same_as_head"]:
+        print(f"PR release gate: HEAD merged with main {main[:12]} is HEAD's own tree; the "
+              "mirror run above already tested it", flush=True)
+        return {"main_sha": main, "merged_tree": tree, "verdict": "SAME-TREE"}
+    commit = subprocess.run(
+        ["git", "commit-tree", tree, "-p", main, "-p", head,
+         "-m", f"pr-release-gate: {head[:12]} merged with main {main[:12]} (never referenced)"],
+        cwd=root, capture_output=True, text=True, env={**os.environ, **MERGE_IDENTITY})
+    if commit.returncode != 0:
+        raise ValueError(f"could not build the merge of this branch with main {main[:12]}: "
+                         f"{commit.stderr.strip()[-300:]}")
+    merged = commit.stdout.strip()
+    scratch = Path(tempfile.mkdtemp(prefix="pr-gate-merged-"))
+    worktree = scratch / "merged"
+    report = STATE_DIR / "ci-mirror" / f"{head}-merged-{main[:12]}.json"
+    print(f"PR release gate: running the CI mirror on HEAD merged with main {main[:12]} "
+          f"(as GitHub's pull_request run will) in {worktree}", flush=True)
+    try:
+        added = subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
+             str(worktree), merged], cwd=root, capture_output=True, text=True)
+        if added.returncode != 0:
+            raise ValueError(f"could not check out the merge with main {main[:12]} in a temporary "
+                             f"worktree: {added.stderr.strip()[-300:]}")
+        provision(worktree)
+        try:
+            mirror = run_ci_mirror(worktree, merged, full_suite_gaps, report=report,
+                                   mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
+        except ValueError as exc:
+            raise ValueError(f"this branch passes alone but NOT merged with current main "
+                             f"({main[:12]}), which is what GitHub's pull_request run tests. "
+                             f"Update the branch from main and fix it: {exc}") from None
+    finally:
+        remove_temporary_worktree(root, worktree)
+        shutil.rmtree(scratch, ignore_errors=True)
+    return {"main_sha": main, "merged_tree": tree, "merged_commit": merged, **mirror}
 
 
 def check_ci_mirror(receipt: dict, head: str) -> None:
@@ -3070,7 +3198,9 @@ def issue_preflight(args: argparse.Namespace) -> dict:
       - the review report exists, is a PASS for this exact base and head, and is under 24 h old;
       - the repository's declared Node, picking a matching installed one (UNI-3544);
       - with --affected-tests, the R1 command that runs the tests this change can affect.
-    Returns what `issue` needs afterwards; persists nothing."""
+      - origin main is fetched and HEAD merges with it without conflicts (merge_with_main);
+        a conflicting PR gets no CI on GitHub, so it is refused here, before any wait.
+    Returns what `issue` needs afterwards; persists nothing but the fetched origin/main."""
     disk_free_start, problem = disk_floor_problem([Path.home(), Path.cwd(), STATE_DIR])
     if problem:
         raise ValueError(problem)
@@ -3099,9 +3229,10 @@ def issue_preflight(args: argparse.Namespace) -> dict:
     tests = [{"command": command, "exit_code": 0} for command in commands]
     if not tests:
         raise ValueError("at least one repository verification command is required")
+    merge = merge_with_main(root, head)
     return {"root": root, "head": head, "base": base, "branch": branch, "review": review,
             "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start,
-            "affected_plan": getattr(args, "_affected_plan", None)}
+            "affected_plan": getattr(args, "_affected_plan", None), "merge": merge}
 
 
 AFFECTED_TESTS = Path(__file__).resolve().parent / "affected_tests.py"
@@ -3240,6 +3371,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
             ".github/pr-release-gate-full-suite, so nothing would prove the full suite. Declare "
             "the aggregate required check there (RA-8625), or run with --affected-tests so a "
             "full plan runs the whole suite here; no receipt was issued")
+    merged = verify_merged_with_main(root, head, found["branch"], found["merge"], gaps)
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
         raise ValueError("repo changed while verification was running; review is stale")
@@ -3251,7 +3383,10 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
         "reviewer_session_id": review["reviewer_session_id"],
         "review_report_path": str(review_path),
         "review_report_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
-        "tests": tests, "ci_mirror": mirror, "issued_at": datetime.now(timezone.utc).isoformat(),
+        "tests": tests, "ci_mirror": mirror,
+        # Recorded, not required by verify: receipts issued before 24/11/2026 lack it.
+        "merged_with_main": merged,
+        "issued_at": datetime.now(timezone.utc).isoformat(),
     }
     if getattr(args, "held_heavy_lock", None):
         receipt["heavy_lock"] = {"path": args.held_heavy_lock,
@@ -3283,6 +3418,8 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
             "review_report_sha256": receipt["review_report_sha256"], "tests": tests,
             "ci_mirror_verdict": mirror["verdict"],
             "ci_mirror_report_sha256": mirror["report_sha256"],
+            "merged_with_main_sha": merged["main_sha"],
+            "merged_with_main_verdict": merged["verdict"],
             "mutation_control_verdict": str(mutation.get("verdict", "")).strip(),
             "mutation_control_reason": str(mutation.get("reason", "")).strip(),
             "mutants": len(mutation.get("mutants") or []),
@@ -4232,6 +4369,49 @@ def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], li
     return runs, statuses
 
 
+class MissingRequiredCheck(ValueError):
+    """A required check has no run on the head at all (as against one that ran and failed)."""
+
+
+CONFLICTING_PR = "PR conflicts with main; GitHub cannot run CI. Rebuild or update the branch first"
+
+
+def pr_conflicts_with_main(root: Path, repo: str, head: str) -> bool:
+    """True only when GitHub itself says the open PR for exactly `head` cannot merge.
+
+    Ledger kind 2, 24/11/2026 09:24Z (CARSI #1348): GitHub runs no pull_request CI on a
+    conflicting PR, so its required checks are simply absent and publish said "absent or
+    wrong publisher". The commit's PR list carries mergeable=null; only pulls/N computes it
+    (#1348 read mergeable=false, mergeable_state=dirty). A diagnosis only: any failure,
+    a null (not yet computed) answer or no open PR on this head returns False, and the
+    caller keeps its own refusal. It never turns a refusal into a pass."""
+    try:
+        pulls = _publication_api(f"repos/{repo}/commits/{head}/pulls", root)
+        for pr in pulls if isinstance(pulls, list) else []:
+            if not isinstance(pr, dict) or pr.get("state") != "open" or type(pr.get("number")) is not int:
+                continue
+            if (pr.get("head") or {}).get("sha") != head:
+                continue
+            detail = _publication_api(f"repos/{repo}/pulls/{pr['number']}", root)
+            if (isinstance(detail, dict) and (detail.get("head") or {}).get("sha") == head
+                    and detail.get("mergeable") is False):
+                return True
+    except Exception:  # noqa: BLE001 - a failed diagnosis keeps the original refusal
+        return False
+    return False
+
+
+def checked_prerequisites(root: Path, repo: str, head: str, policy: list, runs: list,
+                          statuses: list) -> None:
+    """publication_prerequisites, naming a conflicting PR as the cause of an absent check."""
+    try:
+        publication_prerequisites(policy, runs, statuses)
+    except MissingRequiredCheck:
+        if pr_conflicts_with_main(root, repo, head):
+            raise ValueError(CONFLICTING_PR) from None
+        raise
+
+
 def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
     for context, app in policy:
         matching = [r for r in runs if r.get("name") == context and
@@ -4242,7 +4422,7 @@ def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
             if latest is not None and latest.get("state") != "success":
                 raise ValueError(f"required status {context}: {latest.get('state') or 'unknown'}")
             if not matching and (latest is None or app is not None):
-                raise ValueError(f"required check {context}: absent or wrong publisher")
+                raise MissingRequiredCheck(f"required check {context}: absent or wrong publisher")
         # Only our classic status is produced later. Any observed same-name check
         # still has to pass, including checks introduced during the POST/readback.
         for run in matching:
@@ -4291,13 +4471,13 @@ def publish(args) -> int:
         if any(c == RECEIPT_STATUS_CONTEXT and app is not None for c, app in policy[0]):
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or required-check policy changed; retry")
         # Re-observe checks as well: a rerun or newer failure must supersede old success.
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, head, runs)
         revalidated: dict = {}
         if verify_receipt(root, rerun_tests=False, validated=revalidated) != 0 or revalidated.get("receipt") != receipt:
@@ -4310,7 +4490,7 @@ def publish(args) -> int:
             rc = 0
         # The POST's exit alone is never success, including a lost acknowledgement.
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or policy drifted during attestation")

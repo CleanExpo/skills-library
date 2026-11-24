@@ -172,6 +172,61 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(self.publish(), 2)
         self.assertEqual(self.posts, 0)
 
+    CONFLICT = "PR conflicts with main; GitHub cannot run CI. Rebuild or update the branch first"
+
+    def _with_pr(self, pulls, detail):
+        """Serve the PR lookup publish makes when a required check is absent."""
+        base_api = self.api
+
+        def api(path, root):
+            if path == f"repos/Owner/Repo/commits/{HEAD}/pulls":
+                self.api_calls.append(path)
+                if isinstance(pulls, Exception):
+                    raise pulls
+                return pulls
+            if path == "repos/Owner/Repo/pulls/7":
+                self.api_calls.append(path)
+                return detail
+            return base_api(path, root)
+        self.patch("_publication_api", api, create=True)
+
+    def test_conflicting_pr_is_named_instead_of_an_absent_check(self):
+        """Ledger kind 2, 24/11/2026 09:24Z, CARSI #1348: GitHub runs no CI on a conflicting
+        PR, and publish blamed 'absent or wrong publisher'. GitHub's REST answer for that PR
+        was mergeable=false, mergeable_state=dirty on pulls/N (null on the commit's list)."""
+        self.runs = []
+        self._with_pr([{"number": 7, "state": "open", "head": {"sha": HEAD}, "mergeable": None}],
+                      {"number": 7, "state": "open", "head": {"sha": HEAD},
+                       "mergeable": False, "mergeable_state": "dirty"})
+        self.assertEqual(self.publish(), 2)
+        self.assertIn(self.CONFLICT, self.output)
+        self.assertNotIn("absent or wrong publisher", self.output)
+        self.assertEqual(self.posts, 0)
+
+    def test_unknown_mergeability_or_failed_lookup_keeps_the_absent_message(self):
+        open_pr = [{"number": 7, "state": "open", "head": {"sha": HEAD}}]
+        cases = {
+            "not yet computed": (open_pr, {"head": {"sha": HEAD}, "mergeable": None}),
+            "mergeable": (open_pr, {"head": {"sha": HEAD}, "mergeable": True}),
+            "no PR": ([], None),
+            "closed PR": ([{"number": 7, "state": "closed", "head": {"sha": HEAD}}],
+                          {"head": {"sha": HEAD}, "mergeable": False}),
+            "PR on another head": (open_pr, {"head": {"sha": "c" * 40}, "mergeable": False}),
+            "lookup failed": (ValueError("could not read"), None),
+        }
+        for name, (pulls, detail) in cases.items():
+            with self.subTest(name):
+                self.runs = []
+                self._with_pr(pulls, detail)
+                self.assertEqual(self.publish(), 2)
+                self.assertIn("required check tests: absent or wrong publisher", self.output)
+                self.assertNotIn(self.CONFLICT, self.output)
+        self.assertEqual(self.posts, 0)
+
+    def test_present_checks_never_look_up_the_pr(self):
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertFalse([p for p in self.api_calls if "/pulls" in p], self.api_calls)
+
     def test_required_classic_status_with_null_app_binding_is_enforced(self):
         self.requirements.append({"context": "external", "app_id": None})
         self.assertEqual(self.publish(), 2)

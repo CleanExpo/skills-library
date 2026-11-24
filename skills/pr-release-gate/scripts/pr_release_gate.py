@@ -155,6 +155,13 @@ NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "cl
 RELEASE_ACTIONS = {"create", "ready", "merge"}
 # Refused for every agent whatever the receipt says (founder ruling 24/11/2026, R2).
 AGENT_FORBIDDEN_ACTIONS = {"ready", "merge"}
+# The same two actions through `gh api`: the REST merge endpoint and the GraphQL mutations
+# that merge, enqueue, enable auto-merge or mark ready. Only the tier2-auto-merge workflow
+# calls these, on GITHUB_TOKEN. Named limit: a client other than gh (curl with a token) is
+# not seen here; branch protection's required receipt and checks still bind such a merge.
+GH_API_MERGE = re.compile(
+    r"pulls/\d+/merge\b|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest"
+    r"|markPullRequestReadyForReview|mergeBranch\b", re.IGNORECASE)
 # `gh pr update-branch` makes GitHub merge main into the PR branch. It publishes no local
 # code, but it moves the PR head off the receipted commit, so it is gated rather than
 # allowed: the receipted head must be the PR head, and `resign-after-update` decides whether
@@ -3239,6 +3246,13 @@ def _hook() -> int:
                               for action in gh_actions)
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
+        return 2
+    # Read on the typed text: the endpoint or mutation name usually sits inside quotes.
+    if invokes(typed_command, "gh") and GH_API_MERGE.search(typed_command):
+        sys.stderr.write(
+            "PR release gate BLOCKED: merging, enqueueing, enabling auto-merge or marking a PR "
+            "ready through `gh api` is never run by an agent; the tier2-auto-merge workflow "
+            "does it for Tier 2, Phill does everything else.\n")
         return 2
     # `gh pr ready --undo` puts a PR BACK to draft. It releases nothing, so it needs no
     # receipt and no green checks (25/09/2026: the gate refused it on a red PR, the one

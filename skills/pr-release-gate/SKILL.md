@@ -130,6 +130,23 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    must equal it — for a Dependabot or other bot-authored PR too, or `issue` refuses with
    "review implementation_agent does not match primary". The brief template carries that slot.
 
+   **Queue on a heavy lock through the gate, not in front of it (RA-8585).** Where checks
+   share a machine lock (RestoreAssist: `ra-heavy.lock`), add `--heavy-lock <lock-file>` and
+   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. The gate
+   first runs every cheap check (HEAD on a branch, `--expect-branch` when given, a clean
+   tree, a branch name no closed or merged PR used, a PASS review for this exact head and
+   under 24 h old) and refuses within seconds if one fails, without queueing. Only then does
+   it run `issue` again under the system `/usr/bin/lockf` (flock on Linux), so it waits in
+   the same queue as every other holder; that second run starts with the cheap checks again,
+   because the worktree can change during a wait of hours. Never combine the two: `lockf X
+   ... issue --heavy-lock X` waits on itself. A wrapper in front of `issue` queues for hours
+   before the first check runs, which is how a detached HEAD cost a whole queue wait on
+   23/11/2026. `pr_release_gate.py preflight` (same flags, no lock, no `--test` run) is the
+   same checks alone, for a wrapper that must lock for another reason. The tree check is
+   exact: any `git status --porcelain` entry refuses, including `.claude/done/ACTIVE.json`.
+   Each `--test` command runs under `bash -o pipefail`, so a failing stage of a pipeline
+   fails the command (RA-7254).
+
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    keyed by head SHA before it signs the receipt (RA-7534). The disposable review
    worktree from step 4 is safe to remove immediately after this step — the receipt no

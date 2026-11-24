@@ -2164,14 +2164,33 @@ def sigint_kwargs() -> dict:
     return {"preexec_fn": default_sigint}
 
 
+def pipefail_argv(command: str) -> list[str] | None:
+    """The argv that runs one --test command with `pipefail`, or None where there is no bash.
+
+    RA-7254: `shell=True` is `/bin/sh -c`, and a pipeline's exit status there is the LAST
+    stage's, so `false | cat` passed and a receipt could bind an exit code 0 to a check that
+    had failed. `bash -o pipefail` makes any failing stage fail the command. bash is named,
+    not assumed: a POSIX host without it refuses rather than quietly running the old way.
+    Windows keeps `shell=True` (cmd.exe has no pipefail; the estate's Windows hosts run
+    their checks through WSL, which is POSIX)."""
+    if os.name != "posix":
+        return None
+    bash = shutil.which("bash") or ("/bin/bash" if os.access("/bin/bash", os.X_OK) else "")
+    if not bash:
+        raise ValueError("bash is required to run a --test command with pipefail (RA-7254); "
+                         "none was found, so the command was not run")
+    return [bash, "-o", "pipefail", "-c", command]
+
+
 def run_tests(root: Path, tests: list[dict]) -> None:
     for test in tests:
         command = str(test.get("command", "")).strip()
         if not command or test.get("exit_code") != 0:
             raise ValueError("receipt contains missing or failed tests")
         print(f"PR release gate: running {command}", flush=True)
-        result = subprocess.run(command, cwd=root, shell=True, env=clean_test_env(),
-                                **sigint_kwargs())
+        argv = pipefail_argv(command)
+        result = subprocess.run(argv if argv else command, cwd=root, shell=argv is None,
+                                env=clean_test_env(), **sigint_kwargs())
         if result.returncode:
             raise ValueError(f"verification failed ({result.returncode}): {command}")
 
@@ -2795,22 +2814,127 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     return problems
 
 
-def issue(args: argparse.Namespace) -> int:
-    # First, before anything is persisted: a run that starts too low dies mid-way (RA-7876).
+def issue_preflight(args: argparse.Namespace) -> dict:
+    """Every check `issue` can make cheaply, in the seconds before anything slow starts.
+
+    RA-8585. On 23/11/2026 RestoreAssist receipt runs queued one to two hours on the heavy
+    lock and were then refused in two seconds for a reason that was knowable before they
+    queued: HEAD detached in the release worktree, or a dirty tree. Each refusal cost the
+    whole wait again. This is the one owner of those checks: `issue` runs it before it
+    takes the heavy lock and again after (the worktree can change during a wait of hours),
+    and `preflight` runs it alone for a wrapper that takes its own lock.
+
+    What it checks, in this order (nothing here runs a --test command or waits on a lock):
+      - disk floor (RA-7876);
+      - HEAD is on a branch, and that branch is --expect-branch when one is given;
+      - the tree is clean and there is a candidate change. `clean` is exact: any entry in
+        `git status --porcelain` refuses, so there is no allowed-dirty list, and a dirty
+        `.claude/done/ACTIVE.json` refuses like any other file;
+      - the branch name was never used by a closed or merged PR;
+      - the engineering requirements, when the branch writes a spec;
+      - the review report exists, is a PASS for this exact base and head, and is under 24 h old.
+    Returns what `issue` needs afterwards; persists nothing."""
     disk_free_start, problem = disk_floor_problem([Path.home(), Path.cwd(), STATE_DIR])
     if problem:
         raise ValueError(problem)
     root, head, base = repo_state()
+    try:
+        branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    except RuntimeError:
+        raise ValueError(
+            f"HEAD is detached in {root}, so there is no branch to release. Check out the "
+            "branch being released (git switch <branch>) and run again; nothing was queued "
+            "and no --test command ran") from None
+    expected = getattr(args, "expect_branch", None)
+    if expected and branch != expected:
+        raise ValueError(f"this worktree is on branch {branch!r} but --expect-branch is "
+                         f"{expected!r}; switch to {expected!r} and run again")
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or no effective candidate content")
     ensure_branch_not_reused(root)
     check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head, root)
-    review_path = persist_review_report(review_path, head)
     tests = [{"command": command, "exit_code": 0} for command in args.test]
     if not tests:
         raise ValueError("at least one repository verification command is required")
+    return {"root": root, "head": head, "base": base, "branch": branch, "review": review,
+            "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start}
+
+
+def preflight(args: argparse.Namespace) -> int:
+    """`issue`'s cheap checks on their own: exit 0 and a line, or a refusal naming the cause."""
+    found = issue_preflight(args)
+    print(f"PR release gate preflight OK: branch {found['branch']} head {found['head'][:12]}; "
+          "no --test command was run and no lock was taken", flush=True)
+    return 0
+
+
+HEAVY_LOCK_BUSY_EXIT = 75  # EX_TEMPFAIL: what lockf (and `flock -E 75` below) exit when the lock is not won
+
+
+def heavy_lock_prefix(lock: str, timeout: float) -> list[str]:
+    """The command words that run what follows them while holding `lock`, waiting at most
+    `timeout` seconds for it.
+
+    It is the SYSTEM tool, not a flock of our own, on purpose (RA-8585 review, 23/11/2026).
+    Every other holder of these locks is `/usr/bin/lockf <file> <command>`, and BSD lockf
+    deletes the lock file when its command ends. A process that opened the file earlier and
+    polled it would then lock a file nobody else can see and run beside the next holder:
+    measured, `lockf -t 0` succeeded while such a process held the lock. Using the same tool
+    puts this wait in the same queue as everyone else's, on the same file."""
+    seconds = max(0, math.ceil(float(timeout)))
+    if sys.platform == "darwin" and os.access("/usr/bin/lockf", os.X_OK):
+        return ["/usr/bin/lockf", "-t", str(seconds), lock]
+    flock = shutil.which("flock") if os.name == "posix" else None
+    if flock:
+        return [flock, "-w", str(seconds), "-E", str(HEAVY_LOCK_BUSY_EXIT), lock]
+    raise ValueError("--heavy-lock needs /usr/bin/lockf (macOS) or flock (Linux), and this "
+                     "platform has neither; run the release step through a wrapper that locks")
+
+
+def run_under_heavy_lock(lock: str, timeout: float, argv: list[str]) -> int:
+    """Run `argv` holding `lock` and return its exit status; refuse if the lock is not won in
+    `timeout` seconds (nothing in `argv` has run by then). Exit 75 is how the lock tools say
+    "not won"; the gate itself never exits 75, so the two cannot be confused."""
+    lock_path = str(Path(lock).expanduser())
+    print(f"PR release gate: cheap checks passed; queueing on the heavy lock {lock_path} "
+          f"(up to {timeout:g}s). They run again once it is won.", flush=True)
+    status = subprocess.run([*heavy_lock_prefix(lock_path, timeout), *argv]).returncode
+    if status == HEAVY_LOCK_BUSY_EXIT:
+        raise ValueError(f"timed out after {timeout:g}s waiting for the heavy lock "
+                         f"{lock_path}; no --test command ran")
+    return status
+
+
+def issue_command(args: argparse.Namespace) -> list[str]:
+    """`issue` again, for the same arguments but without --heavy-lock: the process that runs
+    under the lock. Its first act is the cheap checks, which is the re-check after the wait."""
+    command = [sys.executable, str(Path(__file__).resolve()), "issue",
+               "--primary-agent", args.primary_agent,
+               "--review-report", str(Path(args.review_report).expanduser().resolve())]
+    for test in args.test:
+        command += ["--test", test]
+    if getattr(args, "expect_branch", None):
+        command += ["--expect-branch", args.expect_branch]
+    return command
+
+
+def issue(args: argparse.Namespace) -> int:
+    found = issue_preflight(args)
+    if getattr(args, "heavy_lock", None):
+        # The queue wait comes AFTER the cheap checks, and the checks run again inside it
+        # (the worktree can change during a wait of hours). The lock is held by the system
+        # tool for the whole child run, tests and mirror included.
+        return run_under_heavy_lock(args.heavy_lock, getattr(args, "lock_timeout", 14400.0),
+                                    issue_command(args))
+    return issue_after_preflight(args, found)
+
+
+def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
+    root, head, base = found["root"], found["head"], found["base"]
+    review, tests, disk_free_start = found["review"], found["tests"], found["disk_free_start"]
+    review_path = persist_review_report(found["review_path"], head)
     # Before ANY exit code is bound to this head: the artefacts those commands read must be the
     # ones this commit generates, not whatever the shell inherited.
     provision(root)
@@ -3957,9 +4081,20 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
     issue_parser = sub.add_parser("issue")
-    issue_parser.add_argument("--primary-agent", required=True, choices=("claude", "codex"))
-    issue_parser.add_argument("--review-report", required=True)
-    issue_parser.add_argument("--test", action="append", default=[])
+    preflight_parser = sub.add_parser(
+        "preflight", help="issue's cheap checks only: no --test command, no lock (RA-8585)")
+    for each in (issue_parser, preflight_parser):
+        each.add_argument("--primary-agent", required=True, choices=("claude", "codex"))
+        each.add_argument("--review-report", required=True)
+        each.add_argument("--test", action="append", default=[])
+        each.add_argument("--expect-branch", default=None,
+                          help="refuse unless HEAD is on exactly this branch")
+    issue_parser.add_argument(
+        "--heavy-lock", default=None,
+        help="flock this file for the --test commands and the mirror, after the cheap checks "
+             "pass (RA-8585); the checks run again once the lock is won")
+    issue_parser.add_argument("--lock-timeout", type=float, default=14400.0,
+                              help="seconds to wait for --heavy-lock before refusing")
     verify_parser = sub.add_parser("verify")
     # git's pre-push hook passes the ref lines it was handed (UNI-3381).
     verify_parser.add_argument("--pre-push-refs", default=None)
@@ -3982,6 +4117,8 @@ def main() -> int:
         return resign_after_update(args)
     if args.action == "issue":
         return issue(args)
+    if args.action == "preflight":
+        return preflight(args)
     if args.action == "verify":
         return verify_receipt(destinations=pre_push_branches(args.pre_push_refs)
                               if args.pre_push_refs else (),

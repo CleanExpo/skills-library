@@ -52,6 +52,7 @@ import sys
 import tempfile
 import uuid
 import urllib.error
+from collections import Counter
 from contextlib import contextmanager
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -2143,28 +2144,107 @@ def write_discovery_record(workdir: Path, base: str, head: str, payload: dict) -
 
 
 def find_discovery_record(workdir: Path, base: str, head: str) -> Path | None:
-    """A record for this change that names at least one lane report. A record with no report
-    is not a sweep that happened.
+    """The record for this change, or None. See find_discovery_match for how it is matched."""
+    match = find_discovery_match(workdir, base, head)
+    return match[0] if match else None
+
+
+def find_discovery_match(workdir: Path, base: str, head: str) -> tuple[Path, dict] | None:
+    """`(record, proof)` for this change, or None; proof is {} for an ancestry match. A record must name at least one
+    lane report; a record with no report is not a sweep that happened.
 
     The match is by history, never by branch name (UNI-3515): a review copy is detached, and
-    two changes on one merge-base would otherwise share a record. The record's head_sha must
-    be the head under review or an ancestor of it (fix commits follow a sweep). A record with
-    no head_sha, or one whose head is not in this history (a sibling branch, a rebase after
-    the sweep), is not this change's sweep, so a new sweep is required."""
+    two changes on one merge-base would otherwise share a record. Two ways to match, tried in
+    this order:
+
+    1. ancestry. The record's head_sha must be the head under review or an ancestor of it
+       (fix commits follow a sweep). A record with no head_sha, or one whose head is not in
+       this history (a sibling branch), is not this change's sweep.
+    2. patch-identity after a rebase (RA-8585, 23/11/2026). A plain rebase onto newer main
+       moves the merge-base and rewrites every commit id, so a record made before it matched
+       by neither key, and a full Codex sweep ran again over five commits that `git
+       range-diff` showed unchanged. Now a record under ANY merge-base matches when every
+       non-merge commit it swept has a patch-identical commit (same `git patch-id --stable`,
+       the test range-diff's `=` rows use) in this change. One commit that differs, a merge
+       commit in the swept range, or a swept commit git no longer has is a refusal, as before.
+
+    The second answer carries its proof: the verdict report names how the record was matched."""
     mb = merge_base_of(workdir, base, head)
     folder = discovery_dir()
     if not folder.is_dir():
         return None
     for path in sorted(folder.glob(f"{mb}__*.json")):
-        try:
-            rec = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if (isinstance(rec, dict) and rec.get("merge_base") == mb
-                and rec.get("mode") == "discover" and rec.get("lanes_with_report")
+        rec = _read_record(path)
+        if (rec and rec.get("merge_base") == mb
                 and _head_is_in_history(workdir, rec.get("head_sha"), head)):
-            return path
+            return path, {}  # the report keeps its old shape for an ancestry match
+    current: list[str] | None = None  # this change's patch-ids: read once, only if a record needs them
+    for path in sorted(folder.glob("*.json")):
+        rec = _read_record(path)
+        if not rec or rec.get("merge_base") == mb:
+            continue  # same merge-base is the first loop's answer; a miss there stays a miss
+        if current is None:
+            current = _patch_ids(workdir, f"{mb}..{head}") or []  # git failing = nothing to match
+        proof = _patch_identical_proof(workdir, rec, mb, head, current)
+        if proof:
+            return path, proof
     return None
+
+
+def _read_record(path: Path) -> dict | None:
+    """A discovery record that names a lane report, else None (unreadable counts as none)."""
+    try:
+        rec = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if (isinstance(rec, dict) and rec.get("mode") == "discover" and rec.get("lanes_with_report")
+            and isinstance(rec.get("merge_base"), str) and isinstance(rec.get("head_sha"), str)):
+        return rec
+    return None
+
+
+def _patch_ids(workdir: Path, rev_range: str) -> list[str] | None:
+    """Stable patch-id of every non-merge commit in `rev_range`, oldest first; None when git
+    cannot say. A commit with an empty diff has no patch-id and is skipped."""
+    log = subprocess.run(["git", "-C", str(workdir), "log", "--no-merges", "--reverse", "-p",
+                          "--format=commit %H", rev_range], capture_output=True)
+    if log.returncode != 0:
+        return None
+    ids = subprocess.run(["git", "-C", str(workdir), "patch-id", "--stable"],
+                         input=log.stdout, capture_output=True)
+    if ids.returncode != 0:
+        return None
+    return [line.split()[0] for line in ids.stdout.decode("utf-8", "replace").splitlines()
+            if line.strip()]
+
+
+def _patch_identical_proof(workdir: Path, rec: dict, mb: str, head: str,
+                           current: list[str]) -> dict | None:
+    """The proof that every commit `rec` swept survives, patch-identical, in `mb..head`; None
+    when it cannot be shown. Fails closed on every doubt."""
+    old_mb, old_head = rec["merge_base"], rec["head_sha"]
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (old_mb, old_head)):
+        return None
+    for sha in (old_mb, old_head):  # a swept commit git no longer has cannot be compared
+        if subprocess.run(["git", "-C", str(workdir), "cat-file", "-e", f"{sha}^{{commit}}"],
+                          capture_output=True).returncode != 0:
+            return None
+    swept_range = f"{old_mb}..{old_head}"
+    merges = subprocess.run(["git", "-C", str(workdir), "rev-list", "--merges", swept_range],
+                            capture_output=True, text=True)
+    if merges.returncode != 0 or merges.stdout.strip():
+        return None  # a merge brings in content no per-commit patch-id covers
+    swept = _patch_ids(workdir, swept_range)
+    if not swept:
+        return None  # nothing swept (or git failed): there is nothing to carry over
+    remaining = Counter(current)
+    for patch_id in swept:
+        if remaining[patch_id] <= 0:
+            return None  # this swept commit's patch is not in the change any more
+        remaining[patch_id] -= 1
+    return {"matched_by": "patch-identical-after-rebase", "swept_range": swept_range,
+            "swept_commits": len(swept), "current_range": f"{mb}..{head}",
+            "compared_with": "git patch-id --stable"}
 
 
 def _head_is_in_history(workdir: Path, swept_head, head: str) -> bool:
@@ -2368,8 +2448,10 @@ def main() -> int:
     elif args.skip_discovery is not None:
         stamp = {"mode": "verdict", "discovery": {"skipped": args.skip_discovery.strip()}}
     else:
-        record = find_discovery_record(workdir, args.base, args.head)
-        stamp = {"mode": "verdict", "discovery": {"record": str(record)}}
+        match = find_discovery_match(workdir, args.base, args.head)
+        record = match[0] if match else None
+        stamp = {"mode": "verdict",
+                 "discovery": {"record": str(record), **(match[1] if match else {})}}
     if args.mode == "verdict" and args.skip_discovery is None and record is None:
         mb = merge_base_of(workdir, args.base, args.head)
         print("REFUSING TO START A VERDICT ROUND: no discovery sweep is recorded for this "

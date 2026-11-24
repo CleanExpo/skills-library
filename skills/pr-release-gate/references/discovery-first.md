@@ -43,9 +43,13 @@ surfaced the next instance of the same defect class. The default is now:
 3. **One verdict round**: `independent_review.py` (default `--mode verdict`). It refuses
    to start without a discovery record for the repository's merge-base whose recorded
    head is the head under review or an ancestor of it (UNI-3515: matched by history, never
-   by branch name, so a sibling change on the same merge-base cannot satisfy it; a rebase
-   after the sweep means sweeping again). When a sweep
-   genuinely does not apply, `--skip-discovery "<reason>"` runs it anyway and writes
+   by branch name, so a sibling change on the same merge-base cannot satisfy it). After a
+   rebase the record still counts when every non-merge commit it swept has a patch-identical
+   commit in the rebased change (same stable patch-id, the test range-diff's `=` rows use;
+   RA-8585). The verdict report then carries `matched_by`, `swept_range`, `swept_commits`
+   and `current_range` as the proof. One commit whose patch changed, a merge in the swept
+   range, or a swept commit that is gone from the repository means sweeping again. When a
+   sweep genuinely does not apply, `--skip-discovery "<reason>"` runs it anyway and writes
    `"discovery": {"skipped": "<reason>"}` into the report. `bot_receipt.py` uses this for
    allowlisted pin-only bot bumps.
 

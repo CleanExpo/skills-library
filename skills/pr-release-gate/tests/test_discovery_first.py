@@ -215,6 +215,79 @@ class VerdictNeedsDiscoveryTests(_RepoCase):
         path.write_text(json.dumps(rec))
         self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
 
+    # RA-8585 (23/11/2026, RA-8370): a plain rebase onto newer main moves the merge-base and
+    # rewrites every commit id, so a sweep recorded before it matched by neither key, and a
+    # full sweep ran again over commits git range-diff showed unchanged. A record now carries
+    # over when every commit it swept is patch-identical in the rebased change, and the report
+    # says so. One commit that differs, a merge in the swept range, or a swept commit git no
+    # longer has is a refusal.
+    def _sweep_then_rebase(self, *, change_patch: bool = False, fix_after: bool = False) -> Path:
+        """Sweep self.head, then move the change onto a main that has moved. Leaves
+        self.base / self.head naming the rebased pair and returns the pre-rebase record."""
+        record = runner.write_discovery_record(self.repo, self.base, self.head,
+                                               {"lanes_with_report": ["codex"]})
+        self._git("checkout", "-q", "-b", "main-moved", self.base)
+        (self.repo / "other.py").write_text("z = 1\n")
+        self._git("add", "other.py")
+        self._git("commit", "-qm", "main moved on")
+        moved = self._git("rev-parse", "HEAD")
+        self._git("cherry-pick", self.head)
+        if change_patch:
+            (self.repo / "one.py").write_text("x = 99\n")
+            self._git("commit", "-qa", "--amend", "--no-edit")
+        if fix_after:
+            (self.repo / "one.py").write_text("x = 3\n")
+            self._git("commit", "-qam", "fix after rebase")
+        self.base, self.head = moved, self._git("rev-parse", "HEAD")
+        return record
+
+    def test_a_patch_identical_rebase_keeps_the_record_and_the_report_says_why(self):
+        record = self._sweep_then_rebase()
+        self.assertNotEqual(runner.merge_base_of(self.repo, self.base, self.head),
+                            json.loads(record.read_text())["merge_base"])
+        code, text = self.run_main()
+        self.assertEqual(code, 0, text)
+        discovery = self.report()["discovery"]
+        self.assertEqual(discovery["record"], str(record))
+        self.assertEqual(discovery["matched_by"], "patch-identical-after-rebase")
+        self.assertEqual(discovery["swept_commits"], 1)
+
+    def test_fix_commits_after_a_patch_identical_rebase_still_match(self):
+        record = self._sweep_then_rebase(fix_after=True)
+        self.assertEqual(runner.find_discovery_record(self.repo, self.base, self.head), record)
+
+    def test_one_commit_whose_patch_changed_in_the_rebase_refuses(self):
+        self._sweep_then_rebase(change_patch=True)
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+        code, _ = self.run_main()
+        self.assertEqual(code, 3)
+        self.assertEqual(self.briefs, [], "a lane ran on a record whose patch changed")
+
+    def test_a_swept_range_with_a_merge_refuses(self):
+        self._git("checkout", "-q", "-b", "side", self.base)
+        (self.repo / "side.py").write_text("s = 1\n")
+        self._git("add", "side.py")
+        self._git("commit", "-qm", "side")
+        self._git("checkout", "-q", "--detach", self.head)
+        self._git("merge", "-q", "--no-ff", "-m", "merge side", "side")
+        runner.write_discovery_record(self.repo, self.base, self._git("rev-parse", "HEAD"),
+                                      {"lanes_with_report": ["codex"]})
+        self._git("checkout", "-q", "-b", "main-moved", self.base)
+        (self.repo / "other.py").write_text("z = 1\n")
+        self._git("add", "other.py")
+        self._git("commit", "-qm", "main moved on")
+        moved = self._git("rev-parse", "HEAD")
+        self._git("cherry-pick", self.head)
+        self.assertIsNone(runner.find_discovery_record(
+            self.repo, moved, self._git("rev-parse", "HEAD")))
+
+    def test_a_swept_commit_git_no_longer_has_refuses(self):
+        record = self._sweep_then_rebase()
+        rec = json.loads(record.read_text())
+        rec["head_sha"] = "d" * 40
+        record.write_text(json.dumps(rec))
+        self.assertIsNone(runner.find_discovery_record(self.repo, self.base, self.head))
+
     def test_skip_discovery_runs_and_records_the_reason(self):
         code, text = self.run_main("--skip-discovery", "hotfix: sweep lanes all at quota")
         self.assertEqual(code, 0, text)

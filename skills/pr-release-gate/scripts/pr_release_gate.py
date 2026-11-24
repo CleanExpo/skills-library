@@ -1049,6 +1049,33 @@ def literal_gh_pr_actions(command: str) -> list[str | None]:
     return [action for tokens in shell_segments(command) if (action := gh_pr_action(tokens)) is not None]
 
 
+# A gh short-flag cluster that names the repo: `-R`, `-Rx/y`, `-R=x/y`, or `-dR x/y` (gh's flag
+# parser reads `-dR` as `-d -R`). Single dash only: `--Repo` is not this flag.
+_GH_REPO_SHORT = re.compile(r"-[A-Za-z]*R")
+
+
+def gh_names_repo(command: str) -> bool:
+    """True when a gh command in `command` carries a real `-R` / `--repo` flag token.
+
+    The one owner of the `--repo` refusal (UNI-3545). GH_EXPLICIT_REPO searched the raw text, so
+    a `--body-file` path holding `-Recovery-` read as `-R` and a correct `gh pr create` was
+    refused. Words are read as the shell splits them: a path or a quoted title is one word that
+    does not start with `-R`. A value of another flag that is itself spelled `-R...` still
+    refuses, which only ever errs towards refusing. Unparseable text keeps the raw-text verdict,
+    so it still fails closed. A release hidden inside `sh -c '...'` is refused by the
+    literal-subcommand and plain-release rules, not here."""
+    segments = shell_segments(command)
+    if not segments:
+        return bool(GH_EXPLICIT_REPO.search(command))
+    for tokens in segments:
+        if not any(_command_name(token) == "gh" for token in tokens):
+            continue
+        for token in tokens:
+            if token == "--repo" or token.startswith("--repo=") or _GH_REPO_SHORT.match(token):
+                return True
+    return False
+
+
 def is_push_invocation(command: str) -> bool:
     """True when the command really invokes `git push`.
 
@@ -1716,6 +1743,108 @@ def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
         _require_commit_is_head(root, source, source, head)
 
 
+# --- which worktree a `gh pr create` releases (UNI-3545) ----------------------------------------
+# `gh pr create --head X` opens the PR for branch X whatever the shell's directory is. The hook
+# used the shell's directory, so a builder whose shell had reset to another worktree was checked
+# against THAT worktree's receipt and HEAD: refused as "stale" when it was right, and, worse,
+# passed on that worktree's receipt when X was never reviewed. The receipt lives in the git dir of
+# the worktree that has X checked out, so that worktree is the target. No --head keeps the shell's
+# directory (gh then uses the current branch). gh pr create's value-taking flags, so a cluster or
+# a value is never misread as --head. Taken from `gh pr create --help` (gh on the Mini, 24/11/2026).
+# Allow-list: a flag in neither set may take a value gh reads and this does not, so when a head
+# flag is present beside an unknown flag the branch cannot be read and the create is refused.
+_GH_CREATE_VALUE_LONG = {"--assignee", "--attach", "--base", "--body", "--body-file", "--head",
+                         "--label", "--milestone", "--project", "--reviewer", "--template",
+                         "--title", "--repo", "--hostname", "--recover"}
+_GH_CREATE_BOOL_LONG = {"--draft", "--dry-run", "--editor", "--fill", "--fill-first",
+                        "--fill-verbose", "--no-maintainer-edit", "--web", "--help"}
+_GH_CREATE_VALUE_SHORT = set("aBbFHlmprTtR")
+_GH_CREATE_BOOL_SHORT = set("dfewh")
+_GH_HEAD_LIKE = re.compile(r"--head|-[A-Za-z]*H")
+
+
+def gh_create_head(tokens: list[str]) -> str | None:
+    """The branch named by `--head` / `-H` in a `gh pr create` segment; None when none is named.
+    Raises when the value cannot be read as one plain local branch name."""
+    try:
+        gh_index = tokens.index("gh")
+        index = tokens.index("create", tokens.index("pr", gh_index + 1) + 1) + 1
+    except ValueError:
+        return None
+    # gh's flag parser also reads a flag placed before `create` (`gh pr --head=b create`), which
+    # this reader does not model; a head flag there is refused rather than skipped.
+    if any(_GH_HEAD_LIKE.match(token) for token in tokens[gh_index + 1:index - 1]):
+        raise ValueError("put --head after `gh pr create`; a head flag before `create` cannot be "
+                         "read, so no receipt can be bound to it")
+    heads: list[str] = []
+    unknown: list[str] = []
+    tail = tokens[index:]
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token == "--":
+            break
+        if token.startswith("--"):
+            flag, eq, value = token.partition("=")
+            if flag not in _GH_CREATE_VALUE_LONG | _GH_CREATE_BOOL_LONG:
+                unknown.append(token)
+                continue
+            if flag in _GH_CREATE_VALUE_LONG and not eq:
+                if index >= len(tokens):
+                    raise ValueError(f"`gh pr create {flag}` has no value")
+                value = tokens[index]
+                index += 1
+            if flag == "--head":
+                heads.append(value)
+            continue
+        if not token.startswith("-") or token == "-":
+            continue
+        for position, letter in enumerate(token[1:], start=1):
+            if letter in _GH_CREATE_VALUE_SHORT:
+                value = token[position + 1:]
+                if not value:
+                    if index >= len(tokens):
+                        raise ValueError(f"`gh pr create -{letter}` has no value")
+                    value = tokens[index]
+                    index += 1
+                if letter == "H":
+                    heads.append(value[1:] if value.startswith("=") else value)
+                break
+            if letter not in _GH_CREATE_BOOL_SHORT:
+                unknown.append(token)
+                break
+    if unknown and any(_GH_HEAD_LIKE.match(token) for token in tail):
+        raise ValueError(f"cannot read which branch `gh pr create` names: {unknown[0]!r} is not a "
+                         "flag this gate knows, and it may take the next word as its value")
+    if not heads:
+        return None
+    if len(set(heads)) != 1:
+        raise ValueError(f"`gh pr create` names more than one --head ({', '.join(heads)})")
+    head = heads[0]
+    if not head or ":" in head or head.startswith("-"):
+        raise ValueError(f"--head {head!r} is not a local branch of this repository; the receipt "
+                         "is checked only for a branch checked out in one of its worktrees")
+    return head
+
+
+def head_branch_worktree(branch: str, current: str) -> str:
+    """The worktree of `current`'s repository that has `branch` checked out, else refuse."""
+    listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=current,
+                             text=True, capture_output=True, check=False)
+    if listing.returncode:
+        raise ValueError(f"cannot list the worktrees of {current} to find --head {branch!r}: "
+                         f"{(listing.stderr or '').strip()[:200]}")
+    path = None
+    for line in listing.stdout.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and path:
+            return str(Path(path).resolve())
+    raise ValueError(
+        f"--head {branch!r} is not checked out in any worktree of this repository, so no receipt "
+        f"can be bound to it; check it out in a worktree and run `gh pr create` from there")
+
+
 def release_targets(command: str, default: str | None = None) -> list[str | None]:
     current = str(Path(default or os.getcwd()).expanduser().resolve())
     segments = shell_segments(command)
@@ -1725,6 +1854,9 @@ def release_targets(command: str, default: str | None = None) -> list[str | None
     if any(token in {"cd", "pushd", "popd"} or token.startswith("(") for token in tokens):
         return []
     action = gh_pr_action(tokens)
+    if action == "create":
+        head = gh_create_head(tokens)
+        return [current if head is None else head_branch_worktree(head, current)]
     if action in RELEASE_ACTIONS | UPDATE_ACTIONS:
         return [current]
     if "git" in tokens and "push" in tokens:
@@ -3365,7 +3497,7 @@ def _hook() -> int:
         # argument string) is still refused here, before the not-a-release exit.
         return 0 if _release_is_plain(data_heredocs_removed(typed_command)) else 2
     if (has_gh_release or has_update) and (
-        GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
+        gh_names_repo(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
     ):
         sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
@@ -3456,7 +3588,7 @@ def update_branch_hook(command: str, typed_command: str, release_view: str,
         if any(t == "--rebase" or t.startswith("--rebase=") for t in tokens):
             raise ValueError("update-branch --rebase rewrites the reviewed commits; only GitHub's "
                              "merge of main can carry a receipt (drop --rebase)")
-        if (GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
+        if (gh_names_repo(command) or GH_REPO_ASSIGN.search(command)
                 or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")):
             raise ValueError("run gh PR actions from the target repo, not --repo")
         after = tokens[tokens.index("update-branch") + 1:]

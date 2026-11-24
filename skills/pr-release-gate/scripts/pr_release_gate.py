@@ -2324,15 +2324,29 @@ def pipefail_argv(command: str) -> list[str] | None:
     return [bash, "-o", "pipefail", "-c", command]
 
 
-def run_tests(root: Path, tests: list[dict]) -> None:
+def run_tests(root: Path, tests: list[dict], heavy_lock: dict | None = None) -> None:
+    """Run each recorded command. `heavy_lock` ({path, timeout}, from a receipt issued under
+    --heavy-lock) makes the pre-push re-run hold the same per-repo lock (UNI-3541): before,
+    the re-run of the full suite raced every other holder and timed out."""
     for test in tests:
         command = str(test.get("command", "")).strip()
         if not command or test.get("exit_code") != 0:
             raise ValueError("receipt contains missing or failed tests")
         print(f"PR release gate: running {command}", flush=True)
         argv = pipefail_argv(command)
+        if heavy_lock:
+            if not argv:
+                raise ValueError("a re-run under the heavy lock needs bash; none was found")
+            argv = [*heavy_lock_prefix(str(heavy_lock["path"]), float(heavy_lock["timeout"])),
+                    *argv]
+        env = clean_test_env()
+        if heavy_lock:
+            env[_affected_module().HELD_ENV] = str(Path(str(heavy_lock["path"])).expanduser())
         result = subprocess.run(argv if argv else command, cwd=root, shell=argv is None,
-                                env=clean_test_env(), **sigint_kwargs())
+                                env=env, **sigint_kwargs())
+        if heavy_lock and result.returncode == HEAVY_LOCK_BUSY_EXIT:
+            raise ValueError(f"timed out waiting for the heavy lock {heavy_lock['path']}; "
+                             f"no test ran: {command}")
         if result.returncode:
             raise ValueError(f"verification failed ({result.returncode}): {command}")
 
@@ -2472,12 +2486,62 @@ def assert_node_version(root: Path) -> None:
     if not problems:
         return
     raise ValueError(
-        "NODE VERSION MISMATCH -- provisioning refused, NO check has run and NOTHING was "
-        "skipped.\n  " + "\n  ".join(problems)
-        + "\nThis gate does not install or switch Node: a runtime the gate installed is not "
-        "the runtime the release was measured on. Re-run the gate on a host at the declared "
-        "version (e.g. `nvm use`), then restart at step 3."
+        "NODE VERSION MISMATCH -- refused before any lock or check: NO check has run, nothing "
+        "was queued and NOTHING was skipped.\n  " + "\n  ".join(problems)
+        + "\nNo installed Node matches either (looked in nvm and Homebrew). This gate picks an "
+        "installed Node that matches but never installs one: install the declared version "
+        "(e.g. `nvm install 22`), then run again."
     )
+
+
+# Where an installed Node is looked for when the one on PATH does not match (UNI-3544). On
+# 24/11/2026 RA-8592 waited about two hours for ra-heavy.lock and was then refused for running
+# Node 24 against `engines.node: 20.x || 22.x`, while nvm held v22 on the same Mac. Builders
+# had to remember to put it first on PATH, and kept forgetting.
+NODE_SEARCH_GLOBS = (
+    "~/.nvm/versions/node/*/bin/node",
+    "/opt/homebrew/opt/node@*/bin/node",
+    "/opt/homebrew/opt/node/bin/node",
+    "/usr/local/opt/node@*/bin/node",
+)
+
+
+def installed_nodes() -> list[tuple[tuple[int, ...], Path]]:
+    """`[(version, bin dir)]` for every Node found under NODE_SEARCH_GLOBS, newest first."""
+    import glob
+    found: dict[Path, tuple[int, ...]] = {}
+    for pattern in NODE_SEARCH_GLOBS:
+        for binary in glob.glob(os.path.expanduser(pattern)):
+            try:
+                out = subprocess.run([binary, "--version"], text=True, capture_output=True,
+                                     timeout=10).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            version = tuple(int(x) for x in re.findall(r"\d+", out)[:3])
+            if version:
+                found.setdefault(Path(binary).resolve().parent, version)
+    return sorted(((v, d) for d, v in found.items()), reverse=True)
+
+
+def ensure_node(root: Path) -> Path | None:
+    """Make every child of this process run on a Node the repository declares (UNI-3544).
+
+    Runs in the cheap checks, before any lock, so a host with no matching Node is refused in
+    seconds instead of after a queue wait. When the Node on PATH does not match and an
+    installed one does, its bin directory goes first on this process's PATH, which
+    provisioning, every --test command, the mirror and the child that runs under the heavy
+    lock all inherit. It never installs anything. Returns the directory chosen, or None when
+    PATH already matched."""
+    if not node_version_problems(root, running_node_major()):
+        return None
+    for version, bin_dir in installed_nodes():
+        if not node_version_problems(root, version[0]):
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+            print(f"PR release gate: using Node {'.'.join(map(str, version))} from {bin_dir} "
+                  "(the declared version; the Node on PATH did not match)", flush=True)
+            return bin_dir
+    assert_node_version(root)  # raises: no installed Node matches
+    return None
 
 
 def declared_package_manager(root: Path) -> tuple[str, str]:
@@ -2582,7 +2646,7 @@ def provision_steps(root: Path) -> list[tuple[Path, str]]:
 
 def provision(root: Path) -> None:
     """Establish every generated artefact the checks read, before any check runs."""
-    assert_node_version(root)
+    ensure_node(root)
     steps = provision_steps(root)
     for cwd, command in steps:
         print(f"PR release gate: provisioning `{command}` in {cwd}", flush=True)
@@ -2732,7 +2796,7 @@ def append_ledger(line: dict) -> Path:
     return path
 
 
-def run_ci_mirror(root: Path, head: str) -> dict:
+def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()) -> dict:
     """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
 
     Founder, 19/09/2026: PR #782 passed this gate's recorded tests and reached him red,
@@ -2744,7 +2808,9 @@ def run_ci_mirror(root: Path, head: str) -> dict:
     # whole, the mirror's queue position and overlong-holder warnings reached the session
     # only after the wait was over, which on 22/10/2026 was over an hour of silence.
     err_lines: list[str] = []
-    with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report)],
+    gap_words = [w for name in full_suite_gaps for w in ("--full-suite-gap", name)]
+    with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report),
+                           *gap_words],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as mirror:
 
         def pump() -> None:
@@ -2806,7 +2872,8 @@ def run_ci_mirror(root: Path, head: str) -> dict:
     if data.get("head_sha") != head or data.get("verdict") != "PASS":
         raise ValueError(f"ci-mirror report does not show PASS for {head}")
     return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
-            "verdict": "PASS", "steps": len(data.get("results", []))}
+            "verdict": "PASS", "steps": len(data.get("results", [])),
+            "full_suite": data.get("full_suite", True) is not False}
 
 
 def check_ci_mirror(receipt: dict, head: str) -> None:
@@ -2897,6 +2964,32 @@ def dispatch_hint(root: Path) -> str:
             f"on this branch and wait for them to finish green: {commands}")
 
 
+def full_suite_problems(root: Path, head: str, runs: list) -> list[str]:
+    """R1: GitHub's own result for the declared full-suite check on this exact head.
+
+    Under R1 (founder, 24/11/2026) the Mac runs only the affected tests, so the full suite is
+    proven by GitHub or by nobody. The repository declares which check that is, in
+    `.github/pr-release-gate-full-suite` (affected_tests.py owns the reader). Each declared
+    name must have a check run on the head, and every run of that name must be completed with
+    conclusion success: pending, failed, cancelled, skipped or absent is not proof. Matched by
+    the check's own name, so a matrix aggregate (RA-8625) counts and shard names do not
+    matter. A repository that declares none ran its full suite locally (affected_tests.py
+    refuses the affected path without a declaration), so there is nothing to read here."""
+    problems = []
+    for name in _affected_module().declared_full_suite_checks(root, head):
+        matching = [r for r in runs if r.get("name") == name]
+        if not matching:
+            problems.append(f"full-suite check {name!r}: absent on {head[:12]}; GitHub has not "
+                            "run the full suite on this head, and nothing else proves it")
+        for run in matching:
+            if run.get("status") != "completed" or str(run.get("conclusion") or "").lower() != "success":
+                state = run.get("conclusion") or run.get("status") or "pending"
+                problems.append(f"full-suite check {name!r}: {state} on {head[:12]}; only "
+                                "success proves the full suite (skipped, cancelled and pending "
+                                "do not)")
+    return problems
+
+
 def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     """Before a PR is opened: GitHub itself must already have run this exact commit green.
 
@@ -2953,7 +3046,7 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
             (r.get("conclusion") or "").upper() == "SUCCESS" for r in actions):
         problems.append(f"no GitHub Actions check succeeded on {head[:12]}; skipped or neutral "
                         "alone is not proof the checks ran")
-    return problems
+    return problems + full_suite_problems(Path(cwd), head, runs)
 
 
 def issue_preflight(args: argparse.Namespace) -> dict:
@@ -2974,7 +3067,9 @@ def issue_preflight(args: argparse.Namespace) -> dict:
         `.claude/done/ACTIVE.json` refuses like any other file;
       - the branch name was never used by a closed or merged PR;
       - the engineering requirements, when the branch writes a spec;
-      - the review report exists, is a PASS for this exact base and head, and is under 24 h old.
+      - the review report exists, is a PASS for this exact base and head, and is under 24 h old;
+      - the repository's declared Node, picking a matching installed one (UNI-3544);
+      - with --affected-tests, the R1 command that runs the tests this change can affect.
     Returns what `issue` needs afterwards; persists nothing."""
     disk_free_start, problem = disk_floor_problem([Path.home(), Path.cwd(), STATE_DIR])
     if problem:
@@ -2997,11 +3092,50 @@ def issue_preflight(args: argparse.Namespace) -> dict:
     check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head, root)
-    tests = [{"command": command, "exit_code": 0} for command in args.test]
+    ensure_node(root)
+    commands = list(args.test)
+    if getattr(args, "affected_tests", False):
+        commands.append(affected_tests_command(args, root, base, head))
+    tests = [{"command": command, "exit_code": 0} for command in commands]
     if not tests:
         raise ValueError("at least one repository verification command is required")
     return {"root": root, "head": head, "base": base, "branch": branch, "review": review,
-            "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start}
+            "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start,
+            "affected_plan": getattr(args, "_affected_plan", None)}
+
+
+AFFECTED_TESTS = Path(__file__).resolve().parent / "affected_tests.py"
+
+
+def _affected_module():
+    spec = importlib.util.spec_from_file_location("affected_tests_for_gate", AFFECTED_TESTS)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def affected_tests_command(args: argparse.Namespace, root: Path, base: str, head: str) -> str:
+    """R1 (founder, 24/11/2026): the one --test command that runs only the tests this change
+    can affect, or the full suite under the per-repo heavy lock when that cannot be computed.
+    affected_tests.py decides; the command is recorded in the receipt like any --test, so the
+    pre-push re-run makes the same decision on the same two commits."""
+    module = _affected_module()
+    lock = getattr(args, "heavy_lock", None) or getattr(args, "held_heavy_lock", None)
+    if not lock:
+        raise ValueError("--affected-tests needs --heavy-lock <the repo's heavy-lock file>: an "
+                         "affected run can fall back to the full suite, which must hold it "
+                         "(UNI-3541). Nothing was queued and no test ran")
+    words = [sys.executable, str(AFFECTED_TESTS), "run", "--base", base, "--head", head,
+             "--heavy-lock", str(Path(lock).expanduser()),
+             "--lock-timeout", f"{getattr(args, 'lock_timeout', 14400.0):g}"]
+    if getattr(args, "full_command", None):
+        words += ["--full-command", args.full_command]
+    decided = module.plan(root, base, head, getattr(args, "full_command", None))
+    print(f"PR release gate: affected tests: {decided['mode']} ({decided['reason']})",
+          flush=True)
+    args._affected_plan = decided
+    return " ".join(shlex.quote(w) for w in words)
 
 
 def preflight(args: argparse.Namespace) -> int:
@@ -3059,12 +3193,24 @@ def issue_command(args: argparse.Namespace) -> list[str]:
         command += ["--test", test]
     if getattr(args, "expect_branch", None):
         command += ["--expect-branch", args.expect_branch]
+    if getattr(args, "affected_tests", False):
+        command += ["--affected-tests"]
+    if getattr(args, "full_command", None):
+        command += ["--full-command", args.full_command]
+    # The child records the lock it runs under, so the pre-push re-run takes it too (UNI-3541).
+    command += ["--held-heavy-lock", str(Path(args.heavy_lock).expanduser()),
+                "--lock-timeout", f"{getattr(args, 'lock_timeout', 14400.0):g}"]
     return command
 
 
 def issue(args: argparse.Namespace) -> int:
     found = issue_preflight(args)
-    if getattr(args, "heavy_lock", None):
+    # R1: with --affected-tests the heavy lock belongs to the recorded affected-tests command,
+    # which takes it only for a full-suite run (and the pre-push re-run takes it the same way).
+    # The issue as a whole, CI mirror included, is not queued: the mirror has its own slot
+    # queue, and the RestoreAssist lead took it out from under ra-heavy (24/11/2026). Plain
+    # --test commands keep the RA-8585 behaviour: the whole issue queues on --heavy-lock.
+    if getattr(args, "heavy_lock", None) and found.get("affected_plan") is None:
         # The queue wait comes AFTER the cheap checks, and the checks run again inside it
         # (the worktree can change during a wait of hours). The lock is held by the system
         # tool for the whole child run, tests and mirror included.
@@ -3076,12 +3222,24 @@ def issue(args: argparse.Namespace) -> int:
 def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
     root, head, base = found["root"], found["head"], found["base"]
     review, tests, disk_free_start = found["review"], found["tests"], found["disk_free_start"]
+    if getattr(args, "held_heavy_lock", None):
+        os.environ[_affected_module().HELD_ENV] = str(Path(args.held_heavy_lock).expanduser())
     review_path = persist_review_report(found["review_path"], head)
     # Before ANY exit code is bound to this head: the artefacts those commands read must be the
     # ones this commit generates, not whatever the shell inherited.
     provision(root)
     run_tests(root, tests)
-    mirror = run_ci_mirror(root, head)
+    plan = found.get("affected_plan")
+    declared = _affected_module().declared_full_suite_checks(root, head)
+    gaps = declared if plan and plan["mode"] == "affected" else []
+    mirror = run_ci_mirror(root, head, gaps)
+    if not mirror.get("full_suite", True) and not declared and not (plan and plan["mode"] == "full"):
+        raise ValueError(
+            "the mirror ran a sharded test job partially (one shard, never the full suite) and "
+            "this repository declares no GitHub full-suite check in "
+            ".github/pr-release-gate-full-suite, so nothing would prove the full suite. Declare "
+            "the aggregate required check there (RA-8625), or run with --affected-tests so a "
+            "full plan runs the whole suite here; no receipt was issued")
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
         raise ValueError("repo changed while verification was running; review is stale")
@@ -3095,6 +3253,9 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
         "review_report_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
         "tests": tests, "ci_mirror": mirror, "issued_at": datetime.now(timezone.utc).isoformat(),
     }
+    if getattr(args, "held_heavy_lock", None):
+        receipt["heavy_lock"] = {"path": args.held_heavy_lock,
+                                 "timeout": float(getattr(args, "lock_timeout", 14400.0))}
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
     target.write_text(json.dumps(receipt, indent=2) + "\n")
@@ -3292,7 +3453,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
     if rerun_tests:
-        run_tests(root, receipt.get("tests", []))
+        ensure_node(root)
+        run_tests(root, receipt.get("tests", []), receipt.get("heavy_lock"))
         if not clean(root) or run_git("rev-parse", "HEAD", cwd=root) != head:
             raise ValueError("repo changed while verification reran")
     print(f"PR_RELEASE_GATE_PASS head={head} reviewer={receipt['reviewer_agent']}")
@@ -4092,6 +4254,12 @@ def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
         sys.stderr.write("Publication advisory checks (not required by policy): " + ", ".join(advisory) + "\n")
 
 
+def publication_full_suite(root: Path, head: str, runs: list) -> None:
+    problems = full_suite_problems(root, head, runs)
+    if problems:
+        raise ValueError("; ".join(problems))
+
+
 def published_status(statuses: list, receipt: dict, actor: int) -> bool:
     latest = next((s for s in statuses if s["context"] == RECEIPT_STATUS_CONTEXT), None)
     description = f"PASS reviewer={receipt['reviewer_agent']} review={receipt['review_report_sha256'][:12]}"
@@ -4124,11 +4292,13 @@ def publish(args) -> int:
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
         publication_prerequisites(policy[0], runs, statuses)
+        publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or required-check policy changed; retry")
         # Re-observe checks as well: a rerun or newer failure must supersede old success.
         runs, statuses = publication_checks(root, repo, head)
         publication_prerequisites(policy[0], runs, statuses)
+        publication_full_suite(root, head, runs)
         revalidated: dict = {}
         if verify_receipt(root, rerun_tests=False, validated=revalidated) != 0 or revalidated.get("receipt") != receipt:
             raise ValueError("authenticated receipt changed before publication")
@@ -4141,6 +4311,7 @@ def publish(args) -> int:
         # The POST's exit alone is never success, including a lost acknowledgement.
         runs, statuses = publication_checks(root, repo, head)
         publication_prerequisites(policy[0], runs, statuses)
+        publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or policy drifted during attestation")
         if not published_status(statuses, receipt, actor["id"]):
@@ -4226,6 +4397,11 @@ def attest(args) -> int:
         if remote != receipted:
             raise ValueError(f"{repo} branch {branch} is {remote or 'absent'}, "
                              f"not receipted head {receipted}")
+        # R1: every writer of the receipt status holds this rule, not only `publish`. The
+        # status is never posted while the declared full-suite check on the head is pending,
+        # failed, skipped, cancelled or absent.
+        if _affected_module().declared_full_suite_checks(root, receipted):
+            publication_full_suite(root, receipted, publication_checks(root, repo, receipted)[0])
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -4262,6 +4438,14 @@ def main() -> int:
              "pass (RA-8585); the checks run again once the lock is won")
     issue_parser.add_argument("--lock-timeout", type=float, default=14400.0,
                               help="seconds to wait for --heavy-lock before refusing")
+    issue_parser.add_argument("--held-heavy-lock", default=None, help=argparse.SUPPRESS)
+    for each in (issue_parser, preflight_parser):
+        each.add_argument(
+            "--affected-tests", action="store_true",
+            help="R1: add the command that runs only the tests this change can affect, or the "
+                 "full suite under the per-repo heavy lock when that cannot be computed")
+        each.add_argument("--full-command", default=None,
+                          help="with --affected-tests: the repository's full-suite command")
     verify_parser = sub.add_parser("verify")
     # git's pre-push hook passes the ref lines it was handed (UNI-3381).
     verify_parser.add_argument("--pre-push-refs", default=None)

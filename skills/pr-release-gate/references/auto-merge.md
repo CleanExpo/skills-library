@@ -1,5 +1,13 @@
 # Tier 2 auto-merge (R2)
 
+## Contents
+- [The rule](#the-rule)
+- [One owner per rule](#one-owner-per-rule)
+- [Trust boundary](#trust-boundary)
+- [Named limits](#named-limits)
+- [Merge queue and nexus/release-receipt (the decision)](#merge-queue-and-nexusrelease-receipt-the-decision)
+- [Settings Phill switches on](#settings-phill-switches-on)
+
 Founder ruling 24/11/2026, "Yes, low-risk only". Design: `ops/pr-throughput-design-20261124.md`, R2.
 Ticket: UNI-3547.
 

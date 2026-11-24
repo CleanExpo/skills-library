@@ -2,6 +2,13 @@
   "_comment": "Steps GitHub runs on skills-library PRs that cannot be reproduced on a laptop. Every entry says why. Adding one widens the gap between local green and GitHub green, so each needs a reason a reviewer can check.",
   "exempt": [
     {
+      "workflow": "tier2-auto-merge.yml",
+      "job": "auto-merge",
+      "step": "*",
+      "reason": "Not a check of the code: the job acts on GitHub (enables auto-merge, enqueues, posts the one Tier 1 comment or the merge-queue receipt carry) with the workflow's GITHUB_TOKEN, through a reusable workflow that runs only on status, pull_request_target and merge_group events. Run locally it would act on a live PR, or fail for want of the event and token. Its decisions are pure functions tested by skills/pr-release-gate/tests/test_auto_merge.py and test_tier_classify.py, which the estate-checks job runs. The GitHub act layer itself is a declared gap until the first real Tier 2 PR (UNI-3547).",
+      "test_gap": true
+    },
+    {
       "workflow": "estate-checks.yml",
       "job": "checks",
       "step": "Install zsh (estate-sync's suite shells out to it)",

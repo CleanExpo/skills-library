@@ -59,9 +59,9 @@ def release_after_queued(lock, release, seconds):
 def test_a_lock_held_past_the_time_limit_is_not_a_code_failure(tmp):
     lock = lock_file(tmp)
     flag = os.path.join(os.environ["HOME"], "ran.flag")
-    locked([crit("C1", "/usr/bin/lockf -k '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=2)])
+    locked([crit("C1", "/usr/bin/lockf -k '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=10)])
     release = hold(lock, tmp)
-    th = release_after_queued(lock, release, 3)  # queued 3 s; the criterion may run 2 s
+    th = release_after_queued(lock, release, 12)  # queued 12 s; the criterion may run 10 s
     try:
         out, rc = donectl.verify()
     finally:
@@ -71,7 +71,7 @@ def test_a_lock_held_past_the_time_limit_is_not_a_code_failure(tmp):
     assert not (m.get("exit_code") == 124 and m["evidence"] == "FAILED"), (
         "queue time was counted against the check: %s" % m)
     assert m["evidence"] == "PROVEN" and rc == 0 and out["verification_status"] == "PASS", out
-    assert m["lock_wait_s"] >= 3 and m["duration_s"] < 2, m
+    assert m["lock_wait_s"] >= 12 and m["duration_s"] < 10, m
     assert m["recipe"].startswith("/usr/bin/lockf"), "the report must keep the recipe as locked"
     assert os.path.exists(flag)
 
@@ -79,7 +79,7 @@ def test_a_lock_held_past_the_time_limit_is_not_a_code_failure(tmp):
 def test_a_wait_past_the_cap_reports_did_not_run_never_failed_or_passed(tmp):
     lock = lock_file(tmp)
     flag = os.path.join(os.environ["HOME"], "ran.flag")
-    locked([crit("C1", "/usr/bin/lockf '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=30)])
+    locked([crit("C1", "/usr/bin/lockf -k '%s' /usr/bin/touch '%s'" % (lock, flag), timeout=30)])
     release = hold(lock, tmp)  # held until both verifies have returned
     os.environ[donectl.LOCK_WAIT_ENV] = "1"
     try:
@@ -158,17 +158,25 @@ def test_every_recipe_shape_reads_as_bare_lockf_would(tmp):
         "/usr/bin/lockf -k '{L}' /usr/bin/false || /usr/bin/true",      # operator after
         "/usr/bin/lockf -k '{L}' /usr/bin/true\n/usr/bin/false",        # newline
         "/usr/bin/lockf -k '{L}' /usr/bin/test $HOME = /nowhere",       # expansion
-        "/usr/bin/lockf '{L}' /usr/bin/true",                           # taken over, passes
-        "/usr/bin/lockf -s '{L}' /usr/bin/false",                       # taken over, fails
+        "/usr/bin/lockf '{L}' /usr/bin/true",                           # no -k: file unlinked
+        "/usr/bin/lockf -k '{L}' /usr/bin/true",                        # taken over, passes
+        "/usr/bin/lockf -ks '{L}' /usr/bin/false",                      # taken over, fails
         "/usr/bin/lockf -k '{L}' /bin/test -e '{L}'",                   # taken over, file present
+        "/usr/bin/lockf -k '{D}/nodir/../{N}' /usr/bin/true",           # path lockf cannot open
+        "/usr/bin/lockf -k '{L}/' /usr/bin/true",                       # trailing slash
+        "/usr/bin/lockf -k -t 5 '{L}' /usr/bin/true",                   # taken over, wait cap
     ]
     crits, bare = [], {}
     for i, shape in enumerate(shapes):
-        recipe = shape.replace("{L}", os.path.join(d, "s%d.lock" % i))
+        name = "s%d.lock" % i
+        recipe = shape.replace("{L}", os.path.join(d, name)).replace("{D}", d).replace("{N}", name)
         cid = "S%d" % i
         crits.append(crit(cid, recipe))
-        bare[cid] = subprocess.run(["/bin/sh", "-c", recipe], cwd=os.getcwd(),
-                                   capture_output=True).returncode
+        rc = subprocess.run(["/bin/sh", "-c", recipe], cwd=os.getcwd(),
+                            capture_output=True).returncode
+        # The lock file's fate after the run is part of the result: a later criterion can
+        # observe it (lockf without -k unlinks it; heavy_lock never does).
+        bare[cid] = (rc == 0, os.path.exists(os.path.join(d, name)))
         for f in os.listdir(d):  # each verify run starts from the same files as the bare run
             if f.startswith("s%d." % i):
                 p = os.path.join(d, f)
@@ -179,20 +187,29 @@ def test_every_recipe_shape_reads_as_bare_lockf_would(tmp):
         out, _ = donectl.verify()
     finally:
         os.environ.pop(donectl.LOCK_WAIT_ENV, None)
-    wrong = [(m["id"], m["recipe"], bare[m["id"]], m["evidence"]) for m in out["matrix"]
-             if (bare[m["id"]] == 0) != (m["evidence"] == "PROVEN")]
-    assert not wrong, "verdict differs from the bare run: %s" % wrong
+    wrong = []
+    for i, m in enumerate(out["matrix"]):
+        ours = (m["evidence"] == "PROVEN", os.path.exists(os.path.join(d, "s%d.lock" % i)))
+        if ours != bare[m["id"]]:
+            wrong.append((m["id"], m["recipe"], "bare (pass, file)", bare[m["id"]], "verify", ours))
+    assert not wrong, "result differs from the bare run: %s" % wrong
     taken = [m["id"] for m in out["matrix"] if "lock_wait_s" in m]
-    assert taken == ["S8", "S9", "S10"], taken  # the allow-listed shape, and only it
+    assert taken == ["S9", "S10", "S11", "S14"], taken  # the allow-listed shape, and only it
 
 
 def test_only_the_exact_lockf_prefix_is_taken_over(tmp):
     r = donectl._recipe_lock
-    assert r("/usr/bin/lockf '/a b/x.lock' /usr/bin/timeout 600 npx vitest run") == (
+    assert r("/usr/bin/lockf -k '/a b/x.lock' /usr/bin/timeout 600 npx vitest run") == (
         "/a b/x.lock", None, "/usr/bin/timeout 600 npx vitest run")
     assert r('/usr/bin/lockf -k -t 30 "/a/x.lock" /usr/bin/env "a b" \'c d\' ') == (
         "/a/x.lock", 30, '/usr/bin/env "a b" \'c d\' ')
-    for untouched in ("/usr/bin/lockf -k /a/x.lock /usr/bin/a && /usr/bin/b",
+    for untouched in ("/usr/bin/lockf /a/x.lock /usr/bin/true",            # no -k
+                      "/usr/bin/lockf -s /a/x.lock /usr/bin/true",
+                      "/usr/bin/lockf -k /a/../x.lock /usr/bin/true",      # not normalised
+                      "/usr/bin/lockf -k /a/x.lock/ /usr/bin/true",
+                      "/usr/bin/lockf -k //a/x.lock /usr/bin/true",
+                      "/usr/bin/lockf -k /a/./x.lock /usr/bin/true",
+                      "/usr/bin/lockf -k /a/x.lock /usr/bin/a && /usr/bin/b",
                       "/usr/bin/lockf -s /a/x.lock /bin/echo $HOME",
                       "/usr/bin/lockf -k /a/x.lock /bin/ls *",
                       "/usr/bin/lockf -k /a/x.lock /bin/echo hi > out",

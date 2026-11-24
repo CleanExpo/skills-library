@@ -55,7 +55,8 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   rejects `$()` around git (UNI-3329).
 - **Shared heavy locks (UNI-3542, 24/11/2026).** For a check that must queue on a shared
   lock (`ra-heavy.lock`, `carsi-heavy.lock`), write the recipe as
-  `/usr/bin/lockf [-k] [-s] [-t N] '<lock file>' /absolute/command arg ...`: one simple
+  `/usr/bin/lockf -k [-s] [-t N] '<lock file>' /absolute/command arg ...` (`-k` required, the
+  lock path absolute with no `..`, `.`, `//` or trailing slash): one simple
   command naming an absolute program, plain or quoted words with no `$`, glob, operator,
   redirection or newline. Only that shape is taken over, because only for it is the result
   provably the same as bare lockf's (two review rounds found shapes where it was not; the

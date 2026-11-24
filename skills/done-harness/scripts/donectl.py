@@ -1469,7 +1469,7 @@ DEFAULT_LOCK_WAIT = 14400  # 4 h: the worst queue seen was 9 h, under bare unord
 # without -k had already unlinked F). Patching shapes one at a time is the deny-list that
 # keeps losing, so the takeover is an ALLOW-LIST of exactly one shape:
 #
-#     /usr/bin/lockf [-k] [-s] [-t N] <literal absolute path> </absolute/command> word ...
+#     /usr/bin/lockf -k [-s] [-t N] <normalised literal absolute path> </absolute/command> word ...
 #
 # one simple command and nothing else: words made only of plain characters or
 # single/double quotes with no expansion, separated by spaces or tabs. No operator,
@@ -1513,6 +1513,13 @@ def _recipe_lock(recipe):
     t = re.search(r"-t\s*(\d+)", flags)
     rest = recipe[m.end():]
     if not path or not rest.strip():
+        return None
+    # -k is REQUIRED: without it lockf unlinks the file when it exits and heavy_lock never
+    # does, so a later criterion could observe the difference. And the path must already
+    # be normal: heavy_lock resolves it with abspath, which collapses `..` and a trailing
+    # slash, and could open a file that lockf cannot (both found 24/11/2026 by the parity
+    # oracle in test_donectl_lock_wait.py, before round 3).
+    if not re.search(r"-[ks]*k", flags) or path != os.path.normpath(path) or path.startswith("//"):
         return None
     return path, (int(t.group(1)) if t else None), rest
 

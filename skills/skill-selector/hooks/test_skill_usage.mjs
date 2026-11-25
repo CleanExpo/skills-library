@@ -105,3 +105,22 @@ test("RED: a build that emits slash or routed fails the event-set check", () => 
     assert.throws(() => checkEventSet(m));
   }
 });
+
+test("stdin that never closes trips the 1.5 s deadline: one failed/timeout line, exit 0", async () => {
+  const { spawn } = await import("node:child_process");
+  const home = fixtureHome();
+  const t = Date.now();
+  const code = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [HOOK], { env: { HOME: home, PATH: process.env.PATH }, stdio: ["pipe", "ignore", "ignore"] });
+    p.stdin.write('{"hook_event_name":"PostToolUse"');
+    p.on("exit", resolve);
+  });
+  assert.equal(code, 0);
+  assert.ok(Date.now() - t < 4000, "exits soon after the deadline");
+  const dir = path.join(home, ".local/state/skill-usage");
+  const recs = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl")).flatMap((f) => fs.readFileSync(path.join(dir, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+  assert.equal(recs.length, 1);
+  assert.equal(recs[0].event, "failed");
+  assert.equal(recs[0].reason, "timeout");
+  assert.ok(!("skill" in recs[0]), "a hook error carries no skill");
+});

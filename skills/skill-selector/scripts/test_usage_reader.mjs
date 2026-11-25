@@ -184,3 +184,19 @@ test("RED: a reader that prints 0 when unproven fails every UNKNOWN case", () =>
   fs.writeFileSync(p, m);
   for (const c of [caseMissingLog, caseStaleSession, caseTranscriptsAhead, caseMissingIds]) assert.throws(() => c(p), c.name);
 });
+
+test("an unreadable log directory exits 2 with only an error code, never a count", () => {
+  const home = mkHome();
+  writeLog(home, [rec("session", NOW - H)]);
+  const dir = path.join(home, ".local/state/skill-usage");
+  fs.chmodSync(dir, 0);
+  try {
+    if (fs.statSync(dir) && (() => { try { fs.readdirSync(dir); return true; } catch { return false; } })()) return; // root ignores modes
+    const r = runShelf(home);
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /cannot read the telemetry log or transcripts \(EACCES\)/);
+    assert.doesNotMatch(r.out, /invoked: \d/);
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+});

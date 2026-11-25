@@ -309,7 +309,10 @@ def status(cwd=None):
     wdir = os.path.join(root, "work", work_id)
     contract = _read_json(os.path.join(wdir, "contract.json"))
     lock_present, lock = _read_lock(wdir)
-    wstate = _read_json(os.path.join(wdir, "state.json")) or {}
+    wstate = _read_state(wdir) or {}
+
+    if wstate.get("runtime_error"):
+        st["reasons"].append(wstate["runtime_error"])
 
     if not contract:
         st["reasons"].append(f"work item {work_id} has no contract.json")
@@ -1431,8 +1434,8 @@ def _bootstrap_tree(ident, root, audit):
 
 # ---------------------------------------------------------------------- work ops
 # The operations /done documents. Each one measures; none of them persuades.
-# Every write lands under .claude/done, which preflight permits unconditionally,
-# so the loop can build its own contract without ever needing the gate open.
+# Contracts are authored under .claude/done; mutable evidence is stored in the
+# native Git worktree directory, so verification never edits tracked bookkeeping.
 
 def _write_json(path, obj):
     """Atomic replace. Truncate-in-place lost every branch binding in ACTIVE.json
@@ -1447,6 +1450,125 @@ def _write_json(path, obj):
 
 def identity_key(ident):
     return "%s@%s" % (ident.get("branch"), os.path.realpath(ident.get("git_dir") or ""))
+
+
+def _runtime_binding(wdir):
+    """Native Git worktree storage; tracked legacy bookkeeping is never imported."""
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(wdir))))
+    rc, git_dir = git(["rev-parse", "--absolute-git-dir"], repo)
+    rc_branch, branch = git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
+    contract = _read_json(os.path.join(wdir, "contract.json"))
+    if rc or rc_branch or not os.path.isabs(git_dir) or not contract:
+        raise ValueError("cannot measure runtime worktree/contract identity")
+    return {"work_id": os.path.basename(wdir), "contract_digest": digest(contract),
+            "identity_key": identity_key({"branch": branch, "git_dir": git_dir}),
+            "git_dir": os.path.realpath(git_dir)}
+
+
+def _runtime_dir(wdir):
+    binding = _runtime_binding(wdir)
+    directory = os.path.join(binding["git_dir"], "donectl-runtime", binding["work_id"],
+                             binding["contract_digest"])
+    if os.path.commonpath([binding["git_dir"], os.path.realpath(directory)]) != binding["git_dir"]:
+        raise ValueError("runtime storage escapes the native Git worktree directory")
+    return directory
+
+
+def _state_path(wdir):
+    return os.path.join(_runtime_dir(wdir), "state.json")
+
+
+def _proof_problem(state):
+    if state.get("verification_status") != "PASS":
+        return None
+    last = state.get("last_verify")
+    if not isinstance(last, dict):
+        return "runtime proof has malformed last verification"
+    matrix = last.get("matrix")
+    if not isinstance(matrix, list) or any(not isinstance(item, dict) for item in matrix):
+        return "runtime proof has a malformed evidence matrix"
+    if not state.get("verified_head") or last.get("head") != state["verified_head"]:
+        return "runtime proof has no matching revision"
+    if not any(m.get("required") for m in matrix):
+        return "runtime proof has no required evidence"
+    for item in matrix:
+        if item.get("required") and item.get("evidence") != "PROVEN":
+            return "runtime proof contains unproven required evidence"
+        if item.get("evidence") == "PROVEN":
+            try:
+                with open(item["output_log"], "rb") as fh:
+                    if sha256_bytes(fh.read()) != item.get("output_digest"):
+                        return "runtime output log digest mismatch"
+            except (OSError, KeyError, TypeError):
+                return "runtime output log is unavailable"
+    return None
+
+
+def _read_state(wdir):
+    try:
+        path = _state_path(wdir)
+        if not os.path.lexists(path):
+            return {}
+        pointer = _read_json(path)
+        if not isinstance(pointer, dict):
+            raise ValueError("runtime state pointer is unreadable")
+        # One latest pointer spans every contract version for this work item.
+        # Restoring old contract bytes must not select an earlier withdrawn PASS.
+        latest = _read_json(os.path.join(os.path.dirname(os.path.dirname(path)), "latest.json"))
+        if latest != pointer or pointer.get("contract_digest") != _runtime_binding(wdir)["contract_digest"]:
+            raise ValueError("runtime proof was superseded or its latest pointer is unavailable")
+        record_id = pointer.get("record_digest")
+        if not isinstance(record_id, str) or not re.fullmatch(r"[0-9a-f]{64}", record_id):
+            raise ValueError("runtime record reference is invalid")
+        record = _read_json(os.path.join(os.path.dirname(path), "records", record_id + ".json"))
+        if not isinstance(record, dict) or digest(record) != record_id:
+            raise ValueError("runtime record is absent or its digest differs")
+        if record.get("binding") != _runtime_binding(wdir) or not isinstance(record.get("state"), dict):
+            raise ValueError("runtime record identity differs")
+        state = record["state"]
+        problem = _proof_problem(state)
+        if problem:
+            raise ValueError(problem)
+        return state
+    except (OSError, ValueError, TypeError) as exc:
+        return dict(_fresh_state(), runtime_error=str(exc))
+
+
+def _write_state(wdir, state):
+    """Publish an immutable record before atomically advancing its latest pointer."""
+    import tempfile
+    directory = _runtime_dir(wdir)
+    records = os.path.join(directory, "records")
+    os.makedirs(records, exist_ok=True)
+    state = {key: value for key, value in state.items() if key != "runtime_error"}
+    record = {"schema": SCHEMA, "binding": _runtime_binding(wdir), "state": state,
+              "nonce": os.urandom(16).hex()}
+    record_id = digest(record)
+    record_path = os.path.join(records, record_id + ".json")
+    data = json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    try:
+        with open(record_path, "xb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except FileExistsError:
+        with open(record_path, "rb") as fh:
+            if fh.read() != data:
+                raise ValueError("immutable runtime record differs; refusing overwrite")
+    pointer = {"schema": SCHEMA, "record_digest": record_id,
+               "contract_digest": record["binding"]["contract_digest"]}
+    for path in (os.path.join(directory, "state.json"),
+                 os.path.join(os.path.dirname(directory), "latest.json")):
+        fd, temporary = tempfile.mkstemp(prefix=".state-", dir=os.path.dirname(path))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(pointer, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 DEFAULT_CRITERION_TIMEOUT = 900
@@ -1773,10 +1895,10 @@ def _require_tree(cwd=None):
 
 def _withdraw(wdir, vstatus="NOT_RUN", cev="UNPROVEN"):
     """Newer evidence says the last proof may not hold: drop it. Only a full verify restores PASS."""
-    state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+    state = _read_state(wdir) or _fresh_state()
     state.update({"verification_status": vstatus, "criterion_evidence": cev,
                   "verified_head": None, "updated_at_utc": utc()})
-    _write_json(os.path.join(wdir, "state.json"), state)
+    _write_state(wdir, state)
     return state
 
 
@@ -1948,13 +2070,6 @@ def _read_active_cache(root):
     return active
 
 
-def _bind_active(root, ident, work_id):
-    active = _read_active_cache(root)
-    active.setdefault("by_identity", {})[identity_key(ident)] = work_id
-    active.pop("default", None)
-    _write_json(os.path.join(root, "ACTIVE.json"), active)
-
-
 def _fresh_state():
     return {"schema": SCHEMA, "criterion_evidence": "UNPROVEN",
             "verification_status": "NOT_RUN", "delivery_status": "NOT_STARTED",
@@ -1979,8 +2094,6 @@ def _new_work(root, ident, goal, supersedes=None, version=1):
         "criteria": [],
     }
     _write_json(os.path.join(wdir, "contract.json"), contract)
-    _write_json(os.path.join(wdir, "state.json"), _fresh_state())
-    _bind_active(root, ident, work_id)
     return work_id, wdir, contract
 
 
@@ -2065,8 +2178,16 @@ def _evidence_log(work_id, head, cid, out):
     try:
         os.makedirs(d, exist_ok=True)
         p = os.path.join(d, safe + ".log")
-        with open(p, "w", encoding="utf-8", errors="replace") as fh:
-            fh.write(out)
+        data = out.encode("utf-8", "replace")
+        try:
+            with open(p, "xb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except FileExistsError:
+            with open(p, "rb") as fh:
+                if fh.read() != data:
+                    return None  # Never overwrite a corrupted immutable receipt.
         return p
     except OSError:
         return None
@@ -2431,6 +2552,9 @@ def verify(cwd=None, only=None):
                 "blockers": ["another verify of this work item is running; nothing was run"]}, 1
     try:
         return _verify(cwd, only)
+    except (OSError, ValueError) as exc:
+        return {"schema": SCHEMA, "work_id": work_id, "verification_status": "BLOCKED",
+                "criterion_evidence": "UNPROVEN", "blockers": ["runtime persistence failed: " + str(exc)]}, 1
     finally:
         if lock is not True:
             lock.close()
@@ -2478,6 +2602,10 @@ def _verify(cwd=None, only=None):
                     "known": sorted(k for k in known if k)}, 2
         criteria = [c for c in criteria if c.get("id") in only]
 
+    # Withdraw durably before executing new evidence. If persistence fails, nothing
+    # runs and an older PASS cannot survive a later failed/aborted criterion.
+    previous_state = _read_state(wdir) or _fresh_state()
+    _withdraw(wdir)
     matrix = []
     for c in criteria:
         cid = c.get("id") or "<no id>"
@@ -2548,12 +2676,13 @@ def _verify(cwd=None, only=None):
         finally:
             if held is not None:
                 held.release()
+        output_log = _evidence_log(work_id, head, cid, out)
         matrix.append(dict({"id": cid, "required": required,
-                            "evidence": "PROVEN" if rc == 0 else "FAILED",
+                            "evidence": ("PROVEN" if output_log else "UNPROVEN") if rc == 0 else "FAILED",
                             "recipe": recipe, "exit_code": rc, "timeout_s": _c_timeout(c),
                             "duration_s": duration,
                             "output_digest": sha256_bytes(out.encode("utf-8", "replace")),
-                            "output_log": _evidence_log(work_id, head, cid, out),
+                            "output_log": output_log,
                             "output_tail": out[-REPORT_TAIL:]}, **lock_info))
 
     # The tree must be the one measured at the start: a commit (autogit) or an edit
@@ -2568,11 +2697,15 @@ def _verify(cwd=None, only=None):
     moved = moved or pins_moved
 
     if only:
-        state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+        state = _read_state(wdir) or _fresh_state()
         state["last_partial"] = {"head": head, "at_utc": utc(), "ids": list(only), "matrix": matrix,
                                  "tree_moved": moved}
         ok = not moved and all(m["evidence"] == "PROVEN" for m in matrix)
-        _write_json(os.path.join(wdir, "state.json"), state)
+        if ok:
+            # A successful diagnostic subset may retain an intact earlier full proof.
+            partial = state["last_partial"]
+            state = dict(previous_state, last_partial=partial)
+        _write_state(wdir, state)
         if not ok:  # newer evidence contradicts any earlier PASS: withdraw it until a full verify
             failed = any(m["evidence"] == "FAILED" and m["required"] for m in matrix)
             _withdraw(wdir, "FAIL" if failed else "NOT_RUN", "FAILED" if failed else "UNPROVEN")
@@ -2621,13 +2754,18 @@ def _verify(cwd=None, only=None):
                         "evidence does not bind to one revision" % ((head or "?")[:9],
                                                                     (after.get("head") or "?")[:9]))
 
-    state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+    state = _read_state(wdir) or _fresh_state()
     state.update({"criterion_evidence": cev, "verification_status": vstatus,
                   "verified_head": head if not product_dirty else None,
                   "updated_at_utc": utc(),
                   "last_verify": {"head": head, "at_utc": utc(), "matrix": matrix,
                                   "blockers": blockers}})
-    _write_json(os.path.join(wdir, "state.json"), state)
+    problem = _proof_problem(state)
+    if problem:
+        vstatus, cev = "BLOCKED", "UNPROVEN"
+        blockers.append(problem)
+        state.update(verification_status=vstatus, criterion_evidence=cev, verified_head=None)
+    _write_state(wdir, state)
 
     return {"schema": SCHEMA, "work_id": work_id, "observed_at_utc": utc(),
             "head": head, "verification_status": vstatus, "criterion_evidence": cev,
@@ -2657,7 +2795,7 @@ def refresh(cwd=None):
 
 def _refresh(cwd, ident, root, work_id):
     wdir = _work_dir(root, work_id)
-    state = _read_json(os.path.join(wdir, "state.json")) or _fresh_state()
+    state = _read_state(wdir) or _fresh_state()
     head = ident.get("head")
     stale = []
     if state.get("verified_head") and state["verified_head"] != head:
@@ -2671,7 +2809,7 @@ def _refresh(cwd, ident, root, work_id):
     if status(cwd)["contract_status"] != "LOCKED":
         stale.append("the contract is no longer LOCKED as agreed")
     state["updated_at_utc"] = utc()
-    _write_json(os.path.join(wdir, "state.json"), state)
+    _write_state(wdir, state)
     if pd or status(cwd)["contract_status"] != "LOCKED":
         _withdraw(wdir)
     return {"schema": SCHEMA, "work_id": work_id, "head": head,
@@ -2727,8 +2865,12 @@ def note(text, cwd=None):
         return {"error": "no active work item mapped to this branch/worktree"}, 1
     entry = {"at_utc": utc(), "head": ident.get("head"), "branch": ident.get("branch"),
              "dirty_count_product": ident.get("dirty_count_product"), "text": text.strip()}
-    with open(os.path.join(_work_dir(root, work_id), "notes.jsonl"), "a", encoding="utf-8") as fh:
+    directory = _runtime_dir(_work_dir(root, work_id))
+    os.makedirs(directory, exist_ok=True)
+    with open(os.path.join(directory, "notes.jsonl"), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, sort_keys=True) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
     return dict(entry, schema=SCHEMA, work_id=work_id), 0
 
 
@@ -2741,13 +2883,14 @@ def resume(cwd=None):
     work_id = st.get("work_id")
     last = None
     if work_id:
-        state = _read_json(os.path.join(_work_dir(root, work_id), "state.json")) or {}
+        state = _read_state(_work_dir(root, work_id)) or {}
         last = state.get("last_verify")
     _pd = _product_dirt(ident)
     # verified_head is withdrawn when newer evidence (a failing partial run) contradicts the last proof
     replayable = bool(last and last.get("head") == ident.get("head") and not _pd
                       and state.get("verified_head") == ident.get("head")
-                      and st.get("contract_status") == "LOCKED")
+                      and st.get("contract_status") == "LOCKED"
+                      and st.get("verification_status") == "PASS")
     return {"schema": SCHEMA, "observed_at_utc": utc(), "work_id": work_id,
             "state": st,
             "last_verify": last,
@@ -2770,7 +2913,7 @@ def explain(cwd=None):
                 "reasons": st["reasons"]}, 0
     wdir = _work_dir(root, work_id)
     contract = _read_json(os.path.join(wdir, "contract.json")) or {}
-    state = _read_json(os.path.join(wdir, "state.json")) or {}
+    state = _read_state(wdir) or {}
     criteria = contract.get("criteria") or []
 
     plain = ["Goal: %s" % (contract.get("goal") or "(none recorded)"),

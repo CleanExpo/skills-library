@@ -247,12 +247,13 @@ def test_status_has_no_default_fallback(repo):
     # this branch's own contract. The guarantee is cross-identity: a `default` naming a
     # contract locked on main must never authorise another branch.
     locked([crit("C1", "true")])
+    legacy_work_id = donectl.status()["work_id"]
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "contract")
     git(repo, "checkout", "-q", "-b", "other")
     p = os.path.join(donectl.done_root(donectl.identity()), "ACTIVE.json")
     a = json.load(open(p))
-    a["default"] = next(iter(a["by_identity"].values()))
+    a["default"] = legacy_work_id
     a["by_identity"] = {}
     json.dump(a, open(p, "w"))
     st = donectl.status()

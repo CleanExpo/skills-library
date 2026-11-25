@@ -8,7 +8,8 @@
 //   - no log, a symlinked log directory, an unreadable or unparseable log line, a record
 //     with an invalid timestamp, the write-failed sentinel
 //   - no `session` event in the last 26 h; no `installed` event
-//   - no transcript directory, or a recent transcript that could not be read
+//   - no transcript directory, a recent transcript that could not be read, or a line in
+//     a transcript that mentions the Skill tool that could not be parsed
 //   - Skill calls in recent transcripts newer than the newest telemetry event
 //   - a transcript Skill tool_use_id after the newest `installed` event that is not in the
 //     log (`missing N of M`); for failures, an execution-time error with no `failed` event
@@ -134,6 +135,7 @@ export async function readTranscripts(root, now = new Date()) {
   if (!fs.existsSync(root)) return { calls, gaps: ["no transcript folder to cross-check the log against"] };
   const { files, gaps } = listTranscripts(root, now.getTime() - FRESH_MS);
   let unreadable = 0;
+  let unparsed = 0;
   let next = 0;
   const worker = async () => {
     while (next < files.length) {
@@ -146,22 +148,29 @@ export async function readTranscripts(root, now = new Date()) {
         continue;
       }
       if (buf.indexOf(SKILL_NEEDLE) < 0) continue;
-      for (const c of parseTranscript(buf.toString("utf8"))) calls.push(c);
+      const t = parseTranscript(buf.toString("utf8"));
+      unparsed += t.bad;
+      for (const c of t.calls) calls.push(c);
     }
   };
   await Promise.all(Array.from({ length: READ_CONCURRENCY }, worker));
   if (unreadable) gaps.push(`${unreadable} recent transcript(s) could not be read`);
+  if (unparsed) gaps.push(`${unparsed} line(s) in recent transcripts could not be parsed`);
   return { calls, gaps };
 }
 
+// Every non-empty line of a transcript that mentions the Skill tool is parsed; a line
+// that does not parse is counted (`bad`) and becomes a gap. No line is skipped silently.
 function parseTranscript(text) {
   const byId = new Map();
+  let bad = 0;
   for (const line of text.split("\n")) {
-    if (!line.includes('"name":"Skill"') && !line.includes("tool_result")) continue;
+    if (!line.trim()) continue;
     let d;
     try {
       d = JSON.parse(line);
     } catch {
+      bad++;
       continue;
     }
     const content = d?.message?.content;
@@ -175,7 +184,7 @@ function parseTranscript(text) {
       }
     }
   }
-  return [...byId.values()];
+  return { calls: [...byId.values()], bad };
 }
 
 const age = (ms, now) => (ms === null ? "never" : `${((now - ms) / 3600000).toFixed(1)} h ago`);

@@ -78,15 +78,23 @@ def command_for(hook):
     return f'"{node}" "{hook}" # {MARKER}'
 
 
-# Ownership is one rule with one owner: a hook object is ours only when its command is
-# exactly what command_for() writes (a quoted node path, a quoted path ending in the
-# installed hook, then the marker). A substring check also matched any unrelated hook
-# whose text happened to contain the marker, and dropped the whole entry around it.
-OWNED_RE = re.compile(r'^"[^"]+" "[^"]*' + re.escape(os.sep + HOOK_REL) + r'" # ' + re.escape(MARKER) + r"$")
+# Ownership is one rule with one owner, decided by equality, never by pattern: a hook
+# object is ours only when it sits under one of the three managed events and its command
+# is `"<node>" "<path>" # <marker>` where <path> resolves to the same file as this HOME's
+# installed hook ($HOME/.claude/skills/skill-selector/hooks/skill_usage.mjs). A substring
+# rule and then a suffix rule each owned someone else's hook (review rounds 1 and 2).
+CMD_RE = re.compile(r'^"([^"]+)" "([^"]+)" # ' + re.escape(MARKER) + r"$")
+
+
+def managed_hook():
+    return os.path.realpath(os.path.join(claude_dir(), HOOK_REL))
 
 
 def owns(h):
-    return isinstance(h, dict) and isinstance(h.get("command"), str) and bool(OWNED_RE.match(h["command"]))
+    if not isinstance(h, dict) or not isinstance(h.get("command"), str):
+        return False
+    m = CMD_RE.match(h["command"])
+    return bool(m) and os.path.realpath(m.group(2)) == managed_hook()
 
 
 def is_marked(entry):
@@ -267,7 +275,9 @@ def cmd_remove(before_replace=None):
     before = json.loads(json.dumps(data))
     hooks = data.get("hooks") or {}
     changed = False
-    for ev in list(hooks.keys()):
+    for ev in EVENTS:
+        if ev not in hooks:
+            continue
         entries = hooks.get(ev) or []
         kept = strip_owned(entries)
         if kept != entries:

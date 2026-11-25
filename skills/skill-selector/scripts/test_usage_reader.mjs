@@ -298,3 +298,11 @@ test("unbounded-spread: a log of 300,000 records does not overflow the stack", (
   assert.equal(r.status, 0, r.out.slice(0, 400));
   assert.match(r.out, /^invoked: 1$/m);
 });
+
+test("unproven-count: an unparsed line in a recent transcript turns the counts into UNKNOWN", () => {
+  // Review round 2: `{"name":"Skill",bad-json` was skipped and the counts were trusted.
+  const home = cleanHome();
+  const p = path.join(home, ".claude/projects/p1/s.jsonl");
+  fs.appendFileSync(p, '{"name":"Skill",bad-json\n');
+  assertUnknownNotZero(runReader(home), "unparsed transcript line");
+});

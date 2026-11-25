@@ -206,6 +206,37 @@ class TestOwnership(Fixture):
         self.assertEqual(self.run_cli("--remove").returncode, 0)
         self.assertIn(foreign, self.data()["hooks"]["PostToolUse"])
 
+    def test_foreign_same_suffix_hook_in_another_tree_survives(self):
+        """Review round 2: a hook at another tree's skills/skill-selector/hooks/skill_usage.mjs."""
+        other = os.path.join(self.home, "foreign", "skills", "skill-selector", "hooks")
+        os.makedirs(other)
+        shutil.copy(self.hook, other)
+        cmd = f'"/usr/bin/node" "{os.path.join(other, "skill_usage.mjs")}" # skill-usage-telemetry'
+        foreign_pre = {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}
+        foreign_post = {"matcher": "Skill", "hooks": [{"type": "command", "command": cmd}]}
+        d = self.data()
+        d["hooks"]["PreToolUse"] = [foreign_pre]
+        d["hooks"]["PostToolUse"].append(foreign_post)
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        self.assertEqual(self.run_cli("--remove").returncode, 0)
+        self.assertEqual(self.data()["hooks"]["PreToolUse"], [foreign_pre])
+        self.assertIn(foreign_post, self.data()["hooks"]["PostToolUse"])
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        self.assertEqual(self.run_cli("--remove").returncode, 0)
+        self.assertEqual(self.data()["hooks"]["PreToolUse"], [foreign_pre])
+        self.assertIn(foreign_post, self.data()["hooks"]["PostToolUse"])
+
+    def test_owned_hook_under_an_unmanaged_event_is_left_alone(self):
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        d = self.data()
+        mine = [e for e in d["hooks"]["SessionStart"] if self.mod.is_marked(e)][0]
+        d["hooks"]["Stop"] = [json.loads(json.dumps(mine))]
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        self.assertEqual(self.run_cli("--remove").returncode, 0)
+        self.assertEqual(len(self.data()["hooks"]["Stop"]), 1)
+
     def test_check_compares_whole_entries(self):
         self.run_cli("--apply")
         d = self.data()
@@ -275,6 +306,21 @@ class TestRed(Fixture):
             json.dump(d, f)
         self.mod.cmd_apply(self.mod.resolve_hook(None))
         self.assertNotIn(foreign, self.data()["hooks"]["PostToolUse"], "the substring build drops it")
+
+    def test_red_suffix_ownership_drops_a_foreign_tree_hook(self):
+        """marker-collision, round 2: the suffix rule owned a hook in another tree."""
+        import re as _re
+        suffix = _re.compile(r'^"[^"]+" "[^"]*' + _re.escape(os.sep + self.mod.HOOK_REL) + r'" # '
+                             + _re.escape(self.mod.MARKER) + r"$")
+        self.mod.owns = lambda h: isinstance(h, dict) and bool(suffix.match(str(h.get("command", ""))))
+        cmd = '"/usr/bin/node" "/tmp/foreign/skills/skill-selector/hooks/skill_usage.mjs" # skill-usage-telemetry'
+        foreign = {"matcher": "Skill", "hooks": [{"type": "command", "command": cmd}]}
+        d = self.data()
+        d["hooks"]["PostToolUse"].append(foreign)
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        self.mod.cmd_remove()
+        self.assertNotIn(foreign, self.data()["hooks"]["PostToolUse"], "the suffix build drops it")
 
     def test_red_static_check_trusts_commands_only(self):
         """false-installed-status: comparing commands alone passes an entry with the wrong matcher."""

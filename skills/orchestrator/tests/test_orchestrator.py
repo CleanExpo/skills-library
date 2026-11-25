@@ -62,6 +62,7 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         mock.patch.stopall()
+        os.chmod(os.path.join(self.vol, "ops"), 0o755)  # a test may have made it read-only
         self.tmp.cleanup()
 
     def write_board(self, jobs, **extra):
@@ -69,6 +70,11 @@ class Base(unittest.TestCase):
         d.update(extra)
         with open(self.cfg["board"], "w") as f:
             json.dump(d, f)
+
+    def refuse_mirror_dir(self):
+        # The Mini's external drive refused the job at 18:14 on 24/11/2026 (TCC): the board read
+        # and the mirror write both raised PermissionError. A read-only dir gives the write error.
+        os.chmod(os.path.dirname(self.cfg["mirror"]), 0o555)  # tearDown restores it
 
     @staticmethod
     def raw(path):
@@ -100,6 +106,24 @@ class TestRun(Base):
         self.assertTrue(self.page().startswith("Generated "))
         self.assertTrue(os.path.exists(self.cfg["mirror"]))
         self.assertIn("A2", self.page())
+
+    def test_refused_mirror_keeps_the_run_result(self):
+        self.refuse_mirror_dir()
+        row = O.run(self.cfg)
+        self.assertTrue(row["ok"], row["error"])
+        self.assertIsNone(row["error"])
+        self.assertTrue(row["mirror"].startswith("failed: PermissionError"), row["mirror"])
+        self.assertIn("A2", self.page())
+        self.assertFalse(os.path.exists(self.cfg["mirror"]))
+        self.assertEqual(self.rows()[-1]["mirror"], row["mirror"])
+
+    def test_refused_mirror_does_not_hide_the_board_error(self):
+        os.remove(self.cfg["board"])
+        self.refuse_mirror_dir()
+        row = O.run(self.cfg)
+        self.assertFalse(row["ok"])
+        self.assertTrue(row["error"].startswith("board_unreadable"), row["error"])
+        self.assertIn("BOARD UNREADABLE", self.page())
 
     def test_missing_priority_is_ranked_last(self):
         self.write_board([job("NOPRIO"), job("HASPRIO", priority="P2")])
@@ -395,6 +419,12 @@ class TestDeadman(Base):
         self.assertLess(time.time() - start, 5)
         with open(os.path.join(self.cfg["state"], "orchestrator-runs.jsonl")) as f:
             self.assertEqual(json.loads(f.read().splitlines()[-1])["error"], "deadline")
+
+    def test_deadman_survives_a_refused_mirror(self):
+        self._row(2 * 3600)
+        self.refuse_mirror_dir()
+        self.assertEqual(O.deadman(self.cfg), "STALE")
+        self.assertTrue(self.page().startswith("ORCHESTRATOR STALE"))
 
     def test_deadman_quiet_on_fresh_log(self):
         self._row(600)

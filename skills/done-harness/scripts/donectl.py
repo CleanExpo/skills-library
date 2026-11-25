@@ -312,6 +312,7 @@ def status(cwd=None):
     wstate = _read_state(wdir) or {}
 
     if wstate.get("runtime_error"):
+        st["runtime_error"] = wstate["runtime_error"]
         st["reasons"].append(wstate["runtime_error"])
 
     if not contract:
@@ -531,7 +532,7 @@ def integrity(cwd=None):
     """Hard integrity check. Returns rc 0 only when every binding still holds."""
     st = status(cwd)
     problems = list(st["reasons"])
-    ok = st["contract_status"] == "LOCKED" and not any(
+    ok = st["contract_status"] == "LOCKED" and not st.get("runtime_error") and not any(
         "digest mismatch" in p or "tamper" in p for p in problems
     )
     return {
@@ -1478,23 +1479,55 @@ def _state_path(wdir):
     return os.path.join(_runtime_dir(wdir), "state.json")
 
 
-def _proof_problem(state):
+def _proof_problem(state, contract):
+    # Validate structure before readers can slice a revision or dereference a
+    # last_verify, including NOT_RUN/withdrawn records. A hash is not a schema.
+    for key in ("criterion_evidence", "verification_status", "delivery_status"):
+        if key in state and not isinstance(state[key], str):
+            return "runtime state has malformed " + key
+    last = state.get("last_verify")
+    if last is not None and not isinstance(last, dict):
+        return "runtime proof has malformed last verification"
+    for head in (state.get("verified_head"), (last or {}).get("head")):
+        if head is not None and (not isinstance(head, str) or
+                                 not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", head)):
+            return "runtime proof has a malformed full revision"
+    matrix = (last or {}).get("matrix")
+    if matrix is not None and (not isinstance(matrix, list) or
+                               any(not isinstance(item, dict) for item in matrix)):
+        return "runtime proof has a malformed evidence matrix"
     if state.get("verification_status") != "PASS":
         return None
-    last = state.get("last_verify")
-    if not isinstance(last, dict):
-        return "runtime proof has malformed last verification"
-    matrix = last.get("matrix")
-    if not isinstance(matrix, list) or any(not isinstance(item, dict) for item in matrix):
-        return "runtime proof has a malformed evidence matrix"
+    if not isinstance(last, dict) or not isinstance(matrix, list):
+        return "runtime proof has no complete verification matrix"
+    if state.get("criterion_evidence") != "PROVEN" or last.get("blockers"):
+        return "runtime PASS contradicts its evidence or blockers"
     if not state.get("verified_head") or last.get("head") != state["verified_head"]:
         return "runtime proof has no matching revision"
-    if not any(m.get("required") for m in matrix):
+    criteria = contract.get("criteria") or []
+    if not isinstance(criteria, list) or any(not isinstance(c, dict) for c in criteria):
+        return "runtime proof has no agreed criteria"
+    expected = {c.get("id"): c for c in criteria if isinstance(c.get("id"), str)}
+    ids = [item.get("id") for item in matrix]
+    if (len(expected) != len(criteria) or any(not isinstance(cid, str) for cid in ids)
+            or len(set(ids)) != len(ids) or set(ids) != set(expected)):
+        return "runtime proof has missing, duplicate or alien criterion rows"
+    if not any(bool(c.get("required", True)) for c in criteria):
         return "runtime proof has no required evidence"
     for item in matrix:
-        if item.get("required") and item.get("evidence") != "PROVEN":
+        criterion = expected[item["id"]]
+        required = bool(criterion.get("required", True))
+        if item.get("required") is not required:
+            return "runtime proof changed a criterion's required flag"
+        if required and item.get("evidence") != "PROVEN":
             return "runtime proof contains unproven required evidence"
         if item.get("evidence") == "PROVEN":
+            recipe = criterion.get("recipe") or ""
+            if (not isinstance(recipe, str) or not recipe.strip() or
+                    item.get("recipe") != recipe.strip() or
+                    type(item.get("exit_code")) is not int or item["exit_code"] != 0):
+                return "runtime proof contradicts the agreed recipe or exit code"
+        if item.get("evidence") == "PROVEN" or item.get("output_log"):
             try:
                 with open(item["output_log"], "rb") as fh:
                     if sha256_bytes(fh.read()) != item.get("output_digest"):
@@ -1508,6 +1541,11 @@ def _read_state(wdir):
     try:
         path = _state_path(wdir)
         if not os.path.lexists(path):
+            directory = os.path.dirname(path)
+            latest = os.path.join(os.path.dirname(directory), "latest.json")
+            if (os.path.lexists(latest) or os.path.lexists(os.path.join(directory, "records"))
+                    or (os.path.lexists(directory) and not os.path.isdir(directory))):
+                raise ValueError("published runtime state pointer is unavailable")
             return {}
         pointer = _read_json(path)
         if not isinstance(pointer, dict):
@@ -1526,7 +1564,7 @@ def _read_state(wdir):
         if record.get("binding") != _runtime_binding(wdir) or not isinstance(record.get("state"), dict):
             raise ValueError("runtime record identity differs")
         state = record["state"]
-        problem = _proof_problem(state)
+        problem = _proof_problem(state, _read_json(os.path.join(wdir, "contract.json")) or {})
         if problem:
             raise ValueError(problem)
         return state
@@ -2760,7 +2798,7 @@ def _verify(cwd=None, only=None):
                   "updated_at_utc": utc(),
                   "last_verify": {"head": head, "at_utc": utc(), "matrix": matrix,
                                   "blockers": blockers}})
-    problem = _proof_problem(state)
+    problem = _proof_problem(state, contract)
     if problem:
         vstatus, cev = "BLOCKED", "UNPROVEN"
         blockers.append(problem)
@@ -2788,6 +2826,9 @@ def refresh(cwd=None):
                 "work_id": work_id}, 1
     try:
         return _refresh(cwd, ident, root, work_id)
+    except (OSError, ValueError) as exc:
+        return {"schema": SCHEMA, "work_id": work_id, "verification_status": "BLOCKED",
+                "criterion_evidence": "UNPROVEN", "error": "runtime refresh failed: " + str(exc)}, 1
     finally:
         if lock is not True:
             lock.close()
@@ -2865,12 +2906,16 @@ def note(text, cwd=None):
         return {"error": "no active work item mapped to this branch/worktree"}, 1
     entry = {"at_utc": utc(), "head": ident.get("head"), "branch": ident.get("branch"),
              "dirty_count_product": ident.get("dirty_count_product"), "text": text.strip()}
-    directory = _runtime_dir(_work_dir(root, work_id))
-    os.makedirs(directory, exist_ok=True)
-    with open(os.path.join(directory, "notes.jsonl"), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, sort_keys=True) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
+    try:
+        directory = _runtime_dir(_work_dir(root, work_id))
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, "notes.jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+    except (OSError, ValueError) as exc:
+        return {"schema": SCHEMA, "work_id": work_id, "verification_status": "BLOCKED",
+                "criterion_evidence": "UNPROVEN", "error": "runtime note failed: " + str(exc)}, 1
     return dict(entry, schema=SCHEMA, work_id=work_id), 0
 
 

@@ -28,3 +28,11 @@ records/logs and unavailable storage fail closed. Existing Done harness controls
 The new test must fail on the old source before the repair. Independent exact-final-SHA
 review and release receipt remain required before installation/publication. This change
 does not itself install on Mini/PC or certify native fleet enforcement.
+
+Proof hashes establish byte consistency, not semantic validity. Before replay, the
+reader validates field shapes, full revisions and an exact unique criterion matrix
+against the locked contract. Required rows must retain the agreed recipe/required
+flag, exit zero, PROVEN evidence and intact output. Missing published pointers,
+records or logs invalidate integrity; a never-verified locked contract remains a
+valid contract without claiming verification. Refresh and note storage failures
+return structured nonzero refusals, preserving legacy bytes.

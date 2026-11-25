@@ -74,6 +74,7 @@ class RuntimeTests(unittest.TestCase):
                                  str(Path(donectl.__file__).resolve().parent), self.cache_home, *args],
                                 cwd=repo or self.repo, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=30)
+        self.assertNotIn("Traceback", result.stderr, result.stderr)
         self.assertTrue(result.stdout, result.stderr)
         return json.loads(result.stdout), result.returncode
 
@@ -200,6 +201,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(rc, 0, replay)
         self.assertFalse(replay["replayable"], replay)
         self.assertNotEqual(replay["state"]["verification_status"], "PASS")
+        result, rc = self.fresh("integrity")
+        self.assertNotEqual(rc, 0, result)
+        self.assertNotEqual(result.get("integrity"), "VALID", result)
         self.assert_legacy_untouched()
 
     def test_missing_runtime_pointer_fails_closed(self):
@@ -226,8 +230,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(state["verification_status"], "PASS")
         if malformed == "last_verify":
             state["last_verify"] = []
-        else:
+        elif malformed == "matrix":
             state["last_verify"]["matrix"] = [None]
+        elif malformed == "head":
+            state["verified_head"] = {"invalid": "synthetic"}
+            state["last_verify"]["head"] = state["verified_head"]
+        elif malformed == "not_run_last_verify":
+            state = donectl._fresh_state()
+            state["last_verify"] = ["synthetic malformed proof"]
         # Publish using the native writer: integrity hashes are valid, the
         # proof's structure is not. Readers must validate both independently.
         donectl._write_state(str(self.wdir), state)
@@ -251,6 +261,68 @@ class RuntimeTests(unittest.TestCase):
 
     def test_valid_digest_malformed_matrix_fails_closed_and_recovers(self):
         self.assert_valid_digest_malformed_proof_fails_closed("matrix")
+
+    def test_valid_digest_object_head_fails_closed_and_recovers(self):
+        self.assert_valid_digest_malformed_proof_fails_closed("head")
+
+    def test_not_run_nonempty_list_last_verify_fails_closed_and_recovers(self):
+        self.assert_valid_digest_malformed_proof_fails_closed("not_run_last_verify")
+
+    def test_never_verified_locked_integrity_remains_valid(self):
+        result, rc = self.fresh("integrity")
+        self.assertEqual(rc, 0, result)
+        self.assertEqual(result["integrity"], "VALID", result)
+        self.assert_legacy_untouched()
+
+    def test_missing_output_log_invalidates_integrity(self):
+        result = self.passing()
+        Path(result["matrix"][0]["output_log"]).unlink()
+        result, rc = self.fresh("integrity")
+        self.assertNotEqual(rc, 0, result)
+        self.assertNotEqual(result.get("integrity"), "VALID", result)
+
+    def test_semantically_invalid_hashed_proof_never_replays_pass(self):
+        for malformed in ("exit_code", "alien_id", "recipe", "missing", "duplicate"):
+            with self.subTest(malformed=malformed):
+                self.passing()
+                state = donectl._read_state(str(self.wdir))
+                matrix = state["last_verify"]["matrix"]
+                if malformed == "exit_code":
+                    matrix[0]["exit_code"] = 1
+                elif malformed == "alien_id":
+                    matrix[0]["id"] = "NOT_IN_CONTRACT"
+                elif malformed == "recipe":
+                    matrix[0]["recipe"] = "false"
+                elif malformed == "missing":
+                    matrix.clear()
+                else:
+                    matrix.append(dict(matrix[0]))
+                donectl._write_state(str(self.wdir), state)
+                for command in ("status", "resume"):
+                    with self.subTest(command=command):
+                        result, rc = self.fresh(command)
+                        self.assertEqual(rc, 0, result)
+                        view = result if command == "status" else result["state"]
+                        self.assertNotEqual(view["verification_status"], "PASS", result)
+                        if command == "resume":
+                            self.assertFalse(result["replayable"], result)
+                recovered, rc = self.fresh("verify")
+                self.assertEqual(rc, 0, recovered)
+                self.assertEqual(recovered["verification_status"], "PASS")
+        self.assert_legacy_untouched()
+
+    def test_blocked_runtime_refresh_and_note_return_structured_errors(self):
+        self.passing()
+        runtime = Path(donectl._runtime_dir(str(self.wdir)))
+        shutil.rmtree(runtime)
+        runtime.write_text("fixture blocks directory creation")
+        for command in (("refresh",), ("note", "synthetic blocked note")):
+            with self.subTest(command=command[0]):
+                result, rc = self.fresh(*command)
+                self.assertNotEqual(rc, 0, result)
+                self.assertIsInstance(result, dict)
+                self.assertNotEqual(result.get("verification_status"), "PASS", result)
+        self.assert_legacy_untouched()
 
 
 if __name__ == "__main__":

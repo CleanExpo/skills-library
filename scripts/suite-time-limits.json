@@ -13,8 +13,8 @@
     },
     "skills/done-harness/scripts/test_donectl_runtime.py": {
       "cap_seconds": 180,
-      "measured_seconds": 35.948,
-      "source": "UNI-3562 isolated Mac worktree: 16/16 passed in 35.948s on 26/11/2026; real Git, restart, malformed proof and pointer/record corruption controls"
+      "measured_seconds": 38.205,
+      "source": "UNI-3562 isolated Mac worktree: 22/22 passed in 38.205s on 26/11/2026 after all discovery fixes; real Git, fresh-process corruption/integrity and contradictory-proof controls"
     }
   }
 }

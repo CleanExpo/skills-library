@@ -14,6 +14,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "quality checks failed" / "PR is unstable" / "green locally red in CI" / before any RestoreAssist push | `ci-quality-parity` |
 | before any mutation-capable project work · before claiming done, fixed, deployed or complete · "donectl" / Done contract | `done-harness` |
 | "/gatehouse" / "run this under Gatehouse" / unattended, overnight or multi-session build or fix that needs a ledger, baton, receipts and one status page | `gatehouse` (under `done-harness` and `pr-release-gate`) |
+| "leave Claude working overnight" / a routine step refused or prompted and you need to know which layer did it / after a settings or hook change | `permission-bench` (measures; settings and hooks stay founder-gated) |
 | "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
 | start of ANY task on Phill's machines · "claim before work" / hand off with a result and a lesson | `source-of-truth` |
 | session start · "where are we" / "what's in flight" / "system state" / SYSTEM_STATE.md · WIP limit | `system-state` |

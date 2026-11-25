@@ -266,15 +266,12 @@ jobs:
       - name: Skill shelf loop and every router phrase finds its skill
         run: node --test skills/skill-selector/scripts/test_skill_shelf.mjs skills/skill-selector/scripts/test_router_eval.mjs
 
-      # UNI-3579 Phase 1: Skill-usage telemetry hook, its installer and the `usage` reader.
-      # Each suite carries its own red controls (mutant builds that must fail). The
-      # installer suite includes one 90 s live-check timeout against a sleeping stub;
-      # no test calls a model.
-      - name: Skill-usage telemetry hook, installer and reader
-        timeout-minutes: 6
-        run: |
-          node --test skills/skill-selector/hooks/test_skill_usage.mjs skills/skill-selector/hooks/test_skill_usage_canary.mjs skills/skill-selector/hooks/test_skill_usage_concurrency.mjs skills/skill-selector/hooks/test_payload_fixtures.mjs skills/skill-selector/scripts/test_usage_reader.mjs
-          python3 skills/skill-selector/install/test_install_skill_usage.py
+      # UNI-3579 Phase 1: Skill-usage telemetry hook and the `usage` reader. Each suite
+      # carries its own red controls (mutant builds that must fail); no test calls a model.
+      # The installer suite (install/test_install_skill_usage.py) runs from the manifest.
+      - name: Skill-usage telemetry hook and reader
+        timeout-minutes: 4
+        run: node --test skills/skill-selector/hooks/test_skill_usage.mjs skills/skill-selector/hooks/test_skill_usage_canary.mjs skills/skill-selector/hooks/test_skill_usage_concurrency.mjs skills/skill-selector/hooks/test_payload_fixtures.mjs skills/skill-selector/scripts/test_usage_reader.mjs
 
       - name: teach skill and the /spm Learn lane and skill loadout it routes through
         run: node --test skills/teach/scripts/test_teach.mjs

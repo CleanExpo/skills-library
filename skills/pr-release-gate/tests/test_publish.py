@@ -587,8 +587,9 @@ class PublishTests(unittest.TestCase):
     def test_hook_create_and_ready_cannot_forget_required_publication(self):
         self.patch("remote_checks_problems", lambda *args: [])
         # `ready` is refused for every agent since the founder ruling of 24/11/2026 (R2), so
-        # only `create` reaches publication; a refused `ready` posts nothing.
-        for action, want in (("create", 0), ("ready", 2)):
+        # only `create` reaches publication; a refused `ready` posts nothing. An agent's create
+        # must be a draft (UNI-3547).
+        for action, want in (("create --draft", 0), ("ready", 2)):
             self.statuses = []
             payload = json.dumps({"tool_input": {"command": "gh pr " + action, "cwd": str(self.root)}})
             with mock.patch.object(gate.sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(io.StringIO()), \

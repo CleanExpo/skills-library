@@ -127,6 +127,22 @@ class OutboxTest(HomeCase):
                 mock.patch.object(self.ob, "_write", side_effect=PermissionError("ro")):
             self.assertNotEqual(self.ob.main(), 0)
 
+    def test_outbox_wrong_shape_file_is_kept_aside_not_discarded(self):
+        # Review of fec9aaae (P1, ruled P2 by Phill 26/11/2026): valid JSON whose root is
+        # not an object was read as empty and then overwritten, losing its cards silently.
+        p = self.ob.outbox_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        for n in (1, 2):  # twice, so a second bad file cannot overwrite the first one set aside
+            p.write_text(json.dumps([{"id": f"MAC-OLD-{n}"}]))
+            with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+                held, _ = self.ob.send_ok(self.card(9))
+            self.assertTrue(held)
+            p.unlink()
+        aside = sorted(x.read_text() for x in p.parent.glob("board-outbox.corrupt*.json"))
+        self.assertEqual(len(aside), 2)
+        self.assertIn("MAC-OLD-1", aside[0])
+        self.assertIn("MAC-OLD-2", aside[1])
+
     def test_outbox_file_is_private(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
             self.ob.send_ok(self.card())

@@ -24,6 +24,7 @@ import argparse
 import fcntl
 import json
 import os
+import time
 import subprocess
 import sys
 from pathlib import Path
@@ -90,15 +91,25 @@ class _Locked:
         self.f.close()
 
 
+def _set_aside(p: Path) -> None:
+    """Keep an unreadable outbox under a name no later one can overwrite."""
+    p.rename(p.with_name(f"{p.stem}.corrupt-{time.time_ns()}-{os.getpid()}.json"))
+
+
 def _read() -> dict:
     p = outbox_path()
     try:
         data = json.loads(p.read_text()) if p.is_file() else {}
     except ValueError:
         # A corrupt outbox is kept aside, never silently emptied.
-        p.rename(p.with_suffix(".corrupt.json"))
+        _set_aside(p)
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        # Valid JSON of the wrong shape is corrupt too (review of fec9aaae): reading it as
+        # empty let the next write discard its cards.
+        _set_aside(p)
+        return {}
+    return data
 
 
 def _write(cards: dict) -> None:

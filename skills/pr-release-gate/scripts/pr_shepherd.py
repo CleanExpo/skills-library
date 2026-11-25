@@ -79,7 +79,8 @@ def worktree_with_receipt(local, head):
 
 
 def receipt_card(repo, number, status, note):
-    return board_outbox.send({"id": f"MAC-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
+    """(held, message): held only when the board or the durable outbox has the card."""
+    return board_outbox.send_ok({"id": f"MAC-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
                               "title": f"{repo} #{number}: green PR has no release receipt",
                               "status": status, "note": note, "result": note})
 
@@ -124,8 +125,9 @@ def main():
         behind = int(gh_json("api", f"repos/{a.repo}/compare/{head}...{main_sha}", "--jq", "{n:.ahead_by}")["n"])
         action = ""
         if has_receipt and str(n) in carded and not a.dry_run:
-            action = receipt_card(a.repo, n, "done", f"Receipt present on head {head[:12]}.")
-            carded.pop(str(n))
+            held, action = receipt_card(a.repo, n, "done", f"Receipt present on head {head[:12]}.")
+            if held:
+                carded.pop(str(n))
         if has_receipt and not red and not pending:
             need = "MERGE-READY: founder merges"
         elif pending:
@@ -170,11 +172,12 @@ def main():
                 if carded.get(str(n)) == head:
                     action = "card already raised for this head"
                 elif not a.dry_run:
-                    action = receipt_card(a.repo, n, "todo",
+                    held, action = receipt_card(a.repo, n, "todo",
                                           f"Head {head[:12]} is green without {RECEIPT}. Owner: the "
                                           f"{a.repo.split('/')[-1]} repo-captain lane runs the release gate on this "
                                           f"exact head (independent review, issue, publish); Tier 1 diffs go to Phill.")
-                    carded[str(n)] = head
+                    if held:
+                        carded[str(n)] = head
                 else:
                     action = "(dry-run) would raise a receipt card"
         rows.append((n, head[:8], p["title"][:60], need, action))
@@ -182,8 +185,9 @@ def main():
     open_numbers = {str(p["number"]) for p in prs}
     for n in [k for k in carded if k not in open_numbers]:
         if not a.dry_run:
-            receipt_card(a.repo, int(n), "done", "PR is no longer open.")
-            carded.pop(n)
+            held, _ = receipt_card(a.repo, int(n), "done", "PR is no longer open.")
+            if held:
+                carded.pop(n)
 
     asked_file.write_text(json.dumps(asked, indent=1))
     if not a.dry_run:

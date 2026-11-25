@@ -139,7 +139,18 @@ def flush() -> int:
 
 
 def send(card: dict) -> str:
-    """Replay the outbox, then push this card; queue it if the board cannot take it. Never raises."""
+    """send_ok, as a one-line message for a report."""
+    return send_ok(card)[1]
+
+
+def send_ok(card: dict) -> tuple[bool, str]:
+    """Replay the outbox, then push this card; queue it if the board cannot take it. Never raises.
+
+    Returns (held, message). held is True when the board has the card or the outbox
+    holds it durably; False means it is NOWHERE, and the caller must try again later
+    rather than record it as raised (review of 86521d63: a recorded-but-lost card
+    suppressed every retry for that head).
+    """
     try:
         with _Locked():
             cards = _read()
@@ -152,8 +163,8 @@ def send(card: dict) -> str:
                 cards[card["id"]] = card
             _write(cards)
     except OSError as exc:
-        return f"board card NOT updated and NOT queued: {type(exc).__name__}"
-    return "board card updated" if ok else f"board unreachable ({why}): card queued in outbox"
+        return False, f"board card NOT updated and NOT queued: {type(exc).__name__}"
+    return True, ("board card updated" if ok else f"board unreachable ({why}): card queued in outbox")
 
 
 def main() -> int:

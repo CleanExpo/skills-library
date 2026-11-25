@@ -108,6 +108,13 @@ class OutboxTest(HomeCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(sorted(self.ob.pending()), ["MAC-TEST-1", "MAC-TEST-2", "MAC-TEST-3", "MAC-TEST-9"])
 
+    def test_outbox_write_failure_reports_not_held(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")), \
+                mock.patch.object(self.ob, "_write", side_effect=PermissionError("ro")):
+            held, msg = self.ob.send_ok(self.card())
+        self.assertFalse(held)
+        self.assertIn("NOT queued", msg)
+
     def test_outbox_file_is_private(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
             self.ob.send(self.card())
@@ -135,8 +142,10 @@ class CardTest(HomeCase):
         super().setUp()
         self.sh = load("pr_shepherd")
         self.cards = []
-        p = mock.patch.object(self.sh.board_outbox, "send",
-                              side_effect=lambda c: (self.cards.append((c["id"], c["status"], c["note"])) or "board card updated"))
+        self.deliver = True
+        p = mock.patch.object(self.sh.board_outbox, "send_ok",
+                              side_effect=lambda c: (self.cards.append((c["id"], c["status"], c["note"])),
+                                                     (self.deliver, "board card updated" if self.deliver else "NOT queued"))[1])
         p.start()
         self.addCleanup(p.stop)
 
@@ -189,6 +198,22 @@ class CardTest(HomeCase):
         self.run_shepherd([self.pr()])
         self.run_shepherd([])
         self.assertEqual(self.cards[-1][:2], ("MAC-RECEIPT-RESTOREASSIST-2715", "done"))
+
+    def test_card_undelivered_card_is_retried_next_run(self):
+        self.deliver = False
+        self.run_shepherd([self.pr()])
+        self.deliver = True
+        self.run_shepherd([self.pr()])
+        self.run_shepherd([self.pr()])
+        self.assertEqual([c[1] for c in self.cards], ["todo", "todo"])
+
+    def test_card_undelivered_close_is_retried_next_run(self):
+        self.run_shepherd([self.pr()])
+        self.deliver = False
+        self.run_shepherd([])
+        self.deliver = True
+        self.run_shepherd([])
+        self.assertEqual([c[1] for c in self.cards], ["todo", "done", "done"])
 
     def test_card_red_or_draft_or_dry_run_raises_none(self):
         self.run_shepherd([self.pr(green=False)])

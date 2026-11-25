@@ -481,7 +481,7 @@ ALLOW_MARKER = "cloud-secrets-gate:allow"
 SECRET_ASSIGN = re.compile(
     r"^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z0-9_]*"
     r"(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|_" + AUTH + r"|" + AUTH + r"_|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
+    r"|" + AUTH + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
     r"[A-Za-z0-9_]*)[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
     re.MULTILINE,
 )
@@ -569,15 +569,17 @@ def is_placeholder(val: str) -> bool:
 # AUTHORS, AUTHORITY and AUTHORITIES as a whole word or name segment (GIT_AUTHOR_NAME,
 # GIT_AUTHOR_EMAIL, author_name, AUTHORITY_ID, $GIT_AUTHOR_NAME). Still refused: every
 # other AUTH (AUTHORIZATION, AUTHORISATION, AUTH_TOKEN, OAUTH, X_AUTH, BASIC_AUTH,
-# authHeader) and, as the safe direction, camelCase authorEmail. Unchanged and not
-# widened here: dotenv-form `AUTHORIZATION=value` and `OAUTH=value` were never refused
-# (assignments read only _AUTH and AUTH_); the JSON form of both is refused.
+# authHeader) and, as the safe direction, camelCase authorEmail. Assignments used to
+# read only _AUTH and AUTH_, so AUTHORIZATION=value and OAUTH=value passed, and
+# AUTHORIZATION_AUTHOR was refused only through its _AUTHOR (review of 3fa07874, P1).
+# Now that AUTH itself excludes AUTHOR, assignments read AUTH the way JSON always did:
+# every AUTH except AUTHOR and AUTHORITY is a credential word in every form.
 
 # Every credential word except KEY and SESSION, as the two name rules spell them. Read
 # without regard to case here, which can only keep a name refused.
 ALWAYS_ASSIGN = re.compile(
     r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|_" + AUTH + r"|" + AUTH + r"_|WEBHOOK|ACCESS|BEARER|CERT", re.IGNORECASE)
+    r"|" + AUTH + r"|WEBHOOK|ACCESS|BEARER|CERT", re.IGNORECASE)
 ALWAYS_JSON = re.compile(
     r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
     r"|" + AUTH + r"|WEBHOOK|ACCESS|BEARER|CERT|_URL", re.IGNORECASE)

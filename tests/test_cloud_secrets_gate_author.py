@@ -102,16 +102,15 @@ def test_author_variable_may_be_echoed():
 CREDENTIAL_NAMES = [
     "%sORIZATION", "%sORISATION", "%s_TOKEN", "O%s", "O%s_TOKEN", "X_%s", "BASIC_%s",
     "%s_HEADER", "APP_%s", "%sORIZATION_HEADER", "%sORITY_TOKEN", "%sORS_SECRET",
+    "%sN", "%sZ", "%sENTICATION", "%sN_TOKEN",
 ]
-# Dotenv-form assignment has only ever read _AUTH and AUTH_ (not a bare AUTH), so these
-# names were never refused as `NAME=value` on the gate before this change either. That
-# is a pre-existing gap, left as it was here and recorded for its own change.
-NOT_REFUSED_AS_ASSIGNMENT_BEFORE_AND_AFTER = {
-    "%sORIZATION", "%sORISATION", "O%s", "%sORIZATION_HEADER"}
+# Review of 3fa07874 (Tier 1, P1): assignments used to read only _AUTH and AUTH_, so
+# AUTHORIZATION_AUTHOR was refused by accident, through its _AUTHOR, and the AUTHOR
+# exemption let it through. Assignments now read AUTH the way JSON always did, so
+# every name above is refused in both forms.
 
 
-@pytest.mark.parametrize("name", [n for n in CREDENTIAL_NAMES
-                                  if n not in NOT_REFUSED_AS_ASSIGNMENT_BEFORE_AND_AFTER])
+@pytest.mark.parametrize("name", CREDENTIAL_NAMES)
 def test_credential_names_still_refused_as_assignment(name):
     name = name % AU
     assert verdict(GATE, "%s=%s\n" % (name, value())) is not None
@@ -136,6 +135,52 @@ def test_camel_case_author_email_stays_refused_safe_direction():
     """Documented limit: name_words-free regexes cannot tell authorEmail from authEmail,
     so the camelCase form is still refused. That is the safe direction."""
     assert verdict(GATE, '{"%sorEmail": "%s"}\n' % ("auth", value())) is not None
+
+
+@pytest.mark.parametrize("name", ["%sORIZATION_%sOR", "%sN_%sOR", "O%s_%sOR",
+                                  "%sORISATION_%sORITY", "%sENTICATION_%sORS"])
+def test_credential_word_next_to_author_still_refused(name):
+    name = name % (AU, AU)
+    v = value()
+    assert verdict(GATE, "%s=%s\n" % (name, v)) is not None
+    assert verdict(GATE, "export %s=%s\n" % (name, v)) is not None
+    assert verdict(GATE, '{"%s": "%s"}\n' % (name, v)) is not None
+
+
+# The design guard: compare the gate before the change with the gate now, over a grid
+# of names. A name the old gate refused may be cleared only when every AUTH in it is
+# the start of AUTHOR, AUTHORS, AUTHORITY or AUTHORITIES as a whole segment. Any other
+# newly cleared name is a credential the change let through.
+import itertools, re as _re
+_ORDINARY = _re.compile(AU + r"OR(?:S|ITY|ITIES)?(?![A-Za-z])")
+_HEADS = ["", "GIT_", "X_", "O", "APP_", "BASIC_"]
+_WORDS = [AU + w for w in ("", "OR", "ORS", "ORITY", "ORITIES", "ORIZATION",
+                           "ORISATION", "N", "Z", "ENTICATION", "ENTICATOR")]
+_TAILS = ["", "_" + AU + "OR", "_" + AU + "ORITY", "_EMAIL", "_NAME", "_HEADER", "_ID", "_" + AU]
+GRID = sorted({h + w + t for h, w, t in itertools.product(_HEADS, _WORDS, _TAILS)})
+
+
+def _may_clear(name):
+    return AU not in _ORDINARY.sub("", name)
+
+
+def test_grid_only_author_names_are_newly_cleared():
+    old = _pre_fix_gate()
+    v = value()
+    wrong = []
+    for name in GRID:
+        for text in ("%s=%s\n" % (name, v), '{"%s": "%s"}\n' % (name, v)):
+            if verdict(old, text) is not None and verdict(GATE, text) is None and not _may_clear(name):
+                wrong.append(text.strip()[:60])
+    assert not wrong, "credential names newly let through: %s" % wrong[:10]
+
+
+def test_grid_guard_is_live():
+    # The guard must be able to fire: a name the predicate refuses to clear exists in
+    # the grid, and the predicate clears the identity names.
+    assert any(not _may_clear(n) for n in GRID)
+    assert _may_clear("GIT_" + AU + "OR_EMAIL")
+    assert not _may_clear(AU + "ORIZATION_" + AU + "OR")
 
 
 # ---- end to end, on the real release gate ---------------------------------------

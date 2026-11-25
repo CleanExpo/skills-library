@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Put a card on the fleet board, or keep it locally until the board can take it.
+
+WHY (UNI-3575, 26/11/2026): the board lives on the Mini and is written over ssh. Every
+card the shepherd and the bot lane raised was "best effort": with the Mini offline the
+ssh failed, the card was dropped, and the only trace was a line in a report file nobody
+reads. A failure that is detected but never reaches an owner is not handled.
+
+Now a card the board cannot take is written to a local outbox
+(~/.local/state/pr-shepherd/board-outbox.json, 0600, keyed by card id so a later status
+for the same card replaces the earlier one), and every send first replays the outbox in
+order. Nothing is lost while the Mini is away and nothing is sent twice.
+
+This is the one owner of the board write; bot_receipt.py, pr_shepherd.py and
+pr_shepherd_all.sh all call it.
+
+CLI (used by pr_shepherd_all.sh):
+  board_outbox.py card --id ID --title T --status todo|done --note TEXT
+  board_outbox.py flush
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
+
+CARD_SCRIPT = r'''
+import datetime, json, os, sys
+sys.path.insert(0, os.path.expanduser("~/.local/bin"))
+import jobs_lock
+card = json.loads(sys.argv[1])
+now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+def m(d):
+    jobs = d["jobs"] if isinstance(d, dict) else d
+    for j in jobs:
+        if j.get("id") == card["id"]:
+            if card["status"] == "done" and j.get("status") == "done":
+                return True
+            j.update({k: v for k, v in card.items() if k != "id"}, updated=now)
+            return True
+    if card["status"] != "done":
+        jobs.append({**card, "claimed_by": None, "updated": now})
+    return True
+jobs_lock.update_jobs(sys.argv[2], m)
+print("board ok")
+'''
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get("HOME") or Path.home()) / ".local/state/pr-shepherd"
+
+
+def outbox_path() -> Path:
+    return state_dir() / "board-outbox.json"
+
+
+def _sh(s: str) -> str:
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+
+def _push(card: dict) -> tuple[bool, str]:
+    """One ssh write to the Mini board. (True, '') on success, else (False, why)."""
+    host = os.environ.get("BOARD_SSH_HOST", "mini")
+    try:
+        r = subprocess.run(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", host, "python3", "-c",
+                            _sh(CARD_SCRIPT), _sh(json.dumps(card)), _sh(BOARD)],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, type(exc).__name__
+    return (r.returncode == 0, "" if r.returncode == 0 else f"ssh exit {r.returncode}")
+
+
+class _Locked:
+    """Exclusive lock on the outbox for one read-modify-write."""
+
+    def __enter__(self):
+        state_dir().mkdir(parents=True, exist_ok=True)
+        self.f = open(state_dir() / "board-outbox.lock", "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def _read() -> dict:
+    p = outbox_path()
+    try:
+        data = json.loads(p.read_text()) if p.is_file() else {}
+    except ValueError:
+        # A corrupt outbox is kept aside, never silently emptied.
+        p.rename(p.with_suffix(".corrupt.json"))
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write(cards: dict) -> None:
+    p = outbox_path()
+    if not cards:
+        p.unlink(missing_ok=True)
+        return
+    tmp = p.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(cards, f, indent=1)
+    os.replace(tmp, p)
+
+
+def pending() -> dict:
+    with _Locked():
+        return _read()
+
+
+def _replay(cards: dict) -> tuple[bool, str]:
+    """Push queued cards in order, removing each one the board takes. Stops at the first
+    refusal so an offline board costs one connect timeout, not one per queued card."""
+    for cid in list(cards):
+        ok, why = _push(cards[cid])
+        if not ok:
+            return False, why
+        del cards[cid]
+    return True, ""
+
+
+def flush() -> int:
+    """Replay queued cards in order; keep the ones the board still refuses. Returns how many remain."""
+    with _Locked():
+        cards = _read()
+        _replay(cards)
+        _write(cards)
+        return len(cards)
+
+
+def send(card: dict) -> str:
+    """Replay the outbox, then push this card; queue it if the board cannot take it. Never raises."""
+    try:
+        with _Locked():
+            cards = _read()
+            cards.pop(card["id"], None)  # this send supersedes any queued copy
+            reachable, why = _replay(cards)
+            ok = False
+            if reachable:
+                ok, why = _push(card)
+            if not ok:
+                cards[card["id"]] = card
+            _write(cards)
+    except OSError as exc:
+        return f"board card NOT updated and NOT queued: {type(exc).__name__}"
+    return "board card updated" if ok else f"board unreachable ({why}): card queued in outbox"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("card")
+    c.add_argument("--id", required=True)
+    c.add_argument("--title", required=True)
+    c.add_argument("--status", choices=["todo", "done"], required=True)
+    c.add_argument("--note", required=True)
+    sub.add_parser("flush")
+    a = ap.parse_args()
+    if a.cmd == "flush":
+        print(f"outbox remaining: {flush()}")
+        return 0
+    print(send({"id": a.id, "title": a.title, "status": a.status, "note": a.note, "result": a.note}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

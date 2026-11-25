@@ -1,0 +1,251 @@
+"""The shepherd must turn every failure it can see into an owned, recoverable task.
+
+UNI-3575 (25-26/11/2026): from 22 Nov a half-merged bot_receipt.py crashed every shepherd
+run for four days while launchd recorded exit 0, because pr_shepherd_all.sh swallowed the
+Python exit into a report file. At the same time 16 green PRs that were not Dependabot's
+sat without a receipt: the shepherd printed "needs independent review + receipt" every 30
+minutes into a file nobody reads, and raised nothing. And the board cards it did raise go
+to the Mini over ssh, best effort, so while the Mini was offline they were simply lost.
+
+Each test below fails on the code before this change:
+  * wrapper  - a crash or a non-zero repo run exits 1 and leaves FAILED.json plus a card;
+  * card     - a green non-bot PR without a receipt gets exactly one owned card per head,
+               closed when the receipt appears or the PR leaves the open list;
+  * outbox   - an unreachable board queues the card locally and the next run replays it.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+WRAPPER = SCRIPTS / "pr_shepherd_all.sh"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(str(SCRIPTS))
+    return mod
+
+
+class HomeCase(unittest.TestCase):
+    """Every test gets its own HOME so no state file of the real machine is read or written."""
+
+    def setUp(self):
+        self.home = Path(tempfile.mkdtemp(prefix="shepherd-home-"))
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.env = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.state = self.home / ".local/state/pr-shepherd"
+
+
+# ------------------------------------------------------------------ outbox
+
+class OutboxTest(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.ob = load("board_outbox")
+
+    def card(self, n=1, status="todo"):
+        return {"id": f"MAC-TEST-{n}", "title": f"t{n}", "status": status, "note": "n", "result": "n"}
+
+    def test_outbox_unreachable_board_queues_card(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "ssh exit 255")):
+            msg = self.ob.send(self.card())
+        self.assertIn("queued", msg)
+        self.assertEqual(list(self.ob.pending()), ["MAC-TEST-1"])
+
+    def test_outbox_next_send_replays_queue_first_and_empties_it(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.ob.send(self.card(1))
+        sent = []
+        with mock.patch.object(self.ob, "_push", side_effect=lambda c: (sent.append(c["id"]) or (True, "ok"))):
+            self.ob.send(self.card(2))
+        self.assertEqual(sent, ["MAC-TEST-1", "MAC-TEST-2"])
+        self.assertEqual(self.ob.pending(), {})
+
+    def test_outbox_same_card_queued_twice_is_sent_once_with_latest_status(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.ob.send(self.card(1, "todo"))
+            self.ob.send(self.card(1, "done"))
+        sent = []
+        with mock.patch.object(self.ob, "_push", side_effect=lambda c: (sent.append((c["id"], c["status"])) or (True, "ok"))):
+            self.ob.flush()
+        self.assertEqual(sent, [("MAC-TEST-1", "done")])
+
+    def test_outbox_partial_replay_keeps_what_failed(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.ob.send(self.card(1))
+            self.ob.send(self.card(2))
+        with mock.patch.object(self.ob, "_push", side_effect=lambda c: (c["id"] == "MAC-TEST-1", "x")):
+            self.ob.flush()
+        self.assertEqual(list(self.ob.pending()), ["MAC-TEST-2"])
+
+    def test_outbox_offline_board_costs_one_push_not_one_per_queued_card(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            for n in range(1, 4):
+                self.ob.send(self.card(n))
+        calls = []
+        with mock.patch.object(self.ob, "_push", side_effect=lambda c: (calls.append(c["id"]) or (False, "down"))):
+            self.ob.send(self.card(9))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sorted(self.ob.pending()), ["MAC-TEST-1", "MAC-TEST-2", "MAC-TEST-3", "MAC-TEST-9"])
+
+    def test_outbox_file_is_private(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.ob.send(self.card())
+        self.assertEqual(stat.S_IMODE(os.stat(self.ob.outbox_path()).st_mode), 0o600)
+
+    def test_outbox_bot_receipt_cards_go_through_the_outbox(self):
+        bot = load("bot_receipt")
+        with mock.patch.object(bot.board_outbox, "_push", return_value=(False, "down")):
+            msg = bot.board_card("CleanExpo/X", 7, "todo", "needs a person")
+        self.assertIn("queued", msg)
+        self.assertIn("MAC-BOT-RECEIPT-X-7", bot.board_outbox.pending())
+
+
+# ------------------------------------------------------------------ cards for stranded PRs
+
+def rollup(green=True, receipt=False):
+    r = [{"name": "build", "conclusion": "SUCCESS" if green else "FAILURE"}]
+    if receipt:
+        r.append({"context": "nexus/release-receipt", "state": "SUCCESS"})
+    return r
+
+
+class CardTest(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.sh = load("pr_shepherd")
+        self.cards = []
+        p = mock.patch.object(self.sh.board_outbox, "send",
+                              side_effect=lambda c: (self.cards.append((c["id"], c["status"], c["note"])) or "board card updated"))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_shepherd(self, prs, dry=False):
+        def gh_json(*args):
+            if args[1].endswith("/commits/main"):
+                return {"sha": "m" * 40}
+            if "check-runs" in args[1]:
+                return []
+            if args[0] == "pr":
+                return prs
+            if "/compare/" in args[1]:
+                return {"n": 0}
+            raise AssertionError(args)
+        argv = ["pr_shepherd.py", "--repo", "CleanExpo/RestoreAssist", "--local", str(self.home)] + (["--dry-run"] if dry else [])
+        with mock.patch.object(self.sh, "gh_json", side_effect=gh_json), \
+                mock.patch.object(self.sh, "worktree_with_receipt", return_value=None), \
+                mock.patch.object(sys, "argv", argv):
+            return self.sh.main()
+
+    def pr(self, n=2715, head="a" * 40, **kw):
+        return {"number": n, "title": "Mesh fix", "author": {"login": "mesh-bot"}, "headRefName": "mesh/x",
+                "headRefOid": head, "isDraft": False, "statusCheckRollup": rollup(**kw)}
+
+    def test_card_green_non_bot_pr_without_receipt_gets_one_owned_card(self):
+        self.assertEqual(self.run_shepherd([self.pr()]), 0)
+        self.assertEqual(len(self.cards), 1)
+        cid, status, note = self.cards[0]
+        self.assertEqual((cid, status), ("MAC-RECEIPT-RESTOREASSIST-2715", "todo"))
+        self.assertIn("aaaaaaaaaaaa", note)
+        self.assertIn("Owner:", note)
+
+    def test_card_same_head_next_run_raises_no_second_card(self):
+        self.run_shepherd([self.pr()])
+        self.run_shepherd([self.pr()])
+        self.assertEqual(len(self.cards), 1)
+
+    def test_card_new_head_raises_a_fresh_card(self):
+        self.run_shepherd([self.pr()])
+        self.run_shepherd([self.pr(head="b" * 40)])
+        self.assertEqual([c[1] for c in self.cards], ["todo", "todo"])
+        self.assertIn("bbbbbbbbbbbb", self.cards[1][2])
+
+    def test_card_closed_when_receipt_appears(self):
+        self.run_shepherd([self.pr()])
+        self.run_shepherd([self.pr(receipt=True)])
+        self.assertEqual(self.cards[-1][:2], ("MAC-RECEIPT-RESTOREASSIST-2715", "done"))
+
+    def test_card_closed_when_pr_leaves_open_list(self):
+        self.run_shepherd([self.pr()])
+        self.run_shepherd([])
+        self.assertEqual(self.cards[-1][:2], ("MAC-RECEIPT-RESTOREASSIST-2715", "done"))
+
+    def test_card_red_or_draft_or_dry_run_raises_none(self):
+        self.run_shepherd([self.pr(green=False)])
+        self.run_shepherd([self.pr(n=1)], dry=True)
+        self.assertEqual(self.cards, [])
+
+
+# ------------------------------------------------------------------ wrapper exit and alarm
+
+FAKE_SHEPHERD_OK = "import sys\nprint('main ok')\nsys.exit(0)\n"
+
+
+class WrapperTest(HomeCase):
+    def setUp(self):
+        super().setUp()
+        self.scripts = self.home / "scripts"
+        shutil.copytree(SCRIPTS, self.scripts, ignore=shutil.ignore_patterns("__pycache__", "*.bak*"))
+
+    def run_wrapper(self, repos="CleanExpo/A:/nowhere CleanExpo/B:/nowhere"):
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin",
+               "SHEPHERD_SCRIPTS": str(self.scripts), "SHEPHERD_REPOS": repos,
+               "BOARD_SSH_HOST": "shepherd-test.invalid"}
+        return subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
+                              env=env, capture_output=True, text=True, timeout=120)
+
+    def failed(self):
+        f = self.state / "FAILED.json"
+        return json.loads(f.read_text()) if f.is_file() else None
+
+    def test_wrapper_syntax_error_in_bot_receipt_exits_1_and_raises_alarm(self):
+        p = self.scripts / "bot_receipt.py"
+        p.write_text(p.read_text() + "\n<<<<<<< HEAD\n")
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.failed()["failures"], ["canary"])
+        queued = json.loads((self.state / "board-outbox.json").read_text())
+        self.assertIn("MAC-SHEPHERD-FAILED", queued)
+
+    def test_wrapper_repo_run_nonzero_exits_1_naming_the_repo(self):
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n    sys.exit(2 if 'CleanExpo/B' in sys.argv else 0)\n")
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])
+
+    def test_wrapper_clean_run_exits_0_and_clears_alarm(self):
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n    print('main green')\n")
+        self.state.mkdir(parents=True)
+        (self.state / "FAILED.json").write_text("{}")
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(self.failed())
+        self.assertIn("(exit 0)", (self.state / "latest.txt").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

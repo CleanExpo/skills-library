@@ -15,7 +15,10 @@ It never merges, pushes, edits code or reads a secret. Its only writes are:
   * `pr_release_gate.py attest` for a PR whose exact head has a verified receipt in a
     local worktree and whose GitHub checks are otherwise all green;
   * for a green Dependabot PR with no receipt, bot_receipt.py: the full gate (independent
-    review, issue, publish) when the diff is a pin-only bump, else a fleet board card.
+    review, issue, publish) when the diff is a pin-only bump, else a fleet board card;
+  * for any other green PR with no receipt (mesh, CARSI conveyor, a person's branch), one
+    owned board card per head, closed when the receipt appears or the PR closes. Before
+    UNI-3575 this was a report line only, and 16 green PRs sat stranded for days.
 Pass --dry-run to do none of them.
 
 Usage: pr_shepherd.py --repo CleanExpo/Unite-Group --local /Users/phillmcgurk/Unite-Group [--dry-run]
@@ -29,6 +32,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import board_outbox  # noqa: E402
 import bot_receipt  # noqa: E402
 
 GATE = Path.home() / ".claude/skills/pr-release-gate/scripts/pr_release_gate.py"
@@ -74,6 +78,12 @@ def worktree_with_receipt(local, head):
     return None
 
 
+def receipt_card(repo, number, status, note):
+    return board_outbox.send({"id": f"MAC-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
+                              "title": f"{repo} #{number}: green PR has no release receipt",
+                              "status": status, "note": note, "result": note})
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -84,6 +94,8 @@ def main():
     STATE.mkdir(parents=True, exist_ok=True)
     asked_file = STATE / f"{a.repo.replace('/', '__')}-rebase-asked.json"
     asked = json.loads(asked_file.read_text()) if asked_file.is_file() else {}
+    cards_file = STATE / f"{a.repo.replace('/', '__')}-receipt-cards.json"
+    carded = json.loads(cards_file.read_text()) if cards_file.is_file() else {}
 
     try:
         main_sha = gh_json("api", f"repos/{a.repo}/commits/main", "--jq", "{sha:.sha}")["sha"]
@@ -111,6 +123,9 @@ def main():
         bot = p["author"]["login"] in ("app/dependabot", "dependabot[bot]", "dependabot")
         behind = int(gh_json("api", f"repos/{a.repo}/compare/{head}...{main_sha}", "--jq", "{n:.ahead_by}")["n"])
         action = ""
+        if has_receipt and str(n) in carded and not a.dry_run:
+            action = receipt_card(a.repo, n, "done", f"Receipt present on head {head[:12]}.")
+            carded.pop(str(n))
         if has_receipt and not red and not pending:
             need = "MERGE-READY: founder merges"
         elif pending:
@@ -152,9 +167,27 @@ def main():
                 action = f"{result}: {why}"
             else:
                 need = "checks green, NO receipt: needs independent review + receipt"
+                if carded.get(str(n)) == head:
+                    action = "card already raised for this head"
+                elif not a.dry_run:
+                    action = receipt_card(a.repo, n, "todo",
+                                          f"Head {head[:12]} is green without {RECEIPT}. Owner: the "
+                                          f"{a.repo.split('/')[-1]} repo-captain lane runs the release gate on this "
+                                          f"exact head (independent review, issue, publish); Tier 1 diffs go to Phill.")
+                    carded[str(n)] = head
+                else:
+                    action = "(dry-run) would raise a receipt card"
         rows.append((n, head[:8], p["title"][:60], need, action))
 
+    open_numbers = {str(p["number"]) for p in prs}
+    for n in [k for k in carded if k not in open_numbers]:
+        if not a.dry_run:
+            receipt_card(a.repo, int(n), "done", "PR is no longer open.")
+            carded.pop(n)
+
     asked_file.write_text(json.dumps(asked, indent=1))
+    if not a.dry_run:
+        cards_file.write_text(json.dumps(carded, indent=1))
     for n, h, t, need, action in rows:
         print(f"#{n} {h} {t}\n    -> {need}" + (f"\n    done: {action}" if action else ""))
     return 0

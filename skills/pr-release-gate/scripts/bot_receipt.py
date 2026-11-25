@@ -43,6 +43,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import board_outbox  # noqa: E402
+
 GATE = SCRIPTS / "pr_release_gate.py"
 REVIEW = SCRIPTS / "independent_review.py"
 STATE = Path.home() / ".local/state/pr-shepherd/bot-receipt"
@@ -75,7 +78,6 @@ def worktree_root_problem(root: Path) -> str | None:
     return None
 NVM = Path.home() / ".nvm/versions/node"
 REVIEW_LANE = "codex"
-BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
 
 WORKFLOW_DIRS = (".github/workflows/", ".github/actions/")
 MANIFEST = "package.json"
@@ -355,40 +357,14 @@ Check:
 """
 
 
-# ---------------------------------------------------------------- board card (best effort)
-
-CARD_SCRIPT = r'''
-import datetime, json, os, sys
-sys.path.insert(0, os.path.expanduser("~/.local/bin"))
-import jobs_lock
-card = json.loads(sys.argv[1])
-now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-def m(d):
-    jobs = d["jobs"] if isinstance(d, dict) else d
-    for j in jobs:
-        if j.get("id") == card["id"]:
-            if card["status"] == "done" and j.get("status") == "done":
-                return True
-            j.update({k: v for k, v in card.items() if k != "id"}, updated=now)
-            return True
-    if card["status"] != "done":
-        jobs.append({**card, "claimed_by": None, "updated": now})
-    return True
-jobs_lock.update_jobs(sys.argv[2], m)
-print("board ok")
-'''
-
+# ---------------------------------------------------------------- board card
 
 def board_card(repo: str, number: int, status: str, text: str) -> str:
+    """One owner for board writes: board_outbox queues the card when the Mini is away (UNI-3575)."""
     card = {"id": f"MAC-BOT-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
             "title": f"{repo} #{number}: Dependabot PR needs a person for its release receipt",
             "status": status, "note": text, "result": text}
-    try:
-        r = run(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "mini", "python3", "-c",
-                 _sh(CARD_SCRIPT), _sh(json.dumps(card)), _sh(BOARD)], timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:  # the board is best effort; the report line still names it
-        return f"board card NOT updated: {type(exc).__name__}"
-    return "board card updated" if r.returncode == 0 else f"board card NOT updated: {r.stderr.strip()[:120]}"
+    return board_outbox.send(card)
 
 
 def _sh(s: str) -> str:

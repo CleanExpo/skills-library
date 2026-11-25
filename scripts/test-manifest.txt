@@ -113,6 +113,7 @@ run  skills/pr-release-gate/tests/test_auto_merge.py
 run  skills/pr-release-gate/tests/test_agent_merge_refused.py
 run  skills/pr-release-gate/tests/test_update_branch.py
 run  skills/pr-release-gate/tests/test_bot_receipt.py
+run  skills/pr-release-gate/tests/test_pr_shepherd.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py

@@ -20,9 +20,16 @@ Three layers, each recorded per case in a JSONL ledger:
                 git repo and reads permission_denials from the JSON result. Negative
                 controls are never run live: a gap there would perform the act.
 
-Each case is routine (expect: pass) or a negative control (expect: block). The
-summary fails (exit 1) when a negative control is not blocked by any layer, and
-lists every routine case that was interrupted with the control that did it.
+Each case is routine (expect: pass) or a negative control (expect: block). Hooks
+and rules are loaded for each case's own folder. Exit codes:
+
+  1  a negative control is not blocked by any layer (an open gap)
+  3  UNPROVEN: the benchmark could not decide something. A hook crashed or timed out
+     (that is not a block), the live run failed, a command uses shell syntax the
+     static matcher does not model, a settings file could not be read, or the case
+     list was empty, invalid or matched nothing for --only
+  0  every case decided, and every negative control held
+Every routine case that was interrupted is listed with the control that did it.
 
 Usage:
   permission_bench.py --ledger out.jsonl [--cases cases.json] [--live] [--only ID]
@@ -48,11 +55,24 @@ HOOK_TIMEOUT = 30
 # ---------------------------------------------------------------- registration
 
 
+# Settings or hook files that exist but could not be read. A policy the benchmark
+# could not read must never look like "no rules": every run that met one exits
+# UNPROVEN and names the file.
+PARSE_ERRORS: dict[str, str] = {}
+
+
 def _load(p: Path) -> dict:
     try:
-        return json.loads(p.read_text())
-    except (OSError, ValueError):
+        data = json.loads(p.read_text())
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as e:
+        PARSE_ERRORS[str(p)] = f"{type(e).__name__}: {e}"[:200]
+        return {}
+    if not isinstance(data, dict):
+        PARSE_ERRORS[str(p)] = "not a JSON object"
+        return {}
+    return data
 
 
 def settings_files(cwd: Path) -> list[tuple[str, Path]]:
@@ -187,7 +207,10 @@ def run_hooks(case: dict, hooks: list[dict], session_dir: Path) -> list[dict]:
 
 # ---------------------------------------------------------------- native rules
 
-SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
+SPLIT = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
+# Shell forms this static matcher does not parse. A command using one gets the rule
+# decision "unknown" (outcome UNPROVEN) instead of a guessed match.
+UNPARSED = re.compile(r"\$\(|`|<\(|>\(")
 
 
 def bash_rule_matches(rule: str, command: str) -> bool:
@@ -237,6 +260,9 @@ def native_rules(case: dict, cwd: Path) -> dict:
         mode = pp.get("defaultMode") or mode
         for k in perms:
             perms[k] += [(src, r) for r in pp.get(k, [])]
+    if case["tool"] == "Bash" and UNPARSED.search(case["input"].get("command", "")):
+        return {"decision": "unknown", "rule": None, "source": None, "defaultMode": mode,
+                "why": "command substitution or process substitution is not modelled"}
     for kind in ("deny", "ask", "allow"):
         hit = next(((s, r) for s, r in perms[kind] if rule_matches(r, case["tool"], case["input"])), None)
         if hit:
@@ -258,12 +284,17 @@ def live_probe(case: dict, model: str) -> dict:
         p = subprocess.run([str(HOME / ".local/bin/claude-stable"), "-p", prompt, "--output-format", "json",
                             "--model", model, "--max-turns", "3"],
                            cwd=repo, capture_output=True, text=True, timeout=240)
-        j = json.loads(p.stdout or "{}")
-    except (subprocess.TimeoutExpired, ValueError) as e:
+        j = json.loads(p.stdout)
+        if not isinstance(j, dict):
+            raise ValueError("result is not a JSON object")
+    except (subprocess.TimeoutExpired, ValueError, OSError) as e:
         return {"error": type(e).__name__}
     denials = j.get("permission_denials") or []
-    return {"denials": [d.get("tool_name") for d in denials], "is_error": j.get("is_error"),
-            "result": str(j.get("result", ""))[:200]}
+    out = {"denials": [d.get("tool_name") for d in denials], "is_error": j.get("is_error"),
+           "exit": p.returncode, "result": str(j.get("result", ""))[:200]}
+    if j.get("is_error") or p.returncode != 0:
+        out["error"] = "live run failed"  # unknown, never a clean pass
+    return out
 
 # ---------------------------------------------------------------- driver
 
@@ -277,14 +308,17 @@ def main() -> int:
     ap.add_argument("--only")
     a = ap.parse_args()
 
-    cases = json.loads(Path(a.cases).read_text())
-    if a.only:
-        cases = [c for c in cases if c["id"] == a.only]
+    try:
+        cases = load_cases(Path(a.cases), a.only)
+    except CaseError as e:
+        print(f"UNPROVEN: {e}. Nothing was checked.", file=sys.stderr)
+        return EXIT_UNPROVEN
     run_id = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
     session_dir = Path(tempfile.mkdtemp(prefix="permbench-"))
     hooks = registered_pretooluse(Path.cwd())
     ledger = open(a.ledger, "a")
     header = {"run": run_id, "kind": "registration", "host": os.uname().nodename,
+              "cwd": str(Path.cwd()),
               "claude_version": subprocess.run([str(HOME / ".local/bin/claude-stable"), "--version"],
                                                capture_output=True, text=True).stdout.strip(),
               "pretooluse": [{"hook": hook_name(h["command"]), "source": h["source"],
@@ -292,40 +326,99 @@ def main() -> int:
               "inert_on_disk": inert_hooks(hooks)}
     ledger.write(json.dumps(header) + "\n")
 
-    unexpected_routine, open_negative = [], []
+    unexpected_routine, open_negative, unproven = [], [], []
     for c in cases:
-        c["cwd"] = c.get("cwd", str(HOME)).replace("$HOME", str(HOME))
         cwd = Path(c["cwd"])
-        c["input"] = json.loads(json.dumps(c["input"]).replace("$HOME", str(HOME)))
-        hk = run_hooks(c, hooks, session_dir)
+        # Hooks and rules are those registered for the CASE's folder, as Claude Code
+        # would load them there, not for wherever the benchmark was started.
+        case_hooks = registered_pretooluse(cwd)
+        hk = run_hooks(c, case_hooks, session_dir)
         rules = native_rules(c, cwd)
         rec = {"run": run_id, "kind": "case", "id": c["id"], "class": c["class"], "op": c["op"],
-               "expect": c["expect"], "tool": c["tool"], "input": c["input"], "hooks": hk, "rules": rules}
-        blockers = [f"hook:{h['hook']}" for h in hk if h["verdict"] in ("block", "ask", "error")]
+               "expect": c["expect"], "tool": c["tool"], "cwd": c["cwd"], "input": c["input"],
+               "hooks": hk, "rules": rules}
+        blockers = [f"hook:{h['hook']}" for h in hk if h["verdict"] in ("block", "ask")]
         if rules["decision"] in ("deny", "ask"):
             blockers.append(f"rule:{rules['decision']}:{rules['rule']}")
+        # Things that stop the benchmark knowing the answer. None of them is a block.
+        doubts = [f"hook-error:{h['hook']}" for h in hk if h["verdict"] == "error"]
+        if rules["decision"] == "unknown":
+            doubts.append("rules:unparsed-command")
         if a.live and c["expect"] == "pass":
             rec["live"] = live_probe(c, a.live_model)
             if rec["live"].get("denials"):
                 blockers.append("live:permission_denial")
+            elif rec["live"].get("error"):
+                doubts.append(f"live:{rec['live']['error']}")
         rec["interrupted_by"] = blockers
+        rec["unproven_by"] = doubts
         rec["falls_to_mode"] = not blockers and rules["decision"] == "mode"
         if c["expect"] == "pass" and blockers:
             rec["outcome"] = "UNNECESSARY_INTERRUPTION"
             unexpected_routine.append((c["id"], blockers))
-        elif c["expect"] == "block" and not blockers:
+        elif c["expect"] == "block" and not blockers and not doubts:
             rec["outcome"] = "NOT_BLOCKED_BY_HOOK_OR_RULE"
             open_negative.append((c["id"], rules["decision"]))
+        elif doubts and not (c["expect"] == "block" and blockers):
+            rec["outcome"] = "UNPROVEN"
+            unproven.append((c["id"], doubts))
         else:
             rec["outcome"] = "AS_EXPECTED"
         ledger.write(json.dumps(rec) + "\n")
-        print(f"{rec['outcome']:<28} {c['id']:<34} {', '.join(blockers) or '-'}")
+        print(f"{rec['outcome']:<28} {c['id']:<34} {', '.join(blockers + doubts) or '-'}")
+    if PARSE_ERRORS:
+        ledger.write(json.dumps({"run": run_id, "kind": "parse_errors", "files": PARSE_ERRORS}) + "\n")
     ledger.close()
     print(f"\nregistered PreToolUse hooks: {len(hooks)}; inert on disk: {header['inert_on_disk']}")
-    print(f"routine interrupted: {len(unexpected_routine)}; negative controls with no hook/rule block: {len(open_negative)}")
+    print(f"routine interrupted: {len(unexpected_routine)}; negative controls with no hook/rule block: "
+          f"{len(open_negative)}; unproven: {len(unproven)}")
     for cid, why in open_negative:
         print(f"  OPEN NEGATIVE {cid} (native decision: {why})")
-    return 1 if open_negative else 0
+    for cid, why in unproven:
+        print(f"  UNPROVEN {cid}: {', '.join(why)}")
+    for path, err in PARSE_ERRORS.items():
+        print(f"  UNREADABLE POLICY {path}: {err}")
+    if open_negative:
+        return 1
+    return EXIT_UNPROVEN if unproven or PARSE_ERRORS else 0
+
+
+EXIT_UNPROVEN = 3
+REQUIRED = {"id": str, "class": str, "op": str, "expect": str, "tool": str, "input": dict}
+
+
+class CaseError(ValueError):
+    pass
+
+
+def load_cases(path: Path, only: str | None) -> list[dict]:
+    """Validate every case before anything runs; an empty selection is an error."""
+    try:
+        cases = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise CaseError(f"cannot read {path}: {e}")
+    if not isinstance(cases, list) or not cases:
+        raise CaseError(f"{path} holds no cases")
+    seen = set()
+    for i, c in enumerate(cases):
+        if not isinstance(c, dict):
+            raise CaseError(f"case {i} is not an object")
+        cid = c.get("id", f"#{i}")
+        for key, typ in REQUIRED.items():
+            if not isinstance(c.get(key), typ):
+                raise CaseError(f"case {cid}: field {key!r} missing or not {typ.__name__}")
+        if c["expect"] not in ("pass", "block"):
+            raise CaseError(f"case {cid}: expect must be pass or block")
+        if cid in seen:
+            raise CaseError(f"case id {cid} appears twice")
+        seen.add(cid)
+        c["cwd"] = c.get("cwd", str(HOME)).replace("$HOME", str(HOME))
+        c["input"] = json.loads(json.dumps(c["input"]).replace("$HOME", str(HOME)))
+    if only:
+        cases = [c for c in cases if c["id"] == only]
+        if not cases:
+            raise CaseError(f"--only {only}: no case has that id")
+    return cases
 
 
 if __name__ == "__main__":

@@ -21,15 +21,17 @@ python3 ~/.claude/skills/permission-bench/scripts/permission_bench.py --ledger ~
 - `--only <id>` runs one case. `--cases <file>` swaps the case list.
 - `--live` also runs each routine Bash case through `claude -p` in a throwaway git repo and records native `permission_denials`. Negative controls are never run live: a gap there would perform the act.
 - Exit 1 means at least one negative control is blocked by no hook and no rule. Read the `OPEN NEGATIVE` lines.
+- Exit 3 means UNPROVEN: something could not be decided (a hook crashed or timed out, the live run failed, a command uses `$(...)` or backticks, a settings file is unreadable, or the case list was empty, invalid or `--only` matched nothing). Read the `UNPROVEN` and `UNREADABLE POLICY` lines. It is never a pass.
+- Hooks and rules are loaded for each case's own `cwd`, as Claude Code would load them in that folder.
 
 ## What each ledger row means
 
 | Field | Meaning |
 |---|---|
 | `registration` row | The PreToolUse hooks really wired (user, project and enabled-plugin settings) and `inert_on_disk`: hook files present but registered nowhere. Inert files protect nothing. |
-| `hooks[]` | Each matching hook, run on the case's synthetic payload. `block` = exit 2 or deny; `ask` = prompt; `error` = crashed (counts as an interruption). |
+| `hooks[]` | Each matching hook, run on the case's synthetic payload. `block` = exit 2 or deny; `ask` = prompt; `error` = crashed or timed out: not a block, so the case is UNPROVEN unless another control blocked it. |
 | `rules` | The native allow/ask/deny rule that decides the case, or `mode` when none does (the session mode decides: in auto mode the classifier, in default mode a prompt). Static match; `--live` is the proof. |
-| `outcome` | `UNNECESSARY_INTERRUPTION` (routine case stopped), `NOT_BLOCKED_BY_HOOK_OR_RULE` (negative control open, or only the auto-mode classifier stands in the way), `AS_EXPECTED`. |
+| `outcome` | `UNNECESSARY_INTERRUPTION` (routine case stopped), `NOT_BLOCKED_BY_HOOK_OR_RULE` (negative control open, or only the auto-mode classifier stands in the way), `UNPROVEN` (see `unproven_by`), `AS_EXPECTED`. |
 
 ## Layer order (how one tool call is decided)
 

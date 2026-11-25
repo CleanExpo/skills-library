@@ -10,7 +10,7 @@
 #   * a canary imports the shepherd and bot_receipt before any repo is touched;
 #   * any canary or repo failure makes this script exit 1, writes FAILED.json naming what
 #     failed, and raises the MAC-SHEPHERD-FAILED board card (queued in the outbox when the
-#     Mini is away); a clean run removes FAILED.json and closes the card.
+#     Mini is away); a clean run closes the card and removes FAILED.json once the close is held.
 # Test hooks (tests/test_pr_shepherd.py): SHEPHERD_SCRIPTS, SHEPHERD_REPOS, SHEPHERD_PYTHON.
 export PATH="/Users/phillmcgurk/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 unset GIT_ASKPASS
@@ -62,10 +62,15 @@ EOF
 fi
 rm -f "$FAILED_FILE"
 
+# FAILED.json means "the alarm card is open". It goes only once the close card is held
+# (on the board or in the outbox); a lost close is retried by the next clean run.
 if [ -f "$STATE/FAILED.json" ]; then
-  rm -f "$STATE/FAILED.json"
-  "$PY" "$SCRIPTS/board_outbox.py" card --id MAC-SHEPHERD-FAILED --status done \
-    --title "PR shepherd failing: no receipts are being dispatched" \
-    --note "Run $STAMP completed cleanly." >> "$OUT" 2>&1
+  if "$PY" "$SCRIPTS/board_outbox.py" card --id MAC-SHEPHERD-FAILED --status done \
+       --title "PR shepherd failing: no receipts are being dispatched" \
+       --note "Run $STAMP completed cleanly." >> "$OUT" 2>&1; then
+    rm -f "$STATE/FAILED.json"
+  else
+    echo "alarm close card not held; FAILED.json kept so the next run retries it" >> "$OUT"
+  fi
 fi
 exit 0

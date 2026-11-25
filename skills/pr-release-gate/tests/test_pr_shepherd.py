@@ -68,23 +68,23 @@ class OutboxTest(HomeCase):
 
     def test_outbox_unreachable_board_queues_card(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "ssh exit 255")):
-            msg = self.ob.send(self.card())
+            msg = self.ob.send_ok(self.card())[1]
         self.assertIn("queued", msg)
         self.assertEqual(list(self.ob.pending()), ["MAC-TEST-1"])
 
     def test_outbox_next_send_replays_queue_first_and_empties_it(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
-            self.ob.send(self.card(1))
+            self.ob.send_ok(self.card(1))
         sent = []
         with mock.patch.object(self.ob, "_push", side_effect=lambda c: (sent.append(c["id"]) or (True, "ok"))):
-            self.ob.send(self.card(2))
+            self.ob.send_ok(self.card(2))
         self.assertEqual(sent, ["MAC-TEST-1", "MAC-TEST-2"])
         self.assertEqual(self.ob.pending(), {})
 
     def test_outbox_same_card_queued_twice_is_sent_once_with_latest_status(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
-            self.ob.send(self.card(1, "todo"))
-            self.ob.send(self.card(1, "done"))
+            self.ob.send_ok(self.card(1, "todo"))
+            self.ob.send_ok(self.card(1, "done"))
         sent = []
         with mock.patch.object(self.ob, "_push", side_effect=lambda c: (sent.append((c["id"], c["status"])) or (True, "ok"))):
             self.ob.flush()
@@ -92,8 +92,8 @@ class OutboxTest(HomeCase):
 
     def test_outbox_partial_replay_keeps_what_failed(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
-            self.ob.send(self.card(1))
-            self.ob.send(self.card(2))
+            self.ob.send_ok(self.card(1))
+            self.ob.send_ok(self.card(2))
         with mock.patch.object(self.ob, "_push", side_effect=lambda c: (c["id"] == "MAC-TEST-1", "x")):
             self.ob.flush()
         self.assertEqual(list(self.ob.pending()), ["MAC-TEST-2"])
@@ -101,10 +101,10 @@ class OutboxTest(HomeCase):
     def test_outbox_offline_board_costs_one_push_not_one_per_queued_card(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
             for n in range(1, 4):
-                self.ob.send(self.card(n))
+                self.ob.send_ok(self.card(n))
         calls = []
         with mock.patch.object(self.ob, "_push", side_effect=lambda c: (calls.append(c["id"]) or (False, "down"))):
-            self.ob.send(self.card(9))
+            self.ob.send_ok(self.card(9))
         self.assertEqual(len(calls), 1)
         self.assertEqual(sorted(self.ob.pending()), ["MAC-TEST-1", "MAC-TEST-2", "MAC-TEST-3", "MAC-TEST-9"])
 
@@ -115,15 +115,28 @@ class OutboxTest(HomeCase):
         self.assertFalse(held)
         self.assertIn("NOT queued", msg)
 
+    def test_outbox_offers_no_send_that_hides_held(self):
+        # Design fix after two review rounds found the same kind (card recorded as raised
+        # while held was ignored): the only way to send returns held, so no caller can drop it.
+        self.assertFalse(hasattr(self.ob, "send"))
+
+    def test_outbox_cli_exits_nonzero_when_card_not_held(self):
+        argv = ["board_outbox.py", "card", "--id", "MAC-T", "--title", "t", "--status", "todo", "--note", "n"]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(self.ob, "_push", return_value=(False, "down")), \
+                mock.patch.object(self.ob, "_write", side_effect=PermissionError("ro")):
+            self.assertNotEqual(self.ob.main(), 0)
+
     def test_outbox_file_is_private(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
-            self.ob.send(self.card())
+            self.ob.send_ok(self.card())
         self.assertEqual(stat.S_IMODE(os.stat(self.ob.outbox_path()).st_mode), 0o600)
 
     def test_outbox_bot_receipt_cards_go_through_the_outbox(self):
         bot = load("bot_receipt")
         with mock.patch.object(bot.board_outbox, "_push", return_value=(False, "down")):
-            msg = bot.board_card("CleanExpo/X", 7, "todo", "needs a person")
+            held, msg = bot.board_card("CleanExpo/X", 7, "todo", "needs a person")
+        self.assertTrue(held)
         self.assertIn("queued", msg)
         self.assertIn("MAC-BOT-RECEIPT-X-7", bot.board_outbox.pending())
 
@@ -270,6 +283,22 @@ class WrapperTest(HomeCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIsNone(self.failed())
         self.assertIn("(exit 0)", (self.state / "latest.txt").read_text())
+
+    def test_wrapper_clean_run_keeps_alarm_open_until_close_card_is_held(self):
+        # Same kind as reviews of 86521d63 and 28632901: FAILED.json was removed before the
+        # close card was held, so a lost close was never retried and the board alarm stuck.
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys\nsys.path.insert(0, __import__('os').path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n    print('main green')\n")
+        self.state.mkdir(parents=True)
+        (self.state / "FAILED.json").write_text("{}")
+        (self.state / "board-outbox.json").mkdir()  # the outbox cannot be read or written
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNotNone(self.failed())
+        (self.state / "board-outbox.json").rmdir()
+        self.run_wrapper()
+        self.assertIsNone(self.failed())
 
 
 if __name__ == "__main__":

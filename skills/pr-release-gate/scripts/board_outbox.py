@@ -138,15 +138,12 @@ def flush() -> int:
         return len(cards)
 
 
-def send(card: dict) -> str:
-    """send_ok, as a one-line message for a report."""
-    return send_ok(card)[1]
-
-
 def send_ok(card: dict) -> tuple[bool, str]:
     """Replay the outbox, then push this card; queue it if the board cannot take it. Never raises.
 
-    Returns (held, message). held is True when the board has the card or the outbox
+    The only way to send a card, by design: two review rounds found callers that
+    recorded a card as raised while ignoring whether it was held, so no form of send
+    that drops `held` exists. Returns (held, message). held is True when the board has the card or the outbox
     holds it durably; False means it is NOWHERE, and the caller must try again later
     rather than record it as raised (review of 86521d63: a recorded-but-lost card
     suppressed every retry for that head).
@@ -180,8 +177,9 @@ def main() -> int:
     if a.cmd == "flush":
         print(f"outbox remaining: {flush()}")
         return 0
-    print(send({"id": a.id, "title": a.title, "status": a.status, "note": a.note, "result": a.note}))
-    return 0
+    held, msg = send_ok({"id": a.id, "title": a.title, "status": a.status, "note": a.note, "result": a.note})
+    print(msg)
+    return 0 if held else 1
 
 
 if __name__ == "__main__":

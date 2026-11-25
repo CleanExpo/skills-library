@@ -157,7 +157,7 @@ node ~/.claude/skills/skill-selector/scripts/skill_shelf.mjs usage   # exit 0 pr
 python3 ~/.claude/skills/skill-selector/install/install_skill_usage.py --check   # static, no model call
 ```
 
-`usage` prints UNKNOWN, never 0, when it cannot prove the log is complete. That happens when there is no log, when there has been no session event in 26 h, when transcripts are newer than the log, or when a transcript Skill call is missing from it. It also happens when any input could not be fully read or trusted: a symlinked log folder, a log line that does not parse or has no valid time, the hook's write-failed marker, no transcript folder, or a recent transcript (subagent transcripts included) that could not be read.
+`usage` prints UNKNOWN, never 0, when it cannot prove the log is complete. That happens when there is no log, when there has been no session event in 26 h, when transcripts are newer than the log, or when a transcript Skill call is missing from it. It also happens when any input could not be fully read or trusted: a symlinked log folder, a log line that does not parse or has no valid time, the hook's write-failed marker, no transcript folder, or a recent transcript (subagent transcripts included) that could not be read. The cross-check reads transcripts in the JSON-lines format Claude Code writes today (any JSON spacing). If the log has invoked events in the last 26 h but no recent transcript shows a Skill call, `usage` prints UNKNOWN, because the transcript format may have changed.
 
 It does not see two kinds of call:
 - Calls rejected at validation, such as an unknown name. They fire no hook, so `usage` prints them as `rejected before run: N`.

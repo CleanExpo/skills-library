@@ -306,3 +306,30 @@ test("unproven-count: an unparsed line in a recent transcript turns the counts i
   fs.appendFileSync(p, '{"name":"Skill",bad-json\n');
   assertUnknownNotZero(runReader(home), "unparsed transcript line");
 });
+
+// Pass rule ruled by Phill 26/11/2026: the reader's guarantee covers the transcript format
+// Claude Code writes, plus a guard that turns a format change into UNKNOWN.
+test("unproven-count: a transcript with spaced JSON (\"name\": \"Skill\") is still read", () => {
+  // Review round 3: the byte pre-filter needed the exact compact bytes, so a dead hook plus
+  // a spaced transcript printed invoked: 0.
+  const home = mkHome();
+  writeLog(home, [rec("installed", NOW - 10 * H, { session_id: "installed-x", hook: "abc" }), rec("session", NOW - 3 * H)]);
+  const dir = path.join(home, ".claude/projects/p1");
+  fs.mkdirSync(dir, { recursive: true });
+  const call = { type: "assistant", sessionId: "sess-a", timestamp: iso(NOW - 2 * H), message: { content: [{ type: "tool_use", name: "Skill", id: "sp1", input: { skill: "fixture-skill" } }] } };
+  const result = { type: "user", sessionId: "sess-a", timestamp: iso(NOW - 2 * H + 10), message: { content: [{ type: "tool_result", tool_use_id: "sp1", content: "Launching skill: x" }] } };
+  fs.writeFileSync(path.join(dir, "spaced.jsonl"), [call, result].map((o) => JSON.stringify(o).replace(/":/g, '": ')).join("\n") + "\n");
+  const r = runReader(home);
+  assertUnknownNotZero(r, "spaced transcript");
+  assert.match(r.out, /missing 1 of 1/);
+});
+
+test("unproven-count: invoked events with no Skill call visible in recent transcripts print UNKNOWN (format-change guard)", () => {
+  const home = cleanHome();
+  // Same call, but in a shape this reader does not know (a future format).
+  const p = path.join(home, ".claude/projects/p1/s.jsonl");
+  fs.writeFileSync(p, fs.readFileSync(p, "utf8").replaceAll('"tool_use"', '"tool_call"'));
+  const r = runReader(home);
+  assertUnknownNotZero(r, "format change");
+  assert.match(r.out, /transcript format may have changed/);
+});

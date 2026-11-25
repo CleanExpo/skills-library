@@ -11,6 +11,8 @@
 //   - no transcript directory, a recent transcript that could not be read, or a line in
 //     a transcript that mentions the Skill tool that could not be parsed
 //   - Skill calls in recent transcripts newer than the newest telemetry event
+//   - invoked events in the last 26 h while no recent transcript shows any Skill call
+//     (the transcript format may have changed, so the cross-check cannot be trusted)
 //   - a transcript Skill tool_use_id after the newest `installed` event that is not in the
 //     log (`missing N of M`); for failures, an execution-time error with no `failed` event
 // Skill calls rejected at validation (`<tool_use_error>`) fire no hook; they are printed
@@ -25,7 +27,9 @@ import path from "node:path";
 const FRESH_MS = 26 * 3600 * 1000;
 const KEEP_MONTHS = 12;
 const READ_CONCURRENCY = 64;
-const SKILL_NEEDLE = Buffer.from('"name":"Skill"');
+// Pre-filter on the tool name's JSON string only, so any valid JSON spacing around the
+// colon still reaches the parser. Files that never contain it hold no Skill call.
+const SKILL_NEEDLE = Buffer.from('"Skill"');
 
 function monthsAgo(name, now) {
   const m = /^(\d{4})-(\d{2})\.jsonl$/.exec(name);
@@ -234,6 +238,9 @@ export async function report({ logDir, transcriptRoot, now = new Date() }) {
   const calls = tr.calls.filter((c) => !isProbe(c.session_id));
   const newerThanLog = calls.filter((c) => c.outcome !== "rejected" && (newest === null || c.ts > newest));
   if (newerThanLog.length) unk(`${newerThanLog.length} transcript Skill call(s) are newer than the newest telemetry event`);
+  const recentInvoked = recs.filter((r) => r.event === "invoked" && !isProbe(r.session_id) && now - t(r) <= FRESH_MS).length;
+  const recentCalls = calls.filter((c) => now - c.ts <= FRESH_MS).length;
+  if (recentInvoked && !recentCalls) unk(`${recentInvoked} invoked event(s) in the last 26 h but no Skill call in recent transcripts; the transcript format may have changed`);
 
   const key = (x) => `${x.session_id} ${x.tool_use_id}`;
   const seen = new Set(recs.filter((r) => r.event === "invoked" || r.event === "failed").map(key));

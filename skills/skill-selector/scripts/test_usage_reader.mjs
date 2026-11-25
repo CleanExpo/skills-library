@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SHELF = path.join(HERE, "skill_shelf.mjs");
-const READER = path.join(HERE, "skill_usage_reader.mjs");
+// SKILL_USAGE_READER_UNDER_TEST lets the same cases run against an older reader to see them fail.
+const READER = process.env.SKILL_USAGE_READER_UNDER_TEST || path.join(HERE, "skill_usage_reader.mjs");
 const H = 3600 * 1000;
 
 function mkHome() {
@@ -199,4 +200,101 @@ test("an unreadable log directory exits 2 with only an error code, never a count
   } finally {
     fs.chmodSync(dir, 0o700);
   }
+});
+
+// ---- Discovery-round classes (26/11/2026). Each case starts from a proven-clean home
+// (positive control: exit 0 with counts), adds exactly one defect, and expects UNKNOWN.
+
+function cleanHome() {
+  const home = mkHome();
+  const t0 = NOW - 10 * H;
+  writeLog(home, [
+    rec("installed", t0, { session_id: "installed-x", hook: "abc" }),
+    rec("session", NOW - 3 * H),
+    rec("invoked", NOW - 2 * H, { tool_use_id: "a1", skill: "fixture-skill" }),
+  ]);
+  writeTranscript(home, "s", [{ id: "a1", ms: NOW - 2 * H, outcome: "ok" }]);
+  return home;
+}
+const logDirOf = (home) => path.join(home, ".local/state/skill-usage");
+const monthFile = (home) => path.join(logDirOf(home), `${iso(NOW - 2 * H).slice(0, 7)}.jsonl`);
+
+test("positive control: the clean home proves its counts", () => {
+  const r = runReader(cleanHome());
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /^invoked: 1$/m);
+});
+
+test("retention-path-escape: a symlinked log dir is refused and nothing outside it is deleted", () => {
+  const home = cleanHome();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "usage-outside-"));
+  fs.writeFileSync(path.join(outside, "2000-01.jsonl"), "{}\n");
+  fs.renameSync(logDirOf(home), path.join(home, "real-log"));
+  fs.symlinkSync(outside, logDirOf(home));
+  const r = runReader(home);
+  assert.ok(fs.existsSync(path.join(outside, "2000-01.jsonl")), "file outside the log dir survives");
+  assertUnknownNotZero(r, "symlinked log dir");
+});
+
+test("retention-path-escape: a symlinked old month is not followed or deleted through", () => {
+  const home = cleanHome();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "usage-outside-"));
+  const target = path.join(outside, "keep.jsonl");
+  fs.writeFileSync(target, "{}\n");
+  fs.symlinkSync(target, path.join(logDirOf(home), "2000-02.jsonl"));
+  runReader(home);
+  assert.ok(fs.existsSync(target), "symlink target survives");
+});
+
+test("unproven-count: a malformed log line turns the counts into UNKNOWN", () => {
+  const home = cleanHome();
+  fs.appendFileSync(monthFile(home), "{not json\n");
+  assertUnknownNotZero(runReader(home), "malformed line");
+});
+
+test("unproven-count: a record with an invalid timestamp turns the counts into UNKNOWN", () => {
+  const home = cleanHome();
+  fs.appendFileSync(monthFile(home), JSON.stringify({ ts: "not-a-date", event: "invoked", session_id: "sess-a", tool_use_id: "zz", skill: "fixture-skill" }) + "\n");
+  assertUnknownNotZero(runReader(home), "invalid ts");
+});
+
+test("unproven-count: no transcript folder means the log cannot be cross-checked", () => {
+  const home = cleanHome();
+  fs.rmSync(path.join(home, ".claude"), { recursive: true, force: true });
+  assertUnknownNotZero(runReader(home), "no transcripts");
+});
+
+test("unproven-count: an unreadable recent transcript turns the counts into UNKNOWN", () => {
+  const home = cleanHome();
+  const p = writeTranscript(home, "locked", [{ id: "hidden", ms: NOW - 2 * H, outcome: "ok" }]);
+  fs.chmodSync(p, 0);
+  try {
+    try { fs.readFileSync(p); return; } catch {} // root ignores modes
+    assertUnknownNotZero(runReader(home), "unreadable transcript");
+  } finally {
+    fs.chmodSync(p, 0o600);
+  }
+});
+
+test("unproven-count: the write-failed sentinel turns the counts into UNKNOWN", () => {
+  const home = cleanHome();
+  fs.writeFileSync(path.join(logDirOf(home), ".write-failed"), "");
+  assertUnknownNotZero(runReader(home), "sentinel");
+});
+
+test("unproven-count: a Skill call in a nested (subagent) transcript is cross-checked", () => {
+  const home = cleanHome();
+  writeTranscript(home, "agent-1", [{ id: "sub1", ms: NOW - 2 * H, outcome: "ok" }], { proj: "p1/sess-a/subagents" });
+  const r = runReader(home);
+  assertUnknownNotZero(r, "nested transcript");
+  assert.match(r.out, /missing 1 of 2/);
+});
+
+test("unbounded-spread: a log of 300,000 records does not overflow the stack", () => {
+  const home = cleanHome();
+  const line = JSON.stringify(rec("session", NOW - 3 * H)) + "\n";
+  fs.appendFileSync(monthFile(home), line.repeat(300000));
+  const r = runReader(home);
+  assert.equal(r.status, 0, r.out.slice(0, 400));
+  assert.match(r.out, /^invoked: 1$/m);
 });

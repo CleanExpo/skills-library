@@ -20,20 +20,30 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIX = path.join(HERE, "fixtures");
 const SCRUB = path.join(HERE, "scrub_payload.py");
 const PLACEHOLDERS = new Set(["<str>", "<int>", "<float>", "<bool>", "<null>"]);
+const ALLOWED_KEYS = new Set(JSON.parse(fs.readFileSync(path.join(FIX, "allowed_keys.json"), "utf8")).keys);
+const KEY_PLACEHOLDER = /^<key[0-9]+>$/;
 const LITERAL = { hook_event_name: new Set(["PostToolUse", "PostToolUseFailure"]), tool_name: null };
 
-// Every leaf is a typed placeholder; only top-level hook_event_name (known values) and
-// tool_name (a tool name, not a path or id) stay literal.
+// Every leaf is a typed placeholder; every key is on the shared allow-list or is a
+// <keyN> placeholder; only top-level hook_event_name (known values) and tool_name (a tool
+// name, not a path or id) stay literal.
+const checkKey = (k, where) =>
+  assert.ok(ALLOWED_KEYS.has(k) || KEY_PLACEHOLDER.test(k), `${where}: a key is not on the allow-list`);
+
 export function checkFixture(obj) {
   assert.ok(obj && typeof obj === "object" && !Array.isArray(obj), "fixture is a JSON object");
   const walk = (v, where) => {
     if (v && typeof v === "object") {
-      for (const [k, x] of Object.entries(v)) walk(x, `${where}.${k}`);
+      for (const [k, x] of Object.entries(v)) {
+        checkKey(k, where);
+        walk(x, `${where}.${k}`);
+      }
       return;
     }
     assert.ok(PLACEHOLDERS.has(v), `${where} holds a captured value, not a placeholder`);
   };
   for (const [k, v] of Object.entries(obj)) {
+    checkKey(k, "top");
     if (k in LITERAL) {
       assert.equal(typeof v, "string", `${k} is a string`);
       if (LITERAL[k]) assert.ok(LITERAL[k].has(v), `${k} is a known event name`);
@@ -44,7 +54,7 @@ export function checkFixture(obj) {
   }
 }
 
-const fixtures = fs.readdirSync(FIX).filter((f) => f.endsWith(".json"));
+const fixtures = fs.readdirSync(FIX).filter((f) => f.endsWith(".json") && f !== "allowed_keys.json");
 
 test("both captured shapes are committed", () => {
   assert.deepEqual(fixtures.sort(), ["post_tool_use_failure.json", "post_tool_use_skill.json"]);
@@ -84,6 +94,7 @@ test("scrubber removes every capture-time value from a raw-shaped payload", () =
     tool_response: { success: true, commandName: "CANARYBODY_skill" },
     tool_use_id: "toolu_CANARY123",
     duration_ms: 7,
+    extra: { [path.join(os.homedir(), "CANARY_keypath")]: 1, CANARYKEY_token: "x" },
   };
   fs.writeFileSync(path.join(dir, "raw.json"), JSON.stringify(raw));
   const r = spawnSync("python3", [SCRUB, path.join(dir, "raw.json")], { encoding: "utf8" });
@@ -91,6 +102,18 @@ test("scrubber removes every capture-time value from a raw-shaped payload", () =
   assert.ok(!/CANARY/.test(r.stdout));
   assert.ok(!r.stdout.includes(os.homedir()));
   checkFixture(JSON.parse(r.stdout));
+});
+
+test("RED: a value-only scrubber leaks a captured key, and the fixture check catches it", () => {
+  // The scrubber before the key allow-list kept every key name verbatim.
+  const valueOnly = (v) =>
+    v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, valueOnly(x)])) : "<str>";
+  const raw = { hook_event_name: "PostToolUse", tool_name: "Skill", tool_input: { [path.join(os.homedir(), "CANARY")]: "v" } };
+  const leaked = valueOnly(raw);
+  leaked.hook_event_name = "PostToolUse";
+  leaked.tool_name = "Skill";
+  assert.ok(JSON.stringify(leaked).includes("CANARY"), "the old scrubber keeps the key");
+  assert.throws(() => checkFixture(leaked), /allow-list/);
 });
 
 test("RED: the fixture check fails on a raw capture", () => {

@@ -180,6 +180,61 @@ class TestInstaller(Fixture):
         self.assertIn("exceeded", r.stderr)
 
 
+class TestOwnership(Fixture):
+    def test_mixed_entry_keeps_its_other_hook(self):
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        d = self.data()
+        mine = [e for e in d["hooks"]["SessionStart"] if self.mod.is_marked(e)][0]
+        mine["hooks"].append({"type": "command", "command": "echo keep-me"})
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        cmds = [h["command"] for e in self.data()["hooks"]["SessionStart"] for h in e["hooks"]]
+        self.assertIn("echo keep-me", cmds)
+        self.assertEqual(self.run_cli("--remove").returncode, 0)
+        cmds = [h["command"] for e in self.data()["hooks"].get("SessionStart", []) for h in e["hooks"]]
+        self.assertEqual(cmds, ["echo keep-me"])
+
+    def test_foreign_hook_mentioning_the_marker_survives(self):
+        foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo skill-usage-telemetry"}]}
+        d = self.data()
+        d["hooks"]["PostToolUse"].append(foreign)
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        self.assertIn(foreign, self.data()["hooks"]["PostToolUse"])
+        self.assertEqual(self.run_cli("--remove").returncode, 0)
+        self.assertIn(foreign, self.data()["hooks"]["PostToolUse"])
+
+    def test_check_compares_whole_entries(self):
+        self.run_cli("--apply")
+        d = self.data()
+        for e in d["hooks"]["PostToolUse"]:
+            if self.mod.is_marked(e):
+                e["hooks"][0]["timeout"] = 600
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        self.assertEqual(self.run_cli("--check").returncode, 1)
+        self.assertEqual(self.run_cli("--apply").returncode, 0, "apply repairs the drifted entry")
+        self.assertEqual(self.run_cli("--check").returncode, 0)
+
+    def test_apply_without_installed_record_records_it(self):
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        for name in os.listdir(self.mod.state_dir()):
+            if name.endswith(".jsonl"):
+                os.unlink(os.path.join(self.mod.state_dir(), name))
+        self.assertEqual(self.run_cli("--check").returncode, 1)
+        r = self.run_cli("--apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.run_cli("--check").returncode, 0)
+
+    def test_apply_fails_when_installed_event_is_not_recorded(self):
+        self.mod.run_hook_real = self.mod.run_hook
+        self.mod.run_hook = lambda hook, event, sid: (self.mod.run_hook_real(hook, event, sid)
+                                                      if event != "Installed" else True)
+        self.assertEqual(self.mod.cmd_apply(self.mod.resolve_hook(None)), 2)
+
+
 class TestRed(Fixture):
     """The A4 guards fail on a build without them."""
 
@@ -210,8 +265,35 @@ class TestRed(Fixture):
         with open(self.settings) as f:
             self.assertNotIn(mutated_marker, f.read(), "the unsafe build loses the concurrent edit")
 
+    def test_red_substring_ownership_drops_a_foreign_hook(self):
+        """marker-collision: the old rule (marker anywhere in the text) owned a foreign hook."""
+        foreign = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo skill-usage-telemetry"}]}
+        self.mod.owns = lambda h: isinstance(h, dict) and self.mod.MARKER in str(h.get("command", ""))
+        d = self.data()
+        d["hooks"]["PostToolUse"].append(foreign)
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        self.mod.cmd_apply(self.mod.resolve_hook(None))
+        self.assertNotIn(foreign, self.data()["hooks"]["PostToolUse"], "the substring build drops it")
+
+    def test_red_static_check_trusts_commands_only(self):
+        """false-installed-status: comparing commands alone passes an entry with the wrong matcher."""
+        self.run_cli("--apply")
+        d = self.data()
+        for e in d["hooks"]["PostToolUse"]:
+            if self.mod.is_marked(e):
+                e["matcher"] = "Bash"
+        with open(self.settings, "w") as f:
+            json.dump(d, f)
+        cmds = lambda data, ev: [h["command"] for e in data["hooks"].get(ev, []) if self.mod.is_marked(e)
+                                 for h in e["hooks"]]
+        hook = self.mod.resolve_hook(None)
+        old_rule_passes = all(cmds(d, ev) == [self.mod.command_for(hook)] for ev in self.mod.EVENTS)
+        self.assertTrue(old_rule_passes, "the commands-only rule calls this installed")
+        self.assertEqual(self.run_cli("--check").returncode, 1, "the whole-entry rule does not")
+
     def test_red_unmarked_remove_deletes_third_party(self):
-        self.mod.is_marked = lambda e: True
+        self.mod.owns = lambda h: True
         self.mod.cmd_remove()
         self.assertNotIn(THIRD_PARTY, (self.data().get("hooks") or {}).get("PostToolUse", []))
 

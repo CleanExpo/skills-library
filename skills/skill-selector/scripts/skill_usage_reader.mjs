@@ -1,24 +1,26 @@
 // Reader for the Skill-usage telemetry log (UNI-3579 Phase 1, PR-A). Called by
 // `skill_shelf.mjs usage`.
 //
-// A dead hook and zero use look the same in a count, so this reader never prints 0
-// where it cannot prove the log is complete. Each line below that it cannot prove
-// prints UNKNOWN with the reason:
-//   - no log at all
-//   - no `session` event in the last 26 h
-//   - Skill calls in recent transcripts are newer than the newest telemetry event
-//   - a transcript Skill tool_use_id after the newest `installed` event is not in the log
-//     (`missing N of M`); for failures, an execution-time error with no `failed` event
+// A dead hook and zero use look the same in a count, so this reader never prints a
+// number where it cannot prove the log is complete. The rule has one shape: every input
+// the reader could not fully read or trust becomes a GAP, and any gap turns the counts
+// into UNKNOWN. Nothing is skipped silently. Gaps include:
+//   - no log, a symlinked log directory, an unreadable or unparseable log line, a record
+//     with an invalid timestamp, the write-failed sentinel
+//   - no `session` event in the last 26 h; no `installed` event
+//   - no transcript directory, or a recent transcript that could not be read
+//   - Skill calls in recent transcripts newer than the newest telemetry event
+//   - a transcript Skill tool_use_id after the newest `installed` event that is not in the
+//     log (`missing N of M`); for failures, an execution-time error with no `failed` event
 // Skill calls rejected at validation (`<tool_use_error>`) fire no hook; they are printed
 // as `rejected before run: N` and are not counted as missing. Skills typed as slash
 // commands do not go through the Skill tool and are not seen at all (stated limit).
 //
-// Exit: 0 every line proven, 1 at least one UNKNOWN, 2 read error.
+// Exit (set by the shelf verb): 0 every line proven, 1 at least one UNKNOWN, 2 read error.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-const DAY_MS = 24 * 3600 * 1000;
 const FRESH_MS = 26 * 3600 * 1000;
 const KEEP_MONTHS = 12;
 const READ_CONCURRENCY = 64;
@@ -30,53 +32,108 @@ function monthsAgo(name, now) {
   return (now.getUTCFullYear() - Number(m[1])) * 12 + (now.getUTCMonth() + 1 - Number(m[2]));
 }
 
+// Largest finite value, or null. A loop, not Math.max(...xs): a spread over a large log
+// overflows the call stack.
+function maxOf(xs) {
+  let m = null;
+  for (const x of xs) if (Number.isFinite(x) && (m === null || x > m)) m = x;
+  return m;
+}
+
+// Returns { records, gaps } or null when there is no log directory. Retention deletes
+// only regular files directly inside a real (not symlinked) log directory.
 export function readLog(dir, now = new Date()) {
-  if (!fs.existsSync(dir)) return null;
+  let st;
+  try {
+    st = fs.lstatSync(dir);
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return { records: [], gaps: ["the log directory is a symlink or not a directory; refusing to read it"] };
   const records = [];
+  const gaps = [];
+  let badLines = 0;
+  let badTs = 0;
   for (const name of fs.readdirSync(dir).sort()) {
     const age = monthsAgo(name, now);
     if (age === null) continue;
+    const p = path.join(dir, name);
+    const fst = fs.lstatSync(p);
+    if (!fst.isFile()) {
+      gaps.push(`${name} is not a regular file; not read`);
+      continue;
+    }
     if (age > KEEP_MONTHS) {
       try {
-        fs.unlinkSync(path.join(dir, name));
+        fs.unlinkSync(p);
       } catch (e) {
         if (e.code !== "ENOENT") throw e;
       }
       continue;
     }
-    for (const line of fs.readFileSync(path.join(dir, name), "utf8").split("\n")) {
+    for (const line of fs.readFileSync(p, "utf8").split("\n")) {
       if (!line) continue;
+      let r;
       try {
-        records.push(JSON.parse(line));
-      } catch {}
+        r = JSON.parse(line);
+      } catch {
+        badLines++;
+        continue;
+      }
+      if (!r || typeof r !== "object" || !Number.isFinite(Date.parse(r.ts))) {
+        badTs++;
+        continue;
+      }
+      records.push(r);
     }
   }
-  return records;
+  if (badLines) gaps.push(`${badLines} log line(s) could not be parsed`);
+  if (badTs) gaps.push(`${badTs} log record(s) have no valid timestamp`);
+  return { records, gaps };
+}
+
+// Recent transcript files under root, at any depth (subagent transcripts live in
+// subfolders). Returns { files, gaps }.
+function listTranscripts(root, cutoff) {
+  const files = [];
+  const gaps = [];
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      gaps.push(`a transcript folder could not be listed (${e.code ?? "error"})`);
+      return;
+    }
+    for (const e of entries) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(".jsonl")) {
+        let st;
+        try {
+          st = fs.statSync(p);
+        } catch (err) {
+          gaps.push(`a transcript could not be read (${err.code ?? "error"})`);
+          continue;
+        }
+        if (st.mtimeMs >= cutoff) files.push(p);
+      }
+    }
+  };
+  walk(root);
+  return { files, gaps };
 }
 
 // Skill calls in transcripts modified in the last 26 h. Files are read 64 at a time and
 // skipped after one byte search when they never mention the Skill tool, so 10,000 files
 // stay under the 5 s budget (open+read is the cost on this estate, not parsing).
+// Returns { calls, gaps }; a missing transcript root is a gap, not an empty answer.
 export async function readTranscripts(root, now = new Date()) {
   const calls = [];
-  if (!fs.existsSync(root)) return calls;
-  const cutoff = now.getTime() - FRESH_MS;
-  const files = [];
-  for (const proj of fs.readdirSync(root, { withFileTypes: true })) {
-    if (!proj.isDirectory()) continue;
-    const pdir = path.join(root, proj.name);
-    for (const f of fs.readdirSync(pdir)) {
-      if (!f.endsWith(".jsonl")) continue;
-      const p = path.join(pdir, f);
-      let st;
-      try {
-        st = fs.statSync(p);
-      } catch {
-        continue;
-      }
-      if (st.mtimeMs >= cutoff) files.push(p);
-    }
-  }
+  if (!fs.existsSync(root)) return { calls, gaps: ["no transcript folder to cross-check the log against"] };
+  const { files, gaps } = listTranscripts(root, now.getTime() - FRESH_MS);
+  let unreadable = 0;
   let next = 0;
   const worker = async () => {
     while (next < files.length) {
@@ -85,38 +142,40 @@ export async function readTranscripts(root, now = new Date()) {
       try {
         buf = await fsp.readFile(p);
       } catch {
+        unreadable++;
         continue;
       }
       if (buf.indexOf(SKILL_NEEDLE) < 0) continue;
-      calls.push(...parseTranscript(buf.toString("utf8")));
+      for (const c of parseTranscript(buf.toString("utf8"))) calls.push(c);
     }
   };
   await Promise.all(Array.from({ length: READ_CONCURRENCY }, worker));
-  return calls;
+  if (unreadable) gaps.push(`${unreadable} recent transcript(s) could not be read`);
+  return { calls, gaps };
 }
 
 function parseTranscript(text) {
-      const byId = new Map();
-      for (const line of text.split("\n")) {
-        if (!line.includes('"name":"Skill"') && !line.includes("tool_result")) continue;
-        let d;
-        try {
-          d = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        const content = d?.message?.content;
-        if (!Array.isArray(content)) continue;
-        for (const c of content) {
-          if (c?.type === "tool_use" && c.name === "Skill" && typeof c.id === "string") {
-            byId.set(c.id, { session_id: d.sessionId, tool_use_id: c.id, ts: Date.parse(d.timestamp), outcome: "pending" });
-          } else if (c?.type === "tool_result" && byId.has(c.tool_use_id)) {
-            const text = typeof c.content === "string" ? c.content : JSON.stringify(c.content ?? "");
-            byId.get(c.tool_use_id).outcome = c.is_error ? (text.includes("<tool_use_error>") ? "rejected" : "error") : "ok";
-          }
-        }
+  const byId = new Map();
+  for (const line of text.split("\n")) {
+    if (!line.includes('"name":"Skill"') && !line.includes("tool_result")) continue;
+    let d;
+    try {
+      d = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const content = d?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const c of content) {
+      if (c?.type === "tool_use" && c.name === "Skill" && typeof c.id === "string") {
+        byId.set(c.id, { session_id: d.sessionId, tool_use_id: c.id, ts: Date.parse(d.timestamp), outcome: "pending" });
+      } else if (c?.type === "tool_result" && byId.has(c.tool_use_id)) {
+        const body = typeof c.content === "string" ? c.content : JSON.stringify(c.content ?? "");
+        byId.get(c.tool_use_id).outcome = c.is_error ? (body.includes("<tool_use_error>") ? "rejected" : "error") : "ok";
       }
-      return [...byId.values()];
+    }
+  }
+  return [...byId.values()];
 }
 
 const age = (ms, now) => (ms === null ? "never" : `${((now - ms) / 3600000).toFixed(1)} h ago`);
@@ -130,57 +189,58 @@ export async function report({ logDir, transcriptRoot, now = new Date() }) {
     lines.push(`UNKNOWN: ${s}`);
   };
 
-  const all = readLog(logDir, now);
-  if (all === null || all.length === 0) {
+  const log = readLog(logDir, now);
+  if (log === null || (log.records.length === 0 && log.gaps.length === 0)) {
     unk("no telemetry log (hook not installed, or it has never written)");
     say("invoked: UNKNOWN");
     say("failed: UNKNOWN");
     return { text: lines.join("\n"), unknown: true };
   }
+  for (const g of log.gaps) unk(g);
+  const all = log.records;
   const probeSessions = new Set(all.filter((r) => r.event === "install_probe").map((r) => r.session_id));
   const isProbe = (sid) => probeSessions.has(sid) || /^(install-probe|installed)-/.test(sid ?? "");
-  const recs = all.filter((r) => !isProbe(r.session_id) || r.event === "installed" || r.event === "install_probe");
+  const recs = all;
   const t = (r) => Date.parse(r.ts);
-  const newest = Math.max(...recs.map(t).filter(Number.isFinite));
-  const installs = recs.filter((r) => r.event === "installed");
-  const installedAt = installs.length ? Math.max(...installs.map(t)) : null;
-  const hook = [...recs].reverse().find((r) => r.hook)?.hook ?? "unknown";
+  const newest = maxOf(recs.map(t));
+  const installedAt = maxOf(recs.filter((r) => r.event === "installed").map(t));
+  let hook = "unknown";
+  for (const r of recs) if (r.hook) hook = r.hook;
   say(`hook sha: ${hook}`);
 
   const machines = [...new Set(recs.map((r) => r.machine).filter(Boolean))].sort();
   for (const m of machines) {
-    const mine = recs.filter((r) => r.machine === m);
-    const last = (ev) => {
-      const xs = mine.filter((r) => r.event === ev).map(t);
-      return xs.length ? Math.max(...xs) : null;
-    };
+    const last = (ev) => maxOf(recs.filter((r) => r.machine === m && r.event === ev).map(t));
     say(`machine ${m}: last session ${age(last("session"), now)}, last invoked ${age(last("invoked"), now)}`);
   }
   const sentinel = path.join(logDir, ".write-failed");
-  if (fs.existsSync(sentinel)) say(`write-failed sentinel: set ${age(fs.statSync(sentinel).mtimeMs, now)}`);
+  if (fs.existsSync(sentinel)) unk(`the hook recorded a failed write (sentinel set ${age(fs.statSync(sentinel).mtimeMs, now)}); lines may be lost`);
 
-  const lastSession = recs.filter((r) => r.event === "session" && !isProbe(r.session_id)).map(t);
-  if (!lastSession.length || now - Math.max(...lastSession) > FRESH_MS) unk("no session event in the last 26 h");
+  const lastSession = maxOf(recs.filter((r) => r.event === "session" && !isProbe(r.session_id)).map(t));
+  if (lastSession === null || now - lastSession > FRESH_MS) unk("no session event in the last 26 h");
   if (installedAt === null) unk("no installed event; telemetry was never installed here");
 
-  const calls = (await readTranscripts(transcriptRoot, now)).filter((c) => !isProbe(c.session_id));
-  const newerThanLog = calls.filter((c) => c.ts > newest && c.outcome !== "rejected");
+  const tr = await readTranscripts(transcriptRoot, now);
+  for (const g of tr.gaps) unk(g);
+  const calls = tr.calls.filter((c) => !isProbe(c.session_id));
+  const newerThanLog = calls.filter((c) => c.outcome !== "rejected" && (newest === null || c.ts > newest));
   if (newerThanLog.length) unk(`${newerThanLog.length} transcript Skill call(s) are newer than the newest telemetry event`);
 
-  const seen = new Set(recs.filter((r) => r.event === "invoked" || r.event === "failed").map((r) => `${r.session_id} ${r.tool_use_id}`));
-  const failedSeen = new Set(recs.filter((r) => r.event === "failed" && r.skill).map((r) => `${r.session_id} ${r.tool_use_id}`));
-  const afterInstall = installedAt === null ? calls : calls.filter((c) => c.ts > installedAt);
+  const key = (x) => `${x.session_id} ${x.tool_use_id}`;
+  const seen = new Set(recs.filter((r) => r.event === "invoked" || r.event === "failed").map(key));
+  const failedSeen = new Set(recs.filter((r) => r.event === "failed" && r.skill).map(key));
+  const afterInstall = installedAt === null ? calls : calls.filter((c) => !(c.ts <= installedAt));
   const rejected = afterInstall.filter((c) => c.outcome === "rejected");
   const runnable = afterInstall.filter((c) => c.outcome !== "rejected");
-  const missing = runnable.filter((c) => !seen.has(`${c.session_id} ${c.tool_use_id}`));
+  const missing = runnable.filter((c) => !seen.has(key(c)));
   say(`rejected before run: ${rejected.length}`);
   if (missing.length) unk(`missing ${missing.length} of ${runnable.length} transcript Skill calls`);
-  const failMissing = runnable.filter((c) => c.outcome === "error" && !failedSeen.has(`${c.session_id} ${c.tool_use_id}`));
+  const failMissing = runnable.filter((c) => c.outcome === "error" && !failedSeen.has(key(c)));
 
   const counted = new Map();
   for (const r of recs) {
     if ((r.event !== "invoked" && r.event !== "failed") || !r.skill || isProbe(r.session_id)) continue;
-    counted.set(`${r.session_id} ${r.tool_use_id}`, r);
+    counted.set(key(r), r);
   }
   const by = (ev) => {
     const m = new Map();

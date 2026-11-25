@@ -30,6 +30,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,20 +78,55 @@ def command_for(hook):
     return f'"{node}" "{hook}" # {MARKER}'
 
 
+# Ownership is one rule with one owner: a hook object is ours only when its command is
+# exactly what command_for() writes (a quoted node path, a quoted path ending in the
+# installed hook, then the marker). A substring check also matched any unrelated hook
+# whose text happened to contain the marker, and dropped the whole entry around it.
+OWNED_RE = re.compile(r'^"[^"]+" "[^"]*' + re.escape(os.sep + HOOK_REL) + r'" # ' + re.escape(MARKER) + r"$")
+
+
+def owns(h):
+    return isinstance(h, dict) and isinstance(h.get("command"), str) and bool(OWNED_RE.match(h["command"]))
+
+
 def is_marked(entry):
-    for h in (entry or {}).get("hooks", []) or []:
-        if isinstance(h, dict) and MARKER in str(h.get("command", "")):
-            return True
-    return False
+    """True when the entry holds at least one hook object this installer owns."""
+    return any(owns(h) for h in (entry or {}).get("hooks", []) or [])
+
+
+def strip_owned(entries):
+    """Remove only owned hook objects. An entry is dropped only when nothing else is left in it."""
+    kept = []
+    for e in entries or []:
+        if not isinstance(e, dict) or not is_marked(e):
+            kept.append(e)
+            continue
+        rest = [h for h in e.get("hooks", []) or [] if not owns(h)]
+        if rest:
+            kept.append({**e, "hooks": rest})
+    return kept
 
 
 def marked_commands(settings):
+    """Owned entries per event, as whole entries, for an exact comparison with entry_for()."""
     out = {}
     for ev in EVENTS:
         for entry in (settings.get("hooks") or {}).get(ev, []) or []:
-            if is_marked(entry):
-                out.setdefault(ev, []).extend(h.get("command") for h in entry.get("hooks", []))
+            if isinstance(entry, dict) and is_marked(entry):
+                out.setdefault(ev, []).append(entry)
     return out
+
+
+def installed_ok(data, hook):
+    """Every event holds exactly one owned entry, equal to entry_for() as a whole."""
+    have = marked_commands(data)
+    return [ev for ev in EVENTS if have.get(ev) != [entry_for(ev, hook)]]
+
+
+def install_recorded(hook):
+    sha = sha256_file(hook)[:12]
+    installs = [r for r in log_records() if r.get("event") == "installed"]
+    return sha, bool(installs) and installs[-1].get("hook") == sha
 
 
 def entry_for(ev, hook):
@@ -190,11 +226,12 @@ def cmd_apply(hook, before_replace=None):
     except (OSError, ValueError):
         print("cannot read settings.json", file=sys.stderr)
         return 2
-    want = command_for(hook)
-    have = marked_commands(data)
-    if all(have.get(ev) == [want] for ev in EVENTS):
-        print("already installed; nothing to do")
-        return 0
+    missing = installed_ok(data, hook)
+    if not missing:
+        if install_recorded(hook)[1]:
+            print("already installed; nothing to do")
+            return 0
+        return record_install(hook)
     probe_id = f"install-probe-{uuid.uuid4().hex[:12]}"
     if not run_hook(hook, "InstallProbe", probe_id) or not any(
             r.get("event") == "install_probe" and r.get("session_id") == probe_id for r in log_records()):
@@ -203,13 +240,20 @@ def cmd_apply(hook, before_replace=None):
     before = json.loads(json.dumps(data))
     hooks = data.setdefault("hooks", {})
     for ev in EVENTS:
-        kept = [e for e in hooks.get(ev, []) or [] if not is_marked(e)]
-        hooks[ev] = kept + [entry_for(ev, hook)]
+        hooks[ev] = strip_owned(hooks.get(ev)) + [entry_for(ev, hook)]
     if not write_settings(raw, data, before_replace):
         print("aborted: settings.json changed while installing; nothing written", file=sys.stderr)
         return 3
     print_hook_diff(before, data)
+    return record_install(hook)
+
+
+def record_install(hook):
+    """Append the `installed` event and prove it landed; a missing record is a failed install."""
     run_hook(hook, "Installed", f"installed-{uuid.uuid4().hex[:12]}")
+    if not install_recorded(hook)[1]:
+        print("failed: settings written but no installed event was recorded", file=sys.stderr)
+        return 2
     print("installed")
     return 0
 
@@ -225,8 +269,8 @@ def cmd_remove(before_replace=None):
     changed = False
     for ev in list(hooks.keys()):
         entries = hooks.get(ev) or []
-        kept = [e for e in entries if not is_marked(e)]
-        if len(kept) != len(entries):
+        kept = strip_owned(entries)
+        if kept != entries:
             changed = True
             if kept:
                 hooks[ev] = kept
@@ -249,15 +293,12 @@ def cmd_check_static(hook):
     except (OSError, ValueError):
         print("cannot read settings.json", file=sys.stderr)
         return 2
-    have = marked_commands(data)
-    want = command_for(hook)
-    missing = [ev for ev in EVENTS if have.get(ev) != [want]]
+    missing = installed_ok(data, hook)
     if missing:
         print("not installed: " + ", ".join(missing))
         return 1
-    sha = sha256_file(hook)[:12]
-    installs = [r for r in log_records() if r.get("event") == "installed"]
-    if not installs or installs[-1].get("hook") != sha:
+    sha, ok = install_recorded(hook)
+    if not ok:
         print(f"installed entries present, but hook sha {sha} does not match the last install record")
         return 1
     print(f"installed; hook sha {sha}")

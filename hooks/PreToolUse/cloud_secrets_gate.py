@@ -463,6 +463,56 @@ NOT_A_CREDENTIAL_KEY = frozenset({
     "github" "_server_url",
 })
 
+# Names where KEY is the head of a LABEL, not of a credential. Exact names only, like
+# NOT_A_CREDENTIAL_KEY, but weaker: the name is read as an ADJACENT name, so the value
+# still decides (looks_generated) and a generated value parked here is still refused.
+#
+#   filler_key
+#     skills/guardian/scripts/pc-board.py writes f"{repo}:{task}" (synthex-main:TESTS)
+#     into every backlog-filler job on the ops board, to stop the same filler being
+#     queued twice. 18 characters and KEY as the head of the name, so the gate refused
+#     reading a copy of jobs.json, 20/11/2026. Confirmed a label on the Mini by shape
+#     only (3 pieces, longest 7, separators `-` and `:`, no digits), never by value.
+LABEL_KEY = frozenset({"filler" "_key"})
+
+# A DEPENDENCY NAME IS NOT A CREDENTIAL NAME (20/11/2026). JSON_SECRET reads AUTH, KEY,
+# TOKEN ... anywhere in a key, so a package manifest naming google-auth-library or
+# next-auth was a "JSON object holding a secret-shaped key" whenever its spec ran to 16
+# characters (an npm alias, a git ref, an override reference), and grep and cat on
+# RestoreAssist's package.json were refused. Both halves must hold to clear a pair:
+#   the key is spelled as an npm package name (lower case, `-` `.` `~`, optional
+#   @scope/; no `_`, which is how config keys are spelled), and
+#   the value is a dependency spec by grammar: a semver range, npm:<pkg>@<range>,
+#   $<the same key> (an overrides reference), workspace:, file:/link:/portal: with a
+#   path, or github:/gitlab:/bitbucket:<owner>/<repo>[#<ref>].
+# And then the value must still not look generated (a commit id after `#` set aside),
+# so a token written as a prerelease tag, an alias version or a git ref is refused.
+_NPM_PKG = r"(?:@[a-z0-9][a-z0-9.~-]*/)?[a-z0-9][a-z0-9.~-]*"
+NPM_PACKAGE_NAME = re.compile(_NPM_PKG)
+_SEMVER = (r"v?(?:\d{1,9}|[xX*])(?:\.(?:\d{1,9}|[xX*])){0,2}"
+           r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?")
+_COMPARATOR = r"(?:\^|~>?|>=|<=|>|<|=)?[ ]*" + _SEMVER
+_RANGE = (_COMPARATOR + r"(?:[ ]+-[ ]+" + _SEMVER + r"|[ ]*\|\|[ ]*" + _COMPARATOR
+          + r"|[ ]+" + _COMPARATOR + r")*")
+DEPENDENCY_SPEC = re.compile(
+    r"(?:" + _RANGE + r"|\*|latest|next"
+    r"|npm:" + _NPM_PKG + r"@(?:" + _RANGE + r"|latest)"
+    r"|workspace:(?:\*|\^|~|" + _RANGE + r")"
+    r"|(?:file|link|portal):[A-Za-z0-9._~/@-]+"
+    r"|(?:github|gitlab|bitbucket):[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+"
+    r"(?:#(?:semver:" + _RANGE + r"|[A-Za-z0-9._/-]+))?)")
+_COMMIT_REF = re.compile(r"#[0-9a-f]{7,40}$")
+
+
+def is_dependency_spec(key: str, val: str) -> bool:
+    """The key names a package and the value says which version of it to install."""
+    if not NPM_PACKAGE_NAME.fullmatch(key):
+        return False
+    if val.startswith("$"):
+        return val[1:] == key
+    return (bool(DEPENDENCY_SPEC.fullmatch(val))
+            and not looks_generated(_COMMIT_REF.sub("", val)))
+
 # base64 `data:` blocks in a k8s Secret carry the value in encoded form, so no
 # plaintext rule can see them. The MANIFEST shape is the evidence instead.
 K8S_SECRET_DOC = re.compile(
@@ -724,6 +774,8 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
         return True
     if is_timestamp(val) or is_credential_reference(name, val):
         return False
+    if name.lower() in LABEL_KEY:
+        return looks_generated(val)
     return name_is_credential(name, always) or looks_generated(val)
 
 
@@ -861,6 +913,8 @@ def holds_live_credentials(path: Path) -> str | None:
         if is_placeholder(val) or len(set(val)) < 5:
             continue
         if is_bare_public_url(val):
+            continue
+        if is_dependency_spec(key, val):
             continue
         if not plausibly_a_credential(key, val, ALWAYS_JSON):
             continue
@@ -1457,11 +1511,190 @@ def _without_prose(tokens: list[str], real: list[str], name: str) -> list[str]:
     return out
 
 
+# A SED SUBSTITUTION'S TEXT IS DATA (20/11/2026). `sed -i '' 's/old/the supabase
+# authority decides/' notes.md` was refused as `supabase authority`. sed runs a command
+# only through the `e` command or flag (GNU) and writes through `w`, so an ALLOW-LIST
+# of the script shape that cannot do either: one or more `[address]s<d>pattern<d>
+# replacement<d>[gpiIM0-9]` joined by `;`, on one line.
+#
+# WHAT MAY SURROUND IT IS AN ALLOW-LIST TOO (review of ffbd4317, four P0s of one kind).
+# The first form asked "does any segment RUN text?" against a list of shells and
+# interpreters, and every program that list did not name (busybox sh, ash, csh, pwsh,
+# make, awk, `sort --compress-program`) ran sed's output; and it blanked each s///
+# word on its own, so a separate `-e e` executed the pattern space. A list of what can
+# run text is never complete. So the exemption holds only when the WHOLE command is
+# known inert, and _inert_pipeline is the one owner of that decision (the heredoc
+# exemption below asks the same helpers):
+#   * one line, and no word that expands as the shell reads it ($, backtick, parentheses:
+#     `cat $(sh)` reads the pipe as its stdin and runs it);
+#   * every segment passes _output_stays_on_screen, the one owner: a sed whose every
+#     option is on _SED_FLAGS and whose every script is an s/// chain (no -f, no
+#     --expression, no `-e e`, no -i), a filter on _SCREEN_ONLY, or tee with no file;
+#     input redirections only, to a target that expands nothing; so the text is never
+#     run and never written to a file.
+# Anything else, including a launcher or a path as the program, keeps the old judgement.
+_SED = {"sed", "gsed"}
+_SED_ADDR = r"(?:\d+|\$|/(?:[^/\\\n]|\\.)*/)"
+_SED_SUB = re.compile(
+    r"[ \t]*(?:" + _SED_ADDR + r"(?:[ \t]*,[ \t]*" + _SED_ADDR + r")?[ \t]*)?"
+    r"s([^\\\n\sA-Za-z0-9])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1"
+    r"[gpiIM0-9]*[ \t]*")
+# sed options that neither run nor read a script nor write a file: -n, -E, -r, -s, -u,
+# -z in any cluster. -e is read with its script. NOT -i / --in-place, in any spelling:
+# NAMED LIMIT (Codex review of fda2ae98, lead ruling 20/11/2026). `sed -i '' 's/.*/<a
+# credential command>/' later-run.sh` stages a script a later, uninspected call runs,
+# so text sed writes into a file stays judged, and the 12:00 `sed -i` notes.md false
+# alarm that started this change is refused again. Only sed output that stays on the
+# screen (_output_stays_on_screen, the one owner) is data. `w`/`W` were never on the
+# allow-list: _SED_SUB's flags are [gpiIM0-9] and a `w` command is not an s/// chain.
+_SED_FLAGS = re.compile(r"-[nErsuz]+")
+# THE ONE SET of programs either exemption may run beside its text: filters that write
+# only to stdout and run none of it. Not sort (-o FILE, --compress-program) or uniq (its
+# second operand is an output file); tee only with no file (_output_stays_on_screen).
+# An ALLOW-LIST: a program not named here may run or write what it reads.
+_SCREEN_ONLY = frozenset({"cat", "grep", "egrep", "fgrep", "head", "tail", "wc", "cut",
+                          "tr", "nl"})
+_OUTPUT_OPS = frozenset({">", ">>", ">|", "&>", "&>>", "<>", ">&"})
+_REDIRECTS = frozenset({">", ">>", "<", ">&", "<&", ">|", "&>", "&>>", "<>"})
+_EXPANDING = frozenset("$`()")
+
+
+def _is_sed_substitution(tok: str) -> bool:
+    pos = 0
+    while True:
+        m = _SED_SUB.match(tok, pos)
+        if not m:
+            return False
+        pos = m.end()
+        if pos == len(tok):
+            return True
+        if tok[pos] != ";":
+            return False
+        pos += 1
+        if pos == len(tok):
+            return True
+
+
+def _words_without_redirects(args: list[str], extra_ops: frozenset = frozenset()):
+    """The words of a segment with each redirection and its target set aside, or None
+    when any word or target can run something as the shell expands it."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if any(c in _EXPANDING for c in a):
+            return None
+        if a in _REDIRECTS or a in extra_ops:
+            if i + 1 >= len(args) or any(c in _EXPANDING for c in args[i + 1]):
+                return None
+            i += 2
+            continue
+        if a and all(c in "<>&|" for c in a):
+            return None  # an operator not on the list: `<<<`, `>>&`
+        out.append(a)
+        i += 1
+    return out
+
+
+# AN EXEMPTION MATCHES THE LITERAL PROGRAM WORD (Codex review of 2ca9428c, P0, kind K5).
+# _program folded the word through _word, which strips .exe/.cmd/.bat/.ps1 and case, so
+# `cat.cmd <<'EOF'` was read as cat and its body blanked. Normalising is right for the
+# REFUSING rules (they may over-match) and wrong for an exemption (it must under-match).
+# So an exemption compares the word byte for byte with its set: no folding, no suffix,
+# no basename. A path, a wrapper (env, command, sudo...) or an assignment prefix is
+# simply not on any set. The tokeniser removes quotes and backslashes, so _literal_heads
+# also checks each segment's program word as TYPED (`"cat"`, `c\at`).
+# NAMED LIMIT L-path-shadow: a binary literally named `cat` earlier on PATH is trusted
+# as cat, exactly as on main; not introduced here.
+def _program(seg: list[str]) -> str:
+    """The program word exactly as tokenised; membership in a set is the whole test."""
+    return seg[0] if seg else ""
+
+
+def _literal_heads(text: str, segments: list[list[str]]) -> bool:
+    """Every segment's program word was typed with no quote or escape: the raw words
+    (shlex non-POSIX keeps quotes and backslashes) equal the tokenised ones."""
+    try:
+        lexer = shlex.shlex(text, posix=False, punctuation_chars=True)
+        lexer.commenters = ""
+        lexer.whitespace_split = True
+        raw: list[list[str]] = [[]]
+        for tok in lexer:
+            if tok in {"|", "||", "&&", ";", "&", "|&", "\n"}:
+                raw.append([])
+            else:
+                raw[-1].append(tok)
+    except ValueError:
+        return False
+    raw = [s for s in raw if s]
+    return len(raw) == len(segments) and all(r[0] == s[0] for r, s in zip(raw, segments))
+
+
+def _output_stays_on_screen(seg: list[str], extra_ops: frozenset = frozenset()) -> bool:
+    """THE ONE OWNER for both exemptions: this segment runs nothing and cannot write
+    what it reads to a file. No word expands; no output redirect (2>&1 included, an
+    over-block); and the program is on _SCREEN_ONLY, is tee with no file, or is a sed
+    _inert_sed_segment accepts (no -i, no w, every script an s/// chain)."""
+    if any(t in _OUTPUT_OPS for t in seg):
+        return False
+    words = _words_without_redirects(seg[1:], extra_ops)
+    if words is None:
+        return False
+    program = _program(seg)
+    if program in _SCREEN_ONLY:
+        return True
+    if program in _SED:
+        return _inert_sed_segment(seg)
+    return program == "tee" and all(w.startswith("-") and w != "-" for w in words)
+
+
+def _inert_sed_segment(seg: list[str]) -> bool:
+    """sed with only inert options, and every script it will run an s/// chain."""
+    if _program(seg) not in _SED:
+        return False
+    words = _words_without_redirects(seg[1:])
+    if words is None:
+        return False
+    scripts, implicit, options_done, i = 0, False, False, 0
+    while i < len(words):
+        w = words[i]
+        if not options_done and w == "--":
+            options_done = True
+        elif not options_done and w.startswith("-") and w != "-":
+            if w == "-e":
+                if i + 1 >= len(words) or not _is_sed_substitution(words[i + 1]):
+                    return False
+                scripts += 1
+                i += 1
+            elif not _SED_FLAGS.fullmatch(w):
+                return False  # -i, -f, --expression, -l, anything not known inert
+        elif scripts == 0 and not implicit:
+            # GNU sed reads the first operand as the script only when no -e is given;
+            # if an -e follows, this word is a file and the -e script is checked too
+            if not _is_sed_substitution(w):
+                return False
+            implicit = True
+            scripts += 1
+        i += 1
+    return scripts > 0
+
+
+def _inert_pipeline(command: str, segments: list[list[str]]) -> bool:
+    """The whole command is sed substitutions and text filters, and runs nothing.
+    One line only: _segments reads a newline as a space, so `sed ... > f` and
+    `busybox sh f` on the next line would be one segment."""
+    if "\n" in command or "\r" in command:
+        return False
+    return (bool(segments) and _literal_heads(command, segments)
+            and all(_output_stays_on_screen(seg) for seg in segments))
+
+
 def embedded_reason(command: str, segments: list[list[str]]) -> str | None:
     for tokens in segments:
         real = _strip_wrappers(tokens)
         name = _word(real[0]) if real else ""
         text = " ".join(tokens)
+        if _inert_sed_segment(tokens) and _inert_pipeline(command, segments):
+            tokens = tokens[:1] + ["_" if _is_sed_substitution(t) else t for t in tokens[1:]]
         # the splitter spaces `$(` apart, so match it with optional whitespace
         # ...and process substitution `<(`, `>(`, zsh `=(`: each runs a command, so
         # a segment carrying one is judged whole (review round 18)
@@ -1680,14 +1913,100 @@ def bash_reason(command: str) -> str | None:
     return reason
 
 
-# Heredoc bodies are judged exactly like any other command text. Making a cat/tee body
-# inert was tried and reverted: it let a credential command (and write-then-run) through
-# the gate, and every redirect form after the delimiter had to be chased. Known,
-# deliberate over-block: prose that begins a heredoc line with a vendor name ("Docker on
-# the Mini") is refused. Write prose with the Write tool instead.
+# Heredoc bodies were judged exactly like any other command text. Making a cat/tee body
+# inert was tried here and reverted: it let a credential command (and write-then-run)
+# through, and every redirect form after the delimiter had to be chased.
+#
+# A QUOTED-DELIMITER BODY GIVEN TO A DATA CONSUMER IS DATA (20/11/2026). `cat >> notes
+# <<'EOF'` with "the Supabase read-only query_logs tool" in it was refused as
+# `supabase read-only`. With a quoted delimiter the shell expands nothing in the body,
+# and cat or tee only copy it. This gate does not decide that again: it asks the
+# supabase write gate, whose split_heredocs is the one owner of "who consumes this
+# body" (a shell or a pipe into one keeps the body; an interpreter's body comes back
+# separately and is judged here as before; only a KNOWN data consumer's body is
+# blanked). This gate adds only refusals to use it at all: any unquoted delimiter
+# (its body expands $VAR and $( )), a marker line holding a quote, backslash, `#`, `$`
+# or backtick before `<<` (a marker that may sit inside quotes), process substitution
+# anywhere, a heredoc owned by anything but cat or tee, and any segment that is not a
+# text filter (see below). If that module cannot load, nothing is blanked: the old
+# over-block, never a pass.
+_QUOTED_HEREDOC_HINT = re.compile(r"<<-?\s*['\"]")
+_HEREDOC_OWNER: list = []
+_HEREDOC_OPS = frozenset({"<<"})  # `<<<` is a here-string: its next LINE is a command
+_HEREDOC_DATA = frozenset({"cat", "tee"})
+
+
+def _heredoc_owner():
+    """supabase_write_gate.py beside this file, loaded once, by path."""
+    if not _HEREDOC_OWNER:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                            "supabase_write_gate.py")
+        spec = importlib.util.spec_from_file_location("_cloud_gate_heredoc_owner", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _HEREDOC_OWNER.append(mod)
+    return _HEREDOC_OWNER[0]
+
+
+def _data_heredocs_blanked(command: str) -> str:
+    if "<<" not in command or not _QUOTED_HEREDOC_HINT.search(command):
+        return command
+    if re.search(r"[<>=]\(", command):  # zsh =( ) as well (review of ffbd4317)
+        return command
+    try:
+        owner = _heredoc_owner()
+        marks = list(owner.HEREDOC.finditer(command))
+        if not marks:
+            return command
+        for m in marks:
+            if not m.group(1):
+                return command
+            prefix = command[command.rfind("\n", 0, m.start()) + 1:m.start()]
+            if any(c in prefix for c in "'\"\\#$`"):
+                return command
+        shell, foreign = owner.split_heredocs(command)
+        if foreign:
+            return command  # an interpreter owns a body: judge the command as written
+        blanked = list(owner.HEREDOC.finditer(shell))
+        if not blanked or any(m.group(3) for m in blanked):
+            return command  # some body was kept: judge the command as written
+        # each heredoc as its marker line alone, so a terminator is not read as a program
+        lines = owner.HEREDOC.sub(lambda m: m.group(0).split("\n", 1)[0], shell)
+    except Exception:  # noqa: BLE001 -- unknown keeps the body judged
+        return command
+    # WHAT ELSE THE COMMAND DOES IS AN ALLOW-LIST (review of ffbd4317). The first form
+    # kept the body only when some segment was on a list of programs that RUN text, and
+    # `busybox sh f`, `ash f`, `pwsh -File f`, `make` and `awk -f f` after the
+    # terminator each ran the body that had been blanked; split_heredocs also blanks for
+    # mail, patch, git and the rest of its DATA_CONSUMERS. Now every segment on every
+    # line must be a text filter the sed exemption also accepts (_output_stays_on_screen, the
+    # one owner), and the segment that owns a heredoc must be cat or tee. Line by line:
+    # _segments reads a newline as a space. A line that cannot be tokenised is unknown,
+    # and unknown keeps the body.
+    # AND THE BODY MUST NOT PERSIST (Codex review of fda2ae98, P0; lead ruling). `cat >
+    # later-run.sh <<'EOF'` with a credential command in it staged a script that a later
+    # `sh later-run.sh` runs, and this gate never inspects a script it is asked to run.
+    # So the body is data only when nothing in the command can write it to a file:
+    # _output_stays_on_screen, below, is the one owner of that.
+    for line in lines.split("\n"):
+        if not line.strip():
+            continue
+        parsed = _segments(line)
+        if not parsed or not _literal_heads(line, parsed):
+            return command
+        for seg in parsed:
+            if not _output_stays_on_screen(seg, _HEREDOC_OPS):
+                return command
+            if "<<" in seg and _program(seg) not in _HEREDOC_DATA:
+                return command
+    return shell
+
+
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
+    command = _data_heredocs_blanked(command)
     segments = _segments(command)
     tokenised = bool(segments)
     if not segments:

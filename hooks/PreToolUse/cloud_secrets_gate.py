@@ -304,6 +304,18 @@ CONFIG_POSITION = re.compile(
     re.MULTILINE,
 )
 
+# THE ONE SPELLING OF "AUTH". AUTH is a credential word (AUTH_TOKEN, X_AUTH, OAUTH,
+# BASIC_AUTH, authHeader, AUTHORIZATION) but it also begins the ordinary nouns author and
+# authority (GIT_AUTHOR_EMAIL, AUTHORITY_ID), which refused the release gate's own
+# identity block and so every PR receipt (UNI-3575). Every pattern below that reads AUTH
+# is built from this fragment, so a rule about it is changed here and nowhere else.
+# AUTH is not read where it begins AUTHOR, AUTHORS, AUTHORITY or AUTHORITIES standing as
+# a whole word or name segment (the next character is not a letter). AUTHORIZATION,
+# AUTHORISATION, AUTHENTICATION, OAUTH and AUTH_TOKEN go on matching. camelCase
+# (authorEmail) cannot be told from authOr... by a regex, so it is still refused: the
+# safe direction, named here so nobody has to discover it.
+AUTH = r"AUTH(?!OR(?:S|ITY|ITIES)?(?![A-Za-z]))"
+
 # Credential stores are frequently JSON in this estate -- MCP configs, docker
 # config.json, service-account files, k8s Secret manifests. SECRET_ASSIGN and
 # CONFIG_POSITION both require shell/dotenv `KEY=value` shape, so every one of
@@ -313,7 +325,7 @@ CONFIG_POSITION = re.compile(
 JSON_SECRET = re.compile(
     r'"(?P<key>[A-Za-z0-9_.-]*'
     r'(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN'
-    r'|AUTH|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
+    r'|' + AUTH + r'|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
     r'[A-Za-z0-9_.-]*)"\s*:\s*"(?P<val>[^"\\]{16,})"',
     re.IGNORECASE,
 )
@@ -469,7 +481,7 @@ ALLOW_MARKER = "cloud-secrets-gate:allow"
 SECRET_ASSIGN = re.compile(
     r"^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z0-9_]*"
     r"(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|_AUTH|AUTH_|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
+    r"|" + AUTH + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
     r"[A-Za-z0-9_]*)[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
     re.MULTILINE,
 )
@@ -548,19 +560,29 @@ def is_placeholder(val: str) -> bool:
 # connection-string rules never consulted a name and still do not.
 #
 # Left alone on purpose, each still refused and each needing its own change: KEY as the
-# head of a label (identity_key, STATE_KEY), the AUTH inside author and authority, *_url
-# fields whose address is not bare, and a credential word inside an ordinary one (the
-# ACCESS in networkAccess). With the names that really are credentials, those are the
-# 110 of the 210 files above that this change does not clear.
+# head of a label (identity_key, STATE_KEY), *_url fields whose address is not bare, and
+# a credential word inside an ordinary one (the ACCESS in networkAccess). With the names
+# that really are credentials, those are the 110 of the 210 files above that this change
+# does not clear.
+#
+# Cleared by UNI-3575, by the one AUTH fragment defined above JSON_SECRET: AUTHOR,
+# AUTHORS, AUTHORITY and AUTHORITIES as a whole word or name segment (GIT_AUTHOR_NAME,
+# GIT_AUTHOR_EMAIL, author_name, AUTHORITY_ID, $GIT_AUTHOR_NAME). Still refused: every
+# other AUTH (AUTHORIZATION, AUTHORISATION, AUTH_TOKEN, OAUTH, X_AUTH, BASIC_AUTH,
+# authHeader) and, as the safe direction, camelCase authorEmail. Assignments used to
+# read only _AUTH and AUTH_, so AUTHORIZATION=value and OAUTH=value passed, and
+# AUTHORIZATION_AUTHOR was refused only through its _AUTHOR (review of 3fa07874, P1).
+# Now that AUTH itself excludes AUTHOR, assignments read AUTH the way JSON always did:
+# every AUTH except AUTHOR and AUTHORITY is a credential word in every form.
 
 # Every credential word except KEY and SESSION, as the two name rules spell them. Read
 # without regard to case here, which can only keep a name refused.
 ALWAYS_ASSIGN = re.compile(
     r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|_AUTH|AUTH_|WEBHOOK|ACCESS|BEARER|CERT", re.IGNORECASE)
+    r"|" + AUTH + r"|WEBHOOK|ACCESS|BEARER|CERT", re.IGNORECASE)
 ALWAYS_JSON = re.compile(
     r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|AUTH|WEBHOOK|ACCESS|BEARER|CERT|_URL", re.IGNORECASE)
+    r"|" + AUTH + r"|WEBHOOK|ACCESS|BEARER|CERT|_URL", re.IGNORECASE)
 # After KEY, these still leave the name meaning "a key": which environment or rotation
 # it belongs to, or how it is written down.
 STILL_THE_KEY = frozenset(
@@ -578,7 +600,7 @@ POINTER_WORD = frozenset("ENV ENVVAR VAR VARIABLE NAME".split())
 ENV_VAR_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 CREDENTIAL_WORD = re.compile(
     r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|AUTH|SESSION|WEBHOOK|ACCESS|BEARER|CERT")
+    r"|" + AUTH + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT")
 UUID_SHAPE = re.compile(
     r"(?<![A-Za-z0-9])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"
     r"-[0-9A-Fa-f]{12}(?![A-Za-z0-9])")
@@ -1534,7 +1556,7 @@ def _is_sentence_argument(tokens: list[str], i: int) -> bool:
 # live tokens straight through the gate (hooks audit, 30/10/2026). Ordinary use stays
 # open: `export FOO=bar`, `set -euo pipefail`, `env -i HOME=x cmd`, `echo $HOME`.
 _SECRET_VAR_NAME = re.compile(
-    r"(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|AUTH|BEARER"
+    r"(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|" + AUTH + r"|BEARER"
     r"|DSN|SIGNING|COOKIE)|(?:^|_)KEY$", re.IGNORECASE)
 # `$NAME` and `${NAME...}`; `${#NAME}` (length) never matches, `${NAME:+set}` is judged below
 _VAR_REF = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)(\}|[:+\-=?#%/^,@\[]\+?)?")

@@ -288,5 +288,45 @@ def test_red_control_pre_fix_gate_refused_the_json_identity_block():
     assert verdict(old, line) is not None
 
 
+# ---- UNI-3591 pass rule (Phill's ruling, 26/11/2026) ----------------------------------
+# After three review rounds the rule was narrowed: the change must let through nothing that
+# the hook it replaces (68cd7d4e, main when UNI-3591 started) refuses. Pinned, so the
+# comparison keeps its meaning after merge. Letter-only grouped codes are a named limit of
+# the whole hook (UNI-3593); they are in VALUES so the grid shows they are no worse.
+BASE_COMMIT = "68cd7d4e"
+_G_HEADS = ["", "GIT_", "X_", "O", "APP_", "BASIC_", "API_", "SESSION_"]
+_G_WORDS = [AU + w for w in ("", "OR", "ORS", "ORITY", "ORIZATION", "N", "ENTICATION")] + [
+    "TO" + "KEN", "SEC" + "RET", "KEY", "SESSION"]
+_G_TAILS = ["", "_EMAIL", "_NAME", "_ID", "_" + AU + "OR"]
+
+
+def _base_gate():
+    r = subprocess.run(["git", "-C", str(ROOT), "show", "%s:%s" % (BASE_COMMIT, REL)],
+                       capture_output=True)
+    if r.returncode != 0:
+        pytest.skip("base commit %s not in this clone: comparison UNKNOWN" % BASE_COMMIT)
+    p = Path(tempfile.mkdtemp(prefix="gate-author-base-")) / "base_gate.py"
+    p.write_bytes(r.stdout)
+    return load(p, "gate_base")
+
+
+def test_change_clears_nothing_the_base_refuses():
+    base = _base_gate()
+    values = [value(), "Qz7pVn4Lm2" + "Rx8Ta6Yc9D", "example-" + "Qz7pVn4L-Rx8Ta6Yc",
+              "example-" + "QZAP-HRFK-MJDC-WTLV", "QZAP-" + "HRFK-MJDC-WTLV@localhost",
+              "QZAP-" + "HRFK-MJDC-WTLV", "alex@engineeringdivision.com", "nonmutating-only"]
+    wrong, newly_refused = [], 0
+    for h, w, t in itertools.product(_G_HEADS, _G_WORDS, _G_TAILS):
+        for v in values:
+            for text in ("%s=%s\n" % (h + w + t, v), '{"%s": "%s"}\n' % (h + w + t, v)):
+                was, now = verdict(base, text) is not None, verdict(GATE, text) is not None
+                if was and not now:
+                    wrong.append(text.strip()[:70])
+                newly_refused += now and not was
+    assert not wrong, "cleared now, refused by the base: %s" % wrong[:10]
+    # Live control: the change must refuse something the base let through (UNI-3591).
+    assert newly_refused > 0
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

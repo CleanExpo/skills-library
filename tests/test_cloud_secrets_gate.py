@@ -138,6 +138,18 @@ AUTHOR_KEY_TOKEN_ENV = os.path.join(TMP, "author_key_token.env")
 open(AUTHOR_KEY_TOKEN_ENV, "w").write(
     "GIT_AUTHOR_" + "EMAIL=" + "Qz7pVn4Lm2" + "Rx8Ta6Yc9D\n")
 
+# UNI-3591 review (Codex, P1): a placeholder word in front of a segmented token cleared it
+# under every credential name, because is_placeholder asked only about 16-character runs.
+PREFIXED_TOKEN_ENV = os.path.join(TMP, "prefixed_token.env")
+open(PREFIXED_TOKEN_ENV, "w").write(
+    "API_TO" + "KEN=example-" + "Qz7pVn4L-Rx8Ta6Yc\n"
+    "GIT_AUTHOR_" + "EMAIL=my-" + "Qz7pVn4L-Rx8Ta6Yc\n")
+PREFIXED_TOKEN_API_ENV = os.path.join(TMP, "prefixed_api.env")
+open(PREFIXED_TOKEN_API_ENV, "w").write("API_TO" + "KEN=example-" + "Qz7pVn4L-Rx8Ta6Yc\n")
+PREFIXED_TOKEN_JSON = os.path.join(TMP, "prefixed_token.json")
+open(PREFIXED_TOKEN_JSON, "w").write(
+    '{"GIT_AUTHOR_' + 'EMAIL": "abc123-' + 'Qz7pVn4L-Rx8Ta6Yc"}\n')
+
 USERINFO_URL_SRC = _url_fixture(
     "userinfo_url_script.py", "DATABASE" + "_URL",
     "postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app")
@@ -737,6 +749,12 @@ CASES = [
      {"command": f"bash -c 'python3 {AUTHOR_KEY_TOKEN_SRC}'"}),
     (2, "a generic token under the git author key still blocks as an assignment", "Bash",
      {"command": f"cat {AUTHOR_KEY_TOKEN_ENV}"}),
+    (2, "a placeholder word does not clear a segmented token (assignment)", "Bash",
+     {"command": f"cat {PREFIXED_TOKEN_API_ENV}"}),
+    (2, "a placeholder word does not clear a segmented token (both names)", "Read",
+     {"file_path": PREFIXED_TOKEN_ENV}),
+    (2, "a placeholder word does not clear a segmented token under the author key (JSON)",
+     "Read", {"file_path": PREFIXED_TOKEN_JSON}),
     (2, "script with a DSN carrying a password under a _URL key", "Bash",
      {"command": f"python3 {USERINFO_URL_SRC}"}),
     (2, "script with an https URL carrying a query key", "Bash",

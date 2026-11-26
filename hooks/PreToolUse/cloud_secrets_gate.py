@@ -512,9 +512,14 @@ def is_placeholder(val: str) -> bool:
     """A placeholder word clears a value only when nothing random rides along with it.
 
     PLACEHOLDER is a substring search, so `prod_live_abc123_ZkQmWvNxYpLrTsHdJuFg`
-    was cleared by its `abc123` (review of 1d17806).
+    was cleared by its `abc123` (review of 1d17806). A 16-character run was the only
+    random shape asked about, so `example-Qz7pVn4L-Rx8Ta6Yc` (two 8-character mixed
+    pieces) was cleared under every credential name; looks_generated, the one test of a
+    generated value, is asked as well (UNI-3591 review).
     """
     if not PLACEHOLDER.search(val):
+        return False
+    if looks_generated(val):
         return False
     return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
 

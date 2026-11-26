@@ -143,6 +143,65 @@ class OutboxTest(HomeCase):
         self.assertIn("MAC-OLD-1", aside[0])
         self.assertIn("MAC-OLD-2", aside[1])
 
+    # ---- set-aside recovery (UNI-3575 bounded repair, K2 continued)
+
+    def aside_files(self):
+        return sorted(self.ob.outbox_path().parent.glob("board-outbox.corrupt*.json"))
+
+    def test_outbox_set_aside_salvages_valid_cards_and_keeps_original_bytes(self):
+        p = self.ob.outbox_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps([self.card(1), {"id": "MAC-BAD"}, "junk", self.card(2)])
+        p.write_text(raw)
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            held, _ = self.ob.send_ok(self.card(9))
+        self.assertTrue(held)
+        queued = self.ob.pending()
+        self.assertIn("MAC-TEST-1", queued)
+        self.assertIn("MAC-TEST-2", queued)
+        self.assertNotIn("MAC-BAD", queued)
+        self.assertEqual([a.read_text() for a in self.aside_files()], [raw])
+
+    def test_outbox_set_aside_raises_one_todo_card_naming_file_and_counts(self):
+        p = self.ob.outbox_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps([self.card(1), {"id": "MAC-BAD"}, "junk"]))
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.ob.send_ok(self.card(9))
+        alerts = [c for k, c in self.ob.pending().items() if k.startswith("MAC-OUTBOX-SET-ASIDE")]
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["status"], "todo")
+        text = alerts[0]["title"] + " " + alerts[0]["note"]
+        self.assertIn(self.aside_files()[0].name, text)
+        self.assertIn("salvaged 1", text)
+        self.assertIn("lost 2", text)
+
+    def test_outbox_set_aside_salvages_cards_from_truncated_file(self):
+        p = self.ob.outbox_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        whole = json.dumps({"MAC-TEST-1": self.card(1), "MAC-TEST-2": self.card(2)}, indent=1)
+        p.write_text(whole[:whole.index('"MAC-TEST-2"') + 40])  # cut inside the second card
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.ob.send_ok(self.card(9))
+        queued = self.ob.pending()
+        self.assertIn("MAC-TEST-1", queued)
+        self.assertNotIn("MAC-TEST-2", queued)
+        self.assertTrue(any(k.startswith("MAC-OUTBOX-SET-ASIDE") for k in queued))
+
+    def test_outbox_salvaged_cards_and_alert_reach_board_exactly_once(self):
+        p = self.ob.outbox_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps([self.card(1), self.card(1), self.card(2)]))  # duplicate key
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.ob.send_ok(self.card(9))
+        sent = []
+        with mock.patch.object(self.ob, "_push", side_effect=lambda c: (sent.append(c["id"]) or (True, "ok"))):
+            self.assertEqual(self.ob.flush(), 0)
+            self.assertEqual(self.ob.flush(), 0)  # a second replay sends nothing
+        self.assertEqual(sorted(i for i in sent if not i.startswith("MAC-OUTBOX-SET-ASIDE")),
+                         ["MAC-TEST-1", "MAC-TEST-2", "MAC-TEST-9"])
+        self.assertEqual(len([i for i in sent if i.startswith("MAC-OUTBOX-SET-ASIDE")]), 1)
+
     def test_outbox_file_is_private(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
             self.ob.send_ok(self.card())
@@ -315,6 +374,67 @@ class WrapperTest(HomeCase):
         (self.state / "board-outbox.json").rmdir()
         self.run_wrapper()
         self.assertIsNone(self.failed())
+
+
+    # ---- state folder not writable (UNI-3575 bounded repair, K3)
+
+    def marker_shepherd(self):
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n    open(os.environ['HOME'] + '/ran-' + sys.argv[2].replace('/', '_'), 'w').close()\n")
+
+    def ran(self):
+        return sorted(p.name for p in self.home.glob("ran-*"))
+
+    def test_wrapper_unwritable_state_dir_exits_nonzero_with_stderr_and_runs_no_repo(self):
+        self.marker_shepherd()
+        self.state.mkdir(parents=True)
+        self.state.chmod(0o500)
+        self.addCleanup(self.state.chmod, 0o700)
+        r = self.run_wrapper()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("not writable", r.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_wrapper_unwritable_state_parent_exits_nonzero_with_stderr(self):
+        self.marker_shepherd()
+        (self.home / ".local").mkdir()
+        (self.home / ".local").chmod(0o500)  # state dir cannot even be created
+        self.addCleanup((self.home / ".local").chmod, 0o700)
+        r = self.run_wrapper()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("not writable", r.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_wrapper_recovers_once_state_dir_is_writable(self):
+        self.marker_shepherd()
+        self.state.mkdir(parents=True)
+        self.state.chmod(0o500)
+        self.assertNotEqual(self.run_wrapper().returncode, 0)
+        self.state.chmod(0o700)
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.ran(), ["ran-CleanExpo_A", "ran-CleanExpo_B"])
+        self.assertTrue((self.state / "latest.txt").is_file())
+        self.assertEqual(list(self.state.glob(".probe*")), [])
+
+    def test_wrapper_failed_list_unwritable_mid_run_exits_nonzero_and_runs_no_repo(self):
+        self.marker_shepherd()
+        self.state.mkdir(parents=True)
+        (self.state / "FAILED.list").mkdir()  # passes the probe, cannot be truncated as a file
+        r = self.run_wrapper()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("FAILED.list", r.stderr)
+        self.assertEqual(self.ran(), [])
+
+    def test_wrapper_latest_report_unwritable_mid_run_exits_nonzero(self):
+        self.marker_shepherd()
+        self.state.mkdir(parents=True)
+        (self.state / "latest.txt").write_text("old")
+        (self.state / "latest.txt").chmod(0o400)  # the dir passes the probe, this file cannot be replaced
+        r = self.run_wrapper()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("latest.txt", r.stderr)
 
 
 if __name__ == "__main__":

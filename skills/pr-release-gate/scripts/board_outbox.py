@@ -91,9 +91,60 @@ class _Locked:
         self.f.close()
 
 
-def _set_aside(p: Path) -> None:
-    """Keep an unreadable outbox under a name no later one can overwrite."""
-    p.rename(p.with_name(f"{p.stem}.corrupt-{time.time_ns()}-{os.getpid()}.json"))
+def _is_card(c) -> bool:
+    return (isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"]
+            and isinstance(c.get("title"), str) and c.get("status") in ("todo", "done"))
+
+
+def _salvage(raw: bytes) -> tuple[dict, int]:
+    """Every parseable card object in an unusable outbox, keyed by card id (a later copy of
+    an id wins, as in a normal send), and how many cards were lost. The file's bytes are
+    never touched; this only reads them."""
+    text = raw.decode("utf-8", errors="replace")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, list):
+        found = [c for c in data if _is_card(c)]
+        lost = len(data) - len(found)
+    else:
+        # Unparseable (e.g. cut off mid-write) or a wrong-shape root: walk the text and keep
+        # each complete card object. A card holds no nested object, so a hit is whole.
+        dec, found, i = json.JSONDecoder(), [], 0
+        while (i := text.find("{", i)) != -1:
+            try:
+                obj, end = dec.raw_decode(text, i)
+            except ValueError:
+                i += 1
+                continue
+            if _is_card(obj):
+                found.append(obj)
+                i = end
+            else:
+                i += 1
+        lost = max(0, text.count('"id"') - len(found))
+    return {c["id"]: c for c in found}, lost
+
+
+def _set_aside(p: Path) -> dict:
+    """Keep an unreadable outbox under a name no later one can overwrite, and return the
+    queue to continue with: every salvageable card plus one MAC-OUTBOX-SET-ASIDE todo card
+    naming the kept file and how many cards were salvaged or lost. Callers suppress a card
+    once it is held, so without this the cards in the file would never be sent again."""
+    aside = p.with_name(f"{p.stem}.corrupt-{time.time_ns()}-{os.getpid()}.json")
+    raw = p.read_bytes()
+    p.rename(aside)
+    cards, lost = _salvage(raw)
+    note = (f"The board outbox could not be read and was set aside as {aside}. "
+            f"Cards salvaged and re-queued: {len(cards)}; cards lost (not recoverable): {lost}. "
+            f"Original bytes are intact in that file; inspect it and re-raise anything missing.")
+    alert = {"id": f"MAC-OUTBOX-SET-ASIDE-{aside.name.split('corrupt-')[1][:-5]}", "title":
+             f"PR shepherd outbox set aside ({aside.name}): salvaged {len(cards)}, lost {lost}",
+             "status": "todo", "note": note, "result": note}
+    cards[alert["id"]] = alert
+    _write(cards)  # durable before anything else runs; replayed and sent like any queued card
+    return cards
 
 
 def _read() -> dict:
@@ -102,13 +153,11 @@ def _read() -> dict:
         data = json.loads(p.read_text()) if p.is_file() else {}
     except ValueError:
         # A corrupt outbox is kept aside, never silently emptied.
-        _set_aside(p)
-        return {}
+        return _set_aside(p)
     if not isinstance(data, dict):
         # Valid JSON of the wrong shape is corrupt too (review of fec9aaae): reading it as
         # empty let the next write discard its cards.
-        _set_aside(p)
-        return {}
+        return _set_aside(p)
     return data
 
 

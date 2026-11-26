@@ -2648,7 +2648,7 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
             pass
     ctx.step_groups = []
     try:
-        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, record)
+        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, None, record)
     finally:
         left = reap_groups(ctx.step_groups)
         if left:
@@ -2954,7 +2954,9 @@ def duration_key(root: Path, wf_name: str, job_id: str, name: str) -> str:
     return f"{origin or root.name}|{wf_name}|{job_id}|{name}"
 
 
-def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, record) -> None:
+def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
+    """timeout_s: None sizes each step's limit from the job and its measured history
+    (step_limit_s). A number is a fixed per-step limit chosen by the caller (tests)."""
     ctx.job_failed = False
     ctx.python_venv = None
     def record_step(name, status, detail="", secs=0.0):
@@ -3023,7 +3025,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, record) 
                 shared = browser_install_env(ctx, env) if installs_browsers(step, ctx) else {}
                 key = duration_key(root, wf_name, job_id, name)
                 measured = measured_duration(durations_path(), key)
-                limit_s, declared = step_limit_s(job, measured)
+                limit_s, declared = ((int(timeout_s), True) if timeout_s is not None
+                                     else step_limit_s(job, measured))
                 status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
                 if status == "FAIL" and detail == f"timed out after {limit_s}s":
                     detail = timeout_detail(limit_s, declared, measured)

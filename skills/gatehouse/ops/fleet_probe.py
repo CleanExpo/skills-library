@@ -24,6 +24,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_io  # noqa: E402
+
 TIMEOUT = 20
 
 # The ONLY text this script may write or print about a failure. Nothing a key command or curl
@@ -85,10 +88,7 @@ def parse_time(text: str) -> datetime:
 
 
 def atomic_write(path: Path, text: str) -> None:
-    handle, temp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".")
-    with os.fdopen(handle, "w") as out:
-        out.write(text)
-    os.replace(temp, path)
+    atomic_io.write_text(path, text)
 
 
 def stamp(ops_dir: Path, host: str, fleet: dict, now: datetime) -> dict:

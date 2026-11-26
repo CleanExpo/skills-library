@@ -212,13 +212,16 @@ jobs:
                          'export const password = "fixture-not-a-real-secret";\n'},
         )
         script = r'''grep -r "password\s*=\s*['\"]" --include="*.ts" .'''
-        unwrapped = subprocess.run(["bash", "-c", script], cwd=root,
+        # mirror.host_bash(), never a bare "bash": on Windows a bare name can resolve to the
+        # System32 WSL launcher (it does under donectl's system PATH), which is not the bash
+        # the mirror runs steps with. UNI-3470.
+        unwrapped = subprocess.run([mirror.host_bash(), "-c", script], cwd=root,
                                    capture_output=True, text=True)
         self.assertEqual(unwrapped.returncode, 0, unwrapped.stderr)
         wrapped_script = mirror.with_first_party_grep_scope(script, root)
         self.assertNotIn("--exclude-dir=vendor", wrapped_script)
         self.assertIn("--exclude-dir=node_modules", wrapped_script)
-        wrapped = subprocess.run(["bash", "-c", wrapped_script], cwd=root,
+        wrapped = subprocess.run([mirror.host_bash(), "-c", wrapped_script], cwd=root,
                                  capture_output=True, text=True)
         self.assertEqual(wrapped.returncode, 0, wrapped.stderr)
 
@@ -454,6 +457,29 @@ class HostPathAndGitleaksTests(unittest.TestCase):
             out = mirror.adapt_gitleaks_fetch(script)
         self.assertIn("/opt/gitleaks", out)
         self.assertIn("$RUNNER_TEMP/gitleaks", out)
+        self.assertNotIn("curl", out)
+        self.assertIn("git --no-banner", out)
+
+    def test_repo_variables_without_gh_installed_is_unlisted_not_a_crash(self):
+        # A missing gh raised FileNotFoundError out of the whole mirror run, where a failing
+        # gh already returned {} (variables unlisted). Found 19/11/2026 under donectl's
+        # system PATH, which has no GitHub CLI (UNI-3470).
+        with mock.patch.object(mirror.subprocess, "run", side_effect=FileNotFoundError(2, "gh")):
+            self.assertEqual(mirror.repo_variables(Path(".")), {})
+
+    def test_foreign_gitleaks_fetch_accepts_a_windows_native_path(self):
+        # A Windows path holds backslashes ("\U" in C:\Users). Used as an re replacement string it
+        # raised "bad escape \U" and crashed the whole mirror run (19/11/2026, UNI-3467).
+        native = r"C:\Users\Example User\AppData\Local\Microsoft\WinGet\Links\gitleaks.exe"
+        script = (
+            'curl -sSfL -o "$RUNNER_TEMP/tarball" https://example.invalid/gitleaks_1_linux_x64.tar.gz\n'
+            'tar -xzf "$RUNNER_TEMP/tarball" -C "$RUNNER_TEMP" gitleaks\n'
+            '"$RUNNER_TEMP/gitleaks" git --no-banner .\n'
+        )
+        with mock.patch.object(mirror, "_host_is_linux_x64", return_value=False), \
+             mock.patch.object(mirror, "usable_native_gitleaks", return_value=native):
+            out = mirror.adapt_gitleaks_fetch(script)
+        self.assertIn(native, out)
         self.assertNotIn("curl", out)
         self.assertIn("git --no-banner", out)
 

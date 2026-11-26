@@ -25,6 +25,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | names an external service, API, MCP connector or credential · "which credential" / "where does the key live" | `library` |
 | "is X ready to ship" / go-live / what's blocking launch · "ship the backlog" / "get X production ready" | `readiness-architect` · `gauntlet-ship` |
 | "/shipyard" / "run overnight" / "clear the shelf" / "finish these PRs" | `shipyard` |
+| "/repo-captain" / "captain for <repo>" / "run the <repo> PR queue" / any build-to-PR work in a CleanExpo repo (replaces tao, gatehouse, tier-orchestrator for this) | `repo-captain` (per-PR runner: `shipyard`) |
 | "/spm" / "plan this feature" / plan, build, fix or investigate a project task | `spm` |
 | "/wayfinder" / too big for one session, too much fog to spec · "/waterline" / "get this out of my head" | `wayfinder` · `waterline` |
 | "/bench" / "engineering requirements" / "what am I missing" — before a spec becomes code | `engineering-requirements` |
@@ -50,6 +51,7 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "build me a deck / poster / page / prototype" from a short prompt · "AI website" / "GBP to site" | `creative-director` · `ai-website` |
 | before any UI build / "Mobbin" · "/impeccable" de-slop a frontend · "SwiftUI" / "Liquid Glass" · foldable | `mobbin-ui-patterns` · `impeccable` · `swiftui-liquid-glass` · `swiftui-iphone-duo` |
 | "send invoice" / "stripe link" · "onboard {client}" · "SOW" / "draft scope" | `stripe-milestone-invoice` · `client-portal-provision` · `sow-draft` |
+| a draft email / reply / message for Phill to send (before saving or handing it over) | `draft-guard` |
 | "deploy" / "CI/CD" / "LaunchAgent" · "scheduled task" / "cron job" · "production is down" | `curator-deployment` · `curator-scheduled-tasks` · `vercel-prod-debug` |
 | "use the fleet" / "use both machines" / "split the work" · "/crew" · "resume the agent" | `fleet-compute` · `crew` · `persistent-subagents` |
 | handing Phill a command to run | `handover-commands` |

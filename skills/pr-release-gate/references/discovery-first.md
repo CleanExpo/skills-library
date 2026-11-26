@@ -4,6 +4,18 @@ Founder direction, 20/11/2026. Reviews used to run as a serial loop: build, a re
 one to three defects, fix, re-review. On RA-8468 that took 8+ rounds, because each round
 surfaced the next instance of the same defect class. The default is now:
 
+0. **Preflight, before committing or requesting review** (founder, 20/11/2026: "how does it
+   even get to the reviews with these simple mistakes?"). In skills-library:
+
+   ```bash
+   python3 <worktree>/scripts/preflight.py --brief <brief.md>
+   ```
+
+   In seconds it runs the fast static checks estate-checks.yml runs (test-manifest coverage,
+   skill best-practices, refs, fork size, listing), read from that workflow, plus the brief
+   check the lanes use. It prints PASS or each failure with its fix. The sweep below also
+   checks the brief once before starting any lane, and exits 3 without launching one.
+
 1. **Discovery sweep, every lane in parallel.**
 
    ```bash
@@ -29,13 +41,40 @@ surfaced the next instance of the same defect class. The default is now:
    on the old code.
 
 3. **One verdict round**: `independent_review.py` (default `--mode verdict`). It refuses
-   to start without a discovery record for the repository's merge-base. When a sweep
-   genuinely does not apply, `--skip-discovery "<reason>"` runs it anyway and writes
+   to start without a discovery record for the repository's merge-base whose recorded
+   head is the head under review or an ancestor of it (UNI-3515: matched by history, never
+   by branch name, so a sibling change on the same merge-base cannot satisfy it). After a
+   rebase the record still counts when every non-merge commit it swept has a patch-identical
+   commit in the rebased change (same stable patch-id, the test range-diff's `=` rows use;
+   RA-8585). The verdict report then carries `matched_by`, `swept_range`, `swept_commits`
+   and `current_range` as the proof. One commit whose patch changed, a merge in the swept
+   range, or a swept commit that is gone from the repository means sweeping again. When a
+   sweep genuinely does not apply, `--skip-discovery "<reason>"` runs it anyway and writes
    `"discovery": {"skipped": "<reason>"}` into the report. `bot_receipt.py` uses this for
    allowlisted pin-only bot bumps.
 
 A finding the verdict round still turns up is a missed class: fix every instance of that
 class, not only the one quoted.
+
+## Static precheck: lint and type-check before any lane (UNI-3540)
+
+On 23/11/2026 the CARSI GP-759 builder spent three Codex rounds on commits that `issue`
+refused in seconds because `npm run lint` failed. Now both `discovery_sweep.py` (once, on
+the candidate) and `independent_review.py` (both modes) run the repository's lint and
+type-check through `issue`'s own provision + run path before any lane, and exit 3 naming
+the failing command. No test suite runs at this step.
+
+- **Which commands.** `--static-check '<cmd>'` (repeatable): the same strings you will give
+  `issue --test`. Without it, the `type-check` (or `typecheck`) and `lint` scripts the root
+  `package.json` declares, run as `npm run` or `pnpm run` per the declared package manager.
+- **Unite-Group** declares neither at the root, so the review refuses until you pass them,
+  e.g. `--static-check 'corepack pnpm@9.15.0 --dir apps/web run type-check' --static-check
+  'corepack pnpm@9.15.0 --dir apps/web run lint'`.
+- **No package.json** (skills-library): nothing runs, and the report says so.
+- The worktree must be clean and at `--head`; anything else is refused, because lint reads
+  files on disk.
+- `--skip-static-check "<reason>"` runs nothing and writes the reason into the report as
+  `"static_precheck": {"skipped": ...}`; the sweep passes it to each lane with its own result.
 
 ## Discover reports are never release evidence
 

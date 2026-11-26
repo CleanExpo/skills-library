@@ -425,7 +425,8 @@ class HookRoutingTests(unittest.TestCase):
             "/usr/bin/git push origin feature/x",
             "GIT_TRACE=1 git push origin feature/x",
             "gh pr create --draft",
-            "gh pr ready 7",
+            # `gh pr ready 7` left this list on 24/11/2026: no agent readies a PR (R2), so it
+            # is refused before the receipt (test_agent_merge_refused.py).
         ):
             with self.subTest(command=command), \
                     mock.patch.object(gate, "release_targets", return_value=["/tmp"]), \

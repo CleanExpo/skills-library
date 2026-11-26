@@ -15,6 +15,7 @@ a missing function.
 
 Stdlib only.
 """
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -272,14 +273,39 @@ def test_a_suite_never_sees_whitespace_in_its_temp_folder(tmp):
     assert "contains whitespace; suites use" in out, out
 
 
+def whitespace_free_base():
+    """A temp base with no whitespace in its path, chosen by the runner's own rule (one
+    owner for that rule; this test does not keep a second copy of it)."""
+    spec = importlib.util.spec_from_file_location("run_estate_checks", RUNNER)
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    return runner.suite_temp_base()
+
+
 def test_an_ordinary_caller_tmpdir_is_kept_as_the_base(tmp):
+    # The caller folder must itself be free of whitespace, or the runner is right to move
+    # off it. It used to be built under `tmp`, which inherits the machine's TMPDIR: on the
+    # Mac Mini ("/Volumes/Mini Mini 2T Storage/hot/tmp") the runner then fell back to /tmp
+    # and this case failed, though the runner was correct (UNI-3088).
     record = os.path.join(tmp, "seen.txt")
-    caller = os.path.join(tmp, "caller_tmp")
-    code, out, _ = run_fake(tmp, probe(record), caller_tmp=caller)
-    assert code == 0, out
-    (t,) = seen(record)
-    assert os.path.dirname(os.path.realpath(t)) == os.path.realpath(caller), (t, caller)
-    assert "contains whitespace" not in out, out
+    caller = tempfile.mkdtemp(prefix="caller_tmp-", dir=whitespace_free_base())
+    try:
+        assert not any(c.isspace() for c in caller), caller
+        code, out, _ = run_fake(tmp, probe(record), caller_tmp=caller)
+        assert code == 0, out
+        (t,) = seen(record)
+        assert os.path.dirname(os.path.realpath(t)) == os.path.realpath(caller), (t, caller)
+        assert "contains whitespace" not in out, out
+    finally:
+        shutil.rmtree(caller, ignore_errors=True)
+
+
+def test_the_ordinary_case_holds_when_the_test_folder_has_spaces(tmp):
+    """UNI-3088 guard. Plants the space itself, so it fails on a CI runner whose TMPDIR
+    has none, not only on the one machine whose TMPDIR has spaces."""
+    spaced = os.path.join(tmp, "parent with spaces")
+    os.makedirs(spaced)
+    test_an_ordinary_caller_tmpdir_is_kept_as_the_base(spaced)
 
 
 def test_a_passing_suite_gets_a_fresh_folder_that_is_removed(tmp):
@@ -316,6 +342,7 @@ def test_no_whitespace_free_temp_folder_fails_instead_of_falling_back(tmp):
 TESTS = [
     test_a_suite_never_sees_whitespace_in_its_temp_folder,
     test_an_ordinary_caller_tmpdir_is_kept_as_the_base,
+    test_the_ordinary_case_holds_when_the_test_folder_has_spaces,
     test_a_passing_suite_gets_a_fresh_folder_that_is_removed,
     test_a_failing_suite_keeps_its_folder_and_names_it,
     test_no_whitespace_free_temp_folder_fails_instead_of_falling_back,

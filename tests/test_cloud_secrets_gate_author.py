@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Controls for the AUTH word in cloud_secrets_gate.py (UNI-3575).
+
+The gate reads AUTH as a credential word anywhere inside a name, so the release
+gate's own identity block (GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL) was refused and no PR
+receipt could be issued. AUTHOR, AUTHORS, AUTHORITY and AUTHORITIES, as a whole name
+segment, are ordinary nouns. Every other AUTH stays a credential word.
+
+Groups:
+  clears  names the gate must no longer refuse.
+  holds   names the gate must still refuse, with a generated-looking value.
+  red     the same end-to-end check run against the gate as it stood before the
+          change (a pinned commit), which must refuse. Skipped, and reported as
+          skipped, if that commit is not in this clone.
+
+Every secret-shaped value is generated when the suite runs. Names that carry a
+credential word are assembled from pieces so this file reads clean under the gate.
+"""
+import importlib.util, os, secrets, subprocess, sys, tempfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+REL = "hooks/PreToolUse/cloud_secrets_gate.py"
+REAL_RELEASE_GATE = ROOT / "skills/pr-release-gate/scripts/pr_release_gate.py"
+# The commit immediately before the fix. Pinned, not origin/main, so the red control
+# keeps meaning after the fix has merged.
+PRE_FIX_COMMIT = "38cc882a"
+
+_HOME = tempfile.mkdtemp(prefix="gate-author-")
+os.environ["HOME"] = _HOME           # the gate's refusal log is under HOME
+os.environ["USERPROFILE"] = _HOME
+
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+GATE = load(os.environ.get("GATE_PATH") or ROOT / REL, "gate_under_test")
+
+
+def a(*pieces):
+    return "".join(pieces)
+
+
+AU = "AU" + "TH"            # the word, assembled
+
+
+def value():
+    """A generated-looking value: mixed case and digits, 40+ characters."""
+    while True:
+        v = secrets.token_urlsafe(32)
+        if (any(c.isdigit() for c in v) and any(c.islower() for c in v)
+                and any(c.isupper() for c in v) and len(set(v)) >= 12):
+            return v
+
+
+def verdict(mod, text, name="f.txt"):
+    d = Path(tempfile.mkdtemp(prefix="gate-author-f-"))
+    p = d / name
+    p.write_text(text)
+    return mod.holds_live_credentials(p)
+
+
+# ---- clears -------------------------------------------------------------------
+
+def test_json_identity_block_clears():
+    line = ('{"GIT_%sOR_NAME": "pr-release-gate", '
+            '"GIT_%sOR_EMAIL": "pr-release-gate@localhost"}\n') % (AU, AU)
+    assert verdict(GATE, line) is None
+
+
+def test_env_assignment_identity_clears():
+    text = "GIT_%sOR_EMAIL=release-bot-identity@localhost.example\n" % AU
+    assert verdict(GATE, text) is None
+
+
+@pytest.mark.parametrize("name", [
+    "GIT_%sOR_NAME", "GIT_%sOR_EMAIL", "%sOR_NAME", "%sORS", "%sORITY_ID",
+    "%sORITIES", "COMMIT_%sOR", "%sOR", "%sORITY", "git_%sor_name", "%sor_name",
+])
+def test_author_and_authority_names_clear_in_both_forms(name):
+    lower = any(c.islower() for c in name)     # the lower-case spellings: git_author_name
+    name = name % AU
+    if lower:
+        name = name.lower()
+    long_value = "pr-release-gate-identity-" + value()
+    assert verdict(GATE, '{"%s": "%s"}\n' % (name, long_value)) is None
+    assert verdict(GATE, "%s=%s\n" % (name, long_value)) is None
+
+
+def test_author_variable_may_be_echoed():
+    assert GATE._SECRET_VAR_NAME.search("GIT_%sOR_NAME" % AU) is None
+
+
+# ---- holds --------------------------------------------------------------------
+
+CREDENTIAL_NAMES = [
+    "%sORIZATION", "%sORISATION", "%s_TOKEN", "O%s", "O%s_TOKEN", "X_%s", "BASIC_%s",
+    "%s_HEADER", "APP_%s", "%sORIZATION_HEADER", "%sORITY_TOKEN", "%sORS_SECRET",
+    "%sN", "%sZ", "%sENTICATION", "%sN_TOKEN",
+]
+# Review of 3fa07874 (Tier 1, P1): assignments used to read only _AUTH and AUTH_, so
+# AUTHORIZATION_AUTHOR was refused by accident, through its _AUTHOR, and the AUTHOR
+# exemption let it through. Assignments now read AUTH the way JSON always did, so
+# every name above is refused in both forms.
+
+
+@pytest.mark.parametrize("name", CREDENTIAL_NAMES)
+def test_credential_names_still_refused_as_assignment(name):
+    name = name % AU
+    assert verdict(GATE, "%s=%s\n" % (name, value())) is not None
+
+
+@pytest.mark.parametrize("name", CREDENTIAL_NAMES)
+def test_credential_names_still_refused_as_json(name):
+    name = name % AU
+    assert verdict(GATE, '{"%s": "%s"}\n' % (name, value())) is not None
+
+
+def test_authorization_header_with_bearer_value_refused():
+    text = '"%sorization": "Bearer %s"\n' % ("Auth", value())
+    assert verdict(GATE, text) is not None
+
+
+def test_camel_case_auth_header_refused():
+    assert verdict(GATE, '{"auth%s": "%s"}\n' % ("Header", value())) is not None
+
+
+def test_camel_case_author_email_stays_refused_safe_direction():
+    """Documented limit: name_words-free regexes cannot tell authorEmail from authEmail,
+    so the camelCase form is still refused. That is the safe direction."""
+    assert verdict(GATE, '{"%sorEmail": "%s"}\n' % ("auth", value())) is not None
+
+
+@pytest.mark.parametrize("name", ["%sORIZATION_%sOR", "%sN_%sOR", "O%s_%sOR",
+                                  "%sORISATION_%sORITY", "%sENTICATION_%sORS"])
+def test_credential_word_next_to_author_still_refused(name):
+    name = name % (AU, AU)
+    v = value()
+    assert verdict(GATE, "%s=%s\n" % (name, v)) is not None
+    assert verdict(GATE, "export %s=%s\n" % (name, v)) is not None
+    assert verdict(GATE, '{"%s": "%s"}\n' % (name, v)) is not None
+
+
+# The design guard: compare the gate before the change with the gate now, over a grid
+# of names. A name the old gate refused may be cleared only when every AUTH in it is
+# the start of AUTHOR, AUTHORS, AUTHORITY or AUTHORITIES as a whole segment. Any other
+# newly cleared name is a credential the change let through.
+import itertools, re as _re
+_ORDINARY = _re.compile(AU + r"OR(?:S|ITY|ITIES)?(?![A-Za-z])")
+_HEADS = ["", "GIT_", "X_", "O", "APP_", "BASIC_"]
+_WORDS = [AU + w for w in ("", "OR", "ORS", "ORITY", "ORITIES", "ORIZATION",
+                           "ORISATION", "N", "Z", "ENTICATION", "ENTICATOR")]
+_TAILS = ["", "_" + AU + "OR", "_" + AU + "ORITY", "_EMAIL", "_NAME", "_HEADER", "_ID", "_" + AU]
+GRID = sorted({h + w + t for h, w, t in itertools.product(_HEADS, _WORDS, _TAILS)})
+
+
+def _may_clear(name):
+    return AU not in _ORDINARY.sub("", name)
+
+
+def test_grid_only_author_names_are_newly_cleared():
+    old = _pre_fix_gate()
+    v = value()
+    wrong = []
+    for name in GRID:
+        for text in ("%s=%s\n" % (name, v), '{"%s": "%s"}\n' % (name, v)):
+            if verdict(old, text) is not None and verdict(GATE, text) is None and not _may_clear(name):
+                wrong.append(text.strip()[:60])
+    assert not wrong, "credential names newly let through: %s" % wrong[:10]
+
+
+def test_grid_guard_is_live():
+    # The guard must be able to fire: a name the predicate refuses to clear exists in
+    # the grid, and the predicate clears the identity names.
+    assert any(not _may_clear(n) for n in GRID)
+    assert _may_clear("GIT_" + AU + "OR_EMAIL")
+    assert not _may_clear(AU + "ORIZATION_" + AU + "OR")
+
+
+# ---- end to end, on the real release gate ---------------------------------------
+
+def test_real_release_gate_file_clears():
+    assert REAL_RELEASE_GATE.is_file()
+    d = Path(tempfile.mkdtemp(prefix="gate-author-copy-"))
+    copy = d / "pr_release_gate.py"
+    copy.write_bytes(REAL_RELEASE_GATE.read_bytes())
+    assert "GIT_%sOR_NAME" % AU in copy.read_text(), "fixture lost its identity block"
+    assert GATE.holds_live_credentials(copy) is None
+
+
+def _pre_fix_gate():
+    r = subprocess.run(["git", "-C", str(ROOT), "show", "%s:%s" % (PRE_FIX_COMMIT, REL)],
+                       capture_output=True)
+    if r.returncode != 0:
+        pytest.skip("pre-fix commit %s not in this clone: red control UNKNOWN"
+                    % PRE_FIX_COMMIT)
+    d = Path(tempfile.mkdtemp(prefix="gate-author-old-"))
+    p = d / "old_gate.py"
+    p.write_bytes(r.stdout)
+    return load(p, "gate_pre_fix")
+
+
+def test_red_control_pre_fix_gate_refused_the_real_file():
+    old = _pre_fix_gate()
+    d = Path(tempfile.mkdtemp(prefix="gate-author-copy-"))
+    copy = d / "pr_release_gate.py"
+    copy.write_bytes(REAL_RELEASE_GATE.read_bytes())
+    assert old.holds_live_credentials(copy) is not None
+
+
+def test_red_control_pre_fix_gate_refused_the_json_identity_block():
+    old = _pre_fix_gate()
+    line = ('{"GIT_%sOR_NAME": "pr-release-gate", '
+            '"GIT_%sOR_EMAIL": "pr-release-gate@localhost"}\n') % (AU, AU)
+    assert verdict(old, line) is not None
+
+
+if __name__ == "__main__":
+    sys.exit(pytest.main([__file__, "-q"]))

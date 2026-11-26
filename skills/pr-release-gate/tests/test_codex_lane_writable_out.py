@@ -12,7 +12,7 @@ import independent_review as runner  # noqa: E402
 class CodexCmdTests(unittest.TestCase):
     def test_report_dir_is_writable_and_last_message_is_saved(self):
         out = Path(tempfile.mkdtemp()) / "reports" / "report.json"
-        cmd, last = runner._codex_cmd("/bin/codex", out)
+        cmd, last = runner._codex_cmd("/bin/codex", out, protect=Path(tempfile.mkdtemp()))
         self.assertEqual(cmd[:4], ["/bin/codex", "exec", "--sandbox", "workspace-write"])
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(out.parent.resolve()))
         self.assertEqual(cmd[cmd.index("--output-last-message") + 1], str(last))

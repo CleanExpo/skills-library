@@ -15,12 +15,18 @@ a suite can be unrun is if somebody wrote down why.
 
     python3 scripts/run-estate-checks.py              # run the manifest's `run` set
     python3 scripts/run-estate-checks.py --list       # print the plan, run nothing
-    python3 scripts/run-estate-checks.py --self-test  # prove the coverage check can fail
+    python3 scripts/run-estate-checks.py --self-test  # prove the coverage and cap checks can fail
+    python3 scripts/run-estate-checks.py --check-limits  # caps in suite-time-limits.json vs 2x run time
+
+Each suite runs under the shared TIMEOUT unless scripts/suite-time-limits.json gives it a
+measured cap; a cap below twice the recorded run time fails the build (UNI-3535).
 
 Stdlib only.
 """
 from __future__ import annotations
 
+import json
+import math
 import os
 import shutil
 import subprocess
@@ -31,7 +37,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "test-manifest.txt"
+LIMITS = ROOT / "scripts" / "suite-time-limits.json"
+# Fallback cap used only when the limits file cannot be read; that case also fails the
+# build (see load_limits), so this never silently decides a real run.
 TIMEOUT = 900
+LIMIT_FACTOR = 2   # founder rule 8: a long check's cap is about twice its measured run
 TAIL_LINES = 40    # the end of a failing suite's output is always printed
 HEAD_LINES = 200   # at most this many lines from above the tail are printed
 LINE_CHARS = 1000  # no printed line is longer than this
@@ -99,6 +109,63 @@ def check_coverage(found: list[str], decisions: dict[str, str]) -> list[str]:
             problems.append(
                 f"IN MANIFEST BUT NOT ON DISK: {listed}\n"
                 f"    The path moved or was deleted; this entry now guards nothing.")
+    return problems
+
+
+def load_limits(path: Path = LIMITS) -> tuple[int, dict[str, dict], list[str]]:
+    """-> (default_seconds, {suite: {cap_seconds, measured_seconds, source}}, errors).
+
+    The default is TIMEOUT, the one shared cap. A file that exists but cannot be read is
+    an error (never quietly the default); a file that is absent means no suite has its
+    own cap, which main() says out loud. One owner: run_suite and the guard both read
+    this, never a copy.
+    """
+    if not path.exists():
+        return TIMEOUT, {}, []
+    errors: list[str] = []
+    try:
+        suites = json.loads(path.read_text())["suites"]
+        if not isinstance(suites, dict):
+            raise ValueError("suites must be an object")
+    except Exception as e:
+        return TIMEOUT, {}, [f"{path.name}: unreadable ({e})"]
+    for rel, v in suites.items():
+        for key in ("cap_seconds", "measured_seconds"):
+            if not (isinstance(v, dict) and isinstance(v.get(key), (int, float))
+                    and not isinstance(v.get(key), bool) and math.isfinite(v[key])
+                    and v[key] > 0):
+                errors.append(f"{path.name}: {rel}: {key} must be a positive number")
+        if isinstance(v, dict) and not str(v.get("source", "")).strip():
+            errors.append(f"{path.name}: {rel}: source (where it was measured) is empty")
+    return TIMEOUT, suites, errors
+
+
+def cap_for(rel: str, default: int, suites: dict[str, dict]) -> int:
+    entry = suites.get(rel)
+    return int(entry["cap_seconds"]) if entry else default
+
+
+def check_time_limits(default: int, suites: dict[str, dict],
+                      decisions: dict[str, str]) -> list[str]:
+    """The cap a suite really gets (its own, else the default) must be at least
+    LIMIT_FACTOR times its recorded run time, and every entry must name a suite the
+    manifest runs. A cap below that fails the next slow runner on an unrelated PR
+    (UNI-3535: test_ci_mirror_runtime_parity ran 865 s of its 900 s cap)."""
+    problems = []
+    for rel, v in sorted(suites.items()):
+        if decisions.get(rel) != "run":
+            problems.append(f"LIMIT FOR A SUITE THAT IS NOT RUN: {rel}\n"
+                            f"    suite-time-limits.json names it but the manifest does "
+                            f"not `run` it.")
+            continue
+        need = math.ceil(LIMIT_FACTOR * v["measured_seconds"])
+        cap = cap_for(rel, default, suites)
+        if cap < need:
+            problems.append(f"CAP TOO CLOSE TO RUN TIME: {rel}\n"
+                            f"    cap {cap}s < {LIMIT_FACTOR} x measured "
+                            f"{v['measured_seconds']}s = {need}s. Raise its cap_seconds "
+                            f"in scripts/suite-time-limits.json, or speed the suite up and "
+                            f"record the new measurement.")
     return problems
 
 
@@ -189,19 +256,23 @@ def suite_temp_base() -> str:
                        "usable" % (tempfile.gettempdir(), ", ".join(TMP_FALLBACKS)))
 
 
-def run_suite(rel: str, base: str | None = None) -> tuple[bool, float, str]:
+def run_suite(rel: str, base: str | None = None,
+              cap: int | None = None) -> tuple[bool, float, str]:
     start = time.monotonic()
+    if cap is None:
+        default, suites, _ = load_limits()
+        cap = cap_for(rel, default, suites)
     tmp = tempfile.mkdtemp(prefix="estate-suite-", dir=base or suite_temp_base())
     env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp)
     try:
         r = subprocess.run([sys.executable, rel], cwd=str(ROOT), capture_output=True,
-                           text=True, timeout=TIMEOUT, env=env)
+                           text=True, timeout=cap, env=env)
         ok, output = r.returncode == 0, (r.stdout + r.stderr)
     except subprocess.TimeoutExpired as e:
         # Keep what the suite printed before it hung. That is the only clue to where.
         partial = (_text(e.stdout) + _text(e.stderr)).rstrip("\n")
         ok = False
-        output = (partial + "\n" if partial else "") + f"TIMED OUT after {TIMEOUT}s"
+        output = (partial + "\n" if partial else "") + f"TIMED OUT after {cap}s"
     if ok:
         shutil.rmtree(tmp, ignore_errors=True)
     else:
@@ -250,6 +321,61 @@ def self_test() -> int:
     finally:
         os.unlink(tmp)
 
+    # Time limits (UNI-3535). Red cases first: a cap under twice the measured run, the
+    # shared default doing the same to an unlisted-cap suite, and a limit for a suite
+    # that is not run. Then the matching clean case, so the check cannot be a constant.
+    meas = {"s/test_a.py": {"cap_seconds": 900, "measured_seconds": 865, "source": "x"}}
+    run_a = {"s/test_a.py": "run"}
+    limit_cases = [
+        ("a cap below 2x the measured run time is caught",
+         check_time_limits(900, meas, run_a), "CAP TOO CLOSE TO RUN TIME"),
+        ("a limit naming a suite the manifest does not run is caught",
+         check_time_limits(900, {"s/test_a.py": dict(meas["s/test_a.py"], cap_seconds=1800)},
+                           {"s/test_a.py": "skip"}), "NOT RUN"),
+    ]
+    for name, problems, expect in limit_cases:
+        hit = any(expect in p for p in problems)
+        print(f"{'ok  ' if hit else 'FAIL'}  {name}")
+        failed += 0 if hit else 1
+    ok_meas = {"s/test_a.py": dict(meas["s/test_a.py"], cap_seconds=1730)}
+    clean = check_time_limits(900, ok_meas, run_a)
+    print(f"{'ok  ' if not clean else 'FAIL'}  a cap of exactly 2x the measured run passes")
+    failed += 0 if not clean else 1
+    edge = check_time_limits(900, {"s/test_a.py": dict(meas["s/test_a.py"], cap_seconds=1729)},
+                             run_a)
+    print(f"{'ok  ' if edge else 'FAIL'}  a cap one second under 2x is caught")
+    failed += 0 if edge else 1
+
+    with tempfile.TemporaryDirectory() as td:
+        bad = Path(td) / "limits.json"
+        bad.write_text('{"suites": {"s/test_a.py": '
+                       '{"cap_seconds": 1800, "measured_seconds": 0, "source": ""}}}')
+        _, _, errs = load_limits(bad)
+        hit = len(errs) == 2
+        print(f"{'ok  ' if hit else 'FAIL'}  a zero measurement and an empty source are rejected")
+        failed += 0 if hit else 1
+        bad.write_text('{"suites": {"s/test_a.py": {"cap_seconds": Infinity, '
+                       '"measured_seconds": NaN, "source": "x"}}}')
+        _, _, errs = load_limits(bad)
+        hit = len(errs) == 2
+        print(f"{'ok  ' if hit else 'FAIL'}  an infinite cap and a NaN measurement are rejected")
+        failed += 0 if hit else 1
+        bad.write_text("{not json")
+        _, _, errs = load_limits(bad)
+        hit = bool(errs)
+        print(f"{'ok  ' if hit else 'FAIL'}  an unreadable limits file is an error, not the default")
+        failed += 0 if hit else 1
+
+    # The cap the runner enforces is the one it was handed, not a shared constant.
+    with tempfile.TemporaryDirectory() as td:
+        slow = Path(td) / "slow.py"
+        slow.write_text("import time\ntime.sleep(30)\n")
+        ok_run, secs, out = run_suite(str(slow), cap=1)
+        hit = (not ok_run) and "TIMED OUT after 1s" in out and secs < 20
+        print(f"{'ok  ' if hit else 'FAIL'}  a suite is stopped at its own cap")
+        failed += 0 if hit else 1
+        KEPT_TEMP.pop(str(slow), None)
+
     print("\nself-test: " + ("all controls held" if not failed else f"{failed} BROKEN"))
     return 1 if failed else 0
 
@@ -261,6 +387,20 @@ def main(argv: list[str]) -> int:
     found = discover(ROOT)
     decisions, errors = parse_manifest(MANIFEST)
     problems = errors + check_coverage(found, decisions)
+    default_cap, caps, limit_errors = load_limits()
+    problems += limit_errors
+    if not limit_errors:
+        problems += check_time_limits(default_cap, caps, decisions)
+    if "--check-limits" in argv:
+        if problems:
+            print("TIME LIMIT CHECK FAILED:\n")
+            for p in problems:
+                print("  " + p)
+            return 1
+        print(f"time limits ok: default {default_cap}s, {len(caps)} suite(s) with a "
+              f"measured cap" + ("" if LIMITS.exists() else
+                                 f" ({LIMITS.name} is ABSENT: every suite gets the default)"))
+        return 0
 
     to_run = [f for f in found if decisions.get(f) == "run"]
     skipped = [f for f in found if decisions.get(f) == "skip"]
@@ -288,12 +428,14 @@ def main(argv: list[str]) -> int:
     except RuntimeError as e:
         print(f"\nCANNOT RUN: {e}")
         return 1
+    if not LIMITS.exists():
+        print(f"{LIMITS.name} is absent: every suite gets the {default_cap}s default")
     if base != tempfile.gettempdir():
         print(f"TMPDIR {tempfile.gettempdir()!r} contains whitespace; suites use {base}")
 
     failures = []
     for f in to_run:
-        ok, secs, output = run_suite(f, base)
+        ok, secs, output = run_suite(f, base, cap_for(f, default_cap, caps))
         print(f"{'PASS' if ok else 'FAIL'}  {f}  ({secs:.1f}s)")
         if not ok:
             failures.append(f)

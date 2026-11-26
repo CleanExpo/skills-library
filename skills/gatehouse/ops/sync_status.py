@@ -20,6 +20,9 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import atomic_io  # noqa: E402
+
 LANE = "fleet-sync"
 ROLE = "skills library sync on this machine"
 FUTURE_SLACK_S = 300
@@ -32,7 +35,7 @@ def _row(status: str, last_seen, detail: str) -> dict:
 def sync_row(status_path, now: datetime, max_silent_hours: float = 6) -> dict:
     """LIVE only when the last run succeeded and is younger than max_silent_hours. Otherwise FAILED."""
     try:
-        data = json.loads(Path(status_path).read_text(encoding="utf-8"))
+        data = json.loads(atomic_io.read_text(status_path))
     except FileNotFoundError:
         return _row("FAILED", None, f"no status file at {status_path}")
     except (OSError, ValueError) as exc:
@@ -65,21 +68,7 @@ def record(path, result: str, detail: str = "", now: datetime | None = None) -> 
     path = Path(path)
     stamp = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
     body = json.dumps({"last_sync_at": stamp, "result": result, "detail": detail[:200]}, indent=2)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                         prefix=path.name + ".", delete=False) as out:
-            tmp = Path(out.name)
-            out.write(body + "\n")
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            if tmp is not None:
-                tmp.unlink()
-        except OSError:
-            pass
-        raise
+    atomic_io.write_text(path, body + "\n")
 
 
 def main(argv=None) -> int:

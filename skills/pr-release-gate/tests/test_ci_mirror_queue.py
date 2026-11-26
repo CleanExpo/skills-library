@@ -10,6 +10,8 @@ whichever woken waiter wins the race.
 Every test here uses a throwaway HOME. The real lock under ~/.local/state is shared with
 other sessions' live runs and must never be touched by a test.
 """
+from __future__ import annotations
+
 import io
 import json
 import os
@@ -20,6 +22,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -36,7 +39,8 @@ name, go, log, release, hold = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5
 open(go + ".ready", "w").close()
 while not os.path.exists(go):
     time.sleep(0.002)
-lock = m.acquire_mirror_lock("/repos/" + name)
+repo = sys.argv[7] if len(sys.argv) > 7 else "/repos/" + name
+lock = m.acquire_mirror_lock(repo)
 with open(log, "a") as f:
     f.write(name + "\n")
 end = time.time() + hold
@@ -56,6 +60,9 @@ def _env(home: Path, **extra) -> dict:
                CI_MIRROR_QUEUE_REFRESH_S="0.2")
     env.pop("CI_MIRROR_NESTED", None)
     env.pop("CI_MIRROR_WARN_MIN", None)
+    # One slot unless a test asks for more: the fairness tests below were written for the
+    # single machine-wide lock and still prove the queue's order with exactly that.
+    env["CI_MIRROR_SLOTS"] = "1"
     env.update(extra)
     return env
 
@@ -130,11 +137,11 @@ class _Participants:
         self.procs: dict[str, subprocess.Popen] = {}
         test.addCleanup(self.stop)
 
-    def spawn(self, name: str, hold: float = 0.0) -> subprocess.Popen:
+    def spawn(self, name: str, hold: float = 0.0, repo: str | None = None) -> subprocess.Popen:
         err = open(self.dir / f"{name}.err", "w")
         p = subprocess.Popen(
             [sys.executable, "-c", PARTICIPANT, str(SCRIPTS), name, str(self.dir / f"{name}.go"),
-             str(self.log), str(self.dir / f"{name}.release"), str(hold)],
+             str(self.log), str(self.dir / f"{name}.release"), str(hold)] + ([repo] if repo else []),
             env=self.env, stdout=err, stderr=err)
         err.close()
         self.procs[name] = p
@@ -380,6 +387,109 @@ class SerialisationTests(unittest.TestCase):
         self.assertEqual(set(spans), {"alpha", "beta"}, log.read_text())
         a, b = sorted(spans.values(), key=lambda s: s["start"])
         self.assertLessEqual(a["end"], b["start"], f"the two runs overlapped: {spans}")
+
+
+class ParallelSlotsTests(unittest.TestCase):
+    """Several mirrors at once (20/11/2026). One machine-wide lock meant every release gate
+    on the Mini waited for every other: PRs sat for hours behind one another's mirrors while
+    the machine had cores to spare. The lock is now CI_MIRROR_SLOTS lock files; the queue
+    still decides who goes next, and one worktree still never runs two mirrors at once."""
+
+    def _real_runs(self, slots: str):
+        home = _home(self)
+        work = home / "work"
+        work.mkdir()
+        rec, log = work / "rec.py", work / "steps.log"
+        rec.write_text(RECORD)
+        repos = [_fixture_repo(work, n, rec, log) for n in ("alpha", "beta")]
+        procs = [subprocess.Popen([sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", str(r),
+                                   "--json", str(work / f"{r.name}.json")],
+                                  env=_env(home, CI_MIRROR_SLOTS=slots), stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True) for r in repos]
+        outs = [p.communicate(timeout=300)[0] for p in procs]
+        for r, p, out in zip(repos, procs, outs):
+            self.assertEqual(p.returncode, 0, f"{r.name}:\n{out[-1500:]}")
+            self.assertEqual(json.loads((work / f"{r.name}.json").read_text())["verdict"], "PASS")
+        spans = {}
+        for line in log.read_text().splitlines():
+            kind, name, t = line.split()
+            spans.setdefault(name, {})[kind] = float(t)
+        return sorted(spans.values(), key=lambda s: s["start"])
+
+    def test_two_real_runs_overlap_with_two_slots(self):
+        a, b = self._real_runs("2")
+        self.assertLess(b["start"], a["end"], "with two slots the second run still waited")
+
+    def test_a_third_run_waits_while_both_slots_are_held(self):
+        home = _home(self)
+        ps = _Participants(self, home, CI_MIRROR_SLOTS="2")
+        a, b = ps.spawn("a", hold=60), ps.spawn("b", hold=60)
+        ps.go("a")
+        ps.go("b")
+        _wait_for(lambda: sorted(ps.order()) == ["a", "b"], 30, "both slots to be taken")
+        ps.spawn("c", hold=0)
+        ps.go("c")
+        _wait_for(lambda: "2 of 2 slots in use" in ps.err("c"), 15,
+                  "c to report both slots busy: " + ps.err("c")[-400:])
+        line = [ln for ln in ps.err("c").splitlines() if "2 of 2 slots in use" in ln][-1]
+        self.assertIn(f"pid {a.pid}", line)
+        self.assertIn(f"pid {b.pid}", line)
+        time.sleep(0.3)
+        self.assertEqual(sorted(ps.order()), ["a", "b"], "c ran while both slots were held")
+        ps.release("a")
+        _wait_for(lambda: len(ps.order()) == 3, 15, "c to take the freed slot")
+        self.assertIsNone(b.poll(), "b still holds its slot")
+
+    def test_the_same_worktree_never_runs_two_mirrors(self):
+        # A mirror cleans up the gitignored files it created; a second mirror in the same
+        # worktree would have its build output removed under it.
+        home = _home(self)
+        ps = _Participants(self, home, CI_MIRROR_SLOTS="3")
+        ps.spawn("first", hold=60, repo="/repos/shared")
+        ps.go("first")
+        _wait_for(lambda: ps.order() == ["first"], 30, "first to take a slot")
+        ps.spawn("second", hold=0, repo="/repos/shared")
+        ps.go("second")
+        _wait_for(lambda: "same worktree" in ps.err("second"), 15,
+                  "second to say it waits for its own worktree: " + ps.err("second")[-400:])
+        time.sleep(0.3)
+        self.assertEqual(ps.order(), ["first"], "two mirrors ran in one worktree")
+        ps.release("first")
+        ps.procs["first"].wait(timeout=15)  # reaped, as the gate reaps its mirror
+        _wait_for(lambda: ps.order() == ["first", "second"], 15, "second to run after first")
+
+    def test_an_older_mirror_on_the_bare_lock_holds_one_slot_only(self):
+        home = _home(self)
+        legacy = open(_state(home) / ".mirror.lock", "w")
+        self.addCleanup(legacy.close)
+        m._lock(legacy)  # what a copy of ci_mirror.py without slots takes
+        ps = _Participants(self, home, CI_MIRROR_SLOTS="2")
+        ps.spawn("new", hold=60)
+        ps.go("new")
+        _wait_for(lambda: ps.order() == ["new"], 15, "a run to take the second slot")
+        ps.spawn("third", hold=0)
+        ps.go("third")
+        _wait_for(lambda: _waiting(ps, "third"), 15, "third to queue")
+        time.sleep(0.3)
+        self.assertEqual(ps.order(), ["new"], "a run went past an older mirror's lock")
+        legacy.close()
+        _wait_for(lambda: ps.order() == ["new", "third"], 15, "third to take slot 0")
+
+    def test_slot_count_default_and_bad_values(self):
+        default = max(1, min(3, (os.cpu_count() or 1) // 3))
+        cases = {None: default, "2": 2, "1": 1, "0": default, "abc": default, "99": default}
+        for raw, want in cases.items():
+            with self.subTest(raw=raw):
+                old = os.environ.pop("CI_MIRROR_SLOTS", None)
+                try:
+                    if raw is not None:
+                        os.environ["CI_MIRROR_SLOTS"] = raw
+                    with unittest.mock.patch("sys.stderr", io.StringIO()):
+                        self.assertEqual(m._slot_count(), want)
+                finally:
+                    os.environ.pop("CI_MIRROR_SLOTS", None)
+                    if old is not None:
+                        os.environ["CI_MIRROR_SLOTS"] = old
 
 
 class GateStreamsTheWaitTests(unittest.TestCase):

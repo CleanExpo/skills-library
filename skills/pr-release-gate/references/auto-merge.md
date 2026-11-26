@@ -1,0 +1,150 @@
+# Tier 2 auto-merge (R2)
+
+## Contents
+- [The rule](#the-rule)
+- [One owner per rule](#one-owner-per-rule)
+- [Trust boundary](#trust-boundary)
+- [Named limits](#named-limits)
+- [Merge queue and nexus/release-receipt (the decision)](#merge-queue-and-nexusrelease-receipt-the-decision)
+- [Settings Phill switches on](#settings-phill-switches-on)
+
+Founder ruling 24/11/2026, "Yes, low-risk only". Design: `ops/pr-throughput-design-20261124.md`, R2.
+Ticket: UNI-3547.
+
+## The rule
+
+- **Tier 2** (docs, tests, internal tooling and gate scripts, page copy, look and layout,
+  dependency bumps) merges itself through GitHub auto-merge, or the merge queue when one is
+  on, once the PR is not a draft and every required check and `nexus/release-receipt` are
+  green on its exact head.
+- **Tier 1** (auth, sessions, roles and permissions, tenancy and RLS, billing and payments,
+  database migrations, customer or personal data, secrets, AI in insurance claims) always
+  waits for Phill. The workflow posts one comment, "Tier 1: waits for Phill", and nothing else.
+- **CARSI** waits for Phill whatever the tier.
+- **No agent** runs `gh pr merge` or `gh pr ready`. The release-gate hook refuses both
+  (`AGENT_FORBIDDEN_ACTIONS` in `pr_release_gate.py`); `gh pr ready --undo` stays allowed.
+  The workflow, on `GITHUB_TOKEN`, is the only thing that enables auto-merge. Marking a draft
+  ready is Phill's.
+
+## One owner per rule
+
+| Rule | Owner |
+| --- | --- |
+| Tier 1 or Tier 2 | `scripts/tier_classify.py` plus the repo's `.github/tier1-paths.txt` |
+| Ready to merge (draft, exact head, checks, receipt, threads, merge state) | `scripts/pr_merge_ready.py` `evaluate` |
+| A real receipt (shape, Codex, publisher) | `pr_merge_ready.codex_blockers`, `receipt_autopublish.RECEIPT_DESCRIPTION` |
+| Act on the decision, and the merge-queue receipt carry | `scripts/auto_merge.py` (`decide_pr`, `decide_queue`) |
+| Who may publish a receipt | the repo's `.github/receipt-publishers.txt` |
+
+Unknown or unreadable input is Tier 1: an empty or partial file list, no `tier1-paths.txt`
+on the base branch, an absolute path, `..`, a control character. A wrong Tier 1 costs a wait
+for Phill; a wrong Tier 2 merges without him.
+
+## Trust boundary
+
+The workflow triggers on `status`, `pull_request_target` and `merge_group`. Each runs the
+workflow file from the default branch, never from the PR head. It checks out skills-library's
+scripts at `main` and reads `tier1-paths.txt` and `receipt-publishers.txt` from the PR's BASE
+branch through the API. No PR-head code runs. A PR cannot loosen what judges it and merge
+itself: every module the decision loads (`auto_merge.py` and the closure of its local imports,
+today `tier_classify.py`, `pr_merge_ready.py`, `receipt_autopublish.py`) is Tier 1, computed by
+`tier_classify.machinery_paths` from the imports, never kept by hand (a hand list missed two
+judges on review round 1). Names are reserved, not only files: any file or folder in the
+scripts directory named like ANY module the decision imports (`glob`, `datetime`, a
+`pr_merge_ready/` package, any case or suffix) is Tier 1 (`reserved_names`), and
+`auto_merge.py` appends its folder to `sys.path` so it can never shadow the standard library.
+A PR whose base is not the default branch is refused, because both trust lists are read from
+the base. `.github/`, `pr_release_gate.py`, the hooks and `settings.json` are listed in
+`tier1-paths.txt`.
+
+## Named limits
+
+- The hook refuses `gh pr merge` and `gh pr ready`. It does not try to recognise the same
+  actions sent another way (`gh api` with a GraphQL mutation or the REST merge endpoint,
+  `curl` with a token). A text search for those cannot be complete (a query read from a
+  file, a variable in the path) and would refuse harmless commands that mention the words.
+  What still binds such a merge: branch protection requires `checks` and the exact-head
+  receipt, admins included.
+- `gh pr create` without `--draft` is still allowed with a receipt. A ready Tier 2 PR opened
+  that way would merge without Phill's Ready click. The release skill says to open drafts;
+  enforcing `--draft` in the hook is a follow-up on UNI-3547.
+
+Auto-merge is enabled with `expectedHeadOid`, bound to the head that was judged. Every new
+push re-runs the decision (`pull_request_target: synchronize`), and a head that is no longer
+Tier 2 and green has auto-merge turned off. The receipt is per SHA, so a new head has no
+receipt until the gate publishes one.
+
+Merges done by `GITHUB_TOKEN` do not start new workflow runs (GitHub docs, "Triggering a
+workflow from a workflow"). A `push` workflow on `main` does not run for an auto-merged
+commit. Nothing in skills-library depends on one.
+
+## Merge queue and nexus/release-receipt (the decision)
+
+With a merge queue on, GitHub builds a commit on `gh-readonly-queue/main/pr-<n>-<sha>` and
+waits for the required checks to report on it. The required checks cannot be set apart for
+the queue ("Merge queue and pull requests checks are coupled", GitHub docs), so leaving the
+receipt out of the queue's required set would mean dropping it from the PR's required set
+too. That would let an unreceipted head merge. So the receipt is carried instead:
+
+- `estate-checks.yml` (the `checks` context) runs on `merge_group`.
+- `tier2-auto-merge.yml` runs `auto_merge.py queue` on `merge_group`. It posts
+  `nexus/release-receipt` success on the queue commit only when all of these hold:
+  the ref names exactly one PR and its 40-character head; that is still the PR's head; that
+  head holds a Codex receipt from a listed publisher; the queue commit's parent is the base or
+  an already-carried queue commit; and the queue commit's tree equals
+  `git merge-tree --write-tree <parent> <PR head>`.
+- Anything else posts nothing, so the entry fails its required check and leaves the queue.
+  It never lets an unreviewed head merge: the only new content in a carried commit is the
+  receipted head.
+- The carry status is posted by `github-actions[bot]` with the description
+  `QUEUE carry pr=<n> head=<12 hex>`. That account is not in `receipt-publishers.txt`, and
+  the description is not the gate's `PASS reviewer=...` shape, so a carry can never stand in
+  for a PR-head receipt.
+- Set the queue's maximum group size to 1 for the pilot. A group of several PRs is refused by
+  the carry (its ref names one PR) and would stall.
+
+## Settings Phill switches on
+
+Click paths are for github.com. Agents do not change repository settings.
+
+### CleanExpo/skills-library (pilot, first)
+
+1. **Allow auto-merge.** Settings > General > Pull Requests > tick "Allow auto-merge".
+2. **Actions may write.** Settings > Actions > General > Workflow permissions: "Read and write
+   permissions" is not needed (the workflow asks for its own), but tick
+   "Allow GitHub Actions to create and approve pull requests" only if a review requirement
+   is ever added. Leave it off today.
+3. **Required checks** (already on): Settings > Branches > `main` rule > "Require status checks
+   to pass": `checks` and `nexus/release-receipt`. Keep "Do not allow bypassing" (admins
+   included) on.
+4. **Merge queue (optional, after a week of auto-merge).** Settings > Branches > `main` rule >
+   tick "Require merge queue": merge method Squash, "Maximum pull requests to build" 1,
+   "Minimum pull requests to merge" 1, "Only merge non-failing pull requests" on, status
+   check timeout 60 minutes. Without the queue, auto-merge alone is enough; turn on
+   "Require branches to be up to date before merging" in the same rule so the receipt binds
+   to the commit that lands.
+5. **Reusable workflow access** (for the callers below): Settings > Actions > General >
+   Access > "Accessible from repositories in the CleanExpo organization".
+
+### CleanExpo/RestoreAssist (after the pilot)
+
+1. Commit `.github/tier1-paths.txt` (the RestoreAssist Tier 1 areas: `prisma/`, `app/api/auth/`,
+   `lib/auth/`, `app/api/stripe/`, `lib/billing/`, claims AI) and
+   `.github/receipt-publishers.txt`, by a reviewed PR.
+2. Add a caller workflow like `tier2-auto-merge.yml` that `uses:
+   CleanExpo/skills-library/.github/workflows/tier2-auto-merge-reusable.yml@main` with a
+   `scripts-token` secret that can read skills-library.
+3. Make every required CI workflow trigger on `merge_group`.
+4. Settings > General > Pull Requests > "Allow auto-merge".
+5. Settings > Branches > `main` > required checks: the current required set plus
+   `nexus/release-receipt`; merge queue as in step 4 above.
+
+### CleanExpo/Unite-Group (after RestoreAssist)
+
+Same five steps as RestoreAssist, with Unite-Group's Tier 1 paths (Supabase migrations and
+policies, auth, Stripe and billing routes, portal data). `UG-AUTONOMY-001` is unchanged by
+this: that lane's conditions still apply to anything it merges.
+
+### CARSI
+
+Nothing. Excluded by name in `auto_merge.py` and in the reusable workflow's `if:`.

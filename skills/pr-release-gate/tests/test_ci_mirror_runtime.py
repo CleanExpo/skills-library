@@ -4,6 +4,7 @@ The replay SKIPs setup steps, so a bare pinned interpreter has none of the job's
 packages. Pi-Dev-Ops pins 3.12 in ci.yml and 3.11 in smoke_test.yml.
 """
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -120,7 +121,8 @@ class DiskFloorTests(unittest.TestCase):
                 out = Path(raw) / "report.json"
                 # real HOME: no stale sweep of this machine's temp dirs inside a 60 s test
                 env = {**os.environ, "PR_RELEASE_GATE_MIN_FREE_GB": "1e12",
-                       "CI_MIRROR_STALE_HOURS": "0"}
+                       "CI_MIRROR_STALE_HOURS": "0",
+                       "CI_MIRROR_SLOTS": "1"}  # one slot: the held lock is the whole machine's
                 env.pop("CI_MIRROR_NESTED", None)
                 proc = subprocess.run(
                     [sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", raw,
@@ -485,7 +487,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         try:
             with mock.patch.object(subprocess, "Popen", launch_then_signal):
                 with self.assertRaises(KeyboardInterrupt):
-                    self._run(f'echo $$ > {pidfile}\nsleep 30\n')
+                    self._run(f'echo $$ > {shlex.quote(str(pidfile))}\nsleep 30\n')
         finally:
             if old:
                 mirror.restore_signal_handlers(old)
@@ -519,7 +521,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         res, _, _ = self._run(self.GOOD, steps=[
             self.INSTALL,
             {"name": "e2e",
-             "run": f'printf "%s" "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome" > {launched}\n'
+             "run": f'printf "%s" "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome" > {shlex.quote(str(launched))}\n'
                     f'test -f "$PLAYWRIGHT_BROWSERS_PATH/chromium-1243/chrome"'},
         ])
         self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "PASS"),
@@ -550,7 +552,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # review of b8c1cf40, P1: a fresh checkout gets node_modules from the job's npm ci
         res, cache, _ = self._run(self.GOOD, install_cli=False, steps=[
             {"name": "npm ci (stand-in)",
-             "run": f"mkdir -p node_modules/.bin && cp {self.stub} node_modules/.bin/playwright"},
+             "run": f"mkdir -p node_modules/.bin && cp {shlex.quote(str(self.stub))} node_modules/.bin/playwright"},
             self.INSTALL, self.E2E])
         self.assertEqual([s for _, s in self._statuses(res)], ["PASS", "PASS", "PASS"], res)
 
@@ -613,7 +615,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         with mock.patch.object(subprocess, "Popen", launch), \
                 mock.patch.object(real_popen, "communicate", interrupt):
             with self.assertRaises(KeyboardInterrupt):
-                self._run(f'echo $$ > {pidfile}\nsleep 30\n')
+                self._run(f'echo $$ > {shlex.quote(str(pidfile))}\nsleep 30\n')
         self.assertFalse(self._survived(int(pidfile.read_text())),
                          "install process still running after the interrupt")
 
@@ -638,7 +640,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # line must stand alone. Either way a failing tail can never come out as a PASS.
         tail = Path(tempfile.mkdtemp()) / "tail-ran"
         for run in ("npx playwright install chromium && exit 1",
-                    f"npx playwright install chromium && echo ok > {tail}"):
+                    f"npx playwright install chromium && echo ok > {shlex.quote(str(tail))}"):
             res, cache, _ = self._run(self.GOOD, steps=[{"name": "pw", "run": run}, self.E2E])
             self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
             self.assertIn("plain setup commands", res[0]["detail"])
@@ -652,7 +654,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         outside = Path(tempfile.mkdtemp())
         marker = outside / "ran"
         target = outside / "playwright"
-        target.write_text(f"#!/bin/sh\ntouch {marker}\n" + self.GOOD)
+        target.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\n" + self.GOOD)
         target.chmod(0o755)
         root = _git_repo(tempfile.mkdtemp())
         link = root / "dashboard" / "node_modules" / ".bin" / "playwright"
@@ -662,7 +664,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         self.assertTrue(marker.exists())
         self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "PASS"),
                                                ("e2e", "PASS")], res)
-        target.write_text(f"#!/bin/sh\ntouch {marker}\nexit 3\n")
+        target.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(marker))}\nexit 3\n")
         res, _, _ = self._run(None, root=root)
         self.assertEqual(self._statuses(res), [("Install Playwright Chromium", "FAIL"),
                                                ("e2e", "SKIP-filter")], res)
@@ -672,7 +674,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # redirection before the CLI starts; the mirror passed it as setup
         absent = Path(tempfile.mkdtemp()) / "absent" / "marker"
         res, cache, _ = self._run(self.GOOD, steps=[
-            {"name": "pw", "run": f"npx playwright install chromium > {absent}"}, self.E2E])
+            {"name": "pw", "run": f"npx playwright install chromium > {shlex.quote(str(absent))}"}, self.E2E])
         self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
         self.assertFalse((cache.parent / "args").exists())  # the CLI never started
 
@@ -708,7 +710,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         self.assertEqual(self._statuses(res), [("deps", "FAIL"), ("e2e", "SKIP-filter")], res)
         absent = Path(tempfile.mkdtemp()) / "absent" / "x"
         res, _, _ = self._run(self.GOOD, steps=[
-            {"name": "say", "run": f"echo hi > {absent}"}, {"name": "e2e", "run": "true"}])
+            {"name": "say", "run": f"echo hi > {shlex.quote(str(absent))}"}, {"name": "e2e", "run": "true"}])
         self.assertEqual(self._statuses(res), [("say", "FAIL"), ("e2e", "SKIP-filter")], res)
 
     def test_rv_a_plain_setup_step_is_still_skipped(self):
@@ -761,7 +763,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_rr_a_hyphenated_npm_command_is_not_setup(self):
         # re-review of 728c302e, P1: `npm install-test` runs the tests after installing
         log = Path(tempfile.mkdtemp()) / "npm.log"
-        self._stub("npm", f'echo "$@" >> {log}\nexit 1\n')
+        self._stub("npm", f'echo "$@" >> {shlex.quote(str(log))}\nexit 1\n')
         res, _, _ = self._run(self.GOOD, steps=[{"name": "it", "run": "npm install-test"},
                                                {"name": "e2e", "run": "true"}])
         self.assertEqual(self._statuses(res), [("it", "FAIL"), ("e2e", "SKIP-filter")], res)
@@ -778,7 +780,8 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # re-review of 728c302e, P3: these guards survived mutation
         # each case holds only the construct under test, and must be refused, not skipped
         d = Path(tempfile.mkdtemp())
-        for run in (f"echo $(touch {d}/a)", f"echo `touch {d}/b`", 'echo "a\necho b"'):
+        qa, qb = shlex.quote(f"{d}/a"), shlex.quote(f"{d}/b")
+        for run in (f"echo $(touch {qa})", f"echo `touch {qb}`", 'echo "a\necho b"'):
             res, _, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run}])
             self.assertEqual(self._statuses(res), [("s", "FAIL")], (run, res))
             self.assertIn("cannot run locally", res[0]["detail"])
@@ -787,7 +790,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_rr_a_compound_python_install_never_touches_the_host_interpreter(self):
         # re-review of 728c302e, P2: with no job venv a compound pip line ran on the host
         log = Path(tempfile.mkdtemp()) / "pip.log"
-        self._stub("pip", f'echo "$@" >> {log}\n')
+        self._stub("pip", f'echo "$@" >> {shlex.quote(str(log))}\n')
         res, _, _ = self._run(self.GOOD, steps=[
             {"name": "deps", "run": "pip install --upgrade pip && pip install -r requirements.txt"},
             {"name": "e2e", "run": "true"}])
@@ -798,7 +801,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_rr_a_quoted_version_pin_is_still_plain_setup(self):
         # positive control: this repo's own `pip install 'PyYAML==6.0.2'` form still skips
         log = Path(tempfile.mkdtemp()) / "pip.log"
-        self._stub("pip", f'echo "$@" >> {log}\n')
+        self._stub("pip", f'echo "$@" >> {shlex.quote(str(log))}\n')
         res, _, _ = self._run(self.GOOD, steps=[
             {"name": "deps", "run": "python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' \"pytest>=8\""},
             {"name": "e2e", "run": "true"}])
@@ -826,7 +829,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_r4_common_python_setup_lines_are_still_skipped(self):
         # review of 597140af, P2: these were SKIP on main and became false FAILs
         log = Path(tempfile.mkdtemp()) / "pip.log"
-        self._stub("pip", f'echo "$@" >> {log}\n')
+        self._stub("pip", f'echo "$@" >> {shlex.quote(str(log))}\n')
         for run in ('pip install -e ".[dev]"', "pip install -r requirements.txt  # deps",
                     'cd "."\npip install -r requirements.txt'):
             res, _, _ = self._run(self.GOOD, steps=[{"name": "deps", "run": run},
@@ -838,7 +841,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # review of 597140af: `uv sync && uv run pytest` was skipped on main, hiding the
         # tests. It is refused (not run on this machine, review of 137d94a3) and never skipped.
         log = Path(tempfile.mkdtemp()) / "uv.log"
-        self._stub("uv", f'echo "$@" >> {log}\n')
+        self._stub("uv", f'echo "$@" >> {shlex.quote(str(log))}\n')
         res, _, _ = self._run(self.GOOD, steps=[{"name": "deps", "run": "uv sync && uv run pytest"}])
         self.assertEqual(self._statuses(res), [("deps", "FAIL")], res)
         self.assertIn("cannot run locally", res[0]["detail"])
@@ -852,8 +855,8 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_r5_a_compound_host_global_setup_is_refused_not_run(self):
         # review of 137d94a3, P1: running a non-plain setup step changed this machine
         log = Path(tempfile.mkdtemp()) / "calls.log"
-        self._stub("corepack", f'echo corepack "$@" >> {log}\n')
-        self._stub("npm", f'echo npm "$@" >> {log}\n')
+        self._stub("corepack", f'echo corepack "$@" >> {shlex.quote(str(log))}\n')
+        self._stub("npm", f'echo npm "$@" >> {shlex.quote(str(log))}\n')
         for run in ("corepack enable && corepack prepare pnpm@9 --activate",
                     "npm install -g pnpm@9 && pnpm --version"):
             res, _, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run},
@@ -865,7 +868,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_r5_python_extras_and_expression_pins_are_plain(self):
         # review of 137d94a3, P2: main skipped these; they became false FAILs
         log = Path(tempfile.mkdtemp()) / "pip.log"
-        self._stub("pip", f'echo "$@" >> {log}\n')
+        self._stub("pip", f'echo "$@" >> {shlex.quote(str(log))}\n')
         for run in ("pip install -e .[dev]", "pip install .[test,lint]",
                     'pip install "pkg==${{ github.sha }}"'):
             res, _, _ = self._run(self.GOOD, steps=[{"name": "deps", "run": run},
@@ -903,9 +906,9 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_r6_p1_1_install_text_in_an_echo_or_comment_is_not_a_browser_install(self):
         # `echo playwright install; <anything>` matched BROWSER_INSTALL and ran for real
         marker = Path(tempfile.mkdtemp()) / "ran"
-        for run in (f"echo playwright install; touch {marker}",
-                    f"npm ci # playwright install\ntouch {marker}",
-                    f"echo playwright install && touch {marker}"):
+        for run in (f"echo playwright install; touch {shlex.quote(str(marker))}",
+                    f"npm ci # playwright install\ntouch {shlex.quote(str(marker))}",
+                    f"echo playwright install && touch {shlex.quote(str(marker))}"):
             res, cache, _ = self._run(self.GOOD, steps=[{"name": "s", "run": run},
                                                        {"name": "e2e", "run": "true"}])
             self.assertEqual(self._statuses(res), [("s", "FAIL"), ("e2e", "SKIP-filter")], (run, res))
@@ -924,7 +927,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_r6_p1_1_a_compound_real_install_is_refused_not_run(self):
         marker = Path(tempfile.mkdtemp()) / "ran"
         res, cache, _ = self._run(self.GOOD, steps=[
-            {"name": "pw", "run": f"npx playwright install chromium && touch {marker}"},
+            {"name": "pw", "run": f"npx playwright install chromium && touch {shlex.quote(str(marker))}"},
             {"name": "e2e", "run": "true"}])
         self.assertEqual(self._statuses(res), [("pw", "FAIL"), ("e2e", "SKIP-filter")], res)
         self.assertFalse(marker.exists())
@@ -934,7 +937,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # needs_install saw `npm install` inside an echo, found no node_modules, and ran the
         # whole line through the real shell
         marker = Path(tempfile.mkdtemp()) / "ran"
-        for run in (f"echo npm install && touch {marker}", f"echo npm ci; touch {marker}"):
+        for run in (f"echo npm install && touch {shlex.quote(str(marker))}", f"echo npm ci; touch {shlex.quote(str(marker))}"):
             res, _, root = self._run(self.GOOD, steps=[
                 {"name": "s", "run": run, "working-directory": "."}, {"name": "e2e", "run": "true"}])
             self.assertFalse((root / "node_modules").exists())
@@ -945,7 +948,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
     def test_r6_p1_2_a_plain_install_with_no_node_modules_still_runs(self):
         # positive control: the install the mirror exists to run is not refused
         log = Path(tempfile.mkdtemp()) / "npm.log"
-        self._stub("npm", f'echo "$@" >> {log}\n')
+        self._stub("npm", f'echo "$@" >> {shlex.quote(str(log))}\n')
         res, _, _ = self._run(self.GOOD, steps=[
             {"name": "i", "run": "npm ci --ignore-scripts", "working-directory": "."},
             {"name": "e2e", "run": "true"}])
@@ -957,7 +960,7 @@ class PinnedBrowserBuildTests(unittest.TestCase):
         # exists, so the step was skipped while bash fails at the first line
         real = tempfile.mkdtemp()
         res, _, _ = self._run(self.GOOD, steps=[
-            {"name": "cd", "run": f"cd does-not-exist\ncd {real}"}, {"name": "e2e", "run": "true"}])
+            {"name": "cd", "run": f"cd does-not-exist\ncd {shlex.quote(str(real))}"}, {"name": "e2e", "run": "true"}])
         self.assertEqual(self._statuses(res), [("cd", "FAIL"), ("e2e", "SKIP-filter")], res)
 
     def test_r6_p1_3_a_chain_of_existing_directories_is_still_skipped(self):

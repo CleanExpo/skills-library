@@ -17,7 +17,8 @@ Each step ends as exactly one of:
     PASS                     ran, exit 0
     FAIL                     ran and failed, OR could not be run and is not exempted
     SKIP-filter              GitHub would not run it for this change (paths/branches/if:)
-    SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally)
+    SKIP-setup               checkout / setup-* / cache / dependency install (provisioned locally),
+                             and a step that only fetches the PR head commit already held here
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
     UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason. NOT a pass and
@@ -51,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -865,9 +867,11 @@ def adapt_gitleaks_fetch(script: str) -> str:
         f"cp {shlex.quote(native)} \"$RUNNER_TEMP/gitleaks\"\n"
         "chmod +x \"$RUNNER_TEMP/gitleaks\"\n"
     )
+    # A function, not a string: re reads backslashes in a string replacement as escapes, and a
+    # Windows path such as C:\Users\... raised "bad escape \U" here (19/11/2026, UNI-3467 mirror).
     rewritten, n = re.subn(
         r"(?:curl|wget)\b[\s\S]*?\btar\b[^\n]*\bgitleaks[^\n]*\n",
-        replacement, script, count=1)
+        lambda _m: replacement, script, count=1)
     if n != 1:
         raise Unrunnable(
             "workflow fetches linux_x64 gitleaks on a non-Linux-x64 host, and the "
@@ -1273,6 +1277,61 @@ def plain_setup(step: dict, ctx: "Ctx | None" = None) -> bool:
     return is_setup(step)
 
 
+# The one fetch a workflow makes of the PR head commit, as a closed list of exact strings
+# (founder ruling 23/11/2026). The line is compared byte for byte and nothing is parsed, so
+# text that bash or git would reject can never match. The ruled line is
+#   git fetch --no-tags --depth=1 origin "$HEAD_SHA"
+# (RestoreAssist migration-merge-gate.yml); the rest are the plain forms of it tested in
+# test_ci_mirror_pr_head_fetch.py. Any other spelling runs as before.
+_FETCH_HEAD_PREFIXES = ("git fetch ", "git fetch --no-tags ", "git fetch --depth=1 ",
+                        "git fetch --no-tags --depth=1 ", "git fetch -q --depth 1 ")
+_FETCH_HEAD_VAR_WORDS = ('"$HEAD_SHA"', "$HEAD_SHA", '"${HEAD_SHA}"', "${HEAD_SHA}")
+
+
+def _fetch_head_lines(head: str) -> frozenset[str]:
+    words = (*_FETCH_HEAD_VAR_WORDS, head, f"'{head}'", f'"{head}"')
+    return frozenset(f"{p}origin {w}" for p in _FETCH_HEAD_PREFIXES for w in words)
+
+
+# Environment names that change what git or bash does with the same text. The skip reads the
+# EFFECTIVE env a real run would get (workflow, job, GITHUB_ENV and step), not the step alone
+# (review of 41ab9c8a: job-level GIT_DIR failed the real fetch while the mirror said SKIP-setup).
+# Named limit: a `git` placed earlier on PATH by another step is not detected.
+_GIT_BASH_ENV = re.compile(r"(?:GIT_.*|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|XDG_CONFIG_HOME"
+                           r"|LD_.*|DYLD_.*)", re.IGNORECASE)
+
+
+def fetches_present_head(step: dict, job: dict, wf: dict, root: Path, ctx: "Ctx",
+                         job_env: dict | None = None) -> bool:
+    """True when the step's ENTIRE command is one exact allow-listed `git fetch origin <PR head>` line and
+    that commit is already in this repository. The release gate mirrors CI before the push,
+    so origin cannot have the head yet and the fetch fails ("not our ref") on every release
+    (RestoreAssist migration-merge-gate.yml, 22/11/2026). With the commit here, skipping
+    drops nothing, the same reasoning as actions/checkout. Any other command, sha, ref or
+    remote, or a head not present, is not matched and runs as before."""
+    head = str(ctx.values.get("github.event.pull_request.head.sha", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", head) or step.get("uses"):
+        return False
+    if step_shell(step, job, wf) not in (None, "bash") or step_dirs(step, job, wf, root, ctx) != [root]:
+        return False
+    env = step.get("env") or {}
+    if any(_GIT_BASH_ENV.fullmatch(str(k)) for k in (*env, *(job_env or {}))):
+        return False
+    try:
+        run = ctx.sub(str(step.get("run", "")))
+        env = {k: ctx.sub(str(v)) for k, v in env.items()}
+    except Unrunnable:
+        return False
+    lines = logical_lines(run)
+    lines = [ln for ln in lines or [] if ln and not ln.startswith("#")]
+    if len(lines) != 1 or lines[0] not in _fetch_head_lines(head):
+        return False
+    if "$" in lines[0] and env.get("HEAD_SHA") != head:
+        return False
+    return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{head}^{{commit}}"],
+                          capture_output=True).returncode == 0
+
+
 def logical_lines(run: str) -> list[str] | None:
     """The lines bash reads, stripped, with a trailing-backslash continuation joined. None
     when the text holds a line break bash would not also see, or a continuation that a
@@ -1309,8 +1368,13 @@ def repo_slug(root: Path) -> str:
 def repo_variables(root: Path) -> dict[str, str]:
     """Repository Actions VARIABLES (vars.*), which are not secret. Workflows gate jobs on
     them (e.g. vars.E2E_ENABLED), so guessing them would run or skip the wrong jobs."""
-    proc = subprocess.run(["gh", "variable", "list", "--json", "name,value"], cwd=root,
-                          capture_output=True, text=True)
+    try:
+        proc = subprocess.run(["gh", "variable", "list", "--json", "name,value"], cwd=root,
+                              capture_output=True, text=True)
+    except OSError:
+        # gh not installed is the same answer as gh failing: the variables are unlisted
+        # (no vars.__listed__ marker), never a crash of the whole run. UNI-3470.
+        return {}
     if proc.returncode != 0:
         return {}
     found = {f"vars.{v['name']}": str(v.get("value", "")) for v in json.loads(proc.stdout or "[]")}
@@ -2393,6 +2457,70 @@ def stop_services(names: list[str]) -> None:
         subprocess.run(["docker", "rm", "-f", "-v", *names], capture_output=True, text=True)
 
 
+# R1 (founder, 24/11/2026): the full suite is proven by GitHub's own required check on the
+# exact pushed head, never by this mirror. Two shapes would otherwise let a local PASS stand in
+# for it. A SHARDED job (`vitest --shard i/N` over a matrix): `first_matrix` runs only the first
+# entry, so a local PASS would cover one shard and read as the whole job (RestoreAssist RA-8625
+# splits unit tests 4 ways). And, when `issue` runs with --affected-tests, the job behind a
+# declared full-suite check (`--full-suite-gap NAME`, from .github/pr-release-gate-full-suite)
+# plus the matrix jobs it needs: the Mac ran the affected tests instead. Both are recorded as
+# counted SKIP-test-gap rows marked `"partial": true`, and the report then says
+# `"full_suite": false`. No local path can label them full.
+SHARD_FLAG = re.compile(r"--shard\b")
+
+
+def sharded_job(job: dict) -> bool:
+    """True when a step splits the suite with `--shard` (vitest, jest, playwright), or the
+    job's matrix has a key naming a shard. The second catches a split whose flag lives in a
+    package.json script or an env var, where the step text never says `--shard`."""
+    if any(SHARD_FLAG.search(str(step.get("run") or "")) for step in job.get("steps") or []):
+        return True
+    matrix = (job.get("strategy") or {}).get("matrix")
+    return isinstance(matrix, dict) and any("shard" in str(k).lower() for k in matrix)
+
+
+def only_test_steps(job: dict) -> bool:
+    """True when every step that is not setup runs tests. A declared full-suite job that also
+    holds other guards (a secret scan, a portability check) is run whole here instead: gapping
+    it would drop those guards from the local run. That is the fail-safe direction."""
+    for step in job.get("steps") or []:
+        name = str(step.get("name") or step.get("uses") or "")
+        if is_setup(step):
+            continue
+        if not runs_tests(step, name):
+            return False
+    return True
+
+
+def job_display_name(job_id: str, job: dict) -> str:
+    return str(job.get("name") or job_id)
+
+
+def full_suite_gap_reason(wf: dict, job_id: str, job: dict, gaps) -> str | None:
+    """Why this job is a partial (never full-suite) job here, or None."""
+    if sharded_job(job):
+        return ("PARTIAL: sharded test job (--shard); a local run would cover one shard of the "
+                "matrix, so it is not run here and never counts as the full suite. Full-suite "
+                "proof is GitHub's aggregate required check on the exact head")
+    if not gaps:
+        return None
+    if job_display_name(job_id, job) in gaps and only_test_steps(job):
+        return ("PARTIAL: affected tests ran locally instead of this full-suite job (R1); "
+                "full-suite proof is GitHub's required check on the exact head")
+    if (job.get("strategy") or {}).get("matrix"):
+        for other_id, other in (wf.get("jobs") or {}).items():
+            other = other or {}
+            if job_display_name(other_id, other) in gaps and job_id in needs_names(other):
+                return ("PARTIAL: matrix job behind the declared full-suite check "
+                        f"{job_display_name(other_id, other)!r}; affected tests ran locally (R1)")
+    return None
+
+
+def full_suite_covered(results: list[dict]) -> bool:
+    """False when any test job here was sharded or replaced by affected tests (R1)."""
+    return not any(r.get("partial") for r in results)
+
+
 def first_matrix(job: dict, ctx: Ctx) -> dict:
     matrix = ((job.get("strategy") or {}).get("matrix")) or {}
     if isinstance(matrix, str):
@@ -2455,6 +2583,13 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
     # inference about a job GitHub would not run: that is SKIP-filter, not exempt.
     if not ctx.condition(job.get("if")):
         return record("*", "SKIP-filter", f"job if: {job.get('if')}")
+    partial = full_suite_gap_reason(wf, job_id, job, getattr(ctx, "full_suite_gaps", ()))
+    if partial:
+        for name, entry in unavailable_steps(exempts, wf_name, job_id, job):
+            record(name, "UNAVAILABLE-host", entry["reason"])
+        record("*", "SKIP-test-gap", partial)
+        results[-1]["partial"] = True
+        return None
     whole = exemption_entry(exempts, wf_name, job_id, "*")
     if whole and whole.get("kind") == "unavailable":
         # Unavailable is not a skip: the run cannot be green, so the test-gap
@@ -2498,7 +2633,6 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
     except Unrunnable as exc:
         drop_copy(browser_copy)
         return record("*", "FAIL", str(exc))
-    timeout_s = int(job.get("timeout-minutes") or 30) * 60
     try:
         services = start_services(job_id, job, ctx)
     except Unrunnable as exc:
@@ -2515,7 +2649,7 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
             pass
     ctx.step_groups = []
     try:
-        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)
+        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, None, record)
     finally:
         left = reap_groups(ctx.step_groups)
         if left:
@@ -2753,7 +2887,86 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     return left
 
 
+GITHUB_DEFAULT_JOB_S = 360 * 60  # docs.github.com: jobs.<job_id>.timeout-minutes, default 360
+STEP_FLOOR_S = 30 * 60
+UNMEASURED_STEP_S = 120 * 60
+
+
+def step_limit_s(job: dict, measured: float | None) -> tuple[int, bool]:
+    """(limit in seconds, whether GitHub enforces the same limit) for one step.
+
+    UNI-3575, 26/11/2026: the mirror killed every step of a job with no `timeout-minutes` at
+    a fixed 30 minutes and called it a check GitHub would fail. GitHub allows 360, so a
+    healthy 33-minute suite was refused a receipt. Founder rule 8: a long check's limit is
+    about twice its last measured run. A declared limit is used as declared."""
+    declared = job.get("timeout-minutes")
+    if declared:
+        return int(declared) * 60, True
+    if measured is None:
+        return UNMEASURED_STEP_S, False
+    return int(min(GITHUB_DEFAULT_JOB_S, max(STEP_FLOOR_S, 2 * measured))), False
+
+
+def timeout_detail(limit_s: int, declared: bool, measured: float | None) -> str:
+    if declared:
+        return f"timed out after {limit_s}s (the job's timeout-minutes; GitHub enforces it too)"
+    basis = f"twice the last passing run of {int(measured)}s" if measured else "no passing run measured yet"
+    return (f"stopped after {limit_s}s ({basis}). The job declares no timeout-minutes, so GitHub "
+            f"would allow 360 minutes: treat this as a hang or an overloaded host to diagnose, "
+            f"not a GitHub verdict. If the step is genuinely slower now, declare timeout-minutes.")
+
+
+def measured_duration(path: Path, key: str) -> float | None:
+    try:
+        value = json.loads(path.read_text()).get(key)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def remember_duration(path: Path, key: str, secs: float) -> None:
+    """Best effort: the history only sizes future limits. A failed write leaves the old
+    limit in force and is said on stderr; it never fails the mirror."""
+    try:
+        try:
+            data = json.loads(path.read_text())
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        data[key] = round(secs, 1)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        # Owner-only from creation, so no reader ever sees a wider file (review of 1c5cb5e4).
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)  # a leftover tmp from a crashed run keeps its old mode otherwise
+            os.write(fd, json.dumps(data, indent=1, sort_keys=True).encode())
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"ci_mirror: could not record step duration ({exc}); limits stay as they were",
+              file=sys.stderr)
+
+
+def durations_path() -> Path:
+    return STATE / "step-durations.json"  # read at call time so a test that moves STATE moves it
+
+
+def duration_key(root: Path, wf_name: str, job_id: str, name: str) -> str:
+    try:
+        origin = git(root, "config", "--get", "remote.origin.url")
+    except (OSError, subprocess.CalledProcessError):
+        origin = ""
+    # Only a hash is stored: the origin URL can carry a token (https://user:token@host), and
+    # nothing in the history needs to be readable, only matched (review of 1c5cb5e4, P1).
+    ident = f"{origin or root.resolve()}|{wf_name}|{job_id}|{name}"
+    return hashlib.sha256(ident.encode()).hexdigest()
+
+
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
+    """timeout_s: None sizes each step's limit from the job and its measured history
+    (step_limit_s). A number is a fixed per-step limit chosen by the caller (tests)."""
     ctx.job_failed = False
     ctx.python_venv = None
     def record_step(name, status, detail="", secs=0.0):
@@ -2791,6 +3004,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if not is_setup(step):
                     raise Unrunnable(f"third-party action {step['uses']} cannot run locally")
                 record_step(name, "WARN-runtime" if warn else "SKIP-setup", warn or "")
+            elif fetches_present_head(step, job, wf, root, ctx, env):
+                record_step(name, "SKIP-setup", "the PR head commit is already in this repository")
             elif is_setup(step) and not installs_browsers(step, ctx) \
                     and not needs_install(step, job, wf, root, ctx):
                 # Skipped only when skipping drops nothing. Otherwise refused, never run:
@@ -2818,7 +3033,15 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                      "so it would install into this machine's Python. Split it "
                                      "or exempt it")
                 shared = browser_install_env(ctx, env) if installs_browsers(step, ctx) else {}
-                status, detail = run_step(step, job, wf, root, ctx, env, files, timeout_s, shared)
+                # A caller-fixed limit (tests) neither reads nor writes the host's history,
+                # so a test run never resizes a real receipt's limits.
+                key = duration_key(root, wf_name, job_id, name) if timeout_s is None else None
+                measured = measured_duration(durations_path(), key) if key else None
+                limit_s, declared = ((int(timeout_s), True) if timeout_s is not None
+                                     else step_limit_s(job, measured))
+                status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
+                if status == "FAIL" and detail == f"timed out after {limit_s}s":
+                    detail = timeout_detail(limit_s, declared, measured)
                 if shared and "PLAYWRIGHT_BROWSERS_PATH" not in (step.get("env") or {}) \
                         and status == "PASS":
                     # the shared cache changed under the job's copy; a failed re-copy is
@@ -2828,6 +3051,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     if problem:
                         status, detail = "FAIL", problem
                 record_step(name, status, detail, time.time() - start)
+                if status == "PASS" and key:
+                    remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
                     subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"], cwd=root,
                                    capture_output=True, text=True)
@@ -2883,7 +3108,18 @@ QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S = "CI_MIRROR_QUEUE_REFRESH_S", 60.0
 # so about 1 run in 100 trips it legitimately. A warning, never a kill: the holder is
 # another session's release, and only that session (or Phill) may stop it.
 WARN_MIN_ENV, DEFAULT_WARN_MIN = "CI_MIRROR_WARN_MIN", 60.0
+# Slots (20/11/2026). One lock meant one mirror per machine, and on 19-20/11 RestoreAssist
+# PRs waited hours behind each other's mirrors on a 10-core Mini that had room for more.
+# The lock is now SLOTS lock files; the queue still decides who goes next, and the first in
+# line takes any free slot. Slot 0 is the old `.mirror.lock`, so an older copy of this file
+# still excludes against one slot. Every run already has its own scratch, pid-named Docker
+# services and remapped ports; the one thing two runs must not share is a worktree (each
+# removes the ignored files it made), so a run never starts beside one in its own repo.
+# Default: a third of the cores, at most 3 (3 on the Mini). CI_MIRROR_SLOTS=1 restores
+# one-at-a-time.
+SLOTS_ENV, MAX_SLOTS = "CI_MIRROR_SLOTS", 16
 _held_lock = None
+_held_slot = None
 # Windows has no flock. `msvcrt.locking` gives the two properties the queue actually needs:
 # one holder at a time, and the kernel drops the lock when that holder dies however it dies,
 # TerminateProcess included -- so a ticket whose lock can be taken still means an owner that
@@ -2966,8 +3202,38 @@ def _queue_dir() -> Path:
     return STATE / "queue"
 
 
-def _holder_file() -> Path:
-    return STATE / ".mirror.holder.json"
+def _slot_count() -> int:
+    default = max(1, min(3, (os.cpu_count() or 1) // 3))
+    raw = os.environ.get(SLOTS_ENV)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if 1 <= value <= MAX_SLOTS:
+        return value
+    print(f"ci_mirror: {SLOTS_ENV}={raw!r} is not a whole number from 1 to {MAX_SLOTS}; "
+          f"using {default}", file=sys.stderr)
+    return default
+
+
+def _slot_lock_file(slot: int) -> Path:
+    return STATE / (".mirror.lock" if slot == 0 else f".mirror.lock.{slot}")
+
+
+def _holder_file(slot: int = 0) -> Path:
+    return STATE / (".mirror.holder.json" if slot == 0 else f".mirror.holder.{slot}.json")
+
+
+def _take_free_slot(slots: int):
+    """(slot, open locked handle) for the lowest free slot, or (None, None) when all are held."""
+    for slot in range(slots):
+        handle = open(_slot_lock_file(slot), "w")
+        if _try_lock(handle):
+            return slot, handle
+        handle.close()  # our own handle never held it, so closing releases nobody's lock
+    return None, None
 
 
 def _span(seconds: float) -> str:
@@ -3031,27 +3297,35 @@ def _queue_ahead(mine: Path) -> tuple[list[dict], int]:
     return ahead, total
 
 
-def _live_holder() -> dict | None:
+def _live_holder(slot: int = 0) -> dict | None:
     # Through _pid_alive, not os.kill directly: on Windows a pid that is gone raises an
     # OSError neither branch below caught (see _win_pid_alive). _pid_alive keeps the old
     # answers -- a process we may not signal counts as alive, as PermissionError did.
     try:
-        holder = json.loads(_holder_file().read_text())
+        holder = json.loads(_holder_file(slot).read_text())
         alive = _pid_alive(int(holder["pid"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return holder if alive else None
 
 
+def _live_holders(slots: int) -> list[dict]:
+    return [h for h in (_live_holder(i) for i in range(slots)) if h]
+
+
 def _report_wait(position: int, total: int, waited: float, bound_min: float,
-                 first: dict | None = None) -> None:
-    holder = _live_holder()
-    if holder:
-        running = time.time() - float(holder.get("started", time.time()))
-        held = f"held by pid {holder.get('pid')} (repo {holder.get('repo')}) running {_span(running)}"
+                 first: dict | None = None, slots: int = 1, own_repo: dict | None = None) -> None:
+    holders = _live_holders(slots)
+    now = time.time()
+    if holders:
+        held = f"{len(holders)} of {slots} slots in use: " + ", ".join(
+            f"pid {h.get('pid')} (repo {h.get('repo')}) running "
+            f"{_span(now - float(h.get('started', now)))}" for h in holders)
     else:
-        running = 0.0
         held = "holder unrecorded (an older ci_mirror, or the lock is between runs)"
+    if own_repo:
+        held += (f"; waiting for the mirror already running in the same worktree "
+                 f"(pid {own_repo.get('pid')})")
     # A first-in-line waiter that never takes a free lock (a suspended session keeps its
     # ticket alive) holds up everyone behind it with no holder to name, so name it.
     if first:
@@ -3059,12 +3333,14 @@ def _report_wait(position: int, total: int, waited: float, bound_min: float,
                  f"waiting {_span(time.time() - float(first.get('since', time.time())))}")
     print(f"ci_mirror: queued for the machine-wide mirror lock: position {position} of {total}; "
           f"{held}; this run has waited {_span(waited)}", file=sys.stderr, flush=True)
-    if holder and running > bound_min * 60:
-        print(f"ci_mirror: WARNING: the mirror holding the lock (pid {holder.get('pid')}, repo "
-              f"{holder.get('repo')}) has been running {_span(running)}, longer than the "
-              f"{bound_min:g}-minute bound ({WARN_MIN_ENV}). It is not killed automatically; "
-              f"check it with: ps -o pid,etime,command -p {holder.get('pid')}",
-              file=sys.stderr, flush=True)
+    for holder in holders:
+        running = now - float(holder.get("started", now))
+        if running > bound_min * 60:
+            print(f"ci_mirror: WARNING: the mirror holding the lock (pid {holder.get('pid')}, repo "
+                  f"{holder.get('repo')}) has been running {_span(running)}, longer than the "
+                  f"{bound_min:g}-minute bound ({WARN_MIN_ENV}). It is not killed automatically; "
+                  f"check it with: ps -o pid,etime,command -p {holder.get('pid')}",
+                  file=sys.stderr, flush=True)
     if waited > bound_min * 60:
         print(f"ci_mirror: WARNING: this run has waited {_span(waited)} for the mirror lock, "
               f"longer than the {bound_min:g}-minute bound ({WARN_MIN_ENV}); it is position "
@@ -3072,8 +3348,8 @@ def _report_wait(position: int, total: int, waited: float, bound_min: float,
               file=sys.stderr, flush=True)
 
 
-def _record_holder(repo: str) -> None:
-    target = _holder_file()
+def _record_holder(repo: str, slot: int = 0) -> None:
+    target = _holder_file(slot)
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps({"pid": os.getpid(), "repo": str(Path(repo).resolve()),
                                "started": time.time()}))
@@ -3081,8 +3357,8 @@ def _record_holder(repo: str) -> None:
 
 
 def acquire_mirror_lock(repo: str):
-    global _held_lock
-    lock = open(STATE / ".mirror.lock", "w")
+    global _held_lock, _held_slot
+    slots = _slot_count()
     # A mirror started by one of this mirror's own steps must not wait for the lock its
     # parent holds: on 24/09/2026 the release gate's tests did exactly that and the suite
     # step deadlocked until its 900s timeout. It does not queue either: its parent is the
@@ -3090,26 +3366,36 @@ def acquire_mirror_lock(repo: str):
     # The marker only matters when the lock is busy: a stray CI_MIRROR_NESTED=1 in an
     # operator's shell still takes a free lock, so it cannot bypass serialisation.
     if os.environ.get("CI_MIRROR_NESTED") == "1":
-        if not _try_lock(lock):
+        slot, lock = _take_free_slot(slots)
+        if lock is None:
             print("ci_mirror: nested inside a running mirror; not waiting for its lock", flush=True)
-            _held_lock = lock
-            return lock
-        _record_holder(repo)
-        _held_lock = lock
+            return None
+        _record_holder(repo, slot)
+        _held_lock, _held_slot = lock, slot
         return lock
     poll = _env_float(QUEUE_POLL_ENV, DEFAULT_QUEUE_POLL_S)
     refresh = _env_float(QUEUE_REFRESH_ENV, DEFAULT_QUEUE_REFRESH_S)
     bound = _env_float(WARN_MIN_ENV, DEFAULT_WARN_MIN)
+    mine = str(Path(repo).resolve())
     path, ticket = _join_queue(repo)
     try:
         start, last = time.time(), None
         while True:
             ahead, total = _queue_ahead(path)
-            if not ahead and _try_lock(lock):  # first in line: only now may it take the lock
-                break
+            same = None
+            if not ahead:  # first in line: only now may it take a slot
+                same = next((h for h in _live_holders(slots) if h.get("repo") == mine), None)
+                if same is None:
+                    slot, lock = _take_free_slot(slots)
+                    if lock is not None:
+                        # Recorded while this ticket still stands first, so the next in
+                        # line can never see the slot taken but the worktree unrecorded.
+                        _record_holder(repo, slot)
+                        break
             now = time.time()
             if last is None or now - last >= refresh:
-                _report_wait(len(ahead) + 1, total, now - start, bound, ahead[0] if ahead else None)
+                _report_wait(len(ahead) + 1, total, now - start, bound,
+                             ahead[0] if ahead else None, slots, same)
                 last = now
             time.sleep(poll)
         if last is not None:
@@ -3122,24 +3408,24 @@ def acquire_mirror_lock(repo: str):
         # prober that reads it as dead removes it, which is what this line was about to do.
         ticket.close()
         path.unlink(missing_ok=True)
-    _record_holder(repo)
-    _held_lock = lock
+    _held_lock, _held_slot = lock, slot
     return lock
 
 
 def release_mirror_lock() -> None:
     """Forget the holder record, then the lock -- in that order, so a record removed here
     can never be the next holder's."""
-    global _held_lock
+    global _held_lock, _held_slot
     if _held_lock is None:
         return
+    record = _holder_file(_held_slot or 0)
     try:
-        if json.loads(_holder_file().read_text()).get("pid") == os.getpid():
-            _holder_file().unlink(missing_ok=True)
+        if json.loads(record.read_text()).get("pid") == os.getpid():
+            record.unlink(missing_ok=True)
     except (OSError, ValueError, AttributeError):
         pass
     _held_lock.close()
-    _held_lock = None
+    _held_lock, _held_slot = None, None
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -3148,6 +3434,15 @@ def _parser() -> argparse.ArgumentParser:
     ap.add_argument("--base", default="origin/main")
     ap.add_argument("--json", help="write the machine-readable result here")
     ap.add_argument("--only", action="append", default=[], help="limit to these workflow files")
+    ap.add_argument("--full-suite-gap", action="append", default=[],
+                    help="R1: name of a declared full-suite check whose job (and the matrix jobs "
+                         "it needs) is a counted partial gap because affected tests ran instead")
+    # For pr_release_gate's run on HEAD merged with main (a detached temporary worktree):
+    # GitHub runs only pull_request workflows on that merge, and the PR branch's name is not
+    # readable from a detached HEAD.
+    ap.add_argument("--pull-request-only", action="store_true",
+                    help="skip push-only workflows (they test the branch alone, not the merge)")
+    ap.add_argument("--head-ref", help="branch name for github.head_ref when HEAD is detached")
     return ap
 
 
@@ -3248,10 +3543,11 @@ def _clean_ignored_since(root: Path, before: set[str]) -> None:
 
 def _mirror(args, root: Path, head: str, out: Path) -> int:
     base = git(root, "merge-base", args.base, "HEAD")
-    branch = git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    branch = getattr(args, "head_ref", None) or git(root, "rev-parse", "--abbrev-ref", "HEAD")
     base_branch = github_base_branch(root, args.base)
     changed = [c for c in git(root, "diff", "--name-only", f"{base}...HEAD").splitlines() if c]
     ctx = Ctx(root, base, head, branch, base_branch)
+    ctx.full_suite_gaps = frozenset(getattr(args, "full_suite_gap", None) or ())
     stat = git(root, "diff", "--numstat", f"{base}...HEAD").splitlines()
     ctx.values.update({
         "github.event.pull_request.changed_files": str(len(changed)),
@@ -3280,6 +3576,8 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
             # (route-smoke coverage, gitleaks) that this mirror never ran. A push workflow that
             # GitHub will run for this branch is now mirrored job by job, like pull_request.
             push = push_trigger(wf)
+            if getattr(args, "pull_request_only", False):
+                continue
             if push is None or not push_applies(push, changed, branch):
                 continue
             why_not = None
@@ -3314,6 +3612,9 @@ def _mirror(args, root: Path, head: str, out: Path) -> int:
     report = {"schema": 1, "root": str(root), "head_sha": head, "base_sha": base,
               "changed_files": len(changed), "verdict": verdict, "results": results,
               "test_gaps": sum(r["status"] == "SKIP-test-gap" for r in results),
+              # R1: false whenever any test job was sharded or replaced by affected tests;
+              # then only GitHub's required check on the head proves the full suite.
+              "full_suite": full_suite_covered(results),
               "push_unmirrored": sum(r["status"] == "SKIP-trigger" for r in results),
               "host_unavailable": len(unavailable),
               "host": {"platform": sys.platform, "hostname": socket.gethostname()}}

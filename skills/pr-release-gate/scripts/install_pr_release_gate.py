@@ -230,7 +230,9 @@ case "$remote_url" in
 esac
 
 [ "${{PR_RELEASE_GATE_HUMAN_OVERRIDE:-0}}" = "1" ] && exit 0
-/usr/bin/env python3 "{GATE}" verify
+# The ref lines go to the gate so it checks the branch each one publishes to, not only the
+# checked-out branch: `git push origin HEAD:other` publishes to `other` (UNI-3381).
+/usr/bin/env python3 "{GATE}" verify --pre-push-refs "$payload"
 '''
 
 

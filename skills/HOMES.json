@@ -209,6 +209,7 @@
     "output-tournament": "library",
     "pantheon": "library",
     "parallel-delegate": "library",
+    "permission-bench": "library",
     "persistent-subagents": "library",
     "pi-ceo-docparser": "pi-dev-ops",
     "pi-dev-linear-contract": "pi-dev-ops",

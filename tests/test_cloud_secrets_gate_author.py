@@ -90,15 +90,45 @@ def test_author_and_authority_names_clear_in_both_forms(name):
     name = name % AU
     if lower:
         name = name.lower()
-    for ordinary in ("pr-release-gate-identity@localhost", "release-gate-identity-bot",
-                     "Phillip-Release-Gate-Identity"):
+    for ordinary in ("pr-release-gate-identity@localhost", "alex@engineeringdivision.com",
+                     "12345678+dependabot@users.noreply.github.com"):
         assert verdict(GATE, '{"%s": "%s"}\n' % (name, ordinary)) is None
         assert verdict(GATE, "%s=%s\n" % (name, ordinary)) is None
+    for label in ("release-gate-identity-bot", "nonmutating-only", "read_only_dispatch"):
+        assert verdict(GATE, '{"%s": "%s"}\n' % (name, label)) is None
+        assert verdict(GATE, "%s=%s\n" % (name, label)) is None
+    for person in ("Phillip Andrew McGurk", "Claude Opus 5.5 Agent", "Mary O'Neil-Smith"):
+        assert verdict(GATE, '{"%s": "%s"}\n' % (name, person)) is None
 
 
 # UNI-3591: UNI-3575 stopped reading AUTHOR as a credential word at all, so a generated
-# value under an author name walked through. An author name is now an ADJACENT name: the
-# value decides, by the same looks_generated every adjacent name uses.
+# value under an author name walked through. Under an author name a value is now cleared
+# only when it is an email address or a person's name (an allow-list): two review rounds
+# each found a generated shape that a list of token shapes missed.
+AUTHOR_REFUSED = [
+    "Qz7pVn4Lm2" + "Rx8Ta6Yc9D",            # mixed letters and digits
+    "example-" + "Qz7pVn4L-Rx8Ta6Yc",       # behind a placeholder word (review round 1)
+    "QZAP-" + "HRFK-MJDC-WTLV",             # letter groups (review round 2)
+    "qzap-" + "hrfk-mjdc-wtlv",             # the same, lower case
+    "qzapxhrfkmjdcwtlvb",                   # one lower-case run over 15 letters
+    "release-gate-2026-identity",           # a label with digits
+    "Qz7pVn4LRx8Ta6" + "@example.com",      # generated local part
+    "alex@" + "Qz7pVn4LRx8.com",            # generated domain label
+]
+
+
+@pytest.mark.parametrize("v", AUTHOR_REFUSED)
+def test_author_allow_list_refuses_everything_else(v):
+    name = "GIT_%sOR_EMAIL" % AU
+    assert verdict(GATE, '{"%s": "%s"}\n' % (name, v)) is not None
+    assert verdict(GATE, "%s=%s\n" % (name, v)) is not None
+
+
+@pytest.mark.parametrize("v", ["Qzap Hrfk Mjdc Wtlv", "correct horse battery staple",
+                               "QZAP HRFK MJDC WTLV"])
+def test_author_allow_list_refuses_spaced_codes_in_json(v):
+    # Assignments never match a value with a space, under any name (API_TOKEN too).
+    assert verdict(GATE, '{"GIT_%sOR_NAME": "%s"}\n' % (AU, v)) is not None
 @pytest.mark.parametrize("name", [
     "GIT_%sOR_NAME", "GIT_%sOR_EMAIL", "%sOR_NAME", "%sORS", "%sORITY_ID",
     "%sORITIES", "COMMIT_%sOR", "%sOR", "%sORITY", "git_%sor_name", "%sor_name",

@@ -115,6 +115,29 @@ def _url_fixture(name, key, url):
     return path
 
 
+# 26/11/2026: since 24/11 (39f1d737) the gate refused every direct `pr_release_gate.py
+# provision|issue|verify`, because the script held a dict literal naming the git author
+# address, and the AUTH inside AUTHOR made the JSON rule read it as a credential. The
+# fixture is a COPY of the shipped script, so the control is the real file and not a
+# paraphrase of it, and the copy's path has no space for the command tokenizer to split on
+# (a split path reads as no file, which is a vacuous permit).
+RELEASE_GATE_COPY = os.path.join(TMP, "pr_release_gate.py")
+_real_gate = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "skills", "pr-release-gate", "scripts", "pr_release_gate.py")
+with open(_real_gate, "rb") as _src, open(RELEASE_GATE_COPY, "wb") as _dst:
+    _dst.write(_src.read())
+assert b"MERGE_IDENTITY" in open(RELEASE_GATE_COPY, "rb").read(), "control copied the wrong file"
+# UNI-3591: an author name clears an ordinary value (a name, an address), never a token.
+# UNI-3575 stopped reading AUTHOR as a credential word at all, so this generated value
+# under the git author key walked through in both forms.
+AUTHOR_KEY_TOKEN_SRC = os.path.join(TMP, "author_key_token.py")
+open(AUTHOR_KEY_TOKEN_SRC, "w").write(
+    'IDENTITY = {"GIT_AUTHOR_' + 'EMAIL": "' + "Qz7pVn4Lm2" + 'Rx8Ta6Yc9D"}\n')
+AUTHOR_KEY_TOKEN_ENV = os.path.join(TMP, "author_key_token.env")
+open(AUTHOR_KEY_TOKEN_ENV, "w").write(
+    "GIT_AUTHOR_" + "EMAIL=" + "Qz7pVn4Lm2" + "Rx8Ta6Yc9D\n")
+
 USERINFO_URL_SRC = _url_fixture(
     "userinfo_url_script.py", "DATABASE" + "_URL",
     "postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app")
@@ -704,6 +727,16 @@ CASES = [
     (2, "gh secret list still blocks", "Bash", {"command": "gh secret list"}),
     (0, "script with a bare public URL under a _URL key", "Bash",
      {"command": f"python3 {PUBLIC_URL_SRC}"}),
+    (0, "release gate: provision", "Bash", {"command": f"python3 {RELEASE_GATE_COPY} provision"}),
+    (0, "release gate: issue", "Bash",
+     {"command": f"python3 {RELEASE_GATE_COPY} issue --primary-agent claude"}),
+    (0, "release gate: verify", "Bash", {"command": f"python3 {RELEASE_GATE_COPY} verify"}),
+    (2, "a generic token under the git author key still blocks", "Bash",
+     {"command": f"python3 {AUTHOR_KEY_TOKEN_SRC}"}),
+    (2, "a generic token under the git author key still blocks when wrapped", "Bash",
+     {"command": f"bash -c 'python3 {AUTHOR_KEY_TOKEN_SRC}'"}),
+    (2, "a generic token under the git author key still blocks as an assignment", "Bash",
+     {"command": f"cat {AUTHOR_KEY_TOKEN_ENV}"}),
     (2, "script with a DSN carrying a password under a _URL key", "Bash",
      {"command": f"python3 {USERINFO_URL_SRC}"}),
     (2, "script with an https URL carrying a query key", "Bash",

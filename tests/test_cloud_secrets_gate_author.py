@@ -84,13 +84,37 @@ def test_env_assignment_identity_clears():
     "%sORITIES", "COMMIT_%sOR", "%sOR", "%sORITY", "git_%sor_name", "%sor_name",
 ])
 def test_author_and_authority_names_clear_in_both_forms(name):
-    lower = any(c.islower() for c in name)     # the lower-case spellings: git_author_name
+    # The lower-case spellings: git_author_name. Asked of the name without its `%s`,
+    # whose `s` made every name read as lower-case until UNI-3591.
+    lower = any(c.islower() for c in name.replace("%s", ""))
     name = name % AU
     if lower:
         name = name.lower()
-    long_value = "pr-release-gate-identity-" + value()
-    assert verdict(GATE, '{"%s": "%s"}\n' % (name, long_value)) is None
-    assert verdict(GATE, "%s=%s\n" % (name, long_value)) is None
+    for ordinary in ("pr-release-gate-identity@localhost", "release-gate-identity-bot",
+                     "Phillip-Release-Gate-Identity"):
+        assert verdict(GATE, '{"%s": "%s"}\n' % (name, ordinary)) is None
+        assert verdict(GATE, "%s=%s\n" % (name, ordinary)) is None
+
+
+# UNI-3591: UNI-3575 stopped reading AUTHOR as a credential word at all, so a generated
+# value under an author name walked through. An author name is now an ADJACENT name: the
+# value decides, by the same looks_generated every adjacent name uses.
+@pytest.mark.parametrize("name", [
+    "GIT_%sOR_NAME", "GIT_%sOR_EMAIL", "%sOR_NAME", "%sORS", "%sORITY_ID",
+    "%sORITIES", "COMMIT_%sOR", "%sOR", "%sORITY", "git_%sor_name", "%sor_name",
+])
+def test_author_names_with_a_generated_value_are_refused(name):
+    lower = any(c.islower() for c in name.replace("%s", ""))
+    name = name % AU
+    if lower:
+        name = name.lower()
+    for v in (value(), "Qz7pVn4Lm2" + "Rx8Ta6Yc9D", "pr-release-gate-identity-" + value()):
+        assert verdict(GATE, '{"%s": "%s"}\n' % (name, v)) is not None, (name, "json")
+        # The assignment rule reads upper-case names only, for every credential word
+        # (api_token=... is not read either): a limit of that rule, not of this change.
+        if not lower:
+            assert verdict(GATE, "%s=%s\n" % (name, v)) is not None, (name, "assignment")
+            assert verdict(GATE, "export %s=%s\n" % (name, v)) is not None, (name, "export")
 
 
 def test_author_variable_may_be_echoed():
@@ -173,6 +197,19 @@ def test_grid_only_author_names_are_newly_cleared():
             if verdict(old, text) is not None and verdict(GATE, text) is None and not _may_clear(name):
                 wrong.append(text.strip()[:60])
     assert not wrong, "credential names newly let through: %s" % wrong[:10]
+
+
+def test_grid_no_name_clears_a_generated_value():
+    # UNI-3591: with a generated value, nothing the pre-fix gate refused is cleared now,
+    # author names included. Only an ordinary value may be cleared under an author name.
+    old = _pre_fix_gate()
+    v = value()
+    wrong = []
+    for name in GRID:
+        for text in ("%s=%s\n" % (name, v), '{"%s": "%s"}\n' % (name, v)):
+            if verdict(old, text) is not None and verdict(GATE, text) is None:
+                wrong.append(text.strip()[:60])
+    assert not wrong, "generated values newly let through: %s" % wrong[:10]
 
 
 def test_grid_guard_is_live():

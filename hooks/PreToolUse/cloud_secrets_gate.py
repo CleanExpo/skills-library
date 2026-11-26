@@ -315,6 +315,12 @@ CONFIG_POSITION = re.compile(
 # (authorEmail) cannot be told from authOr... by a regex, so it is still refused: the
 # safe direction, named here so nobody has to discover it.
 AUTH = r"AUTH(?!OR(?:S|ITY|ITIES)?(?![A-Za-z]))"
+# Where a name is FOUND (JSON_SECRET, SECRET_ASSIGN), every AUTH is read, AUTHOR
+# included; where a name is CALLED a credential (ALWAYS_*, CREDENTIAL_WORD), AUTH above is
+# used. So an author name is an ADJACENT name (NAME RULES below): found, and then the
+# value decides. UNI-3575 used AUTH in the finders too, so an author name was never found
+# and a token under GIT_AUTHOR_EMAIL walked through (UNI-3591).
+AUTH_FOUND = r"AUTH"
 
 # Credential stores are frequently JSON in this estate -- MCP configs, docker
 # config.json, service-account files, k8s Secret manifests. SECRET_ASSIGN and
@@ -325,7 +331,7 @@ AUTH = r"AUTH(?!OR(?:S|ITY|ITIES)?(?![A-Za-z]))"
 JSON_SECRET = re.compile(
     r'"(?P<key>[A-Za-z0-9_.-]*'
     r'(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN'
-    r'|' + AUTH + r'|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
+    r'|' + AUTH_FOUND + r'|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
     r'[A-Za-z0-9_.-]*)"\s*:\s*"(?P<val>[^"\\]{16,})"',
     re.IGNORECASE,
 )
@@ -481,7 +487,7 @@ ALLOW_MARKER = "cloud-secrets-gate:allow"
 SECRET_ASSIGN = re.compile(
     r"^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z0-9_]*"
     r"(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|" + AUTH + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
+    r"|" + AUTH_FOUND + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
     r"[A-Za-z0-9_]*)[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
     re.MULTILINE,
 )
@@ -574,6 +580,13 @@ def is_placeholder(val: str) -> bool:
 # AUTHORIZATION_AUTHOR was refused only through its _AUTHOR (review of 3fa07874, P1).
 # Now that AUTH itself excludes AUTHOR, assignments read AUTH the way JSON always did:
 # every AUTH except AUTHOR and AUTHORITY is a credential word in every form.
+#
+# Narrowed by UNI-3591: AUTHOR and AUTHORITY are no longer cleared whatever they hold.
+# The finders read them (AUTH_FOUND), the credential words do not (AUTH), so an author
+# name is the third ADJACENT kind beside KEY and SESSION: a name, an address or a sentence
+# under it is cleared; a value that looks generated is refused, as under SESSION_ID.
+# tests/test_cloud_secrets_gate_shipped.py runs every shipped script through this hook,
+# so a rule that refuses one of our own scripts fails CI before it can stop the estate.
 
 # Every credential word except KEY and SESSION, as the two name rules spell them. Read
 # without regard to case here, which can only keep a name refused.

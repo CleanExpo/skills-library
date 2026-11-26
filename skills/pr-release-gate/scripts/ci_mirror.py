@@ -2632,7 +2632,6 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
     except Unrunnable as exc:
         drop_copy(browser_copy)
         return record("*", "FAIL", str(exc))
-    timeout_s = int(job.get("timeout-minutes") or 30) * 60
     try:
         services = start_services(job_id, job, ctx)
     except Unrunnable as exc:
@@ -2649,7 +2648,7 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
             pass
     ctx.step_groups = []
     try:
-        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record)
+        run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, record)
     finally:
         left = reap_groups(ctx.step_groups)
         if left:
@@ -2887,7 +2886,75 @@ def reap_groups(pgids: list[int], grace_s: float = 5.0) -> list[int]:
     return left
 
 
-def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:
+GITHUB_DEFAULT_JOB_S = 360 * 60  # docs.github.com: jobs.<job_id>.timeout-minutes, default 360
+STEP_FLOOR_S = 30 * 60
+UNMEASURED_STEP_S = 120 * 60
+
+
+def step_limit_s(job: dict, measured: float | None) -> tuple[int, bool]:
+    """(limit in seconds, whether GitHub enforces the same limit) for one step.
+
+    UNI-3575, 26/11/2026: the mirror killed every step of a job with no `timeout-minutes` at
+    a fixed 30 minutes and called it a check GitHub would fail. GitHub allows 360, so a
+    healthy 33-minute suite was refused a receipt. Founder rule 8: a long check's limit is
+    about twice its last measured run. A declared limit is used as declared."""
+    declared = job.get("timeout-minutes")
+    if declared:
+        return int(declared) * 60, True
+    if measured is None:
+        return UNMEASURED_STEP_S, False
+    return int(min(GITHUB_DEFAULT_JOB_S, max(STEP_FLOOR_S, 2 * measured))), False
+
+
+def timeout_detail(limit_s: int, declared: bool, measured: float | None) -> str:
+    if declared:
+        return f"timed out after {limit_s}s (the job's timeout-minutes; GitHub enforces it too)"
+    basis = f"twice the last passing run of {int(measured)}s" if measured else "no passing run measured yet"
+    return (f"stopped after {limit_s}s ({basis}). The job declares no timeout-minutes, so GitHub "
+            f"would allow 360 minutes: treat this as a hang or an overloaded host to diagnose, "
+            f"not a GitHub verdict. If the step is genuinely slower now, declare timeout-minutes.")
+
+
+def measured_duration(path: Path, key: str) -> float | None:
+    try:
+        value = json.loads(path.read_text()).get(key)
+    except (OSError, ValueError, AttributeError):
+        return None
+    return float(value) if isinstance(value, (int, float)) else None
+
+
+def remember_duration(path: Path, key: str, secs: float) -> None:
+    """Best effort: the history only sizes future limits. A failed write leaves the old
+    limit in force and is said on stderr; it never fails the mirror."""
+    try:
+        try:
+            data = json.loads(path.read_text())
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        data[key] = round(secs, 1)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        os.replace(tmp, path)
+    except OSError as exc:
+        print(f"ci_mirror: could not record step duration ({exc}); limits stay as they were",
+              file=sys.stderr)
+
+
+def durations_path() -> Path:
+    return STATE / "step-durations.json"  # read at call time so a test that moves STATE moves it
+
+
+def duration_key(root: Path, wf_name: str, job_id: str, name: str) -> str:
+    try:
+        origin = git(root, "config", "--get", "remote.origin.url")
+    except (OSError, subprocess.CalledProcessError):
+        origin = ""
+    return f"{origin or root.name}|{wf_name}|{job_id}|{name}"
+
+
+def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, record) -> None:
     ctx.job_failed = False
     ctx.python_venv = None
     def record_step(name, status, detail="", secs=0.0):
@@ -2954,7 +3021,12 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                      "so it would install into this machine's Python. Split it "
                                      "or exempt it")
                 shared = browser_install_env(ctx, env) if installs_browsers(step, ctx) else {}
-                status, detail = run_step(step, job, wf, root, ctx, env, files, timeout_s, shared)
+                key = duration_key(root, wf_name, job_id, name)
+                measured = measured_duration(durations_path(), key)
+                limit_s, declared = step_limit_s(job, measured)
+                status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
+                if status == "FAIL" and detail == f"timed out after {limit_s}s":
+                    detail = timeout_detail(limit_s, declared, measured)
                 if shared and "PLAYWRIGHT_BROWSERS_PATH" not in (step.get("env") or {}) \
                         and status == "PASS":
                     # the shared cache changed under the job's copy; a failed re-copy is
@@ -2964,6 +3036,8 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     if problem:
                         status, detail = "FAIL", problem
                 record_step(name, status, detail, time.time() - start)
+                if status == "PASS":
+                    remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
                     subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"], cwd=root,
                                    capture_output=True, text=True)

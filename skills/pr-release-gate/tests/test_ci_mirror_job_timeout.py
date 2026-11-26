@@ -1,0 +1,137 @@
+"""The mirror's step time limit is sized from evidence, not invented (UNI-3575, 26/11/2026).
+
+A job with no `timeout-minutes` runs for up to 360 minutes on GitHub. The mirror killed every
+such step at a fixed 30 minutes, so estate-checks' full suite, which measured 29m17s on
+GitHub and about 33 minutes on a loaded MacBook, was reported as "a GitHub PR check would
+fail" while GitHub passed the same head. That blocked receipts for healthy changes on 26/11
+(6c124cf9 once, fe434ab2 once).
+
+Now (founder rule 8: a long check gets a limit of about twice its last measured run):
+- a declared `timeout-minutes` is used as declared; GitHub enforces the same number;
+- otherwise the limit is twice the step's last measured passing run, never below 30 minutes
+  and never above GitHub's 360; with no measurement yet it is 120 minutes;
+- a step killed at a limit GitHub does not enforce is reported as a hang to diagnose, never
+  as a GitHub verdict;
+- estate-checks declares its own limit, sized to the measured runs.
+"""
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "skills/pr-release-gate/scripts"))
+import ci_mirror as m  # noqa: E402
+
+SLOWEST_MEASURED_MINUTES = 33  # 1976.5 s, run-estate-checks.py at load 10-23, 26/11/2026
+
+
+class StepLimitTests(unittest.TestCase):
+    def test_declared_job_limit_is_used_exactly(self):
+        self.assertEqual(m.step_limit_s({"timeout-minutes": 70}, None), (70 * 60, True))
+        self.assertEqual(m.step_limit_s({"timeout-minutes": "15"}, 1.0), (15 * 60, True))
+
+    def test_undeclared_limit_is_twice_the_last_measured_run(self):
+        # The real case: a 1976 s suite must not be killed at 1800 s.
+        self.assertEqual(m.step_limit_s({}, 1976.5), (3953, False))
+
+    def test_undeclared_limit_has_a_floor_and_githubs_ceiling(self):
+        self.assertEqual(m.step_limit_s({}, 5.0), (1800, False))
+        self.assertEqual(m.step_limit_s({}, 5 * 3600.0), (360 * 60, False))
+
+    def test_undeclared_and_never_measured_gets_a_generous_first_limit(self):
+        self.assertEqual(m.step_limit_s({}, None), (120 * 60, False))
+
+    def test_timeout_at_a_limit_github_does_not_enforce_is_not_called_a_github_verdict(self):
+        detail = m.timeout_detail(3953, declared=False, measured=1976.5)
+        self.assertIn("hang", detail)
+        self.assertIn("360", detail)
+        self.assertNotIn("GitHub would fail", detail)
+        self.assertIn("timed out after 1800s", m.timeout_detail(1800, declared=True, measured=None))
+        self.assertIn("GitHub enforces it too", m.timeout_detail(1800, declared=True, measured=None))
+
+
+class DurationHistoryTests(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="ci-mirror-durations-"))
+        self.addCleanup(__import__("shutil").rmtree, self.d, True)
+        self.f = self.d / "step-durations.json"
+
+    def test_a_passing_run_is_remembered_and_read_back(self):
+        m.remember_duration(self.f, "k", 1976.5)
+        self.assertEqual(m.measured_duration(self.f, "k"), 1976.5)
+        self.assertIsNone(m.measured_duration(self.f, "other"))
+
+    def test_a_garbled_history_reads_as_unmeasured_not_as_a_crash(self):
+        self.f.write_text("{not json")
+        self.assertIsNone(m.measured_duration(self.f, "k"))
+        m.remember_duration(self.f, "k", 10.0)
+        self.assertEqual(json.loads(self.f.read_text())["k"], 10.0)
+
+    def test_an_unwritable_history_never_fails_the_mirror(self):
+        self.d.chmod(0o500)
+        self.addCleanup(self.d.chmod, 0o700)
+        m.remember_duration(self.f, "k", 10.0)  # must not raise
+        self.assertIsNone(m.measured_duration(self.f, "k"))
+
+
+class JobLoopTests(unittest.TestCase):
+    """The step loop uses the measured history, and records a passing run."""
+
+    def setUp(self):
+        import os, shutil, subprocess
+        from unittest import mock
+        self.mock = mock
+        tmp_root = "/private/tmp" if m.under_volumes(tempfile.gettempdir()) else None
+        self.d = Path(tempfile.mkdtemp(dir=tmp_root))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.root = self.d / "repo"
+        self.root.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / "f").write_text("x")
+        subprocess.run(["git", "-C", str(self.root), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-qm", "i"], check=True)
+        self.state = self.d / "state"
+        self.state.mkdir()
+        p = mock.patch.object(m, "STATE", self.state)
+        p.start()
+        self.addCleanup(p.stop)
+        self.env = mock.patch.dict(os.environ, {m.EXEC_ROOT_ENV: str(self.d), m.EXEC_MIN_FREE_ENV: "0"})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def run_job(self, run):
+        results = []
+        ctx = m.Ctx(self.root, "b", "h", "br", "main")
+        job = {"runs-on": "self-hosted", "steps": [{"name": "s", "run": run}]}
+        m.run_job("w.yml", {}, "j", job, self.root, ctx, [], results)
+        return results
+
+    def test_a_passing_step_is_measured_and_a_slower_hang_is_stopped_as_a_hang(self):
+        self.run_job("true")
+        key = m.duration_key(self.root, "w.yml", "j", "s")
+        self.assertIsNotNone(m.measured_duration(m.durations_path(), key))
+        with self.mock.patch.object(m, "STEP_FLOOR_S", 1):
+            results = self.run_job("sleep 5")
+        step = [r for r in results if "s" in str(r)]
+        text = json.dumps(results)
+        self.assertIn("FAIL", text, step)
+        self.assertIn("not a GitHub verdict", text)
+
+
+class WorkflowLimitTests(unittest.TestCase):
+    def test_estate_checks_declares_a_limit_sized_to_measured_runs(self):
+        text = (ROOT / ".github/workflows/estate-checks.yml").read_text()
+        job = text[text.index("\n  checks:"):]
+        found = re.search(r"^    timeout-minutes:\s*(\d+)\s*$", job, re.M)
+        self.assertIsNotNone(found, "estate-checks' checks job must declare timeout-minutes")
+        minutes = int(found.group(1))
+        self.assertGreaterEqual(minutes, 2 * SLOWEST_MEASURED_MINUTES)
+        self.assertLess(minutes, 360, "a limit is only useful if a hang is caught well before GitHub's")
+
+
+if __name__ == "__main__":
+    unittest.main()

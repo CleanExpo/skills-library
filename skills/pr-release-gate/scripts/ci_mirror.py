@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -2935,7 +2936,13 @@ def remember_duration(path: Path, key: str, secs: float) -> None:
         data[key] = round(secs, 1)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        # Owner-only from creation, so no reader ever sees a wider file (review of 1c5cb5e4).
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.fchmod(fd, 0o600)  # a leftover tmp from a crashed run keeps its old mode otherwise
+            os.write(fd, json.dumps(data, indent=1, sort_keys=True).encode())
+        finally:
+            os.close(fd)
         os.replace(tmp, path)
     except OSError as exc:
         print(f"ci_mirror: could not record step duration ({exc}); limits stay as they were",
@@ -2951,7 +2958,10 @@ def duration_key(root: Path, wf_name: str, job_id: str, name: str) -> str:
         origin = git(root, "config", "--get", "remote.origin.url")
     except (OSError, subprocess.CalledProcessError):
         origin = ""
-    return f"{origin or root.name}|{wf_name}|{job_id}|{name}"
+    # Only a hash is stored: the origin URL can carry a token (https://user:token@host), and
+    # nothing in the history needs to be readable, only matched (review of 1c5cb5e4, P1).
+    ident = f"{origin or root.resolve()}|{wf_name}|{job_id}|{name}"
+    return hashlib.sha256(ident.encode()).hexdigest()
 
 
 def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_s, record) -> None:

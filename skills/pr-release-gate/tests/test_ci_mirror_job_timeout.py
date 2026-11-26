@@ -122,6 +122,44 @@ class JobLoopTests(unittest.TestCase):
         self.assertIn("not a GitHub verdict", text)
 
 
+class HistoryPrivacyTests(unittest.TestCase):
+    """Review of 1c5cb5e4 (P1): the key held the origin URL, so a remote with a token in it
+    put the token in a world-readable file. The history now holds only a hash of the key,
+    and is written owner-only."""
+
+    def setUp(self):
+        import shutil, subprocess
+        self.d = Path(tempfile.mkdtemp(prefix="ci-mirror-privacy-"))
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.root = self.d / "repo"
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "remote", "add", "origin",
+                        "https://reviewer:synthetic-test-value@example.invalid/repo.git"], check=True)
+        self.f = self.d / "state" / "step-durations.json"
+
+    def test_a_credential_in_the_remote_never_reaches_the_key_or_the_file(self):
+        key = m.duration_key(self.root, "w.yml", "j", "s")
+        self.assertNotIn("synthetic-test-value", key)
+        self.assertNotIn("example.invalid", key)
+        m.remember_duration(self.f, key, 12.0)
+        self.assertNotIn("synthetic-test-value", self.f.read_text())
+        self.assertEqual(m.measured_duration(self.f, key), 12.0)
+
+    def test_keys_still_separate_repositories_workflows_jobs_and_steps(self):
+        keys = {m.duration_key(self.root, "w.yml", "j", "s"), m.duration_key(self.root, "w.yml", "j", "t"),
+                m.duration_key(self.root, "w.yml", "k", "s"), m.duration_key(self.root, "v.yml", "j", "s"),
+                m.duration_key(self.d, "w.yml", "j", "s")}
+        self.assertEqual(len(keys), 5)
+
+    def test_the_history_is_owner_only_even_when_it_already_existed_wider(self):
+        self.f.parent.mkdir(parents=True)
+        self.f.write_text("{}")
+        self.f.chmod(0o644)
+        m.remember_duration(self.f, "k", 1.0)
+        self.assertEqual(self.f.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.f.parent.glob("*.tmp")), [])
+
+
 class WorkflowLimitTests(unittest.TestCase):
     def test_estate_checks_declares_a_limit_sized_to_measured_runs(self):
         text = (ROOT / ".github/workflows/estate-checks.yml").read_text()

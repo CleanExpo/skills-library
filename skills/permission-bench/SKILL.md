@@ -1,6 +1,6 @@
 ---
 name: permission-bench
-description: Measure which control interrupts which operation on this machine before an unattended run, and prove protected actions stay blocked. Replays routine operations and negative controls (secret read, push without receipt, merge, production write, spend, writes outside the workspace, CCW/Optix) against the PreToolUse hooks and allow/ask/deny rules actually registered, and writes a JSONL ledger naming the control behind every refusal. Use before leaving Claude working overnight, after any settings or hook change, or when a routine step is refused and you need to know which layer did it.
+description: Use before an unattended run, after a settings or hook change, or when a routine step is refused and you need to know which layer did it. Replays routine operations and negative controls (secret read, push without receipt, merge, production write, spend) against the hooks and allow/ask/deny rules actually registered, and writes a JSONL ledger naming the control behind every refusal.
 ---
 
 # permission-bench

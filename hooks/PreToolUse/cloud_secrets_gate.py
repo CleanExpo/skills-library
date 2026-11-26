@@ -463,6 +463,89 @@ NOT_A_CREDENTIAL_KEY = frozenset({
     "github" "_server_url",
 })
 
+# TWO NAMES WHOSE VALUE IS JUDGED BY WHAT IT IS, NOT BY THE NAME (27/11/2026). Unlike
+# NOT_A_CREDENTIAL_KEY above, the name rule is NOT skipped outright: each name has ONE
+# exact value form, and only a value proved to be that form is cleared. Every other value
+# under the same name is judged exactly as before, so a token parked there is refused.
+# VENDOR_TOKEN and CONFIG_POSITION run over the whole file first, whatever the name.
+#
+#   identity_key
+#     donectl.identity_key() writes `<branch>@<realpath of the git dir>` into every
+#     runtime record and contract. The name ends in KEY, so a python3 read of donectl's
+#     own records was refused on the MacBook, 27/11/2026. Cleared by ORIGIN, not shape
+#     (the PUBLIC_DOCUMENT_HOSTS lesson: any shape a label takes, a token can take): the
+#     folder must be a git dir on this machine, and the branch must be checked out
+#     there or exist in its refs. A token cannot pass for a branch that does not exist.
+#
+#   key
+#     The NEXUS outcome log (diagnostic_loop rows) keys each row `diag:<task_id>:<i>:<j>`,
+#     and grep, cat and python3 on the log were refused, 27/11/2026. Cleared only in that
+#     exact form, with the task id spelled the way diagnostic_loop.py's ID_RE allows, and
+#     only when either nothing in it reads as generated (looks_generated) or the task has
+#     its ledger file on this machine (~/.unite-group/agent-reliability/runs/<id>.json,
+#     the ORIGIN, as for identity_key). So `diag:<token>:0:1` is still refused: a token
+#     has no ledger. A bare `key` holding anything else, a passphrase included, is judged
+#     as before. Given up, stated so nobody has to discover it: on a machine without the
+#     ledger, a task id that itself looks generated (`fe434ab2`) is still refused, and so
+#     is any row key carrying a digest (the outcome log's `done:` rows).
+_DIAGNOSTIC_ROW_KEY = re.compile(
+    r"diag:([A-Za-z0-9][A-Za-z0-9_-]{0,70}):[0-9]{1,6}:[0-9]{1,6}")
+_DIAGNOSTIC_LEDGER = Path(os.environ.get("HOME") or Path.home(),
+                          ".unite-group", "agent-reliability", "runs")
+_BRANCH_NAME = re.compile(r"[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*")
+
+
+def _read_small(path: str, limit: int = 1 << 20) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except (OSError, ValueError):
+        return ""
+
+
+@functools.lru_cache(maxsize=256)
+def _branch_of_this_git_dir(branch: str, git_dir: str) -> bool:
+    """The branch is checked out in git_dir, or exists in its refs, on this machine."""
+    if (not os.path.isabs(git_dir) or os.path.realpath(git_dir) != git_dir
+            or not _exists_as(Path(git_dir, "HEAD"), "file")):
+        return False
+    if len(branch) > 255 or ".." in branch or not _BRANCH_NAME.fullmatch(branch):
+        return False
+    head = _read_small(os.path.join(git_dir, "HEAD"), 4096).strip()
+    if branch == "HEAD":
+        return not head.startswith("ref:")  # detached: donectl records the word HEAD
+    if head == "ref: refs/heads/" + branch:
+        return True
+    common = git_dir
+    pointer = _read_small(os.path.join(git_dir, "commondir"), 4096).strip()
+    if pointer:
+        common = os.path.realpath(os.path.join(git_dir, pointer))
+    if _exists_as(Path(common, "refs", "heads", *branch.split("/")), "file"):
+        return True
+    wanted = " refs/heads/" + branch
+    return any(line.endswith(wanted)
+               for line in _read_small(os.path.join(common, "packed-refs")).splitlines())
+
+
+def is_named_identifier(key: str, val: str) -> bool:
+    """The value under one of the two exact names above is that name's one form."""
+    if key == "identity" "_key":
+        if len(val) > 4096:
+            return False
+        at = val.find("@/")
+        while at > 0:
+            if _branch_of_this_git_dir(val[:at], val[at + 1:]):
+                return True
+            at = val.find("@/", at + 1)
+        return False
+    if key == "k" "ey":
+        m = _DIAGNOSTIC_ROW_KEY.fullmatch(val)
+        if not m:
+            return False
+        return (not looks_generated(val)
+                or _exists_as(_DIAGNOSTIC_LEDGER / (m.group(1) + ".json"), "file"))
+    return False
+
 # base64 `data:` blocks in a k8s Secret carry the value in encoded form, so no
 # plaintext rule can see them. The MANIFEST shape is the evidence instead.
 K8S_SECRET_DOC = re.compile(
@@ -862,6 +945,8 @@ def holds_live_credentials(path: Path) -> str | None:
             continue
         if is_bare_public_url(val):
             continue
+        if is_named_identifier(key, val):
+            continue
         if not plausibly_a_credential(key, val, ALWAYS_JSON):
             continue
         return ("is a JSON object holding a secret-shaped key with a live-looking value "
@@ -1040,18 +1125,33 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
 
 def _segments(command: str) -> list[list[str]]:
     """Split a command into argv segments across the usual shell separators."""
+    # A LINE BREAK ENDS A COMMAND, as it does in bash (27/11/2026). shlex read `\n` as
+    # plain whitespace, so `done` (or a heredoc line's first word) and the NEXT line ran
+    # together as one command: `...; done` then `grep -c x <log>` was judged as `done`
+    # reading the log, and `wc -l <file>` after `do` was refused as `do` printing it.
+    # Each line is now its own command and is judged under its own name. Nothing leaves
+    # the scan: a heredoc body line is still a command here, as it always was (see the
+    # note above _bash_reason). A backslash-newline joins two lines, as in bash.
+    command = command.replace("\\\n", " ")
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
         # shlex ends a word at `#`; bash does not (`nixpkgs#awscli` is one word). Off, so
         # nothing after a mid-word `#` is dropped unjudged (review of d8e18db).
         lexer.commenters = ""
+        lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
         return []
     segments: list[list[str]] = [[]]
     for tok in tokens:
-        if tok in {"|", "||", "&&", ";", "&", "|&", "\n"}:
+        if tok in {"|", "||", "&&", ";", "&", "|&"}:
+            segments.append([])
+        elif "\n" in tok and not tok.strip("();<>|&\n"):
+            # shlex joins a run of punctuation into one word: `;\n`, `&&\n`, `)\n\n`.
+            rest = tok.replace("\n", "")
+            if rest and rest not in {"|", "||", "&&", ";", "&", "|&"}:
+                segments[-1].append(rest)
             segments.append([])
         else:
             segments[-1].append(tok)

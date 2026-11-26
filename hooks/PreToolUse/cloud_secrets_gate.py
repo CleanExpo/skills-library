@@ -463,39 +463,51 @@ NOT_A_CREDENTIAL_KEY = frozenset({
     "github" "_server_url",
 })
 
-# TWO NAMES WHOSE VALUE IS JUDGED BY WHAT IT IS, NOT BY THE NAME (27/11/2026). Unlike
+# TWO NAMES WHOSE VALUE IS JUDGED BY WHERE IT CAME FROM (27/11/2026, UNI-3602). Unlike
 # NOT_A_CREDENTIAL_KEY above, the name rule is NOT skipped outright: each name has ONE
-# exact value form, and only a value proved to be that form is cleared. Every other value
-# under the same name is judged exactly as before, so a token parked there is refused.
-# VENDOR_TOKEN and CONFIG_POSITION run over the whole file first, whatever the name.
+# exact value form, and a value is cleared only when a well-formed record on this machine
+# vouches for it. Nothing is cleared by shape alone (the PUBLIC_DOCUMENT_HOSTS lesson: any
+# shape a label takes, a token or a passphrase can take). Every other value under the same
+# name is judged exactly as before. VENDOR_TOKEN and CONFIG_POSITION run over the whole
+# file first, whatever the name.
 #
 #   identity_key
 #     donectl.identity_key() writes `<branch>@<realpath of the git dir>` into every
 #     runtime record and contract. The name ends in KEY, so a python3 read of donectl's
-#     own records was refused on the MacBook, 27/11/2026. Cleared by ORIGIN, not shape
-#     (the PUBLIC_DOCUMENT_HOSTS lesson: any shape a label takes, a token can take): the
-#     folder must be a git dir on this machine, and the branch must be checked out
-#     there or exist in its refs. A token cannot pass for a branch that does not exist.
+#     own records was refused on the MacBook, 27/11/2026. Cleared only when the folder is
+#     a git dir (HEAD, refs and objects present, or a worktree whose commondir has them)
+#     and the branch resolves there to an object id: a loose ref holding one, or a
+#     packed-refs line `<object id> refs/heads/<branch>`. A detached `HEAD` is cleared
+#     only when HEAD itself holds an object id. A HEAD file in a bare folder, a malformed
+#     packed-refs line, or a branch that does not exist is refused.
 #
 #   key
-#     The NEXUS outcome log (diagnostic_loop rows) keys each row `diag:<task_id>:<i>:<j>`,
-#     and grep, cat and python3 on the log were refused, 27/11/2026. Cleared only in that
-#     exact form, with the task id spelled the way diagnostic_loop.py's ID_RE allows, and
-#     only when either nothing in it reads as generated (looks_generated) or the task has
-#     its ledger file on this machine (~/.unite-group/agent-reliability/runs/<id>.json,
-#     the ORIGIN, as for identity_key). So `diag:<token>:0:1` is still refused: a token
-#     has no ledger. A bare `key` holding anything else, a passphrase included, is judged
-#     as before. Given up, stated so nobody has to discover it: on a machine without the
-#     ledger, a task id that itself looks generated (`fe434ab2`) is still refused, and so
-#     is any row key carrying a digest (the outcome log's `done:` rows).
+#     The NEXUS outcome log keys each row `diag:<task_id>:<i>:<j>`, and grep, cat and
+#     python3 on the log were refused, 27/11/2026. Cleared only in that exact form, with
+#     the task id spelled the way diagnostic_loop.py's ID_RE allows, and only when
+#     diagnostic_loop's own ledger for that task exists on this machine and is one:
+#     ~/.unite-group/agent-reliability/runs/<id>.json holding a JSON object with schema 1,
+#     the same task_id and a real created_at timestamp. An empty or foreign file is not a
+#     ledger. A bare `key` holding anything else, a passphrase included, and a `diag:` row
+#     whose task has no ledger here, are judged as before.
+#
+# Named limit, stated so nobody has to discover it: every origin above is a file on this
+# machine, and an agent that can write files can make one. That does not open a leak.
+# This gate exists to stop a credential the agent does not know from being printed out
+# of a file. To plant a branch, a git dir or a ledger named after a secret, the agent
+# must already hold the secret's text, so there is nothing left to protect; and a real
+# credential store does not hold its secret as `<branch>@<git dir>` or `diag:<id>:0:1`
+# beside a matching repository or ledger. Given up: on a machine without the ledger, the
+# outcome log stays refused, and so does any row key carrying a digest (`done:` rows).
 _DIAGNOSTIC_ROW_KEY = re.compile(
     r"diag:([A-Za-z0-9][A-Za-z0-9_-]{0,70}):[0-9]{1,6}:[0-9]{1,6}")
 _DIAGNOSTIC_LEDGER = Path(os.environ.get("HOME") or Path.home(),
                           ".unite-group", "agent-reliability", "runs")
 _BRANCH_NAME = re.compile(r"[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*")
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-def _read_small(path: str, limit: int = 1 << 20) -> str:
+def _read_small(path, limit: int = 1 << 20) -> str:
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             return fh.read(limit)
@@ -503,32 +515,53 @@ def _read_small(path: str, limit: int = 1 << 20) -> str:
         return ""
 
 
+def _ref_resolves(common: str, branch: str) -> bool:
+    """refs/heads/<branch> names an object id, loose or packed."""
+    loose = Path(common, "refs", "heads", *branch.split("/"))
+    if _exists_as(loose, "file"):
+        return bool(_OBJECT_ID.fullmatch(_read_small(loose, 4096).strip()))
+    wanted = "refs/heads/" + branch
+    for line in _read_small(os.path.join(common, "packed-refs")).splitlines():
+        oid, sep, name = line.partition(" ")
+        if sep and name == wanted and _OBJECT_ID.fullmatch(oid):
+            return True
+    return False
+
+
 @functools.lru_cache(maxsize=256)
 def _branch_of_this_git_dir(branch: str, git_dir: str) -> bool:
-    """The branch is checked out in git_dir, or exists in its refs, on this machine."""
+    """git_dir is a git dir on this machine and the branch resolves there."""
     if (not os.path.isabs(git_dir) or os.path.realpath(git_dir) != git_dir
             or not _exists_as(Path(git_dir, "HEAD"), "file")):
         return False
     if len(branch) > 255 or ".." in branch or not _BRANCH_NAME.fullmatch(branch):
         return False
-    head = _read_small(os.path.join(git_dir, "HEAD"), 4096).strip()
-    if branch == "HEAD":
-        return not head.startswith("ref:")  # detached: donectl records the word HEAD
-    if head == "ref: refs/heads/" + branch:
-        return True
     common = git_dir
     pointer = _read_small(os.path.join(git_dir, "commondir"), 4096).strip()
     if pointer:
         common = os.path.realpath(os.path.join(git_dir, pointer))
-    if _exists_as(Path(common, "refs", "heads", *branch.split("/")), "file"):
-        return True
-    wanted = " refs/heads/" + branch
-    return any(line.endswith(wanted)
-               for line in _read_small(os.path.join(common, "packed-refs")).splitlines())
+    if not (_exists_as(Path(common, "objects"), "dir") and _exists_as(Path(common, "refs"), "dir")):
+        return False
+    head = _read_small(os.path.join(git_dir, "HEAD"), 4096).strip()
+    if branch == "HEAD":
+        return bool(_OBJECT_ID.fullmatch(head))  # detached: donectl records the word HEAD
+    return _ref_resolves(common, branch)
+
+
+@functools.lru_cache(maxsize=256)
+def _has_diagnostic_ledger(task_id: str) -> bool:
+    """diagnostic_loop's own ledger for this task: schema 1, same task_id, real created_at."""
+    try:
+        data = json.loads(_read_small(_DIAGNOSTIC_LEDGER / (task_id + ".json")) or "null")
+    except ValueError:
+        return False
+    return (isinstance(data, dict) and data.get("schema") == 1
+            and data.get("task_id") == task_id
+            and isinstance(data.get("created_at"), str) and is_timestamp(data["created_at"]))
 
 
 def is_named_identifier(key: str, val: str) -> bool:
-    """The value under one of the two exact names above is that name's one form."""
+    """The value under one of the two exact names above is vouched for by its origin."""
     if key == "identity" "_key":
         if len(val) > 4096:
             return False
@@ -540,10 +573,7 @@ def is_named_identifier(key: str, val: str) -> bool:
         return False
     if key == "k" "ey":
         m = _DIAGNOSTIC_ROW_KEY.fullmatch(val)
-        if not m:
-            return False
-        return (not looks_generated(val)
-                or _exists_as(_DIAGNOSTIC_LEDGER / (m.group(1) + ".json"), "file"))
+        return bool(m) and _has_diagnostic_ledger(m.group(1))
     return False
 
 # base64 `data:` blocks in a k8s Secret carry the value in encoded form, so no
@@ -1123,6 +1153,58 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
     return _within(out, MAX_CANDIDATES, "paths in one word")
 
 
+def _line_breaks_as_separators(command: str) -> str:
+    """The command with each line break that ends a command written as ` ; `.
+
+    Only a line break bash itself would end a command at: outside single and double
+    quotes, not escaped by a backslash, and not after a line that ends in an operator
+    still waiting for its operand (`<`, `>`, `|`, `&&`, `||`, `(`). A backslash-newline
+    joins two lines, as in bash. Everywhere else the line break is kept as plain
+    whitespace, which is how this gate read every line break before: a line break this
+    function is unsure of can only stay joined, never be split (review of b4f27dac: a
+    split after `cat <` and inside a quoted `'>\\n'` each orphaned a file operand).
+    A heredoc body is text, so an apostrophe in it can open a quote here and keep the
+    lines after it joined; that is the old reading, not a new gap.
+    """
+    out: list[str] = []
+    quote = ""
+    last = ""        # the last non-blank character on the current line, as written
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            out.append(ch)
+        elif ch == "\\" and i + 1 < n:
+            if command[i + 1] == "\n":
+                out.append(" ")          # line continuation
+            else:
+                out.append(ch + command[i + 1])
+                last = "x"               # an escaped character is a word, not an operator
+            i += 2
+            continue
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+            out.append(ch)
+        elif ch in "'\"":
+            quote = ch
+            out.append(ch)
+        elif ch == "\n":
+            waiting = last in ("<", ">", "|", "&", "(")
+            out.append("\n" if waiting else " ;\n")
+            last = ""
+            i += 1
+            continue
+        else:
+            out.append(ch)
+        if not ch.isspace():
+            last = ch
+        i += 1
+    return "".join(out)
+
+
 def _segments(command: str) -> list[list[str]]:
     """Split a command into argv segments across the usual shell separators."""
     # A LINE BREAK ENDS A COMMAND, as it does in bash (27/11/2026). shlex read `\n` as
@@ -1131,14 +1213,14 @@ def _segments(command: str) -> list[list[str]]:
     # reading the log, and `wc -l <file>` after `do` was refused as `do` printing it.
     # Each line is now its own command and is judged under its own name. Nothing leaves
     # the scan: a heredoc body line is still a command here, as it always was (see the
-    # note above _bash_reason). A backslash-newline joins two lines, as in bash.
-    command = command.replace("\\\n", " ")
+    # note above _bash_reason). Which line breaks end a command is _line_breaks_as_separators'
+    # one decision; the lexer below is unchanged.
+    command = _line_breaks_as_separators(command)
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         # shlex ends a word at `#`; bash does not (`nixpkgs#awscli` is one word). Off, so
         # nothing after a mid-word `#` is dropped unjudged (review of d8e18db).
         lexer.commenters = ""
-        lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
@@ -1146,12 +1228,6 @@ def _segments(command: str) -> list[list[str]]:
     segments: list[list[str]] = [[]]
     for tok in tokens:
         if tok in {"|", "||", "&&", ";", "&", "|&"}:
-            segments.append([])
-        elif "\n" in tok and not tok.strip("();<>|&\n"):
-            # shlex joins a run of punctuation into one word: `;\n`, `&&\n`, `)\n\n`.
-            rest = tok.replace("\n", "")
-            if rest and rest not in {"|", "||", "&&", ";", "&", "|&"}:
-                segments[-1].append(rest)
             segments.append([])
         else:
             segments[-1].append(tok)

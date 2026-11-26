@@ -147,32 +147,79 @@ case("holds", 2, "identity_key: a branch that does not exist in that git dir",
 case("holds", 2, "the origin check is for identity_key only: api_key with the same value",
      py_read(record("%s@%s" % (BRANCH, GIT_DIR), name=n("api", "_key"))))
 
+# Review of b4f27dac: each of these passed on that head. A git dir is only a git dir when
+# its refs and objects are there, and a branch only exists when its ref names an object.
+FAKE_GD = os.path.join(TMP, "fake-git-dir")
+os.makedirs(FAKE_GD)
+FAKE_BRANCH = token(24)
+open(os.path.join(FAKE_GD, "HEAD"), "w").write("ref: refs/heads/%s\n" % FAKE_BRANCH)
+case("holds", 2, "identity_key: a folder holding only a HEAD file that names the branch",
+     py_read(record("%s@%s" % (FAKE_BRANCH, FAKE_GD))))
+PACKED_GD = os.path.join(TMP, "packed-git-dir")
+os.makedirs(os.path.join(PACKED_GD, "refs"))
+os.makedirs(os.path.join(PACKED_GD, "objects"))
+PACKED_BRANCH = token(24)
+open(os.path.join(PACKED_GD, "HEAD"), "w").write("ref: refs/heads/main\n")
+open(os.path.join(PACKED_GD, "packed-refs"), "w").write("garbage refs/heads/%s\n" % PACKED_BRANCH)
+case("holds", 2, "identity_key: a malformed packed-refs line names the branch",
+     py_read(record("%s@%s" % (PACKED_BRANCH, PACKED_GD))))
+# NAMED LIMIT, kept visible on purpose: a branch really created with a token's text is
+# cleared. To name a branch after a secret the agent must already hold the secret, so
+# nothing is printed that it did not know; the gate's comment above is_named_identifier
+# says so. This case pins the behaviour so a change to it is a deliberate one.
+PLANTED = token(24)
+git("branch", PLANTED, cwd=REPO)
+case("limit", 0, "identity_key: a branch really created with a token's text (named limit)",
+     py_read(record("%s@%s" % (PLANTED, os.path.realpath(os.path.join(REPO, ".git"))))))
+
 # --- 2. the outcome log's `key` field ------------------------------------------------
+# A `diag:` row is cleared only where diagnostic_loop's own ledger for that task exists
+# (the gate runs with HOME=FAKE_HOME here), and only when it is a real ledger.
+LEDGER = os.path.join(FAKE_HOME, ".unite-group", "agent-reliability", "runs")
+os.makedirs(LEDGER)
+
+
+def ledger(task_id, body=None):
+    if body is None:
+        body = json.dumps({"schema": 1, "task_id": task_id, "status": "ACTIVE",
+                           "created_at": "2026-11-27T05:00:00.123456+00:00", "attempts": []})
+    with open(os.path.join(LEDGER, task_id + ".json"), "w") as fh:
+        fh.write(body)
+
+
+for t in ("UNI-3365", "RA-8100", "carsi-ci-flake", "RA-8426-merge-gate-3cf4560f"):
+    ledger(t)
 LOG = jsonl("diag:UNI-3365:0:1", "diag:RA-8100:2:0", "diag:carsi-ci-flake:1:3")
-case("clears", 0, "grep -c on a JSONL log whose key is diag:<task>:<i>:<j>",
+case("clears", 0, "grep -c on a JSONL log whose key is diag:<task>:<i>:<j>, tasks in the ledger",
      bash("grep -c attempt " + LOG))
 case("clears", 0, "a while loop over the log, closed by done",
      bash("while read -r line; do\n  echo \"$line\" | head -c 20\ndone < " + LOG))
 case("clears", 0, "cat >> README.md with a quoted heredoc that names the log",
      bash("cat >> %s <<'EOF'\nThe log lives at %s and is append-only\nEOF" % (os.path.join(TMP, "README.md"), LOG)))
+case("clears", 0, "key diag:<task id with a hex run>:i:j, and that task has a ledger",
+     bash("grep -c attempt " + jsonl("diag:RA-8426-merge-gate-3cf4560f:0:1")))
 case("holds", 2, "key holding diag: around a planted token",
      bash("grep -c attempt " + jsonl("diag:%s:0:1" % token(24))))
 case("holds", 2, "key holding a planted token on its own",
      bash("grep -c attempt " + jsonl(token(24))))
-# A task id carrying a commit-like run reads as generated. It is cleared only where
-# diagnostic_loop has a ledger for it (the gate runs with HOME=FAKE_HOME here).
-LEDGER = os.path.join(FAKE_HOME, ".unite-group", "agent-reliability", "runs")
-os.makedirs(LEDGER)
-HEXY = "RA-8426-merge-gate-3cf4560f"
-open(os.path.join(LEDGER, HEXY + ".json"), "w").write("{}\n")
-case("clears", 0, "key diag:<task id with a hex run>:i:j, and that task has a ledger",
-     bash("grep -c attempt " + jsonl("diag:%s:0:1" % HEXY)))
 case("holds", 2, "the same shape of task id with no ledger on this machine",
      bash("grep -c attempt " + jsonl("diag:RA-8426-merge-gate-%s:0:1" % "9be07a1d")))
 case("holds", 2, "a dotted task id cannot point the ledger lookup elsewhere",
      bash("grep -c attempt " + jsonl("diag:..%s:0:1" % token(20))))
 case("holds", 2, "key holding a long passphrase-like value (not the diag shape)",
      bash("grep -c attempt " + jsonl("correct-horse-battery-staple-river")))
+# Review of b4f27dac: each of these passed on that head.
+case("holds", 2, "a passphrase in the diag form, with no ledger",
+     bash("grep -c attempt " + jsonl("diag:correct-horse-battery-staple-river:0:1")))
+EMPTY = token(24)
+ledger(EMPTY, body="")
+case("holds", 2, "a token in the diag form beside an EMPTY ledger file",
+     bash("grep -c attempt " + jsonl("diag:%s:0:1" % EMPTY)))
+FOREIGN = token(24)
+ledger(FOREIGN, body=json.dumps({"schema": 1, "task_id": "someone-else",
+                                 "created_at": "2026-11-27T05:00:00+00:00"}))
+case("holds", 2, "a token in the diag form beside a ledger for another task",
+     bash("grep -c attempt " + jsonl("diag:%s:0:1" % FOREIGN)))
 
 # --- 3. line breaks and heredocs in the shell reader ---------------------------------
 case("clears", 0, "done, then wc -l on a store on the next line (wc only counts)",
@@ -203,6 +250,16 @@ case("holds", 2, "a quoted heredoc to python3 that opens a store",
      bash("python3 - <<'EOF'\nprint(open('%s').read())\nEOF" % STORE))
 case("holds", 2, "cat reads a store named on the heredoc's own line",
      bash("cat %s - <<'EOF'\nhello\nEOF" % STORE))
+# Review of b4f27dac: each of these passed on that head. A line break after an operator
+# still waiting for its operand, or inside quotes, does not end the command.
+case("holds", 2, "cat <, then the store on the next line",
+     bash("cat <\n" + STORE))
+case("holds", 2, "done <, then the store on the next line",
+     bash("while read -r l; do echo \"$l\"; done <\n" + STORE))
+case("holds", 2, "a quoted argument of punctuation and a line break, then the store",
+     bash("cat '>\n' " + STORE))
+case("holds", 2, "a pipe at the end of a line, then the reader on the next",
+     bash("echo x |\ncat " + STORE))
 case("holds", 2, "a backslash-continued line still reads as one command",
      bash("cat \\\n  " + STORE))
 

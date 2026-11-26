@@ -247,7 +247,7 @@ class LaneAgainstARealRepo(unittest.TestCase):
     def test_pin_only_branch_reaches_the_gate(self):
         head = self.branch("dependabot/a", wf(NEW))
         with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
-                mock.patch.object(bot, "board_card", return_value="board stub"):
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
             result, _ = bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
         self.assertEqual(result, "published")
         self.assertEqual(gate.call_args.args[-1], "actions")
@@ -255,7 +255,7 @@ class LaneAgainstARealRepo(unittest.TestCase):
     def test_one_attempt_per_head(self):
         head = self.branch("dependabot/a", wf(NEW))
         with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
-                mock.patch.object(bot, "board_card", return_value="board stub") as card:
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")) as card:
             first, _ = bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
             second, why = bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
         self.assertEqual((first, second), ("failed", "done-before"))
@@ -266,12 +266,41 @@ class LaneAgainstARealRepo(unittest.TestCase):
     def test_out_of_scope_branch_raises_a_card_not_a_review(self):
         head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"})
         with mock.patch.object(bot, "_run_gate") as gate, \
-                mock.patch.object(bot, "board_card", return_value="board stub") as card:
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")) as card:
             result, why = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
         self.assertEqual(result, "needs-person")
         self.assertIn("Dockerfile", why)
         gate.assert_not_called()
         self.assertEqual(card.call_args.args[:3], ("o/r", 8, "todo"))
+
+    def test_lost_needs_person_card_is_retried_next_run(self):
+        # Codex review of 28632901 (P1): the attempt was saved before the card, so a card
+        # neither delivered nor queued was never sent again for that head.
+        head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"})
+        with mock.patch.object(bot, "_run_gate") as gate, \
+                mock.patch.object(bot, "board_card", side_effect=[
+                    (False, "board card NOT updated and NOT queued: PermissionError"),
+                    (True, "board card updated")]) as card:
+            first, _ = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
+            second, why = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
+            third, _ = bot.attempt("o/r", str(self.local), 8, head, "dependabot/b", "t")
+        self.assertEqual((first, second, third), ("needs-person", "done-before", "done-before"))
+        gate.assert_not_called()
+        self.assertEqual(card.call_count, 2)
+        self.assertEqual(card.call_args.args[2], "todo")
+        self.assertIn("board card updated", why)
+
+    def test_lost_gate_failure_card_is_retried_without_rerunning_the_gate(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+                mock.patch.object(bot, "board_card", side_effect=[
+                    (False, "NOT queued"), (True, "queued")]) as card:
+            bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
+            second, _ = bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
+        self.assertEqual(second, "done-before")
+        self.assertEqual(gate.call_count, 1)
+        self.assertEqual(card.call_count, 2)
+        self.assertEqual(card.call_args.args[2], "todo")
 
     def test_existing_worktree_is_left_alone(self):
         # Codex review of b34a011 (P1): a forced remove of a worktree this run did not create

@@ -43,6 +43,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS))
+import board_outbox  # noqa: E402
+
 GATE = SCRIPTS / "pr_release_gate.py"
 REVIEW = SCRIPTS / "independent_review.py"
 STATE = Path.home() / ".local/state/pr-shepherd/bot-receipt"
@@ -75,7 +78,6 @@ def worktree_root_problem(root: Path) -> str | None:
     return None
 NVM = Path.home() / ".nvm/versions/node"
 REVIEW_LANE = "codex"
-BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
 
 WORKFLOW_DIRS = (".github/workflows/", ".github/actions/")
 MANIFEST = "package.json"
@@ -355,40 +357,16 @@ Check:
 """
 
 
-# ---------------------------------------------------------------- board card (best effort)
+# ---------------------------------------------------------------- board card
 
-CARD_SCRIPT = r'''
-import datetime, json, os, sys
-sys.path.insert(0, os.path.expanduser("~/.local/bin"))
-import jobs_lock
-card = json.loads(sys.argv[1])
-now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-def m(d):
-    jobs = d["jobs"] if isinstance(d, dict) else d
-    for j in jobs:
-        if j.get("id") == card["id"]:
-            if card["status"] == "done" and j.get("status") == "done":
-                return True
-            j.update({k: v for k, v in card.items() if k != "id"}, updated=now)
-            return True
-    if card["status"] != "done":
-        jobs.append({**card, "claimed_by": None, "updated": now})
-    return True
-jobs_lock.update_jobs(sys.argv[2], m)
-print("board ok")
-'''
+def board_card(repo: str, number: int, status: str, text: str) -> tuple[bool, str]:
+    """One owner for board writes: board_outbox queues the card when the Mini is away (UNI-3575).
 
-
-def board_card(repo: str, number: int, status: str, text: str) -> str:
+    Returns (held, message); held False means the card is nowhere and must be retried."""
     card = {"id": f"MAC-BOT-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
             "title": f"{repo} #{number}: Dependabot PR needs a person for its release receipt",
             "status": status, "note": text, "result": text}
-    try:
-        r = run(["ssh", "-o", "ConnectTimeout=8", "-o", "BatchMode=yes", "mini", "python3", "-c",
-                 _sh(CARD_SCRIPT), _sh(json.dumps(card)), _sh(BOARD)], timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:  # the board is best effort; the report line still names it
-        return f"board card NOT updated: {type(exc).__name__}"
-    return "board card updated" if r.returncode == 0 else f"board card NOT updated: {r.stderr.strip()[:120]}"
+    return board_outbox.send_ok(card)
 
 
 def _sh(s: str) -> str:
@@ -419,11 +397,25 @@ def load_attempts() -> dict:
         return {}
 
 
-def save_attempt(key: str, head: str, result: str, reason: str) -> None:
+def save_attempt(key: str, head: str, result: str, reason: str, card_pending: dict | None = None) -> None:
     attempts = load_attempts()
     attempts[key] = {"head": head, "result": result, "reason": reason,
                      "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    if card_pending:
+        attempts[key]["card_pending"] = card_pending
     (STATE / "attempts.json").write_text(json.dumps(attempts, indent=1))
+
+
+def record(key: str, head: str, result: str, reason: str,
+           repo: str, number: int, status: str, text: str) -> str:
+    """Send the card, then save the attempt with the card marked pending unless it is held.
+
+    The attempt is the record that stops a second gate run on a head, so it is written
+    after the card and carries whether the card still has to be delivered (review of
+    28632901: saving first lost the card for good when the outbox could not hold it)."""
+    held, msg = board_card(repo, number, status, text)
+    save_attempt(key, head, result, reason, None if held else {"status": status, "text": text})
+    return msg
 
 
 def last_line(r) -> str:
@@ -438,7 +430,12 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
     key = f"{repo}#{number}"
     prior = load_attempts().get(key)
     if prior and prior.get("head") == head:
-        return "done-before", f"already tried this head: {prior['result']}: {prior['reason']}"
+        done = f"already tried this head: {prior['result']}: {prior['reason']}"
+        card = prior.get("card_pending")
+        if card and not dry_run:
+            done += "; card retried: " + record(key, head, prior["result"], prior["reason"],
+                                               repo, number, card["status"], card["text"])
+        return "done-before", done
     lock = open(STATE / "lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -457,17 +454,16 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             reason = f"not a pin-only bump ({why}): needs a person"
             if dry_run:
                 return "skipped", reason
-            save_attempt(key, head, "needs-person", reason)
-            return "needs-person", f"{reason}; {board_card(repo, number, 'todo', f'Head {head[:12]} is outside the bot lane: {why}. Owner: macbook-lead reviews and runs the gate by hand.')}"
+            text = f"Head {head[:12]} is outside the bot lane: {why}. Owner: macbook-lead reviews and runs the gate by hand."
+            return "needs-person", f"{reason}; {record(key, head, 'needs-person', reason, repo, number, 'todo', text)}"
         if dry_run:
             return "skipped", f"(dry-run) would run the gate: {why}"
         result, reason = _run_gate(repo, local, number, head, branch, title, base, kind)
-        save_attempt(key, head, result, reason)
         if result == "failed":
-            reason += f"; {board_card(repo, number, 'todo', f'Bot lane failed on head {head[:12]}: {reason}. Owner: macbook-lead runs the gate on this head by hand.')}"
+            status, text = "todo", f"Bot lane failed on head {head[:12]}: {reason}. Owner: macbook-lead runs the gate on this head by hand."
         else:
-            reason += f"; {board_card(repo, number, 'done', f'Bot lane published the receipt on head {head[:12]}.')}"
-        return result, reason
+            status, text = "done", f"Bot lane published the receipt on head {head[:12]}."
+        return result, f"{reason}; {record(key, head, result, reason, repo, number, status, text)}"
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()

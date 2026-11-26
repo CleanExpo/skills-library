@@ -315,6 +315,12 @@ CONFIG_POSITION = re.compile(
 # (authorEmail) cannot be told from authOr... by a regex, so it is still refused: the
 # safe direction, named here so nobody has to discover it.
 AUTH = r"AUTH(?!OR(?:S|ITY|ITIES)?(?![A-Za-z]))"
+# Where a name is FOUND (JSON_SECRET, SECRET_ASSIGN), every AUTH is read, AUTHOR
+# included; where a name is CALLED a credential (ALWAYS_*, CREDENTIAL_WORD), AUTH above is
+# used. So an author name is an ADJACENT name (NAME RULES below): found, and then the
+# value decides. UNI-3575 used AUTH in the finders too, so an author name was never found
+# and a token under GIT_AUTHOR_EMAIL walked through (UNI-3591).
+AUTH_FOUND = r"AUTH"
 
 # Credential stores are frequently JSON in this estate -- MCP configs, docker
 # config.json, service-account files, k8s Secret manifests. SECRET_ASSIGN and
@@ -325,7 +331,7 @@ AUTH = r"AUTH(?!OR(?:S|ITY|ITIES)?(?![A-Za-z]))"
 JSON_SECRET = re.compile(
     r'"(?P<key>[A-Za-z0-9_.-]*'
     r'(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN'
-    r'|' + AUTH + r'|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
+    r'|' + AUTH_FOUND + r'|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
     r'[A-Za-z0-9_.-]*)"\s*:\s*"(?P<val>[^"\\]{16,})"',
     re.IGNORECASE,
 )
@@ -481,7 +487,7 @@ ALLOW_MARKER = "cloud-secrets-gate:allow"
 SECRET_ASSIGN = re.compile(
     r"^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z0-9_]*"
     r"(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|" + AUTH + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
+    r"|" + AUTH_FOUND + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
     r"[A-Za-z0-9_]*)[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
     re.MULTILINE,
 )
@@ -506,9 +512,14 @@ def is_placeholder(val: str) -> bool:
     """A placeholder word clears a value only when nothing random rides along with it.
 
     PLACEHOLDER is a substring search, so `prod_live_abc123_ZkQmWvNxYpLrTsHdJuFg`
-    was cleared by its `abc123` (review of 1d17806).
+    was cleared by its `abc123` (review of 1d17806). A 16-character run was the only
+    random shape asked about, so `example-Qz7pVn4L-Rx8Ta6Yc` (two 8-character mixed
+    pieces) was cleared under every credential name; looks_generated, the one test of a
+    generated value, is asked as well (UNI-3591 review).
     """
     if not PLACEHOLDER.search(val):
+        return False
+    if looks_generated(val):
         return False
     return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
 
@@ -574,6 +585,13 @@ def is_placeholder(val: str) -> bool:
 # AUTHORIZATION_AUTHOR was refused only through its _AUTHOR (review of 3fa07874, P1).
 # Now that AUTH itself excludes AUTHOR, assignments read AUTH the way JSON always did:
 # every AUTH except AUTHOR and AUTHORITY is a credential word in every form.
+#
+# Narrowed by UNI-3591: AUTHOR and AUTHORITY are no longer cleared whatever they hold.
+# The finders read them (AUTH_FOUND), the credential words do not (AUTH), so an author
+# name is the third ADJACENT kind beside KEY and SESSION: a name, an address or a sentence
+# under it is cleared; a value that looks generated is refused, as under SESSION_ID.
+# tests/test_cloud_secrets_gate_shipped.py runs every shipped script through this hook,
+# so a rule that refuses one of our own scripts fails CI before it can stop the estate.
 
 # Every credential word except KEY and SESSION, as the two name rules spell them. Read
 # without regard to case here, which can only keep a name refused.
@@ -716,6 +734,73 @@ def is_credential_reference(name: str, val: str) -> bool:
                 and not looks_generated(val))
 
 
+# AUTHOR NAMES: AN ALLOW-LIST, NOT looks_generated (UNI-3591). Two review rounds each
+# found a generated value that looks_generated, a list of token shapes, does not name:
+# a token behind a placeholder word, then QZAP-HRFK-MJDC-WTLV. A list of shapes to refuse
+# can always miss one. So under a name whose only credential-looking word is AUTHOR,
+# AUTHORS, AUTHORITY or AUTHORITIES, a value is cleared only when it is one of the two
+# things an author field holds, and refused otherwise, as before UNI-3575:
+#   an email address  whose local part does not look generated and whose domain labels are
+#                     plain (a long lower-case word such as engineeringdivision is plain)
+#   a person's name   two to five words separated by single spaces, each a capitalised
+#                     word with a vowel (McGurk, O'Neil, Smith-Jones), an initial, or a
+#                     version number
+#   a label           lower-case words of 2 to 15 letters joined by - or _, each with a
+#                     vowel: what an AUTHORITY field holds (nonmutating-only)
+# A value under 16 characters is never matched at all (pr-release-gate).
+# Named limit, accepted on purpose: a value written by hand to look like one of these
+# (qzap-mojo-tika-lune) is cleared. Generated credentials carry digits or capitals, or a
+# vowel-less group, and none of those is in the list; QZAP-HRFK-MJDC-WTLV is refused.
+AUTHOR_WORD = re.compile(r"AUTHOR(?:S|ITY|ITIES)?(?![A-Za-z])", re.IGNORECASE)
+CREDENTIAL_WORD_ANY_CASE = re.compile(CREDENTIAL_WORD.pattern, re.IGNORECASE)
+EMAIL_SHAPE = re.compile(
+    r"(?P<local>[A-Za-z0-9._%+-]{1,64})@(?P<domain>localhost|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24})")
+NAME_WORD = re.compile(r"[A-Z][a-z]*(?:[A-Z][a-z]+)?(?:['-][A-Z]?[a-z]+)*|[A-Z]\.|[0-9]+(?:\.[0-9]+)*")
+LABEL_SHAPE = re.compile(r"[a-z]{2,15}(?:[-_][a-z]{2,15})*")
+# One piece of an author address (split at . _ + -): a lower-case word with at most a
+# two-digit suffix (mail2), digits alone (a GitHub noreply id), or, before the @ only, a
+# capitalised name (Phill, McGurk). At most one piece in the address may mix letters and
+# digits. Pieces that mix case and digits (Ab12.Cd34.Ef56) are refused (UNI-3591 ruled round).
+ADDRESS_PIECE = re.compile(r"[a-z]+[0-9]{0,2}|[0-9]+")
+LOCAL_NAME_PIECE = re.compile(r"[A-Z][a-z]+(?:[A-Z][a-z]+)?")
+
+
+def is_author_only_name(name: str) -> bool:
+    """AUTHOR (or AUTHORITY ...) is in the name and no credential word is."""
+    return bool(AUTHOR_WORD.search(name)) and not CREDENTIAL_WORD_ANY_CASE.search(name)
+
+
+def is_author_value(val: str) -> bool:
+    m = EMAIL_SHAPE.fullmatch(val)
+    if m:
+        local = [x for x in re.split(r"[._+-]", m.group("local")) if x]
+        domain = [x for x in re.split(r"[.-]", m.group("domain")) if x]
+        pieces_ok = (all(ADDRESS_PIECE.fullmatch(x) or LOCAL_NAME_PIECE.fullmatch(x)
+                         for x in local)
+                     and all(ADDRESS_PIECE.fullmatch(x) for x in domain))
+        mixed = sum(1 for x in local + domain if re.fullmatch(r"[a-z]+[0-9]+", x))
+        # looks_generated asked of every piece holding a digit or a capital, not the
+        # local part alone: a generated domain label (xqzvtrplm12) passed (UNI-3591,
+        # approved extra round). Lower-case letters alone are a word such as
+        # engineeringdivision; a letter-only code is the named limit UNI-3593.
+        return (pieces_ok and mixed <= 1 and not looks_generated(m.group("local"))
+                and not any(looks_generated(x) for x in local + domain
+                            if re.search(r"[0-9A-Z]", x)))
+    if LABEL_SHAPE.fullmatch(val):
+        return all(re.search(r"[aeiouy]", w) for w in re.split(r"[-_]", val))
+    words = val.split(" ")
+    return (2 <= len(words) <= 5 and all(NAME_WORD.fullmatch(w) for w in words)
+            and all(re.search(r"[aeiouyAEIOUY]", w) for w in words if len(w) > 2
+                    and w[0].isalpha()))
+
+
+def cleared_as_placeholder(name: str, val: str) -> bool:
+    """The placeholder shortcut, asked before any name rule. Under an author name the
+    allow-list is the only judge, so a placeholder word (an @example.com address) does not
+    clear a value the allow-list refuses (UNI-3591 ruled round: Ab12.Cd34@example.com)."""
+    return is_placeholder(val) and not is_author_only_name(name)
+
+
 @functools.lru_cache(maxsize=1024)
 def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
     """What a name rule asks once placeholders are out of the way. Cached because a
@@ -724,6 +809,8 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
         return True
     if is_timestamp(val) or is_credential_reference(name, val):
         return False
+    if is_author_only_name(name):
+        return not is_author_value(val)
     return name_is_credential(name, always) or looks_generated(val)
 
 
@@ -858,7 +945,7 @@ def holds_live_credentials(path: Path) -> str | None:
         if key.lower() in NOT_A_CREDENTIAL_KEY:
             continue
         val = m.group("val")
-        if is_placeholder(val) or len(set(val)) < 5:
+        if cleared_as_placeholder(key, val) or len(set(val)) < 5:
             continue
         if is_bare_public_url(val):
             continue
@@ -872,7 +959,7 @@ def holds_live_credentials(path: Path) -> str | None:
 
     for m in SECRET_ASSIGN.finditer(text):
         name, val = m.group("name"), m.group("val")
-        if is_placeholder(val):
+        if cleared_as_placeholder(name, val):
             continue
         if len(set(val)) < 5:  # aaaaaaaa..., 00000000...
             continue

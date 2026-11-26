@@ -3033,8 +3033,10 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                                      "so it would install into this machine's Python. Split it "
                                      "or exempt it")
                 shared = browser_install_env(ctx, env) if installs_browsers(step, ctx) else {}
-                key = duration_key(root, wf_name, job_id, name)
-                measured = measured_duration(durations_path(), key)
+                # A caller-fixed limit (tests) neither reads nor writes the host's history,
+                # so a test run never resizes a real receipt's limits.
+                key = duration_key(root, wf_name, job_id, name) if timeout_s is None else None
+                measured = measured_duration(durations_path(), key) if key else None
                 limit_s, declared = ((int(timeout_s), True) if timeout_s is not None
                                      else step_limit_s(job, measured))
                 status, detail = run_step(step, job, wf, root, ctx, env, files, limit_s, shared)
@@ -3049,7 +3051,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     if problem:
                         status, detail = "FAIL", problem
                 record_step(name, status, detail, time.time() - start)
-                if status == "PASS":
+                if status == "PASS" and key:
                     remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
                     subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"], cwd=root,

@@ -160,6 +160,24 @@ class HistoryPrivacyTests(unittest.TestCase):
         self.assertEqual(list(self.f.parent.glob("*.tmp")), [])
 
 
+class FixedLimitIsolationTests(JobLoopTests):
+    """A caller passing a fixed limit (the other mirror suites) must not touch the history."""
+
+    def test_a_fixed_limit_neither_reads_nor_writes_the_history(self):
+        ctx = m.Ctx(self.root, "b", "h", "br", "main")
+        job = {"steps": [{"name": "s", "run": "true"}]}
+        rows = []
+        files = {k: self.d / "gh" / k for k in ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT")}
+        files["GITHUB_ENV"].parent.mkdir()
+        for f in files.values():
+            f.write_text("")
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.d), "GITHUB_WORKSPACE": str(self.root)}
+        m.run_steps("w.yml", {}, "j", job, self.root, ctx, [], env, files, 60,
+                    lambda *a: rows.append(a))
+        self.assertEqual([r[1] for r in rows], ["PASS"], rows)
+        self.assertFalse(m.durations_path().exists())
+
+
 class WorkflowLimitTests(unittest.TestCase):
     def test_estate_checks_declares_a_limit_sized_to_measured_runs(self):
         text = (ROOT / ".github/workflows/estate-checks.yml").read_text()

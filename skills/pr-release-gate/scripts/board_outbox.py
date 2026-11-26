@@ -29,6 +29,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import state_write  # noqa: E402  the one checked writer of state files
+
 BOARD = "/Volumes/Mini Mini 2T Storage/ops/jobs.json"
 
 CARD_SCRIPT = r'''
@@ -131,10 +134,14 @@ def _set_aside(p: Path) -> dict:
     """Keep an unreadable outbox under a name no later one can overwrite, and return the
     queue to continue with: every salvageable card plus one MAC-OUTBOX-SET-ASIDE todo card
     naming the kept file and how many cards were salvaged or lost. Callers suppress a card
-    once it is held, so without this the cards in the file would never be sent again."""
+    once it is held, so without this the cards in the file would never be sent again.
+
+    Order matters (review of e0e3613e): COPY the original bytes aside, then replace the
+    outbox with the salvaged queue in one atomic step. The original is never renamed away
+    first, so a failed write (a full disk) leaves board-outbox.json in place and unchanged,
+    the exception reaches send_ok (which then reports not held), and the next run retries."""
     aside = p.with_name(f"{p.stem}.corrupt-{time.time_ns()}-{os.getpid()}.json")
     raw = p.read_bytes()
-    p.rename(aside)
     cards, lost = _salvage(raw)
     note = (f"The board outbox could not be read and was set aside as {aside}. "
             f"Cards salvaged and re-queued: {len(cards)}; cards lost (not recoverable): {lost}. "
@@ -143,7 +150,15 @@ def _set_aside(p: Path) -> dict:
              f"PR shepherd outbox set aside ({aside.name}): salvaged {len(cards)}, lost {lost}",
              "status": "todo", "note": note, "result": note}
     cards[alert["id"]] = alert
-    _write(cards)  # durable before anything else runs; replayed and sent like any queued card
+    state_write.write_atomic(aside, raw)
+    try:
+        _write(cards)  # durable before anything else runs; replayed and sent like any queued card
+    except OSError:
+        try:
+            aside.unlink()  # the original is still in place; do not leave a stray copy per retry
+        except OSError:
+            pass
+        raise
     return cards
 
 
@@ -166,11 +181,7 @@ def _write(cards: dict) -> None:
     if not cards:
         p.unlink(missing_ok=True)
         return
-    tmp = p.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(cards, f, indent=1)
-    os.replace(tmp, p)
+    state_write.write_atomic(p, json.dumps(cards, indent=1).encode())
 
 
 def pending() -> dict:

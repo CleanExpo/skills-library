@@ -15,6 +15,7 @@ Each test below fails on the code before this change:
 """
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -201,6 +202,92 @@ class OutboxTest(HomeCase):
         self.assertEqual(sorted(i for i in sent if not i.startswith("MAC-OUTBOX-SET-ASIDE")),
                          ["MAC-TEST-1", "MAC-TEST-2", "MAC-TEST-9"])
         self.assertEqual(len([i for i in sent if i.startswith("MAC-OUTBOX-SET-ASIDE")]), 1)
+
+    # ---- one writer, recoverable set-aside (UNI-3575 design repair, K2 third time)
+    # Kind: a state write that can fail is not checked, so a failure reads as success.
+    # Fault method: os.write / os.fsync / os.replace are replaced, in this process and a
+    # temp HOME only, by a wrapper that raises OSError(ENOSPC) on the Nth call (macOS has
+    # no /dev/full). The seam is the real syscall wrapper the one writer calls.
+
+    def inject(self, fn, nth, target=None):
+        real, calls = getattr(os, fn), {"n": 0, "fired": False}
+
+        def inner(*a, **k):
+            if target is None or str(a[-1]).endswith(target):
+                calls["n"] += 1
+                if calls["n"] == nth:
+                    calls["fired"] = True
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+            return real(*a, **k)
+        patcher = mock.patch.object(os, fn, inner)
+        return patcher, calls
+
+    def garbled(self):
+        p = self.ob.outbox_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        raw = json.dumps([self.card(1), "junk"])
+        p.write_text(raw)
+        return p, raw
+
+    def replayed(self):
+        sent = []
+        with mock.patch.object(self.ob, "_push", side_effect=lambda c: (sent.append(c["id"]) or (True, "ok"))):
+            self.assertEqual(self.ob.flush(), 0)
+        return sent
+
+    def test_outbox_set_aside_full_disk_when_writing_new_outbox_keeps_original_and_cards(self):
+        # Review of e0e3613e, P1-a, reproduced as reported: a garbled outbox holding a real
+        # card, ENOSPC on the write of the fresh outbox, then the fault clears.
+        p, raw = self.garbled()
+        patcher, calls = self.inject("replace", 1, target="board-outbox.json")
+        with patcher, mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            held, msg = self.ob.send_ok(self.card(9))
+        self.assertTrue(calls["fired"])
+        self.assertFalse(held, msg)
+        self.assertEqual(p.read_text(), raw)  # the original is still in place, unchanged
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.assertTrue(self.ob.send_ok(self.card(9))[0])
+        sent = self.replayed()
+        self.assertEqual(sorted(i for i in sent if not i.startswith("MAC-OUTBOX-SET-ASIDE")),
+                         ["MAC-TEST-1", "MAC-TEST-9"])
+        self.assertEqual(len([i for i in sent if i.startswith("MAC-OUTBOX-SET-ASIDE")]), 1)
+
+    def test_outbox_set_aside_fault_at_every_step_keeps_original_and_replays_once(self):
+        for fn, nth in (("write", 1), ("write", 2), ("fsync", 1), ("fsync", 2), ("replace", 1), ("replace", 2)):
+            with self.subTest(fault=f"{fn}#{nth}"):
+                shutil.rmtree(self.state, ignore_errors=True)
+                p, raw = self.garbled()
+                patcher, calls = self.inject(fn, nth)
+                with patcher, mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+                    held, msg = self.ob.send_ok(self.card(9))
+                self.assertTrue(calls["fired"], "the fault never reached the writer")
+                self.assertFalse(held, msg)
+                self.assertIn("NOT queued", msg)
+                self.assertEqual(p.read_text(), raw)
+                with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+                    self.assertTrue(self.ob.send_ok(self.card(9))[0])
+                sent = self.replayed()
+                self.assertEqual(sorted(i for i in sent if not i.startswith("MAC-OUTBOX-SET-ASIDE")),
+                                 ["MAC-TEST-1", "MAC-TEST-9"])
+                self.assertEqual(len([i for i in sent if i.startswith("MAC-OUTBOX-SET-ASIDE")]), 1)
+                self.assertEqual([a.read_text() for a in self.aside_files()], [raw])  # no stray copies
+
+    def test_outbox_write_goes_through_the_one_checked_writer(self):
+        with mock.patch.object(self.ob.state_write, "write_atomic") as w:
+            self.ob._write({"MAC-TEST-1": self.card(1)})
+        self.assertEqual(w.call_count, 1)
+        self.assertEqual(Path(w.call_args[0][0]), self.ob.outbox_path())
+
+    def test_outbox_plain_write_full_disk_reports_not_held_and_keeps_old_queue(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.assertTrue(self.ob.send_ok(self.card(1))[0])
+            before = self.ob.outbox_path().read_text()
+            patcher, calls = self.inject("fsync", 1)
+            with patcher:
+                held, _ = self.ob.send_ok(self.card(2))
+        self.assertTrue(calls["fired"])
+        self.assertFalse(held)
+        self.assertEqual(self.ob.outbox_path().read_text(), before)
 
     def test_outbox_file_is_private(self):
         with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
@@ -435,6 +522,42 @@ class WrapperTest(HomeCase):
         r = self.run_wrapper()
         self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("latest.txt", r.stderr)
+
+
+    # ---- every state write checked (UNI-3575 design repair, K3 third time)
+
+    def failing_shepherd(self, mutate=""):
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n"
+            + "".join("    " + l + "\n" for l in mutate.splitlines())
+            + "    sys.exit(2 if 'CleanExpo/B' in sys.argv else 0)\n")
+
+    def test_wrapper_failed_list_made_read_only_mid_run_exits_nonzero_with_stderr(self):
+        # Review of e0e3613e, P1-b, as reported: a repo run chmods FAILED.list to 0400 and
+        # exits 2. The append used to fail into the report, and the wrapper exited 0.
+        self.failing_shepherd(
+            "if 'CleanExpo/B' in sys.argv:\n    os.chmod(os.environ['HOME'] + '/.local/state/pr-shepherd/FAILED.list', 0o400)")
+        self.addCleanup(lambda: (self.state / "FAILED.list").exists() and (self.state / "FAILED.list").chmod(0o600))
+        r = self.run_wrapper()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("FAILED.list", r.stderr)
+        self.assertIn("CleanExpo/B", r.stderr)
+        self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])  # the alarm still names the repo
+
+    def test_wrapper_failed_json_unwritable_exits_nonzero_with_stderr(self):
+        self.failing_shepherd()
+        self.state.mkdir(parents=True)
+        (self.state / "FAILED.json").mkdir()
+        r = self.run_wrapper()
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("FAILED.json", r.stderr)
+
+    def test_wrapper_failing_repo_always_says_so_on_stderr(self):
+        self.failing_shepherd()
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("CleanExpo/B", r.stderr)
 
 
 if __name__ == "__main__":

@@ -408,7 +408,9 @@ class WrapperTest(HomeCase):
         shutil.copytree(SCRIPTS, self.scripts, ignore=shutil.ignore_patterns("__pycache__", "*.bak*"))
 
     def run_wrapper(self, repos="CleanExpo/A:/nowhere CleanExpo/B:/nowhere"):
-        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin",
+        self.tmp = self.home / "tmp"
+        self.tmp.mkdir(exist_ok=True)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.tmp),
                "SHEPHERD_SCRIPTS": str(self.scripts), "SHEPHERD_REPOS": repos,
                "BOARD_SSH_HOST": "shepherd-test.invalid"}
         return subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
@@ -558,6 +560,42 @@ class WrapperTest(HomeCase):
         r = self.run_wrapper()
         self.assertEqual(r.returncode, 1)
         self.assertIn("CleanExpo/B", r.stderr)
+
+    # ---- report construction cannot fail silently (UNI-3575 review of 3596c5b7, P1)
+
+    def locking_shepherd(self):
+        # As the review reproduced it: the LAST repo run makes every file in TMPDIR read-only
+        # (the old scratch report lived there), then returns 0.
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys, os\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n"
+            "    d = os.environ['TMPDIR']\n"
+            "    for n in (os.listdir(d) if 'CleanExpo/B' in sys.argv else []):\n"
+            "        os.chmod(os.path.join(d, n), 0o400)\n"
+            "    print('main green ' + sys.argv[2])\n")
+
+    def test_wrapper_scratch_made_read_only_mid_run_never_publishes_partial_report_as_clean(self):
+        self.locking_shepherd()
+        r = self.run_wrapper()
+        latest = (self.state / "latest.txt").read_text()
+        complete = latest.count("(exit 0)") == 2 and "main green CleanExpo/B" in latest
+        self.assertTrue(complete or r.returncode != 0,
+                        f"exit {r.returncode} with an incomplete report:\n{latest}\n{r.stderr}")
+
+    def test_wrapper_report_keeps_each_repo_output_and_exit(self):
+        self.locking_shepherd()
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        latest = (self.state / "latest.txt").read_text()
+        for repo in ("CleanExpo/A", "CleanExpo/B"):
+            self.assertIn(f"=== {repo}\nmain green {repo}\n(exit 0)", latest)
+
+    def test_wrapper_repo_exit_code_survives_output_capture(self):
+        self.failing_shepherd("print('noise')")
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("(exit 2)", (self.state / "latest.txt").read_text())
+        self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])
 
 
 if __name__ == "__main__":

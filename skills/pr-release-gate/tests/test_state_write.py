@@ -101,11 +101,13 @@ class StateWriteTest(unittest.TestCase):
 
 
 class WrapperStructureTest(unittest.TestCase):
-    """Allow-list, not deny-list: a redirection in the wrapper may only go to the scratch
-    report, /dev/null or a file descriptor. Any other target, such as a state path, is a write
-    that nothing checks, which is the kind that came back three times."""
+    """Allow-list, not deny-list: a redirection in the wrapper may only go to /dev/null or a
+    file descriptor. Any file target, state path or scratch report alike, is a write that
+    nothing checks, which is the kind that came back four times (the last one the scratch
+    report, review of 3596c5b7). The report is built in memory; the only file writes are
+    state_write.py calls whose status is checked."""
 
-    ALLOWED = ('"$REPORT_TMP"', "/dev/null")
+    ALLOWED = ("/dev/null",)
 
     def code_lines(self):
         for n, line in enumerate(WRAPPER.read_text().splitlines(), 1):
@@ -138,7 +140,12 @@ class WrapperStructureTest(unittest.TestCase):
         self.assertTrue(self.stray('echo x > "$STATE/latest.txt"'))
         self.assertFalse(self.stray('echo x >&2'))
         self.assertFalse(self.stray('rm -f "$P" 2>/dev/null'))
-        self.assertFalse(self.stray('"$PY" a >> "$REPORT_TMP" 2>&1'))
+        self.assertTrue(self.stray('"$PY" a >> "$REPORT_TMP" 2>&1'))
+        self.assertTrue(self.stray("say() { printf '%s\\n' \"$*\" >> \"$REPORT_TMP\"; }"))
+
+    def test_wrapper_keeps_no_scratch_file(self):
+        for n, line in self.code_lines():
+            self.assertNotRegex(line, r"\bmktemp\b|REPORT_TMP", f"line {n}")
 
 
 if __name__ == "__main__":

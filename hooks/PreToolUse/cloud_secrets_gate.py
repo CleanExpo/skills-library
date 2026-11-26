@@ -779,7 +779,13 @@ def is_author_value(val: str) -> bool:
                          for x in local)
                      and all(ADDRESS_PIECE.fullmatch(x) for x in domain))
         mixed = sum(1 for x in local + domain if re.fullmatch(r"[a-z]+[0-9]+", x))
-        return pieces_ok and mixed <= 1 and not looks_generated(m.group("local"))
+        # looks_generated asked of every piece holding a digit or a capital, not the
+        # local part alone: a generated domain label (xqzvtrplm12) passed (UNI-3591,
+        # approved extra round). Lower-case letters alone are a word such as
+        # engineeringdivision; a letter-only code is the named limit UNI-3593.
+        return (pieces_ok and mixed <= 1 and not looks_generated(m.group("local"))
+                and not any(looks_generated(x) for x in local + domain
+                            if re.search(r"[0-9A-Z]", x)))
     if LABEL_SHAPE.fullmatch(val):
         return all(re.search(r"[aeiouy]", w) for w in re.split(r"[-_]", val))
     words = val.split(" ")

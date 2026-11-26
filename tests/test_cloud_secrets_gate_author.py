@@ -120,6 +120,7 @@ AUTHOR_REFUSED = [
     "Ab12." + "Cd34@example.com",           # the same before the @
     "ab12." + "cd34@example.com",           # two letter-and-digit pieces
     "alex@" + "AB12CD.example.com",         # capitals and digits in a label
+    "alex@" + "xqzvtrplm12.example.com",    # generated domain label with digits (extra round)
 ]
 
 

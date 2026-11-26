@@ -10,6 +10,8 @@ whichever woken waiter wins the race.
 Every test here uses a throwaway HOME. The real lock under ~/.local/state is shared with
 other sessions' live runs and must never be touched by a test.
 """
+from __future__ import annotations
+
 import io
 import json
 import os

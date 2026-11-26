@@ -91,7 +91,9 @@ def test_author_and_authority_names_clear_in_both_forms(name):
     if lower:
         name = name.lower()
     for ordinary in ("pr-release-gate-identity@localhost", "alex@engineeringdivision.com",
-                     "12345678+dependabot@users.noreply.github.com"):
+                     "12345678+dependabot@users.noreply.github.com",
+                     "Phill.McGurk@mail2.example.com", "noreply-agent@my-company.com.au",
+                     "your-name-here@example.com"):
         assert verdict(GATE, '{"%s": "%s"}\n' % (name, ordinary)) is None
         assert verdict(GATE, "%s=%s\n" % (name, ordinary)) is None
     for label in ("release-gate-identity-bot", "nonmutating-only", "read_only_dispatch"):
@@ -114,6 +116,10 @@ AUTHOR_REFUSED = [
     "release-gate-2026-identity",           # a label with digits
     "Qz7pVn4LRx8Ta6" + "@example.com",      # generated local part
     "alex@" + "Qz7pVn4LRx8.com",            # generated domain label
+    "alex@" + "Ab12.Cd34.Ef56.com",         # short mixed labels (ruled round)
+    "Ab12." + "Cd34@example.com",           # the same before the @
+    "ab12." + "cd34@example.com",           # two letter-and-digit pieces
+    "alex@" + "AB12CD.example.com",         # capitals and digits in a label
 ]
 
 

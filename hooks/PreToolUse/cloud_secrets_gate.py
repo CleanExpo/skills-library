@@ -757,7 +757,12 @@ EMAIL_SHAPE = re.compile(
     r"(?P<local>[A-Za-z0-9._%+-]{1,64})@(?P<domain>localhost|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24})")
 NAME_WORD = re.compile(r"[A-Z][a-z]*(?:[A-Z][a-z]+)?(?:['-][A-Z]?[a-z]+)*|[A-Z]\.|[0-9]+(?:\.[0-9]+)*")
 LABEL_SHAPE = re.compile(r"[a-z]{2,15}(?:[-_][a-z]{2,15})*")
-PLAIN_LABEL = re.compile(r"[a-z]+(?:-[a-z]+)*|[A-Za-z0-9-]{1,15}")
+# One piece of an author address (split at . _ + -): a lower-case word with at most a
+# two-digit suffix (mail2), digits alone (a GitHub noreply id), or, before the @ only, a
+# capitalised name (Phill, McGurk). At most one piece in the address may mix letters and
+# digits. Pieces that mix case and digits (Ab12.Cd34.Ef56) are refused (UNI-3591 ruled round).
+ADDRESS_PIECE = re.compile(r"[a-z]+[0-9]{0,2}|[0-9]+")
+LOCAL_NAME_PIECE = re.compile(r"[A-Z][a-z]+(?:[A-Z][a-z]+)?")
 
 
 def is_author_only_name(name: str) -> bool:
@@ -768,16 +773,26 @@ def is_author_only_name(name: str) -> bool:
 def is_author_value(val: str) -> bool:
     m = EMAIL_SHAPE.fullmatch(val)
     if m:
-        labels = m.group("domain").split(".")
-        return (not looks_generated(m.group("local"))
-                and all(PLAIN_LABEL.fullmatch(l) and not (
-                    any(c.isdigit() for c in l) and len(l) >= 8) for l in labels))
+        local = [x for x in re.split(r"[._+-]", m.group("local")) if x]
+        domain = [x for x in re.split(r"[.-]", m.group("domain")) if x]
+        pieces_ok = (all(ADDRESS_PIECE.fullmatch(x) or LOCAL_NAME_PIECE.fullmatch(x)
+                         for x in local)
+                     and all(ADDRESS_PIECE.fullmatch(x) for x in domain))
+        mixed = sum(1 for x in local + domain if re.fullmatch(r"[a-z]+[0-9]+", x))
+        return pieces_ok and mixed <= 1 and not looks_generated(m.group("local"))
     if LABEL_SHAPE.fullmatch(val):
         return all(re.search(r"[aeiouy]", w) for w in re.split(r"[-_]", val))
     words = val.split(" ")
     return (2 <= len(words) <= 5 and all(NAME_WORD.fullmatch(w) for w in words)
             and all(re.search(r"[aeiouyAEIOUY]", w) for w in words if len(w) > 2
                     and w[0].isalpha()))
+
+
+def cleared_as_placeholder(name: str, val: str) -> bool:
+    """The placeholder shortcut, asked before any name rule. Under an author name the
+    allow-list is the only judge, so a placeholder word (an @example.com address) does not
+    clear a value the allow-list refuses (UNI-3591 ruled round: Ab12.Cd34@example.com)."""
+    return is_placeholder(val) and not is_author_only_name(name)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -924,7 +939,7 @@ def holds_live_credentials(path: Path) -> str | None:
         if key.lower() in NOT_A_CREDENTIAL_KEY:
             continue
         val = m.group("val")
-        if is_placeholder(val) or len(set(val)) < 5:
+        if cleared_as_placeholder(key, val) or len(set(val)) < 5:
             continue
         if is_bare_public_url(val):
             continue
@@ -938,7 +953,7 @@ def holds_live_credentials(path: Path) -> str | None:
 
     for m in SECRET_ASSIGN.finditer(text):
         name, val = m.group("name"), m.group("val")
-        if is_placeholder(val):
+        if cleared_as_placeholder(name, val):
             continue
         if len(set(val)) < 5:  # aaaaaaaa..., 00000000...
             continue

@@ -240,6 +240,7 @@ def t_active_mapping_cannot_escape_done_tree(r, cpath):
     before = open(os.path.join(outside, "contract.json")).read()
     a = json.load(open(_active_path(r)))
     wid = os.path.basename(os.path.dirname(cpath))
+    a["by_identity"] = {donectl.identity_key(donectl.identity(r)): wid}
     raw = json.dumps(a).replace(json.dumps(wid), json.dumps(os.path.abspath(outside)))
     assert raw != json.dumps(a), a
     open(_active_path(r), "w").write(raw)

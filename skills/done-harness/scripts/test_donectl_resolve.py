@@ -121,11 +121,13 @@ def test_a_second_start_on_a_draft_supersedes_it(repo):
     assert donectl.status()["work_id"] == second["work_id"]
 
 
-def test_active_json_is_still_written_as_a_cache(repo):
-    # estate-tidy/move_worktrees.py refuses to move a worktree that holds this file.
+def test_start_preserves_legacy_cache_without_redundant_binding_writes(repo):
+    # The legacy cache file remains present for estate-tidy's move guard.
+    before = open(active_path(repo), "rb").read()
     wid = locked()
-    a = json.load(open(active_path(repo)))
-    assert wid in a["by_identity"].values(), a
+    assert open(active_path(repo), "rb").read() == before
+    st = donectl.status()
+    assert st["work_id"] == wid and st["contract_status"] == "LOCKED", st
 
 
 def test_no_contracts_and_no_binding_file_is_absent(repo):

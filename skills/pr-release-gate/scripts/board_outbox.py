@@ -9,7 +9,9 @@ reads. A failure that is detected but never reaches an owner is not handled.
 Now a card the board cannot take is written to a local outbox
 (~/.local/state/pr-shepherd/board-outbox.json, 0600, keyed by card id so a later status
 for the same card replaces the earlier one), and every send first replays the outbox in
-order. Nothing is lost while the Mini is away and nothing is sent twice.
+order. Nothing is lost while the Mini is away. Every card is written to the outbox
+before the board is contacted, and only the replay pushes, so the board only ever receives
+the latest status for an id: a finished card is never reopened by an older queued copy.
 
 This is the one owner of the board write; bot_receipt.py, pr_shepherd.py and
 pr_shepherd_all.sh all call it.
@@ -218,21 +220,36 @@ def send_ok(card: dict) -> tuple[bool, str]:
     holds it durably; False means it is NOWHERE, and the caller must try again later
     rather than record it as raised (review of 86521d63: a recorded-but-lost card
     suppressed every retry for that head).
+
+    Write-ahead (review of c926dd9a): the card's newest status replaces any queued copy
+    and is made durable in the outbox BEFORE the board is contacted. The outbox therefore
+    only ever holds the latest status for an id. If the board takes the card and the clear
+    afterwards fails, or the process dies in between, the next replay re-sends that same
+    latest status (CARD_SCRIPT treats done-on-done as a no-op), never an older todo that
+    would reopen a finished card.
     """
     try:
-        with _Locked():
-            cards = _read()
-            cards.pop(card["id"], None)  # this send supersedes any queued copy
-            reachable, why = _replay(cards)
-            ok = False
-            if reachable:
-                ok, why = _push(card)
-            if not ok:
-                cards[card["id"]] = card
-            _write(cards)
+        lock = _Locked().__enter__()
     except OSError as exc:
         return False, f"board card NOT updated and NOT queued: {type(exc).__name__}"
-    return True, ("board card updated" if ok else f"board unreachable ({why}): card queued in outbox")
+    try:
+        try:
+            cards = _read()
+            cards.pop(card["id"], None)  # this send supersedes any queued copy ...
+            cards[card["id"]] = card     # ... and goes last, after what was queued before it
+            _write(cards)                # durable first: from here the card is held
+        except OSError as exc:
+            return False, f"board card NOT updated and NOT queued: {type(exc).__name__}"
+        try:
+            _, why = _replay(cards)
+            _write(cards)
+        except OSError as exc:
+            # The outbox already holds this card's latest status; a later run replays it.
+            return True, f"board card held in outbox; clearing it failed ({type(exc).__name__}), replayed next run"
+    finally:
+        lock.__exit__(None, None, None)
+    return True, ("board card updated" if card["id"] not in cards
+                  else f"board unreachable ({why}): card queued in outbox")
 
 
 def main() -> int:

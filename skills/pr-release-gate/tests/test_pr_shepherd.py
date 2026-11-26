@@ -302,6 +302,69 @@ class OutboxTest(HomeCase):
         self.assertIn("queued", msg)
         self.assertIn("MAC-BOT-RECEIPT-X-7", bot.board_outbox.pending())
 
+    # ---- a finished card stays finished (UNI-3575 review of c926dd9a, P1)
+
+    RID = "MAC-RECEIPT-RESTOREASSIST-2715"
+
+    def rcard(self, status):
+        return {"id": self.RID, "title": "receipt", "status": status, "note": "n", "result": "n"}
+
+    def board(self):
+        """A fake board that applies CARD_SCRIPT's rule: a todo for a done card reopens it."""
+        state, log = {}, []
+        def push(c):
+            log.append((c["id"], c["status"]))
+            state[c["id"]] = c["status"]
+            return True, ""
+        return state, log, push
+
+    def queue_stale_todo(self):
+        with mock.patch.object(self.ob, "_push", return_value=(False, "down")):
+            self.assertTrue(self.ob.send_ok(self.rcard("todo"))[0])
+
+    def test_outbox_failed_clear_after_board_took_done_never_reopens_card(self):
+        # The reviewer's exact case: a queued todo, the board takes done, then clearing the
+        # outbox fails with EIO on unlink. The next flush pushed the stale todo.
+        self.queue_stale_todo()
+        state, log, push = self.board()
+        real_unlink = Path.unlink
+        def bad_unlink(p, *a, **k):
+            if p.name == "board-outbox.json":
+                raise OSError(5, "Input/output error")
+            return real_unlink(p, *a, **k)
+        with mock.patch.object(self.ob, "_push", side_effect=push), \
+                mock.patch.object(Path, "unlink", bad_unlink):
+            held, _ = self.ob.send_ok(self.rcard("done"))
+        self.assertTrue(held, "the board has done; the card is held")
+        with mock.patch.object(self.ob, "_push", side_effect=push):
+            self.ob.flush()
+        self.assertEqual(state[self.RID], "done", log)
+        self.assertNotIn((self.RID, "todo"), log[log.index((self.RID, "done")):], log)
+
+    def test_outbox_crash_right_after_board_took_done_never_reopens_card(self):
+        # Crash boundary: the process dies between the board push and the outbox clear.
+        self.queue_stale_todo()
+        state, log, push = self.board()
+        def push_then_die(c):
+            push(c)
+            raise SystemExit("killed")
+        with mock.patch.object(self.ob, "_push", side_effect=push_then_die):
+            with self.assertRaises(SystemExit):
+                self.ob.send_ok(self.rcard("done"))
+        with mock.patch.object(self.ob, "_push", side_effect=push):
+            self.ob.flush()
+        self.assertEqual(state[self.RID], "done", log)
+
+    def test_outbox_latest_status_is_durable_before_the_board_is_contacted(self):
+        self.queue_stale_todo()
+        seen = []
+        def push(c):
+            seen.append(json.loads(self.ob.outbox_path().read_text()).get(self.RID, {}).get("status"))
+            return True, ""
+        with mock.patch.object(self.ob, "_push", side_effect=push):
+            self.ob.send_ok(self.rcard("done"))
+        self.assertEqual(seen, ["done"])
+
 
 # ------------------------------------------------------------------ cards for stranded PRs
 

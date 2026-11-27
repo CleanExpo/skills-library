@@ -3054,10 +3054,14 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 if status == "PASS" and key:
                     remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":
-                    subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"], cwd=root,
-                                   capture_output=True, text=True)
+                    fetched = subprocess.run(["git", "fetch", "-q", "--unshallow", "origin"],
+                                             cwd=root, capture_output=True, text=True)
                     if git(root, "rev-parse", "--is-shallow-repository") == "true":
-                        raise Unrunnable("this step made the clone shallow and --unshallow failed")
+                        # git's own words are the only thing that says what to fix; a bare
+                        # "--unshallow failed" sent reviewers back to rerun it blind.
+                        why = (fetched.stderr or fetched.stdout or "").strip()
+                        raise Unrunnable("this step made the clone shallow and --unshallow failed"
+                                         + (f": {why.splitlines()[-1][:300]}" if why else ""))
         except Unrunnable as exc:
             record_step(name, "FAIL", f"cannot run locally: {exc}")
 

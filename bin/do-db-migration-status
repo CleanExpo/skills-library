@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Read-only migration status for every DigitalOcean managed Postgres cluster on this account.
+# Connection strings are resolved internally and never printed. Each query runs in a
+# READ ONLY transaction, so this script cannot change any database.
+# Output per cluster: name, then "<n> applied, latest <migration>" or the connection error class.
+# Written 15/10/2026 at Phill's request so Claude can check DB state without seeing secrets.
+set -u
+export PGCONNECT_TIMEOUT="${PGCONNECT_TIMEOUT:-10}"
+SQL="BEGIN READ ONLY; SELECT count(*)||' applied, latest '||coalesce(max(migration_name),'(none)') FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL; COMMIT;"
+
+doctl databases list --format ID,Name,Engine --no-header | while read -r id name engine; do
+  if [ "$engine" != "pg" ]; then
+    echo "== $name: skipped ($engine, not Postgres)"
+    continue
+  fi
+  uri="$(doctl databases connection "$id" --format URI --no-header 2>/dev/null)"
+  if [ -z "$uri" ]; then
+    echo "== $name: could not resolve connection (not printed)"
+    continue
+  fi
+  out="$(psql "$uri" -At -v ON_ERROR_STOP=1 -c "$SQL" 2>&1 | grep -v '^BEGIN$\|^COMMIT$' | tail -1)"
+  unset uri
+  case "$out" in
+    *applied,*) echo "== $name: $out" ;;
+    *"does not exist"*) echo "== $name: reachable, no _prisma_migrations table in the default database" ;;
+    *"timeout"*|*"accepting TCP/IP"*|*"Connection refused"*) echo "== $name: UNREACHABLE from this machine (DigitalOcean trusted sources)" ;;
+    *"password authentication failed"*) echo "== $name: credentials rejected" ;;
+    *) echo "== $name: error (details withheld)" ;;
+  esac
+done

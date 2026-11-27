@@ -469,6 +469,36 @@ exit 1
 """
 
 
+# Nodes that refused or timed out in THIS process. 28/11/2026, Mini offline for two days:
+# one unresolved commit cost the Stop hook a connect timeout per alias (two aliases name the
+# same host) per probe, so a single reply stalled for minutes. A dead node is asked once.
+_fleet_dead = set()
+
+
+def reset_fleet_reachability():
+    """Forget which nodes were unreachable (tests; a long-lived process)."""
+    _fleet_dead.clear()
+
+
+def fleet_ssh(node, args, **kw):
+    """One BatchMode ssh to `node`, or None when it is (now known to be) unreachable.
+
+    Exit 255 is ssh's own "could not connect"; the probe scripts exit 0 or 1.
+    """
+    if node in _fleet_dead:
+        return None
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node, *args],
+                           capture_output=True, **kw)
+    except (OSError, subprocess.TimeoutExpired):
+        _fleet_dead.add(node)
+        return None
+    if r.returncode == 255:
+        _fleet_dead.add(node)
+        return None
+    return r
+
+
 def fleet_sha_resolves(sha):
     """True only when a fleet node's own git answers for this commit NOW, in any main clone.
 
@@ -479,13 +509,8 @@ def fleet_sha_resolves(sha):
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         return False
     for node in FLEET_NODES:
-        try:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
-                                "zsh", "-s", "--", sha],
-                               input=FLEET_SHA_PROBE, capture_output=True, text=True, timeout=25)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if r.returncode == 0 and r.stdout.startswith("FOUND "):
+        r = fleet_ssh(node, ["zsh", "-s", "--", sha], input=FLEET_SHA_PROBE, text=True, timeout=25)
+        if r is not None and r.returncode == 0 and r.stdout.startswith("FOUND "):
             return True
     return False
 
@@ -499,14 +524,10 @@ def remote_path_exists(p):
     """
     if not re.match(r"^(~/|/Users/|/Volumes/)", p) or "'" in p:
         return False
+    quoted = p[:2] + chr(39) + p[2:] + chr(39) if p.startswith("~/") else chr(39) + p + chr(39)
     for node in FLEET_NODES:
-        try:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
-                                f"test -e {p[:2] + chr(39) + p[2:] + chr(39) if p.startswith('~/') else chr(39) + p + chr(39)}"],
-                               capture_output=True, timeout=12)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if r.returncode == 0:
+        r = fleet_ssh(node, [f"test -e {quoted}"], timeout=12)
+        if r is not None and r.returncode == 0:
             return True
     return False
 
@@ -529,13 +550,8 @@ def fleet_rel_path_exists(p):
     if not rel or rel.startswith(("/", "~")) or ".." in rel.split("/") or len(rel) > 300:
         return False
     for node in FLEET_NODES:
-        try:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
-                                "zsh", "-s", "--", rel],
-                               input=FLEET_REL_PROBE, capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if r.returncode == 0 and r.stdout.startswith("FOUND "):
+        r = fleet_ssh(node, ["zsh", "-s", "--", rel], input=FLEET_REL_PROBE, text=True, timeout=20)
+        if r is not None and r.returncode == 0 and r.stdout.startswith("FOUND "):
             return True
     return False
 

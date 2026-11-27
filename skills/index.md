@@ -13,6 +13,8 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "spec" / "blueprint" / hand work between Grok, Claude Code and Codex | `multi-model-pipeline` |
 | "quality checks failed" / "PR is unstable" / "green locally red in CI" / before any RestoreAssist push | `ci-quality-parity` |
 | before any mutation-capable project work · before claiming done, fixed, deployed or complete · "donectl" / Done contract | `done-harness` |
+| "run the conveyor" / "conveyor status" / "sign off <branch>" / adding a CARSI branch to the queue | `carsi-conveyor` |
+| "what's in my email" / "clean up my inbox" / "anything I need to answer" / the scheduled mail-overseer task | `mail-overseer` |
 | "/gatehouse" / "run this under Gatehouse" / unattended, overnight or multi-session build or fix that needs a ledger, baton, receipts and one status page | `gatehouse` (under `done-harness` and `pr-release-gate`) |
 | "tests pass" / "it's green" / "verified" / "done" / "fixed" / "shipped" — before marking anything passing | `proof-discipline` |
 | start of ANY task on Phill's machines · "claim before work" / hand off with a result and a lesson | `source-of-truth` |

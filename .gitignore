@@ -257,6 +257,25 @@ skills/**/*.pre-*
 !home/INTELLIGENCE.md
 !home/ACCOUNT-CONTINUITY.md
 
+# Third-party managed skill packs (28/11/2026). skills/arkcli-* (25 dirs, 135 files) and their
+# manifest are installed and re-fetched by the BytePlus `arkcli` tool, which owns them
+# (`.arkcli-managed-skills.json` records its content hashes). Same class as skills/synced/
+# above: a copy of an upstream source with a first home elsewhere, so this repo must not
+# become its second home. Per-machine install, like gstack.
+skills/arkcli-*/
+skills/.arkcli-managed-skills.json
+
+# Editor/script backups of bin/ tools, same class and reason as the hooks/ and skills/ rules
+# above. bin/find-cred.bak-20261025-twilio sat untracked from 25/10/2026 and, because the
+# release gate counts `??`, blocked the push it was in the way of.
+bin/**/*.bak-*
+
+# Retired Stop hook. Founder directive 12/11/2026: boards do not control whether a
+# conversation may end; do not re-register hooks/Stop/06_keep_working.py or recreate its
+# marker. The file stays on this disk until Phill approves its removal, but it must not sync
+# as if it were live enforcement.
+hooks/Stop/06_keep_working.py
+
 # Python bytecode caches, everywhere. KEEP THIS BLOCK LAST. Every `!dir/**` negation above
 # re-includes the caches inside that folder, so each new negation needed its own cache rule
 # and the gaps kept recurring (bin/ and tests/ had none). Release checks run the suites in a

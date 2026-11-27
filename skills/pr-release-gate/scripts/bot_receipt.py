@@ -64,7 +64,14 @@ def default_worktree_root() -> Path:
     return Path.home() / ".claude-worktrees"
 
 
-WORKTREES = default_worktree_root()
+# Decided when a lane run needs a worktree, never at import: importing this module (the
+# shepherd does, and so do two test suites) must not touch an external volume, which can
+# block a process that has no access decision for it (UNI-3598). Tests set WORKTREES.
+WORKTREES: Path | None = None
+
+
+def worktree_root() -> Path:
+    return WORKTREES if WORKTREES is not None else default_worktree_root()
 
 
 def worktree_root_problem(root: Path) -> str | None:
@@ -470,13 +477,14 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
 
 
 def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str, str]:
-    problem = worktree_root_problem(WORKTREES)
+    root = worktree_root()
+    problem = worktree_root_problem(root)
     if problem:  # refuse before any step runs, not mid-run when the worktree is added
         return "failed", f"{problem}; set BOT_RECEIPT_WORKTREES to a writable directory"
     tag = f"{repo.split('/')[-1]}-{number}-{head[:8]}"
     work = STATE / tag
     work.mkdir(parents=True, exist_ok=True)
-    wt = WORKTREES / f"bot-receipt-{tag}"
+    wt = root / f"bot-receipt-{tag}"
     local_branch = f"bot-receipt/{number}-{head[:8]}"
     env = {k: v for k, v in os.environ.items() if k != "GIT_ASKPASS"}
     if wt.exists():

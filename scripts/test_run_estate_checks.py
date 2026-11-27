@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -239,11 +240,38 @@ def test_timeout_keeps_what_the_suite_printed(tmp):
     assert "FAIL | printed before the hang" in body, "the partial output was dropped:\n" + out
 
 
-def test_timeout_with_no_output_says_only_that(tmp):
-    """A suite that hangs before it prints anything reports the timeout and nothing else."""
+def test_timeout_with_no_output_still_ends_on_the_timeout_line(tmp):
+    """A suite that hangs before it prints anything still reports the timeout last."""
     code, out, body = run_fake(tmp, "import time\ntime.sleep(600)\n", timeout_s=4)
     assert code == 1, out
-    assert body == ["TIMED OUT after 4s"], out
+    assert body and body[-1] == "TIMED OUT after 4s", out
+
+
+def test_timeout_names_the_line_the_suite_hung_on(tmp):
+    """UNI-3598: test_bot_receipt and test_pr_shepherd hung for 900s on the runner account
+    and printed nothing, so nobody could say where. A hung suite now shows its stack."""
+    src = ("import time\n"
+           "def stuck_in_this_function():\n"
+           "    time.sleep(600)\n"
+           "stuck_in_this_function()\n")
+    code, out, body = run_fake(tmp, src, timeout_s=4)
+    assert code == 1, out
+    assert "TIMED OUT after 4s" in body, out
+    if os.name == "nt":
+        return  # Windows has no SIGABRT to ask for the stack; the timeout line is all
+    assert any("stuck_in_this_function" in ln for ln in body), "no stack for the hang:\n" + out
+
+
+def test_a_suite_that_ignores_the_stack_request_is_still_stopped(tmp):
+    """A suite that ignores SIGABRT must not turn one timeout into a second hang."""
+    src = ("import signal, time\n"
+           "signal.signal(signal.SIGABRT, signal.SIG_IGN)\n"
+           "time.sleep(600)\n")
+    start = time.monotonic()
+    code, out, body = run_fake(tmp, src, timeout_s=4)
+    assert code == 1, out
+    assert body and body[-1] == "TIMED OUT after 4s", out
+    assert time.monotonic() - start < 90, "the runner waited on a suite it had to kill"
 
 
 # ---------------------------------------------------------------- the suite's temp folder
@@ -358,7 +386,9 @@ TESTS = [
     test_one_huge_line_is_cut,
     test_exit_code_alone_decides_pass_or_fail,
     test_timeout_keeps_what_the_suite_printed,
-    test_timeout_with_no_output_says_only_that,
+    test_timeout_with_no_output_still_ends_on_the_timeout_line,
+    test_timeout_names_the_line_the_suite_hung_on,
+    test_a_suite_that_ignores_the_stack_request_is_still_stopped,
 ]
 
 

@@ -29,6 +29,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -256,6 +257,30 @@ def suite_temp_base() -> str:
                        "usable" % (tempfile.gettempdir(), ", ".join(TMP_FALLBACKS)))
 
 
+STACK_GRACE = 15  # seconds a hung suite gets to print its stack before it is killed
+
+
+def stop_hung_suite(proc: subprocess.Popen) -> str:
+    """Stop a suite past its limit and return everything it printed. On POSIX it is first
+    sent SIGABRT, which PYTHONFAULTHANDLER turns into a dump of every thread's stack.
+    Never waits past STACK_GRACE twice: a suite that ignores the signal, or a grandchild
+    still holding the pipes, must not turn one timeout into a second hang."""
+    abort = getattr(signal, "SIGABRT", None)
+    if abort is not None and os.name != "nt":
+        proc.send_signal(abort)
+    else:
+        proc.kill()
+    try:
+        out, err = proc.communicate(timeout=STACK_GRACE)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            out, err = proc.communicate(timeout=STACK_GRACE)
+        except subprocess.TimeoutExpired as e:  # a grandchild holds the pipes open
+            out, err = e.stdout, e.stderr
+    return _text(out) + _text(err)
+
+
 def run_suite(rel: str, base: str | None = None,
               cap: int | None = None) -> tuple[bool, float, str]:
     start = time.monotonic()
@@ -263,14 +288,17 @@ def run_suite(rel: str, base: str | None = None,
         default, suites, _ = load_limits()
         cap = cap_for(rel, default, suites)
     tmp = tempfile.mkdtemp(prefix="estate-suite-", dir=base or suite_temp_base())
-    env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp)
+    # PYTHONFAULTHANDLER lets a hung suite print every thread's stack when it is asked
+    # to stop (UNI-3598: two suites hung 900s on the runner account and said nothing).
+    env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp, PYTHONFAULTHANDLER="1")
+    proc = subprocess.Popen([sys.executable, rel], cwd=str(ROOT), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, env=env)
     try:
-        r = subprocess.run([sys.executable, rel], cwd=str(ROOT), capture_output=True,
-                           text=True, timeout=cap, env=env)
-        ok, output = r.returncode == 0, (r.stdout + r.stderr)
-    except subprocess.TimeoutExpired as e:
-        # Keep what the suite printed before it hung. That is the only clue to where.
-        partial = (_text(e.stdout) + _text(e.stderr)).rstrip("\n")
+        out, err = proc.communicate(timeout=cap)
+        ok, output = proc.returncode == 0, (out + err)
+    except subprocess.TimeoutExpired:
+        # Keep what the suite printed before it hung, and its stack: the only clues to where.
+        partial = stop_hung_suite(proc).rstrip("\n")
         ok = False
         output = (partial + "\n" if partial else "") + f"TIMED OUT after {cap}s"
     if ok:

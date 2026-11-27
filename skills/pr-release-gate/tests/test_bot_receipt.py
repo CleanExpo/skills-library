@@ -360,7 +360,30 @@ class LaneAgainstARealRepo(unittest.TestCase):
                 mock.patch.dict(os.environ, {"BOT_RECEIPT_WORKTREES": tmp}):
             fresh = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(fresh)
-            self.assertEqual(fresh.WORKTREES, Path(tmp))
+            self.assertEqual(fresh.worktree_root(), Path(tmp))
+
+    def test_import_never_looks_at_the_external_ssd(self):
+        # UNI-3598: this suite and test_pr_shepherd (which imports this module) hung 900s
+        # on the runner account. Importing the module probed /Volumes/MacBook SSD EXT; an
+        # external volume can block a process that has no access decision for it. Only a
+        # lane run that needs a worktree may look at the SSD.
+        seen = []
+        real_is_dir, real_access = Path.is_dir, os.access
+
+        def is_dir(path, *a, **k):
+            seen.append(str(path))
+            return real_is_dir(path, *a, **k)
+
+        def access(path, *a, **k):
+            seen.append(str(path))
+            return real_access(path, *a, **k)
+
+        with mock.patch.dict(os.environ), \
+                mock.patch.object(Path, "is_dir", is_dir), mock.patch("os.access", access):
+            os.environ.pop("BOT_RECEIPT_WORKTREES", None)
+            fresh = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(fresh)
+        self.assertEqual([p for p in seen if p.startswith("/Volumes/")], [])
 
     def test_check_diff_is_the_bound_test(self):
         good = self.branch("dependabot/a", wf(NEW))

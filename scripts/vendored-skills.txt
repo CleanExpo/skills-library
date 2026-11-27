@@ -168,14 +168,7 @@ vendor skills/zte-maturity skills/zte-maturity
 # then, treat these skills as MacBook-only and do not build anything that assumes them.
 unportable skills/browser-harness ../../Developer/browser-harness  # ~/Developer is a machine-local working dir, in no repo
 unportable skills/composio-cli ../../.agents/skills/composio-cli  # ~/.agents is a machine-local skills dir, in no repo
-unportable skills/defuddle ../../.agents/skills/defuddle  # ~/.agents is a machine-local skills dir, in no repo
 unportable skills/humanizer ../../.agents/skills/humanizer  # ~/.agents is a machine-local skills dir, in no repo
-unportable skills/json-canvas ../../.agents/skills/json-canvas  # ~/.agents is a machine-local skills dir, in no repo
-unportable skills/loopy ../../.agents/skills/loopy  # ~/.agents is a machine-local skills dir, in no repo
-unportable skills/make-interfaces-feel-better ../../.agents/skills/make-interfaces-feel-better  # ~/.agents is a machine-local skills dir, in no repo
-unportable skills/obsidian-bases ../../.agents/skills/obsidian-bases  # ~/.agents is a machine-local skills dir, in no repo
-unportable skills/obsidian-cli ../../.agents/skills/obsidian-cli  # ~/.agents is a machine-local skills dir, in no repo
-unportable skills/obsidian-markdown ../../.agents/skills/obsidian-markdown  # ~/.agents is a machine-local skills dir, in no repo
 unportable skills/supabase ../../2nd Brain/.agents/skills/supabase  # inside the Obsidian vault, which is not a git repo
 unportable skills/supabase-postgres-best-practices ../../2nd Brain/.agents/skills/supabase-postgres-best-practices  # inside the Obsidian vault, which is not a git repo
 unportable skills/video-use ../../Developer/video-use  # ~/Developer is a machine-local working dir, in no repo

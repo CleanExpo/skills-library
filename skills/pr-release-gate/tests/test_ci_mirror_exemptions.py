@@ -425,34 +425,59 @@ class NestedLockTests(unittest.TestCase):
         env["CI_MIRROR_SLOTS"] = "1"  # one slot, so the parent's lock is the whole machine's
         if nested:
             env["CI_MIRROR_NESTED"] = "1"
-        # The parent's lock is held for the whole call, so the outcome is decided by what
-        # the run does, never by a stopwatch: a run that waits prints its queue line and
-        # cannot finish; a run that does not wait finishes while the lock is still held.
-        # (UNI-3598: the old 15 s limit called a slow, loaded runner "waited".)
-        proc = subprocess.Popen([sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo", str(repo),
-                                 "--json", str(report)],
-                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # Decided by what the run does, never by a stopwatch (UNI-3598: the old 15 s limit
+        # called a slow, loaded runner "waited"). A run that does not wait finishes while the
+        # parent's lock is still held. A run that waits says it is queued, is still running
+        # with no report through a hold window, and finishes only after the lock is released.
+        import threading, time
+        out_file = home / "child.out"
+        lines, queued = [], threading.Event()
+        with open(out_file, "w") as out_fh:
+            proc = subprocess.Popen([sys.executable, str(SCRIPTS / "ci_mirror.py"), "--repo",
+                                     str(repo), "--json", str(report)],
+                                    env=env, stdout=out_fh, stderr=subprocess.PIPE, text=True)
+
+        def read_stderr():
+            for line in proc.stderr:
+                lines.append(line)
+                if "queued for the machine-wide mirror lock" in line:
+                    queued.set()
+
+        reader = threading.Thread(target=read_stderr, daemon=True)
+        reader.start()
+        said = lambda: out_file.read_text()[-500:] + "".join(lines)[-500:]
         try:
-            if not nested:
-                queued = proc.stderr.readline()  # blocks until the run says where it stands
-                while queued and "queued for the machine-wide mirror lock" not in queued:
-                    queued = proc.stderr.readline()
-                self.assertFalse(report.exists(), "a run that waited must not have run")
-                if queued:
-                    return False
-                out, err = proc.communicate(timeout=120)
-                self.fail("the run never queued for the held lock: " + (out + err)[-500:])
-            out, err = proc.communicate(timeout=120)
-        except subprocess.TimeoutExpired:
-            self.fail("a run that should not wait for the lock was still running after 120 s")
+            if nested:
+                try:
+                    proc.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    self.fail("a run that should not wait for the lock was still running after 120 s")
+                waited = False
+            else:
+                deadline = time.monotonic() + 120
+                while not queued.is_set() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(queued.is_set(), "the run never queued for the held lock: " + said())
+                hold_until = time.monotonic() + 5
+                while time.monotonic() < hold_until:
+                    self.assertIsNone(proc.poll(), "the run ended while the lock was held: " + said())
+                    self.assertFalse(report.exists(), "the run ran while the lock was held")
+                    time.sleep(0.1)
+                held.close()  # the parent finishes; only now may the waiting run go
+                try:
+                    proc.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    self.fail("the run did not take the lock after it was released: " + said())
+                waited = True
         finally:
             if proc.poll() is None:
                 proc.kill()
-                proc.communicate()
+                proc.wait()
             held.close()
+            reader.join(timeout=10)
         # a crash before the lock would also "return"; only a run that reached a verdict counts
-        self.assertEqual(json.loads(report.read_text())["verdict"], "PASS", out[-500:] + err[-500:])
-        return True
+        self.assertEqual(json.loads(report.read_text())["verdict"], "PASS", said())
+        return not waited
 
     def test_a_nested_run_does_not_wait_for_the_parent_lock(self):
         self.assertTrue(self._run_returns(nested=True))

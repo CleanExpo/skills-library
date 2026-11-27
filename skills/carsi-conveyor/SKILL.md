@@ -1,6 +1,6 @@
 ---
 name: carsi-conveyor
-description: CARSI's autonomous review → release-gate → CI → PR → deploy-probe conveyor. A deterministic state machine plus a 15-minute Cloudroom Loop that re-reviews each builder's new head under the $20 OpenRouter cap, routes FAIL findings and gate/CI failures back to the builder thread, pushes only when the receipt verifies and every pre-merge hold is satisfied (on CARSI a push is a merge), closes auto-PRs on held branches, then proves the deploy live. Use for "run the conveyor", "conveyor status", "sign off <branch>", adding a CARSI branch to the queue, or when the coordinator is waking on a conveyor judgement call.
+description: CARSI's autonomous review, release-gate, CI, PR and deploy-probe conveyor. A deterministic state machine plus a 15-minute Cloudroom Loop that re-reviews each builder's new head, routes failures back to the builder thread, pushes only when the receipt verifies and every pre-merge hold is satisfied (on CARSI a push is a merge), then proves the deploy live. Use for running the conveyor, reading its status, signing off a branch or queueing a CARSI branch.
 updated: 2026-10-19
 ---
 

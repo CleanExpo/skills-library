@@ -11,6 +11,16 @@ support.claude.com, but openai.com needs it — see `openai-gpt6-models.md`.**
 
 ---
 
+## Contents
+- [0. The finding that matters more than any price](#0-the-finding-that-matters-more-than-any-price)
+- [1. Prices, per 1M tokens](#1-prices-per-1m-tokens)
+- [2. Limits — how the plan actually meters](#2-limits-how-the-plan-actually-meters)
+- [3. The five habits, ranked by what they are worth here](#3-the-five-habits-ranked-by-what-they-are-worth-here)
+- [4. Long-running and high-volume work — the shape that actually holds](#4-long-running-and-high-volume-work-the-shape-that-actually-holds)
+- [5. This estate's configuration, as set 23/09/2026](#5-this-estates-configuration-as-set-23092026)
+- [6. Model ids, and how to check one is real](#6-model-ids-and-how-to-check-one-is-real)
+- [7. Two Opus 5.5 behaviours that are not price](#7-two-opus-55-behaviours-that-are-not-price)
+
 ## 0. The finding that matters more than any price
 
 Measured 23/09/2026 over `~/.claude/projects/**/*.jsonl` — 1,623 files, 1,271 sessions with

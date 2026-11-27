@@ -30,6 +30,7 @@ run  hooks/parse-guard/test_parse_guard.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py
+run  hooks/Stop/test_05_remote_resolution.py
 run  hooks/phone/test_backend_allowlist.py
 run  hooks/phone/test_gate_exit_code_class.py
 run  hooks/phone/test_gate_status_paths.py
@@ -94,6 +95,7 @@ run  scripts/test_weekly_failure_review.py
 run  skills/forge/tests/test_evidence_gate.py
 run  skills/guardian/tests/test_guardian_watcher.py
 skip skills/guardian/tests/test_install_guardian.py     # macOS only: installs launchd jobs into ~/Library; run by the Done contract on the Mini
+skip skills/carsi-conveyor/tests/test_prod_lockout.py     # needs node, psql and @electric-sql/pglite-socket under a CARSI checkout; run by the conveyor's own check on the Mini
 run  skills/guardian/tests/test_jev_cap_watcher.py
 run  skills/guardian/tests/test_jobs_lock.py
 run  skills/guardian/tests/test_live_claude_drift.py
@@ -121,6 +123,9 @@ run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
+run  skills/pr-release-gate/tests/test_ci_mirror_unshallow_error.py
+run  skills/carsi-conveyor/tests/test_cli.py
+run  skills/carsi-conveyor/tests/test_conveyor.py
 run  skills/pr-release-gate/tests/test_ci_mirror_expressions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_gate_repairs.py

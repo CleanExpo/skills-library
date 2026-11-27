@@ -33,6 +33,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 URL_SHAPE = "postgresql://user:pass@host:port/db?sslmode=require"
+# The only libpq sslmodes that refuse a clear-text connection. "prefer" (libpq's default) and "allow"
+# fall back to plaintext without a word, and "disable" never encrypts (review finding, 28/11/2026).
+ENCRYPTED_SSLMODES = ("require", "verify-ca", "verify-full")
+# Plaintext never leaves the machine on these, so the PGlite test fixture may use sslmode=disable.
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$")
 ENV_NAME = "CARSI_PROD_DB_READONLY_URL"
 PSQL = os.environ.get("CONVEYOR_PSQL", "psql")
@@ -133,6 +138,11 @@ def pg_env(url):
                 "PGOPTIONS": "-c default_transaction_read_only=on -c statement_timeout=20000",
                 "PGCONNECT_TIMEOUT": "15", "PGGSSENCMODE": "disable", "PGAPPNAME": "carsi-conveyor-readonly"})
     qs = parse_qs(u.query)
+    sslmode = (qs.get("sslmode") or [""])[0]
+    if u.hostname not in LOOPBACK_HOSTS and sslmode not in ENCRYPTED_SSLMODES:
+        raise ValueError(f"secret refused: sslmode={sslmode or '(missing)'} would let libpq talk to {u.hostname} "
+                         f"unencrypted; the {ENV_NAME} URL must carry sslmode=require, verify-ca or verify-full "
+                         f"(expected {URL_SHAPE}). Only a loopback host may skip it, for test fixtures.")
     for key, var in (("sslmode", "PGSSLMODE"), ("sslrootcert", "PGSSLROOTCERT")):
         if qs.get(key):
             env[var] = qs[key][0]

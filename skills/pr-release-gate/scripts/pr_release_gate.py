@@ -2265,15 +2265,26 @@ ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER", "GIT_ASKPASS"})
 _GIT_CONFIG_ENTRY = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
 
 
+def _safe_config_key(key: str) -> bool:
+    """True for a config key that cannot move the publication target.
+
+    hook.* runs only Cloudroom's own hooks. core.quotepath only changes how paths print
+    (Claude Code exports it on every shell, RA-8145). No other core.* key is safe:
+    core.hooksPath, core.fsmonitor, core.worktree and similar run or redirect git."""
+    k = key.lower()
+    return k.startswith("hook.") or k == "core.quotepath"
+
+
 def redirecting_env_names() -> list[str]:
     """Names of environment variables that could move the publication target.
 
     Every GIT_* is refused except the editor/pager/askpass trio and one narrow shape:
     the GIT_CONFIG_COUNT/KEY_n/VALUE_n triple that Cloudroom shells export for their
     own hooks. That triple passes only when COUNT is a canonical integer, the KEY_n and
-    VALUE_n indices are exactly 0..COUNT-1, and every KEY_n starts with "hook." (any
-    other key, such as remote.*, url.*.insteadOf or core.*, can redirect git). Values
-    are never read, except KEY_n, which holds a config key name, not a secret."""
+    VALUE_n indices are exactly 0..COUNT-1, and every KEY_n is a safe key (see
+    _safe_config_key: hook.* or core.quotepath; remote.*, url.*.insteadOf and other
+    core.* keys can redirect git). Values are never read, except KEY_n, which holds a
+    config key name, not a secret."""
     cfg = {n for n in os.environ if n == "GIT_CONFIG_COUNT" or _GIT_CONFIG_ENTRY.fullmatch(n)}
     allowed: set[str] = set()
     count = os.environ.get("GIT_CONFIG_COUNT")
@@ -2281,7 +2292,7 @@ def redirecting_env_names() -> list[str]:
         n = int(count)
         expected = {f"GIT_CONFIG_{kind}_{i}" for i in range(n) for kind in ("KEY", "VALUE")}
         if cfg - {"GIT_CONFIG_COUNT"} == expected and all(
-                os.environ[f"GIT_CONFIG_KEY_{i}"].lower().startswith("hook.") for i in range(n)):
+                _safe_config_key(os.environ[f"GIT_CONFIG_KEY_{i}"]) for i in range(n)):
             allowed = cfg
     return sorted(
         name for name in os.environ
@@ -2298,8 +2309,12 @@ GIT_REDIRECT_VARS = (
 
 
 def clean_test_env() -> dict:
-    """The ambient environment minus anything that would redirect a `git` child."""
-    return {k: v for k, v in os.environ.items() if k not in GIT_REDIRECT_VARS}
+    """The ambient environment minus anything that would redirect a `git` child.
+
+    GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n inject config (for example
+    url.*.insteadOf) into every git child, so they are stripped with the redirect list."""
+    return {k: v for k, v in os.environ.items()
+            if k not in GIT_REDIRECT_VARS and not k.startswith("GIT_CONFIG_")}
 
 
 def default_sigint() -> None:

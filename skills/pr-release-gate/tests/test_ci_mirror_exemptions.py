@@ -8,6 +8,12 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
+# The step limit handed to run_step in these tests. None of them tests the limit: each
+# step passes or fails on its own within seconds. A short limit only turned a loaded
+# machine into a FAIL (UNI-3604: a pwsh "Write-Host" step failed under the full suite at
+# load 5.8 and passed alone). Every run_step call here uses this one value.
+STEP_LIMIT_S = 600
+
 
 def tearDownModule():
     # every Ctx and job HOME made here is a registered scratch dir (12/10/2026)
@@ -178,7 +184,7 @@ class PwshStepTests(unittest.TestCase):
             f.write_text("")
         ctx = mirror.Ctx(root, "b", "h", "br", "main")
         return mirror.run_step({"run": script, "shell": "pwsh"}, {}, {}, root, ctx,
-                               dict(os.environ), files, 60)[0]
+                               dict(os.environ), files, STEP_LIMIT_S)[0]
 
     def test_a_powershell_assignment_runs(self):
         self.assertEqual(self._run("$x = 'ok'\nWrite-Host $x"), "PASS")
@@ -188,6 +194,19 @@ class PwshStepTests(unittest.TestCase):
 
     def test_a_failing_native_exit_code_fails_the_step(self):
         self.assertEqual(self._run("& pwsh -NoProfile -Command 'exit 3'"), "FAIL")
+
+
+class StepLimitTests(unittest.TestCase):
+    def test_every_run_step_call_here_uses_the_one_step_limit(self):
+        import ast
+        tree = ast.parse(Path(__file__).read_text())
+        calls = [n for n in ast.walk(tree)
+                 if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "run_step"]
+        self.assertGreaterEqual(len(calls), 4)
+        other = [n.lineno for n in calls
+                 if not (len(n.args) >= 8 and isinstance(n.args[7], ast.Name)
+                         and n.args[7].id == "STEP_LIMIT_S")]
+        self.assertEqual(other, [], "run_step calls with their own limit, at these lines")
 
 
 class MissingInterpreterTests(unittest.TestCase):
@@ -201,7 +220,7 @@ class MissingInterpreterTests(unittest.TestCase):
             f.write_text("")
         ctx = mirror.Ctx(root, "b", "h", "br", "main")
         status, detail = mirror.run_step({"run": "Write-Host hi", "shell": "pwsh"}, {}, {}, root,
-                                         ctx, {"PATH": "/nonexistent"}, files, 30)
+                                         ctx, {"PATH": "/nonexistent"}, files, STEP_LIMIT_S)
         self.assertEqual(status, "FAIL")
         self.assertIn("is not installed", detail)
 
@@ -222,7 +241,7 @@ class GithubPathTests(unittest.TestCase):
         ctx = mirror.Ctx(root, "b", "h", "br", "main")
         env = {"PATH": os.environ["PATH"], "GITHUB_PATH": str(files["GITHUB_PATH"])}
         status, _ = mirror.run_step({"run": f'echo "{tool}" >> "$GITHUB_PATH"'}, {}, {}, root,
-                                    ctx, env, files, 30)
+                                    ctx, env, files, STEP_LIMIT_S)
         self.assertEqual(status, "PASS")
         self.assertEqual(env["PATH"].split(os.pathsep)[0], str(tool))
 
@@ -240,7 +259,7 @@ class DefaultShellTests(unittest.TestCase):
             f.write_text("")
         ctx = mirror.Ctx(root, "b", "h", "br", "main")
         env = {"PATH": os.environ["PATH"]}
-        return mirror.run_step(step, job or {}, wf or {}, root, ctx, env, files, 30)[0]
+        return mirror.run_step(step, job or {}, wf or {}, root, ctx, env, files, STEP_LIMIT_S)[0]
 
     def test_a_step_with_no_shell_runs_without_pipefail(self):
         self.assertEqual(self._run({"run": self.SCRIPT}), "PASS")

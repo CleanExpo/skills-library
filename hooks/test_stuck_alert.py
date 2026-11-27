@@ -135,22 +135,16 @@ def t_held_lock_never_stalls_arm_or_clear(tmp):
     env = env_for(tmp, delay="30")
     state = env["CC_STUCK_TMP"]
     os.makedirs(state, exist_ok=True)
-    # The holder keeps the lock until it is killed, so a hook that waited for it would
-    # never return inside hook()'s 10 s limit. A hook that returns while the holder is
-    # still alive did not wait. No stopwatch: on a loaded runner a 1 s lock bound plus
-    # interpreter start took 3.09 s against the old `dt < 3` (UNI-3598).
     holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1],'a'); "
-                               "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(600)",
+                               "fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(20)",
                                os.path.join(state, "sess-abc-123.lock")], stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "held"
         p, dt = hook("arm", env, note())
-        assert p.returncode == 0 and p.stdout == "", (p, dt)
-        assert holder.poll() is None, "the lock was released before arm returned"
+        assert p.returncode == 0 and p.stdout == "" and dt < 3, (p, dt)
         open(os.path.join(state, "sess-abc-123.json"), "w").write('{"nonce": "x"}')
         p, dt = hook("clear", env, {"session_id": "sess-abc-123"})
-        assert p.returncode == 0, (p, dt)
-        assert holder.poll() is None, "the lock was released before clear returned"
+        assert p.returncode == 0 and dt < 3, (p, dt)
         assert not os.path.exists(os.path.join(state, "sess-abc-123.json")), "clear lost to a held lock"
     finally:
         holder.kill()
@@ -243,12 +237,10 @@ def t_no_config_and_no_relay_is_silent(tmp):
     env = env_for(tmp, tg=False)
     p, _ = hook("arm", env, note())
     assert p.returncode == 0
-    # Wait for the waiter's own row, not a fixed 2 s: on a loaded runner the detached
-    # waiter had not written it yet (UNI-3598).
-    log_path = os.path.join(env["CC_STUCK_TMP"], "log.jsonl")
-    read = lambda: open(log_path).read() if os.path.exists(log_path) else ""
-    assert wait_for(lambda: "send_failed" in read(), timeout=60), read()
+    time.sleep(2)
     assert REQUESTS == []
+    log = open(os.path.join(env["CC_STUCK_TMP"], "log.jsonl")).read()
+    assert "send_failed" in log, log
 
 
 def t_token_never_in_log_or_output(tmp):

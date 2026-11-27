@@ -250,6 +250,13 @@ skills/**/*.pre-*
 !tests/
 !tests/**
 
+# Explicit, narrowly scoped allowlist for the portable Home Repo. Runtime state and secrets remain ignored.
+!home/
+!home/START.md
+!home/REPO-MAP.md
+!home/INTELLIGENCE.md
+!home/ACCOUNT-CONTINUITY.md
+
 # Python bytecode caches, everywhere. KEEP THIS BLOCK LAST. Every `!dir/**` negation above
 # re-includes the caches inside that folder, so each new negation needed its own cache rule
 # and the gaps kept recurring (bin/ and tests/ had none). Release checks run the suites in a

@@ -1,94 +1,16 @@
 ---
 name: remotion-render-pipeline
-description: Final step. Synthesises ElevenLabs voiceover for each scene, runs `npx tsx render/render.ts` to produce an MP4, validates duration / codec / resolution / size, uploads to Supabase storage, ships the result via Telegram, and opens a Linear ticket. Use after remotion-composition-builder reports ready. Failure modes (timeout, hang, type error) escalate to Linear.
-automation: automatic
-intents: render-video, ship-video, deliver-video
+description: Use when an existing composition is ready for rendering or delivery preparation.
+allowed-tools: Read, Grep, Glob, LS, Bash, Write, Edit
 ---
 
 # remotion-render-pipeline
 
-Turns the composition into a delivered MP4.
+Use the existing project's `remotion-studio` and render configuration. A composition's ready flag authorises preparation, not paid synthesis or publication.
 
-## Triggers
-
-- `remotion-composition-builder` reports `ready: true`.
-- User says "render it" / "ship it" with a known job.
-
-## Inputs
-
-- `jobId`
-- `composition` — id matching `src/Root.tsx` (e.g. `Explainer`)
-- `outputPath` — relative to `remotion-studio/output/`
-- `props` — full input props (brand + storyboard + ...) as JSON
-- `linear` — `{teamId, projectId}` for ticket routing
-
-## Method
-
-1. **Pre-flight typecheck** — `cd remotion-studio && npx tsc --noEmit`. On red, return to `remotion-composition-builder` with the error.
-2. **Voiceover synthesis** — `render/voiceover.ts` writes per-scene MP3s into `public/audio/{jobId}/scene-N.mp3` (under `public/` so `staticFile()` resolves them). Uses cache key `sha1(voiceId|style|text)`. Skips if `ELEVENLABS_API_KEY` is missing — composition must still render with on-screen text only.
-3. **Render** — `npx tsx render/render.ts --comp={composition} --out={outputPath} --props='{...}' --jobId={jobId}`. Wraps in 600s timeout; one retry on hang/crash.
-4. **Validate** — file exists, duration ±0.5s of expected, codec `h264`, resolution matches composition, size <100MB.
-5. **Deliver**:
-   - Upload to Supabase bucket `remotion-renders` — signed URL, 90-day retention.
-   - Telegram via `app.server.telegram_video.send_telegram_video()` (the shared util). If file >45MB, send the signed URL link instead of inline upload (Telegram cap is 50MB).
-   - Open Linear ticket in `{teamId}/{projectId}` with: render URL, source brief, BrandConfig version (git sha of `src/brands/{slug}.ts`), composition file path.
-6. **Status** — write summary to `.research/renders/{jobId}.json`.
-
-## Output
-
-```jsonc
-{
-  "jobId": "ra-nir-explainer-2026-04-28T15-30-00",
-  "mp4Path": "remotion-studio/output/ra-nir-explainer-2026-04-28T15-30-00.mp4",
-  "supabaseUrl": "https://<project>.supabase.co/storage/v1/object/sign/remotion-renders/...",
-  "telegramSent": true,
-  "linearIssue": "RA-2049",
-  "validation": { "durationSec": 60.0, "codec": "h264", "resolution": "1920x1080", "sizeMB": 12.4 }
-}
-```
-
-## Boundaries
-
-- Never run the render with `tsc --noEmit` failing — wastes 2-5 minutes for a guaranteed bad output.
-- Never auto-merge the source PR (composition + brand changes) before render verification passes.
-- Never upload renders with `[DRAFT]` baked in to the brand bucket — drafts go to `remotion-drafts`.
-
-## Failure escalation
-
-- Timeout / hang → kill, retry once → if second failure, open Linear with `priority: 2`, attach stderr.
-- Validation fail (wrong duration / codec) → Linear `priority: 3` with diff vs expected.
-- Telegram fail → fall back to `send_telegram_document()` with `.mp4` as attachment.
-
-## Reused
-
-- [`render/render.ts`](../../remotion-studio/render/render.ts)
-- [`render/voiceover.ts`](../../remotion-studio/render/voiceover.ts)
-- [`app/server/telegram_video.py`](../../app/server/telegram_video.py) (shared util)
-- `config/harness/projects.json` for Linear team/project resolution
-
-## Per-project API keys
-
-This skill is invoked **from inside the calling project** (Synthex, Pi-SEO, RestoreAssist, anywhere). Each project supplies its own keys via its own `.env` / `.env.local`. The skill never reads keys from Pi-Dev-Ops.
-
-Required-or-warned env at render time:
-- `ELEVENLABS_API_KEY` — voiceover synthesis. Missing = silent render with on-screen text only (warning logged, render continues).
-- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` — Telegram delivery. Missing = skip Telegram step (the MP4 still lands on disk + Supabase if configured).
-- `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` — signed-URL upload. Missing = skip Supabase step.
-- `LINEAR_API_KEY` — ticket creation. Missing = skip Linear step.
-- `REMOTION_LICENSE_KEY` — required for any commercial render under Remotion's fair-source licence.
-
-Invocation pattern from a project shell:
-```bash
-cd ~/Pi-CEO/Synthex
-source .env.local                     # project's own keys
-cd ~/Pi-Dev-Ops/remotion-studio
-npx tsx render/render.ts \
-  --comp=Explainer \
-  --out=$OLDPWD/.remotion-renders/synthex-launch.mp4 \
-  --jobId=synthex-launch-$(date +%s) \
-  --props='{"brand":"synthex","hookSec":8,"ctaSec":8,"storyboard":[...]}'
-```
-
-Or invoke through the Pi-Dev-Ops orchestrator API which inherits the calling project's env at session-spawn time.
-
-Output convention: write MP4 into `<calling-project>/.remotion-renders/` (gitignored) by default — keeps each project's artifacts in its own tree. Override with `--out=...`.
+1. **Baseline.** For narrated software demonstrations, read [the shared contract](../remotion-editing/references/video-sync-contract.md). Record parent SHA and client change brief; preserve the approved master. Completion: applicable baseline and scope recorded.
+2. **Preflight.** Run the repo-defined typecheck and dry-run. Resolve assets from the calling project and documented credential stores; never scan unrelated projects for keys. Completion: reproducible production packet passes and asset rights are recorded.
+3. **Audio.** Reuse approved original narration where suitable; any new synthesis requires existing metered-use authority. Measure actual complete sentences before deriving frame durations. Missing audio permits only an explicitly requested silent draft. Completion: measured audio fits the shared timeline.
+4. **Render.** Use `npx tsx render/render.ts` with the project's composition, output and props. Keep generated media outside git. On failure, read the reliability rule and use its persistent ledger; no automatic unchanged retry. Completion: artifact exists and exact command, codec, range, dimensions, duration, cadence and SHA are recorded.
+5. **Verify.** Inspect final actions/captions and every-second privacy frames, then play the exact artifact naturally at 1x with sound. For software demos run `python3 ~/.unite-group/video-sync/verify_sync.py MANIFEST`. Completion: report real results and remaining blockers; decoding and audio correlation do not prove semantic sync.
+6. **Deliver.** Prepare the private review package first. Upload, send messages or publish only with explicit destination authority and required independent review, six-board and human release gates. Completion: actual delivery receipt or exact blocked action is recorded. Local render success never implies upload, Telegram delivery, ticket creation or production acceptance.

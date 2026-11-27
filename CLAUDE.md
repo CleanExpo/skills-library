@@ -210,3 +210,8 @@ Phill explicitly requires agents to keep working within guardrails instead of re
 
 Language is a standing founder requirement: plain, professional English in replies, slides, speaker notes, scripts, avatar dialogue and narration. No Australian slang, stereotyped greetings or forced colloquialisms. An Australian accent or Australian spelling does not authorise colloquial wording. This supersedes any earlier inferred preference for that style.
 <!-- /FOUNDER CONTINUATION AND LANGUAGE RULE -->
+
+<!-- NEXUS-HOME-START -->
+## Cross-project Home navigation
+When a task spans repositories, models, machines or brands, read `~/.claude/home/START.md` and only the relevant linked page. Keep single-repo tasks lean. This uses the existing skills-library and Pi-Dev-Ops authority; preserve local project rules and all credential, approval and release boundaries.
+<!-- NEXUS-HOME-END -->

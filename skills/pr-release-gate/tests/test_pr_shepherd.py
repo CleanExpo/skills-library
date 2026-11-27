@@ -470,12 +470,12 @@ class WrapperTest(HomeCase):
         self.scripts = self.home / "scripts"
         shutil.copytree(SCRIPTS, self.scripts, ignore=shutil.ignore_patterns("__pycache__", "*.bak*"))
 
-    def run_wrapper(self, repos="CleanExpo/A:/nowhere CleanExpo/B:/nowhere"):
+    def run_wrapper(self, repos="CleanExpo/A:/nowhere CleanExpo/B:/nowhere", extra=None):
         self.tmp = self.home / "tmp"
         self.tmp.mkdir(exist_ok=True)
         env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(self.tmp),
                "SHEPHERD_SCRIPTS": str(self.scripts), "SHEPHERD_REPOS": repos,
-               "BOARD_SSH_HOST": "shepherd-test.invalid"}
+               "BOARD_SSH_HOST": "shepherd-test.invalid", **(extra or {})}
         return subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
                               env=env, capture_output=True, text=True, timeout=120)
 
@@ -527,6 +527,47 @@ class WrapperTest(HomeCase):
         self.run_wrapper()
         self.assertIsNone(self.failed())
 
+
+    # ---- scheduled runs stay off external volumes (UNI-3575, 27/11/2026)
+    # Under launchd every scheduled run hung in open(): Xcode Python's bytecode cache
+    # (~/Library/Caches/com.apple.python) is a symlink onto the external SSD, and a stuck
+    # RemovableVolumes approval blocks launchd processes on that volume. The interactive
+    # shell never writes bytecode, so manual runs passed. The wrapper itself now points the
+    # cache and bot_receipt's review worktrees at internal state folders.
+
+    def env_shepherd(self):
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import sys, os, json\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n"
+            "    rec = {'cache_env': os.environ.get('PYTHONPYCACHEPREFIX'),\n"
+            "           'cache_prefix': sys.pycache_prefix,\n"
+            "           'worktrees_env': os.environ.get('BOT_RECEIPT_WORKTREES'),\n"
+            "           'worktrees': str(bot_receipt.WORKTREES)}\n"
+            "    open(os.environ['HOME'] + '/env-' + sys.argv[2].replace('/', '_'), 'w').write(json.dumps(rec))\n")
+
+    def recorded(self, repo="CleanExpo_A"):
+        return json.loads((self.home / f"env-{repo}").read_text())
+
+    def test_wrapper_keeps_python_cache_and_review_worktrees_on_internal_state(self):
+        self.env_shepherd()
+        r = self.run_wrapper()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rec = self.recorded()
+        cache = str(self.state / "pycache")
+        worktrees = str(self.state / "bot-receipt-worktrees")
+        self.assertEqual(rec["cache_env"], cache)
+        self.assertEqual(rec["cache_prefix"], cache)
+        self.assertEqual(rec["worktrees_env"], worktrees)
+        self.assertEqual(rec["worktrees"], worktrees)
+        self.assertFalse(rec["cache_prefix"].startswith("/Volumes/"))
+
+    def test_wrapper_keeps_explicit_cache_and_worktree_settings(self):
+        self.env_shepherd()
+        cache, worktrees = str(self.home / "my-cache"), str(self.home / "my-worktrees")
+        r = self.run_wrapper(extra={"PYTHONPYCACHEPREFIX": cache, "BOT_RECEIPT_WORKTREES": worktrees})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rec = self.recorded()
+        self.assertEqual((rec["cache_prefix"], rec["worktrees"]), (cache, worktrees))
 
     # ---- state folder not writable (UNI-3575 bounded repair, K3)
 

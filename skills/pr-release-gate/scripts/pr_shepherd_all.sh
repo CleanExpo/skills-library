@@ -21,10 +21,18 @@
 #     file writes are state_write.py calls, each checked. (Review of 3596c5b7: an unchecked
 #     append to a scratch report file let a run publish a truncated report and exit 0.) The
 #     exit status is computed explicitly (RC), never left to a last command.
+#   * it stays off external volumes (27/11/2026). Under launchd every run hung in open():
+#     Xcode Python's bytecode cache (~/Library/Caches/com.apple.python) was a symlink onto
+#     the external SSD, and a stuck RemovableVolumes approval blocks launchd processes on
+#     that volume. Manual runs passed because the interactive shell writes no bytecode. So
+#     the cache and bot_receipt's review worktrees default to internal state folders; an
+#     explicit PYTHONPYCACHEPREFIX or BOT_RECEIPT_WORKTREES is kept.
 # Test hooks (tests/test_pr_shepherd.py): SHEPHERD_SCRIPTS, SHEPHERD_REPOS, SHEPHERD_PYTHON.
 export PATH="/Users/phillmcgurk/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 unset GIT_ASKPASS
 STATE="$HOME/.local/state/pr-shepherd"
+export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$STATE/pycache}"
+export BOT_RECEIPT_WORKTREES="${BOT_RECEIPT_WORKTREES:-$STATE/bot-receipt-worktrees}"
 SCRIPTS="${SHEPHERD_SCRIPTS:-$HOME/.claude/skills/pr-release-gate/scripts}"
 PY="${SHEPHERD_PYTHON:-/usr/bin/python3}"
 SW() { "$PY" "$SCRIPTS/state_write.py" "$@"; }

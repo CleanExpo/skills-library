@@ -488,8 +488,8 @@
     },
     {
       "id": "lockout_handoff_installed",
-      "path": "~/.claude/hooks/PostToolUseFailure/10_lockout_handoff.py (the repo file itself when the repo is ~/.claude)",
-      "in_repo": true,
+      "path": "installed only: ~/.claude/hooks/PostToolUseFailure/10_lockout_handoff.py, which is the repo file hooks/PostToolUseFailure/10_lockout_handoff.py when the repo is ~/.claude",
+      "in_repo": false,
       "event": "PostToolUseFailure",
       "refuses": "none",
       "registered_on_pc": "yes",

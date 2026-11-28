@@ -19,6 +19,11 @@ class RegisterCheck(unittest.TestCase):
         reg = json.loads((ROOT / "hooks/control-register.json").read_text(encoding="utf-8"))
         paths = [r["path"] for r in reg["controls"] if r.get("in_repo")] + list(reg["not_hooks"])
         for rel in paths:
+            if not (ROOT / rel).is_file():
+                # A row whose path is not a repo file is the checker's finding, reported once by
+                # test_the_real_register_passes; it must not error every test here in setUp
+                # (29/11/2026: one such row turned the suite into 12 setUp errors).
+                continue
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, self.root / rel)
         (self.root / "hooks/control-register.json").write_text(json.dumps(reg), encoding="utf-8")
@@ -30,6 +35,17 @@ class RegisterCheck(unittest.TestCase):
     def test_the_real_register_passes(self):
         self.assertEqual(ccr.check(ROOT), [])
         self.assertEqual(ccr.check(self.root), [])
+
+    def test_an_in_repo_row_whose_path_is_prose_is_one_named_problem(self):
+        """29/11/2026 (UNI-3609): a row rewritten by hand carried a description in `path`
+        with in_repo true; the receipt caught it, the commit step had not."""
+        self.reg["controls"].append(dict(self.reg["controls"][0], id="prose_path", in_repo=True,
+                                         path="~/.claude/hooks/x.py (the repo file itself)"))
+        self.save()
+        problems = ccr.check(self.root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("prose_path: path", problems[0])
+        self.assertIn("does not exist", problems[0])
 
     def test_a_new_hook_file_with_no_row_fails(self):
         (self.root / "hooks/PreToolUse/new_gate.py").write_text("print(1)\n", encoding="utf-8")

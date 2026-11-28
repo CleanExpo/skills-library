@@ -8,10 +8,17 @@ another account, started by launchd minutes after the step that once held that n
 ended. The system reissues numbers; the mirror read the new holder as its own leftover,
 and had also sent it TERM and KILL.
 
+The identity is not a clock. A step's shell is the mirror's own child, and the system
+does not reissue a number while its process is an uncollected child. So a group is the
+step's while the mirror has not collected the shell, and once it has, any process
+holding the number is a stranger (the first review of this change found that a recorded
+start time cannot say that: two processes can share one).
+
 ReusedNumberTests is the red-first class: each test there fails on the code before this
-change (measured by .claude/done/work/w_fb568008bf8f/red_on_old.py on ecfb06a4).
-RealLeftoverTests holds the rule that must not weaken: a process a step really left
-behind is still found, stopped, and reported when it cannot be stopped.
+change (ecfb06a4). SameInstantReuseTests fails on the first version of this change
+(efdb705b), which compared start times. RealLeftoverTests holds the rule that must not
+weaken: a process a step really left behind is still found, stopped, and reported when
+it cannot be stopped.
 """
 import os
 import signal
@@ -31,19 +38,22 @@ POSIX_ONLY = unittest.skipIf(
     sys.platform == "win32",
     "POSIX process groups; on Windows the Job Object handle is the identity "
     "(test_ci_mirror_win_containment.py)")
-ANOTHER_START = "Thu Jan  1 00:00:00 1970"
 
 
 def tearDownModule():
     mirror.discard_scratch()
 
 
-def _remembered(pid: int, start: str):
-    """The record of a step that once held `pid` and started at `start`. The code before
-    UNI-3621 remembered the bare number, which is what makes the red run a real failure
-    of behaviour and not a missing name."""
+def _remembered(pid: int):
+    """The record of a finished step that once held `pid`: its shell has run and been
+    collected by the mirror. The code before UNI-3621 remembered the bare number, which
+    is what makes the red run a real failure of behaviour and not a missing name."""
     group = getattr(mirror, "StepGroup", None)
-    return group(pid, start) if group else pid
+    if group is None:
+        return pid
+    shell = subprocess.Popen(["true"])
+    shell.wait()
+    return group(pid, shell)
 
 
 def _running(pid: int) -> bool:
@@ -109,12 +119,12 @@ def _run_job_capturing_reap(script: str):
 class ReusedNumberTests(unittest.TestCase):
     def test_a_reissued_number_is_not_signalled_and_not_a_leftover(self):
         with _Stranger() as stranger:
-            groups = [_remembered(stranger.pid, ANOTHER_START)]
+            groups = [_remembered(stranger.pid)]
             left = mirror.reap_groups(groups, grace_s=0.5)
             time.sleep(0.2)
             self.assertIsNone(stranger.poll(),
                               "the mirror stopped a process it did not start: the number "
-                              "was reissued and the start time does not match the step's")
+                              "was reissued after the step's own shell was collected")
             self.assertEqual(left, [], "a reissued number is not this job's leftover")
 
     def test_a_reissued_number_held_by_another_account_does_not_fail_the_job(self):
@@ -126,7 +136,7 @@ class ReusedNumberTests(unittest.TestCase):
             def refused(pgid, sig):
                 calls.append((pgid, sig))
                 raise PermissionError(1, "Operation not permitted")
-            groups = [_remembered(stranger.pid, ANOTHER_START)]
+            groups = [_remembered(stranger.pid)]
             with mock.patch.object(mirror.os, "killpg", refused):
                 left = mirror.reap_groups(groups, grace_s=0.5)
             self.assertEqual(left, [], "a refusal about a stranger was read as a leftover")
@@ -140,6 +150,55 @@ class ReusedNumberTests(unittest.TestCase):
         self.assertEqual([r["status"] for r in results], ["PASS"], results)
         self.assertEqual(asked, [], "a finished step's number was still remembered at the "
                                     "end of the job, with nothing of the step left to hold it")
+
+
+@POSIX_ONLY
+class SameInstantReuseTests(unittest.TestCase):
+    """First review of this change (efdb705b): the recorded start time was whole seconds,
+    so a new holder of the number that started in the same second read as the step's
+    own and was sent SIGKILL. Nothing the process table shows may make a stranger the
+    step's: here the table is made to show, for the step's number, exactly the row the
+    step's own shell had while it ran."""
+
+    def _finished_step_and_its_old_row(self):
+        groups: list = []
+        child = mirror.spawn_contained(["bash", "-c", "sleep 0.6"], Path(tempfile.mkdtemp()),
+                                       dict(os.environ), groups)
+        row = mirror._proc_table()[child.pid]
+        child.communicate(timeout=30)
+        return groups, child.pid, row
+
+    def test_a_holder_with_the_same_table_row_is_not_signalled_once_the_shell_is_collected(self):
+        groups, number, row = self._finished_step_and_its_old_row()
+        calls: list = []
+
+        def recorded(pgid, sig):
+            calls.append((pgid, sig))
+        with mock.patch.object(mirror, "_proc_table", lambda: {number: row}), \
+                mock.patch.object(mirror.os, "killpg", recorded):
+            delivered = mirror.kill_contained(groups[0], hard=True)
+            alive = mirror._group_alive(groups[0])
+            left = mirror.reap_groups(groups, grace_s=0.3)
+        self.assertEqual(_signals_sent(calls), [],
+                         "a process that only looks like the step's shell was signalled")
+        self.assertFalse(delivered)
+        self.assertFalse(alive)
+        self.assertEqual(left, [])
+
+    def test_the_shell_is_the_steps_own_until_the_mirror_collects_it(self):
+        # The other half of the rule: while the shell is uncollected the number is the
+        # step's whatever the table says about anything else, and the group is stopped.
+        groups: list = []
+        child = mirror.spawn_contained(["sleep", "300"], Path(tempfile.mkdtemp()),
+                                       dict(os.environ), groups)
+        try:
+            self.assertIs(groups[0].child, child)
+            self.assertTrue(mirror._group_alive(groups[0]))
+            self.assertTrue(mirror.kill_contained(groups[0], hard=True))
+            self.assertTrue(_gone_within(child.pid, 5.0))
+        finally:
+            child.kill()
+            child.communicate()
 
 
 @POSIX_ONLY
@@ -166,7 +225,7 @@ class RealLeftoverTests(unittest.TestCase):
         groups: list = []
         survivor = self._step_with_a_survivor(groups)
         self.assertEqual(len(groups), 1)
-        self.assertTrue(groups[0].start, "the step's group carries no start time")
+        self.assertIsNotNone(groups[0].child, "the step's group carries no handle on its shell")
         self.assertTrue(mirror._group_alive(groups[0]),
                         "a group holding a running survivor must read as alive")
         self.assertEqual(mirror.reap_groups(groups, grace_s=3.0), [])
@@ -221,27 +280,6 @@ class UnidentifiableTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
 
-    def test_a_step_whose_start_time_cannot_be_read_is_not_run(self):
-        started: list = []
-        real = subprocess.Popen
-
-        def launch(*a, **kw):
-            proc = real(*a, **kw)
-            started.append(proc)
-            return proc
-
-        def unreadable():
-            raise mirror.ProcTableUnreadable("ps: planted failure")
-        groups: list = []
-        with mock.patch.object(mirror.subprocess, "Popen", launch), \
-                mock.patch.object(mirror, "_proc_table", unreadable):
-            with self.assertRaises(mirror.Unrunnable) as caught:
-                mirror.spawn_contained(["sleep", "300"], self.tmp, dict(os.environ), groups)
-        self.assertIn("planted failure", str(caught.exception))
-        self.assertEqual(groups, [], "a group with no identity was recorded")
-        self.assertEqual(len(started), 1)
-        self.assertIsNotNone(started[0].returncode, "the unidentified step was left running")
-
     def test_a_bare_number_is_refused_not_signalled(self):
         with _Stranger() as stranger:
             with self.assertRaises(TypeError):
@@ -252,7 +290,7 @@ class UnidentifiableTests(unittest.TestCase):
         with _Stranger() as stranger:
             def unreadable():
                 raise mirror.ProcTableUnreadable("ps: planted failure")
-            groups = [mirror.StepGroup(stranger.pid, ANOTHER_START)]
+            groups = [_remembered(stranger.pid)]
             with mock.patch.object(mirror, "_proc_table", unreadable):
                 with self.assertRaises(mirror.ProcTableUnreadable):
                     mirror.reap_groups(groups, grace_s=0.3)
@@ -276,46 +314,58 @@ class UnidentifiableTests(unittest.TestCase):
 
 
 class ProcessTableParsingTests(unittest.TestCase):
-    def test_ps_rows_keep_group_state_and_start(self):
-        text = ("    1     1 Ss   Fri Nov 27 20:22:30 2026    \n"
-                "71535 71535 Ss   Sat Nov 28 19:26:12 2026    \n"
-                "67820 67813 Z    Sat Nov 28 19:57:26 2026    \n")
+    def test_ps_rows_keep_group_and_state(self):
+        text = ("    1     1 Ss  \n"
+                "71535 71535 Ss  \n"
+                "67820 67813 Z   \n")
         table = mirror._parse_ps(text)
-        self.assertEqual(table[71535], mirror.ProcRow(71535, "Ss", "Sat Nov 28 19:26:12 2026"))
+        self.assertEqual(table[71535], mirror.ProcRow(71535, "Ss"))
         self.assertEqual(table[67820].pgid, 67813)
         self.assertTrue(table[67820].state.startswith("Z"))
         self.assertEqual(len(table), 3)
 
     def test_a_ps_row_that_cannot_be_read_is_not_skipped(self):
         # A skipped row is an invisible process: its group would read as empty.
-        with self.assertRaises(mirror.ProcTableUnreadable):
-            mirror._parse_ps("71535 71535 Ss   Sat Nov 28 19:26:12 2026\ngarbage here\n")
-        with self.assertRaises(mirror.ProcTableUnreadable):
-            mirror._parse_ps("")
+        for bad in ("71535 71535 Ss\ngarbage here\n", "71535 71535\n", "71535 x Ss\n",
+                    "71535 71535 Ss extra\n", ""):
+            with self.assertRaises(mirror.ProcTableUnreadable, msg=repr(bad)):
+                mirror._parse_ps(bad)
 
     def test_linux_stat_survives_a_command_name_with_spaces_and_brackets(self):
         stat = ("4242 (tmux: server (1) x) S 1 4200 4200 0 -1 4194560 100 0 0 0 5 3 0 0 "
                 "20 0 1 0 987654 1000000 200 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 "
                 "17 3 0 0 0 0 0")
-        self.assertEqual(mirror._parse_proc_stat(stat), mirror.ProcRow(4200, "S", "987654"))
+        self.assertEqual(mirror._parse_proc_stat(stat), mirror.ProcRow(4200, "S"))
 
     def test_a_linux_stat_that_cannot_be_read_is_not_skipped(self):
         with self.assertRaises(mirror.ProcTableUnreadable):
             mirror._parse_proc_stat("4242 (sh) S 1")
+        with self.assertRaises(mirror.ProcTableUnreadable):
+            mirror._parse_proc_stat("4242 (sh) S 1 notanumber 4200")
 
     @POSIX_ONLY
-    def test_the_live_table_sees_this_process_and_a_stable_start_for_a_child(self):
+    def test_the_live_table_sees_this_process_and_a_child_in_its_own_group(self):
         table = mirror._proc_table()
         self.assertEqual(table[os.getpid()].pgid, os.getpgrp())
-        child = subprocess.Popen(["sleep", "30"])
+        child = subprocess.Popen(["sleep", "30"], start_new_session=True)
         try:
-            first = mirror._proc_table()[child.pid].start
-            time.sleep(1.2)
-            self.assertTrue(first)
-            self.assertEqual(mirror._proc_table()[child.pid].start, first)
+            deadline = time.time() + 5
+            while mirror._proc_table().get(child.pid, mirror.ProcRow(0, "")).pgid != child.pid \
+                    and time.time() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(mirror._proc_table()[child.pid].pgid, child.pid)
         finally:
             child.kill()
             child.wait()
+
+    @unittest.skipIf(sys.platform == "win32" or sys.platform.startswith("linux"),
+                     "the ps reader; Linux reads /proc")
+    def test_a_table_that_does_not_show_this_process_is_refused(self):
+        # Positive control inside the reader: a listing without the reader itself in it
+        # is not evidence that a group is empty.
+        with mock.patch.object(mirror, "_parse_ps", lambda text: {1: mirror.ProcRow(1, "Ss")}):
+            with self.assertRaises(mirror.ProcTableUnreadable):
+                mirror._proc_table()
 
 
 if __name__ == "__main__":

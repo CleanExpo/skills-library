@@ -2688,29 +2688,39 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
 # every step and then failed on "could not stop process group(s) [71535]": 71535 was by
 # then a macOS preferences service of another account, started by launchd minutes after
 # the step that had held the number ended. The same mistake had the mirror send TERM and
-# KILL to whatever held a remembered number. So a step's group is recorded as a
-# StepGroup: its number AND its leader's start time. Before any signal and before any
-# "still running" answer the process table is read, and:
-#   - the number is held by a process with another start time: reissued, so the step's
-#     group is gone. Not alive, never signalled.
-#   - otherwise the group is alive when a process that has not finished is in it. A
-#     finished, uncollected process is not: there is nothing left of it to stop (macOS
-#     answers a signal to such a group with "operation not permitted", which the old
-#     code read as alive).
+# KILL to whatever held a remembered number.
+#
+# So a step's group is recorded as a StepGroup: its number AND the mirror's own handle on
+# the step's shell (the leader). No clock is compared, because any start time has a
+# precision and two processes can share one (first review of this change: the start time
+# ps prints is whole seconds). The identity is the kernel's own rule instead: a number is
+# not reissued while its process is an uncollected child, and only this mirror can
+# collect the shell. Before any signal and before any "still running" answer:
+#   1. the shell is polled. Not yet collected: the number is still the step's, exactly,
+#      and stays so until this mirror collects it, so a signal by number is safe.
+#   2. then the process table is read. If the shell HAS been collected and a process
+#      holds the number, that process got it after the collection, so it is a stranger:
+#      the step's group is gone. Not alive, never signalled.
+#   3. otherwise the group is alive when a process that has not finished is in it. A
+#      finished, uncollected process is not: there is nothing left of it to stop (macOS
+#      answers a signal to such a group with "operation not permitted", which the old
+#      code read as alive).
 # "Operation not permitted" is no longer an answer to "is it alive" at all; it only ever
 # means a signal to a group known to be this step's was refused, and that group is then
 # still in the table and reported, as before. A step that ends with nothing left is
 # forgotten at once (forget_if_empty), so only groups that really hold a survivor are
 # carried to the end of the job. A process table that cannot be read stops everything:
-# no step starts unidentified, no signal is sent, and the job row is UNAVAILABLE-host.
+# no signal is sent, and the job row is UNAVAILABLE-host.
 #
-# NAMED LIMIT. When the leader is gone, nothing holds number N as a process, and group N
-# still has running members, those members are taken as the step's. To be someone else's
-# the step's group must first empty while still recorded (so only between a step's last
-# survivor exiting and the end of that job), N must be reissued to a process that makes
-# its own group, starts children in it and exits, all inside that window. The start time
-# of a group whose leader is gone cannot be read, so this is not detected. The table is
-# also read a moment before the signal is sent, not atomically with it.
+# NAMED LIMIT. When the shell is collected, nothing holds number N as a process, and
+# group N still has running members, those members are taken as the step's. While the
+# step's own survivors are in group N that is exact (a number in use as a group is not
+# reissued). To be someone else's, the step's group must first empty while still
+# recorded (so only between a step's last survivor exiting and the end of that job), N
+# must be reissued to a process that makes its own group, starts children in it and
+# exits, all inside that window. A group has no identity of its own to check, so this is
+# not detected. In that same collected state the table is read a moment before the
+# signal is sent, not atomically with it.
 #
 # Windows has nothing of that shape. CREATE_NEW_PROCESS_GROUP only changes where Ctrl-C
 # and Ctrl-Break are delivered, and `taskkill /T` walks parent-child links, so anything
@@ -2811,40 +2821,38 @@ if os.name == "nt":
 
 
 class ProcTableUnreadable(Exception):
-    """This machine's process table could not be read, so no group can be identified."""
+    """This machine's process table could not be read, so no group can be checked."""
 
 
 class ProcRow(NamedTuple):
     pgid: int
     state: str  # ps `stat` or /proc state; a leading Z (or X) is finished, not running
-    start: str  # opaque start token; only ever compared with another read on this host
 
 
 class StepGroup(int):
-    """A step's container: the leader's process number and, on POSIX, the start time
-    that number had when the step began. An int, so it reads and reports as before."""
+    """A step's container: the leader's process number and the mirror's own handle on
+    that leader (`child`, a Popen). An int, so it reads and reports as before."""
 
-    def __new__(cls, pid: int, start: str | None = None):
+    def __new__(cls, pid: int, child=None):
         group = super().__new__(cls, pid)
-        group.start = start
+        group.child = child
         return group
 
 
 def _parse_ps(text: str) -> dict[int, ProcRow]:
-    """Rows of `ps -o pid= -o pgid= -o stat= -o lstart=`. A row that cannot be read is an
-    error, never skipped: a skipped row is a process this mirror cannot see."""
+    """Rows of `ps -o pid= -o pgid= -o stat=`. A row that cannot be read is an error,
+    never skipped: a skipped row is a process this mirror cannot see."""
     table: dict[int, ProcRow] = {}
     for line in text.splitlines():
         if not line.strip():
             continue
-        parts = line.split(None, 3)
+        parts = line.split()
         try:
-            pid, pgid, state, start = int(parts[0]), int(parts[1]), parts[2], parts[3].strip()
-        except (IndexError, ValueError):
+            if len(parts) != 3:
+                raise ValueError(line)
+            table[int(parts[0])] = ProcRow(int(parts[1]), parts[2])
+        except ValueError:
             raise ProcTableUnreadable(f"unreadable ps row {line!r}") from None
-        if not start:
-            raise ProcTableUnreadable(f"ps row without a start time {line!r}")
-        table[pid] = ProcRow(pgid, state, start)
     if not table:
         raise ProcTableUnreadable("ps listed no processes")
     return table
@@ -2852,10 +2860,10 @@ def _parse_ps(text: str) -> dict[int, ProcRow]:
 
 def _parse_proc_stat(text: str) -> ProcRow:
     """One Linux /proc/<pid>/stat. The command name may hold spaces and brackets, so
-    fields are counted from the last `)`: state, ppid, pgrp, ... starttime (the 20th)."""
+    fields are counted from the last `)`: state, ppid, pgrp."""
     fields = text[text.rfind(")") + 1:].split()
     try:
-        return ProcRow(int(fields[2]), fields[0], str(int(fields[19])))
+        return ProcRow(int(fields[2]), fields[0])
     except (IndexError, ValueError):
         raise ProcTableUnreadable(f"unreadable /proc stat {text[:80]!r}") from None
 
@@ -2877,25 +2885,27 @@ def _read_proc_table() -> dict[int, ProcRow]:
             except OSError as exc:
                 raise ProcTableUnreadable(f"/proc/{name}/stat: {exc}") from None
             table[int(name)] = _parse_proc_stat(text)
-        if not table:
-            raise ProcTableUnreadable("/proc listed no processes")
-        return table
-    ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
-    # UTC and the C locale: the start time is compared as text, and must not change with
-    # the clocks or the caller's locale part-way through a job.
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C", "TZ": "UTC"}
-    try:
-        run = subprocess.run([ps, "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart="],
-                             capture_output=True, text=True, timeout=20, env=env)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ProcTableUnreadable(f"ps: {exc}") from None
-    if run.returncode != 0:
-        raise ProcTableUnreadable(f"ps exited {run.returncode}: {run.stderr.strip()[:200]}")
-    return _parse_ps(run.stdout)
+    else:
+        ps = "/bin/ps" if os.path.exists("/bin/ps") else "ps"
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
+        try:
+            run = subprocess.run([ps, "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat="],
+                                 capture_output=True, text=True, timeout=20, env=env)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ProcTableUnreadable(f"ps: {exc}") from None
+        if run.returncode != 0:
+            raise ProcTableUnreadable(f"ps exited {run.returncode}: {run.stderr.strip()[:200]}")
+        table = _parse_ps(run.stdout)
+    # Positive control: a table that does not show this very process, in its own group,
+    # is not a table to act on.
+    me = table.get(os.getpid())
+    if me is None or me.pgid != os.getpgrp():
+        raise ProcTableUnreadable("the process table does not show this process correctly")
+    return table
 
 
 def _proc_table() -> dict[int, ProcRow]:
-    """Every process on this machine: number -> (group, state, start). One retry, then
+    """Every process on this machine: number -> (group, state). One retry, then
     ProcTableUnreadable; never a partial or guessed answer."""
     try:
         return _read_proc_table()
@@ -2904,18 +2914,26 @@ def _proc_table() -> dict[int, ProcRow]:
         return _read_proc_table()
 
 
-def _live_members(group: StepGroup, table: dict[int, ProcRow]) -> list[int]:
-    """The running processes of the group this step started; [] when it is gone. See
-    "A NUMBER IS NOT AN IDENTITY" above."""
-    start = getattr(group, "start", None)
-    if not isinstance(group, StepGroup) or start is None:
-        raise TypeError(f"process group {group!r} has no recorded start time; a bare "
-                        "number is not an identity and is never checked or signalled")
-    leader = table.get(int(group))
-    if leader is not None and leader.start != start:
-        return []
-    return [pid for pid, row in table.items()
-            if row.pgid == int(group) and row.state[:1] not in ("Z", "X")]
+def _alive_now(groups: list[StepGroup]) -> list[StepGroup]:
+    """The groups that still hold a running process of the step that started them. See
+    "A NUMBER IS NOT AN IDENTITY" above; the order here, poll then table, is the rule."""
+    if os.name == "nt":
+        return [g for g in groups if _WIN_JOBS.get(g) is not None and _win_active(_WIN_JOBS[g]) > 0]
+    uncollected = []
+    for group in groups:
+        child = getattr(group, "child", None)
+        if not isinstance(group, StepGroup) or child is None:
+            raise TypeError(f"process group {group!r} carries no handle on its leader; a "
+                            "bare number is not an identity and is never checked or signalled")
+        uncollected.append(child.poll() is None)
+    table = _proc_table()
+    alive = []
+    for group, held in zip(groups, uncollected):
+        if not held and int(group) in table:
+            continue  # collected before the table was read, so this holder is a stranger
+        if any(row.pgid == int(group) and row.state[:1] not in ("Z", "X") for row in table.values()):
+            alive.append(group)
+    return alive
 
 
 def forget_if_empty(step_groups: list[StepGroup], group: StepGroup) -> None:
@@ -2925,7 +2943,7 @@ def forget_if_empty(step_groups: list[StepGroup], group: StepGroup) -> None:
     if os.name == "nt":
         return  # the Job Object handle is the identity there, and is closed at job end
     try:
-        if _live_members(group, _proc_table()):
+        if _alive_now([group]):
             return
     except ProcTableUnreadable:
         return
@@ -2954,7 +2972,7 @@ def spawn_contained(cmd, cwd, env, step_groups: list[StepGroup]):
             child.wait()
             raise
         _WIN_JOBS[child.pid] = job
-        child.step_group = StepGroup(child.pid)
+        child.step_group = StepGroup(child.pid, child)
         step_groups.append(child.step_group)
         return child
 
@@ -2979,21 +2997,7 @@ def spawn_contained(cmd, cwd, env, step_groups: list[StepGroup]):
         child = subprocess.Popen(
             cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, start_new_session=True, preexec_fn=child_signals)
-        try:
-            leader = _proc_table().get(child.pid)
-            if leader is None:
-                raise ProcTableUnreadable(f"process {child.pid} is not in the process table")
-        except ProcTableUnreadable as exc:
-            # Never run unidentified. The shell is this mirror's own uncollected child, so
-            # its number cannot have been reissued and this one signal is safe by number.
-            try:
-                os.killpg(child.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                child.kill()
-            child.wait()
-            raise Unrunnable("this step's process group could not be identified, so the "
-                             f"step was stopped before it ran: {exc}") from exc
-        child.step_group = StepGroup(child.pid, leader.start)
+        child.step_group = StepGroup(child.pid, child)
         step_groups.append(child.step_group)
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, held)
@@ -3015,20 +3019,13 @@ def kill_contained(group: StepGroup, hard: bool) -> bool:
                   f"(GetLastError {ctypes.get_last_error()})", file=sys.stderr)
             return False
         return True
-    if not _live_members(group, _proc_table()):
+    if not _alive_now([group]):
         return False
     try:
         os.killpg(int(group), signal.SIGKILL if hard else signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
         return False
     return True
-
-
-def _alive_now(groups: list[StepGroup]) -> list[StepGroup]:
-    if os.name == "nt":
-        return [g for g in groups if _WIN_JOBS.get(g) is not None and _win_active(_WIN_JOBS[g]) > 0]
-    table = _proc_table()
-    return [g for g in groups if _live_members(g, table)]
 
 
 def _group_alive(group: StepGroup) -> bool:

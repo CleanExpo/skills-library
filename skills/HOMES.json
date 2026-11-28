@@ -31,7 +31,6 @@
     "build-tournament": "library",
     "calendar-watcher": "pi-dev-ops",
     "capture-intent": "library",
-    "carsi-conveyor": "library",
     "carsi-course-production": "pi-dev-ops",
     "ceo-board": "library",
     "ceo-mode": "pi-dev-ops",

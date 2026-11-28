@@ -115,6 +115,11 @@ hooks/autonomy_gate_hook.py
 !estate/**
 skills/deprecated/
 skills/in-progress/
+# CARSI conveyor: on this MacBook only until its own PR lands (UNI-3615). It was committed on
+# the config-audit branch by mistake and reviewed there for the first time (a lost-update P1 in
+# its tick); Phill ruled 28/11/2026 to split it off. Ignored so the estate checks on a working
+# tree agree with a clone; the conveyor branch removes this line when it adds the folder.
+skills/carsi-conveyor/
 # nested third-party git clone (garrytan/gstack) — must not sync as a gitlink
 skills/gstack/
 # gstack's own setup links, created per machine by skills/adopt-gstack/install/install-gstack.sh

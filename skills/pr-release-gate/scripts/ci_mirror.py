@@ -2522,6 +2522,32 @@ def e2e_port_env(env: dict, reserved=()) -> dict:
     return out
 
 
+# Docker's own refusal to publish a host port, in the wordings seen so far. Group 1 is the port.
+PORT_REFUSALS = (
+    # Docker Desktop's forwarder (Windows/WSL, macOS): a port Windows has reserved, or one a
+    # process outside the Linux VM holds. Seen on the PC 28-29/11/2026 (RA-8665).
+    re.compile(r"ports are not available: exposing port \S+ \S*?:(\d+)\b"),
+    # dockerd on Linux: its own allocator, and the userland proxy's bind.
+    re.compile(r"Bind for \S*?:(\d+) failed: port is already allocated"),
+    re.compile(r"listen \S+ \S*?:(\d+): bind: address already in use"),
+)
+
+# Total `docker run` attempts for one service while Docker keeps refusing host ports. On the
+# PC 1960 of WSL's 28232 ephemeral ports were reserved by Windows (about 7%), so eight
+# refusals in a row is about one run in a billion: a host that does that is broken, and the
+# job fails with every port listed rather than drawing for ever.
+REFUSED_PORT_ATTEMPTS = 8
+
+
+def refused_host_port(stderr: str) -> int | None:
+    """The host port Docker refused to publish, or None when the failure was something else."""
+    for pattern in PORT_REFUSALS:
+        m = pattern.search(stderr or "")
+        if m:
+            return int(m.group(1))
+    return None
+
+
 def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
     """Start each `services:` container with Docker, as the Actions runner does, and wait
     for its healthcheck. Raises Unrunnable with the reason when Docker cannot do it.
@@ -2529,27 +2555,71 @@ def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
     A GitHub runner has nothing on the service's host port; this Mac may. On 15/10/2026
     Homebrew's postgresql@15 held 127.0.0.1:5432, Docker published 0.0.0.0:5432 beside it,
     and every `localhost:5432` step reached Homebrew's server (P1010, user denied). So a busy
-    host port is moved to a free one, and ctx.sub rewrites `localhost:<port>` to match."""
+    host port is moved to a free one, and ctx.sub rewrites `localhost:<port>` to match.
+
+    Docker, not a bind test, decides whether a host port can be published. Under WSL the
+    mirror's bind test runs in the Linux VM and cannot see a port Windows has reserved or a
+    Windows process holds; free_port() draws from WSL's ephemeral range (32768-60999), which
+    overlaps the Windows dynamic range where Hyper-V reserves blocks. On 28-29/11/2026 two
+    RA-8665 receipt runs failed "cannot run locally" on 55865 and 55803, both inside the
+    reserved block 55766-55865. So when Docker refuses a host port the mirror may move (any
+    `host:container` spec, whether the workflow's own port or one drawn here), that port is
+    drawn again, never reusing a refused one, up to REFUSED_PORT_ATTEMPTS runs in all. Each
+    move is printed, and a service that still cannot start names every port tried.
+    Named limit: a spec bound to an address (`127.0.0.1:5432:5432`) or with no host port is
+    published as written, so a refusal there fails as before."""
     names: list[str] = []
     try:
         for sid, svc in (job.get("services") or {}).items():
             name = f"ci-mirror-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{sid}-{os.getpid()}"
-            args = ["run", "-d", "--rm", "--name", name]
+            head = ["run", "-d", "--rm", "--name", name]
             for k, v in (svc.get("env") or {}).items():
-                args += ["-e", f"{k}={ctx.sub(v)}"]
+                head += ["-e", f"{k}={ctx.sub(v)}"]
+            # (wanted host port or None when published as written, container side)
+            specs: list[tuple[int | None, str]] = []
             for port in svc.get("ports") or []:
                 host, sep, inner = str(port).rpartition(":")
-                if sep and host.isdigit() and not loopback_port_free(int(host)):
-                    ctx.port_map[int(host)] = free_port()
-                    port = f"{ctx.port_map[int(host)]}:{inner}"
-                args += ["-p", str(port)]
-            args += shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
-            try:
-                proc = docker_call(args, timeout=900)
-            except Unrunnable as exc:
-                raise Unrunnable(f"service {sid} did not start: {exc}") from None
-            if proc.returncode != 0:
-                raise Unrunnable(f"service {sid} did not start: {proc.stderr.strip()[-300:]}")
+                if sep and host.isdigit():
+                    if not loopback_port_free(int(host)):
+                        ctx.port_map[int(host)] = free_port()
+                    specs.append((int(host), inner))
+                else:
+                    specs.append((None, str(port)))
+            tail = shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
+            refused: list[int] = []
+            while True:
+                args = list(head)
+                for wanted, inner in specs:
+                    published = inner if wanted is None else \
+                        f"{ctx.port_map.get(wanted, wanted)}:{inner}"
+                    args += ["-p", published]
+                try:
+                    proc = docker_call(args + tail, timeout=900)
+                except Unrunnable as exc:
+                    raise Unrunnable(f"service {sid} did not start: {exc}") from None
+                if proc.returncode == 0:
+                    break
+                why = proc.stderr.strip()[-300:]
+                port = refused_host_port(proc.stderr)
+                wanted = next((w for w, _ in specs if w is not None
+                               and ctx.port_map.get(w, w) == port), None)
+                if port is not None and wanted is not None:
+                    refused.append(port)
+                tried = (f" (Docker refused host ports {', '.join(map(str, refused))})"
+                         if refused else "")
+                if wanted is None or len(refused) >= REFUSED_PORT_ATTEMPTS:
+                    raise Unrunnable(f"service {sid} did not start{tried}: {why}")
+                # A refused publish normally leaves nothing behind (--rm), but the next
+                # attempt reuses the name, so make sure of it.
+                stop_services([name])
+                taken = set(refused) | set(ctx.port_map.values()) | \
+                    {ctx.port_map.get(w, w) for w, _ in specs if w is not None}
+                new = free_port()
+                while new in taken:
+                    new = free_port()
+                ctx.port_map[wanted] = new
+                print(f"ci_mirror: service {sid}: Docker refused host port {port} for "
+                      f"{wanted}; trying {new}", file=sys.stderr)
             names.append(name)
             deadline = time.time() + 180
             while True:

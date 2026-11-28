@@ -30,7 +30,7 @@ def _run_review(*args):
 
 class CursorLaneRemovedTests(unittest.TestCase):
     def test_cursor_is_not_routed_but_codex_is(self):
-        routed = [l["id"] for l in lane_registry.ordered()]
+        routed = [row["id"] for row in lane_registry.ordered()]
         self.assertIn("codex", routed)  # positive control: the list is real
         self.assertNotIn("cursor", routed)
 
@@ -81,13 +81,13 @@ class CursorLaneRemovedTests(unittest.TestCase):
         self.assertNotIn("--lane cursor", text)
         self.assertNotRegex(text, r"Cursor is lane 1")
 
-    def test_claude_md_does_not_list_the_cursor_plan_as_a_login(self):
-        line = next(l for l in (ROOT / "CLAUDE.md").read_text().splitlines()
-                    if l.startswith("**Subscription accounts only"))
-        self.assertIn("ChatGPT Pro (`codex` CLI)", line)  # positive control: right line
-        self.assertNotIn("Cursor plan", line)
-        self.assertNotIn("`agent` CLI", line)
-        self.assertIn("Cursor is not a lane", line)
+    def test_other_skills_do_not_offer_cursor_in_the_review_lane_order(self):
+        for rel, offering in (
+                ("skills/multi-model-pipeline/SKILL.md", "Codex, then Cursor"),
+                ("skills/spm/SKILL.md", "Codex/Cursor first")):
+            text = (ROOT / rel).read_text()
+            self.assertIn("independent review", text)  # positive control: right file
+            self.assertNotIn(offering, text, rel)
 
 
 if __name__ == "__main__":

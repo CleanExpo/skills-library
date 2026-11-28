@@ -48,6 +48,7 @@ if [ -n "${saw_k:-}" ]; then printf 200; else printf 401; fi''',
 for a in "$@"; do
   if [ -f "$a" ]; then cp "$a" "$rec.template"; stat -f '%Lp' "$a" > "$rec.template-mode" 2>/dev/null || stat -c '%a' "$a" > "$rec.template-mode"; fi
 done
+[ -n "${FAKE_OP_FAIL:-}" ] && exit 1
 exit 0''',
     "doctl": r'''case "$*" in
   *"databases list"*) printf 'id-1\tcluster-a\tpg\nid-2\tcache-b\tredis\n' ;;
@@ -78,6 +79,7 @@ class Harness(unittest.TestCase):
             "FAKE_KEY": FAKE_KEY,
             "FAKE_URI": FAKE_URI,
             "TERM": "dumb",
+            "SKILLS_LIBRARY_ROOT": str(ROOT),  # the scripts find their shared helpers through it
         }
 
     def run_script(self, script, stdin=""):
@@ -138,6 +140,26 @@ class HeygenKeySetup(Harness):
         self.assertEqual(o["template_mode"], "600", "the template must be private to the user")
         leftovers = [p for p in self.tmp.glob("heygen-item.*")]
         self.assertEqual(leftovers, [], "the template must be removed when the script exits")
+
+    def test_fallback_file_over_an_exposed_copy_ends_private_and_the_key_stays_off_argv(self):
+        """Review finding on 92606e04: with op failing, `printf > ~/.config/heygen/phill.key` kept a
+        pre-existing 0644 file at 0644 and still printed "saved privately". The fallback must end
+        0600 in a 0700 folder whatever was there, with the key on no child's command line."""
+        cfg = self.home / ".config" / "heygen"
+        cfg.mkdir(parents=True, mode=0o755)
+        target = cfg / "phill.key"
+        target.write_text("OLD-EXPOSED-COPY")
+        os.chmod(target, 0o644)
+        self.env["FAKE_OP_FAIL"] = "1"
+        cp = self.run_script(HEYGEN, stdin="\n")
+        self.assertEqual(cp.returncode, 0, cp.stdout + cp.stderr)
+        self.assertIn("saved privately", cp.stdout)
+        self.assertEqual(target.read_text(), FAKE_KEY)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600, oct(target.stat().st_mode))
+        self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o700, oct(cfg.stat().st_mode))
+        leaks = [name for name, argv in self.all_argv() if FAKE_KEY in argv]
+        self.assertEqual(leaks, [], f"the key was handed to these children on their command line: {leaks}")
+        self.assertNotIn(FAKE_KEY, cp.stdout + cp.stderr)
 
     def test_clipboard_is_cleared_on_the_rejected_key_path_too(self):
         self.env["FAKE_KEY"] = "short"

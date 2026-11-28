@@ -10,18 +10,21 @@ Fail-open: any error exits 0 and changes nothing. One file per session (rewritte
 appended), so a locked session that keeps retrying cannot flood the folder.
 
 Private to the account (Codex review of 840624ac, 28/11/2026): the file carries Live Desk
-text, so the folder is 0700 and the file 0600 whatever the umask, written to a 0600 temp
-file in the same folder and renamed over the target, so a rewrite of an older 0644 copy
-ends 0600 too and a crash mid-write leaves the old file whole.
+text, so the folder is 0700 and the file 0600 whatever the umask or the old copy's mode.
+That recipe has one owner, state_write.write_private in skills/pr-release-gate/scripts
+(repeated-finding rule, 28/11/2026: this hook and bin/heygen-key-setup each had their own
+copy and each was found exposed in review); this hook calls it and holds no copy.
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
-import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "skills" / "pr-release-gate" / "scripts"))
+from state_write import write_private  # noqa: E402  the one owner of "private to this account"
 
 LOCKOUT = "could not evaluate this action and is blocking it"
 HOME = Path(os.environ.get("USERPROFILE") or os.path.expanduser("~"))
@@ -53,23 +56,7 @@ def main() -> int:
     lines += ["", "## Waiting on Phill"]
     lines += [f"- {a.get('text', '')}" for a in desk.get("ask", [])] or ["- (none listed)"]
     lines += ["", f"Blocked tool: {event.get('tool_name', '?')}"]
-    HANDOFFS.mkdir(parents=True, exist_ok=True)
-    os.chmod(HANDOFFS, 0o700)
-    target = HANDOFFS / f"handoff-lockout-{session}.md"
-    fd, tmp = tempfile.mkstemp(dir=HANDOFFS, prefix=".handoff-", suffix=".tmp")  # mkstemp opens 0600
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, target)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    write_private(HANDOFFS / f"handoff-lockout-{session}.md", ("\n".join(lines) + "\n").encode("utf-8"))
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": (
         "Lockout handoff written to ~/.claude/handoffs/handoff-lockout-" + session + ".md. Tell Phill in one "
         "line to open a new chat and paste that path as its first message; nothing reads the folder on its own.")}}))

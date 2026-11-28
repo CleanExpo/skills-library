@@ -616,11 +616,11 @@
       "event": "PostToolUseFailure",
       "refuses": "none (fail-open, exits 0)",
       "registered_on_pc": "no",
-      "owner": "hooks/SessionStart/20_context_handoff_resume.py (reads the files it writes)",
+      "owner": "hooks/PostToolUseFailure/10_lockout_handoff.py (no reader hook in this repo; the next session is pointed at the file)",
       "incident": "15/10/2026: auto mode refused every action for the rest of a session and it could not write its own handoff; the founder copied notes between chats by hand.",
       "platform_replacement": "none: the classifier lockout has no platform export.",
       "block_log": "not a refusal",
-      "status": "committed 28/11/2026 (UNI-3609); writes one ~/.claude/handoffs/<session>.md per locked session, rewritten not appended."
+      "status": "committed 28/11/2026 (UNI-3609); writes one ~/.claude/handoffs/<session>.md per locked session, rewritten not appended; folder 0700, file 0600 whatever the umask (Codex P1 on 840624ac: it was 0644 in a 0755 folder, readable by other staff accounts). Test: hooks/PostToolUseFailure/test_lockout_handoff.py."
     },
     {
       "id": "precompact_checkpoint",

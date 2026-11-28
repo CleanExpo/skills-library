@@ -3,17 +3,23 @@
 15/10/2026: auto mode refused every action in a session "because of earlier conversation
 content", for the rest of that conversation. The session could not write a handoff itself,
 so the founder had to copy notes between chats by hand. This hook runs outside the
-classifier, so it can still write. The SessionStart hook 20_context_handoff_resume.py lists
-every pending ~/.claude/handoffs/*.md to the next session, which picks the work up.
+classifier, so it can still write. No hook in this repo reads the folder: the next session
+is pointed at the file (see the additionalContext below).
 
 Fail-open: any error exits 0 and changes nothing. One file per session (rewritten, not
 appended), so a locked session that keeps retrying cannot flood the folder.
+
+Private to the account (Codex review of 840624ac, 28/11/2026): the file carries Live Desk
+text, so the folder is 0700 and the file 0600 whatever the umask, written to a 0600 temp
+file in the same folder and renamed over the target, so a rewrite of an older 0644 copy
+ends 0600 too and a crash mid-write leaves the old file whole.
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -48,10 +54,25 @@ def main() -> int:
     lines += [f"- {a.get('text', '')}" for a in desk.get("ask", [])] or ["- (none listed)"]
     lines += ["", f"Blocked tool: {event.get('tool_name', '?')}"]
     HANDOFFS.mkdir(parents=True, exist_ok=True)
-    (HANDOFFS / f"handoff-lockout-{session}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.chmod(HANDOFFS, 0o700)
+    target = HANDOFFS / f"handoff-lockout-{session}.md"
+    fd, tmp = tempfile.mkstemp(dir=HANDOFFS, prefix=".handoff-", suffix=".tmp")  # mkstemp opens 0600
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUseFailure", "additionalContext": (
         "Lockout handoff written to ~/.claude/handoffs/handoff-lockout-" + session + ".md. Tell Phill in one "
-        "line to open a new chat; it will pick the work up automatically.")}}))
+        "line to open a new chat and paste that path as its first message; nothing reads the folder on its own.")}}))
     return 0
 
 

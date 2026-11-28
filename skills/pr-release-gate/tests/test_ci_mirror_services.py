@@ -193,10 +193,13 @@ class FastScratchTests(unittest.TestCase):
              mock.patch.object(mirror, "fast_scratch_root", return_value=None):
             self.assertIsNone(mirror.scratch_root({}, hostname="Phills-Mac-mini"))
 
-    def test_the_mini_still_refuses_when_the_unit_is_not_mounted(self):
+    def test_the_mini_still_refuses_when_neither_drive_is_mounted(self):
+        # FAST_VOLUME is patched too: left alone, this would ask the real Mini about its
+        # real SSD. The SSD-mounted cases are in test_ci_mirror_mini_scratch_root.py.
         with mock.patch.object(mirror, "STORAGE_UNIT", self.vol / "absent"), \
-             mock.patch.object(mirror, "fast_scratch_root", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "not mounted"):
+             mock.patch.object(mirror, "FAST_VOLUME", self.vol / "no-ssd"), \
+             mock.patch.object(mirror, "volume_uuid", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "neither approved external drive is mounted"):
                 mirror.scratch_root({}, hostname="Phills-Mac-mini")
 
     def test_the_mini_prefers_the_ssd_to_the_storage_unit(self):

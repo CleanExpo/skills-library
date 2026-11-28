@@ -3115,6 +3115,45 @@ def dispatch_hint(root: Path) -> str:
             f"on this branch and wait for them to finish green: {commands}")
 
 
+MERGE_READY = Path(__file__).resolve().parent / "pr_merge_ready.py"
+
+
+def _merge_ready_module():
+    # pr_merge_ready imports its sibling receipt_autopublish by bare name, which resolves only
+    # when this folder is on sys.path (true when the gate runs as a script, not when imported).
+    scripts = str(MERGE_READY.parent)
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    spec = importlib.util.spec_from_file_location("pr_merge_ready_for_gate", MERGE_READY)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def without_superseded_runs(runs: list, workflows) -> list:
+    """Drop the finished non-green check runs a later-triggered green run of the same check and
+    workflow replaced, on this head. The rule is pr_merge_ready.superseded (the one owner, also
+    used by ci_wait); this only attaches the workflow facts it needs, the way read_checks does.
+
+    Why: 28/11/2026. A duplicate dispatch left a cancelled run beside its green replacement.
+    GitHub and pr_merge_ready read the head as green; this gate judged every run and refused,
+    so the two tools disagreed about one commit. An unreadable workflow list attaches nothing,
+    and a run with no known workflow is never superseded: unknown keeps the refusal."""
+    listed = workflows.get("workflow_runs") if isinstance(workflows, dict) else None
+    by_suite = {}
+    for w in listed if isinstance(listed, list) else []:
+        if isinstance(w, dict) and {"check_suite_id", "workflow_id", "created_at"} <= w.keys():
+            by_suite[w["check_suite_id"]] = {"id": w["workflow_id"], "created_at": w["created_at"]}
+    annotated = [dict(r, workflow=by_suite.get((r.get("check_suite") or {}).get("id")))
+                 for r in runs]
+    module = _merge_ready_module()
+    return [original for original, run in zip(runs, annotated)
+            if not (run.get("status") == "completed"
+                    and str(run.get("conclusion") or "").lower() not in module.GREEN
+                    and module.superseded(run, annotated))]
+
+
 def full_suite_problems(root: Path, head: str, runs: list) -> list[str]:
     """R1: GitHub's own result for the declared full-suite check on this exact head.
 
@@ -3168,6 +3207,11 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"
                 + dispatch_hint(Path(cwd))]
+    try:
+        workflows = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100", cwd)
+    except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
+        workflows = None
+    runs = without_superseded_runs(runs, workflows)
     problems = []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
     # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and
@@ -4432,7 +4476,11 @@ def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], li
             break
     else:
         raise ValueError("statuses exceed 20 pages; refusing partial statuses")
-    return runs, statuses
+    try:
+        workflows = _publication_api(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", root)
+    except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
+        workflows = None
+    return without_superseded_runs(runs, workflows), statuses
 
 
 class MissingRequiredCheck(ValueError):

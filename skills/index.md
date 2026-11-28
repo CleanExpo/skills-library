@@ -34,8 +34,8 @@ Read on demand when selecting a workflow; keep routing descriptions concise. Int
 | "help me decide" / "Board review" / "go or no-go" · "/pantheon" / "what would the greats say" | `ceo-board` · `pantheon` |
 | "security review" / "review this PR" / "pressure-test" / "adversarial review" | `opus-adversary` |
 | "grill me" / "stress-test this plan" · "ubiquitous language" / "what's the right term" · "/teach" / "teach me" / learn a topic over several sessions | `grill-me` · `grill-with-docs` · `teach` |
-| "/deep" / "NEXUS DEEP" / evidence-led senior engineering audit, build, challenge, simplify or verify | `nexus-deep` (delegates to `senior-harness-control`, `skill-selector`, `done-harness`) |
-| "/senior-harness" / full-system overhaul / false-green evidence · /goal hook repeats "Condition unsatisfied" | `senior-harness-control` · `goal-circuit-breaker` |
+| "/deep" / "NEXUS DEEP" / evidence-led senior engineering audit, build, challenge, simplify or verify | `nexus-deep` (delegates to `skill-selector`, `done-harness`, and the Pi-Dev-Ops Senior Harness where installed) |
+| /goal hook repeats "Condition unsatisfied" | `goal-circuit-breaker` |
 | "/new-feature" / starting any feature, fix or task — worktree off `origin/main` | `new-feature` |
 | same failure again / a fix that did not stick / "upgrade the system" / "rewrite the manual" / repeat-rate | `upgrade-system` |
 | "/session-handoff" / "hand off this session" / before stopping · "/resume-from-handoff" | `session-handoff` · `resume-from-handoff` |

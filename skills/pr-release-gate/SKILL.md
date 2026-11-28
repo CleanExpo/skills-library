@@ -170,6 +170,12 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
 
+   **First push to a new private backup repository (UNI-3613).** An empty repository has no
+   `origin/main` and nothing to review against, so the receipt is waived, with a stderr line,
+   only when the push names a configured remote, that remote lists no refs, GitHub reports
+   it PRIVATE and empty, and the push publishes HEAD alone. Run it as
+   `git -C <repo> push -u origin <branch>`. Every later push is gated as normal.
+
 7. **Release through the correct lane.** Push the final tip, **wait until GitHub itself has
    run that exact SHA green** (the workflows run on `push` to any branch), then open one
    draft PR with a non-empty body containing the SHA, exact commands/results and reviewer

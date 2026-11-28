@@ -139,6 +139,15 @@ skills/_gstack-command
 # `dir/` pattern matches directories only. With the slash the `!skills/**` negation above still
 # won and the path stayed trackable — which is the whole failure this rule exists to prevent.
 skills/senior-harness
+# model-router and unlazy are the other two thirds of the same control stack (RA-8663, Phill
+# 28/11/2026): Pi-Dev-Ops owns all three, its installer links them here, and the setup receipt
+# binds the three folders together. This repo used to track its own copies (drifted, and the
+# unlazy one sent agents to scripts that do not exist) plus senior-harness-control, a vendored
+# rename of the harness that needed them. All three were retired. A tracked copy at either path
+# makes Pi-Dev-Ops' installer refuse, and a pull would delete or overwrite the link it placed.
+# Same rule as above: SYMLINKS, so no trailing slash. tests/test_harness_skill_slots.py pins it.
+skills/model-router
+skills/unlazy
 
 # Skill-local secrets, venvs, caches, generated output (RA-6870)
 skills/**/.env

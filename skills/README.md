@@ -271,9 +271,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [domain-modeling](domain-modeling/SKILL.md) — Build and sharpen a project's domain model.
 - [grilling](grilling/SKILL.md) — Grill the user relentlessly about a plan, decision, or idea.
 - [brain-scope](brain-scope/SKILL.md) — Scope a task by pulling the latest note from the user's Obsidian "2nd brain" vault, gather related context from the vault, run a client-friendly multiple-choice dialog…
-- [unlazy](unlazy/SKILL.md) — Turn substantial delivery work into a dependency tree with owned files, rolling dispatch, executable gates, and exact completion evidence.
-- [model-router](model-router/SKILL.md) — Use before substantive work when choosing whether to work inline, delegate, fan out, or escalate based on ambiguity, stakes, scope, repetition, privacy, and prior fail…
-- [senior-harness-control](senior-harness-control/SKILL.md) — Use before substantive project work that requires governed discovery, delegation, verification, or recovery from repeated failure.
 - [goal-circuit-breaker](goal-circuit-breaker/SKILL.md) — Use when a /goal Stop-hook keeps re-firing the same "Condition unsatisfied" verdict across turns without state changing — detect the unsatisfiable-loop, classify the r…
 - [no-dead-ends](no-dead-ends/SKILL.md) — Use the moment you are about to write "cannot", "unable", "blocked", "not possible", "unavailable", "no way to", "would need permission", or to report a task as stopped.
 - [dead-checks](dead-checks/SKILL.md) — Use BEFORE trusting any check, guard, test, gate, verifier or metric that reports success — and before writing a new one.

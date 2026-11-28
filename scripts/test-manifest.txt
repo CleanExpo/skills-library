@@ -168,6 +168,7 @@ run  skills/pr-release-gate/tests/test_wrapper_shapes.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
 run  skills/pr-release-gate/tests/test_push_binds_pushed_ref.py
+run  skills/pr-release-gate/tests/test_first_push_empty_private_remote.py
 run  skills/pr-release-gate/tests/test_push_refuses_merged_branch.py
 run  skills/pr-release-gate/tests/test_receipt_autopublish.py
 run  skills/pr-release-gate/tests/test_verify_reviewer_citations.py
@@ -190,6 +191,7 @@ run  tests/test_cloud_secrets_gate_names.py
 run  tests/test_cloud_secrets_gate_quoted.py
 run  tests/test_cloud_secrets_gate_author.py
 run  tests/test_cloud_secrets_gate_shipped.py
+run  tests/test_harness_skill_slots.py
 run  tests/test_py39_floor.py
 run  tests/test_gates_spaced_cd_paths.py
 run  tests/test_find_cred.py

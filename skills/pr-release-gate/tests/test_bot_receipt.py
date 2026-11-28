@@ -328,6 +328,40 @@ class FailedIsNotFinal(RealRepoCase):
         self.assertEqual(result, "failed")
         self.assertIn("attempt 1 of 3", why)
 
+    def other_run_stores(self, row):
+        """Another run finishes between this run's first read of the stored row and the
+        moment it takes the lock, leaving `row` behind."""
+        real = bot.fcntl.flock
+        seen = []
+
+        def flock(handle, operation):
+            if operation & bot.fcntl.LOCK_EX and not seen:
+                seen.append(operation)
+                (bot.STATE / "attempts.json").write_text(json.dumps({"o/r#7": row}))
+            return real(handle, operation)
+        return mock.patch.object(bot.fcntl, "flock", flock)
+
+    def test_a_verdict_stored_while_this_run_was_starting_is_not_run_again(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        row = {"head": head, "result": "published", "reason": "receipt published", "at": "t"}
+        with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")), \
+                self.other_run_stores(row):
+            result, why = self.run_lane(head)
+        self.assertEqual(result, "done-before", why)
+        gate.assert_not_called()
+
+    def test_a_failure_stored_while_this_run_was_starting_still_counts(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        row = {"head": head, "result": "failed", "reason": "lane down", "at": "t", "attempts": 2}
+        with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")), \
+                self.other_run_stores(row):
+            result, why = self.run_lane(head)
+        self.assertEqual(result, "needs-person", why)
+        self.assertIn("3 times", why)
+        self.assertEqual(gate.call_count, 1)
+
     def test_reviewer_fail_is_a_verdict_and_is_not_run_again(self):
         head = self.branch("dependabot/a", wf(NEW))
         with mock.patch.object(bot, "_run_gate", return_value=(

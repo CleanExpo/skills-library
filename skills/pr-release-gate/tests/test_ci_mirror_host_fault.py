@@ -54,6 +54,14 @@ UNRELATED = HEAD + ("    steps:\n      - name: unit\n        run: |\n"
                     "          printf '%s\\n' 'AssertionError: 1 != 2'\n          exit 1\n")
 SERVICE = HEAD + ("    services:\n      db:\n        image: nope:latest\n"
                   "    steps:\n      - name: after\n        run: test -f a.txt\n")
+# `gate` is the usual all-green job: it always runs and fails unless `b` succeeded.
+# `last` needs `gate`, so it is two jobs away from the step this host could not run.
+NEEDS = BUILD_THEN_AFTER + (
+    "  gate:\n    runs-on: ubuntu-latest\n    needs: b\n    if: always()\n"
+    "    steps:\n      - name: all-green\n"
+    '        run: test "${{ needs.b.result }}" = success\n'
+    "  last:\n    runs-on: ubuntu-latest\n    needs: [gate]\n"
+    "    steps:\n      - name: tail\n        run: test -f a.txt\n")
 
 
 @contextlib.contextmanager
@@ -99,6 +107,10 @@ def statuses(report: dict) -> dict:
     return {r["step"]: r["status"] for r in report["results"]}
 
 
+def job_statuses(report: dict) -> dict:
+    return {(r["job"], r["step"]): r["status"] for r in report["results"]}
+
+
 @unittest.skipIf(os.name == "nt", "the stand-in docker is a POSIX shell script")
 class HostFaultIsNotAVerdict(unittest.TestCase):
     def test_the_stand_in_lets_a_healthy_run_pass(self):
@@ -122,6 +134,25 @@ class HostFaultIsNotAVerdict(unittest.TestCase):
         self.assertIn("build-image", r["results"][1]["detail"])
         self.assertEqual(r["host_unavailable"], 2)
         self.assertNotIn("FAIL", statuses(r).values())
+
+    def test_jobs_that_need_it_pass_when_the_daemon_answers(self):
+        # Positive control for the needs fixture: all three jobs are green on a healthy host.
+        r = run_mirror(NEEDS, DOCKER_UP)
+        self.assertEqual(set(job_statuses(r).values()), {"PASS"}, r["results"])
+        self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
+
+    def test_jobs_that_need_it_are_not_attempted_so_none_can_read_as_a_fail(self):
+        # An all-green job that reads `needs.b.result` would fail here, and FAIL outranks
+        # UNPROVEN-HOST: the gate would again say a GitHub check would fail on this head.
+        r = run_mirror(NEEDS, DOCKER_DOWN)
+        got = job_statuses(r)
+        self.assertEqual(got.get(("gate", "*")), "UNAVAILABLE-host", r["results"])
+        self.assertEqual(got.get(("last", "*")), "UNAVAILABLE-host", r["results"])
+        self.assertNotIn("FAIL", got.values())
+        self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1))
+        detail = {r_["job"]: r_["detail"] for r_ in r["results"] if r_["step"] == "*"}
+        self.assertIn("build-image", detail["gate"])
+        self.assertIn("build-image", detail["last"])
 
     def test_daemon_answering_keeps_the_same_message_a_fail(self):
         # Control for key two: the output carries the message but the daemon answers this

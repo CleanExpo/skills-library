@@ -430,6 +430,11 @@ def failed_attempts(prior: dict | None, head: str) -> int:
     return made if isinstance(made, int) and made >= 1 else 1
 
 
+def settled(prior: dict | None, head: str) -> bool:
+    """A verdict is stored for this head, so the lane does not run on it again."""
+    return bool(prior) and prior.get("head") == head and prior.get("result") in FINAL_RESULTS
+
+
 def record(key: str, head: str, result: str, reason: str,
            repo: str, number: int, status: str, text: str) -> str:
     """Send the card, then save the attempt with the card marked pending unless it is held.
@@ -456,8 +461,7 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
     STATE.mkdir(parents=True, exist_ok=True)
     key = f"{repo}#{number}"
     prior = load_attempts().get(key)
-    tries = failed_attempts(prior, head)
-    if prior and prior.get("head") == head and prior.get("result") in FINAL_RESULTS:
+    if settled(prior, head):
         done = f"already tried this head: {prior['result']}: {prior['reason']}"
         card = prior.get("card_pending")
         if card and not dry_run:
@@ -470,6 +474,12 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
     except OSError:
         return "skipped", "another bot lane run holds the lock"
     try:
+        # Read the stored row again now the lock is held: a run that finished while this
+        # one was starting may have stored a verdict, or one more failure, for this head.
+        prior = load_attempts().get(key)
+        if settled(prior, head):
+            return "done-before", f"already tried this head: {prior['result']}: {prior['reason']}"
+        tries = failed_attempts(prior, head)
         try:
             git(local, "fetch", "--quiet", "origin", "main", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
             if git(local, "rev-parse", f"origin/{branch}").strip() != head:

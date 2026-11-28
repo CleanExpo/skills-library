@@ -23,9 +23,10 @@ Each step ends as exactly one of:
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
     UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason; OR the step
                              (or the job's service containers) failed because the Docker
-                             daemon does not answer this host (host_tool_fault), and every
-                             later step of that job. NOT a pass and NOT a failure: this
-                             host cannot attempt it, so nothing is known.
+                             daemon does not answer this host (host_tool_fault), every
+                             later step of that job, and every job that needs that job.
+                             NOT a pass and NOT a failure: this host cannot attempt it,
+                             so nothing is known.
                              Any such step makes the whole run UNPROVEN-HOST, never PASS.
     SKIP-trigger             (retired 28/10/2026) push-only workflows that apply to this branch
                              are now mirrored like pull_request ones; push_unmirrored stays 0
@@ -769,7 +770,8 @@ def record_job_need(ctx: "Ctx", job_id: str, job: dict, rows: list[dict]) -> Non
                 outs[str(key)] = ctx.sub(str(expr))
             except Unrunnable:
                 outs[str(key)] = ""
-    ctx.job_needs[job_id] = {"result": result, "outputs": outs}
+    ctx.job_needs[job_id] = {"result": result, "outputs": outs,
+                             "host_blocked": getattr(ctx, "host_blocked", None)}
 
 
 def host_bash() -> str:
@@ -1133,6 +1135,9 @@ class Ctx:
         # needs.<job>.result / needs.<job>.outputs.* from jobs already mirrored.
         self.job_needs: dict[str, dict] = {}
         self.job_failed = False
+        # What this host could not run in the current job (host_tool_fault), if anything.
+        # Kept per job in job_needs, so a job that needs this one is not attempted either.
+        self.host_blocked: str | None = None
         # Process groups this job's steps started; reaped when the job ends.
         self.step_groups: list[int] = []
         # Service host ports moved because this machine already listens on them: {wanted: used}.
@@ -2623,6 +2628,7 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
                         "detail": detail, "seconds": round(secs, 1)})
     start = len(results)
     ctx.job_failed = False
+    ctx.host_blocked = None
     ctx.port_map = {}
     ctx.outputs = {}
     try:
@@ -2637,6 +2643,16 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
 
 def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
                   exempts: list[dict], results: list[dict], record) -> None:
+    for need in needs_names(job):
+        why = (ctx.job_needs.get(need) or {}).get("host_blocked")
+        if why:
+            # The needed job's outcome is unknown, so whether GitHub would run this job,
+            # and what it would find, is unknown too: not a FAIL and not a skip. Checked
+            # before `if:`, which may itself read needs.<job>.result.
+            ctx.host_blocked = why
+            return record("*", "UNAVAILABLE-host",
+                          f"not attempted: needed job '{need}' could not run on this host "
+                          f"({why}), so the result of this job is unknown")
     # GitHub's `if:` is the source of truth. An exemption never licenses an
     # inference about a job GitHub would not run: that is SKIP-filter, not exempt.
     if not ctx.condition(job.get("if")):
@@ -2697,6 +2713,7 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
         drop_copy(browser_copy)
         fault = host_tool_fault(str(exc))
         if fault:
+            ctx.host_blocked = f"the service containers of job '{job_id}'"
             return record("*", "UNAVAILABLE-host",
                           f"this machine could not run the job's service containers: {fault}. "
                           f"Start Docker here and run the gate again.\n{exc}")
@@ -3124,6 +3141,7 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                 record_step(name, status, detail, time.time() - start)
                 if status == "UNAVAILABLE-host":
                     blocked_by = name
+                    ctx.host_blocked = f"step '{name}' of job '{job_id}'"
                 if status == "PASS" and key:
                     remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":

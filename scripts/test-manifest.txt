@@ -124,6 +124,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_expressions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_gate_repairs.py
+run  skills/pr-release-gate/tests/test_ci_mirror_group_identity.py
 run  skills/pr-release-gate/tests/test_ci_mirror_pr_head_fetch.py
 run  skills/pr-release-gate/tests/test_ci_mirror_push_only.py
 run  skills/pr-release-gate/tests/test_codex_receives_contract.py

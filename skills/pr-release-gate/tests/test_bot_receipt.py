@@ -7,7 +7,9 @@ PRs, 10-11/2026), and each must be refused with a reason naming the file.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -211,8 +213,8 @@ def sh(cwd, *cmd):
     subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True)
 
 
-class LaneAgainstARealRepo(unittest.TestCase):
-    """attempt() reads the diff from git exactly as the shepherd would, without the network."""
+class RealRepoCase(unittest.TestCase):
+    """A bare origin and a clone in a temp folder, with the lane's state folder patched."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -244,6 +246,121 @@ class LaneAgainstARealRepo(unittest.TestCase):
                               text=True, check=True).stdout.strip()
         return head
 
+
+class FailedIsNotFinal(RealRepoCase):
+    """UNI-3575: a failed lane run is a fault on this machine, not a verdict on the PR.
+
+    On 28/11/2026 a drive the job could not read, then a container service that was not
+    running, each stored `failed` for a head. Every later run answered `done-before` with
+    exit 0, so the PR was never tried again until the row was removed by hand, twice."""
+
+    def run_lane(self, head):
+        return bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
+
+    def row(self):
+        return json.loads((bot.STATE / "attempts.json").read_text())["o/r#7"]
+
+    def test_failed_head_is_run_again_on_the_next_run(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "_run_gate", side_effect=[
+                ("failed", "worktree: Operation not permitted"), ("published", "ok")]) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")) as card:
+            first, why = self.run_lane(head)
+            second, _ = self.run_lane(head)
+            third, _ = self.run_lane(head)
+        self.assertEqual((first, second, third), ("failed", "published", "done-before"))
+        self.assertEqual(gate.call_count, 2)
+        self.assertIn("attempt 1 of 3", why)
+        self.assertEqual(card.call_count, 1, "a fault that will be retried raises no person card")
+        self.assertEqual(card.call_args.args[2], "done")
+
+    def test_third_failure_names_the_fault_for_a_person_and_stops(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")) as card:
+            results = [self.run_lane(head)[0] for _ in range(2)]
+            self.assertEqual(card.call_count, 0)
+            results += [self.run_lane(head)[0] for _ in range(3)]
+        self.assertEqual(results, ["failed", "failed", "needs-person", "done-before", "done-before"])
+        self.assertEqual(gate.call_count, 3, "the gate is never run a fourth time on one head")
+        self.assertEqual(card.call_count, 1)
+        self.assertEqual(card.call_args.args[2], "todo")
+        self.assertIn("lane down", card.call_args.args[3])
+        self.assertIn("3 times", card.call_args.args[3])
+        self.assertEqual(self.row()["result"], "needs-person")
+
+    def test_cli_exit_stays_non_zero_while_the_head_is_failing(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        argv = ["bot_receipt.py", "run", "--repo", "o/r", "--local", str(self.local), "--pr", "7",
+                "--head", head, "--branch", "dependabot/a", "--title", "t"]
+        out = io.StringIO()
+        with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")), \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")), \
+                mock.patch.object(bot.sys, "argv", argv), contextlib.redirect_stdout(out):
+            codes = [bot.main(), bot.main()]
+        self.assertEqual(codes, [1, 1])
+        self.assertNotIn("done-before", out.getvalue())
+
+    def test_failed_row_written_before_the_count_existed_is_retried(self):
+        # The rows stored before this change carry no count; each counts as one attempt.
+        head = self.branch("dependabot/a", wf(NEW))
+        bot.STATE.mkdir(parents=True, exist_ok=True)
+        (bot.STATE / "attempts.json").write_text(json.dumps({"o/r#7": {
+            "head": head, "result": "failed", "reason": "worktree: fatal: could not create",
+            "at": "2026-11-28T03:13:11+00:00", "card_pending": {"status": "todo", "text": "old"}}}))
+        with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+            results = [self.run_lane(head)[0] for _ in range(2)]
+        self.assertEqual(results, ["failed", "needs-person"])
+        self.assertEqual(gate.call_count, 2)
+
+    def test_a_failure_on_an_older_head_does_not_count_against_the_new_head(self):
+        old = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")), \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")):
+            for _ in range(2):
+                self.run_lane(old)
+            sh(self.local, "git", "commit", "-q", "--allow-empty", "-m", "rebase")
+            sh(self.local, "git", "push", "-q", "origin", "dependabot/a")
+            new = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.local, capture_output=True,
+                                 text=True, check=True).stdout.strip()
+            result, why = self.run_lane(new)
+        self.assertEqual(result, "failed")
+        self.assertIn("attempt 1 of 3", why)
+
+    def test_reviewer_fail_is_a_verdict_and_is_not_run_again(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        with mock.patch.object(bot, "_run_gate", return_value=(
+                "needs-person", "reviewer codex FAIL, 1 blocking: pin is a tag")) as gate, \
+                mock.patch.object(bot, "board_card", return_value=(True, "board stub")) as card:
+            first, _ = self.run_lane(head)
+            second, _ = self.run_lane(head)
+        self.assertEqual((first, second), ("needs-person", "done-before"))
+        self.assertEqual(gate.call_count, 1)
+        self.assertEqual(card.call_args.args[2], "todo")
+        self.assertIn("pin is a tag", card.call_args.args[3])
+
+    def test_the_lane_reports_a_reviewer_fail_as_needs_person(self):
+        # The real lane up to the review step, with a stand-in reviewer that returns FAIL.
+        head = self.branch("dependabot/a", wf(NEW))
+        with tempfile.TemporaryDirectory() as tmp:
+            reviewer = Path(tmp) / "reviewer.py"
+            reviewer.write_text(
+                "import json, sys\n"
+                "out = sys.argv[sys.argv.index('--out') + 1]\n"
+                "json.dump({'verdict': 'FAIL', 'blocking_findings': [{'title': 'pin is a tag'}]}, open(out, 'w'))\n")
+            with mock.patch.object(bot, "WORKTREES", Path(tmp) / "wt"), \
+                    mock.patch.object(bot, "STATE", Path(tmp) / "state"), \
+                    mock.patch.object(bot, "REVIEW", reviewer), \
+                    mock.patch.object(bot, "facts", return_value=[]):
+                result, why = bot._run_gate("o/r", str(self.local), 7, head, "dependabot/a", "t", head, "actions")
+        self.assertEqual(result, "needs-person", why)
+        self.assertIn("pin is a tag", why)
+
+
+class LaneAgainstARealRepo(RealRepoCase):
+    """attempt() reads the diff from git exactly as the shepherd would, without the network."""
+
     def test_pin_only_branch_reaches_the_gate(self):
         head = self.branch("dependabot/a", wf(NEW))
         with mock.patch.object(bot, "_run_gate", return_value=("published", "ok")) as gate, \
@@ -252,16 +369,18 @@ class LaneAgainstARealRepo(unittest.TestCase):
         self.assertEqual(result, "published")
         self.assertEqual(gate.call_args.args[-1], "actions")
 
-    def test_one_attempt_per_head(self):
+    def test_a_published_head_is_one_attempt(self):
+        # A verdict is final for its head. What a `failed` run does instead is pinned in
+        # FailedIsNotFinal below (UNI-3575).
         head = self.branch("dependabot/a", wf(NEW))
-        with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
+        with mock.patch.object(bot, "_run_gate", return_value=("published", "receipt published")) as gate, \
                 mock.patch.object(bot, "board_card", return_value=(True, "board stub")) as card:
             first, _ = bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
             second, why = bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
-        self.assertEqual((first, second), ("failed", "done-before"))
+        self.assertEqual((first, second), ("published", "done-before"))
         self.assertEqual(gate.call_count, 1)
-        self.assertIn("lane down", why)
-        self.assertEqual(card.call_args.args[2], "todo")
+        self.assertIn("receipt published", why)
+        self.assertEqual(card.call_args.args[2], "done")
 
     def test_out_of_scope_branch_raises_a_card_not_a_review(self):
         head = self.branch("dependabot/b", wf(NEW), {"Dockerfile": "FROM x\n"})
@@ -290,17 +409,21 @@ class LaneAgainstARealRepo(unittest.TestCase):
         self.assertEqual(card.call_args.args[2], "todo")
         self.assertIn("board card updated", why)
 
-    def test_lost_gate_failure_card_is_retried_without_rerunning_the_gate(self):
+    def test_lost_third_failure_card_is_retried_without_rerunning_the_gate(self):
+        # The card is raised only when the third failure hands the head to a person. If
+        # that card is neither delivered nor queued, the next run sends it again and does
+        # not run the gate a fourth time.
         head = self.branch("dependabot/a", wf(NEW))
         with mock.patch.object(bot, "_run_gate", return_value=("failed", "lane down")) as gate, \
                 mock.patch.object(bot, "board_card", side_effect=[
                     (False, "NOT queued"), (True, "queued")]) as card:
-            bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
-            second, _ = bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")
-        self.assertEqual(second, "done-before")
-        self.assertEqual(gate.call_count, 1)
+            results = [bot.attempt("o/r", str(self.local), 7, head, "dependabot/a", "t")[0]
+                       for _ in range(4)]
+        self.assertEqual(results, ["failed", "failed", "needs-person", "done-before"])
+        self.assertEqual(gate.call_count, 3)
         self.assertEqual(card.call_count, 2)
         self.assertEqual(card.call_args.args[2], "todo")
+        self.assertIn("lane down", card.call_args.args[3])
 
     def test_existing_worktree_is_left_alone(self):
         # Codex review of b34a011 (P1): a forced remove of a worktree this run did not create

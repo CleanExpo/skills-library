@@ -21,8 +21,14 @@ Steps: fetch the head -> classify the diff -> worktree on a local branch trackin
 Dependabot branch -> independent review on a non-Claude lane with a generated Tier 2
 brief -> `issue` (which provisions, runs the CI mirror and verifies) -> `publish` ->
 remove the worktree. It never merges, pushes, edits code or reads a secret, and it uses
-the gate's own commands, so the gate's refusals still apply. One attempt per head. A
-failure raises a card on the fleet board, and a later success closes it.
+the gate's own commands, so the gate's refusals still apply.
+
+Only a verdict is final for a head (UNI-3575): `published`, or `needs-person` (the diff is
+outside the lane, or the reviewer returned FAIL). A `failed` run is a fault on this
+machine (a drive it could not read, a service that was not running), so the next run tries
+the head again, at most MAX_FAILED_ATTEMPTS times; the last failure then becomes
+`needs-person` with a board card that names the fault. Each retry runs the whole lane,
+the review included. A later success closes the card.
 
 Usage (normally called by pr_shepherd.py):
   bot_receipt.py run --repo CleanExpo/Unite-Group --local ~/Unite-Group --pr 1361 \
@@ -78,6 +84,12 @@ def worktree_root_problem(root: Path) -> str | None:
     return None
 NVM = Path.home() / ".nvm/versions/node"
 REVIEW_LANE = "codex"
+# The one owner of "is this head finished?" (UNI-3575). An allow-list: any result not
+# named here, `failed` and any added later, leaves the head open for the next run.
+# On 28/11/2026 `failed` was treated as final too, so two machine faults each parked a
+# PR behind `done-before`, exit 0, until the stored row was removed by hand.
+FINAL_RESULTS = ("published", "needs-person")
+MAX_FAILED_ATTEMPTS = 3
 
 WORKFLOW_DIRS = (".github/workflows/", ".github/actions/")
 MANIFEST = "package.json"
@@ -397,13 +409,25 @@ def load_attempts() -> dict:
         return {}
 
 
-def save_attempt(key: str, head: str, result: str, reason: str, card_pending: dict | None = None) -> None:
+def save_attempt(key: str, head: str, result: str, reason: str, card_pending: dict | None = None,
+                 attempts_made: int | None = None) -> None:
     attempts = load_attempts()
     attempts[key] = {"head": head, "result": result, "reason": reason,
                      "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if card_pending:
         attempts[key]["card_pending"] = card_pending
+    if attempts_made:
+        attempts[key]["attempts"] = attempts_made
     (STATE / "attempts.json").write_text(json.dumps(attempts, indent=1))
+
+
+def failed_attempts(prior: dict | None, head: str) -> int:
+    """How many times the lane has already failed on this head. A `failed` row stored
+    before the count existed is one attempt; a row for another head counts for nothing."""
+    if not prior or prior.get("head") != head or prior.get("result") != "failed":
+        return 0
+    made = prior.get("attempts")
+    return made if isinstance(made, int) and made >= 1 else 1
 
 
 def record(key: str, head: str, result: str, reason: str,
@@ -425,11 +449,15 @@ def last_line(r) -> str:
 
 def attempt(repo: str, local: str, number: int, head: str, branch: str, title: str,
             dry_run: bool = False) -> tuple[str, str]:
-    """('published' | 'needs-person' | 'skipped' | 'failed' | 'done-before', reason). Never raises."""
+    """('published' | 'needs-person' | 'skipped' | 'failed' | 'done-before', reason). Never raises.
+
+    'done-before' is returned only for a head whose stored result is in FINAL_RESULTS.
+    'failed' means this run hit a fault and the next run tries the head again."""
     STATE.mkdir(parents=True, exist_ok=True)
     key = f"{repo}#{number}"
     prior = load_attempts().get(key)
-    if prior and prior.get("head") == head:
+    tries = failed_attempts(prior, head)
+    if prior and prior.get("head") == head and prior.get("result") in FINAL_RESULTS:
         done = f"already tried this head: {prior['result']}: {prior['reason']}"
         card = prior.get("card_pending")
         if card and not dry_run:
@@ -458,9 +486,26 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
             return "needs-person", f"{reason}; {record(key, head, 'needs-person', reason, repo, number, 'todo', text)}"
         if dry_run:
             return "skipped", f"(dry-run) would run the gate: {why}"
-        result, reason = _run_gate(repo, local, number, head, branch, title, base, kind)
+        if tries >= MAX_FAILED_ATTEMPTS:  # a stored row already at the limit: never a further run
+            result, reason = "failed", prior["reason"]
+        else:
+            result, reason = _run_gate(repo, local, number, head, branch, title, base, kind)
+            tries += result == "failed"
+        if result == "failed" and tries < MAX_FAILED_ATTEMPTS:
+            # A fault on this machine, not a verdict: no person card yet, and the stored
+            # row stays open so the next run tries this head again.
+            save_attempt(key, head, "failed", reason, attempts_made=tries)
+            return "failed", (f"{reason}; attempt {tries} of {MAX_FAILED_ATTEMPTS}, "
+                              "this head is tried again on the next run")
         if result == "failed":
-            status, text = "todo", f"Bot lane failed on head {head[:12]}: {reason}. Owner: macbook-lead runs the gate on this head by hand."
+            result = "needs-person"
+            text = (f"Bot lane failed {tries} times on head {head[:12]}; last fault: {reason}. "
+                    "Owner: macbook-lead fixes that fault and runs the gate on this head by hand.")
+            reason = f"bot lane failed {tries} times on this head, last fault: {reason}"
+            status = "todo"
+        elif result == "needs-person":
+            status, text = "todo", (f"Head {head[:12]} needs a person: {reason}. Owner: macbook-lead "
+                                    "reads the review and runs the gate by hand.")
         else:
             status, text = "done", f"Bot lane published the receipt on head {head[:12]}."
         return result, f"{reason}; {record(key, head, result, reason, repo, number, status, text)}"
@@ -525,7 +570,9 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
             blocking = verdict.get("blocking_findings") or []
             first = blocking[0] if blocking else {}
             label = first.get("title") or first.get("summary") or str(first)[:160] if isinstance(first, dict) else str(first)
-            return "failed", f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}"
+            # The reviewer's FAIL is a verdict on the PR, so it is final: running the review
+            # again for a different answer would be review shopping.
+            return "needs-person", f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}"
         r = step("issue", [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
                            "--review-report", str(report), "--test",
                            f"{sys.executable} {Path(__file__).resolve()} check-diff"], wt, 5400)
@@ -582,7 +629,7 @@ def main() -> int:
         return check_diff()
     result, reason = attempt(a.repo, a.local, a.pr, a.head, a.branch, a.title, a.dry_run)
     print(f"BOT_RECEIPT {result}: {reason}")
-    return 0 if result in ("published", "needs-person", "skipped", "done-before") else 1
+    return 0 if result in (*FINAL_RESULTS, "skipped", "done-before") else 1
 
 
 if __name__ == "__main__":

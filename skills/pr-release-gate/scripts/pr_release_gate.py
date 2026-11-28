@@ -1710,6 +1710,86 @@ def push_refspec_sources(tokens: list[str]) -> list[str] | None:
     return sources
 
 
+def push_remote_operand(tokens: list[str]) -> str | None:
+    """The remote a typed `git push` names, or None when it names none or the form is not
+    one push_refspec_sources reads. Same grammar, so the two never disagree on a command."""
+    if push_refspec_sources(tokens) is None:
+        return None
+    rest = tokens[1:]
+    if rest[:1] == ["-C"]:
+        rest = rest[2:]
+    operands = [token for token in rest[1:] if not token.startswith("-")]
+    return operands[0] if operands else None
+
+
+# --- the first push to a new, empty, private repository (UNI-3613) -----------------------------
+# Backing up a local project means creating a private GitHub repository and pushing to it. The
+# new repository has no refs, so there is no `origin/main`, and `repo_state` raised before any
+# check ran: the push had no path at all, for an agent or for a handed-over command. There is
+# nothing on the remote to review a change against and nothing to merge into, so the receipt
+# has nothing to bind. The waiver holds only while every one of these is true, read live:
+# the push names a configured remote; that remote's PUSH url lists no refs (branches or tags);
+# GitHub reports the repository at that url as PRIVATE and empty; and every commit published
+# is the checked-out HEAD. Any failure to establish one of them falls through to the normal
+# receipt check, which fails closed. It announces on stderr, like every other waiver here.
+REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def github_repo_facts(url: str) -> dict:
+    """GitHub's own visibility and emptiness for the repository at `url`."""
+    result = subprocess.run(["gh", "repo", "view", url, "--json", "visibility,isEmpty"],
+                            text=True, capture_output=True, check=False, timeout=60)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "gh repo view failed")
+    facts = json.loads(result.stdout)
+    if not isinstance(facts, dict):
+        raise RuntimeError("gh repo view returned no object")
+    return facts
+
+
+def remote_is_empty_private_github_repo(root: Path, remote: str | None) -> bool:
+    if not remote or not REMOTE_NAME.fullmatch(remote):
+        return False
+    try:
+        if remote not in run_git("remote", cwd=root).splitlines():
+            return False
+        url = run_git("remote", "get-url", "--push", remote, cwd=root)
+        listed = subprocess.run(["git", "ls-remote", "--", url], cwd=root, text=True,
+                                capture_output=True, check=False, timeout=120)
+        if listed.returncode or listed.stdout.strip():
+            return False
+        facts = github_repo_facts(url)
+    except Exception:
+        return False
+    return facts.get("visibility") == "PRIVATE" and facts.get("isEmpty") is True
+
+
+def first_push_waiver(root: Path, push_command: str | None, pre_push_remote: str | None,
+                      pushed_commits: list[str] | tuple[str, ...]) -> bool:
+    """True when this push is the first push to an empty private repository and publishes
+    only HEAD. Raises when the remote qualifies but the push publishes anything else."""
+    if push_command is not None:
+        segments = shell_segments(push_command)
+        if len(segments) != 1:
+            return False
+        remote = push_remote_operand(segments[0])
+    else:
+        remote = pre_push_remote
+        if not pushed_commits:
+            return False
+    if not remote_is_empty_private_github_repo(root, remote):
+        return False
+    head = run_git("rev-parse", "HEAD", cwd=root)
+    if push_command is not None:
+        assert_push_publishes_head(push_command, root, head)
+    for sha in pushed_commits:
+        _require_commit_is_head(root, sha[:12], sha, head)
+    sys.stderr.write(
+        f"PR release gate: first push to an empty private repository ({remote}), receipt "
+        f"waived for HEAD {head[:12]} only; no other check was skipped (UNI-3613)\n")
+    return True
+
+
 def _require_commit_is_head(root: Path, name: str, rev: str, head: str) -> None:
     try:
         resolved = run_git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", cwd=root)
@@ -3554,7 +3634,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
                    validated: dict | None = None,
                    destinations: list[str] | tuple[str, ...] = (),
                    push_command: str | None = None,
-                   pushed_commits: list[str] | tuple[str, ...] = ()) -> int:
+                   pushed_commits: list[str] | tuple[str, ...] = (),
+                   pre_push_remote: str | None = None) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -3568,6 +3649,10 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         # repository on a lookup it is exempt from needing (review 2026-08-09, P1).
         resolved = Path(root or os.getcwd()).resolve()
     if vault_exemption(resolved):
+        return 0
+    # Before `repo_state` too: an empty remote has no `origin/main` to resolve (UNI-3613).
+    if (push_command is not None or pre_push_remote is not None) and first_push_waiver(
+            resolved, push_command, pre_push_remote, pushed_commits):
         return 0
     root, head, base = repo_state(root)
     # Re-read the branch's PR history at push time, not only at receipt issue: a PR can merge
@@ -4695,6 +4780,7 @@ def main() -> int:
     verify_parser = sub.add_parser("verify")
     # git's pre-push hook passes the ref lines it was handed (UNI-3381).
     verify_parser.add_argument("--pre-push-refs", default=None)
+    verify_parser.add_argument("--pre-push-remote", default=None)
     sub.add_parser("hook")
     provision_parser = sub.add_parser("provision")
     provision_parser.add_argument("--repo-path", default=None)
@@ -4720,7 +4806,9 @@ def main() -> int:
         return verify_receipt(destinations=pre_push_branches(args.pre_push_refs)
                               if args.pre_push_refs else (),
                               pushed_commits=pre_push_commits(args.pre_push_refs)
-                              if args.pre_push_refs else ())
+                              if args.pre_push_refs else (),
+                              pre_push_remote=args.pre_push_remote
+                              if args.pre_push_refs else None)
     if args.action == "provision":
         provision(provision_root(args.repo_path))
         return 0

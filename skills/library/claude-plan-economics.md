@@ -174,17 +174,16 @@ machine rebuild — wired is not synced.
 
 ## 6. Model ids, and how to check one is real
 
-| Model | id | State 23/09/2026 |
+| Model | id | State 28/11/2026 |
 |---|---|---|
 | Opus 5.5 | `claude-opus-5-5` | **Live, probed.** `[1m]` suffix accepted |
-| Opus 5 | `claude-opus-5` | superseded |
-| Sonnet 5 | `claude-sonnet-5` | current |
-| Haiku 4.5 | `claude-haiku-4-5-20251001` | current |
-| Sonnet 5.5 | — | **announced, not released** |
-| Haiku 5.5 | — | **announced, not released** |
+| Opus 5 | `claude-opus-5` | superseded by Opus 5.5 (history row; do not pin) |
+| Sonnet 5.5 | `claude-sonnet-5-5` | current |
+| Haiku 5.5 | `claude-haiku-5-5` | current |
+| Haiku 4.5 | `claude-haiku-4-5-20251001` | older, still answers |
 
 Sonnet 5.5 and Haiku 5.5 were announced in the Opus 5.5 post as *"will follow in the coming
-weeks"*. Do not pin either until probed.
+weeks"* and have since shipped. Pin only an id you have probed on the surface you will use.
 
 **Always probe with a negative control**, because a stale CLI refuses a brand-new model with the
 same error it gives a typo:

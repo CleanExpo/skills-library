@@ -488,8 +488,8 @@
     },
     {
       "id": "lockout_handoff_installed",
-      "path": "installed only: ~/.claude/hooks/PostToolUseFailure/10_lockout_handoff.py",
-      "in_repo": false,
+      "path": "~/.claude/hooks/PostToolUseFailure/10_lockout_handoff.py (the repo file itself when the repo is ~/.claude)",
+      "in_repo": true,
       "event": "PostToolUseFailure",
       "refuses": "none",
       "registered_on_pc": "yes",
@@ -497,7 +497,7 @@
       "incident": "Not read.",
       "platform_replacement": "unknown",
       "block_log": "not applicable",
-      "status": "bring into the repo or retire",
+      "status": "resolved 29/11/2026 (UNI-3609): the hook has one owner, hooks/PostToolUseFailure/10_lockout_handoff.py; skills/keep-working/install/install_keep_working.py registers that file in place (or copies it byte for byte when the repo is not ~/.claude) and holds no copy of its own. Until then skills/keep-working/hooks/lockout_handoff.py (plain write_text) was copied over the fixed hook by every bootstrap (Codex P1 on fa9ef899). Test: skills/keep-working/install/test_install_keep_working.py cases 5 and 6",
       "measured": "-"
     },
     {

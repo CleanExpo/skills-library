@@ -21,8 +21,13 @@ Each step ends as exactly one of:
                              and a step that only fetches the PR head commit already held here
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
-    UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason. NOT a pass and
-                             NOT a failure: this host cannot attempt it, so nothing is known.
+    UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason; OR the step
+                             (or the job's service containers) could not use Docker on
+                             this host, whatever its exit code: no daemon answering, or
+                             no docker client installed (host_tool_fault), every
+                             later step of that job, and every job that needs that job.
+                             NOT a pass and NOT a failure: this host cannot attempt it,
+                             so nothing is known.
                              Any such step makes the whole run UNPROVEN-HOST, never PASS.
     SKIP-trigger             (retired 28/10/2026) push-only workflows that apply to this branch
                              are now mirrored like pull_request ones; push_unmirrored stays 0
@@ -766,7 +771,8 @@ def record_job_need(ctx: "Ctx", job_id: str, job: dict, rows: list[dict]) -> Non
                 outs[str(key)] = ctx.sub(str(expr))
             except Unrunnable:
                 outs[str(key)] = ""
-    ctx.job_needs[job_id] = {"result": result, "outputs": outs}
+    ctx.job_needs[job_id] = {"result": result, "outputs": outs,
+                             "host_blocked": getattr(ctx, "host_blocked", None)}
 
 
 def host_bash() -> str:
@@ -1130,6 +1136,9 @@ class Ctx:
         # needs.<job>.result / needs.<job>.outputs.* from jobs already mirrored.
         self.job_needs: dict[str, dict] = {}
         self.job_failed = False
+        # What this host could not run in the current job (host_tool_fault), if anything.
+        # Kept per job in job_needs, so a job that needs this one is not attempted either.
+        self.host_blocked: str | None = None
         # Process groups this job's steps started; reaped when the job ends.
         self.step_groups: list[int] = []
         # Service host ports moved because this machine already listens on them: {wanted: used}.
@@ -2264,6 +2273,94 @@ def step_shell(step: dict, job: dict, wf: dict) -> str | None:
         ((wf.get("defaults") or {}).get("run") or {}).get("shell")
 
 
+DOCKER_NOT_INSTALLED = "the docker client is not installed on this host"
+DOCKER_NOT_STARTED = "the docker client could not be started"
+# What a step's output carries when it could not use Docker: the client could not reach its
+# daemon (socket missing or refused, Docker Desktop not started), or there was no client
+# to run (the shell's, Python's, Node's and Go's wording, and the mirror's own from
+# docker_call). Key one of host_tool_fault; never enough on its own.
+DOCKER_DAEMON_DOWN = re.compile(
+    r"cannot connect to the docker daemon"
+    r"|failed to connect to the docker api"
+    r"|is the docker daemon running"
+    r"|error during connect:[^\n]*(docker|pipe)"
+    r"|dial unix [^\n]*docker[^\n]*: connect: (no such file or directory|connection refused)"
+    r"|(?<![\w.-])docker: (command not found|not found|no such file or directory)"
+    r"|no such file or directory: 'docker'"
+    r"|spawn docker enoent"
+    r'|exec: "docker": executable file not found'
+    rf"|{re.escape(DOCKER_NOT_INSTALLED)}|{re.escape(DOCKER_NOT_STARTED)}",
+    re.IGNORECASE)
+
+
+def docker_call(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Every Docker call the mirror itself makes. A client that cannot be started, or a
+    call that does not finish, is Unrunnable with the reason, never a traceback."""
+    try:
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise Unrunnable(DOCKER_NOT_INSTALLED) from None
+    except subprocess.TimeoutExpired:
+        raise Unrunnable(f"`docker {args[0]}` did not finish within {timeout}s") from None
+    except OSError as exc:
+        raise Unrunnable(f"{DOCKER_NOT_STARTED}: {exc}") from None
+
+
+def docker_daemon_down() -> str | None:
+    """None when Docker can be used from this host, otherwise why it cannot (no client,
+    or a daemon that does not answer).
+
+    Asked with the mirror's own environment, never a step's, so nothing a pull request
+    puts on a step's PATH can answer for the host."""
+    try:
+        proc = docker_call(["version", "--format", "{{.Server.Version}}"], timeout=20)
+    except Unrunnable as exc:
+        return "the Docker daemon did not answer within 20s" if "did not finish" in str(exc) else str(exc)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return None
+    lines = (proc.stderr or proc.stdout).strip().splitlines()
+    return lines[-1][:300] if lines else f"`docker version` exited {proc.returncode} with no output"
+
+
+def host_tool_fault(output: str, *, own_docker_call: bool = False) -> str | None:
+    """The one owner of "did this fail because of the machine, not the change?" (UNI-3575).
+
+    Returns the reason only when BOTH keys hold: this work used Docker and it did not
+    work, AND Docker cannot be used from this host when the mirror asks directly. One key
+    alone changes nothing: a step that only prints the words while Docker works here
+    keeps its own result, and a host without Docker does not excuse an unrelated failure.
+
+    Key one is known, not read, for a Docker call the mirror made itself (the service
+    containers): pass own_docker_call=True and the wording of the failure is not looked
+    at, so a call that timed out, exited in words nobody listed, or left a container that
+    never became healthy is judged by the host alone. A workflow step is opaque (`npm run
+    verify:container` names no Docker), so there key one is read from the step's own
+    output: no daemon to reach, or no client to run. The host is asked only when key one
+    holds, so an ordinary step costs nothing extra.
+
+    The exit code is not a key. run_step asks this of every step before it reads the exit
+    code or continue-on-error, because a workflow that carries on after its Docker step
+    did not work (continue-on-error, `|| true`, an `if` around the call) would otherwise
+    read PASS for work this machine never did.
+
+    Named limits. The two keys cannot tell a step that could not reach Docker from one
+    whose result had another cause and that also printed Docker's message, while Docker
+    really is unusable here. The step that started this rule ran `npm run
+    verify:container`, so the output is the only evidence a step touched Docker. Such a
+    step reads UNAVAILABLE-host: no receipt, its own exit code and output kept in the
+    row, and it gets its own result again as soon as Docker works on this host. A step
+    that hides the message as well (`docker info >/dev/null 2>&1 || exit 0`) leaves no
+    evidence and keeps its own result; so does a step that hits its time limit, whose
+    output is not read.
+
+    On 28/11/2026 Docker Desktop was not running on the MacBook; a container step was
+    recorded FAIL and the gate said a GitHub check would fail on a head GitHub had passed."""
+    if not own_docker_call and not DOCKER_DAEMON_DOWN.search(output or ""):
+        return None
+    why = docker_daemon_down()
+    return f"the Docker daemon does not answer this host ({why})" if why else None
+
+
 def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dict,
              files: dict[str, Path], timeout_s: int,
              extra_env: dict | None = None) -> tuple[str, str]:
@@ -2333,6 +2430,15 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     slug = re.sub(r"[^A-Za-z0-9]+", "-", f"{wf.get('name', '')}-{step.get('name', '')}").strip("-")[:80]
     full = logs / f"{ctx.values['github.sha'][:12]}-{slug}.log"
     full.write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr)
+    # The host question is asked first and of every step, whatever its exit code and whatever
+    # the workflow does with a failure (continue-on-error, `|| true`, an `if` around the
+    # call). A step that could not use Docker here did not do on this machine what it does
+    # on GitHub, so neither a PASS nor a FAIL is this host's to give: unknown.
+    fault = host_tool_fault(proc.stdout + proc.stderr)
+    if fault:
+        return "UNAVAILABLE-host", (
+            f"this machine could not run the step: {fault}. Get Docker working here and "
+            f"run the gate again.\nexit {proc.returncode} (full output: {full})\n" + "\n".join(tail))
     if proc.returncode != 0 and not step.get("continue-on-error"):
         return "FAIL", f"exit {proc.returncode} (full output: {full})\n" + "\n".join(tail)
     return "PASS", f"(full output: {full})\n" + "\n".join(tail)
@@ -2418,35 +2524,40 @@ def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
     and every `localhost:5432` step reached Homebrew's server (P1010, user denied). So a busy
     host port is moved to a free one, and ctx.sub rewrites `localhost:<port>` to match."""
     names: list[str] = []
-    for sid, svc in (job.get("services") or {}).items():
-        name = f"ci-mirror-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{sid}-{os.getpid()}"
-        args = ["docker", "run", "-d", "--rm", "--name", name]
-        for k, v in (svc.get("env") or {}).items():
-            args += ["-e", f"{k}={ctx.sub(v)}"]
-        for port in svc.get("ports") or []:
-            host, sep, inner = str(port).rpartition(":")
-            if sep and host.isdigit() and not loopback_port_free(int(host)):
-                ctx.port_map[int(host)] = free_port()
-                port = f"{ctx.port_map[int(host)]}:{inner}"
-            args += ["-p", str(port)]
-        args += shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=900)
-        if proc.returncode != 0:
-            stop_services(names)
-            raise Unrunnable(f"service {sid} did not start: {proc.stderr.strip()[-300:]}")
-        names.append(name)
-        deadline = time.time() + 180
-        while True:
-            state = subprocess.run(
-                ["docker", "inspect", "-f",
-                 "{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}", name],
-                capture_output=True, text=True).stdout.strip()
-            if state in ("healthy", "running"):
-                break
-            if time.time() > deadline:
-                stop_services(names)
-                raise Unrunnable(f"service {sid} never became healthy (last: {state or 'gone'})")
-            time.sleep(2)
+    try:
+        for sid, svc in (job.get("services") or {}).items():
+            name = f"ci-mirror-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{sid}-{os.getpid()}"
+            args = ["run", "-d", "--rm", "--name", name]
+            for k, v in (svc.get("env") or {}).items():
+                args += ["-e", f"{k}={ctx.sub(v)}"]
+            for port in svc.get("ports") or []:
+                host, sep, inner = str(port).rpartition(":")
+                if sep and host.isdigit() and not loopback_port_free(int(host)):
+                    ctx.port_map[int(host)] = free_port()
+                    port = f"{ctx.port_map[int(host)]}:{inner}"
+                args += ["-p", str(port)]
+            args += shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
+            try:
+                proc = docker_call(args, timeout=900)
+            except Unrunnable as exc:
+                raise Unrunnable(f"service {sid} did not start: {exc}") from None
+            if proc.returncode != 0:
+                raise Unrunnable(f"service {sid} did not start: {proc.stderr.strip()[-300:]}")
+            names.append(name)
+            deadline = time.time() + 180
+            while True:
+                state = docker_call(
+                    ["inspect", "-f",
+                     "{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}", name],
+                    timeout=60).stdout.strip()
+                if state in ("healthy", "running"):
+                    break
+                if time.time() > deadline:
+                    raise Unrunnable(f"service {sid} never became healthy (last: {state or 'gone'})")
+                time.sleep(2)
+    except Unrunnable:
+        stop_services(names)
+        raise
     return names
 
 
@@ -2454,7 +2565,10 @@ def stop_services(names: list[str]) -> None:
     if names:
         # -v: an explicit rm skips --rm's cleanup, so without it every postgres
         # service orphaned its data volume (584 of them, ~50 GB, 02/10/2026).
-        subprocess.run(["docker", "rm", "-f", "-v", *names], capture_output=True, text=True)
+        try:
+            docker_call(["rm", "-f", "-v", *names], timeout=300)
+        except Unrunnable:
+            pass  # no client or no answer: there is nothing left that this call could remove
 
 
 # R1 (founder, 24/11/2026): the full suite is proven by GitHub's own required check on the
@@ -2565,6 +2679,7 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
                         "detail": detail, "seconds": round(secs, 1)})
     start = len(results)
     ctx.job_failed = False
+    ctx.host_blocked = None
     ctx.port_map = {}
     ctx.outputs = {}
     try:
@@ -2579,6 +2694,16 @@ def _run_job(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ct
 
 def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ctx: Ctx,
                   exempts: list[dict], results: list[dict], record) -> None:
+    for need in needs_names(job):
+        why = (ctx.job_needs.get(need) or {}).get("host_blocked")
+        if why:
+            # The needed job's outcome is unknown, so whether GitHub would run this job,
+            # and what it would find, is unknown too: not a FAIL and not a skip. Checked
+            # before `if:`, which may itself read needs.<job>.result.
+            ctx.host_blocked = why
+            return record("*", "UNAVAILABLE-host",
+                          f"not attempted: needed job '{need}' could not run on this host "
+                          f"({why}), so the result of this job is unknown")
     # GitHub's `if:` is the source of truth. An exemption never licenses an
     # inference about a job GitHub would not run: that is SKIP-filter, not exempt.
     if not ctx.condition(job.get("if")):
@@ -2637,6 +2762,15 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
         services = start_services(job_id, job, ctx)
     except Unrunnable as exc:
         drop_copy(browser_copy)
+        # start_services raises only for Docker work the mirror did itself, so the host
+        # is the only question: whatever the failure said, it is not a verdict on the
+        # change while Docker cannot be used here.
+        fault = host_tool_fault(str(exc), own_docker_call=True)
+        if fault:
+            ctx.host_blocked = f"the service containers of job '{job_id}'"
+            return record("*", "UNAVAILABLE-host",
+                          f"this machine could not run the job's service containers: {fault}. "
+                          f"Get Docker working here and run the gate again.\n{exc}")
         return record("*", "FAIL", f"cannot run locally: {exc}")
     env.update(remap_env(env, ctx.port_map))
     if job_uses_playwright(job):
@@ -2973,9 +3107,17 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
         if status == "FAIL":
             ctx.job_failed = True
         record(name, status, detail, secs)
+    blocked_by = None  # the step this host could not run (host_tool_fault), if any
     for i, step in enumerate(job.get("steps") or []):
         name = step_name(step, i)
         start = time.time()
+        if blocked_by:
+            # What an unattempted step left behind is unknown, so nothing after it can be
+            # run for a verdict: not a FAIL, and not "GitHub would skip it" either.
+            record_step(name, "UNAVAILABLE-host",
+                        f"not attempted: step '{blocked_by}' could not run on this host, "
+                        "so the result of this later step is unknown")
+            continue
         try:
             # Evaluate GitHub's `if:` before any exemption. A step GitHub would
             # skip is SKIP-filter; never record it as exempt and never treat it
@@ -3051,6 +3193,9 @@ def run_steps(wf_name, wf, job_id, job, root, ctx, exempts, env, files, timeout_
                     if problem:
                         status, detail = "FAIL", problem
                 record_step(name, status, detail, time.time() - start)
+                if status == "UNAVAILABLE-host":
+                    blocked_by = name
+                    ctx.host_blocked = f"step '{name}' of job '{job_id}'"
                 if status == "PASS" and key:
                     remember_duration(durations_path(), key, time.time() - start)
                 if git(root, "rev-parse", "--is-shallow-repository") == "true":

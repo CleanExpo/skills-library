@@ -146,6 +146,87 @@ class RefusedPortTests(unittest.TestCase):
         self.assertIn("ports are not available", str(cm.exception))
 
 
+def capped(values, cap=500):
+    """free_port stand-in: the given draws, then the last one for ever, failing loudly after
+    `cap` calls so an unbounded loop fails the test instead of hanging it."""
+    seq = list(values)
+
+    def draw():
+        draw.calls += 1
+        if draw.calls > cap:
+            raise AssertionError(f"free_port called more than {cap} times: unbounded redraw")
+        return seq[min(draw.calls - 1, len(seq) - 1)]
+    draw.calls = 0
+    return draw
+
+
+class CrossServiceCollisionTests(unittest.TestCase):
+    """Review of 94449682 (codex discovery, P1): a redraw for one service took the host port
+    another service declares, and the chained rewrite sent localhost:5432 to the second one."""
+
+    def _two_services(self, docker, draws, busy=()):
+        ctx = mock.Mock(port_map={}, sub=lambda v: mirror.remap_ports(v, ctx.port_map))
+        job = {"services": {"pg": {"image": "postgres:16", "ports": ["5432:5432"]},
+                            "pg2": {"image": "postgres:16", "ports": ["5433:5433"]}}}
+        with mock.patch.object(mirror, "loopback_port_free", side_effect=lambda p: p not in busy), \
+             mock.patch.object(mirror, "free_port", side_effect=capped(draws)), \
+             mock.patch.object(mirror.subprocess, "run", side_effect=docker):
+            mirror.start_services("e2e", job, ctx)
+        return ctx
+
+    def test_a_redraw_never_takes_a_port_another_service_declares(self):
+        docker = FakeDocker([refused(5432), OK, OK])
+        ctx = self._two_services(docker, draws=[5433, 31234])
+        self.assertEqual(ctx.port_map, {5432: 31234})
+        runs = docker.runs()
+        self.assertIn("31234:5432", runs[1])
+        self.assertIn("5433:5433", runs[2])
+        self.assertEqual(mirror.remap_ports("localhost:5432", ctx.port_map), "localhost:31234")
+
+    def test_the_first_move_of_a_busy_port_never_takes_a_declared_port(self):
+        # Same class on the path that existed before the retry: busy 5432, first draw 5433.
+        docker = FakeDocker([OK, OK])
+        ctx = self._two_services(docker, draws=[5433, 31234], busy={5432})
+        self.assertEqual(ctx.port_map, {5432: 31234})
+        self.assertIn("31234:5432", docker.runs()[0])
+
+    def test_rewriting_does_not_chain(self):
+        self.assertEqual(mirror.remap_ports("localhost:5432", {5432: 5433, 5433: 60000}),
+                         "localhost:5433")
+        self.assertEqual(mirror.remap_ports("127.0.0.1:5433/x localhost:5432", {5432: 5433, 5433: 60000}),
+                         "127.0.0.1:60000/x localhost:5433")
+
+
+class BoundedDrawTests(unittest.TestCase):
+    """Review of 94449682 (codex discovery, P1): `while new in taken: new = free_port()` never
+    ended when the OS kept answering an excluded port. draw_port is the one owner of drawing."""
+
+    def test_a_service_redraw_that_keeps_getting_a_refused_port_fails_with_the_ports(self):
+        draw = capped([5432])
+        docker = FakeDocker([refused(5432)])
+        ctx = mock.Mock(port_map={}, sub=lambda v: v)
+        job = {"services": {"postgres": {"image": "postgres:16", "ports": ["5432:5432"]}}}
+        with mock.patch.object(mirror, "loopback_port_free", return_value=True), \
+             mock.patch.object(mirror, "free_port", side_effect=draw), \
+             mock.patch.object(mirror.subprocess, "run", side_effect=docker):
+            with self.assertRaises(mirror.Unrunnable) as cm:
+                mirror.start_services("e2e", job, ctx)
+        self.assertLessEqual(draw.calls, mirror.PORT_DRAW_LIMIT)
+        self.assertIn("5432", str(cm.exception))
+        self.assertIn("postgres", str(cm.exception))
+
+    def test_e2e_ports_stop_drawing_when_the_os_keeps_answering_a_taken_port(self):
+        draw = capped([40000])
+        with mock.patch.object(mirror, "free_port", side_effect=draw):
+            with self.assertRaises(mirror.Unrunnable):
+                mirror.e2e_port_env({"APP_URL": "http://localhost:40000"})
+        self.assertLessEqual(draw.calls, mirror.PORT_DRAW_LIMIT)
+
+    def test_draw_port_skips_excluded_ports(self):
+        with mock.patch.object(mirror, "free_port", side_effect=capped([5432, 5433, 31234])):
+            self.assertEqual(mirror.draw_port({5432, 5433}), 31234)
+
+
 class RefusalWordingTests(unittest.TestCase):
     def test_docker_desktop_forwarder(self):
         self.assertEqual(mirror.refused_host_port(DESKTOP_REFUSAL.format(port=55803)), 55803)

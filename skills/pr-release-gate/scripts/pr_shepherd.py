@@ -76,6 +76,17 @@ def gh_json(*args):
     return json.loads(r.stdout or "null")
 
 
+def pr_gone(repo, number):
+    """True when GitHub says this PR is merged or closed, False when it is still open, None when
+    GitHub could not be read. A PR missing from the open list is not evidence on its own: that
+    list is capped, so a card is closed only on the PR's own state."""
+    try:
+        state = gh_json("pr", "view", str(number), "-R", repo, "--json", "state")["state"]
+    except (RuntimeError, KeyError, TypeError):
+        return None
+    return {"MERGED": True, "CLOSED": True, "OPEN": False}.get(state)
+
+
 def checks(rollup):
     """name -> state for every check except the receipt status itself."""
     out = {}
@@ -291,14 +302,21 @@ def main():
         rows.append((n, head[:8], p["title"][:60], need, "; ".join(x for x in (merge_action, action) if x)))
 
     open_numbers = {str(p["number"]) for p in prs}
-    for n in [k for k in merge_cards if k not in open_numbers]:
+    missing = sorted({k for k in list(merge_cards) + list(carded) if k not in open_numbers}, key=int)
+    gone = {n: pr_gone(a.repo, int(n)) for n in missing}
+    for n in missing:
+        if gone[n] is not True:
+            unreadable.append(int(n))
+            print(f"#{n} has a card and is not in the open-PR list, but GitHub " +
+                  ("says it is still open" if gone[n] is False else "could not be read") + ": card kept")
+    for n in [k for k in merge_cards if gone.get(k) is True]:
         if not a.dry_run:
             held, _ = merge_card(a.repo, int(n), merge_cards[n]["head"], merge_cards[n]["kind"], "done",
                                  "No longer waiting on Phill: the PR is merged or closed.")
             if held:
                 merge_cards.pop(n)
                 save_merge_cards()
-    for n in [k for k in carded if k not in open_numbers]:
+    for n in [k for k in carded if gone.get(k) is True]:
         if not a.dry_run:
             held, _ = receipt_card(a.repo, int(n), "done", "PR is no longer open.")
             if held:

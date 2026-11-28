@@ -406,6 +406,7 @@ class ShepherdCase(HomeCase):
         self.cards, self.sent = [], []  # (id, status, note) per card; and every whole card
         self.deliver = True
         self.rows, self.rule, self.compare_fail, self.out = {}, {}, set(), ""
+        self.pr_state = {}  # number -> what GitHub says about a PR the open list left out; "FAIL" = read fails
         for target, name, fake in ((self.sh.board_outbox, "send_ok", self.send_ok),
                                    (self.rm, "gh", self.rule_gh),
                                    (self.rm, "publisher_id", lambda: PUBLISHER)):
@@ -468,6 +469,11 @@ class ShepherdCase(HomeCase):
                 return {"sha": "m" * 40}
             if "check-runs" in args[1]:
                 return []
+            if args[:2] == ("pr", "view"):
+                state = self.pr_state.get(int(args[2]), "MERGED")
+                if state == "FAIL":
+                    raise RuntimeError("gh pr view failed: HTTP 502")
+                return {"state": state}
             if args[0] == "pr":
                 return prs
             if "/compare/" in args[1]:
@@ -702,6 +708,36 @@ class MergeReadyCardTest(ShepherdCase):
         self.assertIs(self.merge_cards()[-1]["needs_phill"], False)
         self.run_shepherd([])
         self.assertEqual(len(self.merge_cards()), 2)
+
+    def test_merge_card_is_kept_when_the_open_list_left_out_a_pr_that_is_still_open(self):
+        # gh pr list is capped; a PR missing from it is not proof the PR is merged or closed
+        self.run_shepherd([self.ready_pr()])
+        self.pr_state[2715] = "OPEN"
+        self.assertEqual(self.run_shepherd([]), 2, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"], self.out)
+        self.assertIn("#2715", self.out)
+        self.assertIn("still open", self.out)
+        self.pr_state[2715] = "MERGED"
+        self.assertEqual(self.run_shepherd([]), 0, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done"], self.out)
+
+    def test_merge_card_is_kept_when_the_missing_pr_cannot_be_read(self):
+        self.run_shepherd([self.ready_pr()])
+        self.pr_state[2715] = "FAIL"
+        self.assertEqual(self.run_shepherd([]), 2, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"], self.out)
+        self.pr_state[2715] = "CLOSED"
+        self.assertEqual(self.run_shepherd([]), 0, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done"], self.out)
+
+    def test_receipt_card_is_kept_when_the_open_list_left_out_a_pr_that_is_still_open(self):
+        self.run_shepherd([self.pr(n=2716, head="b" * 40)])
+        receipt = [c for c in self.sent if c["id"].startswith("MAC-RECEIPT-")]
+        self.assertEqual([c["status"] for c in receipt], ["todo"], self.out)
+        self.pr_state[2716] = "OPEN"
+        self.assertEqual(self.run_shepherd([]), 2, self.out)
+        receipt = [c for c in self.sent if c["id"].startswith("MAC-RECEIPT-")]
+        self.assertEqual([c["status"] for c in receipt], ["todo"], self.out)
 
     def test_merge_card_closes_when_head_changes_and_new_head_is_not_ready(self):
         self.run_shepherd([self.ready_pr()])

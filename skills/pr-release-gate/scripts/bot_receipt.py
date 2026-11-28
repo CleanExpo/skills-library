@@ -576,13 +576,19 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
         if r.returncode or not report.is_file():
             return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"
         verdict = json.loads(report.read_text())
-        if str(verdict.get("verdict", "")).upper() != "PASS":
-            blocking = verdict.get("blocking_findings") or []
-            first = blocking[0] if blocking else {}
+        answer = str(verdict.get("verdict") or "").upper()
+        blocking = verdict.get("blocking_findings") or []
+        if answer == "FAIL" and isinstance(blocking, list) and blocking:
+            first = blocking[0]
             label = first.get("title") or first.get("summary") or str(first)[:160] if isinstance(first, dict) else str(first)
             # The reviewer's FAIL is a verdict on the PR, so it is final: running the review
             # again for a different answer would be review shopping.
             return "needs-person", f"reviewer {REVIEW_LANE} FAIL, {len(blocking)} blocking: {label}"
+        if answer != "PASS":
+            # Neither a PASS nor a FAIL that names a finding: the review did not work, which
+            # is a fault to run again, never a verdict on the PR.
+            return "failed", (f"review lane {REVIEW_LANE}: report has no usable verdict "
+                              f"({str(verdict.get('verdict'))[:40]!r}, {len(blocking)} blocking)")
         r = step("issue", [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
                            "--review-report", str(report), "--test",
                            f"{sys.executable} {Path(__file__).resolve()} check-diff"], wt, 5400)

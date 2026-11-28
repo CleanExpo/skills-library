@@ -374,22 +374,42 @@ class FailedIsNotFinal(RealRepoCase):
         self.assertEqual(card.call_args.args[2], "todo")
         self.assertIn("pin is a tag", card.call_args.args[3])
 
-    def test_the_lane_reports_a_reviewer_fail_as_needs_person(self):
-        # The real lane up to the review step, with a stand-in reviewer that returns FAIL.
-        head = self.branch("dependabot/a", wf(NEW))
+    def lane_with_reviewer(self, head: str, report: str) -> tuple[str, str]:
+        """The real lane up to the review step, with a stand-in reviewer that exits 0 and
+        writes `report` as its report file."""
         with tempfile.TemporaryDirectory() as tmp:
             reviewer = Path(tmp) / "reviewer.py"
             reviewer.write_text(
-                "import json, sys\n"
+                "import sys\n"
                 "out = sys.argv[sys.argv.index('--out') + 1]\n"
-                "json.dump({'verdict': 'FAIL', 'blocking_findings': [{'title': 'pin is a tag'}]}, open(out, 'w'))\n")
+                f"open(out, 'w').write({report!r})\n")
             with mock.patch.object(bot, "WORKTREES", Path(tmp) / "wt"), \
                     mock.patch.object(bot, "STATE", Path(tmp) / "state"), \
                     mock.patch.object(bot, "REVIEW", reviewer), \
                     mock.patch.object(bot, "facts", return_value=[]):
-                result, why = bot._run_gate("o/r", str(self.local), 7, head, "dependabot/a", "t", head, "actions")
+                return bot._run_gate("o/r", str(self.local), 7, head, "dependabot/a", "t", head, "actions")
+
+    def test_the_lane_reports_a_reviewer_fail_as_needs_person(self):
+        head = self.branch("dependabot/a", wf(NEW))
+        result, why = self.lane_with_reviewer(
+            head, '{"verdict": "FAIL", "blocking_findings": [{"title": "pin is a tag"}]}')
         self.assertEqual(result, "needs-person", why)
         self.assertIn("pin is a tag", why)
+
+    def test_a_review_with_no_usable_verdict_is_a_fault_to_retry_not_a_verdict(self):
+        # Only a FAIL that names a blocking finding is the reviewer's verdict on the PR.
+        # Anything else is a review that did not work: stored as `failed`, so it is run again.
+        head = self.branch("dependabot/a", wf(NEW))
+        for report in ('{"verdict": "ERROR", "blocking_findings": []}',
+                       '{"verdict": "FAIL", "blocking_findings": []}',
+                       '{"verdict": "FAIL"}',
+                       '{"blocking_findings": [{"title": "no verdict field"}]}',
+                       '{"verdict": null, "blocking_findings": [{"title": "x"}]}',
+                       '["FAIL"]',
+                       'not json'):
+            result, why = self.lane_with_reviewer(head, report)
+            self.assertEqual(result, "failed", (report, why))
+            self.assertNotIn("already exists", why, "the lane must have reached the review step")
 
 
 class LaneAgainstARealRepo(RealRepoCase):

@@ -22,8 +22,9 @@ Each step ends as exactly one of:
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
     UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason; OR the step
-                             (or the job's service containers) failed because the Docker
-                             daemon does not answer this host (host_tool_fault), every
+                             (or the job's service containers) failed because Docker cannot
+                             be used from this host: no daemon answering, or no docker
+                             client installed (host_tool_fault), every
                              later step of that job, and every job that needs that job.
                              NOT a pass and NOT a failure: this host cannot attempt it,
                              so nothing is known.
@@ -2272,31 +2273,49 @@ def step_shell(step: dict, job: dict, wf: dict) -> str | None:
         ((wf.get("defaults") or {}).get("run") or {}).get("shell")
 
 
-# What the Docker client prints when it cannot reach its daemon (socket missing or refused,
-# Docker Desktop not started). Key one of host_tool_fault; never enough on its own.
+DOCKER_NOT_INSTALLED = "the docker client is not installed on this host"
+DOCKER_NOT_STARTED = "the docker client could not be started"
+# What a step's output carries when it could not use Docker: the client could not reach its
+# daemon (socket missing or refused, Docker Desktop not started), or there was no client
+# to run (the shell's, Python's, Node's and Go's wording, and the mirror's own from
+# docker_call). Key one of host_tool_fault; never enough on its own.
 DOCKER_DAEMON_DOWN = re.compile(
     r"cannot connect to the docker daemon"
     r"|failed to connect to the docker api"
     r"|is the docker daemon running"
     r"|error during connect:[^\n]*(docker|pipe)"
-    r"|dial unix [^\n]*docker[^\n]*: connect: (no such file or directory|connection refused)",
+    r"|dial unix [^\n]*docker[^\n]*: connect: (no such file or directory|connection refused)"
+    r"|(?<![\w.-])docker: (command not found|not found|no such file or directory)"
+    r"|no such file or directory: 'docker'"
+    r"|spawn docker enoent"
+    r'|exec: "docker": executable file not found'
+    rf"|{re.escape(DOCKER_NOT_INSTALLED)}|{re.escape(DOCKER_NOT_STARTED)}",
     re.IGNORECASE)
 
 
+def docker_call(args: list[str], timeout: float | None = None) -> subprocess.CompletedProcess:
+    """Every Docker call the mirror itself makes. A client that cannot be started, or a
+    call that does not finish, is Unrunnable with the reason, never a traceback."""
+    try:
+        return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise Unrunnable(DOCKER_NOT_INSTALLED) from None
+    except subprocess.TimeoutExpired:
+        raise Unrunnable(f"`docker {args[0]}` did not finish within {timeout}s") from None
+    except OSError as exc:
+        raise Unrunnable(f"{DOCKER_NOT_STARTED}: {exc}") from None
+
+
 def docker_daemon_down() -> str | None:
-    """None when the Docker daemon answers this host, otherwise why it does not.
+    """None when Docker can be used from this host, otherwise why it cannot (no client,
+    or a daemon that does not answer).
 
     Asked with the mirror's own environment, never a step's, so nothing a pull request
     puts on a step's PATH can answer for the host."""
     try:
-        proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
-                              capture_output=True, text=True, timeout=20)
-    except FileNotFoundError:
-        return "the docker client is not installed on this host"
-    except subprocess.TimeoutExpired:
-        return "the Docker daemon did not answer within 20s"
-    except OSError as exc:
-        return f"the docker client could not be started: {exc}"
+        proc = docker_call(["version", "--format", "{{.Server.Version}}"], timeout=20)
+    except Unrunnable as exc:
+        return "the Docker daemon did not answer within 20s" if "did not finish" in str(exc) else str(exc)
     if proc.returncode == 0 and proc.stdout.strip():
         return None
     lines = (proc.stderr or proc.stdout).strip().splitlines()
@@ -2306,12 +2325,19 @@ def docker_daemon_down() -> str | None:
 def host_tool_fault(output: str) -> str | None:
     """The one owner of "did this fail because of the machine, not the change?" (UNI-3575).
 
-    Returns the reason only when BOTH keys hold: the failed step's own output says the
-    Docker daemon could not be reached, AND the daemon does not answer this host when
-    asked directly. One key alone stays a FAIL: a step that only prints the words while
-    the daemon answers has failed for its own reason, and a daemon that is down does not
-    excuse an unrelated failure. The daemon is asked only when the output carries the
-    message, so an ordinary failing step costs nothing extra.
+    Returns the reason only when BOTH keys hold: the failed step's own output shows it
+    could not use Docker (no daemon to reach, or no client to run), AND Docker cannot be
+    used from this host when the mirror asks directly. One key alone stays a FAIL: a step
+    that only prints the words while Docker works here has failed for its own reason, and
+    a host without Docker does not excuse an unrelated failure. The host is asked only
+    when the output carries the message, so an ordinary failing step costs nothing extra.
+
+    Named limit: the two keys cannot tell a step that failed because it could not reach
+    Docker from one that failed for another reason and also printed Docker's message,
+    while Docker really is unusable here. The step that started this rule ran
+    `npm run verify:container`, so the output is the only evidence a step touched Docker.
+    Such a step reads UNAVAILABLE-host: no receipt, its own exit code and output kept in
+    the row, and it reads FAIL again as soon as Docker works on this host.
 
     On 28/11/2026 Docker Desktop was not running on the MacBook; a container step was
     recorded FAIL and the gate said a GitHub check would fail on a head GitHub had passed."""
@@ -2395,8 +2421,8 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
         if fault:
             # The machine's fault, not a verdict on the change: unknown, never FAIL.
             return "UNAVAILABLE-host", (
-                f"this machine could not run the step: {fault}. Start Docker here and run "
-                f"the gate again.\nexit {proc.returncode} (full output: {full})\n" + "\n".join(tail))
+                f"this machine could not run the step: {fault}. Get Docker working here and "
+                f"run the gate again.\nexit {proc.returncode} (full output: {full})\n" + "\n".join(tail))
         return "FAIL", f"exit {proc.returncode} (full output: {full})\n" + "\n".join(tail)
     return "PASS", f"(full output: {full})\n" + "\n".join(tail)
 
@@ -2481,35 +2507,40 @@ def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
     and every `localhost:5432` step reached Homebrew's server (P1010, user denied). So a busy
     host port is moved to a free one, and ctx.sub rewrites `localhost:<port>` to match."""
     names: list[str] = []
-    for sid, svc in (job.get("services") or {}).items():
-        name = f"ci-mirror-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{sid}-{os.getpid()}"
-        args = ["docker", "run", "-d", "--rm", "--name", name]
-        for k, v in (svc.get("env") or {}).items():
-            args += ["-e", f"{k}={ctx.sub(v)}"]
-        for port in svc.get("ports") or []:
-            host, sep, inner = str(port).rpartition(":")
-            if sep and host.isdigit() and not loopback_port_free(int(host)):
-                ctx.port_map[int(host)] = free_port()
-                port = f"{ctx.port_map[int(host)]}:{inner}"
-            args += ["-p", str(port)]
-        args += shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=900)
-        if proc.returncode != 0:
-            stop_services(names)
-            raise Unrunnable(f"service {sid} did not start: {proc.stderr.strip()[-300:]}")
-        names.append(name)
-        deadline = time.time() + 180
-        while True:
-            state = subprocess.run(
-                ["docker", "inspect", "-f",
-                 "{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}", name],
-                capture_output=True, text=True).stdout.strip()
-            if state in ("healthy", "running"):
-                break
-            if time.time() > deadline:
-                stop_services(names)
-                raise Unrunnable(f"service {sid} never became healthy (last: {state or 'gone'})")
-            time.sleep(2)
+    try:
+        for sid, svc in (job.get("services") or {}).items():
+            name = f"ci-mirror-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{sid}-{os.getpid()}"
+            args = ["run", "-d", "--rm", "--name", name]
+            for k, v in (svc.get("env") or {}).items():
+                args += ["-e", f"{k}={ctx.sub(v)}"]
+            for port in svc.get("ports") or []:
+                host, sep, inner = str(port).rpartition(":")
+                if sep and host.isdigit() and not loopback_port_free(int(host)):
+                    ctx.port_map[int(host)] = free_port()
+                    port = f"{ctx.port_map[int(host)]}:{inner}"
+                args += ["-p", str(port)]
+            args += shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
+            try:
+                proc = docker_call(args, timeout=900)
+            except Unrunnable as exc:
+                raise Unrunnable(f"service {sid} did not start: {exc}") from None
+            if proc.returncode != 0:
+                raise Unrunnable(f"service {sid} did not start: {proc.stderr.strip()[-300:]}")
+            names.append(name)
+            deadline = time.time() + 180
+            while True:
+                state = docker_call(
+                    ["inspect", "-f",
+                     "{{if .State.Health}}{{.State.Health.Status}}{{else}}running{{end}}", name],
+                    timeout=60).stdout.strip()
+                if state in ("healthy", "running"):
+                    break
+                if time.time() > deadline:
+                    raise Unrunnable(f"service {sid} never became healthy (last: {state or 'gone'})")
+                time.sleep(2)
+    except Unrunnable:
+        stop_services(names)
+        raise
     return names
 
 
@@ -2517,7 +2548,10 @@ def stop_services(names: list[str]) -> None:
     if names:
         # -v: an explicit rm skips --rm's cleanup, so without it every postgres
         # service orphaned its data volume (584 of them, ~50 GB, 02/10/2026).
-        subprocess.run(["docker", "rm", "-f", "-v", *names], capture_output=True, text=True)
+        try:
+            docker_call(["rm", "-f", "-v", *names], timeout=300)
+        except Unrunnable:
+            pass  # no client or no answer: there is nothing left that this call could remove
 
 
 # R1 (founder, 24/11/2026): the full suite is proven by GitHub's own required check on the
@@ -2716,7 +2750,7 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
             ctx.host_blocked = f"the service containers of job '{job_id}'"
             return record("*", "UNAVAILABLE-host",
                           f"this machine could not run the job's service containers: {fault}. "
-                          f"Start Docker here and run the gate again.\n{exc}")
+                          f"Get Docker working here and run the gate again.\n{exc}")
         return record("*", "FAIL", f"cannot run locally: {exc}")
     env.update(remap_env(env, ctx.port_map))
     if job_uses_playwright(job):

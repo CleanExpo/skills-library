@@ -54,6 +54,24 @@ UNRELATED = HEAD + ("    steps:\n      - name: unit\n        run: |\n"
                     "          printf '%s\\n' 'AssertionError: 1 != 2'\n          exit 1\n")
 SERVICE = HEAD + ("    services:\n      db:\n        image: nope:latest\n"
                   "    steps:\n      - name: after\n        run: test -f a.txt\n")
+# What bash prints, with exit 127, when a step calls docker on a host that has no client.
+NO_CLIENT_MESSAGE = "/tmp/step.sh: line 1: docker: command not found"
+NO_CLIENT = HEAD + ("    steps:\n      - name: build-image\n        run: |\n"
+                    f"          printf '%s\\n' '{NO_CLIENT_MESSAGE}' >&2\n          exit 127\n"
+                    "      - name: after\n        run: test -f a.txt\n")
+NOT_INSTALLED = "the docker client is not installed on this host"
+
+
+def docker_launch_raises(exc: BaseException, only: str | None = None):
+    """Patch subprocess.run so the mirror's own `docker` calls raise `exc` (every call, or
+    just the `only` subcommand); everything else, git included, runs for real."""
+    real = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "docker" and only in (None, cmd[1]):
+            raise exc
+        return real(cmd, *args, **kwargs)
+    return mock.patch.object(mirror.subprocess, "run", side_effect=run)
 # `gate` is the usual all-green job: it always runs and fails unless `b` succeeded.
 # `last` needs `gate`, so it is two jobs away from the step this host could not run.
 NEEDS = BUILD_THEN_AFTER + (
@@ -178,6 +196,40 @@ class HostFaultIsNotAVerdict(unittest.TestCase):
         self.assertEqual(statuses(r), {"*": "FAIL"}, r["results"])
         self.assertEqual((r["verdict"], r["exit"]), ("FAIL", 1))
 
+    def test_step_on_a_host_with_no_docker_client_is_unavailable_not_fail(self):
+        with mock.patch.object(mirror, "docker_daemon_down", return_value=NOT_INSTALLED):
+            r = run_mirror(NO_CLIENT, DOCKER_UP)
+        self.assertEqual(statuses(r), {"build-image": "UNAVAILABLE-host", "after": "UNAVAILABLE-host"},
+                         r["results"])
+        self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1))
+        first_line = r["results"][0]["detail"].splitlines()[0]
+        self.assertIn("could not run", first_line)
+        self.assertIn("not installed", first_line)
+
+    def test_the_same_message_with_docker_working_here_stays_a_fail(self):
+        # Control: this host has a working docker, so a step that could not find one has a
+        # fault of its own (its PATH, its image) and the verdict on the PR stands.
+        r = run_mirror(NO_CLIENT, DOCKER_UP)
+        self.assertEqual(statuses(r).get("build-image"), "FAIL", r["results"])
+        self.assertEqual((r["verdict"], r["exit"]), ("FAIL", 1))
+
+    def test_service_on_a_host_with_no_docker_client_is_unavailable_not_a_crash(self):
+        with docker_launch_raises(FileNotFoundError(2, "No such file or directory", "docker")):
+            r = run_mirror(SERVICE, DOCKER_UP)
+        self.assertEqual(statuses(r), {"*": "UNAVAILABLE-host"}, r["results"])
+        self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1))
+        first_line = r["results"][0]["detail"].splitlines()[0]
+        self.assertIn("could not run", first_line)
+        self.assertIn("not installed", first_line)
+
+    def test_service_start_that_hangs_with_docker_working_here_is_a_fail_not_a_crash(self):
+        # Control: the client starts and the daemon answers, so a `docker run` that never
+        # returns is not explained by the host. It is a FAIL row, not a traceback.
+        with docker_launch_raises(subprocess.TimeoutExpired("docker", 900), only="run"):
+            r = run_mirror(SERVICE, DOCKER_UP)
+        self.assertEqual(statuses(r), {"*": "FAIL"}, r["results"])
+        self.assertIn("did not finish", r["results"][0]["detail"])
+
 
 class HostToolFaultRule(unittest.TestCase):
     """host_tool_fault is the one owner of "was this the machine, not the change?"."""
@@ -203,6 +255,35 @@ class HostToolFaultRule(unittest.TestCase):
                              "the daemon is asked only when the output carries the message")
         with mock.patch.object(mirror, "docker_daemon_down", return_value=None):
             for text in self.MESSAGES:
+                self.assertIsNone(mirror.host_tool_fault(text), text)
+
+    NO_CLIENT_MESSAGES = (
+        NO_CLIENT_MESSAGE,
+        "sh: 1: docker: not found",
+        "/usr/local/bin/docker: No such file or directory",
+        "FileNotFoundError: [Errno 2] No such file or directory: 'docker'",
+        "Error: spawn docker ENOENT",
+        'exec: "docker": executable file not found in $PATH',
+        NOT_INSTALLED,
+        "the docker client could not be started: [Errno 13] Permission denied: 'docker'",
+    )
+    NOT_THE_DOCKER_CLIENT = (
+        "docker-compose: command not found",
+        "mydocker: command not found",
+        "npm: command not found",
+        "docker: 'frobnicate' is not a docker command.",
+        "Error: spawn dockerd ENOENT",
+    )
+
+    def test_a_missing_client_is_the_same_rule_with_the_same_two_keys(self):
+        with mock.patch.object(mirror, "docker_daemon_down", return_value=NOT_INSTALLED) as probe:
+            for text in self.NO_CLIENT_MESSAGES:
+                self.assertIn("not installed", mirror.host_tool_fault(f"step output\n{text}\n") or "", text)
+            for text in self.NOT_THE_DOCKER_CLIENT:
+                self.assertIsNone(mirror.host_tool_fault(text), text)
+            self.assertEqual(probe.call_count, len(self.NO_CLIENT_MESSAGES))
+        with mock.patch.object(mirror, "docker_daemon_down", return_value=None):
+            for text in self.NO_CLIENT_MESSAGES:
                 self.assertIsNone(mirror.host_tool_fault(text), text)
 
     def test_the_direct_question_reads_the_daemon_not_the_client(self):

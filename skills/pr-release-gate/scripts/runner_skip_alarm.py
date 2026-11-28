@@ -14,7 +14,7 @@ reads the log and turns that streak into a non-zero exit a caller can act on.
 
 Exit 0  RUNNER_SKIP_OK       a run inside the last N did work, or fewer than N runs are logged
 Exit 1  RUNNER_SKIP_ALARM    the last N logged runs were all skipped
-Exit 2  RUNNER_SKIP_UNKNOWN  the log could not be read, or the arguments are wrong
+Exit 2  RUNNER_SKIP_UNKNOWN  the log could not be read or is not UTF-8 text, or the arguments are wrong
 
 Limits, named so nobody reads more into a pass than it proves:
 - Only `skipped:` and `gating:` marker lines count as runs. A run that found nothing to
@@ -61,8 +61,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"RUNNER_SKIP_UNKNOWN: --limit must be 1 or more, got {args.limit}")
         return 2
     try:
-        text = args.log.read_text(errors="replace")
-    except OSError as exc:
+        # Strict UTF-8: a log that does not decode is not evidence of anything, so it is
+        # UNKNOWN rather than read around.
+        text = args.log.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"RUNNER_SKIP_UNKNOWN: cannot read {args.log}: {type(exc).__name__}: {exc}")
         return 2
     logged = runs(text)

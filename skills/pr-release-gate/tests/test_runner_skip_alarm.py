@@ -84,6 +84,20 @@ class RunnerSkipAlarm(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("RUNNER_SKIP_UNKNOWN", r.stdout)
 
+    def test_a_log_that_is_not_text_is_not_a_pass(self):
+        # Bytes that do not decode are not evidence that the last runs did work, with or
+        # without readable run lines around them.
+        for raw in (b"\xff\xfe\x00\x00",
+                    (GATING + "\n").encode() + b"\xff\xfe\x00\x00\n",
+                    ("\n".join(skips(3)) + "\n").encode() + b"\xff\xfe\n"):
+            with tempfile.TemporaryDirectory() as tmp:
+                log = Path(tmp) / "runner.log"
+                log.write_bytes(raw)
+                r = subprocess.run([sys.executable, str(SCRIPT), "--log", str(log)],
+                                   capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 2, (raw, r.stdout + r.stderr))
+            self.assertIn("RUNNER_SKIP_UNKNOWN", r.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

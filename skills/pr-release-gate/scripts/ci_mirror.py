@@ -2322,15 +2322,21 @@ def docker_daemon_down() -> str | None:
     return lines[-1][:300] if lines else f"`docker version` exited {proc.returncode} with no output"
 
 
-def host_tool_fault(output: str) -> str | None:
+def host_tool_fault(output: str, *, own_docker_call: bool = False) -> str | None:
     """The one owner of "did this fail because of the machine, not the change?" (UNI-3575).
 
-    Returns the reason only when BOTH keys hold: the step's own output shows it could not
-    use Docker (no daemon to reach, or no client to run), AND Docker cannot be used from
-    this host when the mirror asks directly. One key alone changes nothing: a step that
-    only prints the words while Docker works here keeps its own result, and a host
-    without Docker does not excuse an unrelated failure. The host is asked only when the
-    output carries the message, so an ordinary step costs nothing extra.
+    Returns the reason only when BOTH keys hold: this work used Docker and it did not
+    work, AND Docker cannot be used from this host when the mirror asks directly. One key
+    alone changes nothing: a step that only prints the words while Docker works here
+    keeps its own result, and a host without Docker does not excuse an unrelated failure.
+
+    Key one is known, not read, for a Docker call the mirror made itself (the service
+    containers): pass own_docker_call=True and the wording of the failure is not looked
+    at, so a call that timed out, exited in words nobody listed, or left a container that
+    never became healthy is judged by the host alone. A workflow step is opaque (`npm run
+    verify:container` names no Docker), so there key one is read from the step's own
+    output: no daemon to reach, or no client to run. The host is asked only when key one
+    holds, so an ordinary step costs nothing extra.
 
     The exit code is not a key. run_step asks this of every step before it reads the exit
     code or continue-on-error, because a workflow that carries on after its Docker step
@@ -2349,7 +2355,7 @@ def host_tool_fault(output: str) -> str | None:
 
     On 28/11/2026 Docker Desktop was not running on the MacBook; a container step was
     recorded FAIL and the gate said a GitHub check would fail on a head GitHub had passed."""
-    if not DOCKER_DAEMON_DOWN.search(output or ""):
+    if not own_docker_call and not DOCKER_DAEMON_DOWN.search(output or ""):
         return None
     why = docker_daemon_down()
     return f"the Docker daemon does not answer this host ({why})" if why else None
@@ -2756,7 +2762,10 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
         services = start_services(job_id, job, ctx)
     except Unrunnable as exc:
         drop_copy(browser_copy)
-        fault = host_tool_fault(str(exc))
+        # start_services raises only for Docker work the mirror did itself, so the host
+        # is the only question: whatever the failure said, it is not a verdict on the
+        # change while Docker cannot be used here.
+        fault = host_tool_fault(str(exc), own_docker_call=True)
         if fault:
             ctx.host_blocked = f"the service containers of job '{job_id}'"
             return record("*", "UNAVAILABLE-host",

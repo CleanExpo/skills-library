@@ -279,6 +279,28 @@ class HostFaultIsNotAVerdict(unittest.TestCase):
         self.assertEqual(statuses(r), {"*": "FAIL"}, r["results"])
         self.assertIn("did not finish", r["results"][0]["detail"])
 
+    def test_a_service_start_that_did_not_work_without_docker_is_unavailable_whatever_it_said(self):
+        # The mirror starts service containers itself, so it knows the work was Docker's and
+        # the wording of the failure is not a key (review round 2: a `docker run` that timed
+        # out carried no daemon message and read FAIL while Docker was down). The controls
+        # with Docker working are the two tests above this one and
+        # test_service_that_fails_with_the_daemon_answering_stays_a_fail.
+        odd_wording = ("#!/bin/sh\n"
+                       f"if [ \"$1\" = version ]; then echo '{DAEMON_MESSAGE}' >&2; exit 1; fi\n"
+                       'echo "request returned Internal Server Error for API route and version" >&2\n'
+                       "exit 125\n")
+        cases = {
+            "docker run timed out": (
+                docker_launch_raises(subprocess.TimeoutExpired("docker", 900), only="run"), DOCKER_DOWN),
+            "docker run failed in words the pattern does not know": (contextlib.nullcontext(), odd_wording),
+        }
+        for label, (patch, docker) in cases.items():
+            with self.subTest(label), patch:
+                r = run_mirror(SERVICE, docker)
+                self.assertEqual(statuses(r), {"*": "UNAVAILABLE-host"}, r["results"])
+                self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1))
+                self.assertIn("could not run", r["results"][0]["detail"].splitlines()[0])
+
 
 class HostToolFaultRule(unittest.TestCase):
     """host_tool_fault is the one owner of "was this the machine, not the change?"."""
@@ -334,6 +356,25 @@ class HostToolFaultRule(unittest.TestCase):
         with mock.patch.object(mirror, "docker_daemon_down", return_value=None):
             for text in self.NO_CLIENT_MESSAGES:
                 self.assertIsNone(mirror.host_tool_fault(text), text)
+
+    OWN_CALL_FAILURES = (
+        "service db did not start: `docker run` did not finish within 900s",
+        "service db never became healthy (last: gone)",
+        "service db did not start: request returned Internal Server Error for API route",
+        "",
+    )
+
+    def test_for_the_mirrors_own_docker_calls_the_wording_is_not_a_key(self):
+        # Key one is "this work used Docker and did not work". A step's output has to show
+        # it; for a Docker call the mirror made itself it is already known, so only the
+        # host is asked.
+        with mock.patch.object(mirror, "docker_daemon_down", return_value="no answer"):
+            for text in self.OWN_CALL_FAILURES:
+                self.assertIn("Docker daemon", mirror.host_tool_fault(text, own_docker_call=True) or "", text)
+                self.assertIsNone(mirror.host_tool_fault(text), f"a step's output still needs the message: {text!r}")
+        with mock.patch.object(mirror, "docker_daemon_down", return_value=None):
+            for text in self.OWN_CALL_FAILURES:
+                self.assertIsNone(mirror.host_tool_fault(text, own_docker_call=True), text)
 
     def test_the_direct_question_reads_the_daemon_not_the_client(self):
         with stand_in_docker(DOCKER_UP):

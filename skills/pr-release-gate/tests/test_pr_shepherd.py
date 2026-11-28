@@ -15,8 +15,10 @@ Each test below fails on the code before this change:
 """
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -375,39 +377,147 @@ def rollup(green=True, receipt=False):
     return r
 
 
-class CardTest(HomeCase):
+RECEIPT = "nexus/release-receipt"
+PUBLISHER = 161467050  # the account the gate publishes receipts as
+CODEX_PASS = "PASS reviewer=codex review=bffd795cb92f"
+MERGE_CARD = "MAC-MERGE-READY-RESTOREASSIST-2715"
+PR_URL = "https://github.com/CleanExpo/RestoreAssist/pull/2715"
+
+
+def rule_module():
+    """pr_merge_ready as the shepherd imports it (by name), so a patch here is the one it sees."""
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        import pr_merge_ready
+    finally:
+        sys.path.remove(str(SCRIPTS))
+    return pr_merge_ready
+
+
+class ShepherdCase(HomeCase):
+    """Runs pr_shepherd.main() against fake GitHub answers. The merge rule is NOT faked: the
+    real pr_merge_ready reads the fake GitHub in rule_gh, so these tests fail if the shepherd
+    and the rule ever disagree about what ready means."""
+
     def setUp(self):
         super().setUp()
         self.sh = load("pr_shepherd")
-        self.cards = []
+        self.rm = rule_module()
+        self.cards, self.sent = [], []  # (id, status, note) per card; and every whole card
         self.deliver = True
-        p = mock.patch.object(self.sh.board_outbox, "send_ok",
-                              side_effect=lambda c: (self.cards.append((c["id"], c["status"], c["note"])),
-                                                     (self.deliver, "board card updated" if self.deliver else "NOT queued"))[1])
-        p.start()
-        self.addCleanup(p.stop)
+        self.rows, self.rule, self.compare_fail, self.out = {}, {}, set(), ""
+        self.pr_state = {}  # number -> what GitHub says about a PR the open list left out; "FAIL" = read fails
+        for target, name, fake in ((self.sh.board_outbox, "send_ok", self.send_ok),
+                                   (self.rm, "gh", self.rule_gh),
+                                   (self.rm, "publisher_id", lambda: PUBLISHER)):
+            p = mock.patch.object(target, name, side_effect=fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def send_ok(self, card):
+        self.sent.append(dict(card))
+        self.cards.append((card["id"], card["status"], card["note"]))
+        return self.deliver, "board card updated" if self.deliver else "NOT queued"
+
+    def rule_gh(self, args):
+        """GitHub as pr_merge_ready reads it, answered from the PR rows the shepherd listed.
+        self.rule[number] sets what the list row cannot say: codex (the receipt is a Codex PASS
+        from the gate publisher), threads (open review threads), merge_state, github_head (the
+        head GitHub has by the time the rule reads), fail (reads that fail first; True = every read)."""
+        url = args[1]
+        if url == "graphql":
+            n = int(args[-1].split("=", 1)[1])
+            row, o = self.rows[n], self.rule.setdefault(n, {})
+            if o.get("fail"):
+                if o["fail"] is not True:
+                    o["fail"] -= 1
+                raise self.rm.ReadError("gh api graphql exit 1: HTTP 502")
+            thread = {"isResolved": False, "path": "app/x.ts", "line": 7,
+                      "comments": {"nodes": [{"author": {"login": "coderabbitai"}, "body": "Potential issue"}]}}
+            return {"data": {"repository": {"pullRequest": {
+                "state": "OPEN", "isDraft": row["isDraft"], "mergeStateStatus": o.get("merge_state", "CLEAN"),
+                "headRefOid": o.get("github_head", row["headRefOid"]),
+                "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": [thread] * o.get("threads", 0)}}}}}
+        if "/actions/runs" in url:
+            return {"total_count": 0, "workflow_runs": []}
+        sha = url.split("/commits/")[1].split("/")[0]
+        found = [r for n, r in self.rows.items() if self.rule.get(n, {}).get("github_head", r["headRefOid"]) == sha]
+        assert len(found) == 1, f"test PRs must not share a head: {sha[:8]} matches {len(found)}"
+        row = found[0]
+        codex = self.rule.get(row["number"], {}).get("codex")
+        receipts = [{"context": RECEIPT, "state": "success", "description": CODEX_PASS if codex else None,
+                     "creator": {"id": PUBLISHER if codex else 1, "login": "gate" if codex else "someone-else"}}
+                    for c in row["statusCheckRollup"] if c.get("context") == RECEIPT]
+        if "/statuses?" in url:
+            return receipts
+        if "/status?" in url:
+            return {"state": "success" if receipts else "pending", "total_count": len(receipts),
+                    "statuses": [{k: r[k] for k in ("context", "state", "description")} for r in receipts]}
+        if "/check-runs?" in url:
+            runs = [{"name": c["name"], "status": "completed" if c.get("conclusion") else "in_progress",
+                     "conclusion": (c.get("conclusion") or "").lower() or None,
+                     "app": {"slug": c.get("app", "github-actions")}}
+                    for c in row["statusCheckRollup"] if c.get("name")]
+            return {"total_count": len(runs), "check_runs": runs}
+        raise AssertionError(args)
 
     def run_shepherd(self, prs, dry=False):
+        self.rows = {p["number"]: p for p in prs}
+
         def gh_json(*args):
             if args[1].endswith("/commits/main"):
                 return {"sha": "m" * 40}
             if "check-runs" in args[1]:
                 return []
+            if args[:2] == ("pr", "view"):
+                state = self.pr_state.get(int(args[2]), "MERGED")
+                if state == "FAIL":
+                    raise RuntimeError("gh pr view failed: HTTP 502")
+                return {"state": state}
             if args[0] == "pr":
                 return prs
             if "/compare/" in args[1]:
+                if any(head in args[1] for head in self.compare_fail):
+                    raise RuntimeError("gh api repos/CleanExpo/RestoreAssist/compare failed: HTTP 502")
                 return {"n": 0}
             raise AssertionError(args)
         argv = ["pr_shepherd.py", "--repo", "CleanExpo/RestoreAssist", "--local", str(self.home)] + (["--dry-run"] if dry else [])
-        with mock.patch.object(self.sh, "gh_json", side_effect=gh_json), \
-                mock.patch.object(self.sh, "worktree_with_receipt", return_value=None), \
-                mock.patch.object(sys, "argv", argv):
-            return self.sh.main()
+        out = io.StringIO()
+        try:
+            with mock.patch.object(self.sh, "gh_json", side_effect=gh_json), \
+                    mock.patch.object(self.sh, "worktree_with_receipt", return_value=None), \
+                    mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+                return self.sh.main()
+        finally:
+            self.out = out.getvalue()
 
-    def pr(self, n=2715, head="a" * 40, **kw):
+    def pr(self, n=2715, head="a" * 40, draft=False, **kw):
         return {"number": n, "title": "Mesh fix", "author": {"login": "mesh-bot"}, "headRefName": "mesh/x",
-                "headRefOid": head, "isDraft": False, "statusCheckRollup": rollup(**kw)}
+                "headRefOid": head, "isDraft": draft, "statusCheckRollup": rollup(**kw)}
 
+    def ready_pr(self, n=2715, head="a" * 40, draft=False, **rule):
+        """A PR the merge rule passes: green, a Codex receipt from the gate publisher, no open
+        threads, merge state CLEAN. `rule` then changes what GitHub tells the rule."""
+        self.rule[n] = dict({"codex": True}, **rule)
+        return self.pr(n=n, head=head, draft=draft, receipt=True)
+
+    def need(self, n=2715):
+        """What the report says this PR needs: the line after its '#<n> ' heading."""
+        lines = self.out.splitlines()
+        at = [i for i, l in enumerate(lines) if l.startswith(f"#{n} ")]
+        self.assertEqual(len(at), 1, self.out)
+        return lines[at[0] + 1].split("-> ", 1)[1]
+
+    def merge_cards(self):
+        return [c for c in self.sent if c["id"].startswith("MAC-MERGE-READY-")]
+
+    def assert_not_called_ready(self):
+        self.assertNotIn("MERGE-READY", self.out)
+        self.assertNotIn("READY FOR PHILL'S MERGE", self.out)
+        self.assertEqual([c for c in self.merge_cards() if c["status"] == "todo"], [], self.out)
+
+
+class CardTest(ShepherdCase):
     def test_card_green_non_bot_pr_without_receipt_gets_one_owned_card(self):
         self.assertEqual(self.run_shepherd([self.pr()]), 0)
         self.assertEqual(len(self.cards), 1)
@@ -457,6 +567,265 @@ class CardTest(HomeCase):
         self.run_shepherd([self.pr(green=False)])
         self.run_shepherd([self.pr(n=1)], dry=True)
         self.assertEqual(self.cards, [])
+
+
+# ------------------------------------------------------------------ ready for Phill's merge, by one rule (UNI-3620)
+# Measured 28/11/2026: the 09:00Z report called Unite-Group #1434 (a draft with four open
+# threads) and Pi-Dev-Ops #1039 (two open threads) "MERGE-READY: founder merges" while
+# pr_merge_ready.py printed PR_MERGE_NOT_READY for both, and called #1419 "WAITING" while the
+# rule printed PR_MERGE_READY. The shepherd kept its own copy of the rule. It now asks the rule.
+
+class MergeReadyRuleTest(ShepherdCase):
+    def test_rule_draft_with_open_threads_is_never_called_ready(self):
+        # Unite-Group #1434: green summary, receipt present, draft, four open threads.
+        pr = self.ready_pr(draft=True, threads=4, merge_state="BLOCKED")
+        self.assertEqual(self.run_shepherd([pr]), 0)
+        self.assert_not_called_ready()
+        self.assertTrue(self.need().startswith("NOT READY for merge"), self.out)
+        self.assertIn("PR is a draft", self.need())
+        self.assertIn("open thread app/x.ts:7", self.need())
+
+    def test_rule_open_threads_alone_are_not_called_ready(self):
+        # Pi-Dev-Ops #1039: not a draft, green summary, receipt present, two open threads.
+        self.assertEqual(self.run_shepherd([self.ready_pr(threads=2, merge_state="BLOCKED")]), 0)
+        self.assert_not_called_ready()
+        self.assertTrue(self.need().startswith("NOT READY for merge"), self.out)
+
+    def test_rule_receipt_that_is_not_a_codex_pass_is_not_called_ready(self):
+        # A success status named nexus/release-receipt is all the old shepherd looked for.
+        self.assertEqual(self.run_shepherd([self.pr(receipt=True)]), 0)
+        self.assert_not_called_ready()
+        self.assertIn("not a Codex PASS", self.need())
+
+    def test_rule_answer_wins_over_a_perfect_looking_check_summary(self):
+        # The shepherd holds no copy of the rule: whatever the rule answers is what it reports.
+        answer = ("not_ready", "a" * 40, ["blocker only the rule knows about"])
+        with mock.patch.object(self.rm, "verdict", create=True, return_value=answer) as asked:
+            self.assertEqual(self.run_shepherd([self.ready_pr()]), 0)
+        asked.assert_called_once_with("CleanExpo/RestoreAssist", 2715, "a" * 40)
+        self.assert_not_called_ready()
+        self.assertIn("blocker only the rule knows about", self.need())
+
+    def test_rule_ready_wins_over_the_shepherds_own_waiting_summary(self):
+        # Unite-Group #1419: the Cursor app's check never finishes; the rule ignores it.
+        pr = self.ready_pr(merge_state="UNSTABLE")
+        pr["statusCheckRollup"].append({"name": "Cursor Security Agent: Security Reviewer",
+                                        "status": "IN_PROGRESS", "app": "cursor"})
+        self.assertEqual(self.run_shepherd([pr]), 0)
+        self.assertTrue(self.need().startswith("READY FOR PHILL'S MERGE"), self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"])
+
+    def test_rule_failed_github_read_is_unknown_and_exit_2_never_ready(self):
+        self.assertEqual(self.run_shepherd([self.ready_pr(fail=True)]), 2, self.out)
+        self.assert_not_called_ready()
+        self.assertTrue(self.need().startswith("UNKNOWN"), self.out)
+        self.assertIn("HTTP 502", self.need())
+        self.assertIn("SHEPHERD_READ_FAILED", self.out)
+
+    def test_rule_wrong_shape_answer_is_unknown_never_ready(self):
+        pr = self.ready_pr()
+        with mock.patch.object(self.rm, "gh", side_effect=lambda args: {"data": {"repository": None}}):
+            self.assertEqual(self.run_shepherd([pr]), 2, self.out)
+        self.assert_not_called_ready()
+        self.assertTrue(self.need().startswith("UNKNOWN"), self.out)
+
+    def test_rule_failed_read_of_one_pr_still_reports_the_others(self):
+        prs = [self.ready_pr(n=7, head="c" * 40, fail=True), self.ready_pr()]
+        self.assertEqual(self.run_shepherd(prs), 2, self.out)
+        self.assertTrue(self.need(7).startswith("UNKNOWN"), self.out)
+        self.assertTrue(self.need(2715).startswith("READY FOR PHILL'S MERGE"), self.out)
+        self.assertEqual([c["id"] for c in self.merge_cards()], [MERGE_CARD])
+
+    def test_rule_failed_read_neither_closes_nor_re_raises_an_open_card(self):
+        self.run_shepherd([self.ready_pr()])
+        self.assertEqual(self.run_shepherd([self.ready_pr(fail=True)]), 2)
+        self.assertEqual(self.run_shepherd([self.ready_pr()]), 0)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"])
+
+    def test_rule_one_failed_read_is_read_again_before_calling_it_unknown(self):
+        self.assertEqual(self.run_shepherd([self.ready_pr(fail=1)]), 0, self.out)
+        self.assertTrue(self.need().startswith("READY FOR PHILL'S MERGE"), self.out)
+
+    def test_rule_failed_behind_main_read_does_not_lose_the_report(self):
+        """Measured 28/11/2026: one HTTP 502 on the compare call for one PR ended the run with
+        a traceback, and no PR of that repo was reported at all, ready ones included."""
+        prs = [self.pr(n=9, head="c" * 40, green=False), self.ready_pr()]
+        self.compare_fail = {"c" * 40}
+        self.assertEqual(self.run_shepherd(prs), 2, self.out)
+        self.assertIn("RED on ['build']", self.need(9))
+        self.assertIn("UNKNOWN", self.need(9))
+        self.assertNotIn("0 behind", self.need(9))
+        self.assertTrue(self.need(2715).startswith("READY FOR PHILL'S MERGE"), self.out)
+        self.assertIn("SHEPHERD_READ_FAILED", self.out)
+
+    def test_rule_ready_pr_is_reported_without_reading_how_far_behind_main_it_is(self):
+        self.compare_fail = {"a" * 40}
+        self.assertEqual(self.run_shepherd([self.ready_pr()]), 0, self.out)
+        self.assertTrue(self.need().startswith("READY FOR PHILL'S MERGE"), self.out)
+
+    def test_rule_head_that_moved_after_the_list_read_is_not_called_ready(self):
+        self.assertEqual(self.run_shepherd([self.ready_pr(github_head="b" * 40)]), 0)
+        self.assert_not_called_ready()
+        self.assertIn("head is bbbbbbbb, expected aaaaaaaa", self.need())
+
+    def test_rule_draft_that_passes_everything_else_is_reported_as_a_draft(self):
+        self.assertEqual(self.run_shepherd([self.ready_pr(draft=True, merge_state="BLOCKED")]), 0)
+        self.assertNotIn("MERGE-READY", self.out)
+        self.assertNotIn("READY FOR PHILL'S MERGE", self.out)
+        self.assertTrue(self.need().startswith("DRAFT, everything else passed"), self.out)
+
+    def test_rule_draft_that_conflicts_with_main_is_not_ready(self):
+        self.assertEqual(self.run_shepherd([self.ready_pr(draft=True, merge_state="DIRTY")]), 0)
+        self.assert_not_called_ready()
+        self.assertIn("mergeStateStatus DIRTY", self.need())
+
+
+class MergeReadyCardTest(ShepherdCase):
+    def test_merge_card_ready_pr_gets_one_card_for_phill_with_the_link(self):
+        self.assertEqual(self.run_shepherd([self.ready_pr()]), 0)
+        self.assertEqual(len(self.merge_cards()), 1, self.out)
+        card = self.merge_cards()[0]
+        self.assertEqual((card["id"], card["status"]), (MERGE_CARD, "todo"))
+        self.assertIs(card["needs_phill"], True)  # the Mini's morning page lists it under Needs Phill
+        self.assertIn("Phill", card["title"])
+        self.assertIn("ready for you to merge", card["title"])
+        self.assertIn(PR_URL, card["note"])
+        self.assertIn("aaaaaaaaaaaa", card["note"])
+        self.assertIn("press Merge", card["note"])
+        self.assertEqual(card["note"], card["result"])
+
+    def test_merge_card_same_head_on_later_runs_raises_no_second_card(self):
+        for _ in range(3):
+            self.run_shepherd([self.ready_pr()])
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"])
+        self.assertIn("merge card already raised for this head", self.out)
+
+    def test_merge_card_closes_when_pr_is_merged_or_closed(self):
+        self.run_shepherd([self.ready_pr()])
+        self.run_shepherd([])
+        self.assertEqual([(c["id"], c["status"]) for c in self.merge_cards()],
+                         [(MERGE_CARD, "todo"), (MERGE_CARD, "done")])
+        self.assertIs(self.merge_cards()[-1]["needs_phill"], False)
+        self.run_shepherd([])
+        self.assertEqual(len(self.merge_cards()), 2)
+
+    def test_merge_card_is_kept_when_the_open_list_left_out_a_pr_that_is_still_open(self):
+        # gh pr list is capped; a PR missing from it is not proof the PR is merged or closed
+        self.run_shepherd([self.ready_pr()])
+        self.pr_state[2715] = "OPEN"
+        self.assertEqual(self.run_shepherd([]), 2, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"], self.out)
+        self.assertIn("#2715", self.out)
+        self.assertIn("still open", self.out)
+        self.pr_state[2715] = "MERGED"
+        self.assertEqual(self.run_shepherd([]), 0, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done"], self.out)
+
+    def test_merge_card_is_kept_when_the_missing_pr_cannot_be_read(self):
+        self.run_shepherd([self.ready_pr()])
+        self.pr_state[2715] = "FAIL"
+        self.assertEqual(self.run_shepherd([]), 2, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"], self.out)
+        self.pr_state[2715] = "CLOSED"
+        self.assertEqual(self.run_shepherd([]), 0, self.out)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done"], self.out)
+
+    def test_receipt_card_is_kept_when_the_open_list_left_out_a_pr_that_is_still_open(self):
+        self.run_shepherd([self.pr(n=2716, head="b" * 40)])
+        receipt = [c for c in self.sent if c["id"].startswith("MAC-RECEIPT-")]
+        self.assertEqual([c["status"] for c in receipt], ["todo"], self.out)
+        self.pr_state[2716] = "OPEN"
+        self.assertEqual(self.run_shepherd([]), 2, self.out)
+        receipt = [c for c in self.sent if c["id"].startswith("MAC-RECEIPT-")]
+        self.assertEqual([c["status"] for c in receipt], ["todo"], self.out)
+
+    def test_merge_card_closes_when_head_changes_and_new_head_is_not_ready(self):
+        self.run_shepherd([self.ready_pr()])
+        self.rule.clear()
+        self.run_shepherd([self.pr(head="b" * 40)])  # new commit: green, no receipt yet
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done"])
+        self.assertIn("bbbbbbbbbbbb", self.merge_cards()[-1]["note"])
+
+    def test_merge_card_new_head_that_is_ready_updates_the_one_card(self):
+        self.run_shepherd([self.ready_pr()])
+        self.run_shepherd([self.ready_pr(head="b" * 40)])
+        self.run_shepherd([self.ready_pr(head="b" * 40)])
+        self.assertEqual([(c["id"], c["status"]) for c in self.merge_cards()],
+                         [(MERGE_CARD, "todo"), (MERGE_CARD, "todo")])
+        self.assertIn("bbbbbbbbbbbb", self.merge_cards()[-1]["note"])
+
+    def test_merge_card_closes_when_the_rule_stops_calling_it_ready(self):
+        self.run_shepherd([self.ready_pr()])
+        self.run_shepherd([self.ready_pr(threads=1, merge_state="BLOCKED")])
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done"])
+        self.assertIn("open thread", self.merge_cards()[-1]["note"])
+
+    def test_merge_card_undelivered_card_is_retried_next_run(self):
+        self.deliver = False
+        self.run_shepherd([self.ready_pr()])
+        self.deliver = True
+        self.run_shepherd([self.ready_pr()])
+        self.run_shepherd([self.ready_pr()])
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "todo"])
+
+    def test_merge_card_undelivered_close_is_retried_next_run(self):
+        self.run_shepherd([self.ready_pr()])
+        self.deliver = False
+        self.run_shepherd([])
+        self.deliver = True
+        self.run_shepherd([])
+        self.run_shepherd([])
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo", "done", "done"])
+
+    def test_merge_card_dry_run_sends_nothing_and_remembers_nothing(self):
+        self.assertEqual(self.run_shepherd([self.ready_pr()], dry=True), 0)
+        self.assertTrue(self.need().startswith("READY FOR PHILL'S MERGE"), self.out)
+        self.assertEqual(self.sent, [])
+        self.run_shepherd([self.ready_pr()])
+        self.run_shepherd([], dry=True)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"])
+
+    def test_merge_card_is_remembered_even_when_a_later_pr_crashes_the_run(self):
+        prs = [self.ready_pr(n=7), self.pr(n=9, head="c" * 40)]
+        real_checks = self.sh.checks
+
+        def checks(rollup):  # PR 9 has no receipt on its row; PR 7 has one
+            if not any(c.get("context") == RECEIPT for c in rollup):
+                raise RuntimeError("an unexpected fault while reporting a later PR")
+            return real_checks(rollup)
+        with mock.patch.object(self.sh, "checks", side_effect=checks), self.assertRaises(RuntimeError):
+            self.run_shepherd(prs)
+        self.run_shepherd(prs)
+        self.assertEqual([c["status"] for c in self.merge_cards()], ["todo"])
+
+    def test_merge_card_for_a_draft_asks_for_ready_for_review_first(self):
+        self.run_shepherd([self.ready_pr(draft=True, merge_state="BLOCKED")])
+        self.assertEqual(len(self.merge_cards()), 1, self.out)
+        card = self.merge_cards()[0]
+        self.assertEqual((card["id"], card["status"], card["needs_phill"]), (MERGE_CARD, "todo", True))
+        self.assertIn("draft", card["title"])
+        self.assertNotIn("ready for you to merge", card["title"])
+        self.assertIn("Ready for review", card["note"])
+        self.assertIn(PR_URL, card["note"])
+
+    def test_merge_card_changes_to_merge_once_the_draft_is_marked_ready(self):
+        self.run_shepherd([self.ready_pr(draft=True, merge_state="BLOCKED")])
+        self.run_shepherd([self.ready_pr()])
+        self.run_shepherd([self.ready_pr()])
+        titles = [c["title"] for c in self.merge_cards()]
+        self.assertEqual(len(titles), 2, titles)
+        self.assertIn("ready for you to merge", titles[1])
+
+    def test_merge_card_not_ready_pr_gets_no_card(self):
+        self.run_shepherd([self.ready_pr(threads=1, merge_state="BLOCKED"), self.pr(n=9, head="c" * 40, green=False)])
+        self.assertEqual(self.merge_cards(), [])
+
+    def test_merge_card_leaves_the_receipt_card_alone(self):
+        self.run_shepherd([self.pr()])
+        self.run_shepherd([self.ready_pr()])
+        self.assertEqual(sorted((c["id"], c["status"]) for c in self.sent),
+                         [(MERGE_CARD, "todo"), ("MAC-RECEIPT-RESTOREASSIST-2715", "done"),
+                          ("MAC-RECEIPT-RESTOREASSIST-2715", "todo")])
 
 
 # ------------------------------------------------------------------ wrapper exit and alarm
@@ -659,6 +1028,27 @@ class WrapperTest(HomeCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("(exit 2)", (self.state / "latest.txt").read_text())
         self.assertEqual(self.failed()["failures"], ["CleanExpo/B"])
+
+    def test_wrapper_default_repo_list_covers_skills_library(self):
+        # UNI-3620: skills-library's own PRs were never walked, so nothing said when one was
+        # ready. This runs the wrapper with its DEFAULT list (no SHEPHERD_REPOS) against a
+        # stand-in shepherd that only records which repos it was asked to walk.
+        (self.scripts / "pr_shepherd.py").write_text(
+            "import os, sys\nsys.path.insert(0, os.path.dirname(__file__))\nimport bot_receipt\n"
+            "if __name__ == '__main__':\n"
+            "    with open(os.path.expanduser('~/walked.txt'), 'a') as f:\n"
+            "        f.write(' '.join(sys.argv[1:]) + '\\n')\n")
+        tmp = self.home / "tmp"
+        tmp.mkdir(exist_ok=True)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "TMPDIR": str(tmp),
+               "SHEPHERD_SCRIPTS": str(self.scripts), "BOARD_SSH_HOST": "shepherd-test.invalid"}
+        r = subprocess.run(["/bin/bash", str(self.scripts / "pr_shepherd_all.sh")],
+                           env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        walked = (self.home / "walked.txt").read_text().splitlines()
+        self.assertEqual(walked, [f"--repo CleanExpo/{repo} --local {self.home}/{folder}" for repo, folder in (
+            ("Unite-Group", "Unite-Group"), ("RestoreAssist", "RestoreAssist"), ("CARSI", "CARSI"),
+            ("Pi-Dev-Ops", "Pi-Dev-Ops"), ("skills-library", ".claude"))])
 
 
 if __name__ == "__main__":

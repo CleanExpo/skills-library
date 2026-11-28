@@ -31,6 +31,10 @@ not published on the head, merge state UNKNOWN). A hard blocker (failed check, o
 thread, wrong head) stops at once. When the window ends with something still pending
 the answer is NOT_READY and each missing thing is named.
 Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
+
+A program that reports on many PRs (pr_shepherd.py) calls verdict(), which returns the
+rule's answer as one word. It must not rebuild "ready" from check summaries of its own:
+on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-ready.
 """
 import argparse
 import json
@@ -45,6 +49,10 @@ GREEN = {"success", "skipped", "neutral"}
 IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
 IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
 CODEX_REVIEWER = re.compile(r"PASS reviewer=codex .*")  # on top of RECEIPT_DESCRIPTION's full shape
+DRAFT = "PR is a draft"
+# The merge states GitHub gives a draft that has nothing else wrong (measured 28/11/2026:
+# BLOCKED; DIRTY when it conflicts with main). An allow-list: a state not named here is not ready.
+DRAFT_MERGE_STATES = {"BLOCKED", "DRAFT", "CLEAN"}
 QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
@@ -53,6 +61,11 @@ comments(first:1){nodes{author{login} body}}}}}}}"""
 
 class ReadError(Exception):
     pass
+
+
+# What a failed or wrong-shape read of GitHub raises (e.g. "repository": null, a missing
+# field). It is unreadable: never a crash, never a guess, and never ready or not ready.
+UNREADABLE = (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def gh(args):
@@ -219,7 +232,7 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     if p["state"] != "OPEN":
         hard.append(f"PR state is {p['state']}")
     if p["isDraft"]:
-        hard.append("PR is a draft")
+        hard.append(DRAFT)
     if want_head and sha != want_head:
         hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
     # The receipt is read twice from GitHub, at two moments: the status list (with creators,
@@ -256,6 +269,35 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     return hard, pending
 
 
+def verdict(repo, pr, want_head=None):
+    """Return (state, head, blockers): one read of the rule, as one word, for a caller that
+    reports on many PRs. The only place that word is worked out, so no caller keeps its own copy.
+
+      "ready"       evaluate() found nothing wrong: ready for the founder to press Merge.
+      "draft_only"  being a draft is the ONLY thing evaluate() found, and the merge state is
+                    one a draft with nothing else wrong has. Not ready: "Ready for review" is
+                    the founder's click (no agent marks a PR ready), then the rule runs again.
+      "not_ready"   anything else; blockers says why.
+      "unreadable"  GitHub could not be read, or answered in the wrong shape. head is None
+                    and blockers holds the one reason. Never ready and never not ready.
+
+    evaluate() does not judge the merge state once something else blocks, so for a draft it
+    is judged here: a draft that conflicts with main is not "only a draft"."""
+    try:
+        p, runs, statuses, workflow_runs = fetch(repo, pr)
+        hard, pending = evaluate(p, runs, statuses, want_head, workflow_runs=workflow_runs)
+        head, merge_state = p["headRefOid"], p["mergeStateStatus"]
+    except UNREADABLE as e:
+        return "unreadable", None, [f"{type(e).__name__}: {e}"]
+    if not hard and not pending:
+        return "ready", head, []
+    if hard == [DRAFT] and not pending:
+        if merge_state in DRAFT_MERGE_STATES:
+            return "draft_only", head, [DRAFT]
+        return "not_ready", head, [DRAFT, f"mergeStateStatus {merge_state}"]
+    return "not_ready", head, hard + pending
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True)
@@ -268,9 +310,7 @@ def main():
         try:
             p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
             hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
-        except (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError) as e:
-            # An answer of the wrong shape (e.g. "repository": null, a missing field) is unreadable,
-            # never a crash and never a guess; judging it is inside the try.
+        except UNREADABLE as e:  # judging the answer is inside the try: a wrong shape is unreadable
             print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {type(e).__name__}: {e}")
             return 2
         if hard or not pending or time.time() >= deadline:

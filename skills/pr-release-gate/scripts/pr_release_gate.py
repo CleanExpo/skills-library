@@ -1728,7 +1728,7 @@ def push_remote_operand(tokens: list[str]) -> str | None:
 # check ran: the push had no path at all, for an agent or for a handed-over command. There is
 # nothing on the remote to review a change against and nothing to merge into, so the receipt
 # has nothing to bind. The waiver holds only while every one of these is true, read live:
-# the push names a configured remote; that remote's PUSH url lists no refs (branches or tags);
+# the push names a configured remote with exactly one PUSH url; that url lists no refs;
 # GitHub reports the repository at that url as PRIVATE and empty; and every commit published
 # is the checked-out HEAD. Any failure to establish one of them falls through to the normal
 # receipt check, which fails closed. It announces on stderr, like every other waiver here.
@@ -1753,7 +1753,12 @@ def remote_is_empty_private_github_repo(root: Path, remote: str | None) -> bool:
     try:
         if remote not in run_git("remote", cwd=root).splitlines():
             return False
-        url = run_git("remote", "get-url", "--push", remote, cwd=root)
+        # git pushes to every push url a remote has, so exactly one is allowed: a second
+        # destination would receive the commit unchecked (Codex review of e4e90f1d, P1).
+        urls = run_git("remote", "get-url", "--push", "--all", remote, cwd=root).splitlines()
+        if len(urls) != 1 or not urls[0].strip():
+            return False
+        url = urls[0].strip()
         listed = subprocess.run(["git", "ls-remote", "--", url], cwd=root, text=True,
                                 capture_output=True, check=False, timeout=120)
         if listed.returncode or listed.stdout.strip():

@@ -160,6 +160,20 @@ class FirstPushToEmptyPrivateRemote(unittest.TestCase):
         git(self.repo, "config", "remote.origin.pushurl", str(other))
         self.assert_gated(*self.verify(self.cmd("-u origin main")))
 
+    def test_remote_with_several_push_urls_is_gated(self):
+        # git pushes to EVERY pushurl a remote has. Checking only the first let a push reach
+        # an unchecked second destination (Codex review of e4e90f1d, P1).
+        second = Path(self.tmp.name) / "second.git"
+        git(Path(self.tmp.name), "init", "-q", "--bare", str(second))
+        git(self.repo, "config", "--add", "remote.origin.pushurl", str(self.remote))
+        git(self.repo, "config", "--add", "remote.origin.pushurl", str(second))
+        self.assert_gated(*self.verify(self.cmd("-u origin main")))
+        self.assert_gated(*self.verify(remote="origin", pushed=[self.head]))
+        # Control: one pushurl alone, empty and private, is still waived.
+        git(self.repo, "config", "--unset-all", "remote.origin.pushurl")
+        git(self.repo, "config", "remote.origin.pushurl", str(self.remote))
+        self.assert_waived(*self.verify(self.cmd("-u origin main")))
+
     def test_chained_command_is_gated(self):
         self.assert_gated(*self.verify(self.cmd("-u origin main") + " && echo hi"))
 

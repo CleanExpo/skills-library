@@ -31,7 +31,6 @@ import hashlib
 import json
 import re
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 
@@ -39,23 +38,16 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "hooks" / "control-register.json"
 FIELDS = ("id", "path", "event", "refuses", "registered_on_pc", "owner", "incident",
           "platform_replacement", "block_log", "status")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_ignored import ignored_under  # noqa: E402  (one rule for "git ignores it here")
+
 SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ps1", ".psm1"}
 
 
-def _ignored_by_git(root: Path) -> set[str]:
-    """Paths under hooks/ that git ignores in this checkout (a retired hook kept on one disk,
-    an editor backup). They ship in no clone, so they are nobody's control. Outside a git
-    checkout, or if git fails, nothing is ignored: the walk then sees every file."""
-    try:
-        p = subprocess.run(["git", "ls-files", "--others", "--ignored", "--exclude-standard",
-                            "--", "hooks"], cwd=root, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return set(p.stdout.split("\n")) - {""} if p.returncode == 0 else set()
-
-
 def hook_files(root: Path) -> list[str]:
-    out, ignored = [], _ignored_by_git(root)
+    # Files git ignores in this checkout (a retired hook kept on one disk, an editor backup)
+    # ship in no clone, so they are nobody's control: scripts/repo_ignored.py is the one rule.
+    out, ignored = [], ignored_under(root, "hooks")
     for p in (root / "hooks").rglob("*"):
         rel = p.relative_to(root).as_posix()
         if not p.is_file() or p.suffix not in SUFFIXES or "__pycache__" in rel:

@@ -51,6 +51,7 @@ run  skills/engineering-requirements/harness/test_case_set.py
 run  skills/engineering-requirements/tests/test_calibration_window.py
 run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
+run  scripts/test_repo_ignored.py
 run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
 run  scripts/test_preflight.py

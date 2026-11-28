@@ -120,6 +120,23 @@ class RefusedPortTests(unittest.TestCase):
         self.assertEqual(len(docker.runs()), 1)
         self.assertIn("pull access denied", str(cm.exception))
 
+    def test_a_docker_run_that_does_not_finish_is_not_retried(self):
+        # docker_call turns a timeout into Unrunnable; that is not a port refusal.
+        def hang(cmd, **kw):
+            hang.runs += 1
+            raise mirror.subprocess.TimeoutExpired(cmd, 900)
+        hang.runs = 0
+        ctx = mock.Mock(port_map={}, sub=lambda v: v)
+        job = {"services": {"postgres": {"image": "postgres:16", "ports": ["5432:5432"]}}}
+        with mock.patch.object(mirror, "loopback_port_free", return_value=False), \
+             mock.patch.object(mirror, "free_port", side_effect=[55865, 31234]), \
+             mock.patch.object(mirror.subprocess, "run", side_effect=hang):
+            with self.assertRaises(mirror.Unrunnable) as cm:
+                mirror.start_services("e2e", job, ctx)
+        # one `run`, then the teardown `rm` of the names started so far (none)
+        self.assertEqual(hang.runs, 1)
+        self.assertIn("did not finish", str(cm.exception))
+
     def test_a_refused_port_the_mirror_did_not_choose_and_cannot_move_is_not_retried(self):
         # An address-bound spec is published as written; the mirror never rewrites it.
         docker = FakeDocker([refused(5432)])

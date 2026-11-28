@@ -60,6 +60,22 @@ NO_CLIENT = HEAD + ("    steps:\n      - name: build-image\n        run: |\n"
                     f"          printf '%s\\n' '{NO_CLIENT_MESSAGE}' >&2\n          exit 127\n"
                     "      - name: after\n        run: test -f a.txt\n")
 NOT_INSTALLED = "the docker client is not installed on this host"
+AFTER = "      - name: after\n        run: test -f a.txt\n"
+# Three ways a workflow keeps going after its Docker step did not work. On GitHub, where
+# Docker works, the step does its job; here it could not, so the green is not this host's to give.
+TOLERATED = HEAD + ("    steps:\n      - name: build-image\n        continue-on-error: true\n"
+                    "        run: docker build -t x .\n") + AFTER
+SWALLOWED = HEAD + ("    steps:\n      - name: build-image\n"
+                    "        run: docker build -t x . || true\n") + AFTER
+BRANCHED = HEAD + ("    steps:\n      - name: build-image\n        run: |\n"
+                   "          if ! docker info; then echo 'no docker, skipping the image tests'; fi\n") + AFTER
+# The same shapes failing for the workflow's own reason while Docker works here.
+TOLERATED_OWN_FAILURE = HEAD + ("    steps:\n      - name: build-image\n        continue-on-error: true\n"
+                                "        run: docker run nope:latest\n") + AFTER
+TOLERATED_SAYS_DAEMON = HEAD + ("    steps:\n      - name: build-image\n        continue-on-error: true\n"
+                                "        run: |\n"
+                                f"          printf '%s\\n' '{DAEMON_MESSAGE}'\n          exit 1\n") + AFTER
+NO_DOCKER_USED = HEAD + "    steps:\n" + AFTER
 
 
 def docker_launch_raises(exc: BaseException, only: str | None = None):
@@ -112,7 +128,11 @@ def repo(workflow: str):
 
 
 def run_mirror(workflow: str, docker: str) -> dict:
-    with stand_in_docker(docker), repo(workflow) as (d, head):
+    # The mirror's state (step logs, measured durations) goes to a throwaway folder, so a
+    # test run never writes into this machine's real gate state.
+    with stand_in_docker(docker), repo(workflow) as (d, head), \
+            tempfile.TemporaryDirectory() as state, \
+            mock.patch.object(mirror, "STATE", Path(state) / "ci-mirror"):
         out = d / "report.json"
         with contextlib.redirect_stdout(io.StringIO()):
             code = mirror._mirror(SimpleNamespace(base="main", only=None), d, head, out)
@@ -136,6 +156,35 @@ class HostFaultIsNotAVerdict(unittest.TestCase):
         # green, so the non-green results below come from the fault and not from the fixture.
         r = run_mirror(BUILD_THEN_AFTER, DOCKER_UP)
         self.assertEqual(statuses(r), {"build-image": "PASS", "after": "PASS"}, r["results"])
+        self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
+
+    def test_a_docker_step_the_workflow_tolerates_is_unavailable_not_a_pass(self):
+        # The exit code and continue-on-error are not asked: a step whose output shows it
+        # could not use Docker, on a host where Docker cannot be used, was not run here.
+        for name, workflow in (("continue-on-error", TOLERATED), ("|| true", SWALLOWED),
+                               ("if ! docker info", BRANCHED)):
+            with self.subTest(name):
+                r = run_mirror(workflow, DOCKER_DOWN)
+                self.assertEqual(statuses(r), {"build-image": "UNAVAILABLE-host",
+                                               "after": "UNAVAILABLE-host"}, r["results"])
+                self.assertEqual((r["verdict"], r["exit"]), ("UNPROVEN-HOST", 1))
+                self.assertIn("could not run", r["results"][0]["detail"].splitlines()[0])
+
+    def test_a_tolerated_step_keeps_its_pass_when_docker_works_here(self):
+        # Controls: GitHub's continue-on-error still holds for a failure of the workflow's
+        # own, the words alone are not enough, and a host without Docker passes a job that
+        # never used it.
+        for name, workflow, docker in (("own failure", TOLERATED_OWN_FAILURE, DOCKER_UP),
+                                       ("says the words", TOLERATED_SAYS_DAEMON, DOCKER_UP),
+                                       ("tolerated, docker fine", TOLERATED, DOCKER_UP),
+                                       ("swallowed, docker fine", SWALLOWED, DOCKER_UP),
+                                       ("branched, docker fine", BRANCHED, DOCKER_UP)):
+            with self.subTest(name):
+                r = run_mirror(workflow, docker)
+                self.assertEqual(statuses(r), {"build-image": "PASS", "after": "PASS"}, r["results"])
+                self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
+        r = run_mirror(NO_DOCKER_USED, DOCKER_DOWN)
+        self.assertEqual(statuses(r), {"after": "PASS"}, r["results"])
         self.assertEqual((r["verdict"], r["exit"]), ("PASS", 0))
 
     def test_step_that_could_not_reach_the_daemon_is_unavailable_not_fail(self):

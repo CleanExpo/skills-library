@@ -22,9 +22,9 @@ Each step ends as exactly one of:
     SKIP-exempt              listed in .github/ci-mirror.exempt.json WITH a reason
     SKIP-test-gap            exempted AND it runs tests; allowed only with "test_gap": true, counted
     UNAVAILABLE-host         declared `unavailable` on THIS host, with a reason; OR the step
-                             (or the job's service containers) failed because Docker cannot
-                             be used from this host: no daemon answering, or no docker
-                             client installed (host_tool_fault), every
+                             (or the job's service containers) could not use Docker on
+                             this host, whatever its exit code: no daemon answering, or
+                             no docker client installed (host_tool_fault), every
                              later step of that job, and every job that needs that job.
                              NOT a pass and NOT a failure: this host cannot attempt it,
                              so nothing is known.
@@ -2325,19 +2325,27 @@ def docker_daemon_down() -> str | None:
 def host_tool_fault(output: str) -> str | None:
     """The one owner of "did this fail because of the machine, not the change?" (UNI-3575).
 
-    Returns the reason only when BOTH keys hold: the failed step's own output shows it
-    could not use Docker (no daemon to reach, or no client to run), AND Docker cannot be
-    used from this host when the mirror asks directly. One key alone stays a FAIL: a step
-    that only prints the words while Docker works here has failed for its own reason, and
-    a host without Docker does not excuse an unrelated failure. The host is asked only
-    when the output carries the message, so an ordinary failing step costs nothing extra.
+    Returns the reason only when BOTH keys hold: the step's own output shows it could not
+    use Docker (no daemon to reach, or no client to run), AND Docker cannot be used from
+    this host when the mirror asks directly. One key alone changes nothing: a step that
+    only prints the words while Docker works here keeps its own result, and a host
+    without Docker does not excuse an unrelated failure. The host is asked only when the
+    output carries the message, so an ordinary step costs nothing extra.
 
-    Named limit: the two keys cannot tell a step that failed because it could not reach
-    Docker from one that failed for another reason and also printed Docker's message,
-    while Docker really is unusable here. The step that started this rule ran
-    `npm run verify:container`, so the output is the only evidence a step touched Docker.
-    Such a step reads UNAVAILABLE-host: no receipt, its own exit code and output kept in
-    the row, and it reads FAIL again as soon as Docker works on this host.
+    The exit code is not a key. run_step asks this of every step before it reads the exit
+    code or continue-on-error, because a workflow that carries on after its Docker step
+    did not work (continue-on-error, `|| true`, an `if` around the call) would otherwise
+    read PASS for work this machine never did.
+
+    Named limits. The two keys cannot tell a step that could not reach Docker from one
+    whose result had another cause and that also printed Docker's message, while Docker
+    really is unusable here. The step that started this rule ran `npm run
+    verify:container`, so the output is the only evidence a step touched Docker. Such a
+    step reads UNAVAILABLE-host: no receipt, its own exit code and output kept in the
+    row, and it gets its own result again as soon as Docker works on this host. A step
+    that hides the message as well (`docker info >/dev/null 2>&1 || exit 0`) leaves no
+    evidence and keeps its own result; so does a step that hits its time limit, whose
+    output is not read.
 
     On 28/11/2026 Docker Desktop was not running on the MacBook; a container step was
     recorded FAIL and the gate said a GitHub check would fail on a head GitHub had passed."""
@@ -2416,13 +2424,16 @@ def run_step(step: dict, job: dict, wf: dict, root: Path, ctx: Ctx, job_env: dic
     slug = re.sub(r"[^A-Za-z0-9]+", "-", f"{wf.get('name', '')}-{step.get('name', '')}").strip("-")[:80]
     full = logs / f"{ctx.values['github.sha'][:12]}-{slug}.log"
     full.write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr)
+    # The host question is asked first and of every step, whatever its exit code and whatever
+    # the workflow does with a failure (continue-on-error, `|| true`, an `if` around the
+    # call). A step that could not use Docker here did not do on this machine what it does
+    # on GitHub, so neither a PASS nor a FAIL is this host's to give: unknown.
+    fault = host_tool_fault(proc.stdout + proc.stderr)
+    if fault:
+        return "UNAVAILABLE-host", (
+            f"this machine could not run the step: {fault}. Get Docker working here and "
+            f"run the gate again.\nexit {proc.returncode} (full output: {full})\n" + "\n".join(tail))
     if proc.returncode != 0 and not step.get("continue-on-error"):
-        fault = host_tool_fault(proc.stdout + proc.stderr)
-        if fault:
-            # The machine's fault, not a verdict on the change: unknown, never FAIL.
-            return "UNAVAILABLE-host", (
-                f"this machine could not run the step: {fault}. Get Docker working here and "
-                f"run the gate again.\nexit {proc.returncode} (full output: {full})\n" + "\n".join(tail))
         return "FAIL", f"exit {proc.returncode} (full output: {full})\n" + "\n".join(tail)
     return "PASS", f"(full output: {full})\n" + "\n".join(tail)
 

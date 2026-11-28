@@ -2835,15 +2835,41 @@ def persist_review_report(review_path: Path, head: str) -> Path:
     the receipt to that path directly meant routine cleanup of the worktree after
     `issue`/push silently deleted the only evidence a later `verify`/`gh pr ready` for
     that same head needed — the receipt could not tell "cleaned up" from "never
-    reviewed" (RA-7534). Keyed by head SHA: a re-review of the same head is meant to
-    replace it, not accumulate.
+    reviewed" (RA-7534). Stored by store_evidence, so a later review of the same head is
+    kept beside this one and never replaces it (RA-8698).
     """
-    stable_dir = STATE_DIR / "reviews"
-    stable_dir.mkdir(parents=True, exist_ok=True)
-    stable_path = stable_dir / f"{head}.json"
-    stable_path.write_bytes(review_path.read_bytes())
-    stable_path.chmod(0o600)
-    return stable_path
+    return store_evidence("reviews", head, review_path.read_bytes())
+
+
+def store_evidence(kind: str, stem: str, data: bytes) -> Path:
+    """Keep one piece of receipt evidence at STATE_DIR/<kind>/<stem>-<its sha256>.json.
+
+    The one owner of how evidence a receipt points at is named on disk (RA-8698). A receipt
+    names its review report and its ci-mirror report by absolute path and sha256, and
+    verify re-reads both. While the name was the head alone, a second review or mirror run
+    of the same head replaced the file an earlier receipt pointed at: on 28/11/2026 a
+    builder session and the receipt runner both issued for one RestoreAssist head, and the
+    first receipt then failed as "changed after receipt issue" though nobody had edited
+    anything. The name now carries the content's own sha256, so different content cannot
+    land on a name a receipt already holds, and the same content lands on the same name.
+
+    Nothing here loosens verify: a stored file that is edited afterwards no longer matches
+    the sha256 inside the signed receipt and is refused exactly as before. Written under a
+    temporary name and renamed, so a reader never sees half a file.
+    """
+    digest = hashlib.sha256(data).hexdigest()
+    directory = STATE_DIR / kind
+    directory.mkdir(parents=True, exist_ok=True)
+    final = directory / f"{stem}-{digest}.json"
+    fd, tmp = tempfile.mkstemp(prefix=".evidence-", suffix=".tmp", dir=directory)  # mode 0600
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp, final)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return final
 
 
 def free_gb(paths: list[Path]) -> float:
@@ -2906,17 +2932,24 @@ def append_ledger(line: dict) -> Path:
 
 
 def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = (),
-                  report: Path | None = None, mirror_args: tuple[str, ...] = ()) -> dict:
+                  stem: str | None = None, mirror_args: tuple[str, ...] = ()) -> dict:
     """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
 
     Founder, 19/09/2026: PR #782 passed this gate's recorded tests and reached him red,
     because the recorded tests were a subset of what GitHub runs. The subset was chosen by
     the session; the mirror is derived from the workflows, so it cannot be chosen smaller.
 
-    `report` and `mirror_args` are for the run on HEAD merged with main
+    `stem` and `mirror_args` are for the run on HEAD merged with main
     (verify_merged_with_main); the branch's own run keeps the defaults.
+
+    The mirror writes its working report to ci-mirror/<stem>.latest.json, which every run
+    for that stem replaces and which no receipt points at. A PASS is then kept by
+    store_evidence under a name that carries its own sha256, and that copy is what the
+    receipt binds (RA-8698). The pre-RA-8698 name, ci-mirror/<head>.json, is no longer
+    written by this gate, so a receipt issued before the change keeps its evidence too.
     """
-    report = report or STATE_DIR / "ci-mirror" / f"{head}.json"
+    stem = stem or head
+    report = STATE_DIR / "ci-mirror" / f"{stem}.latest.json"
     # stderr is passed through as it arrives and kept for the messages below. Captured
     # whole, the mirror's queue position and overlong-holder warnings reached the session
     # only after the wait was over, which on 22/10/2026 was over an hour of silence.
@@ -2949,7 +2982,10 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
             f"ci-mirror produced NO report for {head} (exit {proc.returncode}). It did not "
             f"reach a verdict, so nothing is known about whether a GitHub check would "
             f"fail. It crashed before writing {report}:\n{proc.stderr.strip()[-1500:]}")
-    data = json.loads(report.read_text())
+    # Read once: the verdict below and the copy the receipt binds are the same bytes, even
+    # if another run for this head replaces the working report meanwhile.
+    raw = report.read_bytes()
+    data = json.loads(raw)
     if data.get("verdict") == "REFUSED-DISK":
         # Checked before the exit code: a refusal exits 2 like a failing step, and the
         # sentence for that ("a GitHub PR check would fail") would be false here (RA-7876).
@@ -2984,7 +3020,8 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
         raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
     if data.get("head_sha") != head or data.get("verdict") != "PASS":
         raise ValueError(f"ci-mirror report does not show PASS for {head}")
-    return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+    stored = store_evidence("ci-mirror", stem, raw)
+    return {"report_path": str(stored), "report_sha256": hashlib.sha256(raw).hexdigest(),
             "verdict": "PASS", "steps": len(data.get("results", [])),
             "full_suite": data.get("full_suite", True) is not False}
 
@@ -3088,7 +3125,6 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
     merged = commit.stdout.strip()
     scratch = Path(tempfile.mkdtemp(prefix="pr-gate-merged-"))
     worktree = scratch / "merged"
-    report = STATE_DIR / "ci-mirror" / f"{head}-merged-{main[:12]}.json"
     print(f"PR release gate: running the CI mirror on HEAD merged with main {main[:12]} "
           f"(as GitHub's pull_request run will) in {worktree}", flush=True)
     try:
@@ -3100,7 +3136,8 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
                              f"worktree: {added.stderr.strip()[-300:]}")
         provision(worktree)
         try:
-            mirror = run_ci_mirror(worktree, merged, full_suite_gaps, report=report,
+            mirror = run_ci_mirror(worktree, merged, full_suite_gaps,
+                                   stem=f"{head}-merged-{main[:12]}",
                                    mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
         except ValueError as exc:
             raise ValueError(f"this branch passes alone but NOT merged with current main "

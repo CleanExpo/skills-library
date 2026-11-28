@@ -217,7 +217,7 @@ class GateRefusesUnprovenHostTests(unittest.TestCase):
         gate.CI_MIRROR = fake
         try:
             head = "0" * 40
-            report = gate.STATE_DIR / "ci-mirror" / f"{head}.json"
+            report = gate.STATE_DIR / "ci-mirror" / f"{head}.latest.json"  # the working report
             report.parent.mkdir(parents=True)
             Path(str(report) + ".head").write_text(head)
             with self.assertRaises(ValueError) as caught, \

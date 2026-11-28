@@ -163,10 +163,16 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    of "absent or wrong publisher".
 
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
-   keyed by head SHA before it signs the receipt (RA-7534). The disposable review
-   worktree from step 4 is safe to remove immediately after this step — the receipt no
-   longer points back into it, so cleanup can never invalidate a receipt that already
-   issued clean.
+   before it signs the receipt (RA-7534). The disposable review worktree from step 4 is
+   safe to remove immediately after this step — the receipt no longer points back into
+   it, so cleanup can never invalidate a receipt that already issued clean.
+
+   The stored review report and the stored ci-mirror report are each named
+   `<head>-<sha256 of the file>.json` (RA-8698). A second review or a second `issue` of the
+   same head, from another session or the receipt runner, is kept beside the first and
+   cannot replace it, so it cannot void a receipt that already issued. `verify` is
+   unchanged: a stored report that is edited after issue no longer matches the sha256 in
+   the signed receipt and is still refused.
 
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
 

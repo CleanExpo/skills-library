@@ -15,8 +15,7 @@ The founder merges. Everything before the merge is this skill's job.
 | `~/.local/state/shipyard/queue.json` | the work items, in order |
 | `~/.local/state/shipyard/repos/<repo>.json` | per-repo `node`, `gates`, `ci_parity`, `review_lane`, `pr_base`, `notes` |
 | `~/.local/state/shipyard/logs/` | every gate log, named `<item>-<command>.log` |
-| `~/.claude/skills/pr-release-gate/scripts/independent_review.py` | review lanes: subscription accounts only (codex, cursor, then a fresh Claude Max session); API-key lanes disabled 26/10/2026 |
-| `~/.claude/skills/pr-release-gate/scripts/rereview.sh` | provision + direct Cursor review in a worktree |
+| `~/.claude/skills/pr-release-gate/scripts/independent_review.py` | review lanes: subscription accounts only (codex, then a fresh Claude Max session); API-key lanes disabled 26/10/2026 |
 
 Queue item: `{id, repo, kind: finish-pr|finish-branch|build-spec, ref, status, max_review_rounds (default 3), rounds, note, parked_reason}`.
 Status moves `queued → building → reviewing → merge-ready` or `→ parked`.
@@ -38,7 +37,7 @@ Per item, each stage has an exit check. An item never advances on a claim, only 
 4. **Build**: a background builder agent. Its prompt carries the hard rules below and asks for: head SHA, merge-base, each gate with its exit code.
 5. **Gates**: every `gates` + `ci_parity` command on the exact commit, with the repo's Node version. Logs are saved.
 6. **Mutation control**: break the new guard or test once, watch it fail, restore byte-identical.
-7. **Review**: a detached review worktree at the head SHA. The brief names base and head SHAs, the diff scope, the drain list and the report contract. Run `independent_review.py --lane cursor ...` or `rereview.sh`. Judge the report file, never the exit code.
+7. **Review**: a detached review worktree at the head SHA. The brief names base and head SHAs, the diff scope, the drain list and the report contract. Run `independent_review.py --lane codex ...`. Judge the report file, never the exit code.
 8. **Fix loop**: on FAIL, fix, then back to 5. **Max `max_review_rounds` (3).** Then park the item with the findings and move on.
 9. **Receipt**: `pr_release_gate.py issue --primary-agent claude --review-report <abs> --test ...`, then `verify`.
 10. **Push + draft PR**: plain `git push -u origin <branch>` from the worktree cwd. `gh pr create --draft --body-file <file>` from the repo cwd.
@@ -76,7 +75,7 @@ One Artifact page, with rows from `queue.json` and real links and SHAs only:
 
 ## Known lane facts (check, don't trust)
 
-- Cursor is lane 1 (added 17/09). Codex exits 0 on quota with no report. Gemini reports were rejected for lacking mutation evidence.
+- Cursor is not a lane (removed by founder rule, 28/11/2026, UNI-3617). Codex exits 0 on quota with no report. Gemini reports were rejected for lacking mutation evidence.
 - A FAIL with zero blocking findings is not a review. The runner falls through to the next lane.
 - A `~/.claude` branch with a huge diff cannot be receipt-cleared. Those changes stay local, and the morning report says so.
 

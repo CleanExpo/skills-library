@@ -196,7 +196,9 @@ def build_rows(probe: bool = True) -> dict[str, tuple[str, str]]:
     rows: dict[str, tuple[str, str]] = {}
     for row in lane_registry.ordered(enabled_only=False):
         lane_id = row["id"]
-        if not row["enabled"]:
+        if row.get("removed"):  # founder rule: never probed, never offered as a lane (UNI-3617)
+            rows[lane_id] = ("REMOVED", row["removed"])
+        elif not row["enabled"]:
             rows[lane_id] = ("NOT ROUTED", f"registered, no driver yet — {row['note']}")
         elif lane_id not in PROBES:
             rows[lane_id] = ("NO PROBE", "routed, but nothing here checks it is alive — "

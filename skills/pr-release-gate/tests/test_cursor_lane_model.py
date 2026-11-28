@@ -3,8 +3,9 @@
 cursor-agent without --model uses ~/.cursor/cli-config.json, which Cursor rewrites with
 the last model any session used. On 11/11/2026 it held a model that was out of usage,
 and the lane failed three times with "You're out of usage. Switch to Auto" while the
-included Auto model answered normally when named. These tests pin the model on both
-places that start cursor-agent.
+included Auto model answered normally when named. Cursor is no longer a routed lane
+(founder, 28/11/2026, UNI-3617) and cursor-review.sh is gone; this pins the model on the
+one driver left, so a revived lane cannot return to the saved default.
 """
 import subprocess
 import sys
@@ -44,13 +45,6 @@ class CursorLaneModelTests(unittest.TestCase):
         self.assertEqual(len(cursor_calls), 1, seen)
         self.assertEqual(_model_of(cursor_calls[0]), independent_review.CURSOR_MODEL)
         self.assertEqual(independent_review.CURSOR_MODEL, "auto")
-
-    def test_cursor_review_script_passes_model_auto(self):
-        text = (SCRIPTS / "cursor-review.sh").read_text()
-        lines = [l for l in text.splitlines() if "cursor-agent" in l and not l.lstrip().startswith("#")]
-        self.assertTrue(lines, "cursor-review.sh no longer starts cursor-agent")
-        for line in lines:
-            self.assertIn("--model auto", line)
 
 
 if __name__ == "__main__":

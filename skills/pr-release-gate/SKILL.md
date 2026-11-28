@@ -170,7 +170,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    The stored review report and the stored ci-mirror report are each named
    `<head>-<sha256 of the file>.json` (RA-8698). A second review or a second `issue` of the
    same head, from another session or the receipt runner, is kept beside the first and
-   cannot replace it, so it cannot void a receipt that already issued. `verify` is
+   cannot replace it, so it cannot void a receipt that already issued. A stored file is
+   never written twice: if one was edited, a later `issue` of the same report refuses
+   rather than putting it back. Each mirror run writes its report into a folder of its
+   own, so an earlier run's PASS cannot stand in for a run that wrote nothing. `verify` is
    unchanged: a stored report that is edited after issue no longer matches the sha256 in
    the signed receipt and is still refused.
 

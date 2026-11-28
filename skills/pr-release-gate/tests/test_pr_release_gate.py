@@ -1711,11 +1711,13 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 head = "deadbeef" * 5
                 first = gate.store_evidence("reviews", head, b'{"review": 1}')
                 second = gate.store_evidence("reviews", head, b'{"review": 2}')
+                kept = first.stat().st_ino
                 again = gate.store_evidence("reviews", head, b'{"review": 1}')
             finally:
                 gate.STATE_DIR = old_state
             self.assertNotEqual(first, second)
             self.assertEqual(first, again)
+            self.assertEqual(first.stat().st_ino, kept, "storing the same content replaced the file")
             self.assertEqual(first.read_bytes(), b'{"review": 1}')
             self.assertEqual(second.read_bytes(), b'{"review": 2}')
             self.assertEqual(first.stat().st_mode & 0o777, 0o600)
@@ -2025,6 +2027,8 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             for kind in ("reviews", "ci-mirror"):
                 self.assertFalse((gate.STATE_DIR / kind / f"{head}.json").exists(),
                                  f"{kind}/<head>.json was written")
+            self.assertEqual(list((gate.STATE_DIR / "ci-mirror").glob(".run-*")), [],
+                             "a mirror run's own folder was left behind")
 
     def test_edited_review_report_is_still_refused(self):
         with self._issuing() as (repo, head, args):
@@ -2050,6 +2054,66 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             with self.assertRaisesRegex(
                     ValueError, "ci-mirror report changed after the receipt was issued"):
                 gate.verify_receipt(repo, rerun_tests=False)
+
+    # --- RA-8698 discovery sweep: the two ways a later run could still stand in for evidence --
+    def test_changed_stored_evidence_is_refused_not_repaired(self):
+        """Storing the same bytes again must not put an edited stored file back the way it
+        was: a receipt whose evidence was changed would start verifying again. The store
+        refuses and leaves the file as it found it."""
+        with tempfile.TemporaryDirectory() as state_raw:
+            old_state = gate.STATE_DIR
+            gate.STATE_DIR = Path(state_raw)
+            try:
+                head = "deadbeef" * 5
+                stored = gate.store_evidence("reviews", head, b'{"verdict": "PASS"}')
+                stored.write_bytes(b'{"verdict": "FAIL"}')
+                with self.assertRaisesRegex(ValueError, "changed after it was stored"):
+                    gate.store_evidence("reviews", head, b'{"verdict": "PASS"}')
+            finally:
+                gate.STATE_DIR = old_state
+            self.assertEqual(stored.read_bytes(), b'{"verdict": "FAIL"}')
+            self.assertEqual([p.name for p in stored.parent.iterdir()], [stored.name],
+                             "a temporary file was left behind")
+
+    def test_reissue_does_not_repair_an_edited_review_report(self):
+        with self._issuing() as (repo, head, args):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.issue(args), 0)
+            receipt = json.loads(gate.receipt_path(repo).read_text())
+            stored = Path(receipt["review_report_path"])
+            edited = json.loads(stored.read_text())
+            edited["reviewer_session_id"] = "edited-after-issue"
+            stored.write_text(json.dumps(edited))
+            # The same review issued again is the same bytes, so the same stored name.
+            with self.assertRaisesRegex(ValueError, "changed after it was stored"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                gate.issue(args)
+            with self.assertRaisesRegex(
+                    ValueError, "independent review report changed after receipt issue"):
+                gate.verify_receipt(repo, rerun_tests=False)
+
+    def test_mirror_run_that_writes_no_report_cannot_reuse_an_earlier_pass(self):
+        """The mirror's report is looked for only where this run was told to write it, in a
+        folder made for this run. An earlier PASS for the same head is never read, under
+        the working name or the pre-RA-8698 name."""
+        with self._issuing() as (repo, head, args), tempfile.TemporaryDirectory() as raw:
+            store = gate.STATE_DIR / "ci-mirror"
+            store.mkdir(parents=True)
+            earlier = [f"{head}.latest.json", f"{head}.json"]
+            for name in earlier:
+                (store / name).write_text(
+                    json.dumps({"head_sha": head, "verdict": "PASS", "results": []}))
+            silent = Path(raw) / "silent_mirror.py"
+            silent.write_text("raise SystemExit(0)\n")
+            old_mirror = gate.CI_MIRROR
+            gate.CI_MIRROR = silent
+            try:
+                with self.assertRaisesRegex(ValueError, "produced NO report"):
+                    gate.run_ci_mirror(repo, head)
+            finally:
+                gate.CI_MIRROR = old_mirror
+            self.assertEqual(sorted(p.name for p in store.iterdir()), sorted(earlier),
+                             "something was stored, or the run's own folder was left behind")
 
 
 ZERO = "0" * 40

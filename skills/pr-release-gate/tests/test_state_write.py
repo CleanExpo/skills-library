@@ -90,6 +90,24 @@ class StateWriteTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"NEW-PRIVATE\n")
         self.assertEqual(elsewhere.read_bytes(), b"UNTOUCHED\n")
 
+    def test_private_write_failure_leaves_a_symlink_target_and_its_destination_untouched(self):
+        """Codex review of ee4c64ba: the writer unlinked a symlink at the target before writing, so a
+        write that then failed left neither link nor file. Nothing at the target may change until
+        the new bytes are on disk."""
+        elsewhere = self.d / "elsewhere.txt"
+        elsewhere.write_bytes(b"UNTOUCHED\n")
+        folder = self.d / "cfg"
+        folder.mkdir()
+        target = folder / "phill.key"
+        target.symlink_to(elsewhere)
+        with mock.patch.object(os, "fsync", enospc):
+            with self.assertRaises(OSError):
+                state_write.write_private(target, b"NEW-PRIVATE\n")
+        self.assertTrue(target.is_symlink(), "the old link must survive a failed write")
+        self.assertEqual(os.readlink(target), str(elsewhere))
+        self.assertEqual(elsewhere.read_bytes(), b"UNTOUCHED\n")
+        self.assertEqual(list(folder.glob(".*.tmp")), [])
+
     def test_private_write_failure_keeps_the_old_bytes_and_exits_nonzero(self):
         folder = self.d / "cfg"
         folder.mkdir()

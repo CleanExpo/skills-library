@@ -73,14 +73,14 @@ def write_private(path, data: bytes) -> None:
     """Write `data` to `path` so that only this account can read it, whatever the umask and
     whatever mode an older copy had: the folder is created or forced to 0700, the bytes go to a
     0600 temp file in that folder and are renamed over the target (os.replace swaps a symlink at
-    `path` for the regular file; the link's destination is never written). On any OSError the
-    old file is exactly as it was."""
+    `path` for the regular file as its LAST step; the link's destination is never written, and
+    nothing at `path` is touched before the new bytes are safely on disk). On any OSError the
+    old file or link is exactly as it was (Codex review of ee4c64ba, 28/11/2026: an early
+    unlink of the link lost it when the write then failed)."""
     path = os.fspath(path)
     folder = os.path.dirname(path) or "."
     os.makedirs(folder, mode=0o700, exist_ok=True)
     os.chmod(folder, 0o700)  # makedirs' mode is umasked and applies only to folders it created
-    if os.path.islink(path):
-        os.unlink(path)  # the writer owns the name, not whatever the link pointed at
     write_atomic(path, data, mode=0o600)
 
 

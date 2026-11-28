@@ -43,18 +43,22 @@ def check(hostname: str | None = None) -> tuple[int, str]:
 
 class _Planted:
     """A Mini whose two drive paths are folders under a temp dir, with the operating
-    system's answer about the SSD's identity supplied by the control."""
+    system's answer about which volume is mounted at each supplied by the control."""
 
-    def __init__(self, ssd_uuid: str | None, unit_mounted: bool = False):
-        self.ssd_uuid, self.unit_mounted = ssd_uuid, unit_mounted
+    def __init__(self, ssd_uuid: str | None = None, unit_uuid: str | None = None,
+                 unit_folder: bool = False):
+        self.ssd_uuid, self.unit_uuid = ssd_uuid, unit_uuid
+        # A mounted unit has a folder; `unit_folder` leaves one behind with nothing mounted.
+        self.unit_folder = unit_folder or unit_uuid is not None
 
     def __enter__(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="runner-scratch-selftest-"))
         self.saved = (mirror.FAST_VOLUME, mirror.STORAGE_UNIT, mirror.volume_uuid)
         mirror.FAST_VOLUME = self.tmp / "Mini Mini 2T Storage"
         mirror.STORAGE_UNIT = self.tmp / "Storage Unit"
-        mirror.volume_uuid = lambda volume: self.ssd_uuid if volume == mirror.FAST_VOLUME else None
-        if self.unit_mounted:
+        mirror.volume_uuid = {mirror.FAST_VOLUME: self.ssd_uuid,
+                              mirror.STORAGE_UNIT: self.unit_uuid}.get
+        if self.unit_folder:
             (mirror.STORAGE_UNIT / ".migration").mkdir(parents=True)
             (mirror.STORAGE_UNIT / ".migration" / "VOLUME-UUID").write_text(mirror.MINI_VOLUME_UUID)
         mirror._answers.clear()
@@ -74,7 +78,7 @@ def self_test() -> int:
         failed += not ok
         print(f"  {'held  ' if ok else 'BROKEN'}  {name}" + (f"\n          {detail}" if not ok else ""))
 
-    with _Planted(ssd_uuid=None) as p:
+    with _Planted() as p:
         code, line = check(MINI)
         control("a Mini with neither approved drive mounted fails",
                 code == 1 and line.startswith("::error::runner drive missing"), line)
@@ -87,10 +91,13 @@ def self_test() -> int:
     with _Planted(ssd_uuid=mirror.FAST_VOLUME_UUID):
         code, line = check(MINI)
         control("a Mini with only the approved SSD mounted passes", code == 0, line)
-    with _Planted(ssd_uuid=None, unit_mounted=True):
+    with _Planted(unit_uuid=mirror.MINI_VOLUME_UUID):
         code, line = check(MINI)
         control("a Mini with only the Storage Unit mounted passes", code == 0, line)
-    with _Planted(ssd_uuid=None):
+    with _Planted(unit_folder=True):
+        code, line = check(MINI)
+        control("a folder with the unit's name and marker, nothing mounted, fails", code == 1, line)
+    with _Planted():
         code, line = check("github-hosted-runner")
         control("a machine that is not the Mini passes with no drive at all", code == 0, line)
 

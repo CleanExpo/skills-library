@@ -8,7 +8,9 @@ starts the mirror failed, about thirteen minutes into the required `checks` job,
 pull request, for a reason no pull request caused.
 
 The rule these tests pin (skills/mac-mini-external-storage/SKILL.md):
-  - an approved drive is known by its volume UUID, never by its name alone;
+  - an approved drive is known by its volume UUID, never by its name, a mount point or a
+    marker file, and both drives are judged the same way;
+  - that answer is good for a few seconds only, so an unmount is noticed;
   - while either approved drive is mounted the mirror keeps working;
   - with neither mounted it refuses, and the refusal names both drives.
 
@@ -31,9 +33,15 @@ sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
 
 SSD_UUID = "76BBC342-8EFB-4758-A917-2884994A95AB"  # the skill's table, hot tier
+UNIT_UUID = "26197317-E479-4856-A823-11F9999EC1CD"  # the skill's table, cold tier
+OTHER_UUID = "00000000-0000-0000-0000-000000000000"
 MINI = "Phills-Mac-mini"
 REAL_RUN = subprocess.run
 REAL_MKDTEMP = tempfile.mkdtemp
+
+
+def is_identity_query(cmd) -> bool:
+    return Path(str(cmd[0])).name == "diskutil" and list(cmd[1:3]) == ["info", "-plist"]
 
 
 class FakeDiskutil:
@@ -43,13 +51,15 @@ class FakeDiskutil:
     def __init__(self):
         self.mounted: dict[str, str] = {}
         self.asked: list[str] = []
+        self.programs: list[str] = []
         self.error: BaseException | None = None
 
     def __call__(self, cmd, *args, **kwargs):
-        if list(cmd[:3]) != ["diskutil", "info", "-plist"]:
+        if not is_identity_query(cmd):
             return REAL_RUN(cmd, *args, **kwargs)
         path = cmd[3]
         self.asked.append(path)
+        self.programs.append(cmd[0])
         if self.error is not None:
             raise self.error
         if path not in self.mounted:
@@ -69,9 +79,11 @@ class MiniCase(unittest.TestCase):
         self.unit = self.tmp / "Storage Unit"  # never created: the 28/11 state
         self.diskutil = FakeDiskutil()
         self.closed: tuple[str, ...] = ()
+        # The kernel's answer for the same mounted volumes. The mirror no longer asks it;
+        # it stays so the faults reproduce against the commit that did (41277240).
         self.mount_points: set[str] = set()
-        mirror._answers.clear()
-        getattr(mirror, "_uuids", {}).clear()  # the cache the fix adds; absent before it
+        self.clock = 1000.0
+        self._forget()
         for target, name, value in (
                 (mirror, "FAST_VOLUME", self.ssd),
                 (mirror, "STORAGE_UNIT", self.unit),
@@ -81,7 +93,17 @@ class MiniCase(unittest.TestCase):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
-        self.addCleanup(mirror._answers.clear)
+        clock = mock.patch.object(mirror, "_now", lambda: self.clock, create=True)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.addCleanup(self._forget)
+
+    def _forget(self):
+        mirror._answers.clear()
+        getattr(mirror, "_uuids", {}).clear()  # absent on the base commit
+
+    def wait_out_the_answer(self):
+        self.clock += 60
 
     def _mkdtemp(self, *args, **kwargs):
         if self.closed and str(kwargs.get("dir", "")).startswith(self.closed):
@@ -92,6 +114,20 @@ class MiniCase(unittest.TestCase):
         self.ssd.mkdir()
         self.mount_points.add(str(self.ssd))
         self.diskutil.mounted[str(self.ssd)] = uuid
+
+    def unmount_ssd(self) -> None:
+        # The folder stays, as a leftover at the mount path would.
+        self.mount_points.discard(str(self.ssd))
+        del self.diskutil.mounted[str(self.ssd)]
+
+    def mount_unit(self, uuid: str = UNIT_UUID) -> None:
+        # What macOS reports, and nothing else: no marker file.
+        self.unit.mkdir(exist_ok=True)
+        self.diskutil.mounted[str(self.unit)] = uuid
+
+    def leave_unit_marker(self) -> None:
+        (self.unit / ".migration").mkdir(parents=True, exist_ok=True)
+        (self.unit / ".migration" / "VOLUME-UUID").write_text(UNIT_UUID)
 
     def root(self):
         return mirror.scratch_root({}, hostname=MINI)
@@ -108,7 +144,7 @@ class UnitAbsentSsdMountedTests(MiniCase):
         self.mount_ssd()
         self.closed = (str(self.ssd),)
         self.assertIsNone(self.root())
-        self.assertEqual(self.diskutil.asked, [str(self.ssd)])
+        self.assertEqual(self.diskutil.asked, [str(self.ssd), str(self.unit)])
 
     def test_a_job_can_still_make_its_scratch_dir(self):
         self.mount_ssd()
@@ -155,7 +191,7 @@ class NeitherDriveTests(MiniCase):
     def test_another_volume_with_the_ssd_name_is_not_approved(self):
         # Identity is the volume UUID. A different disk given the same name does not
         # make the Mini "have its drive".
-        self.mount_ssd(uuid="00000000-0000-0000-0000-000000000000")
+        self.mount_ssd(uuid=OTHER_UUID)
         self.closed = (str(self.ssd),)
         self.assert_refuses()
 
@@ -175,7 +211,7 @@ class NeitherDriveTests(MiniCase):
         self.closed = (str(self.ssd),)
 
         def contains(cmd, *args, **kwargs):
-            if list(cmd[:3]) != ["diskutil", "info", "-plist"]:
+            if not is_identity_query(cmd):
                 return REAL_RUN(cmd, *args, **kwargs)
             return subprocess.CompletedProcess(cmd, 0, plistlib.dumps(
                 {"MountPoint": "/", "VolumeUUID": SSD_UUID}), b"")
@@ -184,23 +220,77 @@ class NeitherDriveTests(MiniCase):
             self.assert_refuses()
 
 
-class UnchangedRuleTests(MiniCase):
-    def test_the_storage_unit_is_still_used_when_only_it_is_mounted(self):
-        (self.unit / ".migration").mkdir(parents=True)
-        (self.unit / ".migration" / "VOLUME-UUID").write_text(mirror.MINI_VOLUME_UUID)
+class DriveIdentityTests(MiniCase):
+    """Codex discovery on 41277240: each branch had its own idea of "this drive is here"."""
+
+    def test_a_writable_volume_with_the_ssd_name_but_another_uuid_is_refused(self):
+        self.mount_ssd(uuid=OTHER_UUID)
+        with self.assertRaisesRegex(RuntimeError, "neither approved external drive"):
+            self.root()
+
+    def test_that_wrong_volume_gives_way_to_the_mounted_unit(self):
+        self.mount_ssd(uuid=OTHER_UUID)
+        self.mount_unit()
         self.assertEqual(self.root(), str(self.unit / "ccw-agent" / "tmp"))
-        self.assertEqual(self.diskutil.asked, [])
+
+    def test_a_folder_with_the_unit_name_and_marker_is_not_the_unit(self):
+        self.leave_unit_marker()
+        with self.assertRaisesRegex(RuntimeError, "neither approved external drive"):
+            self.root()
+
+    def test_another_volume_with_the_unit_name_and_marker_is_not_the_unit(self):
+        self.mount_unit(uuid=OTHER_UUID)
+        self.leave_unit_marker()
+        with self.assertRaisesRegex(RuntimeError, "neither approved external drive"):
+            self.root()
+
+    def test_an_unmounted_ssd_is_refused_once_the_answer_expires(self):
+        self.mount_ssd()
+        self.closed = (str(self.ssd),)
+        self.assertIsNone(self.root())
+        self.unmount_ssd()
+        self.wait_out_the_answer()
+        with self.assertRaisesRegex(RuntimeError, "neither approved external drive"):
+            self.root()
+
+    def test_an_identity_answer_is_reused_only_briefly(self):
+        self.mount_ssd()
+        self.closed = (str(self.ssd),)
+        both = [str(self.ssd), str(self.unit)]
+        self.assertIsNone(self.root())
+        self.assertIsNone(self.root())
+        self.assertEqual(self.diskutil.asked, both)
+        self.wait_out_the_answer()
+        self.assertIsNone(self.root())
+        self.assertEqual(self.diskutil.asked, both * 2)
+
+    def test_the_question_does_not_depend_on_the_callers_path(self):
+        # A launchd service's PATH need not include /usr/sbin; a miss would read as
+        # "neither drive is mounted".
+        self.mount_unit()
+        self.root()
+        self.assertEqual(set(self.diskutil.programs), {"/usr/sbin/diskutil"})
+
+
+class StorageUnitTests(MiniCase):
+    def test_the_storage_unit_is_used_when_only_it_is_mounted(self):
+        self.mount_unit()
+        self.assertEqual(self.root(), str(self.unit / "ccw-agent" / "tmp"))
+        self.assertEqual(self.diskutil.asked, [str(self.ssd), str(self.unit)])
+
+    def test_a_unit_closed_to_this_account_is_not_a_refusal(self):
+        self.mount_unit()
+        self.closed = (str(self.unit),)
+        self.assertIsNone(self.root())
+
+    def test_a_stalled_unit_that_macos_still_reports_is_not_a_refusal(self):
+        self.mount_unit()
+        mirror._answers[str(self.unit)] = False
+        self.assertIsNone(self.root())
 
     def test_another_machine_is_never_asked_about_the_minis_drives(self):
         self.assertIsNone(mirror.scratch_root({}, hostname="Phills-MacBook-Pro"))
         self.assertEqual(self.diskutil.asked, [])
-
-    def test_the_drive_is_identified_once_per_process(self):
-        self.mount_ssd()
-        self.closed = (str(self.ssd),)
-        self.assertIsNone(self.root())
-        self.assertIsNone(self.root())
-        self.assertEqual(self.diskutil.asked, [str(self.ssd)])
 
 
 if __name__ == "__main__":

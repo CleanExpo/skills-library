@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -64,11 +65,42 @@ def declared(root: Path) -> dict[str, str]:
     return declarations(root)[0]
 
 
+def ignored_skill_dirs(root: Path) -> set[str]:
+    """Folder names under skills/ that git ignores in this checkout (a third-party pack such as
+    skills/arkcli-*, a machine-local symlink). They ship in no clone, so they are not this
+    repository's skills and need no home. Outside a git checkout, or if git fails, nothing is
+    ignored: every folder on disk then counts, which is what the self-test's plain temp roots
+    rely on. 28/11/2026: 25 arkcli folders and one symlink on a MacBook failed this check
+    there while every clone passed."""
+    try:
+        r = subprocess.run(["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--",
+                            "skills"], cwd=root, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if r.returncode != 0:
+        return set()
+    out = set()
+    for line in r.stdout.split("\n"):
+        parts = line.split("/")
+        # The skill itself must be ignored: its SKILL.md, or the folder entry (a symlink). An
+        # ignored backup or cache INSIDE a tracked skill does not make that skill ignored.
+        if parts[0] == "skills" and len(parts) >= 2 and parts[1] and (
+                len(parts) == 2 or (len(parts) == 3 and parts[2] == "SKILL.md")):
+            out.add(parts[1])
+    return out
+
+
+def skill_folders(root: Path) -> set[str]:
+    """Folders with a SKILL.md that git does not ignore (one rule for every reader here)."""
+    ignored = ignored_skill_dirs(root)
+    return {d.name for d in (root / "skills").iterdir() if (d / "SKILL.md").is_file() and d.name not in ignored}
+
+
 def expected(root: Path) -> dict[str, str]:
     homes = declared(root)
-    for d in (root / "skills").iterdir():
-        if d.name not in homes and (d / "SKILL.md").is_file():
-            homes[d.name] = "library"
+    for name in skill_folders(root):
+        if name not in homes:
+            homes[name] = "library"
     return dict(sorted(homes.items()))
 
 
@@ -114,7 +146,7 @@ def identities(root: Path) -> tuple[dict[str, str], list[str]]:
     aliases: dict[str, str] = {}
     owner: dict[str, str] = {}
     errors: list[str] = []
-    folders = {d.name for d in (root / "skills").iterdir() if (d / "SKILL.md").is_file()}
+    folders = skill_folders(root)
     # Every name with a home is taken, including a machine-local symlink whose SKILL.md does
     # not resolve on this runner (review round 5): it still loads by that name on its machine.
     taken = set(expected(root))
@@ -222,8 +254,27 @@ def self_test() -> int:
         (root / "skills" / "new" / "SKILL.md").unlink()
         expect("a deleted skill left in HOMES.json fails", any("does not exist" in e for e in check(root)))
 
-        # Pi-Dev-Ops keys skills by frontmatter name, so a shared name is two homes too.
+        # A folder git ignores ships in no clone, so it is not a skill of this repository.
         (root / "skills" / "new").rmdir()
+        with tempfile.TemporaryDirectory() as g:
+            groot = Path(g)
+            (groot / "scripts").mkdir()
+            (groot / "scripts" / "vendored-skills.txt").write_text("")
+            (groot / "skills" / "mine").mkdir(parents=True)
+            (groot / "skills" / "mine" / "SKILL.md").write_text("---\nname: mine\n---\n")
+            write(groot)
+            subprocess.run(["git", "init", "-q", str(groot)], check=True, capture_output=True)
+            (groot / ".gitignore").write_text("skills/pack-*/\n")
+            (groot / "skills" / "pack-one").mkdir()
+            (groot / "skills" / "pack-one" / "SKILL.md").write_text("---\nname: pack-one\n---\n")
+            expect("a git-ignored skill folder needs no home", check(groot) == [])
+            (groot / "skills" / "fresh").mkdir()
+            (groot / "skills" / "fresh" / "SKILL.md").write_text("---\nname: fresh\n---\n")
+            expect("an untracked, not ignored skill still needs a home",
+                   any("fresh: skill has no home" in e for e in check(groot)))
+            expect("the ignored folder stays out of the complaint", not any("pack-one" in e for e in check(groot)))
+
+        # Pi-Dev-Ops keys skills by frontmatter name, so a shared name is two homes too.
         mine = root / "skills" / "mine" / "SKILL.md"
         mine.write_text("---\nname: up\n---\n")
         write(root)

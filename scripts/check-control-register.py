@@ -31,6 +31,7 @@ import hashlib
 import json
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -41,13 +42,27 @@ FIELDS = ("id", "path", "event", "refuses", "registered_on_pc", "owner", "incide
 SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ps1", ".psm1"}
 
 
+def _ignored_by_git(root: Path) -> set[str]:
+    """Paths under hooks/ that git ignores in this checkout (a retired hook kept on one disk,
+    an editor backup). They ship in no clone, so they are nobody's control. Outside a git
+    checkout, or if git fails, nothing is ignored: the walk then sees every file."""
+    try:
+        p = subprocess.run(["git", "ls-files", "--others", "--ignored", "--exclude-standard",
+                            "--", "hooks"], cwd=root, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    return set(p.stdout.split("\n")) - {""} if p.returncode == 0 else set()
+
+
 def hook_files(root: Path) -> list[str]:
-    out = []
+    out, ignored = [], _ignored_by_git(root)
     for p in (root / "hooks").rglob("*"):
         rel = p.relative_to(root).as_posix()
         if not p.is_file() or p.suffix not in SUFFIXES or "__pycache__" in rel:
             continue
         if p.name.startswith("test_") or "/install/" in rel or "/tests/" in rel:
+            continue
+        if rel in ignored:
             continue
         out.append(rel)
     return sorted(out)

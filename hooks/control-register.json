@@ -569,6 +569,71 @@
       "block_log": "not applicable",
       "status": "measure cost",
       "measured": "-"
+    },
+    {
+      "id": "nexus_storage_guard",
+      "path": "hooks/PreToolUse/nexus_storage_guard_v1.py",
+      "in_repo": true,
+      "event": "PreToolUse: Bash; WorktreeCreate",
+      "refuses": "tool-call",
+      "registered_on_pc": "no (MacBook only: the rule is about this machine's external SSD)",
+      "owner": "hooks/PreToolUse/nexus_storage_guard_v1.py (no skill yet)",
+      "incident": "Oct 2026: new checkouts filled the MacBook's internal drive; they belong on the external SSD.",
+      "platform_replacement": "none: Claude Code has no setting that puts worktrees on a chosen volume; WorktreeCreate is the hook contract for it.",
+      "block_log": "shared (run_logged since 28/11/2026; before that, holds were stderr only)",
+      "status": "committed 28/11/2026 (UNI-3609) after living only on this MacBook; a checkout command whose target is not under the SSD root is held (exit 2), and WorktreeCreate builds the worktree there itself. Known bypasses (quoted -C, --separate-git-dir) are UNI-3610 P2s."
+    },
+    {
+      "id": "compact_checkpoint_pointer",
+      "path": "hooks/SessionStart/compact_checkpoint_pointer.py",
+      "in_repo": true,
+      "event": "SessionStart (matcher compact)",
+      "refuses": "none (prints one line, exits 0)",
+      "registered_on_pc": "no",
+      "owner": "hooks/PreCompact/checkpoint.py (same pair)",
+      "incident": "Oct 2026: after compaction the resumed session had no pointer to the checkpoint PreCompact had written.",
+      "platform_replacement": "none: Claude Code's compaction summary carries no file pointer.",
+      "block_log": "not a refusal",
+      "status": "committed 28/11/2026 (UNI-3609); names the checkpoint file, or says none exists so a failed write never reads as a clean one."
+    },
+    {
+      "id": "sda_visual_router",
+      "path": "hooks/sda_visual_router.py",
+      "in_repo": true,
+      "event": "UserPromptSubmit",
+      "refuses": "none (context only)",
+      "registered_on_pc": "no",
+      "owner": "skills/sda-video",
+      "incident": "Oct 2026: design and visual prompts went to generic answers instead of the SDA visual QA route.",
+      "platform_replacement": "none: a routing note is the lightest form; no network, files or credits.",
+      "block_log": "not a refusal",
+      "status": "committed 28/11/2026 (UNI-3609); adds context for design/visual/media prompts only."
+    },
+    {
+      "id": "lockout_handoff",
+      "path": "hooks/PostToolUseFailure/10_lockout_handoff.py",
+      "in_repo": true,
+      "event": "PostToolUseFailure",
+      "refuses": "none (fail-open, exits 0)",
+      "registered_on_pc": "no",
+      "owner": "hooks/SessionStart/20_context_handoff_resume.py (reads the files it writes)",
+      "incident": "15/10/2026: auto mode refused every action for the rest of a session and it could not write its own handoff; the founder copied notes between chats by hand.",
+      "platform_replacement": "none: the classifier lockout has no platform export.",
+      "block_log": "not a refusal",
+      "status": "committed 28/11/2026 (UNI-3609); writes one ~/.claude/handoffs/<session>.md per locked session, rewritten not appended."
+    },
+    {
+      "id": "precompact_checkpoint",
+      "path": "hooks/PreCompact/checkpoint.py",
+      "in_repo": true,
+      "event": "PreCompact",
+      "refuses": "none (never blocks compaction, never prints)",
+      "registered_on_pc": "no",
+      "owner": "hooks/SessionStart/compact_checkpoint_pointer.py (same pair)",
+      "incident": "Oct 2026: compaction replaced the conversation with a lossy summary and nothing durable survived it.",
+      "platform_replacement": "none: Claude Code's compaction writes no checkpoint of its own.",
+      "block_log": "not a refusal",
+      "status": "committed 28/11/2026 (UNI-3609); writes ~/.local/state/session-checkpoints/<session>/<ts>.md with a 5 s deadline and a secret filter that drops credential-shaped lines."
     }
   ],
   "not_hooks": {

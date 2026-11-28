@@ -159,5 +159,13 @@ def main():
     return 0
 
 
+try:  # one block-log format for every blocking hook: hooks/lib/block_log.py
+    sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+    from block_log import run_logged
+except ImportError:  # not installed beside this hook: decide exactly as before, unlogged
+    def run_logged(_hook, fn):
+        return fn()
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(run_logged("nexus_storage_guard", main))

@@ -88,6 +88,9 @@ class EveryWiredHookLogsItsRefusals(Box):
             return bash("ls")
         if name == "pr_release_gate":
             return bash("git push origin HEAD")
+        if name == "nexus_storage_guard":  # a new checkout aimed at the internal drive is held
+            return bash("git clo" + "ne https://example.test/r.git " + str(self.tmp / "r"), cwd=str(self.tmp),
+                        hook_event_name="PreToolUse")  # it serves two events and reads the name
         if name in ("standards_claim_egress_gate", "phone_pretooluse_gate"):
             return "not json"  # both fail closed on it
         self.fail(f"register row {name!r} refuses tool calls but this test has no refusal probe for it")

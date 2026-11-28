@@ -52,6 +52,22 @@ class RegisterCheck(unittest.TestCase):
         self.save()
         self.assertTrue(any("in_repo is false" in x for x in ccr.check(self.root)))
 
+    def test_a_git_ignored_hook_file_needs_no_row_but_an_untracked_one_does(self):
+        """28/11/2026: hooks/Stop/06_keep_working.py, retired and gitignored on one MacBook, failed
+        the check there while every clone passed. A file git ignores ships nowhere, so it is
+        nobody's control; a plain untracked file is still a new hook and still needs a row."""
+        import subprocess
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.root)]
+        subprocess.run(git[:-2] + ["init", "-q", str(self.root)], check=True, capture_output=True)
+        (self.root / ".gitignore").write_text("hooks/Stop/06_keep_working.py\n", encoding="utf-8")
+        (self.root / "hooks/Stop").mkdir(parents=True, exist_ok=True)
+        (self.root / "hooks/Stop/06_keep_working.py").write_text("exit(2)\n", encoding="utf-8")
+        self.assertEqual(ccr.check(self.root), [])
+        (self.root / "hooks/Stop/07_new_gate.py").write_text("exit(2)\n", encoding="utf-8")
+        found = ccr.check(self.root)
+        self.assertTrue(any("07_new_gate.py" in x for x in found), found)
+        self.assertFalse(any("06_keep_working.py" in x for x in found), found)
+
     def test_a_powershell_hook_needs_a_row(self):
         (self.root / "hooks/PreToolUse/new_gate.ps1").write_text("exit 2\n", encoding="utf-8")
         self.assertTrue(any("new_gate.ps1" in x for x in ccr.check(self.root)))

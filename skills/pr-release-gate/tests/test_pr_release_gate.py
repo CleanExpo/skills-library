@@ -425,7 +425,7 @@ REPO = "/tmp/some-repo"
 class HeadGithubProblemsTests(unittest.TestCase):
     """A PR opens only after GitHub itself ran the exact head green (25/09/2026)."""
 
-    def fake(self, runs, jobs=None):
+    def fake(self, runs, jobs=None, workflows=None):
         jobs = jobs or {}
         for run in runs:  # a run is a GitHub Actions run unless the test says otherwise
             run.setdefault("app", {"slug": "github-actions"})
@@ -433,8 +433,19 @@ class HeadGithubProblemsTests(unittest.TestCase):
         def api(path, cwd):
             if "/check-runs" in path:
                 return {"check_runs": runs}
+            if "/actions/runs?" in path:
+                return {"total_count": len(workflows or []), "workflow_runs": workflows or []}
             return jobs[int(path.rsplit("/", 1)[1])]
         return api
+
+    @staticmethod
+    def suite(run_id, suite_id, name, conclusion, status="completed"):
+        return {"id": run_id, "name": name, "status": status, "conclusion": conclusion,
+                "check_suite": {"id": suite_id}}
+
+    @staticmethod
+    def workflow(suite_id, created_at, workflow_id=77):
+        return {"check_suite_id": suite_id, "workflow_id": workflow_id, "created_at": created_at}
 
     def test_no_runs_for_the_head_refuses(self):
         self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
@@ -513,6 +524,51 @@ class HeadGithubProblemsTests(unittest.TestCase):
         runs = [{"id": 1, "name": "checks", "status": "completed", "conclusion": "success"},
                 {"id": 2, "name": "estate-sync-windows", "status": "completed", "conclusion": "skipped"}]
         self.assertEqual(gate.head_github_problems("a" * 40, ".", self.fake(runs)), [])
+
+    def test_a_cancelled_run_rerun_green_is_superseded(self):
+        # 28/11/2026, Pi-Dev-Ops #1039: a duplicate dispatch was cancelled, then the same check
+        # ran again green on the same head. GitHub shows the head green; the gate refused on
+        # the cancelled one. A cancelled run with a LATER run of the same name is history.
+        # The rule is pr_merge_ready.superseded: same check, same workflow, later trigger, green.
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(11, 101, "checks", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(101, "2026-11-28T05:01:00Z")]
+        self.assertEqual(gate.head_github_problems("a" * 40, ".", self.fake(runs, workflows=wf)), [])
+
+    def test_a_cancelled_run_with_no_later_run_still_refuses(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(12, 102, "other", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(102, "2026-11-28T05:01:00Z")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertEqual(problems, ["checks: CANCELLED"])
+
+    def test_a_cancelled_run_whose_rerun_is_pending_still_refuses(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"),
+                self.suite(11, 101, "checks", None, status="in_progress")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(101, "2026-11-28T05:01:00Z")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertIn("checks: still in_progress", problems)
+
+    def test_an_earlier_triggered_green_never_supersedes_a_later_cancelled_run(self):
+        runs = [self.suite(11, 101, "checks", "cancelled"), self.suite(10, 100, "checks", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(101, "2026-11-28T05:01:00Z")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {11: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertEqual(problems, ["checks: CANCELLED"])
+
+    def test_a_green_from_another_workflow_never_supersedes(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(11, 101, "checks", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"),
+              self.workflow(101, "2026-11-28T05:01:00Z", workflow_id=88)]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertEqual(problems, ["checks: CANCELLED"])
+
+    def test_an_unreadable_workflow_list_supersedes_nothing(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(11, 101, "checks", "success")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=None))
+        self.assertEqual(problems, ["checks: CANCELLED"])
 
     def test_another_apps_green_is_not_proof_github_ran_the_head(self):
         runs = [{"id": 3, "name": "Cursor Bugbot", "status": "completed", "conclusion": "success",

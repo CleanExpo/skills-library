@@ -17,11 +17,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
 import venv
 from pathlib import Path
+from unittest import mock
 
 LIB = Path(__file__).resolve().parent
 REPO = LIB.parents[1]
@@ -97,7 +99,31 @@ def broken_commands(command: str) -> dict[str, str]:
         "our own command, split over two lines": command[:-len(tail)].rstrip() + "\n" + tail,
         "split by a carriage return": f'"{python}" \r{tail}',
         "substitution in the interpreter": f'"$(echo {python})" {tail}',
+        "path that goes through another folder": f'"{python}" ' + through_another_folder(tail),
     }
+
+
+def through_another_folder(tail: str) -> str:
+    """The script path with "sub/.." in it. If sub is a link, that is a different file."""
+    cut = max(tail[:tail.rindex('"')].rfind("/"), tail[:tail.rindex('"')].rfind("\\"))
+    return f"{tail[:cut]}{tail[cut]}sub{tail[cut]}..{tail[cut:]}"
+
+
+def programs_that_are_not_python(folder: Path) -> dict[str, str]:
+    """Programs that start, and do not run a script the way Python does."""
+    posix = {"answers 73": "exit 73", "answers 0": "exit 0", "prints what it was given": 'echo "$@"',
+             "prints the question back": 'echo "$2"',
+             "runs code but not scripts":
+                 f'if [ "$1" = -c ]; then exec "{sys.executable}" "$@"; fi; exit 0'}
+    windows = {"answers 73": "@exit /b 73", "answers 0": "@exit /b 0",
+               "prints what it was given": "@echo %*", "prints the question back": "@echo %2"}
+    out = {}
+    for number, (label, body) in enumerate((windows if os.name == "nt" else posix).items()):
+        path = folder / f"not-python-{number}{'.cmd' if os.name == 'nt' else ''}"
+        path.write_text(body + "\n" if os.name == "nt" else f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+        out[label] = str(path)
+    return out
 
 
 class Installer:
@@ -293,6 +319,77 @@ class OneSoundEntryPerMatcher(EveryInstaller):
                 inst.run()
                 self.assertEqual(inst.settings.read_text(encoding="utf-8"), compact)
                 self.assertEqual(list(inst.settings.parent.glob("settings.json.bak*")), backups)
+
+
+    def test_a_program_that_is_not_python_never_takes_the_gates_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, program in programs_that_are_not_python(Path(tmp).resolve()).items():
+                for inst in self.installers():
+                    with self.subTest(inst.label, program=label):
+                        hook = {"type": "command", "command": f'"{program}" {tail_of(inst.command)}',
+                                "timeout": 3600, "onFailure": "block"}
+                        got = inst.install(inst.start(hook))
+                        self.assertEqual(inst.exact_matchers(got), sorted(inst.matchers))
+
+    def test_a_write_touches_no_other_file(self):
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                inst.settings.write_text("{}", encoding="utf-8")
+                neighbour = inst.settings.with_name("settings.json.tmp")
+                neighbour.write_text("someone else's", encoding="utf-8")
+                inst.run()
+                self.assertEqual(neighbour.read_text(encoding="utf-8"), "someone else's")
+                self.assertFalse(inst.settings.is_symlink())
+
+    @unittest.skipIf(os.name == "nt", "Windows has no group and other permission bits")
+    def test_settings_are_never_readable_by_others_while_they_are_written(self):
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                inst.settings.write_text("{}", encoding="utf-8")
+                inst.settings.chmod(0o600)
+                seen = []
+
+                def watch(real):
+                    def call(*args, **kwargs):
+                        seen.extend(p.name for p in inst.settings.parent.glob("settings.json*")
+                                    if p.stat().st_mode & 0o077)
+                        return real(*args, **kwargs)
+                    return call
+
+                # Every step that could set the permissions late, or publish the file.
+                with mock.patch("shutil.copymode", watch(shutil.copymode)), \
+                        mock.patch("os.chmod", watch(os.chmod)), \
+                        mock.patch("os.replace", watch(os.replace)):
+                    old = os.umask(0o022)
+                    try:
+                        inst.run()
+                    finally:
+                        os.umask(old)
+                self.assertEqual(seen, [])
+                for path in inst.settings.parent.glob("settings.json*"):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600, path.name)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no group and other permission bits")
+    def test_the_file_keeps_its_own_permissions(self):
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                inst.settings.write_text("{}", encoding="utf-8")
+                inst.settings.chmod(0o640)
+                inst.run()
+                for path in inst.settings.parent.glob("settings.json*"):
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o640, path.name)
+
+    def test_a_failed_write_leaves_the_file_as_it_was(self):
+        for inst in self.installers():
+            with self.subTest(inst.label):
+                inst.settings.write_text("{}", encoding="utf-8")
+                with mock.patch("os.replace", side_effect=OSError("full")), \
+                        self.assertRaises(OSError):
+                    inst.run()
+                self.assertEqual(inst.settings.read_text(encoding="utf-8"), "{}")
+                left = [p.name for p in inst.settings.parent.glob("settings.json*")
+                        if ".bak." not in p.name]
+                self.assertEqual(left, ["settings.json"])
 
 
 class EveryHookInstallerUsesTheSharedRule(unittest.TestCase):

@@ -17,18 +17,25 @@ the entry we write:
   - the item's keys are exactly "matcher" and "hooks", under the exact matcher;
   - the entry is type "command", and any other key is in EXTRA with a value that does not weaken it;
   - the command is `<interpreter> <our script> <our arguments>` and nothing else;
-  - that interpreter runs Python when asked to. Asking is the proof; a name or a path is not.
+  - the script path is ours, spelled as we spell it. "sub/../" in a path can be another file when
+    sub is a link, so nothing in a path is worked out (Windows: either slash, either case);
+  - that interpreter ran a script of ours, the way the hook runs, and gave the computed answer.
+    A name, a path or an exit code is not proof.
 Only a sound entry is ever removed, and only while a sound one stays that is at least as strong.
 Anything else is left as it is, and reported when it names our script, because it may be a second
 run of the gate that we cannot place.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 from functools import lru_cache
 from pathlib import Path, PurePath
@@ -43,9 +50,6 @@ EXTRA = {
     "onFailure": lambda v: v == "block",
     "statusMessage": lambda v: isinstance(v, str),
 }
-# An interpreter has to answer with this. 3.9 is the oldest Python on the estate's Macs.
-PROBE = "import sys; sys.exit(73 if sys.version_info >= (3, 9) else 1)"
-PROBE_ANSWER = 73
 
 
 class Change(NamedTuple):
@@ -83,18 +87,24 @@ def _split(argv: list[str]) -> tuple[list[str], list[str]]:
 
 
 def _same_script(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+    return os.path.normcase(a) == os.path.normcase(b)
 
 
 @lru_cache(maxsize=None)     # one question per interpreter per run
 def _runs_python(interpreter: tuple[str, ...]) -> bool:
     if not os.path.isabs(interpreter[0]):
         return False
+    question = secrets.token_hex(16)
     try:
-        return subprocess.run([*interpreter, "-c", PROBE], stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=60).returncode == PROBE_ANSWER
+        run = subprocess.run([*interpreter, os.path.abspath(__file__), question], timeout=60,
+                             stdin=subprocess.DEVNULL, capture_output=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
+    return run.returncode == 0 and run.stdout.split() == [_answer(question).encode()]
+
+
+def _answer(question: str) -> str:
+    return hashlib.sha256(question.encode()).hexdigest()
 
 
 def _runs_our_script(command: str, ours: str) -> bool:
@@ -162,25 +172,42 @@ def ensure(pre: list, matchers: Iterable[str], command: str) -> Change:
     return Change(added, removed, _unplaced(pre, matchers, command))
 
 
+def _private_file(folder: Path, prefix: str, data: bytes, like: Path | None) -> Path:
+    """A new file nobody else has, made 0600 before it holds a byte, then given `like`'s mode."""
+    handle, name = tempfile.mkstemp(prefix=prefix, dir=folder)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        if like is not None:
+            shutil.copymode(like, name)
+    except BaseException:
+        os.unlink(name)
+        raise
+    return Path(name)
+
+
 def register(settings: Path, matchers: Iterable[str], command: str) -> Change:
     """ensure() on a settings.json. Backs up first, and writes nothing when nothing changed."""
     settings = Path(os.path.realpath(settings))     # never swap a symlink for a plain file
-    data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+    before = settings.read_bytes() if settings.exists() else None
+    data = json.loads(before.decode("utf-8")) if before is not None else {}
     change = ensure(data.setdefault("hooks", {}).setdefault("PreToolUse", []), matchers, command)
     name = PurePath(_split(_argv(command))[1][0]).name
     if change.changed:
         # ensure_ascii=False: the default rewrote every non-ASCII character in the user's settings.
         out = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-        tmp = settings.with_name(settings.name + ".tmp")
-        tmp.write_text(out, encoding="utf-8")
-        if settings.exists():
-            # Nanoseconds too: two installers in one second must not share a backup name.
-            stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10**9:09d}"
-            backup = settings.with_name(f"{settings.name}.bak.{stamp}")
-            shutil.copy2(settings, backup)
-            shutil.copymode(settings, tmp)
-            print(f"backup: {backup}")
-        os.replace(tmp, settings)
+        like = None
+        if before is not None:
+            like = settings
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            prefix = f"{settings.name}.bak.{stamp}-"
+            print("backup:", _private_file(settings.parent, prefix, before, like))
+        new = _private_file(settings.parent, f"{settings.name}.new.", out.encode("utf-8"), like)
+        try:
+            os.replace(new, settings)
+        except BaseException:
+            new.unlink()
+            raise
     for matcher in change.added:
         print(f"REGISTERED PreToolUse[{matcher}] -> {name}")
     for matcher in change.removed:
@@ -191,3 +218,10 @@ def register(settings: Path, matchers: Iterable[str], command: str) -> Change:
         print(f"WARNING: an entry under PreToolUse[{matcher}] names {name} but is not one this "
               "installer can vouch for. It was left alone, and the gate may run twice. Read it.")
     return change
+
+
+if __name__ == "__main__":      # what _runs_python() asks an interpreter to do
+    # 3.9 is the oldest Python on the estate's Macs.
+    if len(sys.argv) != 2 or sys.version_info < (3, 9):
+        sys.exit(1)
+    print(_answer(sys.argv[1]))

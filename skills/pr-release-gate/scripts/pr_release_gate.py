@@ -4025,8 +4025,16 @@ def service_releases(call) -> bool:
         return not ({"bind", "unbind", "close"} & said and SERVICE_PR_NO_RELEASE >= said)
     if "push" in said and {"git", "branch", "commit", "repo", "repository"} & said:
         return True
-    in_repository = any(call.values("owner")) and any(call.values("repo"))
-    return in_repository and bool(SERVICE_FILES & said)
+    if any(call.values("project_id")) and {"release", "tag"} & said:
+        return True
+    return _names_repository(call) and bool(SERVICE_FILES & said)
+
+
+def _names_repository(call) -> bool:
+    """Every way a service names a code repository: GitHub's owner and repo, Bitbucket's slug, and
+    GitLab's project with a branch, ref or tag. A folder on this machine is not one."""
+    return any(call.values("repo", "repository", "repo_slug", "repo_id", "repository_id")) or (
+        any(call.values("project_id")) and any(call.values("branch", "ref", "tag_name", "commit_message")))
 
 
 def _asks_to_release(call) -> bool:

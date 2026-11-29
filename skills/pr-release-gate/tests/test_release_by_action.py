@@ -7,6 +7,7 @@ No test here runs a command: each one hands the hook a payload and reads its ans
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import json
 import subprocess
 import sys
@@ -74,6 +75,17 @@ class ServiceReleasesAreRefused(Hook):
                      "view_merge_pull_request")],
                    2, says="carries no release receipt")
 
+    def test_every_way_a_service_names_a_repository(self):
+        ways = [{"owner": "o", "repo": "r"}, {"repo": "o/r"}, {"repository": "o/r"},
+                {"workspace": "w", "repoSlug": "r"}, {"repositoryId": "1"},
+                {"project_id": "42", "ref": "main"}, {"projectId": 42, "tagName": "v1"},
+                {"project_id": "42", "branch": "b", "commit_message": "m"}]
+        self.check([("mcp__new__" + a, way) for way in ways for a in
+                    ("create_release", "publish_release", "create_tag", "create_or_update_file",
+                     "create_commit", "update_ref")], 2, says="carries no release receipt")
+        self.check([("mcp__gitlab__" + a, {"project_id": "42"}) for a in
+                    ("create_release", "publish_release", "create_tag")], 2)
+
     def test_a_merge_that_names_no_repository(self):
         self.check([("mcp__2f101dc2__merge_diff", {"urlOrId": "x"}),
                     ("mcp__new__mark_pull_request_ready", {"url": "x"}),
@@ -128,12 +140,12 @@ class NoWordExcusesARelease(unittest.TestCase):
         excused = []
         for base in self.ACTIONS:
             parts = base.split("_")
-            for word in sorted(words):
-                for at in range(len(parts) + 1):
-                    name = "_".join(parts[:at] + [word] + parts[at:])
-                    call = gate._tool_call().Call({"tool_name": "mcp__x__" + name, "tool_input": AT})
+            for word, at in itertools.product(sorted(words), range(len(parts) + 1)):
+                name = "_".join(parts[:at] + [word] + parts[at:])
+                for given in (AT, {"project_id": "1", "branch": "b"}):
+                    call = gate._tool_call().Call({"tool_name": "mcp__x__" + name, "tool_input": given})
                     if not gate.service_releases(call):
-                        excused.append(name)
+                        excused.append((name, given))
         self.assertEqual(excused, [])
 
 
@@ -176,6 +188,8 @@ class EverythingElseOnTheServiceStaysOpen(Hook):
             ("mcp__gitlab__list_merge_requests", {"project_id": "1"}),
             ("mcp__other__run", {"command": {"text": PUSH}}), ("mcp__other__run", {"command": 5}),
             ("mcp__rea__push_adb_file", {"path": "p"}), ("mcp__92285e39__fork-push", {"a": "b"}),
+            ("mcp__git__git_commit", {"repo_path": "/x", "message": "m"}),
+            ("mcp__db__update_file", {"project_id": "p"}),
             ("mcp__x__apply_diff", {"path": "p"}), ("PushNotification", {"message": "m"}),
             ("Agent", {"prompt": PUSH}), ("Skill", {"skill": "x"}), ("TaskStop", {}),
             ("Monitor", {"ws": {"url": "wss://x"}}), ("Read", {"file_path": "x"})], 0)

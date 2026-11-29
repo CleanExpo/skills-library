@@ -59,4 +59,4 @@ class Call:
 def _text(value: object) -> str:
     if isinstance(value, list) and all(isinstance(word, str) for word in value):
         value = shlex.join(value)
-    return str(value) if value and str(value).strip() else ""
+    return value if isinstance(value, str) and value.strip() else ""

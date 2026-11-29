@@ -70,7 +70,8 @@ class ServiceReleasesAreRefused(Hook):
                      "mark_ready_for_review", "push_files_with_comment", "commit_files_for_review",
                      "create_pull_request_with_comment", "get_and_merge_pull_request",
                      "fetch_or_merge_pr", "create_merge_request", "enable_or_disable_auto_merge",
-                     "reopen_and_merge_prs", "list_then_push_files")],
+                     "reopen_and_merge_prs", "list_then_push_files", "merge_pull_request_read",
+                     "view_merge_pull_request")],
                    2, says="carries no release receipt")
 
     def test_a_merge_that_names_no_repository(self):
@@ -109,12 +110,42 @@ class ServiceReleasesAreRefused(Hook):
         self.check([("mcp__x__run", {"command": "git", "args": ["status"]})], 0)
 
 
+class NoWordExcusesARelease(unittest.TestCase):
+    """The kind found three times: one word ("review", "read", "disable") excused a whole action.
+    Every word of every excuse is added to every release action, in every position."""
+
+    ACTIONS = ("merge_pull_request", "merge_pr", "mark_pull_request_ready", "push_files",
+               "create_or_update_file", "delete_file", "update_ref", "merge_branch",
+               "enable_pull_request_auto_merge", "update_pull_request_branch", "git_push")
+
+    def test_one_more_word_in_any_position(self):
+        spec = importlib.util.spec_from_file_location("release_gate_by_action", GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        words = {word for name in dir(gate) if name.startswith("SERVICE_") for word in getattr(gate, name)}
+        self.assertGreater(len(words), 40)
+        self.assertLessEqual({"read", "get", "review", "comment", "disable", "close", "edit"}, words)
+        excused = []
+        for base in self.ACTIONS:
+            parts = base.split("_")
+            for word in sorted(words):
+                for at in range(len(parts) + 1):
+                    name = "_".join(parts[:at] + [word] + parts[at:])
+                    call = gate._tool_call().Call({"tool_name": "mcp__x__" + name, "tool_input": AT})
+                    if not gate.service_releases(call):
+                        excused.append(name)
+        self.assertEqual(excused, [])
+
+
 class EverythingElseOnTheServiceStaysOpen(Hook):
     def test_reads(self):
         self.check([(GH + a, dict(AT)) for a in (
             "get_file_contents", "list_commits", "get_commit", "list_pull_requests",
             "pull_request_read", "search_pull_requests", "list_tags", "get_tag",
-            "get_latest_release", "list_releases", "list_branches", "issue_read")], 0)
+            "get_latest_release", "list_releases", "list_branches", "issue_read",
+            "get_release_by_tag", "get_pull_request_files", "get_pull_request_status",
+            "get_pull_request_diff", "list_pull_request_review_comments", "get_commit_status",
+            "list_commit_files", "get_file_tree", "search_code", "get_ref")], 0)
 
     def test_writes_that_release_nothing(self):
         self.check([(GH + a, {**AT, **more}) for a, more in [
@@ -143,6 +174,7 @@ class EverythingElseOnTheServiceStaysOpen(Hook):
             ("mcp__2f101dc2__resolve_diff_thread", {"threadId": "x"}),
             ("mcp__gitlab__create_merge_request_note", {"project_id": "1", "body": "b"}),
             ("mcp__gitlab__list_merge_requests", {"project_id": "1"}),
+            ("mcp__other__run", {"command": {"text": PUSH}}), ("mcp__other__run", {"command": 5}),
             ("mcp__rea__push_adb_file", {"path": "p"}), ("mcp__92285e39__fork-push", {"a": "b"}),
             ("mcp__x__apply_diff", {"path": "p"}), ("PushNotification", {"message": "m"}),
             ("Agent", {"prompt": PUSH}), ("Skill", {"skill": "x"}), ("TaskStop", {}),

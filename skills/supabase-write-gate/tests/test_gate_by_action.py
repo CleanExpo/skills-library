@@ -151,6 +151,7 @@ class UnrelatedToolsAreNotCaught(ByAction):
             ("mcp__db__query", {"project_id": "my-project-1", "query": "select 1"}),
             ("mcp__other__delete_thing", {"project_id": "my-project-1"}),
             ("mcp__railway__list_projects", {}),
+            ("mcp__other__create_project", {"name": "n", "organization_id": "o"}),
         ], 0)
 
     def test_built_in_tools(self):
@@ -196,6 +197,7 @@ class AnyToolThatCarriesACommandIsReadAsAShell(ByAction):
 
     def test_a_command_that_is_not_text_is_not_a_shell(self):
         self.check([("mcp__new_server__run", {"command": {"a": 1}}),
+                    ("mcp__new_server__run", {"command": {"text": "supabase db push"}}),
                     ("mcp__new_server__run", {"command": ""})], 0)
 
 

@@ -114,6 +114,9 @@ READ_TOOLS = frozenset({
 #   * an action that changes a database or its project, with the inputs only that action takes.
 #     The inputs tell it from the same word on another service: GitHub's create_branch has no
 #     project_id, GitLab's has `branch` and no `name`. Extra inputs never hide an action.
+#     The first three need no inputs on purpose: a connector locked to one project sends no
+#     project_id, so nothing tells it from another database's service. Refusing both is D4 in
+#     hooks/control-register.json.
 #   * any action at all on a Supabase project reference, 20 lowercase letters. This is what
 #     refuses a write nobody has predicted: once a call is ours, READ_TOOLS decides.
 WRITE_ACTIONS = {
@@ -121,7 +124,7 @@ WRITE_ACTIONS = {
     "create_branch": ("project_id", "name"),
     "delete_branch": ("branch_id",), "merge_branch": ("branch_id",),
     "reset_branch": ("branch_id",), "rebase_branch": ("branch_id",),
-    "create_project": ("name", "organization_id"),
+    "create_project": ("name", "region", "organization_id"),
     "create_notebook": ("project_id", "name"), "run_notebook": ("project_id", "notebook_id"),
     "delete_notebook": ("project_id", "notebook_id"),
 }

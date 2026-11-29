@@ -126,14 +126,121 @@ for want, name, command in CASES:
         fails += 1
         shown = command.replace(TMP, "<tmp>")
         print(f"FAIL {name}: want {want} got {got} for {shown!r}")
+# -- the check itself must finish -----------------------------------------------
+# A hook that runs out of time does not refuse. Splitting by line twice made a long
+# command slow enough for that, so there are two controls: the text the rules read grows
+# only in step with the command, and the gate refuses by itself at its own time limit.
+extra = []
+
 # A hook that runs out of time does not refuse, so many lines must stay cheap. Reading
 # these once took time that grew with the square of the line count.
 started = time.time()
 got = run('echo "$(\n' + "\n" * 40000 + ')"\nenv')
 took = time.time() - started
-if got != BLOCK or took > 15:
-    fails += 1
-    print(f"FAIL many lines in a quoted substitution: exit {got} after {took:.1f}s")
-total = len(CASES) + 1
+extra.append((got == BLOCK and took <= 15,
+              f"many lines in a quoted substitution: exit {got} after {took:.1f}s"))
+
+
+def drive(body: str, payload: dict) -> subprocess.CompletedProcess:
+    """Load the real gate as a module in a child process and run `body` against it."""
+    code = ("import importlib.util, re, sys, time, types\n"
+            "spec = importlib.util.spec_from_file_location('gate', sys.argv[1])\n"
+            "gate = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(gate)\n" + body)
+    env = dict(os.environ, HOME=HOMEDIR, USERPROFILE=HOMEDIR)
+    return subprocess.run([sys.executable, "-c", code, GATE], input=json.dumps(payload),
+                          text=True, capture_output=True, env=env, timeout=120)
+
+
+# Count the characters handed to the regular expressions, per character of command. A
+# rule that rereads the whole command for every line makes that number grow with the
+# line count. Nothing here depends on how fast the machine is.
+COUNT_WORK = r'''
+read = [0]
+NAMES = ("search", "match", "fullmatch", "findall", "finditer", "split", "sub")
+
+def counting(fn, name, skip):
+    def call(*args, **kw):
+        at = skip + (1 if name == "sub" else 0)
+        # a call given a start position reads from there, not the whole text
+        if name == "sub" or len(args) == at + 1:
+            read[0] += len(args[at])
+        return fn(*args, **kw)
+    return call
+
+class Counted:
+    def __init__(self, pattern):
+        self.pattern = pattern
+    def __getattr__(self, name):
+        real = getattr(self.pattern, name)
+        return counting(real, name, 0) if name in NAMES else real
+
+for key, value in list(vars(gate).items()):
+    if isinstance(value, re.Pattern):
+        setattr(gate, key, Counted(value))
+    elif isinstance(value, tuple) and value and all(isinstance(v, re.Pattern) for v in value):
+        setattr(gate, key, tuple(Counted(v) for v in value))
+gate.re = types.SimpleNamespace(**{k: getattr(re, k) for k in dir(re) if not k.startswith("__")})
+for name in NAMES:
+    setattr(gate.re, name, counting(getattr(re, name), name, 1))
+
+SHAPES = {
+    "plain lines": lambda n: "echo hello\n" * n,
+    "interpreter lines after a heredoc":
+        lambda n: "cat <<'EOF'\nx\nEOF\n" + "python3 -\n" * n,
+    "env-file lines": lambda n: "node --env-file=x.env app.js\n" * n,
+    "commented lines": lambda n: "echo a # b\n" * n,
+    "a long quoted substitution": lambda n: 'echo "$(\n' + "true\n" * n + ')"',
+    "lines with backslashes": lambda n: "ls a" + chr(92) + "b\n" * n,
+}
+bad = []
+for name, shape in SHAPES.items():
+    per = []
+    for n in (100, 400):
+        command = shape(n)
+        read[0] = 0
+        gate.bash_reason(command)
+        per.append(read[0] / len(command))
+    if not 0 < per[1] <= 2 * per[0]:
+        bad.append(f"{name}: {per[0]:.0f} then {per[1]:.0f} characters read per character")
+print("; ".join(bad))
+sys.exit(1 if bad else 0)
+'''
+done = drive(COUNT_WORK, {})
+extra.append((done.returncode == 0, "work grows faster than the command: "
+              + (done.stdout + done.stderr).strip()[-600:]))
+
+# The gate's own limit: a check that is still running refuses, on every branch.
+SLOW = r'''
+gate.CHECK_SECONDS = 0.5
+gate.bash_reason = lambda command: time.sleep(8)
+gate._expand = lambda *args: time.sleep(8) or []
+sys.exit(gate.main())
+'''
+for tool, tool_input in (("Bash", {"command": "ls"}), ("Read", {"file_path": "/tmp/x"})):
+    started = time.time()
+    done = drive(SLOW, {"tool_name": tool, "tool_input": tool_input})
+    took = time.time() - started
+    extra.append((done.returncode == BLOCK and took < 6 and "took more than" in done.stderr,
+                  f"a slow {tool} check: exit {done.returncode} after {took:.1f}s"))
+
+# ...and a check that finished in time leaves no limit running behind it.
+QUICK = r'''
+gate.CHECK_SECONDS = 0.5
+code = gate.main()
+time.sleep(1.5)
+sys.exit(code)
+'''
+done = drive(QUICK, {"tool_name": "Bash", "tool_input": {"command": "ls"}})
+extra.append((done.returncode == PERMIT, f"a quick check: exit {done.returncode}"))
+
+done = drive("sys.exit(0 if 0 < gate.CHECK_SECONDS <= 30 else 1)", {})
+extra.append((done.returncode == 0, "the gate's limit must be set, and at most 30 seconds"))
+
+for passed, name in extra:
+    if not passed:
+        fails += 1
+        print(f"FAIL {name}")
+total = len(CASES) + len(extra)
 print(f"{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

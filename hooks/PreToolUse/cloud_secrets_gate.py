@@ -100,6 +100,7 @@ import os
 import re
 import shlex
 import sys
+import threading
 from pathlib import Path
 
 # --------------------------------------------------------------------------- #
@@ -1579,13 +1580,21 @@ def cli_reason(tokens: list[str]) -> str | None:
     return None
 
 
+# Facts about the WHOLE command are read once, however many lines ask for them. Rules
+# run once per line, so a rule that rereads the whole command for each line takes time
+# that grows with the square of the line count (UNI-3649).
+@functools.lru_cache(maxsize=16)
+def _names_env_file(command: str) -> bool:
+    return bool(ENV_FILE_FLAG.search(command))
+
+
 def file_reason(segment_tokens: list[str], whole_command: str,
                 bases: list[Path] | None = None) -> str | None:
     """Block when a credential FILE would be emitted, whatever reads it."""
     name = _cmd_name(segment_tokens)
     segment = " " + " ".join(segment_tokens)
     # The flag excuses only the command that carries it, never a neighbour (UNI-3649).
-    handed_over = (ENV_FILE_FLAG.search(whole_command) and ENV_FILE_FLAG.search(segment)
+    handed_over = (ENV_FILE_FLAG.search(segment) and _names_env_file(whole_command)
                    and not INLINE_CODE_FLAG.search(segment))
     for tok in segment_tokens[1:]:
         for path in _expand(tok, bases):
@@ -1894,6 +1903,17 @@ def _code_env_reason(text: str) -> str | None:
     return None
 
 
+@functools.lru_cache(maxsize=16)
+def _has_heredoc(command: str) -> bool:
+    return "<<" in command
+
+
+@functools.lru_cache(maxsize=16)
+def _whole_code_env_reason(command: str) -> str | None:
+    """_code_env_reason over the whole command, for a script fed on standard input."""
+    return _code_env_reason(command)
+
+
 def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
     """Why this segment would print the environment, or None."""
     i, n = 0, len(tokens)
@@ -1956,9 +1976,10 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
                     return reason
     elif _INTERP.match(name):
         rest = " ".join(args)
-        stdin_script = ("-" in args or not plain) and "<<" in command
-        if INLINE_CODE_FLAG.search(" " + rest) or stdin_script:
-            return _code_env_reason(command if stdin_script else rest)
+        if ("-" in args or not plain) and _has_heredoc(command):
+            return _whole_code_env_reason(command)
+        if INLINE_CODE_FLAG.search(" " + rest):
+            return _code_env_reason(rest)
     return None
 
 
@@ -2055,7 +2076,34 @@ def block(reason: str, tool: str) -> int:
     return 2
 
 
+# A hook that runs out of time does not refuse, so this gate keeps its own, shorter
+# limit and refuses when a check is still running at it (UNI-3649: two changes made long
+# commands that slow). One single long call inside Python's own C code, such as one
+# regular-expression search, is not interrupted.
+CHECK_SECONDS = 20.0
+
+
+def _out_of_time() -> None:
+    try:
+        block(f"checking this call took more than {CHECK_SECONDS:g} seconds, so it was "
+              "not fully checked. Split a long command into smaller ones, and write long "
+              "file contents with the Write tool", "time limit")
+        sys.stderr.flush()
+    finally:
+        os._exit(2)   # from the timer thread, only this ends the process
+
+
 def main() -> int:
+    limit = threading.Timer(CHECK_SECONDS, _out_of_time)
+    limit.daemon = True
+    limit.start()
+    try:
+        return _decide()
+    finally:
+        limit.cancel()
+
+
+def _decide() -> int:
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):

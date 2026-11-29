@@ -3,19 +3,17 @@
 
 from __future__ import annotations
 
-import json
 import os
 import secrets
-import shlex
 import stat
 import subprocess
 import sys
 from pathlib import Path
 
-# The shared rule for "is this hook entry installed". No fallback: an installer that cannot
+# The shared rule for which hook entry is ours. No fallback: an installer that cannot
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
-from hook_entry import ensure  # noqa: E402
+from hook_entry import register  # noqa: E402
 
 HOME = Path.home()
 SETTINGS = HOME / ".claude" / "settings.json"
@@ -53,35 +51,16 @@ def hook_command() -> str:
     return f'/usr/bin/env python3 "{GATE}" hook'
 
 
-def command_argv(command: str) -> list[str]:
-    """A hook command as the shell would split it, so quoted and unquoted GATE compare equal.
-
-    An entry installed before GATE was quoted (`... python3 /Users/.../pr_release_gate.py
-    hook`) did not string-match hook_command(), so a re-install appended a second entry
-    and the gate ran twice per Bash call (RA-7791)."""
-    try:
-        return [token.strip('"') for token in shlex.split(command, posix=os.name != "nt")]
-    except ValueError:
-        return []
-
-
 # Every shell tool a session can push from. Bash alone left the PowerShell tool unchecked:
 # on 07/11/2026 a command refused under Bash ran through PowerShell with no hook (grill 18).
 SHELL_MATCHERS = ("Bash", "PowerShell")
 
 
 def install_claude_hook() -> None:
-    data = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
-    command = hook_command()
-    pre = data.setdefault("hooks", {}).setdefault("PreToolUse", [])
-    wanted = command_argv(command)
-    # Installed is decided by the one shared rule (hooks/lib/hook_entry.py): the exact entry
-    # shape under the exact matcher. Only the command comparison is this installer's own: argv,
-    # so an entry from before GATE was quoted still counts (RA-7791). Review of 62e07dd6: the
-    # old check counted "async": true and "type": "prompt" entries, which cannot block.
-    ensure(pre, SHELL_MATCHERS, command, lambda c: command_argv(c) == wanted)
-    # ensure_ascii=False: the default rewrote every "—" in the user's settings as "\u2014".
-    SETTINGS.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # One sound entry under each matcher, by the one shared rule (hooks/lib/hook_entry.py).
+    # An entry from before GATE was quoted (RA-7791), under another Python, or with a timeout
+    # (UNI-3522) is this gate, and gets no twin.
+    register(SETTINGS, SHELL_MATCHERS, hook_command())
 
 
 def configured_hooks_path() -> Path | None:

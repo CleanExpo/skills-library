@@ -39,19 +39,17 @@ No hypothesis, no attempt. One hypothesis, one attempt. That converts "try again
 
 ## Install
 
-Drop the folder anywhere, then either:
+Windows only: `hooks/hooks.json` names `C:\Program Files\Python311\python.exe`. From a checkout
+of skills-library:
 
-**As a plugin (preferred, shareable across the estate):**
 ```
-mkdir -p ~/.claude/plugins && cp -R unite-loop-breaker ~/.claude/plugins/
+"C:\Program Files\Python311\python.exe" hooks/unite-loop-breaker/install/install-unite-loop-breaker.py
 ```
-Restart Claude Code, then `/plugin` → enable `unite-loop-breaker`. Verify with `/hooks`.
 
-**Or wire it directly** into `~/.claude/settings.json` — copy the `hooks` object out of
-`hooks/hooks.json` and replace `${CLAUDE_PLUGIN_ROOT}` with the absolute path.
+It copies this folder into the local `unite-group` marketplace and prints the plugin commands to
+run next. It never writes `~/.claude/plugins`. Verify with `/hooks`.
 
-Built for your MacBook's hook environment: absolute `/usr/bin/python3`, exec form (no
-shell), no `jq`, stdlib only, Python 3.9 safe. It assumes nothing about `PATH`.
+Exec form (no shell), no `jq`, stdlib only, Python 3.9 safe. It assumes nothing about `PATH`.
 
 **It cannot become the next blocker.** Every path is wrapped: any internal error exits 0
 silently. A guard bug degrades to no guard, never to a locked estate.
@@ -59,7 +57,7 @@ silently. A guard bug degrades to no guard, never to a locked estate.
 ## Verify
 
 ```
-sh scripts/smoke_test.sh     # 9 checks, throwaway ledger, touches no real state
+python3 hooks/unite-loop-breaker/test_ledger_owner.py   # throwaway ledgers, touches no real state
 python3 scripts/guard.py report
 ```
 
@@ -71,7 +69,8 @@ guard.py hypothesis "... | ..." # log a theory, unlock one attempt
 guard.py resolve <repo-or-key>  # manually clear a blocker
 ```
 
-Ledger: `~/.claude/state/unite-loop-ledger.json` · Cards: `~/.claude/state/blockers/`
+Ledger: `~/.claude/plugins/data/unite-loop-breaker-unite-group/unite-loop-ledger.json`; the escalation
+cards are in `blockers/` beside it. One process at a time changes it (`unite-loop-ledger.json.lock`).
 
 ---
 

@@ -18,11 +18,14 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
                 reset when stored in an earlier form; an entry marked applied after a ledger
                 error; a bad-argument entry retried forever; CLI errors failing open; a CLI
                 write loading an unreadable ledger as blank (with save's refusal removed too);
-                save() replacing an unreadable ledger
-                -> test_ledger_owner.py must fail
+                save() replacing an unreadable ledger; a lock that locks nothing, a save or an
+                inbox append without it, a hook that reads first; a Stop or a warning on a
+                record that did not land; session start hiding blockers or listing others than Stop
+                -> test_ledger_owner.py or test_binding_blockers.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 and the boundary check not seeing backup paths -> test_install.py must fail
-  dod_gate.py   the gate reading the whole payload again -> test_dod_gate.py must fail
+  dod_gate.py   the gate reading the whole payload again, a bare number or an issue reference as
+                an artifact, a plain commit refused -> test_dod_gate.py must fail
 
 Not mutated here: the installer's "resolves outside the marketplace" check. On Linux every
 way out is a symlink, which the symlink check refuses first; the check is there for Windows
@@ -42,10 +45,10 @@ GUARD_REL = "hooks/unite-loop-breaker/plugin/scripts/guard.py"
 GUARD = HERE / "plugin" / "scripts" / "guard.py"
 DOD = HERE / "plugin" / "scripts" / "dod_gate.py"
 INSTALLER = HERE / "install" / "install-unite-loop-breaker.py"
-SUITES = {  # subject -> (test file, variable the test file reads to pick its subject)
-    GUARD: (HERE / "test_ledger_owner.py", "UNITE_GUARD_PY"),
-    INSTALLER: (HERE / "test_install.py", "UNITE_INSTALLER_PY"),
-    DOD: (HERE / "test_dod_gate.py", "UNITE_DOD_PY"),
+SUITES = {  # subject -> (test files, variable the test files read to pick their subject)
+    GUARD: ((HERE / "test_ledger_owner.py", HERE / "test_binding_blockers.py"), "UNITE_GUARD_PY"),
+    INSTALLER: ((HERE / "test_install.py",), "UNITE_INSTALLER_PY"),
+    DOD: ((HERE / "test_dod_gate.py",), "UNITE_DOD_PY"),
 }
 
 MUTANTS = (  # (label, subject, anchor, replacement)
@@ -71,10 +74,30 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      "        if _MODE in HOOK_MODES:\n            sys.exit(0)\n", "        if True:\n            sys.exit(0)\n"),
     # save() also refuses an unreadable ledger, so the lenient-load mutant removes both guards.
     ("guard: CLI write loads leniently and save replaces anything", GUARD,
-     ["        d = load(strict=True)", '        if _read_ledger(LEDGER)[0] == "unreadable":\n            return\n'],
-     ["        d = load()", "        if False:\n            return\n"]),
+     ["        d = load(strict=True)", '        if _read_ledger(LEDGER)[0] == "unreadable":\n            return False\n'],
+     ["        d = load()", "        if False:\n            return False\n"]),
     ("guard: save replaces an unreadable ledger", GUARD,
-     '        if _read_ledger(LEDGER)[0] == "unreadable":\n            return\n', "        if False:\n            return\n"),
+     '        if _read_ledger(LEDGER)[0] == "unreadable":\n            return False\n',
+     "        if False:\n            return False\n"),
+    ("guard: the lock locks nothing", GUARD,
+     ["        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)", "        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)"],
+     ["        pass", "        pass"]),
+    ("guard: save writes without the lock", GUARD, "        if LEDGER not in _held:", "        if False:"),
+    ("guard: a hook reads before it has the lock", GUARD,
+     "    hold(LEDGER)         # when it is not free, save() refuses and the hook decides without writing\n    d = load()\n",
+     "    d = load()\n    hold(LEDGER)\n"),
+    ("guard: the inbox is appended without its lock", GUARD, "        if not hold(INBOX):", "        if False:"),
+    ("guard: Stop blocks without a record", GUARD,
+     "    if not save(d):\n        return  # an unrecorded block", "    if not save(d):\n        pass  # an unrecorded block"),
+    ("guard: post-bash announces a failure it did not record", GUARD,
+     "    if not save(d):\n        return  # the failure is not", "    if not save(d):\n        pass  # the failure is not"),
+    ("guard: session start hides the rest", GUARD, "    if len(live) > 6:", "    if False:"),
+    ("guard: session start lists every open record", GUARD,
+     '    live = binding_blockers(d, data.get("cwd"))\n    if not live:\n        return\n    lines',
+     "    live = open_blockers(d)\n    if not live:\n        return\n    lines"),
+    ("guard: Stop binds every open record", GUARD,
+     '    live = binding_blockers(d, data.get("cwd"))\n    if not live:\n        return\n    last_h',
+     "    live = open_blockers(d)\n    if not live:\n        return\n    last_h"),
     ("guard: earlier memory form reset", GUARD,
      "if isinstance(prior, (list, dict)) else set()", "if isinstance(prior, dict) else set()"),
     ("installer: no source-type check", INSTALLER,
@@ -88,6 +111,12 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      "[target for _, _, target in ops]", '[target for kind, _, target in ops if kind == "write"]'),
     ("dod_gate: reads the whole payload", DOD,
      "    text = task_text(data)", '    text = "\\n".join(flatten(data, []))[:20000]'),
+    ("dod_gate: a bare number is a commit", DOD,
+     '    if URL.search(text) or SHA', '    if re.search(r"\\b[0-9a-f]{7,40}\\b", text) or URL.search(text) or SHA'),
+    ("dod_gate: an issue reference is a PR", DOD,
+     '    if URL.search(text) or SHA', '    if re.search(r"#\\d{1,6}\\b", text) or URL.search(text) or SHA'),
+    ("dod_gate: a word is needed before every commit", DOD,
+     'r"\\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\\b"', 'r"(?!)"'),
 )
 
 
@@ -128,8 +157,13 @@ def run_tests(subject_kind, subject):
     under donectl). 'failed' only for a real test failure, 'ok' only for a clean run with
     nothing skipped, and 'error' when the suite could not run, so "could not run" never reads
     as "detected"."""
-    tests, env_var = SUITES[subject_kind]
-    env = dict(os.environ, **{env_var: str(subject)})
+    files, env_var = SUITES[subject_kind]
+    results = [run_file(tests, dict(os.environ, **{env_var: str(subject)})) for tests in files]
+    errors = [r for r in results if r.startswith("error")]
+    return errors[0] if errors else ("failed" if "failed" in results else "ok")
+
+
+def run_file(tests, env):
     p = subprocess.run([sys.executable, str(tests)], env=env, capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
     tail = (p.stderr or "").strip().splitlines()[-1:] or [""]

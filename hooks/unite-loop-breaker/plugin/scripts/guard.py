@@ -131,6 +131,49 @@ def _now():
     return int(time.time())
 
 
+# ONE WRITER AT A TIME (review of 6230de89: sessions running at once each read the ledger, changed
+# their copy and replaced the file, so records were lost and two writers could share one temporary
+# file). Every change holds the file's lock from before the read until the process ends, and the
+# system frees it then, however the process ends. hold() is the only way to a held file, and save()
+# refuses a file that is not held. A hook that cannot get the lock in time decides from what it
+# reads and records nothing; a CLI write fails loudly.
+LOCK_WAIT = 3.0         # seconds; the shortest hook timeout in hooks.json is 10
+_held = {}
+
+
+def _try_lock(fd):
+    if os.name == "nt":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def hold(path):
+    """Take `path`'s lock for the rest of this process. False when it is not free within LOCK_WAIT."""
+    if path in _held:
+        return True
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return False
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            _try_lock(fd)
+        except OSError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                return False
+            time.sleep(0.02)
+        else:
+            _held[path] = fd
+            return True
+
+
 def _read_ledger(path):
     """The one judge of a ledger file: ("absent", {}), ("ok", dict) or ("unreadable", None)."""
     try:
@@ -165,23 +208,29 @@ def next_seq(d):
 
 
 def save(d):
-    """Hooks ignore a failed save (a hook never blocks on its own bookkeeping). A CLI write
-    does not: it goes through acknowledge(), which reads the ledger back.
+    """True when the ledger now holds d. A hook that gets False goes on, but it never refuses or
+    announces something on the strength of a record that did not land. A CLI write goes through
+    acknowledge(), which reads the ledger back.
 
     save() is the only writer of the ledger, so it alone refuses to replace a ledger that
     exists but cannot be read (review of be1d52db: a hook read one as blank, drained the inbox
     into it and replaced it, destroying its history). The file stays as it is for repair, and
-    queued inbox entries stay pending until then."""
+    queued inbox entries stay pending until then.
+
+    Only the lock holder writes, so one temporary name is enough. It is not the ".tmp" that 1.0.1
+    used: a session still running 1.0.1 takes no lock."""
     try:
+        if LEDGER not in _held:
+            return False
         if _read_ledger(LEDGER)[0] == "unreadable":
-            return
-        os.makedirs(STATE_DIR, exist_ok=True)
-        tmp = LEDGER + ".tmp"
+            return False
+        tmp = LEDGER + ".next"
         with open(tmp, "w") as f:
             json.dump(d, f, indent=1)
         os.replace(tmp, LEDGER)
+        return True
     except Exception:
-        pass
+        return False
 
 
 def acknowledge(what, landed, message):
@@ -336,6 +385,8 @@ def mode_session_start(d, data):
         lines.append("- [%s] %s — failed %d times over %d days. Last error class: %s. Command: %s" % (
             r.get("repo"), r["key"].split("::")[-1], r.get("fails", 0), r.get("age_days", 0),
             r.get("cls"), (r.get("cmd") or "")[:120]))
+    if len(live) > 6:
+        lines.append("- and %d more that bind this session. Run guard.py report to see all of them." % (len(live) - 6))
     if d["hypotheses"]:
         lines.append("Hypotheses already tried and ruled out:")
         for h in d["hypotheses"][-5:]:
@@ -438,7 +489,8 @@ def mode_post_bash(d, data):
     if snippet and snippet not in rec["errors"]:
         rec["errors"].append(snippet)
     d["attempts"][k] = rec
-    save(d)
+    if not save(d):
+        return  # the failure is not on record, so the next attempt will not be denied: say nothing
 
     if rec["fails"] >= MAX_REPEAT:
         carded = dict(rec)
@@ -468,7 +520,8 @@ def mode_stop(d, data):
     if last_h > newest_fail:
         return
     sess["stopped_once"] = True
-    save(d)
+    if not save(d):
+        return  # an unrecorded block would repeat at every Stop, with no way out
     r = live[0]
     reason = ("Do not end here. %s still has an unresolved blocker (%s, %d failed attempts, %d days old) "
               "and no new hypothesis has been recorded since the last failure. Before stopping: write the "
@@ -551,7 +604,8 @@ def queue_write(mode, argv):
     import uuid
     entry = {"id": uuid.uuid4().hex, "ts": _now(), "mode": mode, "argv": list(argv)}
     try:
-        os.makedirs(os.path.dirname(INBOX), exist_ok=True)
+        if not hold(INBOX):
+            raise OSError("the inbox lock is not free or cannot be made")
         with open(INBOX, "ab") as f:
             # A crash can leave the last line unterminated; start on a fresh line so this entry
             # is not joined to it. acknowledge() below is what proves the entry is readable.
@@ -671,6 +725,7 @@ def main():
                 sys.exit(1)
             queue_write(mode, args)
             sys.exit(0)
+        hold(LEDGER)  # when it is not free, save() refuses and acknowledge() says so
         d = load(strict=True)
         try:
             msg = APPLY[mode](d, args)
@@ -690,17 +745,19 @@ def main():
         sys.exit(0)
     if mode not in HOOK_MODES:
         sys.exit(0)
+    data = read_input()  # before the lock: nothing waits on another process while holding it
+    hold(LEDGER)         # when it is not free, save() refuses and the hook decides without writing
     d = load()
     if drain_inbox(d):
         save(d)
     if mode == "session-start":
-        mode_session_start(d, read_input())
+        mode_session_start(d, data)
     elif mode == "pre-bash":
-        mode_pre_bash(d, read_input())
+        mode_pre_bash(d, data)
     elif mode == "post-bash":
-        mode_post_bash(d, read_input())
+        mode_post_bash(d, data)
     elif mode == "stop":
-        mode_stop(d, read_input())
+        mode_stop(d, data)
     sys.exit(0)
 
 

@@ -23,6 +23,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -38,11 +39,9 @@ CWD = "/work/repo"
 class LedgerOwnerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)  # runs last, after a holder process has let go of its files
         self.home = Path(self.tmp.name)
         self.data = self.home / ".claude" / "plugins" / "data"
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     # -- helpers ---------------------------------------------------------------------------
     def ledger(self, name: str) -> Path:
@@ -178,7 +177,8 @@ class LedgerOwnerTests(unittest.TestCase):
         # save() swallowed the failed write and the CLI printed "logged".
         live = self.ledger("unite-loop-breaker-unite-group")
         before = self.snapshot(live)
-        (live / (LEDGER + ".tmp")).mkdir()  # the temporary file cannot be created: the save fails
+        (live / (LEDGER + ".next")).mkdir()  # the temporary file cannot be created: the save fails
+        (live / (LEDGER + ".tmp")).mkdir()  # its name before the lock (review of 6230de89)
         proc = self.run_guard("hypothesis", "theory | test", plugin_data=live)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn("did not land", proc.stderr)
@@ -299,6 +299,115 @@ class LedgerOwnerTests(unittest.TestCase):
         self.hook(live)
         self.hook(live)
         self.assertEqual(self.hypotheses(live), ["theory | test"])
+
+    # Review of 6230de89, kind "two writers on one file": the whole read-change-write is locked.
+    # The holder is another process that has read the ledger and not written it yet.
+    HOLDER = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("held_guard", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+if not hasattr(g, "hold"):
+    print("no lock", flush=True)
+    sys.exit(0)
+print("held" if g.hold(getattr(g, sys.argv[2])) else "refused", flush=True)
+d = g.load()
+sys.stdin.readline()
+d["attempts"]["holder"] = {"fails": 1}
+if sys.argv[3] == "save":
+    g.save(d)
+"""
+
+    def holder(self, live, target="LEDGER", act="save"):
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), CLAUDE_PLUGIN_DATA=str(live))
+        p = subprocess.Popen([sys.executable, "-B", "-c", self.HOLDER, str(GUARD), target, act], env=env, text=True,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+        def stop():
+            p.kill()
+            p.communicate()
+        self.addCleanup(stop)
+        self.assertEqual(p.stdout.readline().strip(), "held")
+        return p
+
+    def failure(self, live, cmd=CMD):
+        return self.hook(live, "post-bash", hook_event_name="PostToolUseFailure", error="Exit code 1",
+                         tool_input={"command": cmd})
+
+    def test_a_hook_waits_for_another_process_that_is_changing_the_ledger(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        holder = self.holder(live)
+        done = []
+        t = threading.Thread(target=lambda: done.append(self.failure(live)))
+        t.start()
+        time.sleep(0.8)
+        self.assertEqual(done, [], "the hook must wait while the ledger is held")
+        holder.communicate("go\n", timeout=30)
+        t.join(30)
+        self.assertEqual(done[0].returncode, 0)
+        attempts = self.read(live)["attempts"]
+        self.assertIn("holder", attempts)
+        self.assertEqual(len(attempts), 3, "planted, holder and hook: no update is lost")
+
+    def test_without_the_lock_a_hook_writes_nothing_claims_nothing_and_does_not_block(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.failure(live)
+        before = self.snapshot(live)
+        self.holder(live, act="leave")
+        proc = self.failure(live)
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""))
+        self.assertEqual(self.snapshot(live), before)
+
+    def test_without_the_lock_a_cli_write_is_never_acknowledged(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        before = self.snapshot(live)
+        self.holder(live, act="leave")
+        proc = self.run_guard("hypothesis", "theory | test", plugin_data=live)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(self.snapshot(live), before)
+
+    def test_while_another_process_appends_to_the_inbox_the_cli_queues_nothing(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.holder(live, target="INBOX", act="leave")
+        proc = self.run_guard("hypothesis", "theory | test")
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertFalse(self.inbox().exists())
+
+    def test_many_hooks_at_once_lose_no_record(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        threads = [threading.Thread(target=self.failure, args=(live, "git push origin %s" % ("b" * (i + 1))))
+                   for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        try:
+            kept = len(self.read(live)["attempts"])
+        except ValueError as exc:
+            self.fail("the ledger is corrupt: %s" % exc)
+        self.assertEqual(kept, 7)
+
+    # Review of 6230de89, kind "a write counted as done when it was not", in two hooks.
+    def test_stop_blocks_only_when_it_could_record_that_it_blocked(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        d = self.read(live)
+        d["attempts"]["k::cmd::unknown"]["last_ts"] = int(time.time())
+        (live / LEDGER).write_text(json.dumps(d), encoding="utf-8")
+        blocked = live / (LEDGER + ".next")
+        blocked.mkdir()
+        (live / (LEDGER + ".tmp")).mkdir()
+        self.assertEqual(self.hook(live).returncode, 0, "an unrecorded block would repeat for ever")
+        blocked.rmdir()
+        self.assertEqual(self.hook(live).returncode, 2)
+        self.assertEqual(self.hook(live).returncode, 0, "recorded: it blocks once for a session")
+
+    def test_post_bash_warns_of_a_denial_only_when_the_failure_was_recorded(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.failure(live)
+        (live / (LEDGER + ".next")).mkdir()
+        (live / (LEDGER + ".tmp")).mkdir()
+        proc = self.failure(live)
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""))
 
     def test_a_hook_on_a_damaged_ledger_never_blocks(self):
         live = self.ledger("unite-loop-breaker-unite-group")

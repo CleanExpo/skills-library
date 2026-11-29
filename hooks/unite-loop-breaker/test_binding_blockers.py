@@ -23,7 +23,7 @@ DAY = 86400
 
 
 class BindingBlockers(unittest.TestCase):
-    def run_hook(self, mode, **over):
+    def run_hook(self, mode, copies=1, **over):
         """One record in the ledger, then one hook run in /work/repo. Returns (exit code, stdout)."""
         now = int(time.time())
         rec = {"repo": "repo", "cmd": "git push origin main", "norm": "git push origin main",
@@ -34,7 +34,9 @@ class BindingBlockers(unittest.TestCase):
             folder = Path(tmp) / ".claude" / "plugins" / "data" / "unite-loop-breaker-unite-group"
             folder.mkdir(parents=True)
             (folder / "unite-loop-ledger.json").write_text(json.dumps(
-                {"attempts": {"%s::k::auth" % rec["repo"]: rec}, "hypotheses": [], "sessions": {}, "seq": 5}),
+                {"attempts": {"%s::k%d::auth" % (rec["repo"], i): dict(rec, cmd="git push origin b%d" % i if copies > 1
+                                                                      else rec["cmd"]) for i in range(copies)},
+                 "hypotheses": [], "sessions": {}, "seq": 5}),
                 encoding="utf-8")
             env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, CLAUDE_PLUGIN_DATA=str(folder))
             p = subprocess.run([sys.executable, "-B", str(GUARD), mode], env=env, capture_output=True, text=True,
@@ -66,6 +68,20 @@ class BindingBlockers(unittest.TestCase):
     def test_session_start_is_silent_about_a_parked_blocker_until_its_date(self):
         self.assertEqual(self.binds(reassess_on=DAY), (False, False))
         self.assertEqual(self.binds(reassess_on=-DAY), (True, True))
+
+    # Review of 6230de89, kind "one rule, two readers": Stop binds blockers session start left out.
+    def test_session_start_accounts_for_every_blocker_that_binds_stop(self):
+        for copies in (6, 7, 40):
+            with self.subTest(copies=copies):
+                _, listed = self.run_hook("session-start", copies=copies)
+                text = json.loads(listed)["hookSpecificOutput"]["additionalContext"]
+                shown = len([1 for line in text.splitlines() if " Command: git push origin b" in line])
+                self.assertGreater(shown, 0)
+                if copies > shown:
+                    self.assertIn("%d more" % (copies - shown), text)
+                    self.assertIn("guard.py report", text)
+                else:
+                    self.assertNotIn(" more", text)
 
 
 if __name__ == "__main__":

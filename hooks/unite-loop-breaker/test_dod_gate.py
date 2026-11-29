@@ -20,9 +20,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GATE = Path(os.environ.get("UNITE_DOD_PY") or HERE / "plugin" / "scripts" / "dod_gate.py")
-META = {"session_id": "abcdef1234567890", "transcript_path": "/home/u/.claude/projects/p/abcdef1234567890.jsonl",
+HEX = "abcdef12" * 2  # shaped like a commit, and no literal that reads as a credential
+META = {"session_id": HEX, "transcript_path": "/home/u/%s.jsonl" % HEX,
         "cwd": "/work/repo", "permission_mode": "default", "hook_event_name": "TaskCompleted",
-        "task_id": "deadbeefcafe1234", "transcript_url": "https://example.test/log/abcdef12"}
+        "task_id": HEX, "transcript_url": "https://example.test/%s" % HEX}
 
 
 def run(payload: dict) -> int:
@@ -48,6 +49,19 @@ class DodGateTests(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case):
                 self.assertEqual(run(dict(META, **case)), 0)
+
+    # Review of 6230de89, kind "a bare number read as having a meaning" (as in guard.py's labels).
+    def test_a_bare_number_or_a_word_is_not_an_artifact(self):
+        for text in ("Processed 1234567 rows.", "Closed issue #123, no artifact yet.", "took 20261129 seconds",
+                     "the facade was defaced", "step #4 of 9", "order 8005550100 shipped", "item 12#34"):
+            with self.subTest(text=text):
+                self.assertEqual(run(dict(META, task_subject="x", task_description=text)), 2)
+
+    def test_a_commit_or_a_pull_request_is_an_artifact(self):
+        for text in ("landed in 1a2b3c4d", "commit 1234567", "sha: 20261129", "commit: defaced0", "PR #12",
+                     "pull request #7", "o/r/pull/44", "owner/repo#12", "PR 12", "head 4f7e0c1b9d2a"):
+            with self.subTest(text=text):
+                self.assertEqual(run(dict(META, task_subject="x", task_description=text)), 0)
 
     @unittest.skipUnless(os.name == "posix", "the gate's path rule matches POSIX absolute paths")
     def test_a_task_naming_an_existing_file_completes(self):

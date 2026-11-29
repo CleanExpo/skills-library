@@ -22,8 +22,12 @@ import sys
 
 URL = re.compile(r"https?://\S{4,}")
 ABSPATH = re.compile(r"(?:^|[\s\"'`(])(/[\w.\-/]{4,})")
-SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
-PR = re.compile(r"(?:pull/|#)\d{1,6}\b")
+# A bare number names nothing: a row count read as a commit, an issue reference as a PR (review of
+# 6230de89). A commit is hex with both a digit and a letter, or follows the word that says so. A PR
+# number follows pull/, PR, pull request or owner/repo.
+SHA = re.compile(r"\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"
+                 r"|\b(?:commit|sha)\b[\s:=#`'\"]{1,3}[0-9a-f]{7,40}\b", re.I)
+PR = re.compile(r"\bpull/\d{1,6}\b|\b(?:PR|pull request)[\s:]{0,2}#?\d{1,6}\b|[\w.-]+/[\w.-]+#\d{1,6}\b", re.I)
 BLOCKED = "BLOCKED-ON-FOUNDER"
 
 

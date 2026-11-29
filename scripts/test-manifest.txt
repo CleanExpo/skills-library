@@ -128,6 +128,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
 run  tests/test_cursor_lane_removed.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
+run  skills/pr-release-gate/tests/test_ci_mirror_carsi_receipt_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_expressions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_gate_repairs.py

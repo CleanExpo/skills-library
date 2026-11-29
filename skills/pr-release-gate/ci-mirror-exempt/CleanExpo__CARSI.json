@@ -35,6 +35,13 @@
       "step": "Run Trivy vulnerability scanner",
       "reason": "Third-party aquasecurity/trivy-action cannot run locally. KNOWN GAP: only GitHub runs the fs scan. The following 'Test Trivy severity gate' node --test step still runs against the repo's policy tests.",
       "test_gap": true
+    },
+    {
+      "workflow": "nexus-release-receipt.yml",
+      "job": "receipt",
+      "step": "*",
+      "reason": "GitHub-only job (CARSI #1386): pull_request_target, the nexus-release-receipt environment secret, and steps that post the nexus/release-receipt commit status and a PR comment. Those must never run on a developer machine, and there is no PR before push. Whole job because its job-level github.server_url cannot resolve before any step. The verdict-tests job is not exempt and still runs here. KNOWN GAP: only GitHub runs the receipt job, including any step added to it later.",
+      "test_gap": true
     }
   ]
 }

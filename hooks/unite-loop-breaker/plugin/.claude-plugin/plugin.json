@@ -1,0 +1,8 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "unite-loop-breaker",
+  "version": "1.0.2",
+  "description": "Breaks repeat-failure loops on blocked PRs: ledgers every git/gh attempt, denies the third identical try, forces a differential diagnosis and a second-model audit, and carries open blockers into the next session.",
+  "author": { "name": "Phill McGurk" },
+  "license": "MIT"
+}

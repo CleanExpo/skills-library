@@ -58,6 +58,15 @@ if [ -f "$DEST/skills/enforcement-loop/install/install-enforcement-loop.py" ]; t
     echo "note: enforcement-loop install skipped (see message above)"
 fi
 
+# unite-loop-breaker plugin: syncs the reviewed copy into the local unite-group marketplace
+# (a directory source). Windows-only by design (hooks.json names a Windows Python); it
+# refuses elsewhere. It never writes ~/.claude/plugins; the founder loads it with the two
+# `claude plugin` commands it prints.
+if [ -f "$DEST/hooks/unite-loop-breaker/install/install-unite-loop-breaker.py" ]; then
+  python3 "$DEST/hooks/unite-loop-breaker/install/install-unite-loop-breaker.py" || \
+    echo "note: unite-loop-breaker install skipped (see message above)"
+fi
+
 # gstack (garrytan/gstack) at one pinned, reviewed commit, curated to an allowlist, for
 # Claude Code and Codex. Its setup links are machine-absolute and gitignored, so this is
 # what puts them on a fresh machine. Never touches settings.json (proven 2026-09-24).

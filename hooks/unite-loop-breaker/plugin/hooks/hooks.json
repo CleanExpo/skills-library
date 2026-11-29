@@ -1,0 +1,112 @@
+{
+  "description": "unite-loop-breaker: denies repeated failed attempts, forces a differential diagnosis and second-model audit, and refuses to let a task be ticked without an artifact.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Program Files\\Python311\\python.exe",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py",
+              "session-start"
+            ],
+            "timeout": 10,
+            "statusMessage": "Loading open blockers"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(git *)",
+            "command": "C:\\Program Files\\Python311\\python.exe",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py",
+              "pre-bash"
+            ],
+            "timeout": 10,
+            "statusMessage": "Checking attempt ledger"
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh *)",
+            "command": "C:\\Program Files\\Python311\\python.exe",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py",
+              "pre-bash"
+            ],
+            "timeout": 10,
+            "statusMessage": "Checking attempt ledger"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Program Files\\Python311\\python.exe",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py",
+              "post-bash"
+            ],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Program Files\\Python311\\python.exe",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py",
+              "post-bash"
+            ],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Program Files\\Python311\\python.exe",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py",
+              "stop"
+            ],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "TaskCompleted": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Program Files\\Python311\\python.exe",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/dod_gate.py"
+            ],
+            "timeout": 20,
+            "statusMessage": "Checking for an artifact"
+          }
+        ]
+      }
+    ]
+  }
+}

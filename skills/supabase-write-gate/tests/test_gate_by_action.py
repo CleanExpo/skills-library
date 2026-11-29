@@ -127,6 +127,15 @@ class ReadsStayOpen(ByAction):
             ("execute_sql", {"query": "select count(*) from users"}),
         ]], 0)
 
+    def test_the_service_in_front_of_the_action(self):
+        for prefix in ("mcp__codex_apps__supabase_", "mcp__codex_apps__supabase."):
+            self.check([(prefix + "list_tables", {"project_id": REF}),
+                        (prefix + "execute_sql", {"project_id": REF, "query": "select 1"}),
+                        (prefix + "get_cost", {"type": "branch"})], 0)
+            self.check([(prefix + "execute_sql", {"project_id": REF, "query": "drop table x"}),
+                        (prefix + "apply_migration", {"name": "m", "query": "create table x()"}),
+                        (prefix + "merge_branch", {"branch_id": BRANCH})], 2)
+
     def test_reads_with_no_project(self):
         self.check([(ID + "list_projects", {}), (ID + "list_organizations", {}),
                     (ID + "search_docs", {"graphql_query": "{ a }"}),

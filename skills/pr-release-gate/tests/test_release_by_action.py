@@ -26,6 +26,13 @@ PUSH = "git" + " push origin HEAD"
 PR = "gh" + " pr "
 
 
+def load_gate():
+    spec = importlib.util.spec_from_file_location("release_gate_by_action", GATE)
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    return gate
+
+
 class Hook(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -99,6 +106,7 @@ class ServiceReleasesAreRefused(Hook):
                     ("mcp__bitbucket__create_pull_request", {"workspace": "w", "repo_slug": "r"}),
                     ("mcp__new__update_pull_request_branch", {"url": "x"}),
                     ("mcp__git__git_push", {"path": "/x", "remote": "origin"}),
+                    ("mcp__92285e39__fork-push", {"projectId": "p", "fork": "f"}),
                     ("mcp__git__push_branch", {"repo_path": "/x"})],
                    2, says="carries no release receipt")
 
@@ -121,6 +129,54 @@ class ServiceReleasesAreRefused(Hook):
                     ("mcp__x__run", {"command": "gh", "args": ["pr", "merge", "1"]}),
                     ("mcp__x__run", {"cmd": "git", "arguments": "push origin HEAD"})], 2)
         self.check([("mcp__x__run", {"command": "git", "args": ["status"]})], 0)
+
+
+class TheWholeInventoryOfAnotherConnector(Hook):
+    """Every action of Codex's GitHub connector on 30/11/2026, by its own names and input names. It
+    puts the service in front of the action and calls the repository repository_full_name."""
+
+    FULL = {"repository_full_name": "o/r", "pr_number": 1}
+    SHORT = {"repo_full_name": "o/r", "pr_number": 1}
+    RELEASES = """create_pull_request enable_auto_merge mark_pull_request_ready_for_review
+        merge_pull_request create_blob create_commit create_file create_tree delete_file update_file
+        update_ref""".split()
+    OPEN = """add_comment_to_issue add_issue_assignees add_issue_labels add_reaction_to_issue_comment
+        add_reaction_to_pr add_reaction_to_pr_review_comment add_review_to_pr compare_commits
+        convert_pull_request_to_draft create_branch create_issue dismiss_pull_request_review
+        download_user_content download_workflow_artifact fetch fetch_blob fetch_commit
+        fetch_commit_workflow_runs fetch_file fetch_issue fetch_issue_comments fetch_pr
+        fetch_pr_comments fetch_pr_file_patch fetch_pr_patch fetch_workflow_job_logs
+        fetch_workflow_job_steps fetch_workflow_run_artifacts fetch_workflow_run_jobs
+        get_commit_combined_status get_issue_comment_reactions get_pr_diff get_pr_info
+        get_pr_mergeability get_pr_reactions get_pr_review_comment_reactions get_pr_statuses
+        get_profile get_repo get_repo_collaborator_permission get_user_login
+        get_users_recent_prs_in_repo label_pr list_installations list_installed_accounts
+        list_pr_changed_filenames list_pull_request_review_threads list_pull_request_reviews
+        list_recent_issues list_repositories list_repositories_by_affiliation
+        list_repositories_by_installation list_user_org_memberships list_user_orgs
+        lock_issue_conversation remove_issue_assignees remove_issue_label
+        remove_pull_request_reviewers remove_reaction_from_issue_comment remove_reaction_from_pr
+        remove_reaction_from_pr_review_comment reply_to_review_comment
+        request_pull_request_reviewers rerun_failed_workflow_run_jobs rerun_workflow_job
+        resolve_review_thread search search_branches search_commits search_issues search_prs
+        search_repositories unlock_issue_conversation unresolve_review_thread update_issue
+        update_issue_comment update_pull_request update_review_comment""".split()
+
+    def test_every_action(self):
+        gate = load_gate()
+        for prefix in ("mcp__codex_apps__github_", "mcp__codex_apps__github.", "mcp__gitlab__"):
+            for given in (self.FULL, self.SHORT):
+                for names, want in ((self.RELEASES, True), (self.OPEN, False)):
+                    wrong = [name for name in names if gate.service_releases(gate._tool_call().Call(
+                        {"tool_name": prefix + name, "tool_input": given})) is not want]
+                    self.assertEqual(wrong, [], f"{prefix} {given} want {want}")
+
+    def test_through_the_hook(self):
+        self.check([("mcp__codex_apps__github_" + a, self.FULL) for a in
+                    ("update_ref", "create_file", "merge_pull_request")], 2, says="carries no release receipt")
+        self.check([("mcp__codex_apps__github_fetch_file", {"owner": "o", "repo": "r", "path": "p"}),
+                    ("mcp__codex_apps__github_list_pull_request_reviews", self.FULL),
+                    ("mcp__codex_apps__github_add_review_to_pr", self.SHORT)], 0)
 
 
 class OnlyOneReader(unittest.TestCase):
@@ -150,9 +206,7 @@ class NoWordExcusesARelease(unittest.TestCase):
                "enable_pull_request_auto_merge", "update_pull_request_branch", "git_push")
 
     def test_one_more_word_in_any_position(self):
-        spec = importlib.util.spec_from_file_location("release_gate_by_action", GATE)
-        gate = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gate)
+        gate = load_gate()
         words = {word for name in dir(gate) if name.startswith("SERVICE_") for word in getattr(gate, name)}
         self.assertGreater(len(words), 40)
         self.assertLessEqual({"read", "get", "review", "comment", "disable", "close", "edit"}, words)
@@ -206,9 +260,10 @@ class EverythingElseOnTheServiceStaysOpen(Hook):
             ("mcp__gitlab__create_merge_request_note", {"project_id": "1", "body": "b"}),
             ("mcp__gitlab__list_merge_requests", {"project_id": "1"}),
             ("mcp__other__run", {"command": {"text": PUSH}}), ("mcp__other__run", {"command": 5}),
-            ("mcp__rea__push_adb_file", {"path": "p"}), ("mcp__92285e39__fork-push", {"a": "b"}),
+            ("mcp__rea__push_adb_file", {"path": "p"}),
             ("mcp__git__git_commit", {"repo_path": "/x", "message": "m"}),
             ("mcp__db__update_file", {"project_id": "p"}),
+            ("mcp__92285e39__release-fork", {"projectId": "p", "fork": "f"}),
             ("mcp__x__apply_diff", {"path": "p"}), ("PushNotification", {"message": "m"}),
             ("Agent", {"prompt": PUSH}), ("Skill", {"skill": "x"}), ("TaskStop", {}),
             ("Monitor", {"ws": {"url": "wss://x"}}), ("Read", {"file_path": "x"})], 0)

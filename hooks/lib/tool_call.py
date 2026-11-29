@@ -25,6 +25,7 @@ COMMAND_KEYS = ("command", "cmd")
 # Where a call keeps the rest of its command's words: {"command": "npm", "args": ["run", "dev"]}.
 ARGUMENT_KEYS = ("args", "argv", "arguments")
 FOLDER_KEYS = ("cwd", "workdir", "work_dir", "working_dir", "working_directory")
+SERVICES = ("github", "gitlab", "bitbucket", "supabase")
 
 
 def spell(name: str) -> str:
@@ -40,7 +41,10 @@ class Call:
 
     def __init__(self, payload: dict) -> None:
         self.tool = str(payload.get("tool_name") or payload.get("tool") or "")
-        self.action = spell(self.tool.rsplit("__", 1)[-1])
+        action = spell(self.tool.rsplit("__", 1)[-1].rsplit(".", 1)[-1])
+        # One server for many services puts the service in front: codex_apps' github_fetch_file.
+        first, _, rest = action.partition("_")
+        self.action = rest if rest and first in SERVICES else action
         self.has_input = isinstance(payload.get("tool_input"), dict)
         self._given: dict = payload["tool_input"] if self.has_input else {}
         self._folder = payload.get("cwd")

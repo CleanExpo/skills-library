@@ -3981,27 +3981,33 @@ def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> boo
 # action's words and the thing it changes, never by the server's name or a list of actions. Every
 # excuse below is an allow-list over ALL the action's words, so no one word can excuse the rest, and
 # every input is read through Call.values, so no one input can hide another.
-SERVICE_READS = frozenset({"get", "list", "search", "read", "find", "view", "fetch"})
+SERVICE_READS = frozenset({"get", "list", "search", "read", "find", "view", "fetch", "compare",
+                           "download"})
 SERVICE_READ_NOUNS = frozenset({
     "pull", "request", "pr", "file", "content", "commit", "ref", "tree", "release", "tag", "branch",
     "latest", "by", "review", "comment", "thread", "status", "check", "diff", "code", "issue",
-    "repository", "repo", "all", "my", "open", "closed"})
-SERVICE_FILES = frozenset({"file", "content", "commit", "ref", "tree", "release", "tag", "push",
+    "repository", "repo", "all", "my", "open", "closed", "patch", "info", "mergeability", "reaction",
+    "user", "recent", "in", "changed", "filename", "name", "combined", "blob", "workflow", "run",
+    "job", "log", "step", "artifact", "author", "reviewer", "label", "of", "for"})
+SERVICE_FILES = frozenset({"blob", "file", "content", "commit", "ref", "tree", "release", "tag", "push",
                            "merge", "pull", "pr", "ready"})
 SERVICE_DISCUSSION = frozenset({
     "review", "comment", "note", "add", "create", "update", "edit", "delete", "write", "submit",
-    "dismiss", "reply", "to", "resolve", "pending", "pull", "pr", "request", "commit", "issue",
-    "thread"})
+    "dismiss", "reply", "to", "resolve", "unresolve", "pending", "pull", "pr", "request", "commit",
+    "issue", "thread", "reaction", "reviewer", "label", "remove", "from"})
+SERVICE_TALK = frozenset({"review", "comment", "note", "thread", "reaction", "reviewer", "label"})
 SERVICE_AUTO = frozenset({"auto", "merge", "pull", "request", "pr", "set", "enable", "update"})
 SERVICE_AUTO_OFF = frozenset({"disable", "cancel", "pull", "request", "pr", "auto", "merge"})
 SERVICE_PR_EDIT = frozenset({"update", "edit", "pull", "request", "pr"})
 SERVICE_PR_NO_RELEASE = frozenset({"bind", "unbind", "close", "pull", "request", "pr"})
+SERVICE_PR_TO_DRAFT = frozenset({"convert", "pull", "request", "pr", "to", "draft"})
 SERVICE_TEXT = frozenset({"title", "body", "description", "comment", "message"})
 
 
 def service_releases(call) -> bool:
     """True when this service call would publish code, open, ready or merge a pull request."""
-    words = [word if len(word) < 3 or word.endswith(("ss", "us")) else word.removesuffix("s")
+    words = [word if len(word) < 3 or word.endswith(("ss", "us"))
+             else word.removesuffix("es" if word.endswith("uses") else "s")
              for word in call.action.split("_")]
     for i in range(len(words) - 1):  # GitLab's name for a pull request
         if words[i:i + 2] == ["merge", "request"]:
@@ -4014,7 +4020,7 @@ def service_releases(call) -> bool:
         if enabled and all(value is False for value in enabled) and SERVICE_AUTO >= said:
             return False
         return not ({"disable", "cancel"} & said and SERVICE_AUTO_OFF >= said)
-    if {"review", "comment", "note", "thread"} & said and SERVICE_DISCUSSION >= said:
+    if SERVICE_TALK & said and SERVICE_DISCUSSION >= said:
         return False
     pull = "pr" in said or {"pull", "request"} <= said
     if (pull or "diff" in said) and ({"merge", "ready"} & said or _asks_to_release(call)):
@@ -4022,19 +4028,25 @@ def service_releases(call) -> bool:
     if pull and {"update", "edit"} & said and SERVICE_PR_EDIT >= said:  # an edit, unless it changes the draft state
         return any(value is not True for value in call.values("draft"))
     if pull:
-        return not ({"bind", "unbind", "close"} & said and SERVICE_PR_NO_RELEASE >= said)
-    if "push" in said and {"git", "branch", "commit", "repo", "repository"} & said:
+        return not (({"bind", "unbind", "close"} & said and SERVICE_PR_NO_RELEASE >= said)
+                    or ({"convert", "draft"} <= said and SERVICE_PR_TO_DRAFT >= said))
+    if "push" in said and {"git", "branch", "commit", "repo", "repository", "fork"} & said:
         return True
-    if any(call.values("project_id")) and {"release", "tag"} & said:
+    if any(call.values("project_id")) and {"release", "tag"} & set(words[1:]):
         return True
     return _names_repository(call) and bool(SERVICE_FILES & said)
 
 
 def _names_repository(call) -> bool:
-    """Every way a service names a code repository: GitHub's owner and repo, Bitbucket's slug, and
-    GitLab's project with a branch, ref or tag. A folder on this machine is not one."""
-    return any(call.values("repo", "repository", "repo_slug", "repo_id", "repository_id")) or (
-        any(call.values("project_id")) and any(call.values("branch", "ref", "tag_name", "commit_message")))
+    """An input with the word repo or repository in its name, whatever its other words (repo,
+    repository_full_name, repo_slug), or GitLab's project with a branch, ref or tag. A folder on this
+    machine (repo_path) is not one."""
+    for name, value in call.items():
+        words = set(name.split("_"))
+        if value and {"repo", "repository"} & words and not {"path", "dir", "folder"} & words:
+            return True
+    return any(call.values("project_id")) and any(
+        call.values("branch", "ref", "tag_name", "commit_message"))
 
 
 def _asks_to_release(call) -> bool:

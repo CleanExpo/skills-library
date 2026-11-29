@@ -194,7 +194,8 @@ class Lag(Machine):
     def test_a_command_that_only_looks_for_the_gate_first_runs_it_once(self):
         g = f"$HOME/.claude/{GATE}"
         for command in (f'[ -f "{g}" ] && python3 "{g}"', f"test -x {g} && {g}",
-                        f"bash -c '[[ -e {g} ]] && python3 {g}'"):
+                        f"bash -c '[[ -e {g} ]] && python3 {g}'",
+                        f"[ -e ~/.claude/skills/rel ] && python3 {g}"):
             with self.subTest(command=command):
                 self.settings({"PreToolUse": [hook(command)]})
                 state, findings, notes = self.lag()
@@ -208,13 +209,81 @@ class Lag(Machine):
         self.assertEqual(findings.split("\n"), [f"missing here: {p}" for p in sorted(FILES) if p.startswith("hooks/")])
         self.assertNotIn("cannot list", notes)
 
+    def test_a_changed_script_under_any_spelling_that_reaches_this_folder(self):
+        put(self.claude, {GUARD: b"old\n", "skills/rel/run": b"local\n"})
+        fwd = self.claude.as_posix()
+        spelled = [f"{fwd}/{GUARD}", f"{fwd}/../.claude/{GUARD}", f"~/.claude/skills/../{GUARD}",
+                   f"~/x/../.claude/skills/../{GUARD}", f"{self.home.as_posix()}/./.claude/{GUARD}",
+                   f"~//.claude//{GUARD}", f"~/.claude/./{GUARD}"]
+        if fwd.lower() != fwd and os.path.exists(fwd.lower()):      # a disk that ignores case
+            spelled.append(f"{fwd.lower()}/{GUARD}")
+        if fwd[1] == ":":
+            spelled.append(f"/{fwd[0].lower()}{fwd[2:]}/{GUARD}")
+        (self.home / "x").mkdir()
+        link = self.home / "link"
+        try:
+            os.symlink(str(self.claude), str(link), target_is_directory=True)
+            spelled += [f"{link.as_posix()}/{GUARD}", f"~/link/{GUARD}"]
+        except OSError:
+            pass                                                    # Windows without the right to link
+        for path in spelled:
+            for entry in (hook(f'python3 "{path}"'), hook("python3", args=[path])):
+                with self.subTest(entry=entry):
+                    self.settings({"PreToolUse": [hook(f"python3 ~/.claude/{GATE}")], "Stop": [entry]})
+                    self.expect("LAG", f"differs from main: {GUARD}")
+
+    def test_a_script_without_an_extension(self):
+        put(self.claude, {"skills/rel/run": b"local\n"})
+        for command in ("~/.claude/skills/rel/run", f'"{self.claude.as_posix()}/skills/rel/run" now'):
+            with self.subTest(command=command):
+                self.settings({"Stop": [hook(command)]})
+                self.expect("LAG", "main has no copy: skills/rel/run (settings.json runs it)")
+
+    def test_a_bare_name_that_path_finds_in_this_folder(self):
+        name = "uni3641tool.cmd" if os.name == "nt" else "uni3641tool"
+        put(self.claude, {f"bin/{name}": b"#!/bin/sh\n"})
+        os.chmod(str(self.claude / "bin" / name), 0o755)
+        self.settings({"Stop": [hook(f"python3 ~/.claude/{GATE}"), hook("uni3641tool now")]})
+        with mock.patch.dict(os.environ, PATH=str(self.claude / "bin") + os.pathsep + os.environ["PATH"]):
+            self.expect("LAG", "main has no copy: bin/uni3641tool")
+
+    def test_a_linked_script_of_this_folder(self):
+        put(self.home, {"away/g.py": b"x"})
+        try:
+            os.symlink(str(self.home / "away" / "g.py"), str(self.claude / "hooks" / "linked.py"))
+        except OSError:
+            self.skipTest("this account may not make a link")
+        self.settings({"Stop": [hook(f'python3 "{self.home.as_posix()}/./.claude/hooks/linked.py"')]})
+        self.expect("LAG", "main has no copy: hooks/linked.py (settings.json runs it)")
+
+    def test_one_gate_twice_under_two_spellings(self):
+        self.settings({"PreToolUse": [hook(f"python3 ~/.claude/{GATE}"),
+                                      hook(f'python3 "{self.claude.as_posix()}/../.claude/{GATE}"')]})
+        self.expect("LAG", "runs twice under PreToolUse", GATE)
+
+    def test_a_file_under_hooks_that_is_not_known_to_be_harmless(self):
+        for name in ("hooks/Stop/runner", "hooks/Stop/tool.rb", "hooks/Stop/TOOL.PY", "hooks/Stop/a.bin"):
+            with self.subTest(name=name):
+                put(self.claude, {name: b"x"})
+                self.expect("LAG", f"main has no copy: {name}")
+                (self.claude / name).unlink()
+
+    def test_a_linked_folder_under_hooks_is_not_called_current(self):
+        put(self.home, {"away/gate2.py": b"x"})
+        try:
+            os.symlink(str(self.home / "away"), str(self.claude / "hooks" / "linked"), target_is_directory=True)
+        except OSError:
+            self.skipTest("this account may not make a link")
+        self.expect("UNKNOWN")
+
     def test_a_script_only_this_machine_keeps_under_hooks(self):
         put(self.claude, {"hooks/Stop/unpublished.py": b"x = 1\n"})
         self.expect("LAG", "main has no copy: hooks/Stop/unpublished.py")
 
     def test_caches_and_logs_under_hooks_are_not_scripts(self):
         put(self.claude, {"hooks/lib/__pycache__/rule.cpython-311.pyc": b"x", "hooks/run.log": b"x",
-                          "hooks/lib/__pycache__/odd.py": b"x"})
+                          "hooks/lib/__pycache__/odd.py": b"x", "hooks/.pytest_cache/v/odd.py": b"x",
+                          "hooks/state.json": b"{}", "hooks/gate.py.bak-20261012": b"x", "hooks/NOTES.md": b"x"})
         self.expect("CURRENT")
 
     def test_a_script_main_removed_and_settings_still_runs_alone(self):
@@ -327,12 +396,47 @@ class Unknown(Machine):
         self.assertNotIn("PLANTED", findings + notes)
 
     def test_a_script_elsewhere_is_said_not_compared(self):
-        self.settings({"Stop": [hook(f"python3 ~/.claude/{GATE}"), hook("python3 /opt/x/y.py"),
-                                hook(f"python3 /repo/.claude/{GATE}"), hook("true"),
-                                hook(f"python3 backup~/.claude/{GATE}")]})
-        state, _, notes = self.lag()
-        self.assertEqual(state, "CURRENT")
-        self.assertIn("not compared: 4", notes)
+        put(self.home, {"tools/y.py": b"x", "tools/prog x.py": b"x", "other repo/.claude/hooks/PreToolUse/gate.py": b"x"})
+        other = (self.home / "other repo/.claude" / GATE).as_posix()
+        self.settings({"Stop": [hook(f"python3 ~/.claude/{GATE}"), hook('python3 "$HOME/tools/y.py"'),
+                                hook(f'python3 "{other}"'), hook("true"),
+                                hook("python3", args=[str(self.home / "tools" / "y.py"), "start", "--tool", "x"]),
+                                hook(str(self.home / "tools" / "prog x.py")),
+                                hook(f'python3 ~/.claude/{GUARD} && python3 "$HOME/tools/y.py"'),
+                                hook("bash -c 'true; python3 $HOME/tools/y.py; true'"),
+                                hook("python3 ~/.claude/../tools/y.py"),
+                                hook("git clone git@github.com:a/b.git && curl -s https://x.invalid/y")]})
+        state, findings, notes = self.lag()
+        self.assertEqual((state, findings), ("CURRENT", ""), notes)
+        self.assertIn("not compared: 9", notes)
+
+    def test_a_command_not_proved_to_be_elsewhere_is_unknown(self):
+        (self.home / "bin").mkdir()
+        fwd = self.claude.as_posix()
+        for command in (f"python3 $CLAUDE_ROOT/{GUARD}", f'python3 "${{CLAUDE_ROOT}}/{GUARD}"', "$GATE",
+                        "python3 %GATE%", "python3 `cat gate`", f"cd ~/.claude && python3 {GUARD}",
+                        f"cd {fwd!r} && ./run", f"python3 {GUARD}", "python3 guard.py", "./guard", ".guard",
+                        "skills/rel/run", "~/.claude/nothing-here", "~/.claude/../.claude",
+                        "bash -c '~/.claude/skills/rel/notes.md guard.py'", "python3 ~/.claude/../nowhere/guard.py",
+                        f"python3 backup~/.claude/{GUARD}", f"python3 ~other/.claude/{GUARD}",
+                        "~/.claude/skills/rel",
+                        f"PATH=~/.claude/skills:$PATH rel", "python3 ~/.claude/skills/*/scripts/guard.py",
+                        f"python3 -c 'import runpy; runpy.run_path(p + \"/{GUARD}\")'"):
+            with self.subTest(command=command):
+                self.settings({"PreToolUse": [hook(f"python3 ~/.claude/{GATE}")], "Stop": [hook(command)]})
+                state, findings, notes = self.lag()
+                self.assertEqual((state, findings), ("UNKNOWN", ""), notes)
+                self.assertIn("1 Stop command(s)", notes)
+                self.assertNotIn(command, notes)
+
+    def test_an_argument_not_proved_to_be_elsewhere_is_unknown(self):
+        self.settings({"Stop": [hook(f"python3 ~/.claude/{GATE}"), hook("python3", args=["$X/y.py"])]})
+        self.expect("UNKNOWN")
+
+    def test_what_is_not_proved_never_hides_lag(self):
+        put(self.claude, {GATE: b"old\n"})
+        self.settings({"Stop": [hook(f"python3 ~/.claude/{GATE}"), hook("python3 $X/y.py")]})
+        self.expect("LAG", f"differs from main: {GATE}")
 
 
 class PluginShapes(Machine):

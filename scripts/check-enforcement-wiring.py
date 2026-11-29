@@ -353,8 +353,60 @@ def same_bytes(path: Path, blob: str) -> bool:
                     for d in (data, data.replace(b"\r\n", b"\n"))]
 
 
-def settings_scripts(items: list, claude: Path) -> tuple[list[tuple[str, str | None, str]], int]:
-    """([(event, matcher, path under .claude)], how many commands run something else).
+_PLAIN = r"[^$%`*?\[\]{}<>|;&\"'\n]"        # what a shell takes as it stands, so this reads the same file
+
+
+def under(path: Path, claude: Path) -> str | None:
+    """The path inside .claude that this names, None when it is elsewhere. Folders are compared
+    as files, not as text: a link, another case and a short Windows name reach the same place."""
+    exact = [] if ".." in path.parts else [path]
+    for p in (*exact, Path(os.path.realpath(path))):
+        for parent in (p, *p.parents):
+            try:
+                if os.path.samefile(parent, claude):
+                    return p.relative_to(parent).as_posix()
+            except OSError:
+                continue
+    return None
+
+
+def _named(text: str, claude: Path) -> Path | None:
+    """The file or folder a piece of a command names in full, None when that cannot be said."""
+    if text[:1] == "\0":
+        path = claude / text[1:]
+    elif text[:1] == "\2":
+        path = Path(str(claude.parent) + text[1:])
+    elif ON_WINDOWS and re.match("/[A-Za-z]/", text):
+        path = Path(text[1] + ":" + text[2:])
+    elif ON_WINDOWS and text[:1] == "/":
+        path = _git_bash_path(text)
+    else:
+        path = Path(text) if re.match("/|[A-Za-z]:/", text) else None
+    return path if path and os.path.exists(path) else None
+
+
+def _judge(piece: str, claude: Path) -> str | None:
+    """The path under .claude that a piece of a command names, "" when the piece is proved to name
+    none, None when it is not proved. An unknown spelling is therefore never taken for elsewhere."""
+    if piece[:1] == "\1" or piece == "/dev/null":
+        return ""
+    if re.match(r"[\w+.-]+://|[\w.-]+@[\w.-]+:", piece):       # an address
+        return ""
+    path = _named(piece, claude)
+    if path is None:
+        if re.search(r"[\0\2/$%`]|^[.~]|" + _EXT, piece):
+            return None
+        found = shutil.which(piece) if re.fullmatch(r"\w[\w.+-]*", piece) else None
+        return (under(Path(found), claude) or "") if found else ""
+    inside = under(path, claude)
+    if inside is None:
+        return ""
+    return inside if path.is_file() else None
+
+
+def settings_scripts(items: list, claude: Path) -> tuple[list[tuple[str, str | None, str]], int, dict]:
+    """([(event, matcher, path under .claude)], how many commands run something else,
+    {event: how many commands could not be judged}).
 
     A path is listed once for each time the command runs it. A test that only looks whether the
     file is there, such as `[ -f x ] &&`, is not a run."""
@@ -362,35 +414,61 @@ def settings_scripts(items: list, claude: Path) -> tuple[list[tuple[str, str | N
     names = [home, "~", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE", "${env:USERPROFILE}"]
     if home[1:2] == ":":
         names.append(f"/{home[0]}{home[2:]}")       # how Git Bash spells C:/Users/...
-    ours = re.compile(r"(?<![\w/.~-])(?:" + "|".join(map(re.escape, names))
-                      + r")[\"']?/+\.claude[\"']?/+", re.I if ON_WINDOWS else 0)
-    found, other = [], 0
+    at_home = r"(?<![\w/.~-])(?:" + "|".join(map(re.escape, names)) + ")"
+    ours = re.compile(at_home + r"[\"']?/+\.claude[\"']?/+", re.I if ON_WINDOWS else 0)
+    ours_home = re.compile(at_home + r"(?=[\"']?(?:[/\s;&|()<>:]|$))", re.I if ON_WINDOWS else 0)
+
+    def mark(text: str) -> str:
+        return ours_home.sub("\2", ours.sub("\0", text.replace("\\", "/")))
+
+    found, other, unproved = [], 0, {}
     for event, matcher, h in items:
-        command = ours.sub("\0", h.get("command", "").replace("\\", "/"))
-        words = split_command(command) + [ours.sub("\0", a.replace("\\", "/")) for a in h.get("args") or []]
+        command = h.get("command", "")
+        # one existing file is one program, even with spaces (as in check_hooks)
+        words = [mark(command)] if Path(command).is_file() else split_command(mark(command))
+        words += [mark(a) for a in h.get("args") or []]
         words = [re.sub("(?<!\\S)(-[efrsx]) +\0", "\\1 \1", w) for w in words]
         words = [w.replace("\0", "\1", 1) if i and w.startswith("\0") and re.fullmatch("-[efrsx]", words[i - 1])
                  else w for i, w in enumerate(words)]
-        paths, rest = [], []
+        paths, elsewhere, sure = [], False, True
         for w in words:
-            paths += re.findall("\0(.+?" + _EXT + ")", w)
-            rest.append(re.sub("[\0\1].+?" + _EXT, " ", w))
+            def take(m) -> str:
+                p = m[1]
+                if " " in p or ".." in p:
+                    return m[0]                     # perhaps two words, perhaps elsewhere: judged below
+                if m[0][0] == "\0":
+                    paths.append(Path(p).as_posix())
+                return " "
+            rest = re.sub(f"[\0\1]({_PLAIN}+?{_EXT})", take, w).strip()
+            pieces = [rest] if _named(rest, claude) else re.split(r"[\s;&|<>()\"'=,]+", rest)
+            for piece in filter(None, pieces):
+                inside = _judge(piece, claude)
+                if inside:
+                    paths.append(inside)
+                sure = sure and inside is not None
+                elsewhere = elsewhere or not inside and bool(re.search(_EXT, piece))
         found += [(event, matcher, p) for p in paths]
-        other += not paths or any(re.search(_EXT, w) for w in rest)
-    return found, other
+        other += not paths or elsewhere
+        if not sure:
+            unproved[event] = unproved.get(event, 0) + 1
+    return found, other, unproved
 
 
-def local_scripts(claude: Path, odd: list) -> set[str]:
-    """Every script under this folder's hooks/, whether or not anything runs it."""
+def local_files(claude: Path, odd: list) -> set[str]:
+    """Every file under this folder's hooks/, whether or not anything runs it, except the kinds
+    that nothing runs: a cache, a log, a state file, notes and a kept copy."""
     def unlisted(e):            # os.walk says nothing about a folder it cannot list
         if not isinstance(e, FileNotFoundError):    # its files are already "missing here"
             odd.append("cannot list " + Path(e.filename).relative_to(claude).as_posix())
 
     found = set()
     for folder, dirs, names in os.walk(claude / "hooks", onerror=unlisted):
-        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        dirs[:] = [d for d in dirs if d not in ("__pycache__", ".pytest_cache")]
+        for d in dirs:          # os.walk does not go into a linked folder
+            if Path(folder, d).resolve() != Path(folder).resolve() / d:
+                odd.append("linked folder " + Path(folder, d).relative_to(claude).as_posix())
         found.update(Path(folder, n).relative_to(claude).as_posix() for n in names
-                     if re.search(_EXT + "$", n))
+                     if not re.search(r"\.(?:log|jsonl?|md|txt|pyc|bak(?:-[\w-]+)?)$|^\.gitignore$", n))
     return found
 
 
@@ -414,7 +492,7 @@ def matchers_meet(a: str | None, b: str | None) -> bool | None:
 def _hook_lag(claude: Path) -> tuple[str, list[str], list[str]]:
     odd: list[str] = []
     items, _ = hook_items(read_object(claude / "settings.json", odd).get("hooks", {}), odd)
-    scripts, other = settings_scripts(items, claude)
+    scripts, other, unproved = settings_scripts(items, claude)
     sha, files = main_files(claude)
     hooks = {p for p in files if p.startswith("hooks/")}
     run = {p for _, _, p in scripts}
@@ -433,7 +511,9 @@ def _hook_lag(claude: Path) -> tuple[str, list[str], list[str]]:
         except OSError as e:
             odd.append(f"cannot read {p} ({type(e).__name__})")
     findings += [f"main has no copy: {p} (settings.json runs it)" for p in sorted(run - set(files))]
-    findings += [f"main has no copy: {p}" for p in sorted(local_scripts(claude, odd) - set(files) - run)]
+    findings += [f"main has no copy: {p}" for p in sorted(local_files(claude, odd) - set(files) - run)]
+    odd += [f"cannot tell whether {n} {event} command(s) run a script in this folder"
+            for event, n in unproved.items()]
     twice = {}
     for i, (event, m, p) in enumerate(scripts):
         for event2, m2, p2 in scripts[:i]:

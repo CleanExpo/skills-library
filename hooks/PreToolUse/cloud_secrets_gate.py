@@ -855,7 +855,8 @@ NON_EMITTING = frozenset({
 # dump. `diff /dev/null <secret>` WOULD print it, so /dev/null is refused as a peer
 # below rather than trusted to the command name.
 
-# Flags that hand a file to a program without printing it.
+# Flags that hand a file to a program without printing it. They excuse only the
+# segment that carries them...
 ENV_FILE_FLAG = re.compile(r"--env-file(?:=|\s)|--envfile(?:=|\s)|--dotenv(?:=|\s)")
 # ...unless the same segment supplies the programme inline. `node --env-file=<store>
 # -e 'console.log(process.env)'` loads every value and prints it (review of 1d17806).
@@ -1125,8 +1126,220 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
     return _within(out, MAX_CANDIDATES, "paths in one word")
 
 
+# A LINE BREAK ENDS A COMMAND, as it does in bash (30/11/2026, UNI-3649). shlex reads a
+# line break as plain whitespace, so everything after line 1 was judged as ARGUMENTS of
+# line 1: `ls` then `cat <store>` was allowed, so was `echo hi` then `env`, and
+# `export PATH=...` then `mkdir -p d` was refused as `export -p`.
+#
+# _command_lines cuts a command into pieces TWICE, and _readings judges both:
+#   every  cut at every line break outside quotes, heredoc body lines included (a body
+#          is judged like any other command text, see the note above _bash_reason).
+#          A quote that never closes cuts every line from where its piece began.
+#   sure   cut only where bash certainly ends a command: every line break before the
+#          first thing this reader does not claim to follow -- `(`, `)`, a backtick, a
+#          brace other than `${NAME}`, `<<`, `[[`, `$'`, `$"`, a line ending in `<` or
+#          `>`, or a quote that never closes. From that line on the text stays in ONE
+#          piece, which is how the gate always read it.
+# Either reading can refuse. So a refusal the old one-piece reading made is lifted only
+# where the line breaks that divide it are certain; everything else only adds refusals.
+_HEREDOC_OPEN = re.compile(
+    r"<<(-?)[ \t]*((?:[A-Za-z_]|\\.|'[^'\n]*'|\"[^\"\n]*\")"
+    r"(?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^\s;&|()<>'\"\\])*)")
+_PLAIN_EXPANSION = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_BEFORE_COMMENT = frozenset(" \t\n;&|()<>")
+
+
+class _LineReader:
+    """One pass over a command, following only quotes, comments and heredocs."""
+
+    def __init__(self, command: str):
+        self.text = command
+        self.every: list[str] = []
+        self.sure: list[str] = []
+        self.buf: list[str] = []
+        self.stack: list[str] = []   # open `'`, `"`, `$'`, and `(` inside a quoted `$(`
+        self.heredocs: list[tuple[str, bool]] = []   # (delimiter, leading tabs stripped)
+        self.unsure = False
+        self.piece_start = 0         # where the current `every` piece began
+        self.sure_start = 0          # where the text not yet certainly cut begins
+
+    def add(self, piece: str) -> None:
+        self.every.append(piece)
+        if not self.unsure:
+            self.sure.append(piece)
+
+    def read(self) -> tuple[list[str], list[str]]:
+        i = 0
+        while i < len(self.text):
+            i = self.step(i)
+        rest = "".join(self.buf)
+        if self.stack:   # bash cannot be followed past an open quote: cut every line
+            self.every.extend(self.text[self.piece_start:].split("\n"))
+            self.unsure = True
+        elif rest:
+            self.every.append(rest)
+        if self.unsure:
+            self.sure.append(self.text[self.sure_start:])
+        elif rest:
+            self.sure.append(rest)
+        return [p for p in self.every if p.strip()], [p for p in self.sure if p.strip()]
+
+    def take(self, chunk: str, i: int) -> int:
+        self.buf.append(chunk)
+        return i + len(chunk)
+
+    def step(self, i: int) -> int:
+        text, ch = self.text, self.text[i]
+        top = self.stack[-1] if self.stack else ""
+        if top == "'":
+            if ch == "'":
+                self.stack.pop()
+            return self.take(ch, i)
+        if ch == "\\" and i + 1 < len(text):
+            if text[i + 1] == "\n":
+                return i + 2   # backslash-newline joins the two lines, as in bash
+            return self.take(text[i:i + 2], i)
+        if top == "$'":
+            if ch == "'":
+                self.stack.pop()
+            return self.take(ch, i)
+        plain = _PLAIN_EXPANSION.match(text, i)
+        if plain:
+            return self.take(plain.group(0), i)
+        if top == '"':
+            return self.in_double_quotes(i)
+        return self.in_code(i)
+
+    def in_double_quotes(self, i: int) -> int:
+        text, ch = self.text, self.text[i]
+        if ch == '"':
+            self.stack.pop()
+        elif text.startswith("$(", i):
+            self.unsure = True
+            self.stack.append("(")
+            return self.take("$(", i)
+        elif ch == "`" or text.startswith("${", i):
+            self.unsure = True
+        return self.take(ch, i)
+
+    def in_code(self, i: int) -> int:
+        """Top level, or inside a `$( )` that sits within quotes."""
+        text, ch = self.text, self.text[i]
+        if ch == "\n":
+            return self.line_break(i)
+        if ch == "#" and self.starts_comment():
+            return self.comment(i)
+        if text.startswith("$'", i) or text.startswith('$"', i):
+            self.unsure = True
+            self.stack.append("$'" if text[i + 1] == "'" else '"')
+            return self.take(text[i:i + 2], i)
+        if text.startswith("<<", i):
+            return self.redirect(i)
+        if ch in "'\"":
+            self.stack.append(ch)
+        elif ch in "(){}`" or text.startswith("[[", i):
+            self.unsure = True
+            if ch == "(" and self.stack:
+                self.stack.append("(")
+            elif ch == ")" and self.stack and self.stack[-1] == "(":
+                self.stack.pop()
+        return self.take(ch, i)
+
+    def starts_comment(self) -> bool:
+        before = self.buf[-1] if self.buf else ""
+        if before.startswith("\\"):
+            return False   # an escaped character is part of a word
+        return not before or before[-1] in _BEFORE_COMMENT
+
+    def comment(self, i: int) -> int:
+        end = self.text.find("\n", i)
+        end = len(self.text) if end < 0 else end
+        note = self.text[i:end]
+        # bash runs the line without its comment, so that is judged too. The comment is
+        # never dropped: an apostrophe in it stops shlex reading the code before it, so
+        # such a comment is judged as a piece of its own; any other stays on its line.
+        if not self.stack:
+            if any(c in note for c in "'\"\\"):
+                self.add("".join(self.buf))
+                self.buf = []
+            else:
+                self.every.append("".join(self.buf))
+        self.buf.append(note)
+        return end
+
+    def redirect(self, i: int) -> int:
+        self.unsure = True
+        if self.text.startswith("<<<", i):
+            return self.take("<<<", i)
+        opened = _HEREDOC_OPEN.match(self.text, i)
+        if not opened:
+            return self.take("<<", i)
+        delimiter = re.sub(r"[\\'\"]", "", opened.group(2))
+        self.heredocs.append((delimiter, opened.group(1) == "-"))
+        return self.take(opened.group(0), i)
+
+    def line_break(self, i: int) -> int:
+        # Looked at only while the cut is still certain, so never inside quotes: scanning
+        # back at every quoted line break took time that grew with the square of them.
+        if not self.unsure:
+            tail = next((p.rstrip() for p in reversed(self.buf) if p.strip()), "")
+            self.unsure = tail.endswith(("<", ">"))
+        if self.stack:
+            self.buf.append("\n")
+        else:
+            self.add("".join(self.buf))
+            self.buf = []
+            self.piece_start = i + 1
+            if not self.unsure:
+                self.sure_start = i + 1
+        return self.heredoc_bodies(i + 1)
+
+    def heredoc_bodies(self, i: int) -> int:
+        """Consume the bodies opened on the line just ended; their quotes are text."""
+        while self.heredocs:
+            delimiter, strip_tabs = self.heredocs.pop(0)
+            while i < len(self.text):
+                end = self.text.find("\n", i)
+                end = len(self.text) if end < 0 else end
+                line = self.text[i:end]
+                if self.stack:
+                    self.buf.append(self.text[i:end + 1])
+                else:
+                    self.every.append(line)
+                    self.piece_start = end + 1
+                i = end + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                    break
+        return i
+
+
+def _command_lines(command: str) -> tuple[list[str], list[str]]:
+    """The command cut two ways: (at every line break, only at certain ones)."""
+    return _LineReader(command).read()
+
+
+def _readings(command: str) -> tuple[list[list[list[str]]], list[list[str]]]:
+    """The segment lists to judge, and every word list folder discovery may use."""
+    every, sure = _command_lines(command)
+    readings: list[list[list[str]]] = []
+    # The one-piece words stay in discovery, so it never finds fewer folders than before.
+    found = _segments(command) or [_loose_words(command)]
+    for pieces in ([every] if every == sure else [every, sure]):
+        segments: list[list[str]] = []
+        for piece in pieces:
+            read = _segments(piece)
+            segments.extend(read or [piece.split()])
+            found.extend(read or [_loose_words(piece)])
+        readings.append(segments)
+    return readings, found
+
+
 def _segments(command: str) -> list[list[str]]:
-    """Split a command into argv segments across the usual shell separators."""
+    """Split ONE piece of a command into argv segments across the shell separators.
+
+    A bare line break is whitespace here; _command_lines decides which ones end a
+    command. A QUOTED word that is only a line break still splits, as it always has.
+    """
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         # shlex ends a word at `#`; bash does not (`nixpkgs#awscli` is one word). Off, so
@@ -1370,13 +1583,16 @@ def file_reason(segment_tokens: list[str], whole_command: str,
                 bases: list[Path] | None = None) -> str | None:
     """Block when a credential FILE would be emitted, whatever reads it."""
     name = _cmd_name(segment_tokens)
+    segment = " " + " ".join(segment_tokens)
+    # The flag excuses only the command that carries it, never a neighbour (UNI-3649).
+    handed_over = (ENV_FILE_FLAG.search(whole_command) and ENV_FILE_FLAG.search(segment)
+                   and not INLINE_CODE_FLAG.search(segment))
     for tok in segment_tokens[1:]:
         for path in _expand(tok, bases):
             why = holds_live_credentials(path)
             if not why:
                 continue
-            if ENV_FILE_FLAG.search(whole_command) and not INLINE_CODE_FLAG.search(
-                    " " + " ".join(segment_tokens)):
+            if handed_over:
                 continue  # handed to a program, not printed
             if name in NON_EMITTING:
                 if name in {"diff", "cmp"} and any(
@@ -1747,10 +1963,11 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
 
 
 def env_reason_for_command(command: str) -> str | None:
-    for tokens in _segments(command):
-        reason = env_dump_reason(tokens, command)
-        if reason:
-            return reason
+    for segments in _readings(command)[0]:
+        for tokens in segments:
+            reason = env_dump_reason(tokens, command)
+            if reason:
+                return reason
     return None
 
 
@@ -1761,7 +1978,8 @@ def bash_reason(command: str) -> str | None:
             # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
             # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
             # backslashes read as Windows path separators; this can only add refusals.
-            reason = _bash_reason(command.replace("\\", "/"))
+            # A backslash that ends a line stays: it joins the lines (UNI-3649).
+            reason = _bash_reason(re.sub(r"\\(?!\n)", "/", command))
     except TooManyToCheck as exc:
         return str(exc)
     return reason
@@ -1775,33 +1993,30 @@ def bash_reason(command: str) -> str | None:
 def _bash_reason(command: str) -> str | None:
     if not command.strip():
         return None
-    segments = _segments(command)
-    tokenised = bool(segments)
-    if not segments:
-        # shlex failed, which is a statement about QUOTING, not about intent -- a
-        # heredoc carrying a script is unparseable and completely ordinary. The
-        # supabase gate's "unparseable means denied" rule is right for a SQL
-        # statement, where the text IS the thing being judged; here the text is a
-        # shell programme and refusing all of them makes the terminal unusable, so
-        # fall back to a whitespace split and apply the same rules to it. A naive
-        # split still finds `cat /path/.env` and `railway variables`.
-        segments = [command.split()]
-        if CLI_WORD.search(command) and not any(segments[0]):
-            return ("command could not be tokenised and names a credential CLI, "
-                    "so a credential read cannot be told from an ordinary one")
-    # After the fallback, so an untokenisable command still keeps the folders it names.
-    bases = cd_targets(segments if tokenised else [_loose_words(command)])
-    for tokens in segments:
-        reason = cli_reason(tokens)
+    # Where shlex cannot read a piece, that is a statement about QUOTING, not about
+    # intent -- a heredoc carrying a script is unparseable and completely ordinary. The
+    # supabase gate's "unparseable means denied" rule is right for a SQL statement,
+    # where the text IS the thing being judged; here the text is a shell programme and
+    # refusing all of them makes the terminal unusable, so _readings falls back to a
+    # whitespace split and the same rules apply to it. A naive split still finds
+    # `cat /path/.env` and `railway variables`.
+    readings, found = _readings(command)
+    bases = cd_targets(found)
+    for segments in readings:
+        for tokens in segments:
+            reason = cli_reason(tokens)
+            if reason:
+                return reason
+            reason = env_dump_reason(tokens, command)
+            if reason:
+                return reason
+            reason = file_reason(tokens, command, bases)
+            if reason:
+                return reason
+        reason = embedded_reason(command, segments)
         if reason:
             return reason
-        reason = env_dump_reason(tokens, command)
-        if reason:
-            return reason
-        reason = file_reason(tokens, command, bases)
-        if reason:
-            return reason
-    return embedded_reason(command, segments)
+    return None
 
 
 # What every refusal ends with. Three plain cases, because an agent told only "blocked"

@@ -169,6 +169,15 @@ class TestInstall(unittest.TestCase):
         self.assertFalse(os.path.exists(self.agents))
         self.assertFalse(os.path.exists(self.calls))
 
+    def test_other_hosts_never_ask_for_a_uid(self):
+        # Windows has no os.getuid, so asking before the host check stopped the installer there
+        # (UNI-3639). Here the question itself is the failure, so this is red on every machine.
+        asked = []
+        with mock.patch.object(I.os, "getuid", create=True, side_effect=lambda: asked.append(1) or 501):
+            rc = self.run_inst(host="PHILL_DESKTOP")
+        self.assertEqual((rc, asked), (0, []))
+        self.assertFalse(os.path.exists(self.agents))
+
 
 if __name__ == "__main__":
     unittest.main()

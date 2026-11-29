@@ -81,7 +81,6 @@ def main(argv, agents=None, state=None, launchctl="launchctl"):
     agents = agents or os.path.join(HOME, "Library", "LaunchAgents")
     state = state or os.path.join(HOME, ".local", "state", "orchestrator")
     host = socket.gethostname().lower()
-    domain = "gui/%d" % os.getuid()
     marker = os.path.join(state, "ORCHESTRATOR-DISABLED")
 
     def lc(*a):
@@ -90,6 +89,8 @@ def main(argv, agents=None, state=None, launchctl="launchctl"):
     if not host.startswith(MINI_HOST_PREFIX):
         print("install_orchestrator: not the Mac Mini (%s), nothing done" % host)
         return 0
+    # After the host check: Windows has no os.getuid, and this stopped there (UNI-3639).
+    domain = "gui/%d" % os.getuid()
     os.makedirs(state, exist_ok=True)
 
     if "--uninstall" in argv:

@@ -2408,6 +2408,11 @@ def main() -> int:
             if set(unknown) & registered:
                 hint = (f" (registered but not routed: "
                         f"{', '.join(sorted(set(unknown) & registered))})")
+            # A lane removed by founder rule says so in its registry row (UNI-3617).
+            for name in unknown:
+                reason = (lane_registry.lane(name) or {}).get("removed")
+                if reason:
+                    hint += f"; {reason}"
             ap.error(f"unknown lane(s): {', '.join(unknown)}{hint}. "
                      f"Live lanes: {', '.join(sorted(known))}")
 

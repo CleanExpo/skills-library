@@ -167,10 +167,13 @@ def main(platform: str = sys.platform) -> int:
             return fail("refused: backup %s already exists; nothing was written" % target)
     if not go_live:
         return preview([target for kind, _, target in ops if kind == "write"], version, dest_root)
+    done = []
     try:
         for kind, source, target in ops:
             execute(kind, source, target)
+            done.append((kind, source, target))
     except OSError as exc:
+        print_undo(done)
         return fail("write failed part-way (%s); the live guard may now be a mix of old and new files. "
                     "Backups made so far are beside each file" % exc)
     copied = sum(1 for kind, _, _ in ops if kind == "write")
@@ -183,7 +186,18 @@ def main(platform: str = sys.platform) -> int:
         print("Sessions already open use the new scripts from their next hook; a changed hooks.json waits")
         print("for a new session.")
         print("To see which folder the app runs: claude plugin list (the \"Read from\" line)")
+        print_undo(done)
     return 0
+
+
+def print_undo(done: list) -> None:
+    """What was written and how to undo it, read from the writes themselves: a file that was not
+    there before has no backup, so "copy the backups back" alone would leave it live."""
+    backups = {source: target for kind, source, target in done if kind == "backup"}
+    print("Written. To undo, copy each old copy back over its file and delete the files that have none:")
+    for kind, _, target in done:
+        if kind == "write":
+            print("  %s | old copy: %s" % (target, backups.get(target, "none, this file is new")))
 
 
 def preview(writes: list, version: str, dest_root: str) -> int:

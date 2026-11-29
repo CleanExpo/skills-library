@@ -232,6 +232,39 @@ class GoLiveTests(InstallerCase):
         self.assertEqual(code, 1)
         self.assertIn("old and new", err)
 
+    def undo(self, out):
+        """Do exactly what the printed list says, and nothing else."""
+        listed = [x.strip().split(" | old copy: ") for x in out.splitlines() if " | old copy: " in x]
+        for target, old in listed:
+            if old.startswith("none"):
+                os.remove(target)
+            else:
+                os.replace(old, target)
+        return {p: b for p, b in self.snapshot().items() if b is not None}
+
+    def test_the_printed_list_undoes_a_run(self):
+        # Review of d0d9e0f3: the README said copying the backups back undoes a run, but a file that
+        # was not there before has no backup. Here one file is replaced and the rest are new.
+        before = {p: b for p, b in self.snapshot().items() if b is not None}
+        _, out, _ = self.run_installer()
+        self.assertEqual(self.undo(out), before)
+
+    def test_the_printed_list_undoes_a_run_that_failed_part_way(self):
+        before = {p: b for p, b in self.snapshot().items() if b is not None}
+        real, calls = inst.execute, []
+
+        def fifth_write_fails(kind, source, target):
+            if kind == "write":
+                calls.append(target)
+                if len(calls) == 5:
+                    raise OSError("disk full")
+            real(kind, source, target)
+        with mock.patch.object(inst, "execute", fifth_write_fails):
+            code, out, _ = self.run_installer()
+        self.assertEqual(code, 1)
+        left = {p: b for p, b in self.undo(out).items() if ".bak-" not in p.name}
+        self.assertEqual(left, before)
+
     def test_every_text_says_that_go_live_changes_the_live_guard(self):
         texts = {"docstring": inst.__doc__, "README": (PLUGIN / "README.md").read_text(encoding="utf-8")}
         for name, text in texts.items():

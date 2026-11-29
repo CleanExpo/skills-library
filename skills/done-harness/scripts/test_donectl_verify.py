@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import donectl  # noqa: E402
@@ -337,18 +338,18 @@ def test_a_recipe_can_expand_systemdrive_without_inheriting_it(repo):
 
 def main():
     tests =[(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
-    home, cwd, failed = {k: os.environ.get(k) for k in home_env("")}, os.getcwd(), 0
+    cwd, failed = os.getcwd(), 0
     for name, fn in tests:
         tmp = tempfile.mkdtemp(prefix="donectl-test-")
         try:
-            fn(make_repo(tmp))
+            with mock.patch.dict(os.environ):
+                fn(make_repo(tmp))
             print(f"PASS {name}")
         except Exception:  # noqa: BLE001
             failed += 1
             print(f"FAIL {name}\n{traceback.format_exc()}")
         finally:
             os.chdir(cwd)
-            os.environ.update({k: v for k, v in home.items() if v is not None})
             shutil.rmtree(tmp, ignore_errors=True)
     print(f"{len(tests) - failed}/{len(tests)} passed")
     return 1 if failed else 0

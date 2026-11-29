@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 4, "hooks", "lib")))
 from user_home import home_env  # noqa: E402
@@ -34,7 +35,9 @@ def load(home):
 
 class Fixture(unittest.TestCase):
     def setUp(self):
-        self._home = {k: os.environ.get(k) for k in home_env("")}
+        kept = mock.patch.dict(os.environ)
+        kept.start()
+        self.addCleanup(kept.stop)
         self.home = tempfile.mkdtemp(prefix="isu-home-")
         hooks = os.path.join(self.home, ".claude", "skills", "skill-selector", "hooks")
         os.makedirs(hooks)
@@ -48,7 +51,6 @@ class Fixture(unittest.TestCase):
         self.mod = load(self.home)
 
     def tearDown(self):
-        os.environ.update({k: v for k, v in self._home.items() if v is not None})
         shutil.rmtree(self.home, ignore_errors=True)
 
     def run_cli(self, *args, env_extra=None, timeout=120):

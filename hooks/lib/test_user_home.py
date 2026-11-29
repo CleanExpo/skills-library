@@ -199,5 +199,51 @@ class NoTestMovesHalfAHome(unittest.TestCase):
                 self.assertFalse(home_only(line))
 
 
+# Test files that move the home of their own program, and how to run one empty test of each.
+ONE_EMPTY_TEST = ("import {0} as m\nfor n in [n for n in vars(m) if n.startswith('test_')]: delattr(m, n)\n"
+                  "m.test_one = lambda repo: None\ndef go(): assert m.main() == 0\n")
+MOVES_ITS_OWN = {
+    "skills/done-harness/scripts/test_donectl_verify.py": ONE_EMPTY_TEST.format("test_donectl_verify"),
+    "skills/done-harness/scripts/test_donectl_recipe_pins.py": ONE_EMPTY_TEST.format("test_donectl_recipe_pins"),
+    "skills/skill-selector/install/test_install_skill_usage.py":
+        "import unittest, test_install_skill_usage as m\n"
+        "class One(m.Fixture):\n    def test_one(self): pass\n"
+        "def go():\n    r = unittest.TestResult(); One('test_one').run(r); assert r.wasSuccessful() and r.testsRun == 1\n",
+}
+# Moves it before its first import, and is a program of its own that ends there: nothing to put back.
+NEVER_PUTS_BACK = {"hooks/phone/test_state_file.py"}
+
+
+def moves_its_own(source: str) -> bool:
+    return any(isinstance(node, ast.Call) and ast.unparse(node.func) == "os.environ.update"
+               and any("home_env(" in ast.unparse(a) for a in node.args) for node in ast.walk(ast.parse(source)))
+
+
+class ATestPutsTheHomeBackAsItWas(unittest.TestCase):
+    """mock.patch.dict(os.environ) puts every name back, set or not. Saving and restoring by hand
+    forgot the name that was not set, in three files (review of 83f804aa)."""
+
+    def test_a_name_that_was_not_set_is_not_set_afterwards(self):
+        for path, body in MOVES_ITS_OWN.items():
+            with self.subTest(path), tempfile.TemporaryDirectory() as raw:
+                code = (f"import os, sys; sys.path.insert(0, {str((REPO / path).parent)!r})\n{body}"
+                        "os.environ.pop('USERPROFILE'); before = dict(os.environ)\ngo()\n"
+                        "now = dict(os.environ); print([(n, before.get(n), now.get(n)) for n in ('HOME', 'USERPROFILE')])\n"
+                        "assert now == before, 'NOT PUT BACK'")
+                env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", HOMEDRIVE=raw[:2], HOMEPATH=raw[2:],
+                           **user_home.home_env(raw))
+                done = subprocess.run([sys.executable, "-c", code], env=env, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, timeout=120)
+                self.assertEqual(done.returncode, 0, done.stdout[-700:] + done.stderr[-700:])
+
+    def test_every_test_file_that_moves_its_own_home_is_in_that_test(self):
+        tests = {f: (REPO / f).read_text(encoding="utf-8", errors="replace") for f in tracked()
+                 if is_test(f) and not f.startswith("hooks/lib/test_user_home")}
+        moves = {f for f, text in tests.items() if moves_its_own(text)}
+        self.assertEqual(moves - set(MOVES_ITS_OWN), NEVER_PUTS_BACK, "use mock.patch.dict(os.environ)")
+        self.assertEqual([f for f, text in tests.items() if 'home_env("")' in text], [],
+                         "saved and restored by hand: use mock.patch.dict(os.environ)")
+
+
 if __name__ == "__main__":
     unittest.main()

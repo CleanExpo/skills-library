@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import traceback
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DONECTL = os.path.join(HERE, "donectl.py")
@@ -184,8 +185,9 @@ def t_authoring_cannot_land_after_lock_wins_a_race(r, cpath):
     import threading
     out, rc = run(r, "criteria", "put", "--id", "C1", "--text", "t", "--recipe", "true")
     assert rc == 0, out
-    old_home, old_draft = {k: os.environ.get(k) for k in home_env("")}, donectl._draft_contract
-    os.environ.update(home_env(os.path.join(r, "..", "home")))
+    old_draft = donectl._draft_contract
+    moved = mock.patch.dict(os.environ, home_env(os.path.join(r, "..", "home")))
+    moved.start()
     drafted = threading.Event()
 
     def slow_draft(*a, **kw):
@@ -207,11 +209,7 @@ def t_authoring_cannot_land_after_lock_wins_a_race(r, cpath):
         lk.join(10)
     finally:
         donectl._draft_contract = old_draft
-        for k, v in old_home.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+        moved.stop()
     lockj = json.load(open(os.path.join(os.path.dirname(cpath), "lock.json")))
     assert lockj["contract_digest"] == donectl.digest(contract(cpath)), (res, contract(cpath))
     out, rc = run(r, "status")

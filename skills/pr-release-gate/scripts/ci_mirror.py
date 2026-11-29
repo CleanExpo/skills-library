@@ -2465,10 +2465,16 @@ def remap_env(env: dict, port_map: dict[int, int]) -> dict:
 
 
 def remap_ports(text: str, port_map: dict[int, int]) -> str:
-    """Point `localhost:H` / `127.0.0.1:H` at the port a moved service really uses."""
-    for wanted, used in port_map.items():
-        text = re.sub(rf"\b(localhost|127\.0\.0\.1):{wanted}\b", rf"\g<1>:{used}", text)
-    return text
+    """Point `localhost:H` / `127.0.0.1:H` at the port a moved service really uses.
+
+    One pass, each address looked up once: replacing port by port chained {5432: 5433,
+    5433: 60000} into localhost:5432 -> 60000, the second service's port (review of
+    94449682). draw_port also keeps every used port out of the keys, so a value that is
+    rewritten twice (ctx.sub, then remap_env) does not move again either."""
+    if not port_map:
+        return text
+    return re.sub(r"\b(localhost|127\.0\.0\.1):(\d+)\b",
+                  lambda m: f"{m.group(1)}:{port_map.get(int(m.group(2)), m.group(2))}", str(text))
 
 
 def loopback_port_free(port: int) -> bool:
@@ -2486,6 +2492,26 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+# Draws free_port() may take to find one port outside the excluded set. A host whose OS keeps
+# handing back excluded ports fails with the reason instead of looping (review of 94449682:
+# a loop of `while new in taken: new = free_port()` never ended when the OS kept answering
+# the same port).
+PORT_DRAW_LIMIT = 64
+
+
+def draw_port(excluded) -> int:
+    """The one owner of choosing a host port for the mirror: never a port in `excluded`, and
+    at most PORT_DRAW_LIMIT draws. Every caller passes every port the job already names or
+    uses, so a drawn port can never stand for another service (review of 94449682)."""
+    excluded = {int(p) for p in excluded}
+    for _ in range(PORT_DRAW_LIMIT):
+        port = free_port()
+        if port not in excluded:
+            return port
+    raise Unrunnable(f"no free host port outside the {len(excluded)} this job names or has "
+                     f"used, after {PORT_DRAW_LIMIT} draws")
 
 
 E2E_PORT_NAMES = ("E2E_PORT", "E2E_PORT_2", "E2E_PORT_3")
@@ -2509,17 +2535,41 @@ def e2e_port_env(env: dict, reserved=()) -> dict:
     Limit: a port written only in a file or a command line is not seen here; it is the same
     bind race start_services already accepts."""
     out: dict = {}
-    taken = {d for v in env.values() for d in re.findall(r"\d+", str(v))}
-    taken |= {str(p) for p in reserved}
+    taken = {int(d) for v in env.values() for d in re.findall(r"\d+", str(v))}
+    taken |= {int(p) for p in reserved}
     for name in E2E_PORT_NAMES:
         if env.get(name):
             continue
-        port = str(free_port())
-        while port in taken:
-            port = str(free_port())
+        port = draw_port(taken)
         taken.add(port)
-        out[name] = port
+        out[name] = str(port)
     return out
+
+
+# Docker's own refusal to publish a host port, in the wordings seen so far. Group 1 is the port.
+PORT_REFUSALS = (
+    # Docker Desktop's forwarder (Windows/WSL, macOS): a port Windows has reserved, or one a
+    # process outside the Linux VM holds. Seen on the PC 28-29/11/2026 (RA-8665).
+    re.compile(r"ports are not available: exposing port \S+ \S*?:(\d+)\b"),
+    # dockerd on Linux: its own allocator, and the userland proxy's bind.
+    re.compile(r"Bind for \S*?:(\d+) failed: port is already allocated"),
+    re.compile(r"listen \S+ \S*?:(\d+): bind: address already in use"),
+)
+
+# Total `docker run` attempts for one service while Docker keeps refusing host ports. On the
+# PC 1960 of WSL's 28232 ephemeral ports were reserved by Windows (about 7%), so eight
+# refusals in a row is about one run in a billion: a host that does that is broken, and the
+# job fails with every port listed rather than drawing for ever.
+REFUSED_PORT_ATTEMPTS = 8
+
+
+def refused_host_port(stderr: str) -> int | None:
+    """The host port Docker refused to publish, or None when the failure was something else."""
+    for pattern in PORT_REFUSALS:
+        m = pattern.search(stderr or "")
+        if m:
+            return int(m.group(1))
+    return None
 
 
 def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
@@ -2529,27 +2579,82 @@ def start_services(job_id: str, job: dict, ctx: Ctx) -> list[str]:
     A GitHub runner has nothing on the service's host port; this Mac may. On 15/10/2026
     Homebrew's postgresql@15 held 127.0.0.1:5432, Docker published 0.0.0.0:5432 beside it,
     and every `localhost:5432` step reached Homebrew's server (P1010, user denied). So a busy
-    host port is moved to a free one, and ctx.sub rewrites `localhost:<port>` to match."""
+    host port is moved to a free one, and ctx.sub rewrites `localhost:<port>` to match.
+
+    Docker, not a bind test, decides whether a host port can be published. Under WSL the
+    mirror's bind test runs in the Linux VM and cannot see a port Windows has reserved or a
+    Windows process holds; free_port() draws from WSL's ephemeral range (32768-60999), which
+    overlaps the Windows dynamic range where Hyper-V reserves blocks. On 28-29/11/2026 two
+    RA-8665 receipt runs failed "cannot run locally" on 55865 and 55803, both inside the
+    reserved block 55766-55865. So when Docker refuses a host port the mirror may move (any
+    `host:container` spec, whether the workflow's own port or one drawn here), that port is
+    drawn again by draw_port, never a refused port and never one any service of the job
+    declares or already uses, up to REFUSED_PORT_ATTEMPTS runs in all. Each
+    move is printed, and a service that still cannot start names every port tried.
+    Named limit: a spec bound to an address (`127.0.0.1:5432:5432`) or with no host port is
+    published as written, so a refusal there fails as before."""
     names: list[str] = []
+    services = job.get("services") or {}
+    # Every host port any service of this job declares, address-bound specs included. A port
+    # drawn for one service must never be one of these, or `localhost:<it>` would be read as
+    # the other service's address (review of 94449682).
+    declared = {int(p.split(":")[-2]) for svc in services.values()
+                for p in map(str, svc.get("ports") or [])
+                if p.count(":") >= 1 and p.split(":")[-2].isdigit()}
+
+    def used() -> set[int]:
+        return declared | set(ctx.port_map) | set(ctx.port_map.values())
+
     try:
-        for sid, svc in (job.get("services") or {}).items():
+        for sid, svc in services.items():
             name = f"ci-mirror-{re.sub(r'[^a-z0-9]', '-', job_id.lower())}-{sid}-{os.getpid()}"
-            args = ["run", "-d", "--rm", "--name", name]
+            head = ["run", "-d", "--rm", "--name", name]
             for k, v in (svc.get("env") or {}).items():
-                args += ["-e", f"{k}={ctx.sub(v)}"]
+                head += ["-e", f"{k}={ctx.sub(v)}"]
+            # (wanted host port or None when published as written, container side)
+            specs: list[tuple[int | None, str]] = []
             for port in svc.get("ports") or []:
                 host, sep, inner = str(port).rpartition(":")
-                if sep and host.isdigit() and not loopback_port_free(int(host)):
-                    ctx.port_map[int(host)] = free_port()
-                    port = f"{ctx.port_map[int(host)]}:{inner}"
-                args += ["-p", str(port)]
-            args += shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
-            try:
-                proc = docker_call(args, timeout=900)
-            except Unrunnable as exc:
-                raise Unrunnable(f"service {sid} did not start: {exc}") from None
-            if proc.returncode != 0:
-                raise Unrunnable(f"service {sid} did not start: {proc.stderr.strip()[-300:]}")
+                if sep and host.isdigit():
+                    if not loopback_port_free(int(host)):
+                        ctx.port_map[int(host)] = draw_port(used())
+                    specs.append((int(host), inner))
+                else:
+                    specs.append((None, str(port)))
+            tail = shlex.split(str(svc.get("options") or "")) + [ctx.sub(svc["image"])]
+            refused: list[int] = []
+            while True:
+                args = list(head)
+                for wanted, inner in specs:
+                    published = inner if wanted is None else \
+                        f"{ctx.port_map.get(wanted, wanted)}:{inner}"
+                    args += ["-p", published]
+                try:
+                    proc = docker_call(args + tail, timeout=900)
+                except Unrunnable as exc:
+                    raise Unrunnable(f"service {sid} did not start: {exc}") from None
+                if proc.returncode == 0:
+                    break
+                why = proc.stderr.strip()[-300:]
+                port = refused_host_port(proc.stderr)
+                wanted = next((w for w, _ in specs if w is not None
+                               and ctx.port_map.get(w, w) == port), None)
+                if port is not None and wanted is not None:
+                    refused.append(port)
+                tried = (f" (Docker refused host ports {', '.join(map(str, refused))})"
+                         if refused else "")
+                if wanted is None or len(refused) >= REFUSED_PORT_ATTEMPTS:
+                    raise Unrunnable(f"service {sid} did not start{tried}: {why}")
+                # A refused publish normally leaves nothing behind (--rm), but the next
+                # attempt reuses the name, so make sure of it.
+                stop_services([name])
+                try:
+                    new = draw_port(used() | set(refused))
+                except Unrunnable as exc:
+                    raise Unrunnable(f"service {sid} did not start{tried}: {exc}") from None
+                ctx.port_map[wanted] = new
+                print(f"ci_mirror: service {sid}: Docker refused host port {port} for "
+                      f"{wanted}; trying {new}", file=sys.stderr)
             names.append(name)
             deadline = time.time() + 180
             while True:
@@ -2783,10 +2888,12 @@ def _run_job_body(wf_name: str, wf: dict, job_id: str, job: dict, root: Path, ct
     if job_uses_playwright(job):
         # After services, so a remapped service port is never handed out (review r1 of
         # 38b21382). Only for Playwright jobs, and a host that refuses loopback binds (a review
-        # sandbox) keeps the repo's own default ports instead of failing every job.
+        # sandbox) keeps the repo's own default ports instead of failing every job. So does a
+        # host where draw_port runs out of draws (Unrunnable): the services are already up, and
+        # the repo's defaults are what GitHub uses.
         try:
             env.update(e2e_port_env(env, reserved=ctx.port_map.values()))
-        except OSError:
+        except (OSError, Unrunnable):
             pass
     ctx.step_groups = []
     try:

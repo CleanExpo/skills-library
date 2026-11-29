@@ -321,6 +321,22 @@ class OneSoundEntryPerMatcher(EveryInstaller):
                 self.assertEqual(list(inst.settings.parent.glob("settings.json.bak*")), backups)
 
 
+    def test_the_file_keeps_its_own_line_endings(self):
+        # Compared as bytes. Read as text, a file with every line changed looks untouched.
+        for inst in self.installers():
+            # None: no file yet. The Supabase installer refuses that, so one installer makes it.
+            for before in ("\n", "\r\n", *([None] if inst.label == "pr_release_gate" else [])):
+                with self.subTest(inst.label, before=before):
+                    inst.settings.unlink(missing_ok=True)
+                    if before is not None:
+                        text = json.dumps({"model": "kept", "hooks": {"PreToolUse": []}}, indent=2)
+                        inst.settings.write_bytes((text + "\n").replace("\n", before).encode())
+                    inst.run()
+                    got = inst.settings.read_bytes()
+                    text = json.dumps(json.loads(got), indent=2, ensure_ascii=False) + "\n"
+                    self.assertEqual(
+                        got, text.replace("\n", before or os.linesep).encode("utf-8"))
+
     def test_a_program_that_is_not_python_never_takes_the_gates_place(self):
         with tempfile.TemporaryDirectory() as tmp:
             for label, program in programs_that_are_not_python(Path(tmp).resolve()).items():

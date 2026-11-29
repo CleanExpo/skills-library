@@ -196,13 +196,15 @@ def register(settings: Path, matchers: Iterable[str], command: str) -> Change:
     if change.changed:
         # ensure_ascii=False: the default rewrote every non-ASCII character in the user's settings.
         out = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-        like = None
+        like, eol = None, os.linesep
         if before is not None:
+            eol = "\r\n" if b"\r\n" in before else "\n"     # or every line would change
             like = settings
             stamp = time.strftime("%Y%m%d-%H%M%S")
             prefix = f"{settings.name}.bak.{stamp}-"
             print("backup:", _private_file(settings.parent, prefix, before, like))
-        new = _private_file(settings.parent, f"{settings.name}.new.", out.encode("utf-8"), like)
+        new = _private_file(settings.parent, f"{settings.name}.new.",
+                            out.replace("\n", eol).encode("utf-8"), like)
         try:
             os.replace(new, settings)
         except BaseException:

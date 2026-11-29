@@ -6,7 +6,19 @@ WHY THIS EXISTS. The plugin had no git home: a local marketplace folder register
 by hand, separately, and drifted (23/10/2026). This repo now holds the one reviewed copy,
 and this installer is the only thing that moves it onto a machine.
 
-WHAT IT DOES
+--go-live CHANGES THE LIVE GUARD AT ONCE. The app runs a directory-source marketplace from that
+folder itself, not from its copy under ~/.claude/plugins/cache. Reproduced 30/11/2026 on Claude
+Code 2.1.330 with a throwaway plugin (UNI-3648): an edited hook script ran in a session that was
+already open, with no command run. An edited hooks.json waited for a new session.
+`claude plugin marketplace update` and `claude plugin update` refreshed the app's copy and changed
+nothing about what ran. A git-source marketplace, the control, did wait for those two commands.
+
+So without --go-live this writes nothing: it lists what would change and exits 3. This checkout is
+the staging folder, because the app does not read it. A person decides when to give --go-live; an
+agent must not edit the thing that checks it unless a person asked for that. The flag makes going
+live a decision, it does not enforce who makes it: nothing here can tell a person from an agent.
+
+WHAT --go-live DOES
   * Reads ~/.claude/plugins/known_marketplaces.json. The `unite-group` marketplace must be
     registered with source type `directory`; otherwise it refuses (exit 1) and changes
     nothing, because there is no local folder to sync.
@@ -19,9 +31,9 @@ WHAT IT DOES
     when any file or folder it would write is a symlink or resolves outside the marketplace
     (boundary_problem). A refusal writes nothing.
 
-WHAT IT DOES NOT DO. It never writes ~/.claude/plugins: an agent must not edit the thing
-that checks it, and the auto-mode classifier blocks that. The app copies the marketplace
-into its cache when the founder runs the two commands this prints.
+WHAT IT DOES NOT DO. It never writes ~/.claude/plugins (the auto-mode classifier blocks that).
+That protects the app's own files and does not protect the live guard. The files are replaced one
+at a time, so a hook that starts during a run can see some old and some new files.
 
 WINDOWS ONLY, a named limit: hooks.json names C:\\Program Files\\Python311\\python.exe. On
 any other platform it refuses rather than install hooks that cannot start.
@@ -97,6 +109,10 @@ def inside(parent: str, child: str) -> bool:
 def main(platform: str = sys.platform) -> int:
     if platform != "win32":
         return fail("refused: hooks.json names a Windows Python path; this installer is Windows-only")
+    args = sys.argv[1:]
+    if args not in ([], ["--go-live"]):
+        return fail("refused: unknown arguments %r; the only one is --go-live" % (args,))
+    go_live = bool(args)
     known = os.path.expanduser("~/.claude/plugins/known_marketplaces.json")
     try:
         with open(known, encoding="utf-8") as f:
@@ -149,21 +165,39 @@ def main(platform: str = sys.platform) -> int:
     for kind, _, target in ops:
         if kind == "backup" and os.path.lexists(target):
             return fail("refused: backup %s already exists; nothing was written" % target)
+    if not go_live:
+        return preview([target for kind, _, target in ops if kind == "write"], version, dest_root)
     try:
         for kind, source, target in ops:
             execute(kind, source, target)
     except OSError as exc:
-        return fail("write failed part-way (%s); backups made so far are beside each file" % exc)
+        return fail("write failed part-way (%s); the live guard may now be a mix of old and new files. "
+                    "Backups made so far are beside each file" % exc)
     copied = sum(1 for kind, _, _ in ops if kind == "write")
     backed_up = sum(1 for kind, _, _ in ops if kind == "backup")
 
     print("install-unite-loop-breaker: %d file(s) written, %d backed up, version %s, into %s"
           % (copied, backed_up, version, dest_root))
     if copied:
-        print("To load it, run these two commands yourself:")
-        print("  claude plugin marketplace update %s" % MARKET)
-        print("  claude plugin update %s@%s" % (NAME, MARKET))
+        print("If the plugin is enabled, these files are live now: the app runs them from that folder.")
+        print("Sessions already open use the new scripts from their next hook; a changed hooks.json waits")
+        print("for a new session.")
+        print("To see which folder the app runs: claude plugin list (the \"Read from\" line)")
     return 0
+
+
+def preview(writes: list, version: str, dest_root: str) -> int:
+    """Without --go-live: exit 0 when the marketplace already holds this version, 3 when it does not,
+    so "nothing was installed" never reads as installed."""
+    if not writes:
+        print("install-unite-loop-breaker: %s is current (version %s)" % (dest_root, version))
+        return 0
+    print("install-unite-loop-breaker: nothing written. %d file(s) would change, version %s:" % (len(writes), version))
+    for target in writes:
+        print("  %s" % target)
+    print("Writing them changes the live guard at once, in sessions already open too. A person decides when.")
+    print("To do it, run this same command with --go-live at the end.")
+    return 3
 
 
 if __name__ == "__main__":

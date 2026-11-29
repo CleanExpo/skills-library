@@ -58,10 +58,10 @@ if [ -f "$DEST/skills/enforcement-loop/install/install-enforcement-loop.py" ]; t
     echo "note: enforcement-loop install skipped (see message above)"
 fi
 
-# unite-loop-breaker plugin: syncs the reviewed copy into the local unite-group marketplace
-# (a directory source). Windows-only by design (hooks.json names a Windows Python); it
-# refuses elsewhere. It never writes ~/.claude/plugins; the founder loads it with the two
-# `claude plugin` commands it prints.
+# unite-loop-breaker plugin: says whether the local unite-group marketplace holds the reviewed
+# copy, and writes nothing. Never add --go-live here: that flag changes the live guard at once, in
+# open sessions too, so a person decides when (UNI-3648). Windows-only by design (hooks.json
+# names a Windows Python); it refuses elsewhere.
 if [ -f "$DEST/hooks/unite-loop-breaker/install/install-unite-loop-breaker.py" ]; then
   python3 "$DEST/hooks/unite-loop-breaker/install/install-unite-loop-breaker.py" || \
     echo "note: unite-loop-breaker install skipped (see message above)"

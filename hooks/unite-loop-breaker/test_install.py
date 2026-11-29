@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -27,7 +28,7 @@ ORIGINAL = "ORIGINAL CACHE"
 VERSION = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
 
 
-class InstallTests(unittest.TestCase):
+class InstallerCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = Path(self.tmp.name)
@@ -50,13 +51,20 @@ class InstallTests(unittest.TestCase):
         (known / "known_marketplaces.json").write_text(json.dumps(
             {"unite-group": {"source": source, "installLocation": str(self.market)}}), encoding="utf-8")
 
-    def run_installer(self, platform="win32"):
+    def run_installer(self, platform="win32", args=("--go-live",)):
         out, err = io.StringIO(), io.StringIO()
         env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
-        with mock.patch.dict(os.environ, env), redirect_stdout(out), redirect_stderr(err):
+        argv = mock.patch.object(sys, "argv", ["installer", *args])
+        with mock.patch.dict(os.environ, env), argv, redirect_stdout(out), redirect_stderr(err):
             code = inst.main(platform=platform)
         return code, out.getvalue(), err.getvalue()
 
+    def snapshot(self):
+        return {p: (p.read_bytes() if p.is_file() and not p.is_symlink() else None)
+                for p in self.home.rglob("*")}
+
+
+class InstallTests(InstallerCase):
     def test_copies_plugin_backs_up_and_sets_version(self):
         code, out, err = self.run_installer()
         self.assertEqual(code, 0, err)
@@ -68,7 +76,6 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(backups[0].read_text(encoding="utf-8"), "# old guard\n")
         manifest = json.loads((self.market / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["plugins"][0]["version"], VERSION)
-        self.assertIn("claude plugin update unite-loop-breaker@unite-group", out)
 
     def test_second_run_changes_nothing(self):
         self.run_installer()
@@ -87,10 +94,6 @@ class InstallTests(unittest.TestCase):
         self.assertIn("not registered as a directory source", err)
         self.assertEqual((self.market / "unite-loop-breaker" / "scripts" / "guard.py").read_text(encoding="utf-8"),
                          "# old guard\n")
-
-    def snapshot(self):
-        return {p: (p.read_bytes() if p.is_file() and not p.is_symlink() else None)
-                for p in self.home.rglob("*")}
 
     def link(self, target: Path, at: Path, directory: bool = False):
         try:
@@ -162,6 +165,98 @@ class InstallTests(unittest.TestCase):
         self.assertIn("Windows-only", err)
         self.assertEqual((self.market / "unite-loop-breaker" / "scripts" / "guard.py").read_text(encoding="utf-8"),
                          "# old guard\n")
+
+
+def flat(text: str) -> str:
+    return " ".join(text.replace("#", " ").split())
+
+
+class GoLiveTests(InstallerCase):
+    """UNI-3648. For a directory-source marketplace the app runs that folder itself, so writing it
+    changes the live guard at once. Reproduced 30/11/2026 on Claude Code 2.1.330 with a throwaway
+    plugin: an edited script ran in a session that was already open, with no claude command run,
+    and `claude plugin marketplace update` plus `claude plugin update` changed nothing about it."""
+
+    def test_without_go_live_nothing_is_written(self):
+        before = self.snapshot()
+        code, out, err = self.run_installer(args=())
+        self.assertEqual(self.snapshot(), before, "a preview writes nothing")
+        self.assertEqual(code, 3, "nothing was installed, so this must not read as installed")
+        self.assertIn("guard.py", out)
+        self.assertIn("--go-live", out)
+
+    def test_a_misspelt_flag_writes_nothing(self):
+        for args in (("--golive",), ("--go-live", "--verbose"), ("--go-live=no",)):
+            with self.subTest(args=args):
+                before = self.snapshot()
+                code, _, err = self.run_installer(args=args)
+                self.assertEqual(self.snapshot(), before, "a refusal writes nothing")
+                self.assertEqual(code, 1)
+                self.assertIn("--go-live", err)
+
+    def test_without_go_live_the_boundary_is_still_checked(self):
+        inside = self.home / ".claude" / "plugins" / "marketplaces" / "unite-group"
+        inside.parent.mkdir(parents=True)
+        os.replace(self.market, inside)
+        self.market = inside
+        self.register({"source": "directory", "path": str(inside)})
+        code, out, err = self.run_installer(args=())
+        self.assertEqual(code, 1, "a write that would be refused is not offered as a next step")
+        self.assertNotIn("--go-live", out)
+
+    def test_without_go_live_an_identical_copy_is_current(self):
+        self.run_installer()
+        before = self.snapshot()
+        code, out, _ = self.run_installer(args=())
+        self.assertEqual((code, self.snapshot()), (0, before))
+        self.assertIn("current", out)
+
+    def test_go_live_says_the_guard_has_changed(self):
+        code, out, err = self.run_installer()
+        self.assertEqual(code, 0, err)
+        self.assertIn("live now", out)
+        self.assertIn("already open", out)
+        self.assertNotIn("claude plugin update", out)
+
+    def test_a_write_that_fails_part_way_says_the_guard_may_be_mixed(self):
+        real, calls = inst.execute, []
+
+        def second_write_fails(kind, source, target):
+            if kind == "write":
+                calls.append(target)
+                if len(calls) == 2:
+                    raise OSError("disk full")
+            real(kind, source, target)
+        with mock.patch.object(inst, "execute", second_write_fails):
+            code, _, err = self.run_installer()
+        self.assertEqual(code, 1)
+        self.assertIn("old and new", err)
+
+    def test_every_text_says_that_go_live_changes_the_live_guard(self):
+        texts = {"docstring": inst.__doc__, "README": (PLUGIN / "README.md").read_text(encoding="utf-8")}
+        for name, text in texts.items():
+            for needed in ("--go-live", "live guard at once", "already open"):
+                with self.subTest(text=name, needed=needed):
+                    self.assertIn(needed, flat(text).lower())
+
+    def test_no_text_says_that_a_command_loads_it(self):
+        bootstrap = (HERE.parent.parent / "bootstrap.sh").read_text(encoding="utf-8")
+        texts = {"docstring": inst.__doc__, "bootstrap": bootstrap,
+                 "README": (PLUGIN / "README.md").read_text(encoding="utf-8")}
+        for name, text in texts.items():
+            for stale in ("into its cache when", "the founder loads it", "prints the plugin commands"):
+                with self.subTest(text=name, stale=stale):
+                    self.assertNotIn(stale.lower(), flat(text).lower())
+
+    def test_bootstrap_never_goes_live(self):
+        # A sync runs bootstrap.sh; a sync must not change the guard that checks the agent running it.
+        lines = (HERE.parent.parent / "bootstrap.sh").read_text(encoding="utf-8").splitlines()
+        runs = [x for x in lines if "install-unite-loop-breaker.py" in x and "python3" in x]
+        self.assertEqual(len(runs), 1)
+        self.assertNotIn("--go-live", runs[0])
+        before = self.snapshot()
+        self.run_installer(args=())
+        self.assertEqual(self.snapshot(), before, "what bootstrap runs writes nothing")
 
 
 if __name__ == "__main__":

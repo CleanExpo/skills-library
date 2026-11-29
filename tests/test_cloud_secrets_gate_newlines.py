@@ -51,6 +51,8 @@ CASES = [
     (BLOCK, "after two heredocs", "cat <<A <<B\ndon't\nA\nwon't\nB\nenv"),
     (BLOCK, "inside a heredoc fed to a shell", "bash <<'EOF'\nenv\nEOF"),
     (BLOCK, "after a here-string", "cat <<<'x'\nenv"),
+    (BLOCK, "a heredoc that never closes", "cat <<EOF\nenv"),
+    (BLOCK, "a heredoc opener with no word", "cat <<\nenv"),
     (BLOCK, "after a pipe that continues", "echo a |\nhead\nenv"),
     (BLOCK, "after a subshell", "(\ntrue\n)\nenv"),
     (BLOCK, "after a substitution", "x=$(date)\nenv"),

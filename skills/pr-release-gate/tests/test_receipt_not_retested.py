@@ -231,7 +231,8 @@ class EveryOtherPushIsRetested(PushFixture):
         self.branch("uni-3566-slug")
         elsewhere = "https://github.com/example/elsewhere.git"
         for key, values in (("remote.origin.pushurl", [elsewhere]),
-                            ("remote.origin.pushurl", [self.fx.URL, elsewhere]),
+                            # SSH, because the fixture rewrites the HTTPS spelling
+                            ("remote.origin.pushurl", ["git@github.com:example/widget.git", elsewhere]),
                             ("remote.origin.url", [elsewhere]),
                             ("remote.origin.pushurl", [str(self.fx.bare)]),
                             ("remote.origin.pushurl", ["ssh://git@deploy.example/widget.git"])):

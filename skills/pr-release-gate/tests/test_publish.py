@@ -43,7 +43,8 @@ class PublishTests(unittest.TestCase):
         self.original_cwd = os.getcwd()
         self.addCleanup(os.chdir, self.original_cwd)
         self.receipt = dict(head_sha=HEAD, base_sha=BASE, reviewer_agent="cursor",
-                            review_report_sha256="f" * 64)
+                            review_report_sha256="f" * 64,
+                            tests=[{"command": "true", "exit_code": 0}])  # as issue records
         self.requirements = [{"context": "tests", "app_id": 7},
                              {"context": CONTEXT, "app_id": None}]
         self.statuses = []
@@ -83,7 +84,7 @@ class PublishTests(unittest.TestCase):
             return "git@github.com:Owner/Repo.git"
         raise RuntimeError("no upstream")
 
-    def verify(self, root=None, rerun_tests=True, validated=None):
+    def verify(self, root=None, rerun_tests=True, validated=None, published=None):
         if self.failure:
             raise ValueError(self.failure)
         if validated is not None:
@@ -596,6 +597,17 @@ class PublishTests(unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(gate.hook(), want, action)
         self.assertEqual(self.posts, 1)
+
+    def test_the_hook_tells_verify_that_a_pr_action_publishes_no_commit(self):
+        """UNI-3566: [] (no commit), never None, which means the destination is unknown."""
+        seen = []
+        self.patch("remote_checks_problems", lambda *args: [])
+        self.patch("verify_receipt", lambda *a, **k: seen.append(k.get("published")) or 1)
+        payload = json.dumps({"tool_input": {"command": "gh pr create --draft", "cwd": str(self.root)}})
+        with mock.patch.object(gate.sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            gate.hook()
+        self.assertEqual(seen[0], [])
 
 
 if __name__ == "__main__":

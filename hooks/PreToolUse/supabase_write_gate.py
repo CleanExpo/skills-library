@@ -87,7 +87,7 @@ try:
     from pathlib import Path
     from typing import NamedTuple
     sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
-    from tool_call import action, command_text, tool_input as input_of
+    from tool_call import Call
 except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
     try:
         sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
@@ -122,7 +122,6 @@ WRITE_ACTIONS = {
     "delete_branch": ("branch_id",), "merge_branch": ("branch_id",),
     "reset_branch": ("branch_id",), "rebase_branch": ("branch_id",),
     "create_project": ("name", "organization_id"),
-    "pause_project": ("project_id",), "restore_project": ("project_id",),
     "create_notebook": ("project_id", "name"), "run_notebook": ("project_id", "notebook_id"),
     "delete_notebook": ("project_id", "notebook_id"),
 }
@@ -130,14 +129,14 @@ PROJECT_REF = re.compile(r"[a-z]{20}")
 SQL_KEYS = ("query", "sql")
 
 
-def is_ours(tool: str, given: dict) -> bool:
-    if "supabase" in tool.lower():
+def is_ours(call: Call) -> bool:
+    if "supabase" in call.tool.lower():
         return True
-    needs = WRITE_ACTIONS.get(action(tool))
-    if needs is not None and all(key in given for key in needs):
+    needs = WRITE_ACTIONS.get(call.action)
+    if needs is not None and all(call.values(name) for name in needs):
         return True
-    return any(action(key) in ("project_id", "project_ref") and isinstance(value, str)
-               and PROJECT_REF.fullmatch(value) for key, value in given.items())
+    return any(isinstance(value, str) and PROJECT_REF.fullmatch(value)
+               for value in call.values("project_id", "project_ref"))
 
 # `execute_sql` may read. It must prove it.
 # `[\s(]*` not `\s*`: `(SELECT 1)` is an ordinary read and was refused for not
@@ -2137,6 +2136,14 @@ def sql_refusal(query: str) -> str | None:
     return None
 
 
+def command_refusal(tool: str, command: str) -> str | None:
+    posix = _powershell_as_posix(command)
+    seen = {"Bash": [command], "PowerShell": [posix]}.get(tool, [*dict.fromkeys((command, posix))])
+    # No database named: Claude Code's permissions and classifier decide.
+    named = names_database_surface(command) or any(map(names_database_surface, seen))
+    return next(filter(None, map(bash_reason, seen)), None) if named else None
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -2144,27 +2151,23 @@ def main() -> int:
         sys.stderr.write("Supabase write gate BLOCKED: malformed hook payload\n")
         return 2
 
-    tool = str(payload.get("tool_name") or payload.get("tool") or "")
+    call = Call(payload)
+    tool = call.tool
 
     # Bash reaches the same databases as the MCP tools and was never checked.
     # Registered on the Bash matcher in settings.json alongside the MCP one, so a
     # single policy covers both transports and writes one audit trail.
     # Registered on the PowerShell matcher too (grill 18): one rule for both shell tools.
     # Every tool that carries a command, whatever it is called, is read the same way (UNI-3634).
-    given = input_of(payload)
-    command = command_text(given)
-    if command or tool in SHELL_TOOLS:
+    commands = call.commands()
+    if commands or tool in SHELL_TOOLS:
         try:
             # PowerShell has no backslash escape (its escape is the backtick), so
             # `-File C:\x\deploy.ps1` names a real path. The POSIX lexer below would eat
             # those backslashes; _powershell_as_posix doubles them and decodes backticks
             # and iex, once, for both the surface pass and the full check.
             # A tool that does not say which shell it uses is read both ways.
-            posix = _powershell_as_posix(command)
-            seen = {"Bash": [command], "PowerShell": [posix]}.get(tool, [*dict.fromkeys((command, posix))])
-            # No database named: Claude Code's permissions and classifier decide.
-            named = names_database_surface(command) or any(map(names_database_surface, seen))
-            reason = next(filter(None, map(bash_reason, seen)), None) if named else None
+            reason = next(filter(None, (command_refusal(tool, text) for text in commands)), None)
         except Exception as exc:  # noqa: BLE001
             # Deliberately NOT the blanket fail-closed used below. This branch sees
             # every shell command in the session, so a bug here that exits 2 blocks the
@@ -2173,7 +2176,7 @@ def main() -> int:
             # silently: a check that could not run must say so. Same surface definition
             # as the pre-check (DB_SURFACE), so the two cannot disagree.
             try:
-                db_adjacent = bool(DB_SURFACE.search(command))
+                db_adjacent = any(map(DB_SURFACE.search, commands))
             except Exception:  # noqa: BLE001
                 db_adjacent = True
             audit({"decision": "GATE_ERROR", "tool": tool, "error": repr(exc),
@@ -2190,19 +2193,22 @@ def main() -> int:
         if tool in SHELL_TOOLS:
             return 0
 
-    if not is_ours(tool, given):
+    if not is_ours(call):
         return 0
 
     # Branch tools identify their subject with branch_id and carry no project_id.
-    project = str(given.get("project_id") or given.get("branch_id") or "")
-    bare = tool.rsplit("__", 1)[-1]
+    # A call that names two different projects is covered by no approval for one of them.
+    names = list(dict.fromkeys(str(value) for value in (any(call.values("project_id")) and call.values("project_id")
+                                             or call.values("branch_id"))
+                               if value))
+    project = " + ".join(names)
 
-    if bare in READ_TOOLS:
+    if call.action in READ_TOOLS:
         return 0
 
-    if action(tool) == "execute_sql":
+    if call.action == "execute_sql":
         # Each key that can hold a statement is judged alone: none may hide behind another.
-        for query in [str(given[key]) for key in SQL_KEYS if given.get(key)] or [""]:
+        for query in [str(value) for value in call.values(*SQL_KEYS) if value] or [""]:
             reason = sql_refusal(query)
             if reason:
                 return block(reason, tool, project)
@@ -2216,6 +2222,7 @@ def main() -> int:
         )
         return 0
 
+    bare = tool.rsplit("__", 1)[-1]
     return block(f"`{bare}` is not a read-only Supabase tool", tool, project)
 
 

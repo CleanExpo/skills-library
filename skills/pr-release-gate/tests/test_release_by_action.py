@@ -68,7 +68,10 @@ class ServiceReleasesAreRefused(Hook):
                      "search_and_replace_in_files", "get_or_create_pull_request",
                      "merge_pull_request_after_review", "markPullRequestReadyForReview",
                      "mark_ready_for_review", "push_files_with_comment", "commit_files_for_review",
-                     "create_pull_request_with_comment")], 2, says="carries no release receipt")
+                     "create_pull_request_with_comment", "get_and_merge_pull_request",
+                     "fetch_or_merge_pr", "create_merge_request", "enable_or_disable_auto_merge",
+                     "reopen_and_merge_prs", "list_then_push_files")],
+                   2, says="carries no release receipt")
 
     def test_a_merge_that_names_no_repository(self):
         self.check([("mcp__2f101dc2__merge_diff", {"urlOrId": "x"}),
@@ -76,7 +79,34 @@ class ServiceReleasesAreRefused(Hook):
                     ("mcp__new__merge_pull_request", {"url": "x"}),
                     ("mcp__gitlab__merge_merge_request", {"project_id": "1"}),
                     ("mcp__ccd_pr__set_auto_merge", {"enabled": True}),
-                    ("mcp__ccd_pr__set_auto_merge", {})], 2, says="carries no release receipt")
+                    ("mcp__ccd_pr__set_auto_merge", {}),
+                    ("mcp__ccd_pr__set_auto_merge", {"enabled": False, "Enabled": True}),
+                    ("mcp__gitlab__create_merge_request", {"project_id": "1", "title": "t"}),
+                    ("mcp__bitbucket__create_pull_request", {"workspace": "w", "repo_slug": "r"}),
+                    ("mcp__new__update_pull_request_branch", {"url": "x"}),
+                    ("mcp__git__git_push", {"path": "/x", "remote": "origin"}),
+                    ("mcp__git__push_branch", {"repo_path": "/x"})],
+                   2, says="carries no release receipt")
+
+    def test_an_edit_that_readies_or_merges_by_its_input(self):
+        self.check([("mcp__2f101dc2__update_diff", {"urlOrId": "x", "statusAction": "markReadyForReview"}),
+                    (GH + "update_pull_request", {**AT, "pullNumber": 1, "status": "ready_for_review"}),
+                    (GH + "update_pull_request", {**AT, "draft": True, "Draft": False}),
+                    (GH + "createOrUpdateFile", {"Owner": "o", "Repo": "r", "path": "p"})],
+                   2, says="carries no release receipt")
+        self.check([("mcp__2f101dc2__update_diff", {"urlOrId": "x", "statusAction": "convertToDraft"}),
+                    ("mcp__2f101dc2__update_diff", {"urlOrId": "x", "title": "Ready"}),
+                    (GH + "update_pull_request", {**AT, "body": "ready to merge"})], 0)
+
+    def test_two_commands_in_one_call(self):
+        self.check([(t, {a: "echo safe", b: PUSH}) for t in ("mcp__terminal__run", "Bash", "Monitor")
+                    for a, b in (("command", "cmd"), ("cmd", "command"), ("command", "Command"))], 2)
+
+    def test_a_command_whose_words_are_in_another_input(self):
+        self.check([("mcp__x__run", {"command": "git", "args": ["push", "origin", "HEAD"]}),
+                    ("mcp__x__run", {"command": "gh", "args": ["pr", "merge", "1"]}),
+                    ("mcp__x__run", {"cmd": "git", "arguments": "push origin HEAD"})], 2)
+        self.check([("mcp__x__run", {"command": "git", "args": ["status"]})], 0)
 
 
 class EverythingElseOnTheServiceStaysOpen(Hook):
@@ -107,6 +137,14 @@ class EverythingElseOnTheServiceStaysOpen(Hook):
             ("mcp__2f101dc2__save_release", {"name": "n"}), ("mcp__2f101dc2__get_diff", {"id": "1"}),
             ("mcp__gitlab__get_merge_request", {"project_id": "1"}),
             ("mcp__ccd_pr__set_auto_merge", {"enabled": False}), ("mcp__ccd_pr__get_status", {}),
+            (GH + "disable_pull_request_auto_merge", dict(AT)), ("mcp__x__cancel_auto_merge", {}),
+            ("mcp__ccd_pr__bind_pr", {"url": "x"}), ("mcp__ccd_pr__unbind_pr", {}),
+            ("mcp__2f101dc2__submit_diff_review", {"urlOrId": "x"}),
+            ("mcp__2f101dc2__resolve_diff_thread", {"threadId": "x"}),
+            ("mcp__gitlab__create_merge_request_note", {"project_id": "1", "body": "b"}),
+            ("mcp__gitlab__list_merge_requests", {"project_id": "1"}),
+            ("mcp__rea__push_adb_file", {"path": "p"}), ("mcp__92285e39__fork-push", {"a": "b"}),
+            ("mcp__x__apply_diff", {"path": "p"}), ("PushNotification", {"message": "m"}),
             ("Agent", {"prompt": PUSH}), ("Skill", {"skill": "x"}), ("TaskStop", {}),
             ("Monitor", {"ws": {"url": "wss://x"}}), ("Read", {"file_path": "x"})], 0)
 

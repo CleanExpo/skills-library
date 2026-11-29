@@ -22,27 +22,41 @@ RETIRED_SHELLS = ("Bash", "PowerShell")
 RETIRED_SUPABASE = "mcp__.*[Ss]upabase.*"
 
 COMMAND_KEYS = ("command", "cmd")
+# Where a call keeps the rest of its command's words: {"command": "npm", "args": ["run", "dev"]}.
+ARGUMENT_KEYS = ("args", "argv", "arguments")
 
 
-def tool_input(payload: dict) -> dict:
-    value = payload.get("tool_input")
-    return value if isinstance(value, dict) else {}
+def spell(name: str) -> str:
+    """One spelling for a name: `apply-migration` and `applyMigration` are apply_migration."""
+    name = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name)
+    return name.replace("-", "_").lower()
 
 
-def command_text(given: dict) -> str:
-    """The shell command a call carries, or "" when it carries none."""
-    for key in COMMAND_KEYS:
-        value = given.get(key)
-        if isinstance(value, list) and all(isinstance(word, str) for word in value):
-            value = shlex.join(value)
-        if value and str(value).strip():
-            return str(value)
-    return ""
+class Call:
+    """One tool call. A gate reads it through here and never from the raw input, because an input
+    may be spelled in several ways and may be given more than once. `values` returns them all, so a
+    harmless one cannot hide the other."""
+
+    def __init__(self, payload: dict) -> None:
+        self.tool = str(payload.get("tool_name") or payload.get("tool") or "")
+        self.action = spell(self.tool.rsplit("__", 1)[-1])
+        given = payload.get("tool_input")
+        self.given: dict = given if isinstance(given, dict) else {}
+
+    def values(self, *names: str) -> list:
+        """The value of every input that has one of these names, in any spelling."""
+        return [value for key, value in self.given.items() if spell(str(key)) in names]
+
+    def commands(self) -> list[str]:
+        """Every shell command the call carries. Each must be judged."""
+        found = []
+        for value in filter(None, map(_text, self.values(*COMMAND_KEYS))):
+            found.append(value)
+            found += [f"{value} {more}" for more in map(_text, self.values(*ARGUMENT_KEYS)) if more]
+        return list(dict.fromkeys(found))
 
 
-def action(tool: str) -> str:
-    """The action's name with the server taken off, in one spelling: `x__apply-migration` and
-    `x__applyMigration` are both apply_migration."""
-    bare = tool.rsplit("__", 1)[-1]
-    bare = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", bare)
-    return bare.replace("-", "_").lower()
+def _text(value: object) -> str:
+    if isinstance(value, list) and all(isinstance(word, str) for word in value):
+        value = shlex.join(value)
+    return str(value) if value and str(value).strip() else ""

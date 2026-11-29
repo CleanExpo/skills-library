@@ -3978,39 +3978,58 @@ def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> boo
 
 
 # A release through a service instead of a shell (UNI-3634), known by what the call does: its
-# action's words and the repository or merge it names, never by the server's name or a list of
-# actions. An action added later is refused when it changes one of these things.
+# action's words and the thing it changes, never by the server's name or a list of actions. Every
+# excuse below is an allow-list over ALL the action's words, so no one word can excuse the rest, and
+# every input is read through Call.values, so no one input can hide another.
 SERVICE_READS = frozenset({"get", "list", "search", "read", "find", "view", "fetch"})
 SERVICE_WRITES = frozenset({"create", "update", "delete", "replace", "write", "push", "edit",
-                            "set", "publish"})
-SERVICE_RELEASE_OBJECTS = frozenset({"pull", "pr", "prs", "merge", "push", "file", "content", "commit",
-                                     "ref", "tree", "release", "tag", "ready"})
-# Words about a discussion only. An action made of nothing else is a review or a comment; one more
-# word ("ready", "push", "with") and it is judged by what it changes.
+                            "set", "publish", "and", "or", "then"})  # joined to a second action
+SERVICE_FILES = frozenset({"file", "content", "commit", "ref", "tree", "release", "tag", "push",
+                           "merge", "pull", "pr", "ready"})
 SERVICE_DISCUSSION = frozenset({
-    "review", "comment", "add", "create", "update", "edit", "delete", "write", "submit", "dismiss",
-    "reply", "to", "resolve", "pending", "pull", "pr", "request", "commit", "issue", "thread"})
+    "review", "comment", "note", "add", "create", "update", "edit", "delete", "write", "submit",
+    "dismiss", "reply", "to", "resolve", "pending", "pull", "pr", "request", "commit", "issue",
+    "thread"})
+SERVICE_AUTO_OFF = frozenset({"disable", "cancel", "pull", "request", "pr", "auto", "merge"})
+SERVICE_PR_EDIT = frozenset({"update", "edit", "pull", "request", "pr"})
+SERVICE_PR_NO_RELEASE = frozenset({"bind", "unbind", "close", "pull", "request", "pr"})
+SERVICE_TEXT = frozenset({"title", "body", "description", "comment", "message"})
 
 
-def service_releases(tool: str, given: dict) -> bool:
+def service_releases(call) -> bool:
     """True when this service call would publish code, open, ready or merge a pull request."""
-    words = [word.rstrip("s") if len(word) > 3 else word
-             for word in _tool_call().action(tool).split("_")]
-    reads = words[0] in SERVICE_READS or words[-1] in SERVICE_READS
-    if reads and not SERVICE_WRITES & set(words):
+    words = [word.removesuffix("s") if len(word) > 2 else word for word in call.action.split("_")]
+    for i in range(len(words) - 1):  # GitLab's name for a pull request
+        if words[i:i + 2] == ["merge", "request"]:
+            words[i] = "pull"
+    said = set(words)
+    if (words[0] in SERVICE_READS or words[-1] in SERVICE_READS) and not SERVICE_WRITES & said:
         return False
-    merges = "merge" in words
-    if merges and "auto" in words:  # turning auto-merge off releases nothing
-        return given.get("enabled") is not False
-    if (merges or "ready" in words) and {"pull", "pr", "diff", "request"} & set(words):
+    if {"auto", "merge"} <= said:  # turning auto-merge off releases nothing
+        enabled = call.values("enabled")
+        if enabled and all(value is False for value in enabled):
+            return False
+        return not ({"disable", "cancel"} & said and SERVICE_AUTO_OFF >= said)
+    if {"review", "comment", "note", "thread"} & said and SERVICE_DISCUSSION >= said:
+        return False
+    pull = "pr" in said or {"pull", "request"} <= said
+    if (pull or "diff" in said) and ({"merge", "ready"} & said or _asks_to_release(call)):
         return True
-    if not (given.get("owner") and given.get("repo")):
-        return False
-    if words == ["update", "pull", "request"]:  # an edit, unless it changes the draft state
-        return "draft" in given and given["draft"] is not True
-    if {"review", "comment"} & set(words) and SERVICE_DISCUSSION >= set(words):
-        return False
-    return bool(SERVICE_RELEASE_OBJECTS & set(words))
+    if pull and SERVICE_PR_EDIT >= said:  # an edit, unless it changes the draft state
+        return any(value is not True for value in call.values("draft"))
+    if pull:
+        return not SERVICE_PR_NO_RELEASE >= said
+    if "push" in said and {"git", "branch", "commit", "repo", "repository"} & said:
+        return True
+    in_repository = any(call.values("owner")) and any(call.values("repo"))
+    return in_repository and bool(SERVICE_FILES & said)
+
+
+def _asks_to_release(call) -> bool:
+    """An input that is one word or name, not free text, and says to ready or merge."""
+    return any(isinstance(value, str) and re.fullmatch(r"[A-Za-z_-]+", value)
+               and {"ready", "merge"} & set(_tool_call().spell(value).split("_"))
+               for name, value in call.given.items() if _tool_call().spell(str(name)) not in SERVICE_TEXT)
 
 
 def _tool_call():
@@ -4037,23 +4056,34 @@ def _hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: missing hook tool_input schema\n")
         return 2
     tool_input = payload["tool_input"]
-    tool = str(payload.get("tool_name") or "")
-    command = _tool_call().command_text(tool_input)
-    if not command and tool in ("", "Bash", "PowerShell"):
+    call = _tool_call().Call(payload)
+    tool = call.tool
+    commands = call.commands()
+    if not commands and tool in ("", "Bash", "PowerShell"):
         sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
         return 2
     # A server's own shell runs in a folder this hook cannot know, so a release there is refused
     # below. Every other check on the command's text is the same for every shell.
     served = tool.startswith("mcp__")
-    if served and service_releases(tool, tool_input):
+    if served and service_releases(call):
         sys.stderr.write(
             f"PR release gate BLOCKED: `{tool}` carries no release receipt, so this gate cannot "
             "check what it would publish. Push with git and open the draft with "
             "`pr_release_gate.py pr-create`, from the session's own shell. Ready and merge "
             "are Phill's.\n")
         return 2
-    if not command:
+    if not commands:
         return 0
+    # Which of two commands a tool runs is not known, so each is judged, and the first refusal stands.
+    for command in commands[1:]:
+        refused = _hook_command(command, call, payload)
+        if refused:
+            return refused
+    return _hook_command(commands[0], call, payload)
+
+
+def _hook_command(command: str, call, payload: dict) -> int:
+    tool, tool_input, served = call.tool, payload["tool_input"], call.tool.startswith("mcp__")
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
         invokes(command, "git") or invokes(command, "gh")
     ):

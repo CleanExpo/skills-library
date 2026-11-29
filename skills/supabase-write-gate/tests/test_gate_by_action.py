@@ -73,6 +73,8 @@ class IdNamedWritesAreRefused(ByAction):
             (ID + "execute_sql", {"projectId": "p", "sql": "delete from x"}),
             (ID + "execute_sql", {"query": "select 1", "sql": "delete from x"}),
             (ID + "deploy_edge_function", {"project_id": "p"}),
+            (ID + "deleteBranch", {"branchId": BRANCH}),
+            (ID + "create-branch", {"projectId": "p", "name": "develop"}),
         ], 2)
 
     def test_a_write_nobody_has_predicted_is_known_by_the_project_it_names(self):
@@ -82,10 +84,38 @@ class IdNamedWritesAreRefused(ByAction):
             (UNKNOWN + "rotate_keys", {"projectRef": REF}),
             (UNKNOWN + "rotateKeys", {"projectId": REF}),
             (UNKNOWN + "rotate-keys", {"project-id": REF}),
+            (UNKNOWN + "rotate_keys", {"PROJECT_ID": REF}),
         ], 2)
 
 
+class OneInputNeverHidesAnother(ByAction):
+    """No gate may read the first of two inputs and stop (found twice: SQL keys, command keys)."""
+
+    def test_two_commands(self):
+        bad = "supabase db push --linked"
+        self.check([(t, {a: "echo safe", b: bad}) for t in ("mcp__terminal__run", "Bash")
+                    for a, b in (("command", "cmd"), ("cmd", "command"), ("command", "Command"))], 2)
+
+    def test_a_command_whose_words_are_in_another_input(self):
+        self.check([("mcp__x__run", {"command": "supabase", "args": ["db", "push", "--linked"]}),
+                    ("mcp__x__run", {"cmd": "supabase", "argv": ["db", "push"]}),
+                    ("mcp__x__run", {"command": "supabase", "arguments": "db push"}),
+                    ("mcp__x__run", {"command": ["supabase"], "args": ["db", "push"]})], 2)
+        self.check([("mcp__x__run", {"command": "npm", "args": ["run", "dev"]}),
+                    ("mcp__x__run", {"command": "ls", "args": {"a": 1}})], 0)
+
+    def test_two_statements_or_two_projects(self):
+        self.check([(ID + "execute_sql", {"query": "select 1", "Query": "delete from x"}),
+                    (ID + "execute_sql", {"sql": "select 1", "SQL": "delete from x"}),
+                    (UNKNOWN + "rotate", {"project_id": "p", "projectId": REF}),
+                    (UNKNOWN + "rotate", {"projectId": REF, "project_id": "p"})], 2)
+
+
 class ReadsStayOpen(ByAction):
+    def test_reads_in_any_spelling(self):
+        self.check([(ID + a, {"projectId": REF}) for a in
+                    ("listTables", "list-tables", "getAdvisors", "query-logs")], 0)
+
     def test_id_named_reads(self):
         self.check([(ID + action, dict({"project_id": REF}, **more)) for action, more in [
             ("list_tables", {"schemas": ["public"]}), ("list_migrations", {}),
@@ -156,7 +186,7 @@ class AnyToolThatCarriesACommandIsReadAsAShell(ByAction):
     def test_powershell_spelling_is_read_too(self):
         script = Path(self.tmp.name) / "deploy.ps1"
         script.write_text("supabase db push --linked\n", encoding="utf-8")
-        self.check([("mcp__terminal__run_in_terminal", {"command": f"powershell -File {script}"}),
+        self.check([("mcp__terminal__run_in_terminal", {"command": f'powershell -File "{script}"'}),
                     ("mcp__terminal__run_in_terminal", {"command": "supa`base db push"})], 2)
 
     def test_ordinary_commands_and_reads_pass(self):

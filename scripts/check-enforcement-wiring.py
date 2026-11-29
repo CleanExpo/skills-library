@@ -152,8 +152,8 @@ def script_tokens(cmd: str) -> list[str]:
     return out
 
 
-def read_hooks(path: Path, odd: list):
-    """The hooks in one settings.json or hooks.json. A file that cannot be read is in `odd`."""
+def read_object(path: Path, odd: list) -> dict:
+    """One settings.json or hooks.json. A file that cannot be read is in `odd`."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -162,10 +162,12 @@ def read_hooks(path: Path, odd: list):
     if not isinstance(data, dict):
         odd.append(f"{path.name} is not an object")
         return {}
+    return data
+
+
+def plugin_hooks(data: dict):
     if "hooks" in data:
         return data["hooks"]
-    if path.name == "settings.json":
-        return {}
     # a plugin file may hold the events at the top, beside plain words such as "description"
     return {k: v for k, v in data.items() if isinstance(v, (dict, list))}
 
@@ -195,8 +197,10 @@ def hook_items(blob, odd: list) -> tuple[list, int]:
                 continue
             for h in found:
                 args = (h.get("args") or []) if isinstance(h, dict) else None
+                command = h.get("command", "") if isinstance(h, dict) else None
+                runs = isinstance(h, dict) and h.get("type", "command") == "command"
                 if (isinstance(args, list) and all(isinstance(a, str) for a in args)
-                        and isinstance(h.get("command", ""), str)):
+                        and isinstance(command, str) and (command.strip() or not runs)):
                     items.append((event, matcher, h))
                 else:
                     odd.append(f"{event} holds a hook that cannot be read")
@@ -350,7 +354,10 @@ def same_bytes(path: Path, blob: str) -> bool:
 
 
 def settings_scripts(items: list, claude: Path) -> tuple[list[tuple[str, str | None, str]], int]:
-    """([(event, matcher, path under .claude)], how many commands run something else)."""
+    """([(event, matcher, path under .claude)], how many commands run something else).
+
+    A path is listed once for each time the command runs it. A test that only looks whether the
+    file is there, such as `[ -f x ] &&`, is not a run."""
     home = str(claude.parent).replace("\\", "/").rstrip("/")
     names = [home, "~", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE", "${env:USERPROFILE}"]
     if home[1:2] == ":":
@@ -361,13 +368,30 @@ def settings_scripts(items: list, claude: Path) -> tuple[list[tuple[str, str | N
     for event, matcher, h in items:
         command = ours.sub("\0", h.get("command", "").replace("\\", "/"))
         words = split_command(command) + [ours.sub("\0", a.replace("\\", "/")) for a in h.get("args") or []]
-        paths, rest = set(), []
+        words = [re.sub("(?<!\\S)(-[efrsx]) +\0", "\\1 \1", w) for w in words]
+        words = [w.replace("\0", "\1", 1) if i and w.startswith("\0") and re.fullmatch("-[efrsx]", words[i - 1])
+                 else w for i, w in enumerate(words)]
+        paths, rest = [], []
         for w in words:
-            paths.update(re.findall("\0(.+?" + _EXT + ")", w))
-            rest.append(re.sub("\0.+?" + _EXT, " ", w))
-        found += [(event, matcher, p) for p in sorted(paths)]
+            paths += re.findall("\0(.+?" + _EXT + ")", w)
+            rest.append(re.sub("[\0\1].+?" + _EXT, " ", w))
+        found += [(event, matcher, p) for p in paths]
         other += not paths or any(re.search(_EXT, w) for w in rest)
     return found, other
+
+
+def local_scripts(claude: Path, odd: list) -> set[str]:
+    """Every script under this folder's hooks/, whether or not anything runs it."""
+    def unlisted(e):            # os.walk says nothing about a folder it cannot list
+        if not isinstance(e, FileNotFoundError):    # its files are already "missing here"
+            odd.append("cannot list " + Path(e.filename).relative_to(claude).as_posix())
+
+    found = set()
+    for folder, dirs, names in os.walk(claude / "hooks", onerror=unlisted):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        found.update(Path(folder, n).relative_to(claude).as_posix() for n in names
+                     if re.search(_EXT + "$", n))
+    return found
 
 
 def matchers_meet(a: str | None, b: str | None) -> bool | None:
@@ -389,13 +413,14 @@ def matchers_meet(a: str | None, b: str | None) -> bool | None:
 
 def _hook_lag(claude: Path) -> tuple[str, list[str], list[str]]:
     odd: list[str] = []
-    items, _ = hook_items(read_hooks(claude / "settings.json", odd), odd)
+    items, _ = hook_items(read_object(claude / "settings.json", odd).get("hooks", {}), odd)
     scripts, other = settings_scripts(items, claude)
     sha, files = main_files(claude)
     hooks = {p for p in files if p.startswith("hooks/")}
     run = {p for _, _, p in scripts}
-    if not hooks or not run & set(files):
-        raise NotKnown("nothing to compare: main keeps no hooks/ file, or settings.json runs none of its scripts")
+    if not hooks or not run:
+        raise NotKnown("nothing to compare: main keeps no hooks/ file, or settings.json runs no "
+                       f"script in {claude}")
     findings = []
     compared = sorted(hooks | (run & set(files)))
     for p in compared:
@@ -408,6 +433,7 @@ def _hook_lag(claude: Path) -> tuple[str, list[str], list[str]]:
         except OSError as e:
             odd.append(f"cannot read {p} ({type(e).__name__})")
     findings += [f"main has no copy: {p} (settings.json runs it)" for p in sorted(run - set(files))]
+    findings += [f"main has no copy: {p}" for p in sorted(local_scripts(claude, odd) - set(files) - run)]
     twice = {}
     for i, (event, m, p) in enumerate(scripts):
         for event2, m2, p2 in scripts[:i]:
@@ -460,13 +486,13 @@ def main() -> int:
         return 1
 
     odd: list[str] = []
-    hooks = read_hooks(settings, odd)
+    data = read_object(settings, odd)
+    hooks, enabled = data.get("hooks", {}), data.get("enabledPlugins") or {}
+    if not isinstance(enabled, dict):
+        odd.append("enabledPlugins is not an object, so no plugin was checked")
+        enabled = {}
     check_hooks(hooks, "settings.json", None, problems, checked, odd)
     unread = [f"DRIFT unreadable hook entry in settings.json: {o}" for o in odd]
-    try:
-        enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins") or {}
-    except (OSError, ValueError, AttributeError):
-        enabled = {}  # already reported as unreadable above
     cache = CLAUDE / "plugins" / "cache"
     if cache.is_dir():
         for hooks_json in sorted(cache.glob("*/*/*/hooks/hooks.json")):
@@ -477,8 +503,8 @@ def main() -> int:
                 notes.append(f"skipped {key} (not enabled; its hooks are not registered)")
                 continue
             odd = []
-            modules = check_hooks(read_hooks(hooks_json, odd), f"plugin {key}", root,
-                                  problems, checked, odd)
+            modules = check_hooks(plugin_hooks(read_object(hooks_json, odd)), f"plugin {key}",
+                                  root, problems, checked, odd)
             if modules:
                 notes.append(f"plugin {key}: {modules} module(s) skipped "
                              "(in-process code, not hook commands)")

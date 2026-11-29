@@ -182,6 +182,47 @@ class Lag(Machine):
         self.settings({"PreToolUse": [item]})
         self.expect("LAG", "runs twice under PreToolUse")
 
+    def test_one_command_that_runs_the_gate_twice(self):
+        g = f"$HOME/.claude/{GATE}"
+        for entry in (hook(f"python3 {g} && python3 {g}"), hook("python3", args=[g, g]),
+                      hook(f"python3 {g}", args=[g]), hook(f"bash -c 'python3 {g}; python3 {g}'"),
+                      hook(f'[ -f "{g}" ] && python3 "{g}" || python3 "{g}"')):
+            with self.subTest(entry=entry):
+                self.settings({"PreToolUse": [entry]})
+                self.expect("LAG", "runs twice under PreToolUse", GATE)
+
+    def test_a_command_that_only_looks_for_the_gate_first_runs_it_once(self):
+        g = f"$HOME/.claude/{GATE}"
+        for command in (f'[ -f "{g}" ] && python3 "{g}"', f"test -x {g} && {g}",
+                        f"bash -c '[[ -e {g} ]] && python3 {g}'"):
+            with self.subTest(command=command):
+                self.settings({"PreToolUse": [hook(command)]})
+                state, findings, notes = self.lag()
+                self.assertEqual((state, findings), ("CURRENT", ""))
+                self.assertNotIn("not compared", notes)
+
+    def test_no_hooks_folder_at_all(self):
+        shutil.rmtree(str(self.claude / "hooks"))
+        state, findings, notes = self.lag()
+        self.assertEqual(state, "LAG")
+        self.assertEqual(findings.split("\n"), [f"missing here: {p}" for p in sorted(FILES) if p.startswith("hooks/")])
+        self.assertNotIn("cannot list", notes)
+
+    def test_a_script_only_this_machine_keeps_under_hooks(self):
+        put(self.claude, {"hooks/Stop/unpublished.py": b"x = 1\n"})
+        self.expect("LAG", "main has no copy: hooks/Stop/unpublished.py")
+
+    def test_caches_and_logs_under_hooks_are_not_scripts(self):
+        put(self.claude, {"hooks/lib/__pycache__/rule.cpython-311.pyc": b"x", "hooks/run.log": b"x",
+                          "hooks/lib/__pycache__/odd.py": b"x"})
+        self.expect("CURRENT")
+
+    def test_a_script_main_removed_and_settings_still_runs_alone(self):
+        put(self.claude, {"hooks/Stop/local_only.py": b"x = 1\n"})
+        self.settings({"Stop": [hook("python3 ~/.claude/hooks/Stop/local_only.py")]})
+        state, findings, _ = self.lag()
+        self.assertEqual((state, findings), ("LAG", "main has no copy: hooks/Stop/local_only.py (settings.json runs it)"))
+
     def test_one_gate_under_separate_matchers_or_events_is_not_twice(self):
         run = f"python3 ~/.claude/{GATE}"
         self.settings({"PreToolUse": [hook(run, "Bash"), hook(run, "PowerShell"),
@@ -242,9 +283,34 @@ class Unknown(Machine):
         self.settings({"PreToolUse": [hook(f"python3 ~/.claude/{GATE}"), "a bare string"]})
         self.expect("UNKNOWN")
 
+    def test_a_command_hook_without_a_command_is_not_current(self):
+        for bad in ({"type": "command", "command": ""}, {"type": "command", "command": "  "},
+                    {"type": "command"}, {}):
+            with self.subTest(bad=bad):
+                self.settings({"PreToolUse": [hook(f"python3 ~/.claude/{GATE}"),
+                                              {"hooks": [bad]}]})
+                self.expect("UNKNOWN")
+
+    def test_a_hook_of_another_type_needs_no_command(self):
+        self.settings({"PreToolUse": [hook(f"python3 ~/.claude/{GATE}"),
+                                      {"hooks": [{"type": "prompt", "prompt": "x"}]}]})
+        self.expect("CURRENT")
+
     def test_a_crash_is_unknown(self):
         with mock.patch.object(wiring, "settings_scripts", side_effect=RuntimeError("boom")):
             self.expect("UNKNOWN")
+
+    def test_a_hooks_folder_that_cannot_be_listed_is_unknown(self):
+        real = os.scandir
+
+        def scandir(path="."):
+            if not isinstance(path, int) and Path(path).name == "PreToolUse":
+                raise PermissionError(13, "no", str(path))
+            return real(path)
+        with mock.patch.object(os, "scandir", scandir):
+            state, findings, notes = self.lag()
+        self.assertEqual((state, findings), ("UNKNOWN", ""))
+        self.assertIn("cannot list hooks/PreToolUse", notes)
 
     def test_git_that_never_answers_is_unknown(self):
         with mock.patch.object(wiring.subprocess, "run",
@@ -335,6 +401,19 @@ class PluginShapes(Machine):
         rc, out = self.whole()
         self.assertEqual(rc, 1, out)
         self.assertIn("DRIFT unreadable hook entry in plugin plug@own", out)
+
+    def test_a_plugin_list_that_cannot_be_read_is_a_finding_not_a_crash(self):
+        self.here()
+        for bad in (["plug@own"], 1, "plug@own"):
+            with self.subTest(bad=bad):
+                self.whole({"hooks": {}}, enabled=True)
+                data = json.loads((self.claude / "settings.json").read_text())
+                data["enabledPlugins"] = bad
+                (self.claude / "settings.json").write_text(json.dumps(data))
+                rc, out = self.whole()
+                self.assertEqual(rc, 1, out)
+                self.assertIn("DRIFT unreadable hook entry in settings.json: enabledPlugins", out)
+                self.assertIn("registered hook commands", out)
 
     def test_a_disabled_plugin_is_still_only_noted(self):
         self.here()

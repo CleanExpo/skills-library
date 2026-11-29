@@ -3349,10 +3349,10 @@ def hand_start_hint(root: Path, head: str, runs: list) -> str:
     on the repository: where `main` requires the receipt status, the publish step refuses
     before head_github_problems is reached, and RestoreAssist's declaration was never shown
     (UNI-3640, 29/11/2026). A suite that ran, or is running, is not absent: no hint, because
-    a second start cancels or doubles the first."""
-    names = {r.get("name") for r in runs}
-    if (any((r.get("app") or {}).get("slug") == "github-actions" for r in runs)
-            and names.issuperset(_affected_module().declared_full_suite_checks(root, head))):
+    a second start cancels or doubles the first. Only GitHub Actions runs count, because a
+    hand start makes one: another app's check of the same name does not."""
+    names = {r.get("name") for r in runs if (r.get("app") or {}).get("slug") == "github-actions"}
+    if names and names.issuperset(_affected_module().declared_full_suite_checks(root, head)):
         return ""
     return dispatch_hint(root)
 
@@ -3389,7 +3389,9 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
     runs = without_superseded_runs(runs, workflows)
-    problems = []
+    # The diagnosis: at most two entries whatever the repository declares, and always first,
+    # because the callers print only the first eight problems.
+    diagnosis, problems = [], []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
     # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and
     # neither is a head where every Actions job was skipped (round 24): one must have succeeded.
@@ -3397,8 +3399,8 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     if not actions:
         # Same advice as an empty head: on Pi-Dev-Ops, Vercel and Railway post a result on
         # every push, so a head is rarely empty and this is the refusal agents actually see.
-        problems.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
-                        "proof that this repo's workflows ran")
+        diagnosis.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
+                         "proof that this repo's workflows ran")
     for run in runs:
         name = run.get("name") or "?"
         if run.get("status") != "completed":
@@ -3418,8 +3420,10 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
             (r.get("conclusion") or "").upper() == "SUCCESS" for r in actions):
         problems.append(f"no GitHub Actions check succeeded on {head[:12]}; skipped or neutral "
                         "alone is not proof the checks ran")
-    # The suite first and the hint on the first entry: callers print only the first eight.
-    problems = full_suite_problems(Path(cwd), head, runs) + problems
+    suites = full_suite_problems(Path(cwd), head, runs)
+    if suites:
+        diagnosis.append("; ".join(suites))
+    problems = diagnosis + problems
     if problems:
         problems[0] += hand_start_hint(Path(cwd), head, runs)
     return problems

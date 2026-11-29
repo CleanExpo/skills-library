@@ -764,6 +764,34 @@ class DispatchHintOnRefusalTests(PublishFixture):
                         self.add_run(f"shard {n}", "failure")
                     self.full_suite_absent(path)
 
+    def test_another_apps_check_of_the_same_name_does_not_hide_it(self):
+        # A hand start makes an Actions run, so only an Actions run of the suite counts as one.
+        for required in (self.requirements, self.requirements[:1]):
+            for path in (self.by_pr_create, self.by_hook):
+                with self.subTest(required=len(required), path=path.__name__):
+                    self.runs = self.runs[:1]
+                    self.add_run(self.SUITE, "failure", app=8, slug="vercel")
+                    self.requirements = list(required)
+                    text = self.refused(path)
+                    self.assertIn(f"full-suite check '{self.SUITE}': failure", text)
+                    self.assert_named_once(text)
+
+    def test_many_declared_suites_do_not_push_the_no_actions_reason_out_of_sight(self):
+        names = [f"Suite {n}" for n in range(12)]
+        (self.root / ".github/pr-release-gate-full-suite").write_text("\n".join(names) + "\n")
+        self.commit_all()
+        self.requirements = self.requirements[:1]
+        for path in (self.by_pr_create, self.by_hook):
+            with self.subTest(path.__name__):
+                self.runs = []
+                self.add_run("Vercel", slug="vercel", app=8)
+                for n in range(12):
+                    self.add_run(f"other {n}", "failure", slug="vercel", app=8)
+                text = self.refused(path)
+                for says in ("no GitHub Actions run", *(f"'{n}': absent" for n in names)):
+                    self.assertIn(says, text)
+                self.assert_named_once(text)
+
     def test_a_suite_that_is_running_or_ran_red_is_never_told_to_start_again(self):
         # A second hand start cancels or doubles the first (RA-8630).
         for conclusion in (None, "failure", "cancelled"):

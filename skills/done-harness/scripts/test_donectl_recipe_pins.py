@@ -19,6 +19,8 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import donectl  # noqa: E402
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 4, "hooks", "lib")))
+from user_home import home_env  # noqa: E402
 from test_donectl_verify import git, make_repo  # noqa: E402
 
 
@@ -182,7 +184,7 @@ def test_a_lock_from_before_pinning_with_no_recipe_files_still_holds(repo):
 
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
-    home, cwd, failed = os.environ.get("HOME"), os.getcwd(), 0
+    home, cwd, failed = {k: os.environ.get(k) for k in home_env("")}, os.getcwd(), 0
     for name, fn in tests:
         tmp = tempfile.mkdtemp(prefix="donectl-pin-test-")
         try:
@@ -193,8 +195,7 @@ def main():
             print(f"FAIL {name}\n{traceback.format_exc()}")
         finally:
             os.chdir(cwd)
-            if home is not None:
-                os.environ["HOME"] = home
+            os.environ.update({k: v for k, v in home.items() if v is not None})
             shutil.rmtree(tmp, ignore_errors=True)
     print(f"{len(tests) - failed}/{len(tests)} passed")
     return 1 if failed else 0

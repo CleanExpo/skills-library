@@ -54,9 +54,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+# Where the home folder is has one owner. It stops when HOME and the Windows profile differ (UNI-3643).
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+from user_home import user_home  # noqa: E402
+
 SRC = Path(__file__).resolve().parent.parent          # <repo>/hooks/phone
-DEST = Path.home() / ".claude" / "hooks" / "phone"
-SETTINGS = Path.home() / ".claude" / "settings.json"
+HOME = Path(user_home())
+DEST = HOME / ".claude" / "hooks" / "phone"
+SETTINGS = HOME / ".claude" / "settings.json"
 GATE_FILE = "pretooluse_gate.py"
 
 # The runtime files. Tests stay in the repo -- a machine does not need them to run

@@ -343,8 +343,11 @@ def run_one(sab: dict) -> tuple[bool, str]:
     control_held is True when the suite correctly went RED.
     """
     with tempfile.TemporaryDirectory() as d:
-        work = Path(d) / "work"
-        shutil.copytree(REPO_ROOT / sab.get("dir", INSTALL_DIR), work)
+        # Same place in the tree as in the repo, with hooks/lib beside it: installers import from there.
+        folder = sab.get("dir", INSTALL_DIR)
+        work = Path(d) / folder
+        shutil.copytree(REPO_ROOT / "hooks" / "lib", Path(d) / "hooks" / "lib")
+        shutil.copytree(REPO_ROOT / folder, work, dirs_exist_ok=True)
 
         target = work / sab["target"]
         src = target.read_text()

@@ -38,6 +38,9 @@ gate.fetch_origin_main = lambda root: subprocess.run(
 mutant_cases = load("mutant_cases", ROOT / "tests" / "mutant_cases.py")
 PNPM_INSTALL = "pnpm install --frozen-lockfile --config.confirm-modules-purge=false"
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
 # Every test here that issues a receipt would otherwise depend on this machine's free disk
 # (RA-7876). The floor has its own tests below, which set it explicitly.
 os.environ.setdefault("PR_RELEASE_GATE_MIN_FREE_GB", "0")
@@ -75,7 +78,7 @@ def isolate_mirror_home(test: unittest.TestCase) -> Path:
     test.addCleanup(home.cleanup)
     yaml_dir = str(Path(yaml.__file__).resolve().parent.parent)
     patch = {"CI_MIRROR_STALE_HOURS": "0",
-             "HOME": home.name,
+             **home_env(home.name),
              "PYTHONPATH": os.pathsep.join(p for p in (yaml_dir, os.environ.get("PYTHONPATH")) if p)}
     old = {k: os.environ.get(k) for k in patch}
     os.environ.update(patch)
@@ -327,7 +330,7 @@ class GateTests(unittest.TestCase):
             old_hook.chmod(0o755)
             hook_tmp = home / "tmp"
             hook_tmp.mkdir()
-            env = dict(os.environ, HOME=str(home), TMPDIR=str(hook_tmp))
+            env = dict(os.environ, TMPDIR=str(hook_tmp), **home_env(home))
             subprocess.run(
                 ["git", "config", "--global", "core.hooksPath", str(prior_hooks)],
                 env=env, check=True,
@@ -368,7 +371,7 @@ class GateTests(unittest.TestCase):
             gate_path.write_text("print('gate')\n")
             settings = home / ".claude/settings.json"
             settings.write_text('{"hooks": {}}\n')
-            env = dict(os.environ, HOME=str(home))
+            env = dict(os.environ, **home_env(home))
             subprocess.run(
                 ["git", "config", "--global", "core.hooksPath", ".githooks"],
                 env=env, check=True,

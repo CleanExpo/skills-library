@@ -23,9 +23,11 @@ from pathlib import Path
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
 from hook_entry import register  # noqa: E402
+from user_home import user_home  # noqa: E402
 
-SETTINGS = Path.home() / ".claude" / "settings.json"
-HOOK = Path.home() / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
+HOME = Path(user_home())
+SETTINGS = HOME / ".claude" / "settings.json"
+HOOK = HOME / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
 MATCHERS = ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")
 
 

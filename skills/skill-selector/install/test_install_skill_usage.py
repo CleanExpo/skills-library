@@ -14,6 +14,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 4, "hooks", "lib")))
+from user_home import home_env  # noqa: E402
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALLER = os.path.join(HERE, "install_skill_usage.py")
 HOOK_SRC = os.path.normpath(os.path.join(HERE, "..", "hooks", "skill_usage.mjs"))
@@ -22,7 +25,7 @@ THIRD_PARTY = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo
 
 
 def load(home):
-    os.environ["HOME"] = home
+    os.environ.update(home_env(home))
     spec = importlib.util.spec_from_file_location("install_skill_usage", INSTALLER)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -31,7 +34,7 @@ def load(home):
 
 class Fixture(unittest.TestCase):
     def setUp(self):
-        self._home = os.environ.get("HOME")
+        self._home = {k: os.environ.get(k) for k in home_env("")}
         self.home = tempfile.mkdtemp(prefix="isu-home-")
         hooks = os.path.join(self.home, ".claude", "skills", "skill-selector", "hooks")
         os.makedirs(hooks)
@@ -45,12 +48,11 @@ class Fixture(unittest.TestCase):
         self.mod = load(self.home)
 
     def tearDown(self):
-        if self._home is not None:
-            os.environ["HOME"] = self._home
+        os.environ.update({k: v for k, v in self._home.items() if v is not None})
         shutil.rmtree(self.home, ignore_errors=True)
 
     def run_cli(self, *args, env_extra=None, timeout=120):
-        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "")}
+        env = {**home_env(self.home), "PATH": os.environ.get("PATH", "")}
         env.update(env_extra or {})
         return subprocess.run([sys.executable, INSTALLER, *args], capture_output=True, text=True, env=env,
                               timeout=timeout)

@@ -600,6 +600,7 @@
   "not_hooks": {
     "hooks/lib/block_log.py": "shared block-log writer",
     "hooks/lib/hook_entry.py": "shared rule installers use to decide a hook entry is installed",
+    "hooks/lib/user_home.py": "shared rule installers use to find the home folder",
     "hooks/phone/_common.py": "library for the phone hooks",
     "hooks/phone/tier_classifier.py": "library for the phone gate",
     "hooks/phone/check_phone_gate_active.py": "operator report tool",

@@ -15,8 +15,12 @@ import os
 import shutil
 import sys
 
+# Where the home folder is has one owner. It stops when HOME and the Windows profile differ (UNI-3643).
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 2, "hooks", "lib")))
+from user_home import user_home  # noqa: E402
+
 MARKER = "model-switch"  # our scripts live in scripts/model-switch/
-HOME = os.path.expanduser("~")
+HOME = user_home()
 SETTINGS = os.path.join(HOME, ".claude", "settings.json")
 SCRIPT_DIR = os.path.join(HOME, ".claude", "scripts", "model-switch")
 

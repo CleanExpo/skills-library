@@ -28,7 +28,11 @@ import os
 import shutil
 import sys
 
-HOME = os.path.expanduser("~")
+# Where the home folder is has one owner. It stops when HOME and the Windows profile differ (UNI-3643).
+sys.path.insert(0, os.path.normpath(os.path.join(os.path.realpath(__file__), *[os.pardir] * 4, "hooks", "lib")))
+from user_home import user_home  # noqa: E402
+
+HOME = user_home()
 SRC = os.path.dirname(os.path.abspath(__file__))
 HOOKS = os.path.join(HOME, ".claude", "hooks")
 SETTINGS = os.path.join(HOME, ".claude", "settings.json")

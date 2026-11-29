@@ -186,6 +186,15 @@ def _read_ledger(path):
     return ("ok", d) if isinstance(d, dict) else ("unreadable", None)
 
 
+def unread(path):
+    """What to say of a ledger that exists and cannot be read, else None. Every mode that shows what
+    the ledger holds says this: not read never looks like empty."""
+    if _read_ledger(path)[0] != "unreadable":
+        return None
+    return ("ledger %s cannot be read as a JSON object, so its blockers are unknown; no repeat is "
+            "denied or recorded until it is repaired" % path)
+
+
 def load(path=None, strict=False):
     """A missing ledger is blank. An unreadable one is blank for a hook (never block), and
     save() will not replace it; strict=True (a CLI write) refuses it outright."""
@@ -208,9 +217,7 @@ def next_seq(d):
 
 
 def save(d):
-    """True when the ledger now holds d. A hook that gets False goes on, but it never refuses or
-    announces something on the strength of a record that did not land. A CLI write goes through
-    acknowledge(), which reads the ledger back.
+    """True when the ledger now holds d. Only change() calls this.
 
     save() is the only writer of the ledger, so it alone refuses to replace a ledger that
     exists but cannot be read (review of be1d52db: a hook read one as blank, drained the inbox
@@ -231,6 +238,19 @@ def save(d):
         return True
     except Exception:
         return False
+
+
+def change(d, *steps):
+    """The only way a ledger changes, in memory or on disk (review of 20799ff6: a queued hypothesis
+    that could not be saved still unlocked a denied command, at every run). Each step changes a
+    copy and returns True when it changed it. `d` takes the copy only when it is on disk, so
+    whatever a mode decides from `d` is on record. False: nothing changed, here or on disk."""
+    trial = json.loads(json.dumps(d))
+    if not any([step(trial) for step in steps]) or not save(trial):
+        return False
+    d.clear()
+    d.update(json.loads(json.dumps(trial)))
+    return True
 
 
 def acknowledge(what, landed, message):
@@ -377,6 +397,10 @@ def write_card(rec):
 # ---------------------------------------------------------------- modes
 
 def mode_session_start(d, data):
+    problem = unread(LEDGER)
+    if problem:
+        out({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                    "additionalContext": "unite-loop-breaker: " + problem + "."}})
     live = binding_blockers(d, data.get("cwd"))
     if not live:
         return
@@ -468,30 +492,36 @@ def mode_post_bash(d, data):
 
     if not failed:
         # Success clears matching blockers.
-        cleared = 0
-        for k, r in d["attempts"].items():
-            if r.get("norm") == norm and r.get("repo") == repo and not r.get("resolved"):
+        def clear(t):
+            mine = [r for r in t["attempts"].values()
+                    if r.get("norm") == norm and r.get("repo") == repo and not r.get("resolved")]
+            for r in mine:
                 r["resolved"] = _now()
-                cleared += 1
-        if cleared:
-            save(d)
+            return bool(mine)
+        change(d, clear)
         return
 
     cls = cls_guess
     k = sig(cmd, cls, repo)
-    rec = d["attempts"].get(k) or {"repo": repo, "cmd": cmd, "norm": norm, "cls": cls,
-                                   "fails": 0, "first_ts": _now(), "errors": []}
-    rec["fails"] = rec.get("fails", 0) + 1
-    rec["last_ts"] = _now()
-    rec["seq"] = next_seq(d)
-    rec["resolved"] = None
-    snippet = WS.sub(" ", re.sub(r"[^\x20-\x7e]", "", text))[:160]
-    if snippet and snippet not in rec["errors"]:
-        rec["errors"].append(snippet)
-    d["attempts"][k] = rec
-    if not save(d):
+
+    def fail(t):
+        rec = t["attempts"].get(k) or {"repo": repo, "cmd": cmd, "norm": norm, "cls": cls,
+                                       "fails": 0, "first_ts": _now(), "errors": []}
+        rec["fails"] = rec.get("fails", 0) + 1
+        rec["last_ts"] = _now()
+        rec["seq"] = next_seq(t)
+        rec["resolved"] = None
+        snippet = WS.sub(" ", re.sub(r"[^\x20-\x7e]", "", text))[:160]
+        if snippet and snippet not in rec["errors"]:
+            rec["errors"].append(snippet)
+        t["attempts"][k] = rec
+        return True
+    # A hypothesis still queued was made before this failure: it goes on record first, or it would
+    # be applied after it and unlock an attempt.
+    if not change(d, drain_inbox, fail):
         return  # the failure is not on record, so the next attempt will not be denied: say nothing
 
+    rec = d["attempts"][k]
     if rec["fails"] >= MAX_REPEAT:
         carded = dict(rec)
         carded["key"] = k
@@ -509,8 +539,7 @@ def mode_stop(d, data):
     if data.get("stop_hook_active"):
         return
     session = data.get("session_id") or "s"
-    sess = d["sessions"].setdefault(session, {})
-    if sess.get("stopped_once"):
+    if d["sessions"].get(session, {}).get("stopped_once"):
         return
     live = binding_blockers(d, data.get("cwd"))
     if not live:
@@ -519,8 +548,11 @@ def mode_stop(d, data):
     newest_fail = max(r.get("seq", 0) for r in live)
     if last_h > newest_fail:
         return
-    sess["stopped_once"] = True
-    if not save(d):
+
+    def mark(t):
+        t["sessions"].setdefault(session, {})["stopped_once"] = True
+        return True
+    if not change(d, mark):
         return  # an unrecorded block would repeat at every Stop, with no way out
     r = live[0]
     reason = ("Do not end here. %s still has an unresolved blocker (%s, %d failed attempts, %d days old) "
@@ -635,10 +667,12 @@ def _live(ts):
 
 
 def _inbox_entries():
+    """Every live entry. A missing inbox is empty; one that cannot be read raises OSError, because
+    read as empty it made the ledger forget what it had applied, and a later run applied it again."""
     try:
         with open(INBOX, "r", encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
-    except OSError:
+    except FileNotFoundError:
         return []
     out = []
     for line in lines:
@@ -666,7 +700,10 @@ def drain_inbox(d):
     later run. Error types cannot tell the two apart: a damaged seq raises ValueError too."""
     prior = d.get("inbox_applied")
     applied = {str(x) for x in prior} if isinstance(prior, (list, dict)) else set()
-    entries = _inbox_entries()
+    try:
+        entries = _inbox_entries()
+    except OSError:
+        return False  # not read is not empty: keep every applied id and apply nothing
     changed = False
     for eid, mode, argv, ts in entries:
         if eid in applied:
@@ -693,14 +730,22 @@ def report_all():
     found = _candidates()
     if not found:
         print("no ledger found")
+    try:
+        entries, missing = _inbox_entries(), None
+    except OSError as exc:
+        entries, missing = [], "inbox cannot be read: %s" % exc
     for folder in found:
         d = load(os.path.join(folder, LEDGER_NAME))
-        waiting = [e for e in _inbox_entries() if e[0] not in set(d.get("inbox_applied", []))]
-        print("== %s  (%d inbox entr%s not yet applied)" % (folder, len(waiting), "y" if len(waiting) == 1 else "ies"))
-        mode_report(d)
+        waiting = [e for e in entries if e[0] not in set(d.get("inbox_applied", []))]
+        print("== %s  (%s)" % (folder, missing or "%d inbox entr%s not yet applied" % (
+            len(waiting), "y" if len(waiting) == 1 else "ies")))
+        mode_report(d, os.path.join(folder, LEDGER_NAME))
 
 
-def mode_report(d):
+def mode_report(d, path):
+    if unread(path):
+        print(unread(path))
+        return
     live = open_blockers(d)
     if not live:
         print("no open blockers")
@@ -725,31 +770,29 @@ def main():
                 sys.exit(1)
             queue_write(mode, args)
             sys.exit(0)
-        hold(LEDGER)  # when it is not free, save() refuses and acknowledge() says so
+        hold(LEDGER)  # when it is not free, change() refuses and acknowledge() says so
         d = load(strict=True)
         try:
-            msg = APPLY[mode](d, args)
+            msg = []
+            landed = change(d, lambda t: msg.append(APPLY[mode](t, args)) or True)
         except ValueError as exc:
             print(exc)
             sys.exit(1)
-        save(d)
-        expected = json.loads(json.dumps(d))
-        acknowledge(mode, lambda: load() == expected, "%s\nledger: %s" % (msg, LEDGER))
+        acknowledge(mode, lambda: landed and load() == d, "%s\nledger: %s" % (msg[0], LEDGER))
         sys.exit(0)
     if mode == "report":
         if STATE_DIR is None:
             report_all()
         else:
-            mode_report(load())
+            mode_report(load(), LEDGER)
             print("ledger: %s" % LEDGER)
         sys.exit(0)
     if mode not in HOOK_MODES:
         sys.exit(0)
     data = read_input()  # before the lock: nothing waits on another process while holding it
-    hold(LEDGER)         # when it is not free, save() refuses and the hook decides without writing
+    hold(LEDGER)         # when it is not free, change() refuses and the hook decides without writing
     d = load()
-    if drain_inbox(d):
-        save(d)
+    change(d, drain_inbox)
     if mode == "session-start":
         mode_session_start(d, data)
     elif mode == "pre-bash":

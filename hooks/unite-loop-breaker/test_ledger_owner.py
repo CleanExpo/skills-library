@@ -409,6 +409,99 @@ if sys.argv[3] == "save":
         proc = self.failure(live)
         self.assertEqual((proc.returncode, proc.stdout), (0, ""))
 
+    # Review of 20799ff6, the same kind in the drain: a hook decided from a queued write that it had
+    # not saved. The design rule, for every hook and every queued write: while the ledger cannot be
+    # written, the inbox changes nothing that a hook says.
+    def test_a_hook_decides_only_from_what_is_on_disk(self):
+        key = "repo::git push origin main::unknown"
+        calls = {"pre-bash": {"tool_name": "Bash", "tool_input": {"command": CMD}}, "stop": {}, "session-start": {},
+                 "post-bash": {"hook_event_name": "PostToolUseFailure", "error": "Exit code 1",
+                               "tool_input": {"command": CMD}}}
+        for entry in (["hypothesis", "theory | test"], ["resolve", key], ["assign", key, "owner", "2099-01-01"]):
+            for mode, extra in calls.items():
+                with self.subTest(entry=entry[0], mode=mode):
+                    self.home = Path(self.tmp.name) / entry[0] / mode  # nothing is shared between cases
+                    self.data = self.home / ".claude" / "plugins" / "data"
+                    live = self.ledger("unite-loop-breaker-unite-group")
+                    self.failure(live)
+                    self.failure(live)
+                    before = self.snapshot(live)
+                    (live / (LEDGER + ".next")).mkdir()
+                    (live / (LEDGER + ".tmp")).mkdir()
+
+                    def said():
+                        p = self.hook(live, mode, **extra)
+                        return p.returncode, p.stdout
+                    expected = said()
+                    if mode in ("pre-bash", "session-start"):
+                        self.assertIn(CMD if mode == "session-start" else "LOOP BREAK", expected[1])
+                    self.assertEqual(self.run_guard(*entry).returncode, 0)
+                    got = [said(), said()]
+                    self.assertEqual(got, [expected, expected])
+                    self.assertEqual(self.snapshot(live), before)
+
+    def test_one_function_changes_the_ledger(self):
+        import ast
+        calls = set()
+        for fn in ast.walk(ast.parse(GUARD.read_text(encoding="utf-8"))):
+            if isinstance(fn, ast.FunctionDef):
+                calls |= {fn.name for n in ast.walk(fn)
+                          if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "save"}
+        self.assertEqual(calls, {"change"})
+
+    def test_a_hypothesis_whose_first_save_failed_is_still_older_than_the_failure_that_follows(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.assertEqual(self.run_guard("hypothesis", "theory | test").returncode, 0)
+        once = """
+import importlib.util, sys
+path = sys.argv[1]
+sys.argv = [path, "post-bash"]
+spec = importlib.util.spec_from_file_location("once_guard", path)
+g = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(g)
+real, calls = g.save, []
+g.save = lambda d: calls.append(1) or (len(calls) > 1 and real(d))
+g.main()
+"""
+        env = dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home), CLAUDE_PLUGIN_DATA=str(live))
+        payload = {"hook_event_name": "PostToolUseFailure", "error": "Exit code 1", "cwd": CWD,
+                   "tool_input": {"command": CMD}}
+        subprocess.run([sys.executable, "-B", "-c", once, str(GUARD)], input=json.dumps(payload), env=env,
+                       capture_output=True, text=True, timeout=60)
+        self.hook(live, "session-start")
+        d = self.read(live)
+        failed = [r["seq"] for r in d["attempts"].values() if r["cmd"] == CMD]
+        self.assertEqual(self.hypotheses(live), ["theory | test"])
+        self.assertEqual(len(failed), 1, "the failure must be on record")
+        self.assertLess(d["hypotheses"][0]["seq"], failed[0])
+
+    def test_an_inbox_that_cannot_be_read_is_not_an_empty_inbox(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        self.assertEqual(self.run_guard("hypothesis", "theory | test").returncode, 0)
+        self.hook(live)
+        self.assertTrue(self.inbox().exists(), "nothing was queued")
+        aside = self.inbox().with_suffix(".aside")
+        self.inbox().rename(aside)
+        self.inbox().mkdir()  # reading it now fails, on every system
+        self.assertEqual(self.failure(live).returncode, 0)
+        report = self.run_guard("report")
+        self.inbox().rmdir()
+        aside.rename(self.inbox())
+        self.failure(live)
+        self.assertEqual(self.hypotheses(live), ["theory | test"], "applied once, and never again")
+        self.assertIn("inbox cannot be read", report.stdout)
+
+    def test_a_ledger_that_cannot_be_read_is_not_an_empty_ledger(self):
+        live = self.ledger("unite-loop-breaker-unite-group")
+        (live / LEDGER).write_text("{not json", encoding="utf-8")
+        shown = {"report of one": self.run_guard("report", plugin_data=live),
+                 "report of all": self.run_guard("report"), "session start": self.hook(live, "session-start")}
+        for what, proc in shown.items():
+            with self.subTest(what):
+                self.assertEqual(proc.returncode, 0)
+                self.assertIn("cannot be read as a JSON object", proc.stdout)
+                self.assertNotIn("no open blockers", proc.stdout)
+
     def test_a_hook_on_a_damaged_ledger_never_blocks(self):
         live = self.ledger("unite-loop-breaker-unite-group")
         (live / LEDGER).write_text("{not json", encoding="utf-8")

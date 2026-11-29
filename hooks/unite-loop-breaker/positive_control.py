@@ -17,7 +17,9 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
                 last line; applied ids capped by count, never forgotten, or
                 reset when stored in an earlier form; an entry marked applied after a ledger
                 error; a bad-argument entry retried forever; CLI errors failing open; a CLI
-                write loading an unreadable ledger as blank (with save's refusal removed too);
+                write loading an unreadable ledger as blank (with save's refusal removed too); a
+                hook deciding from a change that is not on disk, or draining beside change(); a
+                failure recorded before the queue; an unreadable inbox or ledger read as empty;
                 save() replacing an unreadable ledger; a lock that locks nothing, a save or an
                 inbox append without it, a hook that reads first; a Stop or a warning on a
                 record that did not land; session start hiding blockers or listing others than Stop
@@ -52,7 +54,7 @@ SUITES = {  # subject -> (test files, variable the test files read to pick their
 }
 
 MUTANTS = (  # (label, subject, anchor, replacement)
-    ("guard: hooks never drain the inbox", GUARD, "    if drain_inbox(d):", "    if False:"),
+    ("guard: hooks never drain the inbox", GUARD, "    change(d, drain_inbox)\n", "    pass\n"),
     ("guard: drain ignores applied ids", GUARD, "        if eid in applied:", "        if False:"),
     # The read back also refuses a failed append, so this mutant removes both guards: removing
     # only the exit left the suite green (as it should), which proved nothing about the pair.
@@ -84,13 +86,22 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      ["        pass", "        pass"]),
     ("guard: save writes without the lock", GUARD, "        if LEDGER not in _held:", "        if False:"),
     ("guard: a hook reads before it has the lock", GUARD,
-     "    hold(LEDGER)         # when it is not free, save() refuses and the hook decides without writing\n    d = load()\n",
+     "    hold(LEDGER)         # when it is not free, change() refuses and the hook decides without writing\n    d = load()\n",
      "    d = load()\n    hold(LEDGER)\n"),
     ("guard: the inbox is appended without its lock", GUARD, "        if not hold(INBOX):", "        if False:"),
     ("guard: Stop blocks without a record", GUARD,
-     "    if not save(d):\n        return  # an unrecorded block", "    if not save(d):\n        pass  # an unrecorded block"),
+     "        return  # an unrecorded block", "        pass  # an unrecorded block"),
     ("guard: post-bash announces a failure it did not record", GUARD,
-     "    if not save(d):\n        return  # the failure is not", "    if not save(d):\n        pass  # the failure is not"),
+     "        return  # the failure is not on record, so the next attempt will not be denied: say nothing\n\n    rec = d[",
+     "        d = {'attempts': {k: {'fails': 9}}}\n    rec = d["),
+    ("guard: a hook decides from a change it could not save", GUARD,
+     "    if not any([step(trial) for step in steps]) or not save(trial):\n        return False\n",
+     "    any([step(trial) for step in steps])\n    save(trial)\n"),
+    ("guard: a hook drains beside change()", GUARD,
+     "    change(d, drain_inbox)\n", "    if drain_inbox(d):\n        save(d)\n"),
+    ("guard: a failure recorded before the queue", GUARD,
+     "    if not change(d, drain_inbox, fail):", "    if not change(d, fail):"),
+    ("guard: an unreadable inbox is an empty one", GUARD, "        return False  # not read is", "        entries = []  # not read is"),
     ("guard: session start hides the rest", GUARD, "    if len(live) > 6:", "    if False:"),
     ("guard: session start lists every open record", GUARD,
      '    live = binding_blockers(d, data.get("cwd"))\n    if not live:\n        return\n    lines',
@@ -98,6 +109,10 @@ MUTANTS = (  # (label, subject, anchor, replacement)
     ("guard: Stop binds every open record", GUARD,
      '    live = binding_blockers(d, data.get("cwd"))\n    if not live:\n        return\n    last_h',
      "    live = open_blockers(d)\n    if not live:\n        return\n    last_h"),
+    ("guard: an unreadable ledger is shown as an empty one", GUARD,
+     '    if _read_ledger(path)[0] != "unreadable":\n        return None\n', "    return None\n"),
+    ("guard: session start is silent on an unreadable ledger", GUARD, "    problem = unread(LEDGER)\n", "    problem = None\n"),
+    ("guard: report shows an unreadable ledger as empty", GUARD, "    if unread(path):\n        print", "    if False:\n        print"),
     ("guard: earlier memory form reset", GUARD,
      "if isinstance(prior, (list, dict)) else set()", "if isinstance(prior, dict) else set()"),
     ("installer: no source-type check", INSTALLER,

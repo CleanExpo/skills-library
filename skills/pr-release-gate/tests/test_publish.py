@@ -614,6 +614,7 @@ class DispatchHintOnRefusalTests(PublishFixture):
 
     def setUp(self):
         super().setUp()
+        self.workflows, self.hidden = [], 0  # None: GitHub could not be read
         # Passed in, not patched: the api default was bound when the gate was imported.
         self.patch("head_github_problems",
                    lambda head, cwd, api=self.gh_api: REAL_HEAD_PROBLEMS(head, cwd, api))
@@ -642,8 +643,19 @@ class DispatchHintOnRefusalTests(PublishFixture):
         if "/check-runs?" in path:
             return {"total_count": len(self.runs), "check_runs": self.runs}
         if "/actions/runs?" in path:
-            return {"workflow_runs": []}
+            return self.workflow_list(path, "{owner}/{repo}")
         return {"steps": [1], "runner_name": "r"}
+
+    def api(self, path, root):
+        if "/actions/runs?" in path:
+            return self.workflow_list(path, "Owner/Repo")
+        return super().api(path, root)
+
+    def workflow_list(self, path, repo):
+        self.assertEqual(path, f"repos/{repo}/actions/runs?head_sha={self.head}&per_page=100")
+        if self.workflows is None:
+            raise ValueError("could not read GitHub")
+        return {"total_count": len(self.workflows) + self.hidden, "workflow_runs": self.workflows}
 
     def add_run(self, name, conclusion="success", app=7, slug="github-actions"):
         self.runs.append(dict(id=len(self.runs) + 50, name=name, head_sha=self.head,
@@ -791,6 +803,68 @@ class DispatchHintOnRefusalTests(PublishFixture):
                 for says in ("no GitHub Actions run", *(f"'{n}': absent" for n in names)):
                     self.assertIn(says, text)
                 self.assert_named_once(text)
+
+    def two_declared(self):
+        """Two declared workflows and suites: Unit Tests has an Actions run, Second Suite none."""
+        (self.root / ".github/pr-release-gate-dispatch").write_text("pr-checks.yml\nsecond.yml\n")
+        (self.root / ".github/workflows/second.yml").write_text("on: workflow_dispatch\n")
+        (self.root / ".github/pr-release-gate-full-suite").write_text("Unit Tests\nSecond Suite\n")
+        self.commit_all()
+        self.add_run(self.SUITE, None)
+
+    def ran(self, name, status="in_progress", **changed):
+        return {"path": f".github/workflows/{name}", "status": status, "head_sha": self.head,
+                **changed}
+
+    def refusals(self):
+        """The refusal on both paths, and from head_github_problems asked alone."""
+        yield "pr-create", self.refused(self.by_pr_create)
+        yield "hook", self.refused(self.by_hook)
+        yield "head", " ".join(REAL_HEAD_PROBLEMS(self.head, str(self.root), self.gh_api)[:8])
+
+    SECOND = "gh workflow run second.yml --ref feature/test"
+
+    def test_only_a_workflow_with_no_run_on_the_head_is_named(self):
+        self.two_declared()
+        for status in ("queued", "in_progress", "completed"):
+            self.workflows = [self.ran("pr-checks.yml", status)]
+            for path, text in self.refusals():
+                with self.subTest(status, path=path):
+                    self.assertIn("full-suite check 'Second Suite': absent", text)
+                    self.assertEqual(text.count(self.SECOND), 1, text)
+                    self.assertNotIn(self.COMMAND, text)
+
+    def test_no_command_is_given_when_every_declared_workflow_has_a_run(self):
+        self.two_declared()
+        self.workflows = [self.ran("pr-checks.yml"), self.ran("second.yml", "completed")]
+        for path, text in self.refusals():
+            with self.subTest(path):
+                self.assertIn("full-suite check 'Second Suite': absent", text)
+                self.assertIn("already has a run on this head", text)
+                self.assertNotIn("gh workflow run", text)
+
+    def test_a_list_that_cannot_be_read_in_full_names_no_workflow(self):
+        self.two_declared()
+        mine = self.ran("pr-checks.yml")
+        for label, workflows, hidden in (
+                ("refused", None, 0), ("partial", [mine], 3), ("over-full", [mine], -1),
+                ("no path", [{"status": "queued", "head_sha": self.head}], 0),
+                ("not a run", [None], 0), ("not a list", {}, 0),
+                ("another head", [self.ran("second.yml", head_sha="b" * 40)], 0)):
+            self.workflows, self.hidden = workflows, hidden
+            for path, text in self.refusals():
+                with self.subTest(label, path=path):
+                    self.assertIn("full-suite check 'Second Suite': absent", text)
+                    self.assertIn("could not be read", text)
+                    self.assertNotIn("gh workflow run", text)
+
+    def test_a_run_of_an_undeclared_workflow_hides_nothing(self):
+        self.two_declared()
+        self.workflows = [self.ran("deploy.yml"), self.ran("nested/pr-checks.yml")]
+        for path, text in self.refusals():
+            with self.subTest(path):
+                for command in (self.COMMAND, self.SECOND):
+                    self.assertEqual(text.count(command), 1, text)
 
     def test_a_suite_that_is_running_or_ran_red_is_never_told_to_start_again(self):
         # A second hand start cancels or doubles the first (RA-8630).

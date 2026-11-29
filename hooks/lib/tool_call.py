@@ -24,6 +24,7 @@ RETIRED_SUPABASE = "mcp__.*[Ss]upabase.*"
 COMMAND_KEYS = ("command", "cmd")
 # Where a call keeps the rest of its command's words: {"command": "npm", "args": ["run", "dev"]}.
 ARGUMENT_KEYS = ("args", "argv", "arguments")
+FOLDER_KEYS = ("cwd", "workdir", "work_dir", "working_dir", "working_directory")
 
 
 def spell(name: str) -> str:
@@ -40,12 +41,17 @@ class Call:
     def __init__(self, payload: dict) -> None:
         self.tool = str(payload.get("tool_name") or payload.get("tool") or "")
         self.action = spell(self.tool.rsplit("__", 1)[-1])
-        given = payload.get("tool_input")
-        self.given: dict = given if isinstance(given, dict) else {}
+        self.has_input = isinstance(payload.get("tool_input"), dict)
+        self._given: dict = payload["tool_input"] if self.has_input else {}
+        self._folder = payload.get("cwd")
+
+    def items(self) -> list[tuple[str, object]]:
+        """Every input, under its one spelling."""
+        return [(spell(str(key)), value) for key, value in self._given.items()]
 
     def values(self, *names: str) -> list:
         """The value of every input that has one of these names, in any spelling."""
-        return [value for key, value in self.given.items() if spell(str(key)) in names]
+        return [value for name, value in self.items() if name in names]
 
     def commands(self) -> list[str]:
         """Every shell command the call carries. Each must be judged."""
@@ -54,6 +60,15 @@ class Call:
             found.append(value)
             found += [f"{value} {more}" for more in map(_text, self.values(*ARGUMENT_KEYS)) if more]
         return list(dict.fromkeys(found))
+
+
+    def folder(self) -> str | None:
+        """The folder the command runs in. Two different ones are refused: which the tool uses is
+        not known, and the folder decides whose receipt is read."""
+        named = list(dict.fromkeys(str(value) for value in self.values(*FOLDER_KEYS) if value))
+        if len(named) > 1:
+            raise ValueError("the call names two folders: " + " and ".join(named))
+        return named[0] if named else (str(self._folder) if self._folder else None)
 
 
 def _text(value: object) -> str:

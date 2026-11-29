@@ -6,6 +6,7 @@ No test here runs a command: each one hands the hook a payload and reads its ans
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import itertools
 import json
@@ -122,6 +123,24 @@ class ServiceReleasesAreRefused(Hook):
         self.check([("mcp__x__run", {"command": "git", "args": ["status"]})], 0)
 
 
+class OnlyOneReader(unittest.TestCase):
+    """A gate that reads the raw input brings back two kinds at once: one input hides another, and a
+    spelling is missed. So neither gate may name the raw input. tool_call.Call reads it."""
+
+    def test_no_gate_reads_the_raw_input(self):
+        repo = ROOT.parents[1]
+        for path in (GATE, repo / "hooks" / "PreToolUse" / "supabase_write_gate.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            # wsl_delegated_hook writes a payload for the gate inside WSL; it reads none.
+            skip = {id(node) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
+                    and f.name == "wsl_delegated_hook" for node in ast.walk(f)}
+            raw = [node.lineno for node in ast.walk(tree) if id(node) not in skip and (
+                (isinstance(node, ast.Constant) and node.value == "tool_input")
+                or (isinstance(node, ast.Attribute) and node.attr in ("given", "_given")))]
+            self.assertEqual(raw, [], path.name)
+            self.assertIn("Call(", path.read_text(encoding="utf-8"))
+
+
 class NoWordExcusesARelease(unittest.TestCase):
     """The kind found three times: one word ("review", "read", "disable") excused a whole action.
     Every word of every excuse is added to every release action, in every position."""
@@ -213,6 +232,12 @@ class OtherShells(Hook):
     def test_the_other_key_shells_use(self):
         self.check([("mcp__new__run", {"cmd": PUSH}),
                     ("shell", {"command": ["bash", "-lc", PUSH]})], 2)
+
+    def test_two_folders_in_one_call(self):
+        self.check([(t, {"command": PUSH, a: "/x", b: "/y"}) for t in ("Bash", "shell", "Monitor")
+                    for a, b in (("cwd", "workdir"), ("workdir", "cwd"), ("cwd", "workDir"),
+                                 ("cwd", "Cwd"), ("cwd", "working_directory"))], 2, says="two folders")
+        self.check([("Bash", {"command": "git status", "cwd": "/x", "workdir": "/x"})], 0)
 
     def test_monitor_is_held_to_the_receipt_rule(self):
         self.check([("Monitor", {"command": PUSH, "description": "d"}),

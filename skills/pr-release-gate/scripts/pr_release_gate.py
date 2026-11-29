@@ -4041,7 +4041,7 @@ def _asks_to_release(call) -> bool:
     """An input that is one word or name, not free text, and says to ready or merge."""
     return any(isinstance(value, str) and re.fullmatch(r"[A-Za-z_-]+", value)
                and {"ready", "merge"} & set(_tool_call().spell(value).split("_"))
-               for name, value in call.given.items() if _tool_call().spell(str(name)) not in SERVICE_TEXT)
+               for name, value in call.items() if name not in SERVICE_TEXT)
 
 
 def _tool_call():
@@ -4064,11 +4064,10 @@ def _hook() -> int:
     except Exception:
         sys.stderr.write("PR release gate BLOCKED: malformed hook payload\n")
         return 2
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input"), dict):
+    call = _tool_call().Call(payload) if isinstance(payload, dict) else None
+    if call is None or not call.has_input:
         sys.stderr.write("PR release gate BLOCKED: missing hook tool_input schema\n")
         return 2
-    tool_input = payload["tool_input"]
-    call = _tool_call().Call(payload)
     tool = call.tool
     commands = call.commands()
     if not commands and tool in ("", "Bash", "PowerShell"):
@@ -4086,22 +4085,26 @@ def _hook() -> int:
         return 2
     if not commands:
         return 0
+    try:
+        folder = call.folder()
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
     # Which of two commands a tool runs is not known, so each is judged, and the first refusal stands.
     for command in commands[1:]:
-        refused = _hook_command(command, call, payload)
+        refused = _hook_command(command, tool, folder)
         if refused:
             return refused
-    return _hook_command(commands[0], call, payload)
+    return _hook_command(commands[0], tool, folder)
 
 
-def _hook_command(command: str, call, payload: dict) -> int:
-    tool, tool_input, served = call.tool, payload["tool_input"], call.tool.startswith("mcp__")
+def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
+    served = tool.startswith("mcp__")
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
         invokes(command, "git") or invokes(command, "gh")
     ):
         log_human_override(command)
         return 0
-    hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
     # A command run through wsl.exe executes inside WSL: its repository, git aliases and
@@ -4238,13 +4241,13 @@ def _hook_command(command: str, call, payload: dict) -> int:
         return 2
     if has_update:
         return update_branch_hook(command, typed_command, release_view, gh_actions,
-                                  tool_input, payload)
+                                  hook_cwd)
     if is_push and not has_gh_release and is_branch_deletion_only(command):
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
         return 0
     try:
-        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        default_cwd = hook_cwd or os.getcwd()
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
             raise ValueError(
@@ -4289,7 +4292,7 @@ def pr_head_oid(selector: str, cwd: Path) -> str:
 
 
 def update_branch_hook(command: str, typed_command: str, release_view: str,
-                       gh_actions: list, tool_input: dict, payload: dict) -> int:
+                       gh_actions: list, hook_cwd: str | None) -> int:
     """`gh pr update-branch`: allowed only for a receipted head that IS the PR head.
 
     GitHub then merges main into the PR branch, which moves the head off the receipt.
@@ -4312,7 +4315,7 @@ def update_branch_hook(command: str, typed_command: str, release_view: str,
         selector = next((t for t in after if not t.startswith("-")), "")
         if selector and not selector.isdigit():
             raise ValueError("name the PR by its number (or none, for this branch's PR)")
-        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        default_cwd = hook_cwd or os.getcwd()
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
             raise ValueError("update-branch must target exactly one repository context")

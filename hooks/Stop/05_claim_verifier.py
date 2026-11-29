@@ -512,17 +512,20 @@ def remote_sha_resolves(sha, cmds):
 
 
 # Grill 17 Q4 (Phill, 07/11/2026): four false alarms in one day were real commits and files
-# inside WSL (Linux on a Windows PC). Windows git cannot see the WSL disk, so WSL is asked
-# directly. As with the fleet rule, only git dirs this turn's own WSL commands named are
-# asked, and only git's own answer counts; an `echo <sha>` proves nothing.
-WSL_CMD = re.compile(r"\bwsl(?:\.exe)?\b")
-RUN_ON_WSL = re.compile(r"\brun-on[\"']?\s+wsl\s+(\"[^\"]+\"|'[^']+'|\S+)")
-WSL_DIR_STEP = re.compile(r"(?:\bcd\s+|\bgit\s+-C\s+)([\"']?)([^\s\"';&|)]+)\1")
-
-_WSL_RESOLVE = ('d="$1"; case "$d" in "~/"*) d="$HOME/${d#\~/}";; esac; '
-                'git -C "$d" cat-file -e "$2^{commit}" 2>/dev/null')
-_WSL_EXISTS = 'p="$1"; case "$p" in "~/"*) p="$HOME/${p#\~/}";; esac; test -e "$p"'
-WSL_SECONDS = 20.0             # for the whole run, however many commits, dirs and paths are asked
+# inside WSL (Linux on a Windows PC). Windows git cannot see the WSL disk, so WSL is asked, by
+# the rule this hook already uses for this disk: a commit counts when a repository on it holds
+# the commit. Git's answer, now, is the only evidence. Every ~/ or /home/ path this turn wrote
+# or read is only a place to look, because one PC's WSL had 317 object stores and asking all of
+# them took 20 seconds. So a wrong path costs a look and can never make a false commit pass;
+# what a command meant by a path, or whether it ran, is not worked out and does not matter.
+WSL_PLACE = re.compile(r"(?:~|/home)/[A-Za-z0-9_./+@-]+")
+WSL_PLACES = 40
+# One line: a line break in an argument does not survive wsl.exe or Git for Windows' bash.exe.
+_WSL_SHA = ('export GIT_NO_LAZY_FETCH=1; s="$1"; shift; for d; do '
+            'case "$d" in "~/"*) d="$HOME/${d#\\~/}";; esac; [ -d "$d" ] || d="${d%/*}"; '
+            'git -C "$d" cat-file -e "$s^{commit}" 2>/dev/null && exit 0; done; exit 1')
+_WSL_EXISTS = 'p="$1"; case "$p" in "~/"*) p="$HOME/${p#\\~/}";; esac; test -e "$p"'
+WSL_SECONDS = 20.0             # for the whole run, however many commits and paths are asked
 _wsl_left = WSL_SECONDS
 
 
@@ -530,8 +533,8 @@ def _wsl_ok(script, *args):
     """The one place WSL is started. True only when the script exits 0 there.
 
     A WSL that is absent, slow or hung is "not found", so the claim still fails closed. All the
-    questions of one run share WSL_SECONDS: 40 dirs at 20 seconds each would hold the Stop hook
-    for minutes.
+    questions of one run share WSL_SECONDS, so a reply with many of them cannot hold the Stop
+    hook for minutes.
     """
     global _wsl_left
     if _wsl_left <= 0:
@@ -547,48 +550,15 @@ def _wsl_ok(script, *args):
     return r.returncode == 0
 
 
-def wsl_command_texts(cmds):
-    """The shell text this turn ran inside WSL: inline wsl.exe commands, plus the body of any
-    script handed to `run-on wsl` (its commands live in the file, not on the command line)."""
-    out = []
-    for cmd in cmds:
-        if WSL_CMD.search(cmd):
-            out.append(cmd)
-        for m in RUN_ON_WSL.finditer(cmd):
-            path = m.group(1).strip("\"'")
-            try:
-                with open(path, encoding="utf-8", errors="replace") as f:
-                    out.append(f.read(200000))
-            except OSError:
-                continue
-    return out
+def wsl_places(*texts):
+    """The ~/ and /home/ paths in these texts, the last named first."""
+    found = [m.rstrip("/.") for text in texts for m in WSL_PLACE.findall(text)]
+    return list(dict.fromkeys(reversed(found)))[:WSL_PLACES]
 
 
-def wsl_git_dirs(texts):
-    """Absolute WSL dirs named by `cd X` or `git -C X`, joining a relative step onto the last
-    absolute one in the same command. Only ~/ and /home/ dirs: /mnt/ is the Windows disk,
-    which the Windows-side search already covers."""
-    dirs = []
-    for text in texts:
-        cur = None
-        for m in WSL_DIR_STEP.finditer(text):
-            step = m.group(2)
-            if step.startswith(("~/", "/")):
-                cur = step.rstrip("/")
-            elif cur and not step.startswith("-"):
-                cur = cur + "/" + step.rstrip("/")
-            else:
-                continue
-            if cur.startswith(("~/", "/home/")) and cur not in dirs:
-                dirs.append(cur)
-    return dirs[:40]
-
-
-def wsl_sha_resolves(sha, cmds):
-    """True only when git inside WSL answers for this commit, in a dir this turn named."""
-    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
-        return False
-    return any(_wsl_ok(_WSL_RESOLVE, d, sha) for d in wsl_git_dirs(wsl_command_texts(cmds)))
+def wsl_sha_resolves(sha, places):
+    """True only when git in a WSL repository at one of these places has this commit."""
+    return bool(places and re.fullmatch(r"[0-9a-f]{7,40}", sha)) and _wsl_ok(_WSL_SHA, sha, *places)
 
 
 def wsl_path_exists(p):
@@ -667,17 +637,17 @@ def main():
     try:
         turn = read_turn(tpath)
         tool_results, tool_uses = [], 0
-        remote_cmds, wsl_cmds = [], []
+        turn_text = []
+        remote_cmds = []
         for e in turn:
             if e.get("type") == "assistant":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_use":
                         tool_uses += 1
+                        turn_text.append(json.dumps(c.get("input") or {})[:20000])
                         cmd = str((c.get("input") or {}).get("command", ""))
                         if re.search(r"\bgh\b|\bssh\b", cmd):
                             remote_cmds.append(cmd)
-                        if WSL_CMD.search(cmd) or RUN_ON_WSL.search(cmd):
-                            wsl_cmds.append(cmd)
             elif e.get("type") == "user":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_result":
@@ -688,6 +658,7 @@ def main():
         failures = []
 
         named_repos = repos_named_in(final_text)
+        places = wsl_places(*tool_results, *turn_text, final_text)
         for sha in set(SHA.findall(final_text)):
             clause = clause_around(final_text, sha)
             if not COMMIT_CUE.search(clause):
@@ -698,7 +669,7 @@ def main():
                 continue          # grill 17 Q4 - a labelled file digest, not a commit
             if sha_resolves(sha, named_repos):
                 continue
-            if wsl_sha_resolves(sha, wsl_cmds):
+            if wsl_sha_resolves(sha, places):
                 continue          # grill 17 Q4 - git inside WSL answered for it
             if not remote_sha_resolves(sha, remote_cmds):
                 failures.append(

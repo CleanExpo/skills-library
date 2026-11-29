@@ -11,5 +11,6 @@ else
     [ -f "$f" ] && IFS='|' read -r _ txt < "$f"
     txt="${txt:-working}"
 fi
-printf '%s|%s\n' "${EPOCHSECONDS:-$(date +%s)}" "$txt" > "$f" 2>/dev/null
+txt="${txt//[$'\r\n']/ }"   # one line, whatever the text holds
+{ printf '%s|%s\n' "${EPOCHSECONDS:-$(date +%s)}" "$txt" > "$f"; } 2>/dev/null
 exit 0

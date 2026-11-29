@@ -3984,8 +3984,12 @@ SERVICE_READS = frozenset({"get", "list", "search", "read", "find", "view", "fet
 SERVICE_WRITES = frozenset({"create", "update", "delete", "replace", "write", "push", "edit",
                             "set", "publish"})
 SERVICE_RELEASE_OBJECTS = frozenset({"pull", "pr", "prs", "merge", "push", "file", "content", "commit",
-                                     "ref", "tree", "release", "tag"})
-SERVICE_DISCUSSION = frozenset({"review", "comment"})
+                                     "ref", "tree", "release", "tag", "ready"})
+# Words about a discussion only. An action made of nothing else is a review or a comment; one more
+# word ("ready", "push", "with") and it is judged by what it changes.
+SERVICE_DISCUSSION = frozenset({
+    "review", "comment", "add", "create", "update", "edit", "delete", "write", "submit", "dismiss",
+    "reply", "to", "resolve", "pending", "pull", "pr", "request", "commit", "issue", "thread"})
 
 
 def service_releases(tool: str, given: dict) -> bool:
@@ -3998,13 +4002,13 @@ def service_releases(tool: str, given: dict) -> bool:
     merges = "merge" in words
     if merges and "auto" in words:  # turning auto-merge off releases nothing
         return given.get("enabled") is not False
-    if merges and {"pull", "pr", "diff", "request"} & set(words):
+    if (merges or "ready" in words) and {"pull", "pr", "diff", "request"} & set(words):
         return True
     if not (given.get("owner") and given.get("repo")):
         return False
     if words == ["update", "pull", "request"]:  # an edit, unless it changes the draft state
         return "draft" in given and given["draft"] is not True
-    if SERVICE_DISCUSSION & set(words) and not merges:
+    if {"review", "comment"} & set(words) and SERVICE_DISCUSSION >= set(words):
         return False
     return bool(SERVICE_RELEASE_OBJECTS & set(words))
 

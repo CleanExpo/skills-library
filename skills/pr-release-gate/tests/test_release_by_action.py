@@ -66,10 +66,13 @@ class ServiceReleasesAreRefused(Hook):
                     ("merge_pr_now", "mergePullRequest", "create-commit", "update_ref",
                      "create_release", "commit_files_to_branch", "create_tag",
                      "search_and_replace_in_files", "get_or_create_pull_request",
-                     "merge_pull_request_after_review")], 2, says="carries no release receipt")
+                     "merge_pull_request_after_review", "markPullRequestReadyForReview",
+                     "mark_ready_for_review", "push_files_with_comment", "commit_files_for_review",
+                     "create_pull_request_with_comment")], 2, says="carries no release receipt")
 
     def test_a_merge_that_names_no_repository(self):
         self.check([("mcp__2f101dc2__merge_diff", {"urlOrId": "x"}),
+                    ("mcp__new__mark_pull_request_ready", {"url": "x"}),
                     ("mcp__new__merge_pull_request", {"url": "x"}),
                     ("mcp__gitlab__merge_merge_request", {"project_id": "1"}),
                     ("mcp__ccd_pr__set_auto_merge", {"enabled": True}),
@@ -92,6 +95,8 @@ class EverythingElseOnTheServiceStaysOpen(Hook):
             ("pull_request_review_write", {"method": "create"}),
             ("add_comment_to_pending_review", {"body": "b"}),
             ("add_reply_to_pull_request_comment", {"body": "b"}),
+            ("create_pull_request_review", {"body": "b"}), ("create_commit_comment", {"body": "b"}),
+            ("update_pull_request_review_comment", {"body": "b"}),
             ("request_copilot_review", {"pullNumber": 1})]], 0)
 
     def test_the_same_words_on_another_service(self):

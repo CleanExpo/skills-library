@@ -79,6 +79,9 @@ class IdNamedWritesAreRefused(ByAction):
         self.check([
             (ID + "obliterate_everything", {"project_id": REF}),
             (UNKNOWN + "rotate_keys", {"project_ref": REF}),
+            (UNKNOWN + "rotate_keys", {"projectRef": REF}),
+            (UNKNOWN + "rotateKeys", {"projectId": REF}),
+            (UNKNOWN + "rotate-keys", {"project-id": REF}),
         ], 2)
 
 

@@ -136,8 +136,8 @@ def is_ours(tool: str, given: dict) -> bool:
     needs = WRITE_ACTIONS.get(action(tool))
     if needs is not None and all(key in given for key in needs):
         return True
-    return any(isinstance(given.get(key), str) and PROJECT_REF.fullmatch(given[key])
-               for key in ("project_id", "project_ref"))
+    return any(action(key) in ("project_id", "project_ref") and isinstance(value, str)
+               and PROJECT_REF.fullmatch(value) for key, value in given.items())
 
 # `execute_sql` may read. It must prove it.
 # `[\s(]*` not `\s*`: `(SELECT 1)` is an ordinary read and was refused for not

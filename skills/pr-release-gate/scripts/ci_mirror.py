@@ -61,6 +61,7 @@ import hashlib
 import json
 import os
 import platform
+import plistlib
 import re
 import shlex
 import shutil
@@ -123,6 +124,9 @@ STORAGE_UNIT = Path("/Volumes/Storage Unit")
 # launch from a browser copy on the Storage Unit exceeded 180 s (15/10/2026).
 FAST_VOLUME = Path("/Volumes/Mini Mini 2T Storage")
 MINI_VOLUME_UUID = "26197317-E479-4856-A823-11F9999EC1CD"
+# The SSD's own volume UUID (mac-mini-external-storage skill, hot tier). A drive is approved
+# by this, never by its name: a folder or another disk called the same is not the SSD.
+FAST_VOLUME_UUID = "76BBC342-8EFB-4758-A917-2884994A95AB"
 STALE_HOURS_ENV = "CI_MIRROR_STALE_HOURS"
 DEFAULT_STALE_HOURS = 6.0
 SWEEP_EVERY_S = 3600
@@ -173,6 +177,46 @@ def volume_answers(volume: Path) -> bool:
     return _answers[key]
 
 
+DISKUTIL = "/usr/sbin/diskutil"  # absolute: a launchd service's PATH need not include it
+# An identity answer is reused for this long, so a run does not start diskutil (about 0.08 s
+# a call) for every scratch dir. Named limit: a drive unmounted or swapped inside this
+# window keeps its old answer until the window ends.
+IDENTITY_TTL_S = 5
+_now = time.monotonic
+_uuids: dict[str, tuple[float, str | None]] = {}
+
+
+def volume_uuid(volume: Path) -> str | None:
+    """The UUID of the volume mounted AT `volume`, as macOS answered it less than
+    IDENTITY_TTL_S ago; None when nothing is mounted exactly there or the answer cannot be
+    had. `diskutil` reads no file on the volume, so it still answers for one that is closed
+    to this account or has stopped answering reads (29/11/2026). It describes the volume
+    that CONTAINS a path, so the mount point it reports must be the path asked about: a
+    folder left at the mount path on the internal disk must not borrow that disk's
+    identity."""
+    key = str(volume)
+    held = _uuids.get(key)
+    if held is None or _now() - held[0] >= IDENTITY_TTL_S:
+        uuid = None
+        try:
+            r = subprocess.run([DISKUTIL, "info", "-plist", key], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=VOLUME_PROBE_S)
+            info = plistlib.loads(r.stdout) if r.returncode == 0 else {}
+            if info.get("MountPoint") == key and isinstance(info.get("VolumeUUID"), str):
+                uuid = info["VolumeUUID"]
+        except Exception:  # no diskutil, no answer in time, not a plist: identity unknown
+            pass
+        held = _uuids[key] = (_now(), uuid)
+    return held[1]
+
+
+def approved_drive(volume: Path, uuid: str) -> bool:
+    """The one place that says "this approved drive is mounted", for both drives: macOS
+    reports the drive's own volume UUID mounted exactly at that path. A name, a mount
+    point or a marker file proves nothing about which drive it is (UNI-3629)."""
+    return volume_uuid(volume) == uuid
+
+
 def is_mac_mini(hostname: str | None = None) -> bool:
     if "Mac-mini" in (socket.gethostname() if hostname is None else hostname):
         return True
@@ -190,7 +234,7 @@ def fast_scratch_root() -> str | None:
     GitHub runner account can see the SSD but gets EPERM creating anything in it
     (22/10/2026). That refusal comes from macOS privacy controls, which os.access does
     not see, so the probe creates and removes a real directory."""
-    if not volume_answers(FAST_VOLUME) or not os.path.ismount(FAST_VOLUME):
+    if not volume_answers(FAST_VOLUME) or not approved_drive(FAST_VOLUME, FAST_VOLUME_UUID):
         return None
     root = FAST_VOLUME / "hot" / "ci-mirror-tmp"
     return str(root) if _creatable(root) else None
@@ -219,39 +263,42 @@ def scratch_root(environ: dict | None = None, hostname: str | None = None) -> st
     The Mac mini's internal disk holds macOS and applications only (mac-mini-external-
     storage skill). There TMPDIR counts only when it is on the Storage Unit: launchd gives
     every GUI-started process a TMPDIR in /var/folders, which is where 371 of the leaked
-    homes were. A missing volume is a refusal, never a fall back to the internal disk."""
+    homes were.
+
+    This is the one place that decides, for both approved drives (UNI-3629). "Mounted"
+    always means approved_drive():
+      SSD mounted and writable by this account         -> the SSD
+      else Storage Unit mounted and writable           -> the Storage Unit
+      else either approved drive mounted but closed to
+        this account, or not answering                 -> None (this account's temp dir)
+      else neither approved drive mounted              -> RuntimeError naming both
+    Losing one drive while the other is mounted is not a refusal; having neither is,
+    never a fall back to the internal disk."""
     environ = os.environ if environ is None else environ
     if not is_mac_mini(hostname):
         return None
     fast = fast_scratch_root()  # the SSD wins whenever it is mounted
     if fast:
         return fast
-    if not volume_answers(STORAGE_UNIT):
-        # Mounted but hung: like a refusal, only this account's temp dir is usable. Treating
-        # it as "not mounted" would refuse every run until someone replugs the drive.
+    unit_mounted = approved_drive(STORAGE_UNIT, MINI_VOLUME_UUID)
+    if unit_mounted and volume_answers(STORAGE_UNIT):
+        unit = os.path.realpath(STORAGE_UNIT)
+        tmp = environ.get("TMPDIR")
+        if tmp and os.path.isdir(tmp) and os.path.commonpath([unit, os.path.realpath(tmp)]) == unit:
+            return os.path.normpath(tmp)
+        root = STORAGE_UNIT / "ccw-agent" / "tmp"
+        if _creatable(root):
+            return str(root)
+    # An approved drive that is mounted but closed to this account (the Mini's GitHub runner,
+    # ghrunner, can create on neither, 22/10/2026) or not answering leaves this account's
+    # temp dir as the only place it can write. Calling that "not mounted" would refuse every
+    # run on the runner, which is what happened on 28/11/2026 when the Storage Unit dropped
+    # off the Mini while the SSD stayed mounted.
+    if unit_mounted or approved_drive(FAST_VOLUME, FAST_VOLUME_UUID):
         return None
-    uuid_file = STORAGE_UNIT / ".migration" / "VOLUME-UUID"
-    try:
-        os.stat(uuid_file)
-    except PermissionError:
-        # Mounted but closed to this account: the Mini's GitHub runner (ghrunner) may not
-        # even look inside the Storage Unit (22/10/2026), let alone create in it. Its own
-        # temp dir is the only place it can write. os.stat, because Path.is_file raises
-        # on EACCES under 3.11 but answers False under 3.14, which would read as absent.
-        return None
-    except OSError:
-        pass
-    if not uuid_file.is_file():
-        raise RuntimeError(f"this is the Mac mini but {STORAGE_UNIT} is not mounted; refusing "
-                           "to put ci-mirror scratch on the internal disk")
-    unit = os.path.realpath(STORAGE_UNIT)
-    tmp = environ.get("TMPDIR")
-    if tmp and os.path.isdir(tmp) and os.path.commonpath([unit, os.path.realpath(tmp)]) == unit:
-        return os.path.normpath(tmp)
-    root = STORAGE_UNIT / "ccw-agent" / "tmp"
-    if not _creatable(root):
-        return None  # closed to this account, as above
-    return str(root)
+    raise RuntimeError(f"this is the Mac mini but neither approved external drive is "
+                       f"mounted ({FAST_VOLUME}, {STORAGE_UNIT}); refusing to put "
+                       "ci-mirror scratch on the internal disk")
 
 
 def under_volumes(path: Path | str) -> bool:

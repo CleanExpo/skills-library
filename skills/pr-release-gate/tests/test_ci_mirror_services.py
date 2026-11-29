@@ -127,16 +127,21 @@ class FastScratchTests(unittest.TestCase):
         self.vol = Path(tempfile.mkdtemp(prefix="fake-ssd-"))
         self.addCleanup(shutil.rmtree, self.vol, True)
 
+    def _macos_reports(self, table):
+        """Stands in for macOS's answer about which volume is mounted at a path."""
+        return mock.patch.object(mirror, "volume_uuid", side_effect=table.get)
+
+    def _ssd_mounted(self):
+        return self._macos_reports({self.vol: mirror.FAST_VOLUME_UUID})
+
     def test_scratch_is_on_the_ssd_when_mounted(self):
-        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
-             mock.patch.object(mirror.os.path, "ismount", return_value=True):
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), self._ssd_mounted():
             got = mirror.fast_scratch_root()
         self.assertEqual(got, str(self.vol / "hot" / "ci-mirror-tmp"))
         self.assertTrue(Path(got).is_dir())
 
     def test_scratch_falls_back_when_the_ssd_is_absent(self):
-        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
-             mock.patch.object(mirror.os.path, "ismount", return_value=False):
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), self._macos_reports({}):
             self.assertIsNone(mirror.fast_scratch_root())
 
     def test_scratch_falls_back_when_the_ssd_is_not_writable(self):
@@ -149,8 +154,7 @@ class FastScratchTests(unittest.TestCase):
                 raise PermissionError(1, "Operation not permitted")
             return real_mkdtemp(*a, **kw)
 
-        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
-             mock.patch.object(mirror.os.path, "ismount", return_value=True), \
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), self._ssd_mounted(), \
              mock.patch.object(mirror.tempfile, "mkdtemp", side_effect=refuse):
             self.assertIsNone(mirror.fast_scratch_root())
 
@@ -172,7 +176,7 @@ class FastScratchTests(unittest.TestCase):
         self.addCleanup(mirror.discard_scratch)
         with mock.patch.object(mirror, "FAST_VOLUME", self.vol), \
              mock.patch.object(mirror, "STORAGE_UNIT", unit), \
-             mock.patch.object(mirror.os.path, "ismount", return_value=True), \
+             self._macos_reports({self.vol: mirror.FAST_VOLUME_UUID, unit: mirror.MINI_VOLUME_UUID}), \
              mock.patch.object(mirror.tempfile, "mkdtemp", side_effect=refuse):
             self.assertIsNone(mirror.scratch_root({}, hostname="Phills-Mac-mini"))
             with mock.patch.object(mirror, "is_mac_mini", return_value=True):
@@ -190,17 +194,22 @@ class FastScratchTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, unit, True)
         self.addCleanup(unit.chmod, 0o700)
         with mock.patch.object(mirror, "STORAGE_UNIT", unit), \
+             self._macos_reports({unit: mirror.MINI_VOLUME_UUID}), \
              mock.patch.object(mirror, "fast_scratch_root", return_value=None):
             self.assertIsNone(mirror.scratch_root({}, hostname="Phills-Mac-mini"))
 
-    def test_the_mini_still_refuses_when_the_unit_is_not_mounted(self):
+    def test_the_mini_still_refuses_when_neither_drive_is_mounted(self):
+        # FAST_VOLUME is patched too: left alone, this would ask the real Mini about its
+        # real SSD. The SSD-mounted cases are in test_ci_mirror_mini_scratch_root.py.
         with mock.patch.object(mirror, "STORAGE_UNIT", self.vol / "absent"), \
-             mock.patch.object(mirror, "fast_scratch_root", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "not mounted"):
+             mock.patch.object(mirror, "FAST_VOLUME", self.vol / "no-ssd"), \
+             mock.patch.object(mirror, "volume_uuid", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "neither approved external drive is mounted"):
                 mirror.scratch_root({}, hostname="Phills-Mac-mini")
 
     def test_the_mini_prefers_the_ssd_to_the_storage_unit(self):
-        with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), self._ssd_mounted(), \
+             mock.patch.object(mirror, "is_mac_mini", return_value=True):
             self.assertEqual(mirror.scratch_root({"TMPDIR": "/Volumes/Storage Unit/ccw-agent/tmp"}),
                              str(self.vol / "hot" / "ci-mirror-tmp"))
 
@@ -210,7 +219,8 @@ class FastScratchTests(unittest.TestCase):
                                       "github.repository": "o/r", "github.actor": "x",
                                       "github.ref": "refs/pull/0/merge"})
         self.addCleanup(mirror.discard_scratch)
-        with mock.patch.object(mirror, "FAST_VOLUME", self.vol),              mock.patch.object(mirror.os.path, "ismount", return_value=True),              mock.patch.object(mirror, "is_mac_mini", return_value=True):
+        with mock.patch.object(mirror, "FAST_VOLUME", self.vol), self._ssd_mounted(), \
+             mock.patch.object(mirror, "is_mac_mini", return_value=True):
             env = mirror.base_env(self.vol, ctx, {})
         self.assertEqual(Path(env["HOME"]).parent, self.vol / "hot" / "ci-mirror-tmp")
 
@@ -232,7 +242,7 @@ def stat(p, *a, **kw):
         open(fifo).close()  # blocks: nothing ever writes to the FIFO
     return real_stat(p, *a, **kw)
 os.stat = stat
-mirror.os.path.ismount = lambda p: stat(p) and True
+mirror.approved_drive = lambda volume, uuid: True  # identity is not what hangs here
 mirror.VOLUME_PROBE_S = 2
 mirror.FAST_VOLUME = Path(fifo)
 mirror.STORAGE_UNIT = Path(fifo)

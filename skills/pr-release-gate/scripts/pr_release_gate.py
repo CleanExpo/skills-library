@@ -1710,15 +1710,92 @@ def push_refspec_sources(tokens: list[str]) -> list[str] | None:
     return sources
 
 
+def push_default(root: Path) -> str:
+    """`push.default` in lower case; "" when it is not set."""
+    setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
+                             text=True, capture_output=True, check=False)
+    return setting.stdout.strip().lower() if setting.returncode == 0 else ""
+
+
+def typed_push_refs(command: str, root: Path) -> list[str] | None:
+    """The full ref a typed `git push` publishes to, or None when the text does not settle it.
+
+    Only one spelling is read: `origin`, then nothing, HEAD or the checked-out branch, with no
+    destination. It publishes to the branch of the same name, unless push.default is
+    `upstream`, which sends it to whatever the branch tracks (it can be main). Every other
+    form is None, and the caller then treats the destination as unknown (UNI-3566)."""
+    segments = shell_segments(command)
+    sources = push_refspec_sources(segments[0]) if len(segments) == 1 else None
+    if sources is None:
+        return None
+    operands = push_operands(segments[0])
+    branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    if (push_default(root) not in ("", "simple", "current")
+            or any(operand not in ("HEAD", branch) for operand in operands[1:])):
+        return None
+    return [f"refs/heads/{branch}"] if pushes_to_origin(root, operands[:1]) else None
+
+
+def pushes_to_origin(root: Path, remote: list[str]) -> bool:
+    """`remote` is the one word `origin`, and origin has one URL and no push URL of its own:
+    GitHub then tests what this push publishes. Any other remote is one it does not test."""
+    def values(key: str) -> list[str]:
+        return subprocess.run(["git", "config", "--get-all", f"remote.origin.{key}"], cwd=root,
+                              text=True, capture_output=True, check=False).stdout.split()
+    return remote == ["origin"] and len(values("url")) == 1 and not values("pushurl")
+
+
+def push_operands(tokens: list[str]) -> list[str]:
+    """The words of a push that are not flags: the remote, then the refspecs. Only for a form
+    push_refspec_sources reads (it refuses every flag that could take the next word)."""
+    rest = tokens[1:]
+    if rest[:1] == ["-C"]:
+        rest = rest[2:]
+    return [token for token in rest[1:] if not token.startswith("-")]
+
+
+# --- which pushes GitHub proves, so the Mac does not prove them again (UNI-3566) ---------------
+# `issue` runs every recorded command on the clean HEAD it signs. The push hook, git's pre-push
+# and `gh pr create` then each ran all of them again on the same commit: 4959ccef had a review
+# in 5 minutes on 29/11/2026 and reached GitHub about two hours later. For a work branch that
+# repeat proves nothing more, because GitHub runs the declared full suite on the same commit and
+# no PR opens, and no receipt status is published, before it succeeds. For any other push it can
+# be the only execution between a signed claim and a deploy, so it stays.
+# Allow-list, not a list of protected names: a branch it does not recognise is re-run, which
+# costs time, never a check.
+WORK_BRANCH = re.compile(
+    r"refs/heads/(?:(?:[A-Za-z0-9._-]+/)?(?:uni|ra|gp|syn)-[0-9]+(?:-[A-Za-z0-9._-]+)?"
+    r"|(?:fix|feat|docs|chore|test|claude|codex|phillmcgurk)/[A-Za-z0-9._/-]+)")
+
+
+def is_work_branch(ref: str) -> bool:
+    return (WORK_BRANCH.fullmatch(ref) is not None
+            and ref.rsplit("/", 1)[-1] not in DELETION_PROTECTED_REFS)
+
+
+def rerun_needed(root: Path, base: str, head: str, receipt: dict,
+                 published: list[str] | None) -> bool:
+    """Must the recorded commands run again before this release action? Yes, unless ALL hold:
+      - the receipt was issued on this exact commit, not carried to it (`issue` never ran the
+        commands on a carried receipt's commit);
+      - every ref published is a work branch (`published` is None when that is not known; []
+        is a PR action, which publishes no commit);
+      - the repository declares the GitHub check that runs the full suite, and the commit on
+        main this branch started from declares the same: a branch cannot declare its own proof."""
+    if "carried" in receipt or published is None:
+        return True
+    if not all(is_work_branch(ref) for ref in published):
+        return True
+    declared = _affected_module().declared_full_suite_checks
+    return not declared(root, head) or declared(root, head) != declared(root, base)
+
+
 def push_remote_operand(tokens: list[str]) -> str | None:
     """The remote a typed `git push` names, or None when it names none or the form is not
     one push_refspec_sources reads. Same grammar, so the two never disagree on a command."""
     if push_refspec_sources(tokens) is None:
         return None
-    rest = tokens[1:]
-    if rest[:1] == ["-C"]:
-        rest = rest[2:]
-    operands = [token for token in rest[1:] if not token.startswith("-")]
+    operands = push_operands(tokens)
     return operands[0] if operands else None
 
 
@@ -1828,9 +1905,7 @@ def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
             raise ValueError(f"git config `{name}` makes this push publish refs the command "
                              "does not name, so nothing binds them to the reviewed head")
     if not sources:
-        setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
-                                 text=True, capture_output=True, check=False)
-        default = setting.stdout.strip().lower() if setting.returncode == 0 else ""
+        default = push_default(root)
         if default not in PUSH_DEFAULT_CURRENT_ONLY:
             raise ValueError(
                 f"`push.default={default}` publishes refs this command does not name")
@@ -2012,6 +2087,16 @@ def pre_push_branches(path: str | Path) -> list[str]:
         if remote_ref.startswith("refs/heads/") and set(local_sha) != {"0"}:
             names.append(remote_ref[len("refs/heads/"):])
     return names
+
+
+def pre_push_refs(path: str | Path, remote: str) -> list[str] | None:
+    """Every ref the push publishes, in full and tags included (deletions skipped); None when
+    it goes anywhere but origin. Read after pre_push_branches, which refuses a line that is
+    not four fields."""
+    if not pushes_to_origin(Path.cwd(), [remote]):
+        return None
+    fields = [line.split() for line in Path(path).read_text().splitlines() if line.strip()]
+    return [parts[2] for parts in fields if set(parts[1]) != {"0"}]
 
 
 def pre_push_commits(path: str | Path) -> list[str]:
@@ -2433,14 +2518,25 @@ def pipefail_argv(command: str) -> list[str] | None:
     return [bash, "-o", "pipefail", "-c", command]
 
 
+def check_recorded_tests(tests: object) -> None:
+    """The receipt's recorded results, read on EVERY verify, whether or not anything is run
+    again (UNI-3566). A verify that runs nothing rests on these records alone, so they are an
+    allow-list: at least one, each a real command with the integer exit code 0."""
+    if not isinstance(tests, list) or not tests or not all(
+            isinstance(test, dict)
+            and isinstance(test.get("command"), str) and test["command"].strip()
+            and type(test.get("exit_code")) is int and test["exit_code"] == 0
+            for test in tests):
+        raise ValueError("receipt contains missing or failed tests")
+
+
 def run_tests(root: Path, tests: list[dict], heavy_lock: dict | None = None) -> None:
     """Run each recorded command. `heavy_lock` ({path, timeout}, from a receipt issued under
     --heavy-lock) makes the pre-push re-run hold the same per-repo lock (UNI-3541): before,
     the re-run of the full suite raced every other holder and timed out."""
+    check_recorded_tests(tests)
     for test in tests:
-        command = str(test.get("command", "")).strip()
-        if not command or test.get("exit_code") != 0:
-            raise ValueError("receipt contains missing or failed tests")
+        command = test["command"].strip()
         print(f"PR release gate: running {command}", flush=True)
         argv = pipefail_argv(command)
         if heavy_lock:
@@ -3759,7 +3855,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
                    destinations: list[str] | tuple[str, ...] = (),
                    push_command: str | None = None,
                    pushed_commits: list[str] | tuple[str, ...] = (),
-                   pre_push_remote: str | None = None) -> int:
+                   pre_push_remote: str | None = None,
+                   published: list[str] | None = None) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -3801,6 +3898,7 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     # After the exemption above, so a declared repository's pushes are still not read.
     if push_command is not None:
         assert_push_publishes_head(push_command, root, head)
+        published = typed_push_refs(push_command, root)
     for sha in pushed_commits:
         _require_commit_is_head(root, sha[:12], sha, head)
     # A receipt carried across GitHub's update-branch merge (resign-after-update) holds the
@@ -3821,7 +3919,8 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
-    if rerun_tests:
+    check_recorded_tests(receipt.get("tests"))
+    if rerun_tests and rerun_needed(root, base, head, receipt, published):
         ensure_node(root)
         run_tests(root, receipt.get("tests", []), receipt.get("heavy_lock"))
         if not clean(root) or run_git("rev-parse", "HEAD", cwd=root) != head:
@@ -4147,7 +4246,8 @@ def _hook() -> int:
             )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
-        status = verify_receipt(**({"push_command": command} if is_push else {}))
+        # A PR action publishes no commit: GitHub's checks on the head are read below.
+        status = verify_receipt(**({"push_command": command} if is_push else {"published": []}))
         if status == 0 and any(a in ("create", "ready") for a in gh_actions):
             status = publish_if_required(target)
         if status == 0 and "create" in gh_actions:
@@ -4936,6 +5036,9 @@ def main() -> int:
                               pushed_commits=pre_push_commits(args.pre_push_refs)
                               if args.pre_push_refs else (),
                               pre_push_remote=args.pre_push_remote
+                              if args.pre_push_refs else None,
+                              published=pre_push_refs(args.pre_push_refs,
+                                                      args.pre_push_remote or "")
                               if args.pre_push_refs else None)
     if args.action == "provision":
         provision(provision_root(args.repo_path))

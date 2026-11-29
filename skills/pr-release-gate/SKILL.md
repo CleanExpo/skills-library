@@ -176,6 +176,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    unchanged: a stored report that is edited after issue no longer matches the sha256 in
    the signed receipt and is still refused.
 
+   Pushing a work branch does not run the recorded commands again when GitHub runs the full
+   suite on the same commit; any other push does ([rule](references/affected-tests.md), UNI-3566).
+
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
 
    **First push to a new private backup repository (UNI-3613).** An empty repository has no

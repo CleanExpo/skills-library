@@ -101,6 +101,7 @@ import re
 import shlex
 import sys
 import threading
+import time
 from pathlib import Path
 
 # --------------------------------------------------------------------------- #
@@ -1132,186 +1133,179 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
 # line 1: `ls` then `cat <store>` was allowed, so was `echo hi` then `env`, and
 # `export PATH=...` then `mkdir -p d` was refused as `export -p`.
 #
-# _command_lines cuts a command into pieces TWICE, and _readings judges both:
-#   every  cut at every line break outside quotes, heredoc body lines included (a body
-#          is judged like any other command text, see the note above _bash_reason).
-#          A quote that never closes cuts every line from where its piece began.
-#   sure   cut only where bash certainly ends a command: every line break before the
-#          first thing this reader does not claim to follow -- `(`, `)`, a backtick, a
-#          brace other than `${NAME}`, `<<`, `[[`, `$'`, `$"`, a line ending in `<` or
-#          `>`, or a quote that never closes. From that line on the text stays in ONE
-#          piece, which is how the gate always read it.
-# Either reading can refuse. So a refusal the old one-piece reading made is lifted only
-# where the line breaks that divide it are certain; everything else only adds refusals.
-_HEREDOC_OPEN = re.compile(
-    r"<<(-?)[ \t]*((?:[A-Za-z_]|\\.|'[^'\n]*'|\"[^\"\n]*\")"
-    r"(?:\\.|'[^'\n]*'|\"[^\"\n]*\"|[^\s;&|()<>'\"\\])*)")
+# _LineReader is NOT a bash parser. It follows only what it can follow exactly: '...',
+# "...", backslash escapes, comments, ${NAME}, and the one heredoc form that carries a
+# commit message, "$(cat <<'WORD' ... WORD )". At anything else it stops. It returns two
+# lists of pieces, and _readings judges both, so either one can refuse:
+#   every  one piece per command it followed. After it stops, EVERY remaining line on its
+#          own, quoted or not: as typed, with continuation lines joined, and again with
+#          quotes and backslashes removed and brackets set apart, so no quote pairing
+#          can hide a command.
+#   sure   the same followed commands. After it stops, all the rest in ONE piece, which
+#          is how the gate always read it, so a cut bash might not make lifts nothing.
 _PLAIN_EXPANSION = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
-_BEFORE_COMMENT = frozenset(" \t\n;&|()<>")
+_MESSAGE_HEREDOC = re.compile(r'"\$\(cat <<\'([A-Za-z_]+)\'\n')
+_MESSAGE_END = re.compile(r'[ \t\n]*\)"')
+_CASE = re.compile(r"case(?![^\s;&|<>])")   # its `x)` arms are not commands
+_WORD_BREAK = frozenset(" \t\n;&|<>")
+# Quotes and backslashes dropped; brackets set apart, because shlex reads `);` as one word.
+_BARE = str.maketrans({"'": None, '"': None, "\\": None, "(": " ( ", ")": " ) "})
+_JOINED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+
+
+def _unquoted(line: str) -> str:
+    """The line as _BARE leaves it. A final backslash stays: it continues the line, and
+    without it `env -i \\` would read as `env` with no command."""
+    return line.translate(_BARE) + ("\\" if line.endswith("\\") else "")
 
 
 class _LineReader:
-    """One pass over a command, following only quotes, comments and heredocs."""
+    """One pass over a command. Each step returns the next position, or None to stop."""
 
     def __init__(self, command: str):
         self.text = command
         self.every: list[str] = []
         self.sure: list[str] = []
         self.buf: list[str] = []
-        self.stack: list[str] = []   # open `'`, `"`, `$'`, and `(` inside a quoted `$(`
-        self.heredocs: list[tuple[str, bool]] = []   # (delimiter, leading tabs stripped)
-        self.unsure = False
-        self.piece_start = 0         # where the current `every` piece began
-        self.sure_start = 0          # where the text not yet certainly cut begins
-
-    def add(self, piece: str) -> None:
-        self.every.append(piece)
-        if not self.unsure:
-            self.sure.append(piece)
+        self.quote = ""              # the open quote, if any
+        self.notes: list[str] = []   # comment-only lines not yet judged
+        self.last = ""               # the command above them
+        self.start = 0               # where the current command began
 
     def read(self) -> tuple[list[str], list[str]]:
-        i = 0
-        while i < len(self.text):
+        i: int | None = 0
+        while i is not None and i < len(self.text):
             i = self.step(i)
-        rest = "".join(self.buf)
-        if self.stack:   # bash cannot be followed past an open quote: cut every line
-            self.every.extend(self.text[self.piece_start:].split("\n"))
-            self.unsure = True
-        elif rest:
-            self.every.append(rest)
-        if self.unsure:
-            self.sure.append(self.text[self.sure_start:])
-        elif rest:
-            self.sure.append(rest)
+        if i is None or self.quote:
+            self.give_up()
+        else:
+            self.cut()
+            self.end_notes()
         return [p for p in self.every if p.strip()], [p for p in self.sure if p.strip()]
 
-    def take(self, chunk: str, i: int) -> int:
-        self.buf.append(chunk)
-        return i + len(chunk)
+    def give_up(self) -> None:
+        self.end_notes()
+        rest = self.text[self.start:]
+        lines = rest.split("\n")
+        joined = _JOINED.sub(r"\1", rest)
+        if joined != rest:
+            lines += joined.split("\n")
+        bare = [(line, _unquoted(line)) for line in lines]
+        self.every += lines + [b for line, b in bare if b != line]
+        self.sure.append(rest)
 
-    def step(self, i: int) -> int:
-        text, ch = self.text, self.text[i]
-        top = self.stack[-1] if self.stack else ""
-        if top == "'":
+    def take(self, i: int, end: int) -> int:
+        self.buf.append(self.text[i:end])
+        return end
+
+    def step(self, i: int) -> int | None:
+        ch = self.text[i]
+        if self.quote == "'":
             if ch == "'":
-                self.stack.pop()
-            return self.take(ch, i)
-        if ch == "\\" and i + 1 < len(text):
-            if text[i + 1] == "\n":
-                return i + 2   # backslash-newline joins the two lines, as in bash
-            return self.take(text[i:i + 2], i)
-        if top == "$'":
-            if ch == "'":
-                self.stack.pop()
-            return self.take(ch, i)
-        plain = _PLAIN_EXPANSION.match(text, i)
-        if plain:
-            return self.take(plain.group(0), i)
-        if top == '"':
-            return self.in_double_quotes(i)
+                self.quote = ""
+            return self.take(i, i + 1)
+        if ch == "\\":
+            return self.escape(i)
+        if ch == "$":
+            return self.dollar(i)
+        if ch == "`":
+            return None
+        if self.quote:
+            if ch == self.quote:
+                self.quote = ""
+            return self.take(i, i + 1)
         return self.in_code(i)
 
-    def in_double_quotes(self, i: int) -> int:
-        text, ch = self.text, self.text[i]
-        if ch == '"':
-            self.stack.pop()
-        elif text.startswith("$(", i):
-            self.unsure = True
-            self.stack.append("(")
-            return self.take("$(", i)
-        elif ch == "`" or text.startswith("${", i):
-            self.unsure = True
-        return self.take(ch, i)
+    def escape(self, i: int) -> int | None:
+        if self.text[i + 1:i + 2] != "\n":
+            return self.take(i, i + 2)
+        if i and self.text[i - 1] not in " \t":
+            return None   # joined to a word, it can form `case`, `<<` or `$(`
+        return i + 2
 
-    def in_code(self, i: int) -> int:
-        """Top level, or inside a `$( )` that sits within quotes."""
-        text, ch = self.text, self.text[i]
+    def dollar(self, i: int) -> int | None:
+        plain = _PLAIN_EXPANSION.match(self.text, i)
+        if plain:
+            return self.take(i, plain.end())
+        follower = self.text[i + 1:i + 2]
+        if follower in ("(", "[", "{") or (not self.quote and follower in ("'", '"')):
+            return None
+        return self.take(i, i + 1)
+
+    def in_code(self, i: int) -> int | None:
+        ch = self.text[i]
         if ch == "\n":
             return self.line_break(i)
-        if ch == "#" and self.starts_comment():
+        if ch == "#" and self.starts_word():
             return self.comment(i)
-        if text.startswith("$'", i) or text.startswith('$"', i):
-            self.unsure = True
-            self.stack.append("$'" if text[i + 1] == "'" else '"')
-            return self.take(text[i:i + 2], i)
-        if text.startswith("<<", i):
-            return self.redirect(i)
+        if ch in "(){}" or self.text.startswith(("<<", "[["), i):
+            return None
+        if _CASE.match(self.text, i) and self.starts_word():
+            return None
+        if ch == '"':
+            opened = _MESSAGE_HEREDOC.match(self.text, i)
+            if opened:
+                return self.message(i, opened)
         if ch in "'\"":
-            self.stack.append(ch)
-        elif ch in "(){}`" or text.startswith("[[", i):
-            self.unsure = True
-            if ch == "(" and self.stack:
-                self.stack.append("(")
-            elif ch == ")" and self.stack and self.stack[-1] == "(":
-                self.stack.pop()
-        return self.take(ch, i)
+            self.quote = ch
+        return self.take(i, i + 1)
 
-    def starts_comment(self) -> bool:
+    def starts_word(self) -> bool:
         before = self.buf[-1] if self.buf else ""
         if before.startswith("\\"):
             return False   # an escaped character is part of a word
-        return not before or before[-1] in _BEFORE_COMMENT
+        return not before or before[-1] in _WORD_BREAK
+
+    def message(self, i: int, opened: re.Match[str]) -> int | None:
+        """A commit message passed as a heredoc is text, up to its own closing bracket."""
+        word, at = opened.group(1), opened.end()
+        while at < len(self.text):
+            end = self.text.find("\n", at)
+            end = len(self.text) if end < 0 else end
+            if self.text.startswith(word, at):
+                closed = _MESSAGE_END.match(self.text, end)
+                if self.text[at:end] != word or not closed:
+                    return None   # bash may end it somewhere else
+                return self.take(i, closed.end())
+            at = end + 1
+        return None
 
     def comment(self, i: int) -> int:
         end = self.text.find("\n", i)
         end = len(self.text) if end < 0 else end
+        # Never dropped: the gate has always read a comment's words with its command.
         note = self.text[i:end]
-        # bash runs the line without its comment, so that is judged too. The comment is
-        # never dropped: an apostrophe in it stops shlex reading the code before it, so
-        # such a comment is judged as a piece of its own; any other stays on its line.
-        if not self.stack:
-            if any(c in note for c in "'\"\\"):
-                self.add("".join(self.buf))
-                self.buf = []
-            else:
-                self.every.append("".join(self.buf))
-        self.buf.append(note)
+        code = "".join(self.buf)
+        if code.strip():
+            self.every.append(code)   # bash runs the line without it, so judge that too
+            self.buf.append(note)
+        else:
+            self.notes.append(note)
         return end
 
-    def redirect(self, i: int) -> int:
-        self.unsure = True
-        if self.text.startswith("<<<", i):
-            return self.take("<<<", i)
-        opened = _HEREDOC_OPEN.match(self.text, i)
-        if not opened:
-            return self.take("<<", i)
-        delimiter = re.sub(r"[\\'\"]", "", opened.group(2))
-        self.heredocs.append((delimiter, opened.group(1) == "-"))
-        return self.take(opened.group(0), i)
+    def line_break(self, i: int) -> int | None:
+        if "".join(self.buf).rstrip().endswith(("<", ">")):
+            return None
+        self.cut()
+        self.start = i + 1
+        return i + 1
 
-    def line_break(self, i: int) -> int:
-        # Looked at only while the cut is still certain, so never inside quotes: scanning
-        # back at every quoted line break took time that grew with the square of them.
-        if not self.unsure:
-            tail = next((p.rstrip() for p in reversed(self.buf) if p.strip()), "")
-            self.unsure = tail.endswith(("<", ">"))
-        if self.stack:
-            self.buf.append("\n")
-        else:
-            self.add("".join(self.buf))
-            self.buf = []
-            self.piece_start = i + 1
-            if not self.unsure:
-                self.sure_start = i + 1
-        return self.heredoc_bodies(i + 1)
+    def cut(self) -> None:
+        piece = "".join(self.buf)
+        self.buf = []
+        if piece.strip():
+            self.end_notes()
+            self.every.append(piece)
+            self.sure.append(piece)
+            self.last = piece
 
-    def heredoc_bodies(self, i: int) -> int:
-        """Consume the bodies opened on the line just ended; their quotes are text."""
-        while self.heredocs:
-            delimiter, strip_tabs = self.heredocs.pop(0)
-            while i < len(self.text):
-                end = self.text.find("\n", i)
-                end = len(self.text) if end < 0 else end
-                line = self.text[i:end]
-                if self.stack:
-                    self.buf.append(self.text[i:end + 1])
-                else:
-                    self.every.append(line)
-                    self.piece_start = end + 1
-                i = end + 1
-                if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                    break
-        return i
+    def end_notes(self) -> None:
+        """Comment-only lines are read with the command above them, as they always were."""
+        if self.notes:
+            joined = " ".join([self.last, *self.notes])
+            self.every.append(joined)
+            self.sure.append(joined)
+            self.notes = []
 
 
 def _command_lines(command: str) -> tuple[list[str], list[str]]:
@@ -1323,11 +1317,15 @@ def _readings(command: str) -> tuple[list[list[list[str]]], list[list[str]]]:
     """The segment lists to judge, and every word list folder discovery may use."""
     every, sure = _command_lines(command)
     readings: list[list[list[str]]] = []
+    whole = _segments(command)
     # The one-piece words stay in discovery, so it never finds fewer folders than before.
-    found = _segments(command) or [_loose_words(command)]
+    found = list(whole or [_loose_words(command)])
     for pieces in ([every] if every == sure else [every, sure]):
         segments: list[list[str]] = []
         for piece in pieces:
+            if piece == command:   # already read, once is enough for a large command
+                segments.extend(whole or [piece.split()])
+                continue
             read = _segments(piece)
             segments.extend(read or [piece.split()])
             found.extend(read or [_loose_words(piece)])
@@ -2077,30 +2075,54 @@ def block(reason: str, tool: str) -> int:
 
 
 # A hook that runs out of time does not refuse, so this gate keeps its own, shorter
-# limit and refuses when a check is still running at it (UNI-3649: two changes made long
-# commands that slow). One single long call inside Python's own C code, such as one
-# regular-expression search, is not interrupted.
+# limit (UNI-3649: review found slow checks twice). One rule, granted in one place,
+# main(): a call is permitted only when its check FINISHED inside the limit. The timer
+# ends a check that is still running; the clock in main() refuses one that finished
+# late, whether or not the timer has had its turn. A single call inside Python's own C
+# code that never returns, such as one regular-expression search, is not interrupted.
 CHECK_SECONDS = 20.0
+REPORT_SECONDS = 1.0  # the longest a late refusal may take to be written and recorded
+
+
+def _end_now() -> None:
+    try:
+        os.write(2, b"Cloud secrets gate BLOCKED: over its time limit\n")
+    finally:
+        os._exit(2)   # from a timer thread, only this ends the process
+
+
+def _after(seconds: float, action) -> threading.Timer:
+    timer = threading.Timer(seconds, action)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def _refuse_late() -> int:
+    _after(REPORT_SECONDS, _end_now)  # a record that stalls cannot hold the refusal back
+    return block(f"checking this call took more than {CHECK_SECONDS:g} seconds, so it "
+                 "was not fully checked. Split a long command into smaller ones, and "
+                 "write long file contents with the Write tool", "time limit")
 
 
 def _out_of_time() -> None:
     try:
-        block(f"checking this call took more than {CHECK_SECONDS:g} seconds, so it was "
-              "not fully checked. Split a long command into smaller ones, and write long "
-              "file contents with the Write tool", "time limit")
+        _refuse_late()
         sys.stderr.flush()
     finally:
-        os._exit(2)   # from the timer thread, only this ends the process
+        os._exit(2)
 
 
 def main() -> int:
-    limit = threading.Timer(CHECK_SECONDS, _out_of_time)
-    limit.daemon = True
-    limit.start()
+    deadline = time.monotonic() + CHECK_SECONDS
+    limit = _after(CHECK_SECONDS, _out_of_time)
     try:
-        return _decide()
+        code = _decide()
     finally:
         limit.cancel()
+    if code == 0 and time.monotonic() >= deadline:
+        return _refuse_late()
+    return code
 
 
 def _decide() -> int:

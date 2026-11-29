@@ -53,6 +53,56 @@ CASES = [
     (BLOCK, "after a here-string", "cat <<<'x'\nenv"),
     (BLOCK, "a heredoc that never closes", "cat <<EOF\nenv"),
     (BLOCK, "a heredoc opener with no word", "cat <<\nenv"),
+    # an end word may be any word, so quote marks in such a body hide nothing
+    (BLOCK, "between heredocs ended by a number", "cat <<1\n'\n1\nenv\ncat <<1\n'\n1"),
+    (BLOCK, "between heredocs ended by a symbol", "cat <<@\n'\n@\nenv\ncat <<@\n'\n@"),
+    (BLOCK, "between heredocs ended by a variable name",
+     "cat <<$X\n'\n$X\nenv\ncat <<$X\n'\n$X"),
+    # where bash pairs quotes in a way the reader does not follow, every line is judged
+    (BLOCK, "after a quote in a pattern inside quotes",
+     "echo \"${x#'\"'}\"\nenv\necho \"${x#'\"'}\""),
+    (BLOCK, "after a quote past a nested expansion inside quotes",
+     "echo \"${x:-${y:-1}'\"'}\"\nenv\necho \"${x:-${y:-1}'\"'}\""),
+    (BLOCK, "after a quote in backticks inside quotes",
+     "echo \"`echo '\"'`\"\nenv\necho \"`echo '\"'`\""),
+    (BLOCK, "after case inside a quoted substitution",
+     "echo \"$(case x in x) echo '\"';; esac)\"\nenv\n"
+     "echo \"$(case x in x) echo '\"';; esac)\""),
+    (BLOCK, "after a heredoc body line that joins the next",
+     "cat <<E\nx " + BS + "\nE\n'\nE\nenv\ncat <<E\nx " + BS + "\nE\n'\nE"),
+    # a cut must never turn a word that is not a command into the command of its line
+    (BLOCK, "a case arm that looks like a listing", "case ls in\nls) cat " + STORE + " ;;\nesac"),
+    (BLOCK, "a case arm after an assignment",
+     'mode=git\ncase "$mode" in\n  git) cat ' + STORE + " ;;\nesac"),
+    (BLOCK, "a case arm before a vendor token", "case echo in\necho) " + TOKEN_CMD + " ;;\nesac"),
+    # nothing hides a later line, whatever surrounds it
+    (BLOCK, "after a hash that follows a substitution", "echo $(true)#'\n'\nenv\n# '"),
+    (BLOCK, "after a hash inside an expansion", "echo ${x/ #/y} 'a\n'\nenv\n# '"),
+    (BLOCK, "after a shift taken for a heredoc", ": $((1<<2))\necho 'a\n'; env\n# it's"),
+    (BLOCK, "after an end word in ANSI-C quotes", ": <<$'Q'\nQ\necho 'a\n'; env\n# it's"),
+    (BLOCK, "after a heredoc closed by its bracket",
+     "x=\"$(cat <<Q\nhi\nQ)\"\necho 'a\n'; env\n# it's"),
+    (BLOCK, "after a continuation inside a quote opener",
+     "echo $" + BS + "\n'" + BS + "''\necho 'a\n'; env\necho ''"),
+    (BLOCK, "after a continuation inside a heredoc opener", "cat <" + BS + "\n<E\n'\nE\nenv\n: '"),
+    (BLOCK, "a message heredoc that bash ends early",
+     "git commit -m \"$(cat <<'EOF'\nEOF)\"; env; echo \"\nEOF\n)\""),
+    (BLOCK, "a message heredoc whose early end is followed by its bracket",
+     "git commit -m \"$(cat <<'EOF'\nsay \"\nEOF)\"; env; echo '\"'\n)\""),
+    (PERMIT, "a comment with an apostrophe and a semicolon",
+     "ls\nls # don't; env\nmkdir -p d"),
+    # shlex reads `);` as one word, so a later line must not rely on it to find the break
+    (BLOCK, "after a substitution closed against a semicolon", "ls\ny=$(pwd); env"),
+    (BLOCK, "after a subshell closed against a semicolon", "ls\n(true);env"),
+    (PERMIT, "a comment naming the store after a listing",
+     "ls\n# next reads " + STORE + " at boot\nnpm run build"),
+    (PERMIT, "a comment naming a vendor command",
+     "echo start\n# check " + "vercel " + "env pull later\nnpm test"),
+    (PERMIT, "comments with apostrophes", "ls\n# don't\n# can't\nmkdir -p d"),
+    (BLOCK, "env above a comment", "env\n# the rest"),
+    (PERMIT, "a continued env wrapper after a substitution",
+     "x=$(date)\nenv -i " + BS + "\n  PATH=/bin " + BS + "\n  ls"),
+    (BLOCK, "a continued line that names no command", "x=$(date)\nenv -i " + BS + "\n  PATH=/bin"),
     (BLOCK, "after a pipe that continues", "echo a |\nhead\nenv"),
     (BLOCK, "after a subshell", "(\ntrue\n)\nenv"),
     (BLOCK, "after a substitution", "x=$(date)\nenv"),
@@ -190,6 +240,8 @@ SHAPES = {
         lambda n: "cat <<'EOF'\nx\nEOF\n" + "python3 -\n" * n,
     "env-file lines": lambda n: "node --env-file=x.env app.js\n" * n,
     "commented lines": lambda n: "echo a # b\n" * n,
+    "comment-only lines": lambda n: "ls\n" + "# b\n" * n,
+    "lines after a construct": lambda n: "x=$(date)\n" + "echo hello\n" * n,
     "a long quoted substitution": lambda n: 'echo "$(\n' + "true\n" * n + ')"',
     "lines with backslashes": lambda n: "ls a" + chr(92) + "b\n" * n,
 }
@@ -223,6 +275,29 @@ for tool, tool_input in (("Bash", {"command": "ls"}), ("Read", {"file_path": "/t
     took = time.time() - started
     extra.append((done.returncode == BLOCK and took < 6 and "took more than" in done.stderr,
                   f"a slow {tool} check: exit {done.returncode} after {took:.1f}s"))
+
+# A permit is granted only by a check that finished inside the limit, whatever the timer
+# has managed to do by then, and recording a late refusal cannot delay it. The last two
+# stall the record, so only the exit code and the time taken can show the refusal.
+LATE = '''
+gate.CHECK_SECONDS = 0.1
+gate._decide = lambda: time.sleep(0.4) or 0
+'''
+STALL = "gate.audit = lambda record: time.sleep(30)\n"
+NO_TIMER_TURN = "gate._out_of_time = lambda: None\n"
+for name, body in (
+        ("finished late while the timer was still writing",
+         LATE + "gate.audit = lambda record: time.sleep(0.8)\n"),
+        ("finished late before the timer had its turn", LATE + NO_TIMER_TURN),
+        ("still running, and recording the refusal stalls",
+         LATE + STALL + "gate._decide = lambda: time.sleep(30) or 0\n"),
+        ("finished late, and recording the refusal stalls",
+         LATE + STALL + NO_TIMER_TURN)):
+    started = time.time()
+    done = drive(body + "sys.exit(gate.main())", {})
+    took = time.time() - started
+    extra.append((done.returncode == BLOCK and took < 6 and "BLOCKED" in done.stderr,
+                  f"{name}: exit {done.returncode} after {took:.1f}s"))
 
 # ...and a check that finished in time leaves no limit running behind it.
 QUICK = r'''

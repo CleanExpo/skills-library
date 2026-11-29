@@ -293,6 +293,17 @@ def open_blockers(d):
     return live
 
 
+def binding_blockers(d, cwd):
+    """The one rule for which blockers bind a session: repeated (>= MAX_REPEAT), not parked, and
+    either from this repo or failed within STOP_STALE_DAYS. Stop and session start share it."""
+    cwd = (cwd or "").replace("\\", "/").lower()
+    now = _now()
+    return [r for r in open_blockers(d) if r.get("fails", 0) >= MAX_REPEAT
+            and r.get("reassess_on", 0) <= now       # an assigned, parked blocker waits for its date
+            and ((r.get("repo") or "").lower() in cwd
+                 or (now - r.get("last_ts", now)) <= STOP_STALE_DAYS * 86400)]
+
+
 def write_card(rec):
     try:
         os.makedirs(CARDS, exist_ok=True)
@@ -317,7 +328,7 @@ def write_card(rec):
 # ---------------------------------------------------------------- modes
 
 def mode_session_start(d, data):
-    live = open_blockers(d)
+    live = binding_blockers(d, data.get("cwd"))
     if not live:
         return
     lines = ["Open blockers carried over from previous sessions (unite-loop-breaker ledger):"]
@@ -449,13 +460,7 @@ def mode_stop(d, data):
     sess = d["sessions"].setdefault(session, {})
     if sess.get("stopped_once"):
         return
-    cwd = (data.get("cwd") or "").replace("\\", "/").lower()
-    # A foreign blocker whose last failure is over STOP_STALE_DAYS old no longer blocks Stop;
-    # it stays in the ledger and in session-start. Same-repo blockers always block.
-    live = [r for r in open_blockers(d) if r.get("fails", 0) >= MAX_REPEAT
-            and r.get("reassess_on", 0) <= _now()       # an assigned, parked blocker waits for its date
-            and ((r.get("repo") or "").lower() in cwd
-                 or (_now() - r.get("last_ts", _now())) <= STOP_STALE_DAYS * 86400)]
+    live = binding_blockers(d, data.get("cwd"))
     if not live:
         return
     last_h = d["hypotheses"][-1].get("seq", 0) if d["hypotheses"] else 0

@@ -31,6 +31,7 @@ run  hooks/unite-loop-breaker/test_install.py
 run  hooks/unite-loop-breaker/test_dod_gate.py
 run  hooks/unite-loop-breaker/test_structured_result.py
 run  hooks/unite-loop-breaker/test_failure_labels.py
+run  hooks/unite-loop-breaker/test_binding_blockers.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py

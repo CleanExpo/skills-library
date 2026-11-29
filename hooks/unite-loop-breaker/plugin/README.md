@@ -10,7 +10,7 @@ the next attempt.
 
 | Moment | Behaviour |
 |---|---|
-| Session start | Injects the open-blocker ledger: what's stuck, how many times it failed, how many days old, which theories are already dead |
+| Session start | Injects the blockers that bind this session (the rule Stop uses): what's stuck, how many times it failed, how many days old, which theories are already dead |
 | Before any `git` / `gh` command | Denies shell-substitution shapes the estate release gate already rejects (so the agent stops guessing) |
 | Before a **3rd identical failed attempt** | Hard deny, with the failure history and a three-step way out |
 | After each `git`/`gh`/build/test call | Fingerprints the outcome into a persistent ledger; success auto-clears the blocker |

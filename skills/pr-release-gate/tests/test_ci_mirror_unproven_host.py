@@ -207,19 +207,16 @@ class GateRefusesUnprovenHostTests(unittest.TestCase):
 
     def test_an_unproven_host_report_that_exits_zero_is_still_refused(self):
         # A mirror that disagreed with itself (verdict UNPROVEN-HOST, exit 0) must not pass.
+        head = "0" * 40
         fake = Path(self._tmp.name) / "fake_mirror.py"
         fake.write_text(
             "import json, sys\n"
             "out = sys.argv[sys.argv.index('--json') + 1]\n"
-            "json.dump({'head_sha': open(out + '.head').read(), 'verdict': 'UNPROVEN-HOST',\n"
+            f"json.dump({{'head_sha': {head!r}, 'verdict': 'UNPROVEN-HOST',\n"
             "           'results': [], 'host_unavailable': 1}, open(out, 'w'))\n")
         old = gate.CI_MIRROR
         gate.CI_MIRROR = fake
         try:
-            head = "0" * 40
-            report = gate.STATE_DIR / "ci-mirror" / f"{head}.json"
-            report.parent.mkdir(parents=True)
-            Path(str(report) + ".head").write_text(head)
             with self.assertRaises(ValueError) as caught, \
                     contextlib.redirect_stdout(io.StringIO()):
                 gate.run_ci_mirror(Path(self._tmp.name), head)

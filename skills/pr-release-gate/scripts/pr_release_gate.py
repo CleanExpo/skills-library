@@ -1736,13 +1736,35 @@ def typed_push_refs(command: str, root: Path) -> list[str] | None:
     return [f"refs/heads/{branch}"] if pushes_to_origin(root, operands[:1]) else None
 
 
+# The settings a remote may carry without changing where, or how, a push to it is delivered
+# (its addresses are checked by value). Any other one, such as `vcs` or `receivepack`, is unknown.
+ORIGIN_SETTINGS = {"url", "pushurl", "fetch", "prune", "tagopt", "gh-resolved"}
+
+
 def pushes_to_origin(root: Path, remote: list[str]) -> bool:
-    """`remote` is the one word `origin`, and origin has one URL and no push URL of its own:
-    GitHub then tests what this push publishes. Any other remote is one it does not test."""
-    def values(key: str) -> list[str]:
-        return subprocess.run(["git", "config", "--get-all", f"remote.origin.{key}"], cwd=root,
-                              text=True, capture_output=True, check=False).stdout.split()
-    return remote == ["origin"] and len(values("url")) == 1 and not values("pushurl")
+    """Does a push to `remote` reach the GitHub repository whose checks test it?
+
+    Asked of git, never inferred from one setting: the addresses it would really push to, after
+    pushurl, insteadOf and pushInsteadOf from every scope and the environment. Yes only when
+    there is exactly one and it is the same github.com repository as this clone's own
+    remote.origin.url, the one whose checks `publish` and the PR actions read. Everything else
+    is no, which runs the commands again. Not read: what carries the bytes to that address (ssh
+    config, core.sshCommand, a proxy, DNS)."""
+    if remote != ["origin"]:
+        return False
+
+    def read(*args: str) -> list[str]:
+        return subprocess.run(["git", *args], cwd=root, text=True, capture_output=True,
+                              check=False).stdout.splitlines()
+    keys = {line.rsplit(".", 1)[-1].lower()
+            for line in read("config", "--name-only", "--get-regexp", r"^remote\.origin\.")}
+    named = read("config", "--local", "--get", "remote.origin.url")
+    sent = read("remote", "get-url", "--push", "--all", "origin")
+    try:
+        return ({"url"} <= keys <= ORIGIN_SETTINGS and len(sent) == 1
+                and origin_github_repo(named[0]) == origin_github_repo(sent[0]))
+    except (IndexError, ValueError):
+        return False
 
 
 def push_operands(tokens: list[str]) -> list[str]:

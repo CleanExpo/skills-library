@@ -27,6 +27,7 @@ import shlex
 import subprocess
 import sys
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -59,11 +60,16 @@ class ReceiptFixture(unittest.TestCase):
         self.work = self.fx.work
         self.marker = self.fx.state / "test-command-ran"
         self.runs = f"echo run >> {shlex.quote(str(self.marker))}"
+        # No GitHub, and no network, in this fixture: the first-push waiver asks the push address
+        # whether it is an empty repository, and these tests use addresses that do not exist.
         saved, cwd = gate.ensure_branch_not_reused, os.getcwd()
-        gate.ensure_branch_not_reused = lambda *a, **k: None  # no GitHub in this fixture
+        saved_empty = gate.remote_is_empty_private_github_repo
+        gate.ensure_branch_not_reused = lambda *a, **k: None
+        gate.remote_is_empty_private_github_repo = lambda *a, **k: False
 
         def restore():
             gate.ensure_branch_not_reused = saved
+            gate.remote_is_empty_private_github_repo = saved_empty
             os.chdir(cwd)
         self.addCleanup(restore)
 
@@ -94,6 +100,9 @@ class PushFixture(ReceiptFixture):
     def setUp(self):
         super().setUp()
         self.rewrite(tests=[{"command": self.runs, "exit_code": 0}])
+        # The shared fixture reaches its bare repository by rewriting the GitHub address
+        # (insteadOf). A push address that is really GitHub's is what these tests need.
+        git(self.work, "config", f"url.{self.fx.URL}.pushInsteadOf", self.fx.URL)
 
     def branch(self, name: str) -> None:
         git(self.work, "branch", "-m", name)
@@ -148,6 +157,22 @@ class WorkBranchIsNotRetested(PushFixture):
                 with self.subTest(tail, push_default=default):
                     self.expect(self.hook(tail), 0)
 
+    def test_the_same_repository_by_another_spelling(self):
+        """Fetch over HTTPS and push over SSH is still the repository GitHub tests."""
+        self.branch("uni-3566-slug")
+        for url in ("git@github.com:example/widget.git", "ssh://git@github.com/example/widget"):
+            with self.subTest(url):
+                git(self.work, "config", "remote.origin.pushurl", url)
+                self.expect(self.hook("origin uni-3566-slug"), 0)
+                self.expect(self.pre_push(WORK), 0)
+
+    def test_ordinary_settings_on_origin(self):
+        self.branch("uni-3566-slug")
+        for key, value in (("fetch", "+refs/heads/*:refs/remotes/origin/*"), ("prune", "true"),
+                           ("tagOpt", "--no-tags"), ("gh-resolved", "base")):
+            git(self.work, "config", f"remote.origin.{key}", value)
+        self.expect(self.hook("origin uni-3566-slug"), 0)
+
     def test_recognised_names(self):
         for name in ("uni-1", "uni-3566-slug", "ra-8698-x.y", "phillmcgurk/gp-7-x", "syn-1-a",
                      "fix/one", "feat/a/b", "docs/x", "chore/x", "test/x", "claude/x", "codex/x"):
@@ -198,14 +223,60 @@ class EveryOtherPushIsRetested(PushFixture):
             with self.subTest(remote):
                 self.expect(self.pre_push(WORK, remote=remote), 1)
 
-    def test_origin_with_a_push_url_or_a_second_url(self):
+    def both_paths(self, runs: int) -> None:
+        self.expect(self.hook("origin uni-3566-slug"), runs)
+        self.expect(self.pre_push(WORK), runs)
+
+    def test_origin_with_more_than_one_address_or_another_one(self):
         self.branch("uni-3566-slug")
-        for key in ("remote.origin.pushurl", "remote.origin.url"):
+        elsewhere = "https://github.com/example/elsewhere.git"
+        for key, values in (("remote.origin.pushurl", [elsewhere]),
+                            ("remote.origin.pushurl", [self.fx.URL, elsewhere]),
+                            ("remote.origin.url", [elsewhere]),
+                            ("remote.origin.pushurl", [str(self.fx.bare)]),
+                            ("remote.origin.pushurl", ["ssh://git@deploy.example/widget.git"])):
+            with self.subTest(key, values=values):
+                for value in values:
+                    git(self.work, "config", "--add", key, value)
+                self.both_paths(1)
+                for value in values:
+                    git(self.work, "config", "--fixed-value", "--unset", key, value)
+
+    def test_origin_that_is_not_on_github(self):
+        self.branch("uni-3566-slug")
+        for url in (str(self.fx.bare), f"file://{self.fx.bare}", "git@github.com.deploy.example:x/y.git"):
+            with self.subTest(url):
+                git(self.work, "config", "remote.origin.url", url)
+                self.both_paths(1)
+
+    def test_a_rewrite_that_sends_origin_elsewhere(self):
+        """`url.*.insteadOf` and `pushInsteadOf` change the address, not remote.origin.url."""
+        self.branch("uni-3566-slug")
+        git(self.work, "config", "--unset", f"url.{self.fx.URL}.pushInsteadOf")
+        with self.subTest("insteadOf, a local repository"):
+            self.both_paths(1)
+        git(self.work, "config", "url.https://github.com/example/elsewhere.git.pushInsteadOf",
+            self.fx.URL)
+        with self.subTest("pushInsteadOf, another GitHub repository"):
+            self.both_paths(1)
+
+    def test_a_rewrite_in_the_environment(self):
+        self.branch("uni-3566-slug")
+        git(self.work, "config", "--unset", f"url.{self.fx.URL}.pushInsteadOf")
+        with mock.patch.dict(os.environ, {
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_VALUE_0": self.fx.URL,
+                "GIT_CONFIG_KEY_0": "url.https://github.com/example/elsewhere.git.pushInsteadOf"}):
+            self.both_paths(1)
+
+    def test_a_setting_on_origin_that_is_not_recognised(self):
+        self.branch("uni-3566-slug")
+        for key in ("receivepack", "proxy", "vcs", "something-new"):
             with self.subTest(key):
-                git(self.work, "config", "--add", key, "https://github.com/example/elsewhere.git")
-                self.expect(self.hook("origin uni-3566-slug"), 1)
-                self.expect(self.pre_push(WORK), 1)
-                git(self.work, "config", "--unset", key, "elsewhere")
+                git(self.work, "config", f"remote.origin.{key}", "x")
+                self.assertFalse(gate.pushes_to_origin(self.work, ["origin"]))
+                git(self.work, "config", "--unset", f"remote.origin.{key}")
+        git(self.work, "config", "remote.origin.receivepack", "/usr/local/bin/deploy")
+        self.both_paths(1)
 
     def test_a_declaration_that_main_does_not_hold(self):
         """A branch cannot add or rename its own proof and then skip the re-run on it."""

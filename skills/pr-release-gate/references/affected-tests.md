@@ -1,5 +1,14 @@
 # Affected tests locally, full suite on GitHub (R1)
 
+## Contents
+- [What runs where](#what-runs-where)
+- [When the recorded commands run again (UNI-3566)](#when-the-recorded-commands-run-again-uni-3566)
+- [The repository declares its full-suite check](#the-repository-declares-its-full-suite-check)
+- [How the affected set is chosen (`scripts/affected_tests.py`, the one owner)](#how-the-affected-set-is-chosen-scriptsaffected_testspy-the-one-owner)
+- [The heavy lock (UNI-3541)](#the-heavy-lock-uni-3541)
+- [Node (UNI-3544)](#node-uni-3544)
+- [The CI mirror never claims the full suite for a partial run](#the-ci-mirror-never-claims-the-full-suite-for-a-partial-run)
+
 Founder ruling R1, 24/11/2026 ("Yes, move to CI"; `ops/pr-throughput-design-20261124.md`).
 Tickets: UNI-3541 (heavy lock), UNI-3544 (Node before any lock).
 
@@ -21,8 +30,10 @@ cancelled, skipped or absent is refused.
 hold (`rerun_needed` in `pr_release_gate.py` is the one owner):
 
 1. the receipt was issued on this exact commit, not carried to it by `resign-after-update`;
-2. the push goes to `origin` (one URL, no separate push URL) and every ref it publishes is a
-   recognised work branch (`WORK_BRANCH`: a ticket branch such
+2. git itself says the push goes to one address (`git remote get-url --push --all origin`, so
+   pushurl, insteadOf and pushInsteadOf count), that address is the same github.com repository as
+   this clone's own `remote.origin.url`, `origin` carries no setting the gate does not recognise,
+   and every ref published is a recognised work branch (`WORK_BRANCH`: a ticket branch such
    as `uni-3566-slug`, or `fix/`, `feat/`, `docs/`, `chore/`, `test/`, `claude/`, `codex/`,
    `phillmcgurk/`). `gh pr create` publishes no commit;
 3. the repository declares its full-suite check (next section), the same on this commit and on
@@ -34,6 +45,10 @@ cannot be read from the command, a repository with no declaration, and `verify` 
 push to `main` can deploy before GitHub's checks finish, so there the local run stays. Every
 other check in `verify` (signature, exact commit, review, mirror, clean tree, 24 h) runs every
 time, and the recorded results are read every time.
+
+Named limit: the gate reads the address, not what carries the bytes to it. An ssh config
+alias for github.com, `core.sshCommand`, a proxy or DNS that sends that address elsewhere is not
+detected.
 
 Why: on 29/11/2026 commit 4959ccef had its review in 5 minutes and reached GitHub about two
 hours later; the same suites ran in `issue`, the push hook, pre-push and again on GitHub.

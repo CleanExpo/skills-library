@@ -522,7 +522,7 @@ class IssueThenPrePushVerify(Fixture):
         gate.persist_review_report = lambda path, head: path
         self.mirror_gaps: list = []
 
-        def fake_mirror(root, head, gaps=()):
+        def fake_mirror(root, head, gaps=(), **_mirror_kwargs):
             self.mirror_gaps.append(list(gaps))
             report = state / f"{head}.json"
             report.write_text(json.dumps({"head_sha": head, "verdict": "PASS", "results": []}))

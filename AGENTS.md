@@ -101,3 +101,8 @@ After a durable learning, write it back in the same cycle, not later:
 
 Do not: start from an old checkout, an unpublished local dump, or remembered instructions that were never written into the system; force-push to catch up; treat a finished conversation as already saved; skip the search because the work feels familiar.
 <!-- /SOP: seek-latest-before-task -->
+
+<!-- NEXUS-HOME-START -->
+## Global Home navigation
+When a task spans repositories, agents, models, machines or businesses, read `~/.claude/home/START.md` if this machine has it, then only the relevant linked document. Keep single-repo tasks lean. Existing project instructions, shared library skills and security/release gates still govern. Never duplicate secrets or assume cross-account access.
+<!-- NEXUS-HOME-END -->

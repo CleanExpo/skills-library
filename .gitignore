@@ -263,6 +263,10 @@ skills/**/*.pre-*
 !tests/
 !tests/**
 
+# A hook script that settings.json runs from the folder root (UNI-3642). Ignored by default,
+# it existed on one machine only.
+!nexus-activity.sh
+
 # Python bytecode caches, everywhere. KEEP THIS BLOCK LAST. Every `!dir/**` negation above
 # re-includes the caches inside that folder, so each new negation needed its own cache rule
 # and the gaps kept recurring (bin/ and tests/ had none). Release checks run the suites in a

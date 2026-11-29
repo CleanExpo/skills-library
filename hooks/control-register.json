@@ -446,16 +446,16 @@
     },
     {
       "id": "context_read_guard",
-      "path": "installed only: ~/.claude/hooks/context_read_guard.py",
-      "in_repo": false,
+      "path": "hooks/context_read_guard.py",
+      "in_repo": true,
       "event": "PreToolUse: Read",
       "refuses": "tool-call",
       "registered_on_pc": "yes",
       "owner": "UNASSIGNED",
       "incident": "Unbounded reads filling context (its header).",
       "platform_replacement": "Claude Code Read limits",
-      "block_log": "none: source not in this repo",
-      "status": "bring into the repo with a row, or retire",
+      "block_log": "shared",
+      "status": "in the repo since UNI-3642; the PC runs its own older copy; no installer wires it, so no other machine runs it",
       "measured": "-"
     },
     {
@@ -469,7 +469,7 @@
       "incident": "As context_ceiling.",
       "platform_replacement": "as context_ceiling",
       "block_log": "none: not this repo's file",
-      "status": "reconcile with hooks/PreToolUse/context-ceiling.py",
+      "status": "reconcile with hooks/PreToolUse/context-ceiling.py; left out of UNI-3642 because its limits differ from rules/context-ceiling.md: keep or retire is Phill's decision",
       "measured": "-"
     },
     {
@@ -502,30 +502,30 @@
     },
     {
       "id": "context_handoff_resume_installed",
-      "path": "installed only: ~/.claude/hooks/SessionStart/20_context_handoff_resume.py",
-      "in_repo": false,
+      "path": "hooks/SessionStart/20_context_handoff_resume.py",
+      "in_repo": true,
       "event": "SessionStart",
       "refuses": "none",
       "registered_on_pc": "yes",
       "owner": "UNASSIGNED",
-      "incident": "Not read.",
+      "incident": "A new session did not know that an earlier one had stopped and left a handoff (RA-7433, its header).",
       "platform_replacement": "unknown",
       "block_log": "not applicable",
-      "status": "bring into the repo or retire",
+      "status": "in the repo since UNI-3642; the PC runs its own older copy; no installer wires it",
       "measured": "-"
     },
     {
       "id": "nexus_activity_installed",
-      "path": "installed only: ~/.claude/nexus-activity.sh",
-      "in_repo": false,
+      "path": "nexus-activity.sh",
+      "in_repo": true,
       "event": "PostToolUse",
       "refuses": "none",
       "registered_on_pc": "yes",
       "owner": "UNASSIGNED",
-      "incident": "Not read.",
+      "incident": "Not recorded. It stamps the file an older status line reads for its working light.",
       "platform_replacement": "unknown",
       "block_log": "not applicable",
-      "status": "bring into the repo or retire",
+      "status": "in the repo since UNI-3642; retire candidate: the PC's current status line does not read the file it writes",
       "measured": "-"
     },
     {

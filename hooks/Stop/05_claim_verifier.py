@@ -29,7 +29,7 @@ Exit contract matches its siblings: JSON {"decision":"block","reason":...} to bl
 empty output to allow. Fails OPEN on its own errors, but never SILENTLY — a check
 that could not run must never look like a check that passed.
 """
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, time
 
 try:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -511,6 +511,109 @@ def remote_sha_resolves(sha, cmds):
     return False
 
 
+# Grill 17 Q4 (Phill, 07/11/2026): four false alarms in one day were real commits and files
+# inside WSL (Linux on a Windows PC). Windows git cannot see the WSL disk, so WSL is asked
+# directly. As with the fleet rule, only git dirs this turn's own WSL commands named are
+# asked, and only git's own answer counts; an `echo <sha>` proves nothing.
+WSL_CMD = re.compile(r"\bwsl(?:\.exe)?\b")
+RUN_ON_WSL = re.compile(r"\brun-on[\"']?\s+wsl\s+(\"[^\"]+\"|'[^']+'|\S+)")
+WSL_DIR_STEP = re.compile(r"(?:\bcd\s+|\bgit\s+-C\s+)([\"']?)([^\s\"';&|)]+)\1")
+
+_WSL_RESOLVE = ('d="$1"; case "$d" in "~/"*) d="$HOME/${d#\~/}";; esac; '
+                'git -C "$d" cat-file -e "$2^{commit}" 2>/dev/null')
+_WSL_EXISTS = 'p="$1"; case "$p" in "~/"*) p="$HOME/${p#\~/}";; esac; test -e "$p"'
+WSL_SECONDS = 20.0             # for the whole run, however many commits, dirs and paths are asked
+_wsl_left = WSL_SECONDS
+
+
+def _wsl_ok(script, *args):
+    """The one place WSL is started. True only when the script exits 0 there.
+
+    A WSL that is absent, slow or hung is "not found", so the claim still fails closed. All the
+    questions of one run share WSL_SECONDS: 40 dirs at 20 seconds each would hold the Stop hook
+    for minutes.
+    """
+    global _wsl_left
+    if _wsl_left <= 0:
+        return False
+    started = time.monotonic()
+    try:
+        r = subprocess.run(["wsl.exe", "-e", "bash", "-c", script, "_", *args],
+                           capture_output=True, timeout=_wsl_left)
+    except (OSError, subprocess.TimeoutExpired):
+        _wsl_left = 0
+        return False
+    _wsl_left -= time.monotonic() - started
+    return r.returncode == 0
+
+
+def wsl_command_texts(cmds):
+    """The shell text this turn ran inside WSL: inline wsl.exe commands, plus the body of any
+    script handed to `run-on wsl` (its commands live in the file, not on the command line)."""
+    out = []
+    for cmd in cmds:
+        if WSL_CMD.search(cmd):
+            out.append(cmd)
+        for m in RUN_ON_WSL.finditer(cmd):
+            path = m.group(1).strip("\"'")
+            try:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    out.append(f.read(200000))
+            except OSError:
+                continue
+    return out
+
+
+def wsl_git_dirs(texts):
+    """Absolute WSL dirs named by `cd X` or `git -C X`, joining a relative step onto the last
+    absolute one in the same command. Only ~/ and /home/ dirs: /mnt/ is the Windows disk,
+    which the Windows-side search already covers."""
+    dirs = []
+    for text in texts:
+        cur = None
+        for m in WSL_DIR_STEP.finditer(text):
+            step = m.group(2)
+            if step.startswith(("~/", "/")):
+                cur = step.rstrip("/")
+            elif cur and not step.startswith("-"):
+                cur = cur + "/" + step.rstrip("/")
+            else:
+                continue
+            if cur.startswith(("~/", "/home/")) and cur not in dirs:
+                dirs.append(cur)
+    return dirs[:40]
+
+
+def wsl_sha_resolves(sha, cmds):
+    """True only when git inside WSL answers for this commit, in a dir this turn named."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        return False
+    return any(_wsl_ok(_WSL_RESOLVE, d, sha) for d in wsl_git_dirs(wsl_command_texts(cmds)))
+
+
+def wsl_path_exists(p):
+    """True only when WSL's `test -e` exits 0 for a ~/ or /home/ path."""
+    if not re.match(r"^(~/|/home/)", p) or "'" in p or '"' in p:
+        return False
+    return _wsl_ok(_WSL_EXISTS, p)
+
+
+# Grill 17 Q4: `242c452440a36ca7` was the sha256 of a file, read as a commit because the
+# sentence said "hash". A hex token whose clause labels it a file digest is not a commit
+# claim. Any other commit word in the clause (commit, sha, HEAD, pushed, ...) keeps the
+# check: "HEAD `<sha>` pushed, sha256 verified" is still a claim about a commit.
+FILE_HASH = re.compile(r"\b(sha-?256|sha-?512|sha-?1sum|sha256sum|shasum|checksum|md5|file hash)\b",
+                       re.I)
+
+
+def is_file_hash_clause(clause):
+    rest, labels = FILE_HASH.subn(" ", clause)
+    if not labels:
+        return False
+    rest = re.sub(r"\bhash\b", " ", rest, flags=re.I)
+    return not (COMMIT_CUE.search(rest) or re.search(r"\bcommit", rest, re.I))
+
+
 def read_turn(path):
     """Entries after the last real user message. Mirrors 04's parser deliberately."""
     turn = []
@@ -564,7 +667,7 @@ def main():
     try:
         turn = read_turn(tpath)
         tool_results, tool_uses = [], 0
-        remote_cmds = []
+        remote_cmds, wsl_cmds = [], []
         for e in turn:
             if e.get("type") == "assistant":
                 for c in e.get("message", {}).get("content", []) or []:
@@ -573,6 +676,8 @@ def main():
                         cmd = str((c.get("input") or {}).get("command", ""))
                         if re.search(r"\bgh\b|\bssh\b", cmd):
                             remote_cmds.append(cmd)
+                        if WSL_CMD.search(cmd) or RUN_ON_WSL.search(cmd):
+                            wsl_cmds.append(cmd)
             elif e.get("type") == "user":
                 for c in e.get("message", {}).get("content", []) or []:
                     if isinstance(c, dict) and c.get("type") == "tool_result":
@@ -589,8 +694,12 @@ def main():
                 continue          # class 6 - hex token with nothing calling it a commit
             if NEGATED.search(clause):
                 continue          # class 7 - the reply already says it does not exist
+            if is_file_hash_clause(clause):
+                continue          # grill 17 Q4 - a labelled file digest, not a commit
             if sha_resolves(sha, named_repos):
                 continue
+            if wsl_sha_resolves(sha, wsl_cmds):
+                continue          # grill 17 Q4 - git inside WSL answered for it
             if not remote_sha_resolves(sha, remote_cmds):
                 failures.append(
                     f"commit `{sha}` does not resolve in any repo on this machine "
@@ -618,6 +727,8 @@ def main():
             # node directly; only a zero exit from `test -e` there counts as evidence.
             if remote_path_exists(p):
                 continue
+            if wsl_path_exists(p):
+                continue          # grill 17 Q4 - the file is on this PC's WSL disk
             # An absolute path in the tool output ending with the cited relative path
             # is the same file. Confirm on disk; never trust the transcript alone.
             seen = False

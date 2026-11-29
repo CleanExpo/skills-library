@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -43,6 +44,10 @@ REAL = {
         "npm ERR! code E401",
         "npm error code E403",
         "401 Unauthorized",
+        '"message": "401: Unauthorized"',
+        "The remote server returned an error: (403) Forbidden.",
+        "Server returned 403 - Forbidden",
+        "http_status: 403",
         "Error (403 Forbidden)",
         "urllib.error.HTTPError: HTTP Error 403: Forbidden",
         "To get started with GitHub CLI, please run:  gh auth login",
@@ -62,16 +67,19 @@ REAL = {
                      "receipt missing"],
     "shell-substitution": ["Shell substitution around a git/gh command is rejected"],
     "branch-protection": ["GH006: Protected branch update failed", "Pull request is not mergeable",
-                          "required status check is expected"],
+                          "required status check is expected",
+                          "remote: error: 3 of 3 required status checks are expected."],
     "ci-red": ["Some checks were not successful", "3 checks failed", "\u274c build", "\u274cbuild"],
     "merge-conflict": ["CONFLICT (content): Merge conflict in lib/env.ts",
-                       "Automatic merge failed; fix conflicts"],
+                       "Automatic merge failed; fix conflicts",
+                       "This branch has merge conflicts that must be resolved"],
     "no-upstream": ["fatal: The current branch x has no upstream branch",
                     "git push --set-upstream origin x",
                     " ! [rejected]        main -> main (non-fast-forward)"],
     "test-fail": ["===== 2 failed, 5 passed in 0.41s =====", "FAILED tests/test_x.py::test_a",
                   "AssertionError: 1 != 2"],
-    "build-fail": ["Build failed", "TypeError: x is not a function", "> tsc --noEmit", "compilation failed"],
+    "build-fail": ["Build failed", "TypeError: x is not a function", "pkg.mod.TypeError: bad", "> tsc --noEmit", "compilation failed",
+                   "Found 3 type errors", "2 compilation errors"],
 }
 
 # The same letters inside a longer word.
@@ -79,7 +87,29 @@ INSIDE_WORDS = [
     "unprotected branches are listed here", "the release gateway is up", "gh authors listed",
     "run etsc --help", "fetch firstly", "gh authentic", "12 prototypeerrors", "the uncompilation failedness",
     "set-upstreams", "unauthentication failedover", "conflict insight",
+    "403-forbidden", "branch 401-unauthorized", "assertionerror.md", "tests failed-list.txt",
 ]
+
+
+# Names: a path, a branch, a version, a URL or a file, with {} where the failure words stand.
+NAMES = ["docs/{}.md", "{}.md", "{}-notes.txt", "fix-{}", "feature/{}", "feature/{}-copy", "release/v1.{}", "{}/index.ts",
+         "lib/{}/index.ts", "C:\\work\\{}\\a.log", "https://example.com/{}", "https://example.com/?{}", "a@{}", "v2.{}.1",
+         "pkg-{}@1.2.3", "refs/heads/{}", "old.{}.bak", "{}_notes", "my_{}"]
+CODE_WORDS = ["403-forbidden", "401-unauthorized", "403_forbidden", "status=403", "code=401", "error=403", "http-403",
+              "error-401", "403:forbidden", "sqlstate-42710", "code=42710", "e403"]
+
+
+def names_text():
+    """(text, trigger) for every real text of every class, written as a name."""
+    for label, texts in REAL.items():
+        for text in texts:
+            for joiner in "-_.":
+                slug = joiner.join(re.findall(r"[a-z0-9=]+", text.lower()))
+                for name in NAMES:
+                    yield name.format(slug)
+    for slug in [*CODE_WORDS, "pr_release_gate", "tsc", "typeerror", "assertionerror", "set-upstream"]:
+        for name in NAMES:
+            yield name.format(slug)
 
 
 def load(path):
@@ -100,8 +130,11 @@ def load(path):
 
 def numbers_text():
     """Every number from 100 to 9999, and around each longer code, where ordinary output puts them."""
-    return "\n".join("%d files, #%d, line %d, v%d, a%db, f%dc0de, %d-%d, 1.%d.2" % ((n,) * 9)
-                     for n in [*range(100, 10000), *range(42700, 42720)])
+    shown = ["docs/x.md:%d: forbidden words", "x.md:%d:forbidden", "%d:forbidden", "%d:    forbidden", "%6d\tforbidden",
+             "b1401993b (A Name 2026-11-29 12:00:00 +1000 %d) forbidden", "Exit code %d", "x.md:%d: unauthorized",
+             "@@ -%d,7 +1,7 @@ forbidden"]  # line numbers and exit codes, as grep, cat -n, blame, diff and the harness print them
+    return "\n".join([s % n for s in shown for n in (401, 403, 42710)] + ["%d files, #%d, line %d, v%d, a%db, f%dc0de, %d-%d, 1.%d.2" % ((n,) * 9)
+                     for n in [*range(100, 10000), *range(42700, 42720)]])
 
 
 def problems(mod):
@@ -119,6 +152,9 @@ def problems(mod):
     want("unknown", numbers_text(), "bare numbers")
     for text in INSIDE_WORDS:
         want("unknown", text, "inside a longer word")
+    for text in names_text():
+        want("unknown", text, "inside a name")
+        want("unknown", "Exit code 1\nfile: %s changed" % text, "inside a name in a line")
     for label, texts in REAL.items():
         for text in texts:
             want(label, text, "real text")
@@ -142,6 +178,21 @@ class FailureLabels(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.guard.classify(text), "unknown")
 
+    def test_no_class_matches_inside_a_name(self):
+        found = {}
+        for text in names_text():
+            for line in (text, "Exit code 1\nfile: %s changed" % text):
+                label = self.guard.classify(line)
+                if label != "unknown":
+                    found.setdefault(label, []).append(text)
+        self.assertEqual({k: (len(v), v[:6]) for k, v in found.items()}, {})
+
+    def test_the_failure_hook_does_not_label_a_file_called_403_forbidden(self):
+        for name in ("docs/403-forbidden.md", "release/v1.403-forbidden", "feature/401-unauthorized"):
+            got = self.guard.outcome({"hook_event_name": "PostToolUseFailure", "error": "Exit code 1\nfile: " + name},
+                                     "git push origin main")
+            self.assertEqual((got[0], got[2]), (True, "unknown"), name)
+
     def test_real_text_keeps_its_label(self):
         for label, texts in REAL.items():
             for text in texts:
@@ -164,13 +215,24 @@ class MutantsAreCaught(unittest.TestCase):
     """The checks above must be able to fail: each mutant of guard.py breaks at least one."""
 
     MUTANTS = (  # (label, anchor, replacement); each anchor must occur exactly once
-        ("no word boundary", r'WORD = r"(?<!\w)(?:%s)(?!\w)"', 'WORD = r"(?:%s)"'),
-        ("no left boundary", r'WORD = r"(?<!\w)(?:%s)(?!\w)"', r'WORD = r"(?:%s)(?!\w)"'),
-        ("no right boundary", r'WORD = r"(?<!\w)(?:%s)(?!\w)"', r'WORD = r"(?<!\w)(?:%s)"'),
+        ("no left boundary", 'START = r"', 'START = "" and r"'),
+        ("no right boundary", 'END = r"', 'END = "" and r"'),
+        ("a word may start inside a path", r'(?<![\w/\\?&])', r'(?<![\w?&])'),
+        ("an exit code is a code", '(?<!exit )code', 'code'),
+        ("a line number before a word", r'(?<!\w[-.@#~+:])', r'(?<!\w[-.@#~+])'),
+        ("a blame line number", r'(?:%s|\(%s\))', r'(?:%s|%s\))'),
+        ("any space after a line number", r'(?::|,| -)? (?:unau', r'(?::|,| -)?\s+(?:unau'),
+        ("a word may start inside a URL query", r'(?<![\w/\\?&])', r'(?<![\w/\\])'),
+        ("a word may follow a hyphen or a dot", r'(?<!\w[-.@#~+:])', ''),
+        ("a name may carry on after a hyphen or a dot", r'|[-.@#~+]\w)"', ')"'),
+        ("a name may carry on after a slash", r'END = r"(?![\w/\\]', r'END = r"(?![\w]'),
+        ("a line pattern has no right boundary", '["^(?:%s)" % p + END for p in lines]', '["^(?:%s)" % p for p in lines]'),
+        ("a hyphen joins a code to its reason", r'(?::|,| -)? (?:unau', r'(?::|,| -)?[ -](?:unau'),
+        ("any name that begins with the gate's", '(?:_blocked|_heavy_lock_held)?', '[a-z_]*'),
         ("auth codes dropped", 'codes=("401", "403")', "codes=()"),
         ("pg code dropped", 'codes=("42710",)', "codes=()"),
         ("code context dropped", "    parts += [CODE % c for c in codes]", "    parts += list(codes)"),
-        ("reason after the code dropped", "    parts += [REASON % c for c in codes]", "    parts += []"),
+        ("reason after the code dropped", "    parts += [REASON % (c, c) for c in codes]", "    parts += []"),
     )
 
     def test_each_mutant_is_caught(self):

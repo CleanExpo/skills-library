@@ -86,6 +86,8 @@ try:
     import time
     from pathlib import Path
     from typing import NamedTuple
+    sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+    from tool_call import action, command_text, tool_input as input_of
 except BaseException:  # noqa: BLE001 - a gate that cannot load has not consented
     try:
         sys.stderr.write("supabase-write-gate: BLOCKED - a dependency failed to import, "
@@ -101,7 +103,41 @@ READ_TOOLS = frozenset({
     "list_tables", "list_extensions", "list_migrations", "list_edge_functions",
     "get_edge_function", "get_advisors", "get_logs", "search_docs",
     "list_branches", "generate_typescript_types",
+    # Added by UNI-3634, when the id-named connector came under this gate. The vendor's own
+    # schemas (read 30/11/2026): query_logs is "a custom read-only ClickHouse SQL query" on the
+    # log stream; the notebook pair list and show text. run_notebook runs SQL, so it is absent.
+    "query_logs", "list_notebooks", "get_notebook",
 })
+
+# WHICH CALLS ARE OURS (UNI-3634). The word "supabase" in a tool name is one sign and was the
+# only one. The desktop app names the connector by an id, so the call itself is read as well:
+#   * an action that changes a database or its project, with the inputs only that action takes.
+#     The inputs tell it from the same word on another service: GitHub's create_branch has no
+#     project_id, GitLab's has `branch` and no `name`. Extra inputs never hide an action.
+#   * any action at all on a Supabase project reference, 20 lowercase letters. This is what
+#     refuses a write nobody has predicted: once a call is ours, READ_TOOLS decides.
+WRITE_ACTIONS = {
+    "apply_migration": (), "execute_sql": (), "deploy_edge_function": (),
+    "create_branch": ("project_id", "name"),
+    "delete_branch": ("branch_id",), "merge_branch": ("branch_id",),
+    "reset_branch": ("branch_id",), "rebase_branch": ("branch_id",),
+    "create_project": ("name", "organization_id"),
+    "pause_project": ("project_id",), "restore_project": ("project_id",),
+    "create_notebook": ("project_id", "name"), "run_notebook": ("project_id", "notebook_id"),
+    "delete_notebook": ("project_id", "notebook_id"),
+}
+PROJECT_REF = re.compile(r"[a-z]{20}")
+SQL_KEYS = ("query", "sql")
+
+
+def is_ours(tool: str, given: dict) -> bool:
+    if "supabase" in tool.lower():
+        return True
+    needs = WRITE_ACTIONS.get(action(tool))
+    if needs is not None and all(key in given for key in needs):
+        return True
+    return any(isinstance(given.get(key), str) and PROJECT_REF.fullmatch(given[key])
+               for key in ("project_id", "project_ref"))
 
 # `execute_sql` may read. It must prove it.
 # `[\s(]*` not `\s*`: `(SELECT 1)` is an ordinary read and was refused for not
@@ -2078,6 +2114,29 @@ def block(reason: str, tool: str, project: str) -> int:
     return 2
 
 
+def sql_refusal(query: str) -> str | None:
+    """Why this execute_sql statement is refused, or None when it is a read."""
+    if not query.strip():
+        return "execute_sql with an empty statement"
+    # Every check below reads the LEXED statement, never the raw text: a keyword
+    # sitting in a string literal is a row of data, not a construct.
+    scan = _sql_scan_text(query)
+    if scan is None:
+        return ("execute_sql statement cannot be lexed (an unterminated string "
+                "literal or block comment), so a read cannot be told from a write")
+    if WRITE_ANYWHERE.search(scan):
+        return "execute_sql statement contains a mutating or privileged construct"
+    if STATEMENT_LEAD.search(scan):
+        return ("execute_sql opens a non-read statement; only the FIRST statement is "
+                "anchored by the read check, so a later one is checked here")
+    if VOLATILE_FUNCTION.search(scan):
+        return ("execute_sql calls a volatile or data-modifying function; a leading "
+                "SELECT does not make the statement a read")
+    if not READ_STATEMENT.match(scan):
+        return "execute_sql statement does not parse as a read"
+    return None
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -2091,18 +2150,21 @@ def main() -> int:
     # Registered on the Bash matcher in settings.json alongside the MCP one, so a
     # single policy covers both transports and writes one audit trail.
     # Registered on the PowerShell matcher too (grill 18): one rule for both shell tools.
-    if tool in SHELL_TOOLS:
-        tool_input = payload.get("tool_input")
-        command = str((tool_input if isinstance(tool_input, dict) else {}).get("command", ""))
+    # Every tool that carries a command, whatever it is called, is read the same way (UNI-3634).
+    given = input_of(payload)
+    command = command_text(given)
+    if command or tool in SHELL_TOOLS:
         try:
             # PowerShell has no backslash escape (its escape is the backtick), so
             # `-File C:\x\deploy.ps1` names a real path. The POSIX lexer below would eat
             # those backslashes; _powershell_as_posix doubles them and decodes backticks
             # and iex, once, for both the surface pass and the full check.
-            seen = _powershell_as_posix(command) if tool == "PowerShell" else command
-            if not (names_database_surface(command) or names_database_surface(seen)):
-                return 0  # no database named: Claude Code's permissions and classifier decide
-            reason = bash_reason(seen)
+            # A tool that does not say which shell it uses is read both ways.
+            posix = _powershell_as_posix(command)
+            seen = {"Bash": [command], "PowerShell": [posix]}.get(tool, [*dict.fromkeys((command, posix))])
+            # No database named: Claude Code's permissions and classifier decide.
+            named = names_database_surface(command) or any(map(names_database_surface, seen))
+            reason = next(filter(None, map(bash_reason, seen)), None) if named else None
         except Exception as exc:  # noqa: BLE001
             # Deliberately NOT the blanket fail-closed used below. This branch sees
             # every shell command in the session, so a bug here that exits 2 blocks the
@@ -2125,43 +2187,25 @@ def main() -> int:
             return 2 if db_adjacent else 0
         if reason:
             return block(reason, tool, "(direct database access)")
+        if tool in SHELL_TOOLS:
+            return 0
+
+    if not is_ours(tool, given):
         return 0
 
-    if "supabase" not in tool.lower():
-        return 0  # not ours
-
-    tool_input = payload.get("tool_input")
-    tool_input = tool_input if isinstance(tool_input, dict) else {}
     # Branch tools identify their subject with branch_id and carry no project_id.
-    project = str(tool_input.get("project_id") or tool_input.get("branch_id") or "")
+    project = str(given.get("project_id") or given.get("branch_id") or "")
     bare = tool.rsplit("__", 1)[-1]
 
     if bare in READ_TOOLS:
         return 0
 
-    if bare == "execute_sql":
-        query = str(tool_input.get("query", ""))
-        if not query.strip():
-            return block("execute_sql with an empty statement", tool, project)
-        # Every check below reads the LEXED statement, never the raw text: a keyword
-        # sitting in a string literal is a row of data, not a construct.
-        scan = _sql_scan_text(query)
-        if scan is None:
-            return block("execute_sql statement cannot be lexed (an unterminated string "
-                         "literal or block comment), so a read cannot be told from a write",
-                         tool, project)
-        if WRITE_ANYWHERE.search(scan):
-            return block("execute_sql statement contains a mutating or privileged construct",
-                         tool, project)
-        if STATEMENT_LEAD.search(scan):
-            return block("execute_sql opens a non-read statement; only the FIRST statement is "
-                         "anchored by the read check, so a later one is checked here",
-                         tool, project)
-        if VOLATILE_FUNCTION.search(scan):
-            return block("execute_sql calls a volatile or data-modifying function; a leading "
-                         "SELECT does not make the statement a read", tool, project)
-        if not READ_STATEMENT.match(scan):
-            return block("execute_sql statement does not parse as a read", tool, project)
+    if action(tool) == "execute_sql":
+        # Each key that can hold a statement is judged alone: none may hide behind another.
+        for query in [str(given[key]) for key in SQL_KEYS if given.get(key)] or [""]:
+            reason = sql_refusal(query)
+            if reason:
+                return block(reason, tool, project)
         return 0
 
     if break_glass_covers(project):

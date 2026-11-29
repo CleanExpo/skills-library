@@ -1,4 +1,4 @@
-"""The release-gate hook is registered for every shell tool, once each (grill 18, 07/11/2026).
+"""The release-gate hook is registered once, for every tool that can act (grill 18, UNI-3634).
 
 settings.json is gitignored, so install_claude_hook() is how a machine gets the hook. It
 registered the Bash matcher only, and a command refused under Bash then ran through the
@@ -37,18 +37,18 @@ class HookMatchers(unittest.TestCase):
         return [item["matcher"] for item in pre
                 if any("pr_release_gate.py" in h.get("command", "") for h in item.get("hooks", []))]
 
-    def test_fresh_install_registers_bash_and_powershell(self):
+    def test_fresh_install_registers_the_one_matcher(self):
         self.installer.install_claude_hook()
-        self.assertEqual(sorted(self.gate_matchers()), ["Bash", "PowerShell"])
+        self.assertEqual(sorted(self.gate_matchers()), [self.installer.MATCHER])
 
-    def test_reinstall_adds_powershell_once_and_never_twins_bash(self):
+    def test_reinstall_replaces_the_old_matchers_and_never_twins(self):
         self.installer.SETTINGS.write_text(json.dumps({"hooks": {"PreToolUse": [
             {"matcher": "Bash", "hooks": [{"type": "command",
                                            "command": self.installer.hook_command()}]}]}}),
             encoding="utf-8")
         self.installer.install_claude_hook()
         self.installer.install_claude_hook()
-        self.assertEqual(sorted(self.gate_matchers()), ["Bash", "PowerShell"])
+        self.assertEqual(sorted(self.gate_matchers()), [self.installer.MATCHER])
 
 
 if __name__ == "__main__":

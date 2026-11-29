@@ -1,0 +1,165 @@
+"""The release hook knows a release by what the call does, not by the tool's name (UNI-3634).
+
+29/11/2026: the hook was registered for Bash and PowerShell only. A push through any other shell,
+and the GitHub service's own merge, push and file actions, reached no check at all.
+No test here runs a command: each one hands the hook a payload and reads its answer.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE = ROOT / "scripts" / "pr_release_gate.py"
+GH = "mcp__github__"
+AT = {"owner": "o", "repo": "r"}
+OTHER_SHELLS = ["mcp__terminal__run_in_terminal", "mcp__Desktop_Commander__start_process",
+                "mcp__48c3672a-168d-4a88-8346-7787d72b6a5a__start_process", "mcp__new__shell_exec"]
+PUSH = "git" + " push origin HEAD"
+PR = "gh" + " pr "
+
+
+class Hook(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+
+    def run_hook(self, tool, tool_input):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+                   "cwd": self.tmp.name}
+        return subprocess.run([sys.executable, str(GATE), "hook"], input=json.dumps(payload),
+                              text=True, capture_output=True, timeout=60, cwd=self.tmp.name)
+
+    def check(self, cases, want, says=""):
+        for tool, tool_input in cases:
+            with self.subTest(tool=tool, tool_input=tool_input):
+                got = self.run_hook(tool, tool_input)
+                self.assertEqual(got.returncode, want, f"{tool}: {got.stderr}")
+                self.assertIn(says, got.stderr)
+
+
+class ServiceReleasesAreRefused(Hook):
+    def test_every_release_action(self):
+        actions = [
+            ("create_pull_request", {"title": "t", "head": "h", "base": "main", "draft": True}),
+            ("merge_pull_request", {"pullNumber": 1}),
+            ("update_pull_request_branch", {"pullNumber": 1}),
+            ("update_pull_request", {"pullNumber": 1, "draft": False}),
+            ("update_pull_request", {"pullNumber": 1, "draft": "false"}),
+            ("push_files", {"branch": "b", "files": [], "message": "m"}),
+            ("create_or_update_file", {"path": "p", "content": "c", "branch": "b"}),
+            ("delete_file", {"path": "p", "branch": "b"}),
+            ("enable_pull_request_auto_merge", {"pullNumber": 1}),
+        ]
+        self.check([(server + a, {**AT, **more}) for a, more in actions
+                    for server in (GH, "mcp__11111111-2222-3333-4444-555555555555__")], 2,
+                   says="carries no release receipt")
+
+    def test_an_action_nobody_has_predicted(self):
+        self.check([("mcp__new__" + a, dict(AT)) for a in
+                    ("merge_pr_now", "mergePullRequest", "create-commit", "update_ref",
+                     "create_release", "commit_files_to_branch", "create_tag",
+                     "search_and_replace_in_files", "get_or_create_pull_request",
+                     "merge_pull_request_after_review")], 2, says="carries no release receipt")
+
+    def test_a_merge_that_names_no_repository(self):
+        self.check([("mcp__2f101dc2__merge_diff", {"urlOrId": "x"}),
+                    ("mcp__new__merge_pull_request", {"url": "x"}),
+                    ("mcp__gitlab__merge_merge_request", {"project_id": "1"}),
+                    ("mcp__ccd_pr__set_auto_merge", {"enabled": True}),
+                    ("mcp__ccd_pr__set_auto_merge", {})], 2, says="carries no release receipt")
+
+
+class EverythingElseOnTheServiceStaysOpen(Hook):
+    def test_reads(self):
+        self.check([(GH + a, dict(AT)) for a in (
+            "get_file_contents", "list_commits", "get_commit", "list_pull_requests",
+            "pull_request_read", "search_pull_requests", "list_tags", "get_tag",
+            "get_latest_release", "list_releases", "list_branches", "issue_read")], 0)
+
+    def test_writes_that_release_nothing(self):
+        self.check([(GH + a, {**AT, **more}) for a, more in [
+            ("issue_write", {"method": "create", "title": "t"}), ("add_issue_comment", {"body": "b"}),
+            ("create_branch", {"branch": "b"}), ("fork_repository", {}),
+            ("update_pull_request", {"pullNumber": 1, "title": "t"}),
+            ("update_pull_request", {"pullNumber": 1, "draft": True}),
+            ("pull_request_review_write", {"method": "create"}),
+            ("add_comment_to_pending_review", {"body": "b"}),
+            ("add_reply_to_pull_request_comment", {"body": "b"}),
+            ("request_copilot_review", {"pullNumber": 1})]], 0)
+
+    def test_the_same_words_on_another_service(self):
+        self.check([
+            ("mcp__98dc5326__create_file", {"name": "n"}), ("mcp__98dc5326__update_file", {"id": "1"}),
+            ("mcp__Desktop_Commander__write_file", {"path": "p", "content": PUSH}),
+            ("mcp__8777c965__merge_branch", {"branch_id": "b"}), ("mcp__pdf__merge_files", {}),
+            ("mcp__2f101dc2__save_release", {"name": "n"}), ("mcp__2f101dc2__get_diff", {"id": "1"}),
+            ("mcp__gitlab__get_merge_request", {"project_id": "1"}),
+            ("mcp__ccd_pr__set_auto_merge", {"enabled": False}), ("mcp__ccd_pr__get_status", {}),
+            ("Agent", {"prompt": PUSH}), ("Skill", {"skill": "x"}), ("TaskStop", {}),
+            ("Monitor", {"ws": {"url": "wss://x"}}), ("Read", {"file_path": "x"})], 0)
+
+
+class OtherShells(Hook):
+    def test_a_release_is_sent_to_the_session_shell(self):
+        commands = [PUSH, PR + "create --draft --title t --body b", PR + "merge 1", PR + "ready 1",
+                    PR + "update-branch 1", "git -C /x " + "push", "cd /x && " + PUSH]
+        self.check([(t, {"command": c}) for t in OTHER_SHELLS for c in commands], 2,
+                   says="PR release gate BLOCKED")
+
+    def test_why_it_is_refused(self):
+        self.check([(t, {"command": PUSH}) for t in OTHER_SHELLS], 2,
+                   says="cannot tell which folder")
+
+    def test_force_and_no_verify_are_refused_there_too(self):
+        self.check([(OTHER_SHELLS[0], {"command": PUSH + " --force"}),
+                    (OTHER_SHELLS[0], {"command": "git" + " push --no-verify"})], 2)
+
+    def test_the_other_key_shells_use(self):
+        self.check([("mcp__new__run", {"cmd": PUSH}),
+                    ("shell", {"command": ["bash", "-lc", PUSH]})], 2)
+
+    def test_monitor_is_held_to_the_receipt_rule(self):
+        self.check([("Monitor", {"command": PUSH, "description": "d"}),
+                    ("Monitor", {"command": PR + "merge 1", "description": "d"})], 2)
+
+    def test_ordinary_commands_pass(self):
+        commands = ["git status", "npm run dev", "git log -1", PR + "view 1", PR + "ready 1 --undo",
+                    "tail -f app.log | grep --line-buffered ERROR"]
+        self.check([(t, {"command": c}) for t in OTHER_SHELLS + ["Monitor"] for c in commands], 0)
+
+
+class TheKnownShellsAreUnchanged(Hook):
+    def test_a_shell_call_with_no_command_is_refused(self):
+        self.check([("Bash", {}), ("PowerShell", {"command": " "}), ("", {})], 2)
+
+    def test_no_input_schema_is_refused(self):
+        self.check([("Bash", None), ("mcp__x__y", "text")], 2)
+
+    def test_release_and_ordinary(self):
+        self.check([("Bash", {"command": PUSH}), ("PowerShell", {"command": PR + "merge 1"})], 2)
+        self.check([("Bash", {"command": "ls"}), ("PowerShell", {"command": "git status"})], 0)
+
+
+class TheInstallerRegistersOneBroadMatcher(unittest.TestCase):
+    def test_fresh_install(self):
+        spec = importlib.util.spec_from_file_location(
+            "install_release_by_action", ROOT / "scripts" / "install_pr_release_gate.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as tmp:
+            module.SETTINGS = Path(tmp) / "settings.json"
+            module.install_claude_hook()
+            pre = json.loads(module.SETTINGS.read_text(encoding="utf-8"))["hooks"]["PreToolUse"]
+        self.assertEqual([i["matcher"] for i in pre],
+                         ["^(?!(?:Read|Edit|Write|NotebookEdit|Glob|Grep)$)"])
+
+
+if __name__ == "__main__":
+    unittest.main()

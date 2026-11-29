@@ -3977,6 +3977,47 @@ def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> boo
     return True
 
 
+# A release through a service instead of a shell (UNI-3634), known by what the call does: its
+# action's words and the repository or merge it names, never by the server's name or a list of
+# actions. An action added later is refused when it changes one of these things.
+SERVICE_READS = frozenset({"get", "list", "search", "read", "find", "view", "fetch"})
+SERVICE_WRITES = frozenset({"create", "update", "delete", "replace", "write", "push", "edit",
+                            "set", "publish"})
+SERVICE_RELEASE_OBJECTS = frozenset({"pull", "pr", "prs", "merge", "push", "file", "content", "commit",
+                                     "ref", "tree", "release", "tag"})
+SERVICE_DISCUSSION = frozenset({"review", "comment"})
+
+
+def service_releases(tool: str, given: dict) -> bool:
+    """True when this service call would publish code, open, ready or merge a pull request."""
+    words = [word.rstrip("s") if len(word) > 3 else word
+             for word in _tool_call().action(tool).split("_")]
+    reads = words[0] in SERVICE_READS or words[-1] in SERVICE_READS
+    if reads and not SERVICE_WRITES & set(words):
+        return False
+    merges = "merge" in words
+    if merges and "auto" in words:  # turning auto-merge off releases nothing
+        return given.get("enabled") is not False
+    if merges and {"pull", "pr", "diff", "request"} & set(words):
+        return True
+    if not (given.get("owner") and given.get("repo")):
+        return False
+    if words == ["update", "pull", "request"]:  # an edit, unless it changes the draft state
+        return "draft" in given and given["draft"] is not True
+    if SERVICE_DISCUSSION & set(words) and not merges:
+        return False
+    return bool(SERVICE_RELEASE_OBJECTS & set(words))
+
+
+def _tool_call():
+    """hooks/lib/tool_call.py, loaded only by the hook. If it cannot load, the hook refuses."""
+    lib = str(Path(__file__).resolve().parents[3] / "hooks" / "lib")
+    if lib not in sys.path:
+        sys.path.append(lib)
+    import tool_call
+    return tool_call
+
+
 def hook() -> int:
     """The PreToolUse hook; every refusal is written to the shared block log."""
     return run_logged("pr_release_gate", _hook)
@@ -3992,10 +4033,23 @@ def _hook() -> int:
         sys.stderr.write("PR release gate BLOCKED: missing hook tool_input schema\n")
         return 2
     tool_input = payload["tool_input"]
-    command = str(tool_input.get("command") or tool_input.get("cmd") or "")
-    if not command.strip():
+    tool = str(payload.get("tool_name") or "")
+    command = _tool_call().command_text(tool_input)
+    if not command and tool in ("", "Bash", "PowerShell"):
         sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
         return 2
+    # A server's own shell runs in a folder this hook cannot know, so a release there is refused
+    # below. Every other check on the command's text is the same for every shell.
+    served = tool.startswith("mcp__")
+    if served and service_releases(tool, tool_input):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: `{tool}` carries no release receipt, so this gate cannot "
+            "check what it would publish. Push with git and open the draft with "
+            "`pr_release_gate.py pr-create`, from the session's own shell. Ready and merge "
+            "are Phill's.\n")
+        return 2
+    if not command:
+        return 0
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
         invokes(command, "git") or invokes(command, "gh")
     ):
@@ -4072,6 +4126,14 @@ def _hook() -> int:
     if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
+    if served and (is_push_invocation(release_view)
+                   or any(action in RELEASE_ACTIONS | UPDATE_ACTIONS for action in gh_actions)
+                   or (wsl is not None and not _release_is_plain(shlex.join(wsl[2])))
+                   or (wsl is not None and is_push_invocation(shlex.join(wsl[2])))):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: `{tool}` runs its own shell, and this gate cannot tell "
+            "which folder that shell is in. Run the release command in the session's own shell.\n")
+        return 2
     if wsl is not None:
         # The command inside an admitted wsl.exe call is held to the plain-release rule (see
         # release_not_plain) here, before WSL is asked, whatever gate version WSL has.

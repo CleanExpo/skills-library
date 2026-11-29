@@ -178,6 +178,18 @@ class TestInstall(unittest.TestCase):
         self.assertEqual((rc, asked), (0, []))
         self.assertFalse(os.path.exists(self.agents))
 
+    def test_a_windows_machine_named_like_the_mini_is_not_the_mini(self):
+        if hasattr(I.os, "getuid"):                     # take it away, as on Windows, and put it back
+            self.addCleanup(setattr, I.os, "getuid", I.os.getuid)
+            del I.os.getuid
+        try:
+            rc = self.run_inst(host="Phills-Mac-mini-PC")
+        except AttributeError as e:
+            self.fail("the installer asked for a uid where there is none: %s" % e)
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.agents))
+        self.assertFalse(os.path.exists(self.calls))
+
 
 if __name__ == "__main__":
     unittest.main()

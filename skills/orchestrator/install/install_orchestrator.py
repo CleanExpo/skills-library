@@ -86,10 +86,11 @@ def main(argv, agents=None, state=None, launchctl="launchctl"):
     def lc(*a):
         return subprocess.run([launchctl] + list(a), stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode
 
-    if not host.startswith(MINI_HOST_PREFIX):
+    # A name is not a platform: without os.getuid (Windows) this machine has no launchd either.
+    if not host.startswith(MINI_HOST_PREFIX) or not hasattr(os, "getuid"):
         print("install_orchestrator: not the Mac Mini (%s), nothing done" % host)
         return 0
-    # After the host check: Windows has no os.getuid, and this stopped there (UNI-3639).
+    # Only here: Windows has no os.getuid, and asking before the check above stopped there (UNI-3639).
     domain = "gui/%d" % os.getuid()
     os.makedirs(state, exist_ok=True)
 

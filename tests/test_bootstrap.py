@@ -103,11 +103,15 @@ class Bootstrap(unittest.TestCase):
         # The copy under test is the one in the Library, as on a machine.
         script = os.path.join(self.tmp, "bootstrap-under-test.sh")
         shutil.copyfile(BOOTSTRAP, script)
-        r = subprocess.run([shell(), script.replace("\\", "/")], cwd=self.tmp, env=self.env, text=True,
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           encoding="utf-8", errors="replace", timeout=300)
-        lines = [x for x in r.stdout.splitlines() if x.strip()]
-        return r.returncode, lines[-1] if lines else "", r.stdout
+        # To a file: on Windows a shell that outlives its killed parent holds a pipe open, and then the
+        # timeout waits for it forever (seen on 30/11/2026).
+        with tempfile.TemporaryFile() as f:
+            r = subprocess.run([shell(), script.replace("\\", "/")], cwd=self.tmp, env=self.env,
+                               stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=120)
+            f.seek(0)
+            out = f.read().decode("utf-8", "replace")
+        lines = [x for x in out.splitlines() if x.strip()]
+        return r.returncode, lines[-1] if lines else "", out
 
     def did_run(self):
         return sorted(os.listdir(self.ran))

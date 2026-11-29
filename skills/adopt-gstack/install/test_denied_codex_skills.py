@@ -114,10 +114,13 @@ class DeniedCodexSkills(unittest.TestCase):
         return r.stdout
 
     def install(self, how, **env):
-        r = subprocess.run([bash(), self.installer.replace("\\", "/")], cwd=self.tmp, text=True,
-                           env=dict(self.env, HOW=how, **env), stdin=subprocess.DEVNULL, encoding="utf-8",
-                           errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-        return r.returncode, r.stdout
+        # To a file, so the timeout works on Windows too: see tests/test_bootstrap.py.
+        with tempfile.TemporaryFile() as f:
+            r = subprocess.run([bash(), self.installer.replace("\\", "/")], cwd=self.tmp,
+                               env=dict(self.env, HOW=how, **env), stdin=subprocess.DEVNULL,
+                               stdout=f, stderr=subprocess.STDOUT, timeout=120)
+            f.seek(0)
+            return r.returncode, f.read().decode("utf-8", "replace")
 
     def left(self):
         return sorted(n for n in denied() if os.path.lexists(os.path.join(self.skills, n)))

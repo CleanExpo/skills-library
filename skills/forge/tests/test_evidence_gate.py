@@ -430,15 +430,17 @@ class InstallerOnWindows(unittest.TestCase):
         self.assertEqual(started, ["/usr/bin/env"])
         self.assertTrue(self.commands()[0].startswith("/usr/bin/env python3 "))
 
-    def test_the_registered_windows_command_runs_the_gate(self):
-        # The probe and the hook must run the same interpreter, so run what was registered, through
-        # a shell, as Claude Code does.
-        home, script = self.sandbox(self.EMPTY)
-        self.run_as("win32", home, script)
-        self.assertEqual(len(self.commands()), 1)
-        r = subprocess.run([git_bash(), "-c", self.commands()[0]], input="{}", capture_output=True,
-                           text=True, timeout=60)
-        self.assertIn("transcript_path absent", r.stdout, r.stderr)
+    def test_the_registered_command_runs_the_gate(self):
+        # The probe and the hook must run the same thing, so run what was registered, through a
+        # shell, as Claude Code does. The home folder holds a space, and an argument list hides that.
+        for platform in ("win32", "linux", "darwin"):
+            with self.subTest(platform=platform):
+                home, script = self.sandbox(self.EMPTY)
+                self.run_as(platform, home, script)
+                self.assertEqual(len(self.commands()), 1)
+                r = subprocess.run([git_bash(), "-c", self.commands()[0]], input="{}",
+                                   capture_output=True, text=True, timeout=60)
+                self.assertIn("transcript_path absent", r.stdout, r.stderr)
 
     def test_settings_keep_their_characters_line_endings_and_a_backup(self):
         # Read and written with the machine's own encoding, a UTF-8 file came back changed on

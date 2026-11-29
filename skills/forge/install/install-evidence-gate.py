@@ -6,7 +6,7 @@ settings.json after 03_quality_gate (or at the end of the first Stop group).
 Safe to re-run: does nothing if already installed. Run by bootstrap.sh, or直接:
   python3 ~/.claude/skills/forge/install/install-evidence-gate.py
 """
-import json, os, shutil, subprocess, sys, tempfile, time
+import json, os, shlex, shutil, subprocess, sys, tempfile, time
 
 HOME = os.environ["HOME"]
 INSTALL_DIR = os.path.join(HOME, ".claude", "skills", "forge", "install")
@@ -36,11 +36,12 @@ def command(gate_path):
 
 
 def command_text(gate_path):
-    """The same, for settings.json. Quoted on Windows: both paths can hold spaces, and a shell reads it."""
+    """The same, for settings.json. A shell reads this one, and a path can hold spaces, so every part is
+    quoted. A path that needs no quotes stays as it always was written on macOS and Linux."""
     parts = command(gate_path)
     if sys.platform == "win32":
         return " ".join('"%s"' % x for x in parts)
-    return " ".join(parts)
+    return " ".join(shlex.quote(x) for x in parts)
 
 
 CMD = command_text(DST)

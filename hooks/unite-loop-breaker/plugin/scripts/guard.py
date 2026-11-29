@@ -82,19 +82,43 @@ CARDS = os.path.join(STATE_DIR, "blockers") if STATE_DIR else None
 # Only watch commands that can actually block a PR.
 SCOPE = re.compile(r"(^|\s|;|&|\|)(git|gh|vercel|supabase|npm|pnpm|yarn|bun|make)\b")
 
-# Failure fingerprints, ordered most-specific first.
+# Failure fingerprints. _class() is the only way a pattern gets into CLASSES, so no class can
+# hold a bare number or match inside a longer word: a commit hash or a count is not a failure
+# (UNI-3636: hash b1401993b was labelled auth). `words` match as whole words. `codes` match only
+# with their meaning beside them: "HTTP 403", "status: 401", "403 Forbidden", "SQLSTATE 42710".
+# `marks` are symbols, `lines` are whole-line runner fingerprints. Text is already lower case.
+WORD = r"(?<!\w)(?:%s)(?!\w)"
+CODE = (r"(?<!\w)(?:https?(?:/\d(?:\.\d)?)?|status(?:[ _-]?code)?|code|(?:http ?)?error|sqlstate)"
+        r"[ \t\"':=(\[]{1,5}e?%s(?!\w|[./-]\w)")
+REASON = r"(?<!\w)%s\)?[ \t:,-]{1,3}(?:unauthori[sz]ed|forbidden)(?!\w)"
+
+
+def _class(name, words=(), codes=(), marks=(), lines=()):
+    parts = [WORD % w for w in words] + list(marks) + list(lines)
+    parts += [CODE % c for c in codes]
+    parts += [REASON % c for c in codes]
+    return name, re.compile("|".join("(?:%s)" % p for p in parts), re.M)
+
+
+# Ordered most-specific first.
 CLASSES = [
-    ("gate-receipt", r"gate receipt|pr_release_gate|release gate|receipt (is )?(stale|missing)"),
-    ("shell-substitution", r"shell substitution|command substitution not allowed"),
-    ("branch-protection", r"protected branch|required status check|review required|changes requested|not mergeable|blocked by branch protection"),
-    ("ci-red", r"checks? (have )?failed|some checks were not successful|workflow run failed|❌"),
-    ("merge-conflict", r"merge conflict|automatic merge failed|conflict in"),
-    ("auth", r"permission denied|authentication failed|not authorized|403|401|gh auth"),
-    ("no-upstream", r"no upstream|set-upstream|rejected.*non-fast-forward|fetch first"),
-    ("pg-duplicate", r"42710|already exists"),
+    _class("gate-receipt", ["gate receipt", r"pr_release_gate\w*", "release gate",
+                            "receipt (?:is )?(?:stale|missing)"]),
+    _class("shell-substitution", ["shell substitution", "command substitution not allowed"]),
+    _class("branch-protection", ["protected branch", "required status check", "review required",
+                                 "changes requested", "not mergeable", "blocked by branch protection"]),
+    _class("ci-red", ["checks? (?:have )?failed", "some checks were not successful",
+                      "workflow run failed"], marks=["❌"]),
+    _class("merge-conflict", ["merge conflict", "automatic merge failed", "conflict in"]),
+    _class("auth", ["permission denied", "authentication failed", "not authorized", "gh auth"],
+           codes=("401", "403")),
+    _class("no-upstream", ["no upstream", "set-upstream", "rejected.*non-fast-forward", "fetch first"]),
+    _class("pg-duplicate", ["already exists"], codes=("42710",)),
     # Line-anchored runner fingerprints only: bare words matched zero-exit commit prose.
-    ("test-fail", r"(?m)^(?:error:?\s*)?(?:\d+ )?tests? failed\b|^\S{0,2} ?failing tests?:|^assertionerror\b|^[= ]*\d+ failed\b[^\n]*\bin \d+(\.\d+)?s|^failed \S+::"),
-    ("build-fail", r"build failed|compilation (error|failed)|type ?error|tsc "),
+    _class("test-fail", lines=[r"^(?:error:?\s*)?(?:\d+ )?tests? failed\b", r"^\S{0,2} ?failing tests?:",
+                               r"^assertionerror\b", r"^[= ]*\d+ failed\b[^\n]*\bin \d+(?:\.\d+)?s",
+                               r"^failed \S+::"]),
+    _class("build-fail", ["build failed", "compilation (?:error|failed)", "type ?error", "tsc"]),
 ]
 
 HEX = re.compile(r"\b[0-9a-f]{7,40}\b")
@@ -186,7 +210,7 @@ def normalize(cmd):
 def classify(text):
     t = (text or "").lower()
     for name, pat in CLASSES:
-        if re.search(pat, t):
+        if pat.search(t):
             return name
     return "unknown"
 

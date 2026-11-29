@@ -10,6 +10,7 @@ round-trip every timestamp shape through both, so the two cannot disagree again.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -33,10 +34,13 @@ def _now() -> str:
 
 def _pass_report(**overrides) -> dict:
     """A schema-2 PASS of the shape the runner accepted on 17/10: a reasoning-only lane, every
-    checklist item N/A with evidence and a reason. `reviewed_at=ABSENT` drops the key, as
-    gemini's reply did."""
+    item that needs a shell N/A with evidence and a reason. `reviewed_at=ABSENT` drops the key,
+    as gemini's reply did. The items that need only the diff are PASS: since lessons K-E
+    (17/11/2026) an all-N/A PASS reads as a review that did not finish."""
     checklist = [{"id": cid, "verdict": "N/A", "evidence": f"read the diff for {cid}",
                   "reason": "reasoning-only lane: no shell"}
+                 if cid not in runner.DESK_CHECKLIST_ITEMS else
+                 {"id": cid, "verdict": "PASS", "evidence": f"read the diff for {cid}"}
                  for cid in sorted(runner.CHECKLIST_IDS)]
     report = {"schema": 2, "implementation_agent": "claude",
               "reviewer_agent": "gemini/test-model", "reviewer_session_id": "s-1",
@@ -109,10 +113,16 @@ class ApiLanesStampReviewedAtTests(unittest.TestCase):
                 else {"choices": [{"message": {"content": text}}]})
         coverage = {"total_chars": 4, "shown_chars": 4, "truncated": False,
                     "excluded_files": [], "scope_paths": [], "unseen_files": []}
-        with mock.patch.object(runner, "resolve_secret", return_value="test-key"), \
+        with mock.patch.object(runner, "resolve_secret_source", return_value=("test-key", "test")), \
              mock.patch.object(runner, "_diff_block",
                                return_value=("DIFF", "diff 4 chars", coverage)), \
-             mock.patch.object(runner, "_http_json", return_value=http):
+             mock.patch.object(runner, "_http_json", return_value=http), \
+             mock.patch.object(runner, "_openrouter_scope_refusal", return_value=None), \
+             mock.patch.object(runner, "_openrouter_cap_refusal", return_value=None), \
+             mock.patch.dict(os.environ, {"PR_GATE_OPENROUTER_MODEL": "moonshotai/kimi-k3.1-pro"}):
+            # The spend cap and the model allow-list have their own tests
+            # (test_api_key_lanes_disabled.py); here they are held open so the
+            # timestamp behaviour is tested without a network call.
             ok, why = getattr(runner, f"lane_{lane}")("brief", root, out, BASE, HEAD)
         written = json.loads(out.read_text()) if out.exists() else {}
         return ok, why, written

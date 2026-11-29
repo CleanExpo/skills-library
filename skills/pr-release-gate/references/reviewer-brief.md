@@ -24,8 +24,9 @@ Scope: {full review | drain-verification of findings <ids> | rebind after rebase
 Budget: ~{N} tool calls.
 
 REPORT CONTRACT — non-negotiable field names:
-Write `reviewer-report.json` in your cwd EARLY, then revise. Schema and exact field
-names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
+Write `reviewer-report.json` in your cwd ONCE, when the review is finished. Never write
+a draft or progress copy there: if the run stops early, the draft is read as your verdict.
+Schema and exact field names: ~/.claude/skills/pr-release-gate/references/reviewer-report-schema.md
 (schema 2; verdict PASS|FAIL; `blocking_findings` = P0/P1 only; P2s are documented
 warnings with a ticket reference; `checklist` and `coverage` as below). A report in any
 other shape is rejected by the recorder unread. Set `implementation_agent` to exactly the
@@ -95,12 +96,22 @@ evidence and answer it N/A with the reason; do not FAIL for it.
   failure-path inventory"). Docs-only change: replace the section with one line,
   `FAILURE-PATH INVENTORY: not applicable - <reason>`.
 
-- Provision the review copy BEFORE dispatch, at the candidate head:
-  `python3 ~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py provision --repo-path <review copy>`.
-  `independent_review.py` does this for shell lanes when it is the runner, but only for a
-  `package.json` repo — `provision` does nothing for a Python-only repo, so create its venv
-  the way CI's install step does and record that in KNOWN FACTS. An unprovisioned copy makes
-  every suite item unrunnable, which is how reviewers were pushed into FAIL with no finding.
+- The Codex lane of `independent_review.py` provisions its own review copy before the
+  reviewer starts (UNI-3518, `provision_review_copy`): a copy-on-write clone of the
+  candidate's `node_modules` when the committed lockfile matches, otherwise the gate's own
+  `provision` install (`npm ci` / `pnpm install --frozen-lockfile`, prisma generate, `file:`
+  builds), and a venv beside the copy for a root `requirements.txt`, all under one
+  `REVIEW_DEPS_TIMEOUT_S` limit (default 900 s). Every install process runs under macOS
+  `sandbox-exec` with writes to the candidate and its git directory denied, after a canary
+  proves the sandbox holds; off macOS, or when the sandbox is unavailable, nothing is
+  provisioned and that reason is recorded. What it did is in the reviewer's run facts
+  and in the report's `review_copy_deps`; a failure reads `deps not provisioned: <reason>`.
+  Only the builder-installed projects are covered (the root lockfile, and any nested one whose
+  folder has `node_modules` in the candidate). Any other lane, or a manual dispatch, still
+  needs `python3 ~/.claude/skills/pr-release-gate/scripts/pr_release_gate.py provision --repo-path <review copy>`
+  and, for a Python repo, a venv made the way CI's install step makes it, recorded in KNOWN
+  FACTS. An unprovisioned copy makes every suite item unrunnable, which is how reviewers were
+  pushed into FAIL with no finding.
 - Fill the DISPATCHER CLEAN-ENV SUITE slot from your own `env -i` run at this exact head:
   the command, the counts, and the absolute path of the full output.
 - Pipe the brief via stdin with a trailing `-` (`codex exec --sandbox workspace-write - < brief`);

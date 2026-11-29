@@ -9,6 +9,12 @@
 The independent reviewer writes this JSON itself after reviewing the exact two-dot diff and
 test evidence. The implementing agent must not create or edit it.
 
+The runner (`independent_review.py`) adds `"mode"`: `"verdict"` or `"discover"`. A
+discover report also carries `other_findings` (P2 and below, same fields plus `class`) and is
+a defect list for the builder, never release evidence: `issue` and `verify` accept only an
+absent mode or `"verdict"`. A verdict report also carries `"discovery"`: the sweep record it
+ran after, or `{"skipped": "<reason>"}`.
+
 ## Check the citations before you act on the findings
 
 ```bash

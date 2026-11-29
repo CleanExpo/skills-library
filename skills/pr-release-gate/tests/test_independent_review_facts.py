@@ -24,7 +24,21 @@ BASE, HEAD = "a" * 40, "b" * 40
 STALE_BRIEF = "Review this.\nbase_sha: " + "f" * 40 + "\nWRITE THE REPORT ONLY TO THE --out PATH.\n"
 
 
+@contextlib.contextmanager
+def _plain_review_copy(candidate, commit, out):
+    """Stands in for the git review copy (UNI-3363), which needs a real commit and is covered by
+    test_review_lane_tmpdir.py. These tests are about run facts and quota, so the reviewer just
+    gets an empty folder of its own as its working directory."""
+    with tempfile.TemporaryDirectory() as d:
+        yield Path(d)
+
+
 class RunFactsTests(unittest.TestCase):
+    def setUp(self):
+        p = patch.object(runner, "review_copy", _plain_review_copy)
+        p.start()
+        self.addCleanup(p.stop)
+
     def _capture(self, lane: str) -> str:
         """Run the lane against a fake CLI that records what it was given, then exits."""
         root = Path(tempfile.mkdtemp())
@@ -317,6 +331,9 @@ class RestoreHeadTests(unittest.TestCase):
                 git = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t"]
                 subprocess.run(git[:3] + ["init", "-q", "-b", "rel-branch"], check=True)
                 subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
+                # a real head, so the codex lane really launches (in its review copy, UNI-3363)
+                head = subprocess.run(git[:3] + ["rev-parse", "HEAD"], capture_output=True,
+                                      text=True, check=True).stdout.strip()
                 fake = root / "fake-cli"
                 fake.write_text("#!/bin/sh\ngit checkout -q --detach\ncat >/dev/null\nexit 0\n")
                 fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
@@ -325,7 +342,7 @@ class RestoreHeadTests(unittest.TestCase):
                 runner.resolve_secret = lambda name: "mm-test-key"
                 runner._minimax_quota = lambda key: (True, "quota 90%")
                 try:
-                    getattr(runner, f"lane_{lane}")("brief", work, root / "out.json", BASE, HEAD)
+                    getattr(runner, f"lane_{lane}")("brief", work, root / "out.json", BASE, head)
                 finally:
                     runner.which, runner.resolve_secret, runner._minimax_quota = saved
                 ref = subprocess.run(["git", "-C", str(work), "symbolic-ref", "-q", "HEAD"],
@@ -378,7 +395,10 @@ class MutantRecordTests(unittest.TestCase):
         old_lanes, old_argv = runner.LANES, sys.argv
         runner.LANES = [("cursor", bad_lane), ("gemini", next_lane)]
         sys.argv = ["independent_review.py", "--brief", str(brief), "--base", commit,
-                    "--head", commit, "--repo", str(root), "--out", str(root / "r.json")]
+                    "--head", commit, "--repo", str(root),
+                    # --out outside the repo: main() refuses one inside it (UNI-3363)
+                    "--out", str(Path(tempfile.mkdtemp()) / "r.json"),
+                    "--skip-discovery", "test fixture: mutant chain rule under test"]
         try:
             rc = runner.main()
         finally:
@@ -411,6 +431,18 @@ class CommitShaTests(unittest.TestCase):
         self.brief = self.root / "brief.md"
         self.brief.write_text("Review this diff.\nFAILURE-PATH INVENTORY: not applicable - test fixture brief")
         self.out = self.root / "report.json"
+        # Verdict mode needs a discovery sweep on record (20/11/2026). These tests are about
+        # SHA resolution, so they get a fixture record rather than a skip.
+        env = patch.dict(os.environ, {"PR_GATE_DISCOVERY_DIR": str(self.root / "discovery")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.record = runner.write_discovery_record(
+            self.work, self.base, self.head, {"lanes_with_report": ["fixture"]})
+        self.stamp = {"mode": "verdict", "discovery": {"record": str(self.record)}}
+        # UNI-3540: no package.json here, so the static precheck records that it ran nothing.
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.stamp["static_precheck"] = runner.run_static_precheck(self.work, "", [], None)[0]
+        self.assertEqual(list(self.stamp["static_precheck"]), ["not_applicable"])
 
     def git(self, *args):
         return subprocess.check_output(
@@ -440,7 +472,7 @@ class CommitShaTests(unittest.TestCase):
         self.assertEqual(code, 0)
         lane.assert_called_once()
         self.assertEqual(json.loads(self.out.read_text()),
-                         {"base_sha": self.base, "head_sha": self.head})
+                         {"base_sha": self.base, "head_sha": self.head, **self.stamp})
 
     def test_unknown_sha_exits_before_lane(self):
         for flag in ("--base", "--head"):
@@ -458,7 +490,7 @@ class CommitShaTests(unittest.TestCase):
         self.assertEqual(code, 0)
         lane.assert_called_once()
         self.assertEqual(json.loads(self.out.read_text()),
-                         {"base_sha": self.base, "head_sha": self.head})
+                         {"base_sha": self.base, "head_sha": self.head, **self.stamp})
 
 
 if __name__ == "__main__":

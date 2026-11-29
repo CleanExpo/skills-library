@@ -304,6 +304,24 @@ CONFIG_POSITION = re.compile(
     re.MULTILINE,
 )
 
+# THE ONE SPELLING OF "AUTH". AUTH is a credential word (AUTH_TOKEN, X_AUTH, OAUTH,
+# BASIC_AUTH, authHeader, AUTHORIZATION) but it also begins the ordinary nouns author and
+# authority (GIT_AUTHOR_EMAIL, AUTHORITY_ID), which refused the release gate's own
+# identity block and so every PR receipt (UNI-3575). Every pattern below that reads AUTH
+# is built from this fragment, so a rule about it is changed here and nowhere else.
+# AUTH is not read where it begins AUTHOR, AUTHORS, AUTHORITY or AUTHORITIES standing as
+# a whole word or name segment (the next character is not a letter). AUTHORIZATION,
+# AUTHORISATION, AUTHENTICATION, OAUTH and AUTH_TOKEN go on matching. camelCase
+# (authorEmail) cannot be told from authOr... by a regex, so it is still refused: the
+# safe direction, named here so nobody has to discover it.
+AUTH = r"AUTH(?!OR(?:S|ITY|ITIES)?(?![A-Za-z]))"
+# Where a name is FOUND (JSON_SECRET, SECRET_ASSIGN), every AUTH is read, AUTHOR
+# included; where a name is CALLED a credential (ALWAYS_*, CREDENTIAL_WORD), AUTH above is
+# used. So an author name is an ADJACENT name (NAME RULES below): found, and then the
+# value decides. UNI-3575 used AUTH in the finders too, so an author name was never found
+# and a token under GIT_AUTHOR_EMAIL walked through (UNI-3591).
+AUTH_FOUND = r"AUTH"
+
 # Credential stores are frequently JSON in this estate -- MCP configs, docker
 # config.json, service-account files, k8s Secret manifests. SECRET_ASSIGN and
 # CONFIG_POSITION both require shell/dotenv `KEY=value` shape, so every one of
@@ -313,7 +331,7 @@ CONFIG_POSITION = re.compile(
 JSON_SECRET = re.compile(
     r'"(?P<key>[A-Za-z0-9_.-]*'
     r'(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN'
-    r'|AUTH|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
+    r'|' + AUTH_FOUND + r'|SESSION|WEBHOOK|ACCESS|BEARER|CERT|_URL)'
     r'[A-Za-z0-9_.-]*)"\s*:\s*"(?P<val>[^"\\]{16,})"',
     re.IGNORECASE,
 )
@@ -340,6 +358,69 @@ def _token_like(seg: str) -> bool:
     return len(seg) >= 8 and any(c.isdigit() for c in seg) and any(c.isalpha() for c in seg)
 
 
+# Two narrow allow-lists for published documents, UNI-3477 (20/11/2026). CARSI evidence
+# ledgers cite https://www.safeworkaustralia.gov.au/.../model-whs-regulations-1_september_2024.pdf
+# under source_url. Its 41-character file name tripped the 20+ segment rule in
+# _token_like, and the 17-letter host label safeworkaustralia tripped the random-run
+# rule, so the gate refused grep and python3 on every ledger.
+#
+# No clearance by SHAPE. Two review rounds proved a shape rule admits a secret of the
+# same shape: lower-case word groups cleared a grouped reset token
+# (/reset-password/tqmx-vlpr-ncwe-jkhd-szfy) and a token used as a host label; a
+# document-file suffix then cleared the same token written as tqmx-vlpr-ncwe-jkhd-szfy.pdf.
+# Any shape a public file name can take, a generated token can take too.
+#
+# So clearance is by ORIGIN: PUBLIC_DOCUMENT_HOSTS is a list of exact host names, never a
+# suffix or a pattern, so widening it stays a visible decision, the way
+# NOT_A_CREDENTIAL_KEY is. On a listed host the token-shaped path segment rule and the
+# random-run rule are skipped, because those hosts publish documents and do not put
+# credentials in a path. Query strings and userinfo are still refused there, by
+# PUBLIC_URL, before anything else runs. Each entry names its evidence.
+#
+#   www.safeworkaustralia.gov.au
+#     Safe Work Australia, the national WHS regulator. CARSI's evidence ledgers cite its
+#     model WHS regulations PDF; the 41-character file name and the 17-letter host label
+#     each read as random, and the gate refused grep and python3 on every ledger,
+#     20/11/2026 (UNI-3477). Confirmed public by the address itself, a gov.au site.
+#
+#   UNI-3499 (20/11/2026). The other government sites CARSI cites, spelled exactly as
+#   its Hard Floor Care lesson source lists write them (data/courses/hard-floor-care/
+#   v1-draft/courses-catalog.json at 4ba3109d, citation count in brackets). Each answered
+#   https on 20/11/2026 (police.govt.nz with a 403 bot check). Each is a gov.au or govt.nz
+#   site, so confirmed public by the address itself:
+#     www.worksafe.govt.nz         WorkSafe New Zealand, the NZ WHS regulator (4)
+#     www.legislation.govt.nz      NZ Parliamentary Counsel Office legislation (3)
+#     www.epa.nsw.gov.au           NSW Environment Protection Authority (3)
+#     www.asbestos.nsw.gov.au      NSW Government asbestos information (1)
+#     www.poisonsinfo.nsw.gov.au   NSW Poisons Information Centre (1)
+#     www.ird.govt.nz              NZ Inland Revenue (1)
+#     www.police.govt.nz           New Zealand Police (1)
+#   Left out on purpose: classic.austlii.edu.au, poisons.co.nz, www.resene.com,
+#   www.tnstone.com.au and res.cloudinary.com are cited but are not government sites.
+#
+# Given up, stated so nobody has to discover it: a secret placed in the PATH of a URL on
+# a listed host is no longer refused by this function. Every other host is judged
+# exactly as before.
+#
+# This limit is a founder ruling, not an oversight. Three review rounds (UNI-3477) each
+# found a token the clearance let through, because the address CARSI needs is refused by
+# the same two rules that refuse tokens. Phill ruled on 20/11/2026, "Accept the narrower
+# rule": on an exact, reviewed list of government regulator hosts, a plain https URL with
+# no query string, no fragment and no user:pass@ is public. A review blocks a new entry
+# added without evidence, or a change that lets a query string, fragment, userinfo or
+# webhook through, not the path limit above.
+PUBLIC_DOCUMENT_HOSTS = frozenset({
+    "www.safeworkaustralia.gov.au",
+    "www.worksafe.govt.nz",
+    "www.legislation.govt.nz",
+    "www.epa.nsw.gov.au",
+    "www.asbestos.nsw.gov.au",
+    "www.poisonsinfo.nsw.gov.au",
+    "www.ird.govt.nz",
+    "www.police.govt.nz",
+})
+
+
 def is_bare_public_url(val: str) -> bool:
     if not PUBLIC_URL.fullmatch(val):
         return False
@@ -351,6 +432,11 @@ def is_bare_public_url(val: str) -> bool:
     if any((host == h or host.endswith("." + h)) and path.startswith(pp)
            for h, pp in _WEBHOOK_PATHS):
         return False
+    # See PUBLIC_DOCUMENT_HOSTS: an exact, listed origin, not a shape. The origin is
+    # matched as written, https only, no port, lower case, so http://, :8443 and
+    # WWW.SafeWorkAustralia.gov.au fall through to the ordinary rules below.
+    if any(val.startswith("https://" + h + "/") for h in PUBLIC_DOCUMENT_HOSTS):
+        return True
     if any(_token_like(seg) for seg in path.split("/") if seg):
         return False
     return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
@@ -401,7 +487,7 @@ ALLOW_MARKER = "cloud-secrets-gate:allow"
 SECRET_ASSIGN = re.compile(
     r"^[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z0-9_]*"
     r"(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|_AUTH|AUTH_|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
+    r"|" + AUTH_FOUND + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT)"
     r"[A-Za-z0-9_]*)[ \t]*=[ \t]*[\"']?(?P<val>[^\s\"']{16,})[\"']?[ \t]*$",
     re.MULTILINE,
 )
@@ -426,9 +512,14 @@ def is_placeholder(val: str) -> bool:
     """A placeholder word clears a value only when nothing random rides along with it.
 
     PLACEHOLDER is a substring search, so `prod_live_abc123_ZkQmWvNxYpLrTsHdJuFg`
-    was cleared by its `abc123` (review of 1d17806).
+    was cleared by its `abc123` (review of 1d17806). A 16-character run was the only
+    random shape asked about, so `example-Qz7pVn4L-Rx8Ta6Yc` (two 8-character mixed
+    pieces) was cleared under every credential name; looks_generated, the one test of a
+    generated value, is asked as well (UNI-3591 review).
     """
     if not PLACEHOLDER.search(val):
+        return False
+    if looks_generated(val):
         return False
     return not any(len(set(r)) >= 10 for r in RANDOM_RUN.findall(val))
 
@@ -480,19 +571,36 @@ def is_placeholder(val: str) -> bool:
 # connection-string rules never consulted a name and still do not.
 #
 # Left alone on purpose, each still refused and each needing its own change: KEY as the
-# head of a label (identity_key, STATE_KEY), the AUTH inside author and authority, *_url
-# fields whose address is not bare, and a credential word inside an ordinary one (the
-# ACCESS in networkAccess). With the names that really are credentials, those are the
-# 110 of the 210 files above that this change does not clear.
+# head of a label (identity_key, STATE_KEY), *_url fields whose address is not bare, and
+# a credential word inside an ordinary one (the ACCESS in networkAccess). With the names
+# that really are credentials, those are the 110 of the 210 files above that this change
+# does not clear.
+#
+# Cleared by UNI-3575, by the one AUTH fragment defined above JSON_SECRET: AUTHOR,
+# AUTHORS, AUTHORITY and AUTHORITIES as a whole word or name segment (GIT_AUTHOR_NAME,
+# GIT_AUTHOR_EMAIL, author_name, AUTHORITY_ID, $GIT_AUTHOR_NAME). Still refused: every
+# other AUTH (AUTHORIZATION, AUTHORISATION, AUTH_TOKEN, OAUTH, X_AUTH, BASIC_AUTH,
+# authHeader) and, as the safe direction, camelCase authorEmail. Assignments used to
+# read only _AUTH and AUTH_, so AUTHORIZATION=value and OAUTH=value passed, and
+# AUTHORIZATION_AUTHOR was refused only through its _AUTHOR (review of 3fa07874, P1).
+# Now that AUTH itself excludes AUTHOR, assignments read AUTH the way JSON always did:
+# every AUTH except AUTHOR and AUTHORITY is a credential word in every form.
+#
+# Narrowed by UNI-3591: AUTHOR and AUTHORITY are no longer cleared whatever they hold.
+# The finders read them (AUTH_FOUND), the credential words do not (AUTH), so an author
+# name is the third ADJACENT kind beside KEY and SESSION: a name, an address or a sentence
+# under it is cleared; a value that looks generated is refused, as under SESSION_ID.
+# tests/test_cloud_secrets_gate_shipped.py runs every shipped script through this hook,
+# so a rule that refuses one of our own scripts fails CI before it can stop the estate.
 
 # Every credential word except KEY and SESSION, as the two name rules spell them. Read
 # without regard to case here, which can only keep a name refused.
 ALWAYS_ASSIGN = re.compile(
     r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|_AUTH|AUTH_|WEBHOOK|ACCESS|BEARER|CERT", re.IGNORECASE)
+    r"|" + AUTH + r"|WEBHOOK|ACCESS|BEARER|CERT", re.IGNORECASE)
 ALWAYS_JSON = re.compile(
     r"SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|AUTH|WEBHOOK|ACCESS|BEARER|CERT|_URL", re.IGNORECASE)
+    r"|" + AUTH + r"|WEBHOOK|ACCESS|BEARER|CERT|_URL", re.IGNORECASE)
 # After KEY, these still leave the name meaning "a key": which environment or rotation
 # it belongs to, or how it is written down.
 STILL_THE_KEY = frozenset(
@@ -510,7 +618,7 @@ POINTER_WORD = frozenset("ENV ENVVAR VAR VARIABLE NAME".split())
 ENV_VAR_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+")
 CREDENTIAL_WORD = re.compile(
     r"KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|SIGNING|SALT|DSN"
-    r"|AUTH|SESSION|WEBHOOK|ACCESS|BEARER|CERT")
+    r"|" + AUTH + r"|SESSION|WEBHOOK|ACCESS|BEARER|CERT")
 UUID_SHAPE = re.compile(
     r"(?<![A-Za-z0-9])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}"
     r"-[0-9A-Fa-f]{12}(?![A-Za-z0-9])")
@@ -626,6 +734,73 @@ def is_credential_reference(name: str, val: str) -> bool:
                 and not looks_generated(val))
 
 
+# AUTHOR NAMES: AN ALLOW-LIST, NOT looks_generated (UNI-3591). Two review rounds each
+# found a generated value that looks_generated, a list of token shapes, does not name:
+# a token behind a placeholder word, then QZAP-HRFK-MJDC-WTLV. A list of shapes to refuse
+# can always miss one. So under a name whose only credential-looking word is AUTHOR,
+# AUTHORS, AUTHORITY or AUTHORITIES, a value is cleared only when it is one of the two
+# things an author field holds, and refused otherwise, as before UNI-3575:
+#   an email address  whose local part does not look generated and whose domain labels are
+#                     plain (a long lower-case word such as engineeringdivision is plain)
+#   a person's name   two to five words separated by single spaces, each a capitalised
+#                     word with a vowel (McGurk, O'Neil, Smith-Jones), an initial, or a
+#                     version number
+#   a label           lower-case words of 2 to 15 letters joined by - or _, each with a
+#                     vowel: what an AUTHORITY field holds (nonmutating-only)
+# A value under 16 characters is never matched at all (pr-release-gate).
+# Named limit, accepted on purpose: a value written by hand to look like one of these
+# (qzap-mojo-tika-lune) is cleared. Generated credentials carry digits or capitals, or a
+# vowel-less group, and none of those is in the list; QZAP-HRFK-MJDC-WTLV is refused.
+AUTHOR_WORD = re.compile(r"AUTHOR(?:S|ITY|ITIES)?(?![A-Za-z])", re.IGNORECASE)
+CREDENTIAL_WORD_ANY_CASE = re.compile(CREDENTIAL_WORD.pattern, re.IGNORECASE)
+EMAIL_SHAPE = re.compile(
+    r"(?P<local>[A-Za-z0-9._%+-]{1,64})@(?P<domain>localhost|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24})")
+NAME_WORD = re.compile(r"[A-Z][a-z]*(?:[A-Z][a-z]+)?(?:['-][A-Z]?[a-z]+)*|[A-Z]\.|[0-9]+(?:\.[0-9]+)*")
+LABEL_SHAPE = re.compile(r"[a-z]{2,15}(?:[-_][a-z]{2,15})*")
+# One piece of an author address (split at . _ + -): a lower-case word with at most a
+# two-digit suffix (mail2), digits alone (a GitHub noreply id), or, before the @ only, a
+# capitalised name (Phill, McGurk). At most one piece in the address may mix letters and
+# digits. Pieces that mix case and digits (Ab12.Cd34.Ef56) are refused (UNI-3591 ruled round).
+ADDRESS_PIECE = re.compile(r"[a-z]+[0-9]{0,2}|[0-9]+")
+LOCAL_NAME_PIECE = re.compile(r"[A-Z][a-z]+(?:[A-Z][a-z]+)?")
+
+
+def is_author_only_name(name: str) -> bool:
+    """AUTHOR (or AUTHORITY ...) is in the name and no credential word is."""
+    return bool(AUTHOR_WORD.search(name)) and not CREDENTIAL_WORD_ANY_CASE.search(name)
+
+
+def is_author_value(val: str) -> bool:
+    m = EMAIL_SHAPE.fullmatch(val)
+    if m:
+        local = [x for x in re.split(r"[._+-]", m.group("local")) if x]
+        domain = [x for x in re.split(r"[.-]", m.group("domain")) if x]
+        pieces_ok = (all(ADDRESS_PIECE.fullmatch(x) or LOCAL_NAME_PIECE.fullmatch(x)
+                         for x in local)
+                     and all(ADDRESS_PIECE.fullmatch(x) for x in domain))
+        mixed = sum(1 for x in local + domain if re.fullmatch(r"[a-z]+[0-9]+", x))
+        # looks_generated asked of every piece holding a digit or a capital, not the
+        # local part alone: a generated domain label (xqzvtrplm12) passed (UNI-3591,
+        # approved extra round). Lower-case letters alone are a word such as
+        # engineeringdivision; a letter-only code is the named limit UNI-3593.
+        return (pieces_ok and mixed <= 1 and not looks_generated(m.group("local"))
+                and not any(looks_generated(x) for x in local + domain
+                            if re.search(r"[0-9A-Z]", x)))
+    if LABEL_SHAPE.fullmatch(val):
+        return all(re.search(r"[aeiouy]", w) for w in re.split(r"[-_]", val))
+    words = val.split(" ")
+    return (2 <= len(words) <= 5 and all(NAME_WORD.fullmatch(w) for w in words)
+            and all(re.search(r"[aeiouyAEIOUY]", w) for w in words if len(w) > 2
+                    and w[0].isalpha()))
+
+
+def cleared_as_placeholder(name: str, val: str) -> bool:
+    """The placeholder shortcut, asked before any name rule. Under an author name the
+    allow-list is the only judge, so a placeholder word (an @example.com address) does not
+    clear a value the allow-list refuses (UNI-3591 ruled round: Ab12.Cd34@example.com)."""
+    return is_placeholder(val) and not is_author_only_name(name)
+
+
 @functools.lru_cache(maxsize=1024)
 def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
     """What a name rule asks once placeholders are out of the way. Cached because a
@@ -634,6 +809,8 @@ def plausibly_a_credential(name: str, val: str, always: re.Pattern) -> bool:
         return True
     if is_timestamp(val) or is_credential_reference(name, val):
         return False
+    if is_author_only_name(name):
+        return not is_author_value(val)
     return name_is_credential(name, always) or looks_generated(val)
 
 
@@ -768,7 +945,7 @@ def holds_live_credentials(path: Path) -> str | None:
         if key.lower() in NOT_A_CREDENTIAL_KEY:
             continue
         val = m.group("val")
-        if is_placeholder(val) or len(set(val)) < 5:
+        if cleared_as_placeholder(key, val) or len(set(val)) < 5:
             continue
         if is_bare_public_url(val):
             continue
@@ -782,7 +959,7 @@ def holds_live_credentials(path: Path) -> str | None:
 
     for m in SECRET_ASSIGN.finditer(text):
         name, val = m.group("name"), m.group("val")
-        if is_placeholder(val):
+        if cleared_as_placeholder(name, val):
             continue
         if len(set(val)) < 5:  # aaaaaaaa..., 00000000...
             continue
@@ -1112,6 +1289,30 @@ _GLOBAL_VALUE_FLAGS = frozenset({
 })
 
 
+# A shell redirect is not an argument. shlex (punctuation_chars) gives the operator its
+# own token, so `vercel --version 2>&1` arrived as `vercel --version 2 >& 1` and was
+# refused as `vercel 2` (17/11/2026). The operator and its target are dropped, and an
+# all-digit word right before the operator is its file descriptor. `<(`, `>(` keep their
+# `(` and are not operators here, so process substitution is still judged. Limit: a
+# digit argument spaced from a redirect (`vercel 2 >x ls`) is read as a descriptor; that
+# can only move the subcommand onto a later word, which must itself be named to pass.
+_REDIRECT_OP = re.compile(r"[<>&|]*[<>][<>&|-]*")
+
+
+def _without_redirects(tokens: list[str]) -> list[str]:
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        if _REDIRECT_OP.fullmatch(tokens[i]):
+            if out and out[-1].isdigit():
+                out.pop()
+            i += 2
+            continue
+        out.append(tokens[i])
+        i += 1
+    return out
+
+
 def _positional(rest: list[str]) -> list[str]:
     out, skip = [], False
     for t in rest:
@@ -1127,7 +1328,7 @@ def _positional(rest: list[str]) -> list[str]:
 
 def cli_reason(tokens: list[str]) -> str | None:
     """Default-deny on the vendor CLIs. The subcommand must be named to run."""
-    tokens = _strip_wrappers(tokens)
+    tokens = _strip_wrappers(_without_redirects(tokens))
     name = _cmd_name(tokens)
     allow = CLI_ALLOW.get(name)
     if allow is None:
@@ -1236,18 +1437,34 @@ _TEXT_ONLY = {"echo", "printf", "git", "grep", "egrep", "fgrep", "rg", "ag"}
 # `-o ProxyCommand=`), so what follows them is judged (review round 16).
 _ARG_ONLY = {"cp", "mv", "mkdir", "rmdir", "ls", "rm", "touch", "ln",
              "stat", "file", "du", "chmod", "chown", "which", "type", "whereis",
-             "install", "uninstall", "add", "remove", "upgrade", "info", "search"}
+             "install", "uninstall", "add", "remove", "upgrade", "info", "search",
+             # find takes paths and tests; it runs a program only after -exec,
+             # -execdir, -ok or -okdir, each on _RELAUNCH (17/11/2026: a find over
+             # "$G/vercel" was refused as `vercel d`, from `-type d`)
+             "find"}
 _RELAUNCH = _WRAPPERS | {"bash", "sh", "zsh", "dash", "ksh", "fish", "eval", "xargs",
-                         "ssh", "watch", "-c", "-e", "-exec", "-execdir",
+                         "ssh", "watch", "-c", "-e", "-exec", "-execdir", "-ok", "-okdir",
                          "-o"}  # apt-get install -o Dpkg::Post-Invoke::=<command>
 _CHUNK_SPLIT = re.compile(r"[;|&()`\n]+|\$\(")
 
 
+# A redirect inside quoted shell text, operator and target. The word scan splits on
+# `<>&`, so the target was left standing where the subcommand goes, and the scan read
+# `bash -c 'vercel 2>/dev/null env pull'` as prose and let it through (17/11/2026).
+# Not `<(` / `>(`: process substitution runs a command and stays judged.
+_REDIRECT_TEXT = re.compile(
+    r"\d*(?:&>>?|>&|<&|>>|>\||<>|<<<|<<-?|>|<)(?!\()"
+    r"\s*(?:&?-|&?\d+(?![\w./])|(?:\"[^\"]*\"|'[^']*'|[^\s;|&()<>\"'])+)?")
+
+
 def _embedded_in(text: str) -> str | None:
-    for chunk in _CHUNK_SPLIT.split(text):
-        reason = _embedded_words([w for w in _EMBED_SPLIT.split(chunk) if w])
-        if reason:
-            return reason
+    # Judged twice, as written and with redirects removed. The second reading can only
+    # add refusals: it is never used to permit what the first reading refused.
+    for reading in (text, _REDIRECT_TEXT.sub(" ", text)):
+        for chunk in _CHUNK_SPLIT.split(reading):
+            reason = _embedded_words([w for w in _EMBED_SPLIT.split(chunk) if w])
+            if reason:
+                return reason
     return None
 
 
@@ -1426,7 +1643,7 @@ def _is_sentence_argument(tokens: list[str], i: int) -> bool:
 # live tokens straight through the gate (hooks audit, 30/10/2026). Ordinary use stays
 # open: `export FOO=bar`, `set -euo pipefail`, `env -i HOME=x cmd`, `echo $HOME`.
 _SECRET_VAR_NAME = re.compile(
-    r"(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|AUTH|BEARER"
+    r"(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|PRIVATE|API_?KEY|" + AUTH + r"|BEARER"
     r"|DSN|SIGNING|COOKIE)|(?:^|_)KEY$", re.IGNORECASE)
 # `$NAME` and `${NAME...}`; `${#NAME}` (length) never matches, `${NAME:+set}` is judged below
 _VAR_REF = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)(\}|[:+\-=?#%/^,@\[]\+?)?")

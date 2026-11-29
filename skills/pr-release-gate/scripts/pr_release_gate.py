@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from urllib.parse import quote
 from collections import Counter
@@ -97,6 +98,29 @@ REVIEW_CHECKLIST = {
 }
 CHECKLIST_VERDICTS = {"PASS", "N/A"}
 
+# Lessons K-E (17/11/2026): a Codex run that died mid-review left a draft reading verdict
+# PASS with every item N/A ("Review in progress"), and this gate would have signed it. These
+# five items need only the diff, so a finished review answers them. In 271 finished PASS
+# reports surveyed that day, none answered the coverage ledger N/A and none answered more than
+# one of the other four N/A; the two dead-run drafts on disk answered all five N/A.
+# independent_review.DESK_CHECKLIST_ITEMS mirrors this; tests/unfinished_cases.py runs one
+# case table against both.
+DESK_CHECKLIST_ITEMS = ("coverage-ledger", "plan-conformance", "weakened-checks",
+                        "blast-radius", "outbound-actions")
+
+
+def unfinished_checklist_problem(verdicts: dict[str, str]) -> str | None:
+    """Why a PASS checklist reads as a review that did not finish, or None."""
+    if verdicts.get("coverage-ledger") == "N/A":
+        return ("checklist item 'coverage-ledger' is N/A on a PASS: the review did not finish. "
+                "The ledger needs only the diff, so a finished review always answers it.")
+    skipped = sorted(i for i in DESK_CHECKLIST_ITEMS if verdicts.get(i) == "N/A")
+    if len(skipped) > 1:
+        return (f"checklist items {skipped} are N/A on a PASS: the review did not finish. "
+                "They need only the diff; a finished review leaves at most one of them N/A, "
+                "with a specific reason.")
+    return None
+
 # RA-7876: a mutation-control PASS used to be discharged by any prose. It now carries one
 # record per mutant, so "planted, failed under it, passed once restored" is a set of fields
 # a validator can refuse rather than a sentence it cannot. The record is still self-reported;
@@ -118,12 +142,25 @@ MIN_FREE_ENV = "PR_RELEASE_GATE_MIN_FREE_GB"
 DEFAULT_MIN_FREE_GB = 20.0
 GIT_PUSH = re.compile(r"\bgit\b(?:(?![;&|]).)*?\bpush\b")
 GIT_INVOCATION = re.compile(r"\bgit\b")
-GH_PR_ANY = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\b")
+# The `pr` noun as gh reads it. `\bpr\b` alone also matched the `pr` in a file name such as
+# `pr-checks.yml` or `pr.yml` (a hyphen or dot is a word boundary), so the hook refused
+# `gh workflow run pr-checks.yml` as an unknown `gh pr` action (RA-7894). A `pr` followed by
+# a hyphen, dot or slash (`pr-checks.yml`, `pr.yml`, `./pr/out`) is never the word gh
+# dispatches on. Every pattern below uses this one owner.
+PR_WORD = r"\bpr(?![\w./-])"
+GH_PR_ANY = re.compile(rf"\bgh\b(?:(?![;&|]).)*?{PR_WORD}")
 GH_PR_RELEASE = re.compile(
-    r"\bgh\b(?:(?![;&|]).)*?\bpr\b(?:(?![;&|]).)*?\b(?:create|ready|merge)\b"
+    rf"\bgh\b(?:(?![;&|]).)*?{PR_WORD}(?:(?![;&|]).)*?\b(?:create|ready|merge)\b"
 )
 NONRELEASE_ACTIONS = {"view", "list", "checks", "diff", "status", "comment", "close", "reopen", "review", "edit", "lock", "unlock"}
 RELEASE_ACTIONS = {"create", "ready", "merge"}
+# Refused for every agent whatever the receipt says (founder ruling 24/11/2026, R2).
+AGENT_FORBIDDEN_ACTIONS = {"ready", "merge"}
+# `gh pr update-branch` makes GitHub merge main into the PR branch. It publishes no local
+# code, but it moves the PR head off the receipted commit, so it is gated rather than
+# allowed: the receipted head must be the PR head, and `resign-after-update` decides whether
+# the receipt may follow the merge commit (12/11/2026, RestoreAssist#2543 stranded BEHIND).
+UPDATE_ACTIONS = {"update-branch"}
 # --- branch-deletion exemption -------------------------------------------------------------
 # Refs a delete must never be waved through for, even with an explicit `--delete`. Deleting a
 # trunk is not cleanup, and `HEAD` resolves to whatever is checked out.
@@ -266,7 +303,7 @@ RAW_SEGMENT_SPLIT = re.compile(r"(?:\|\||&&|[;&|\n\r])")
 GIT_OR_GH = re.compile(r"\b(?:git|gh)\b")
 # Release intent in raw text. Broader than GIT_PUSH on purpose: it fires on the
 # bare word, so a push buried in a long script still trips the multiline refusal.
-RELEASE_INTENT = re.compile(r"\bpush\b|\bgh\b(?:(?![;&|]).)*?\bpr\b")
+RELEASE_INTENT = re.compile(rf"\bpush\b|\bgh\b(?:(?![;&|]).)*?{PR_WORD}")
 # git flags that consume the following token, so the subcommand scan skips both.
 GIT_VALUE_FLAGS = {"-C", "--git-dir", "--work-tree", "-c", "--namespace", "--exec-path"}
 
@@ -965,7 +1002,15 @@ def is_draft_undo(command: str) -> bool:
         return False
     tokens = segments[0]
     tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
-    return gh_pr_action(tokens) == "ready" and "--undo" in tokens
+    # Allow-list of the whole command, not a search for `--undo` (UNI-3547 review round 2:
+    # `gh pr ready 54 --undo --undo=false` was waived, and gh's last boolean wins, so it
+    # marked the PR ready). Exactly `gh pr ready [<one selector>] --undo`, in either order.
+    if tokens[:3] != ["gh", "pr", "ready"]:
+        return False
+    rest = tokens[3:]
+    flags = [t for t in rest if t.startswith("-")]
+    selectors = [t for t in rest if not t.startswith("-")]
+    return flags == ["--undo"] and len(selectors) <= 1
 
 
 def gh_pr_action(tokens: list[str]) -> str | None:
@@ -982,8 +1027,64 @@ def gh_pr_action(tokens: list[str]) -> str | None:
     return tokens[index] if index < len(tokens) else None
 
 
+def gh_command_word(tokens: list[str]) -> str | None:
+    """The word gh dispatches on: the first word after `gh` and its global flags."""
+    value_flags = {"--repo", "-R", "--hostname"}
+    try:
+        index = tokens.index("gh") + 1
+    except ValueError:
+        return None
+    while index < len(tokens) and tokens[index].startswith("-"):
+        flag = tokens[index].split("=", 1)[0]
+        index += 2 if flag in value_flags and "=" not in tokens[index] else 1
+    return tokens[index] if index < len(tokens) else None
+
+
+# PR_WORD lets `pr-checks.yml` through as a file name. In the command-word position the same
+# spelling can be a gh alias or extension that expands to `pr create` (`gh pr-release`), which
+# `\bpr\b` used to refuse. Position decides: an argument is a file name, the command word is not.
+_GH_PR_LOOKALIKE_WORD = re.compile(r"pr\W")
+_GH_PR_LOOKALIKE_RAW = re.compile(r"\bgh\b(?:(?![;&|]).)*?\bpr\W")
+
+
+def gh_pr_lookalike(command: str) -> bool:
+    """True when a gh command word is `pr` followed by punctuation (`pr-release`, `pr.x`, `pr/x`)."""
+    segments = shell_segments(command)
+    if not segments:  # unparseable: keep the old raw-text verdict so it still fails closed
+        return bool(_GH_PR_LOOKALIKE_RAW.search(command))
+    return any((word := gh_command_word(tokens)) is not None and _GH_PR_LOOKALIKE_WORD.match(word)
+               for tokens in segments)
+
+
 def literal_gh_pr_actions(command: str) -> list[str | None]:
     return [action for tokens in shell_segments(command) if (action := gh_pr_action(tokens)) is not None]
+
+
+# A gh short-flag cluster that names the repo: `-R`, `-Rx/y`, `-R=x/y`, or `-dR x/y` (gh's flag
+# parser reads `-dR` as `-d -R`). Single dash only: `--Repo` is not this flag.
+_GH_REPO_SHORT = re.compile(r"-[A-Za-z]*R")
+
+
+def gh_names_repo(command: str) -> bool:
+    """True when a gh command in `command` carries a real `-R` / `--repo` flag token.
+
+    The one owner of the `--repo` refusal (UNI-3545). GH_EXPLICIT_REPO searched the raw text, so
+    a `--body-file` path holding `-Recovery-` read as `-R` and a correct `gh pr create` was
+    refused. Words are read as the shell splits them: a path or a quoted title is one word that
+    does not start with `-R`. A value of another flag that is itself spelled `-R...` still
+    refuses, which only ever errs towards refusing. Unparseable text keeps the raw-text verdict,
+    so it still fails closed. A release hidden inside `sh -c '...'` is refused by the
+    literal-subcommand and plain-release rules, not here."""
+    segments = shell_segments(command)
+    if not segments:
+        return bool(GH_EXPLICIT_REPO.search(command))
+    for tokens in segments:
+        if not any(_command_name(token) == "gh" for token in tokens):
+            continue
+        for token in tokens:
+            if token == "--repo" or token.startswith("--repo=") or _GH_REPO_SHORT.match(token):
+                return True
+    return False
 
 
 def is_push_invocation(command: str) -> bool:
@@ -1028,7 +1129,8 @@ _WRAPPER_VALUE_FLAGS = {
     "builtin": set(),
     "exec": {"-a"},
     "sudo": {"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-T",
-             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type"},
+             "--user", "--group", "--host", "--prompt", "--close-from", "--role", "--type",
+             "--chdir", "--other-user", "--command-timeout"},
     "nice": {"-n", "--adjustment"},
     "nohup": set(),
     "time": {"-o", "-f", "--output", "--format"},
@@ -1037,9 +1139,33 @@ _WRAPPER_VALUE_FLAGS = {
     "xargs": {"-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-l", "-i",
               "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter",
               "--arg-file", "--replace", "--eof"},
+    # wsl.exe runs the command after its options (`wsl.exe -d Ubuntu -- git push`, or after
+    # -e/--exec), so it is a wrapper too. Without this, `wsl.exe -- bash -lc "git push"` was
+    # never classified as a release and returned 0 (Codex P1, 14/11/2026).
+    "wsl": {"-d", "--distribution", "-u", "--user", "--cd"},
 }
 _INTERPRETER_SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+_SWITCH_USER = {"su", "runuser"}  # run a -c / --command string as another user
 _MAX_NORMALISE_DEPTH = 6
+_WSL_NAMES = {"wsl", "wsl.exe"}
+
+
+def is_wsl_word(word: str) -> bool:
+    """True for wsl / wsl.exe in any case, bare or as a Windows or POSIX path."""
+    return os.path.basename(word.replace("\\", "/")).lower() in _WSL_NAMES
+
+
+def _option_width(token: str, value_flags: set[str]) -> int:
+    """How many tokens one option uses (1 or 2), read the way getopt reads it: `--name=value`,
+    `--name value`, `-C/path`, and short clusters such as `-iC /path`, where the first letter
+    that takes a value ends the cluster. Read wrongly, `env -iC /x git push` looked like the
+    command `/x` and the push behind it was not found."""
+    if token.startswith("--"):
+        return 2 if token.split("=", 1)[0] in value_flags and "=" not in token else 1
+    for index, letter in enumerate(token[1:], start=1):
+        if "-" + letter in value_flags:
+            return 1 if index + 1 < len(token) else 2
+    return 1
 
 
 def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
@@ -1051,7 +1177,7 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
         index += 1
     if index:
         return tokens[index:], True, False
-    name = os.path.basename(tokens[0])
+    name = "wsl" if is_wsl_word(tokens[0]) else os.path.basename(tokens[0])
     if name not in _WRAPPER_VALUE_FLAGS:
         return tokens, False, False
     value_flags = _WRAPPER_VALUE_FLAGS[name]
@@ -1073,8 +1199,7 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
         if token.startswith("-") and len(token) > 1:
             if name == "command" and re.fullmatch(r"-[A-Za-z]*[vV][A-Za-z]*", token):
                 return [], True, True  # `command -v git` only looks the name up
-            flag = token.split("=", 1)[0]
-            position += 2 if flag in value_flags and "=" not in token else 1
+            position += _option_width(token, value_flags)
             continue
         break
     rest = rest[position:]
@@ -1083,24 +1208,36 @@ def _strip_wrapper(tokens: list[str]) -> tuple[list[str], bool, bool]:
     return rest, True, False
 
 
-def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]], bool]:
-    """The command(s) this segment really runs, and whether anything was rewritten."""
+def normalise_segment(tokens: list[str], depth: int = 0,
+                      seen: set[str] | None = None) -> tuple[list[list[str]], bool]:
+    """The command(s) this segment really runs, and whether anything was rewritten.
+
+    `seen` collects "wsl" when a wsl wrapper that runs a command is stripped, at any depth.
+    """
     changed = False
     while True:
         stripped, did, lookup = _strip_wrapper(tokens)
         if not did:
             break
+        if seen is not None and stripped and is_wsl_word(tokens[0]):
+            seen.add("wsl")
         changed = True
         tokens = stripped
         if lookup or not tokens:
             return [], True
-    if tokens and "/" in tokens[0]:
-        base = os.path.basename(tokens[0])
-        if base in ("git", "gh") or base in _INTERPRETER_SHELLS or base in _WRAPPER_VALUE_FLAGS:
-            tokens = [base] + tokens[1:]
+    if tokens:
+        # The one owner of the command name (UNI-3401, round 7: `gh.exe api -X POST .../pulls`
+        # returned 0 while `gh api ...` was refused, because each reader compared the name its
+        # own way). Every spelling -- a Windows or POSIX path, any case, a .exe suffix -- of
+        # git, gh, a shell or a wrapper becomes its plain name here, and every check reads
+        # the normalised form.
+        name = _command_name(tokens[0])
+        if name != tokens[0] and (name in ("git", "gh") or name in _INTERPRETER_SHELLS
+                                  or name in _WRAPPER_VALUE_FLAGS):
+            tokens = [name] + tokens[1:]
             changed = True
-            if base in _WRAPPER_VALUE_FLAGS:
-                return normalise_segment(tokens, depth)
+            if name in _WRAPPER_VALUE_FLAGS:
+                return normalise_segment(tokens, depth, seen)
     if tokens and depth < _MAX_NORMALISE_DEPTH:
         name = os.path.basename(tokens[0])
         text = None
@@ -1114,15 +1251,174 @@ def normalise_segment(tokens: list[str], depth: int = 0) -> tuple[list[list[str]
                     break
         elif name == "eval" and len(tokens) > 1:
             text = " ".join(tokens[1:])
+        elif name in _SWITCH_USER:
+            # `su -c "git push" u` runs the string in a shell: read it like `sh -c`, so a
+            # release inside is found (before, it was not seen at all).
+            for position, token in enumerate(tokens[1:], start=1):
+                if token in ("-c", "--command") and position + 1 < len(tokens):
+                    text = tokens[position + 1]
+                    break
+                if token.startswith("--command="):
+                    text = token.split("=", 1)[1]
+                    break
         if text is not None:
             inner = shell_segments(text)
             if inner:
                 out: list[list[str]] = []
                 for segment in inner:
-                    expanded, _ = normalise_segment(segment, depth + 1)
+                    expanded, _ = normalise_segment(segment, depth + 1, seen)
                     out.extend(expanded)
                 return out, True
     return ([tokens] if tokens else []), changed
+
+
+def _first_word(raw: list[str]) -> str:
+    """The command word of a typed segment: the first word after leading NAME=value words."""
+    index = 0
+    while index < len(raw) and _ASSIGNMENT.match(raw[index]):
+        index += 1
+    return raw[index] if index < len(raw) else raw[0]
+
+
+def _decided_elsewhere(raw: list[str]) -> bool:
+    """A segment the walker leaves alone: plain git / gh, which the release path itself
+    decides (aliases resolved in the caller's repository), or a program that never runs its
+    arguments. Exact names only: `git.exe` is not plain, so the walker reads it."""
+    name = os.path.basename(_first_word(raw))
+    return name in ("git", "gh") or name in _DATA_ONLY
+
+
+def wsl_runs_a_command(command: str) -> bool:
+    """True when wsl runs a command anywhere in `command`: behind any word, inside any
+    multi-word argument (cmd.exe /c, powershell -Command, sh -c, eval), or in any segment of a
+    compound command. Same walker as release_not_plain, so the two cannot read a command
+    differently (UNI-3401, round 6)."""
+    return any(not _decided_elsewhere(raw) and _segment_may_release(raw, wsl_only=True)
+               for raw in shell_segments(command))
+
+
+def release_not_plain(command: str) -> str | None:
+    """The word in front of a possible release that is not plain git / gh, or None.
+
+    Allow-list (UNI-3401, round 3): a push or gh PR release is decided only when its own
+    segment, as typed, starts with git or gh (a path to them and leading NAME=value
+    assignments allowed; `git -C <repo>` names the repository). Any other word in front --
+    env, sudo, timeout, xargs, sh -c, eval, su -c, chroot, cmd.exe /c, or a program the gate
+    has never heard of -- can change where or how the release runs, so it is refused instead
+    of being modelled. The normaliser is still used, but only to FIND releases behind such
+    words.
+    """
+    for raw in shell_segments(command):
+        if not _decided_elsewhere(raw) and _segment_may_release(raw):
+            return _first_word(raw)
+    return None
+
+
+_MAX_TEXT_DEPTH = 3
+# Programs that never run their arguments as a command: `grep -rn "git push" docs/` searches
+# for text and releases nothing. An allow-list of safe programs; rg is left out (its --pre
+# option runs a command), as are find, sed and awk (-exec, e, system()).
+_DATA_ONLY = {"echo", "printf", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "ls",
+              "test", "["}
+# Behind a word that is not plain git / gh, the gate cannot resolve an alias: it may be
+# defined in another repository, another user's config, or inside WSL. So only these git
+# built-ins are known not to release there. Git never lets an alias replace a built-in.
+# Left out on purpose: push, send-pack and http-push (they publish); submodule, bisect,
+# rebase, filter-branch, difftool and mergetool (they can run a command given to them).
+_GIT_NO_RELEASE = {
+    "add", "am", "annotate", "apply", "archive", "blame", "branch", "bundle", "cat-file",
+    "check-attr", "check-ignore", "check-ref-format", "checkout", "cherry", "cherry-pick",
+    "clean", "clone", "commit", "commit-tree", "config", "count-objects", "describe", "diff",
+    "diff-files", "diff-index", "diff-tree", "fetch", "for-each-ref", "format-patch", "fsck",
+    "gc", "grep", "hash-object", "help", "init", "log", "ls-files", "ls-remote", "ls-tree",
+    "merge", "merge-base", "mktag", "mktree", "mv", "name-rev", "notes", "prune", "pull",
+    "range-diff", "read-tree", "reflog", "remote", "repack", "replace", "reset", "restore",
+    "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-branch", "show-ref",
+    "sparse-checkout", "stash", "status", "stripspace", "switch", "symbolic-ref", "tag",
+    "update-index", "update-ref", "var", "verify-commit", "verify-tag", "version",
+    "whatchanged", "worktree", "write-tree",
+}
+# gh top-level commands known not to open, ready or merge a PR. An alias (`gh co`) or an
+# extension can run anything, so a name not listed here is refused behind such a word.
+_GH_NO_RELEASE = {
+    "api", "attestation", "auth", "browse", "cache", "codespace", "completion", "config",
+    "gist", "gpg-key", "help", "issue", "label", "org", "pr", "project", "release", "repo",
+    "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "version",
+    "workflow",
+}
+# `gh pr` actions known not to release. update-branch writes to the PR branch on GitHub.
+_GH_PR_NO_RELEASE = {"checkout", "checks", "close", "comment", "diff", "edit", "list", "lock",
+                     "reopen", "review", "status", "unlock", "view"}
+
+
+def _command_name(word: str) -> str:
+    """git, gh or wsl however the word spells it: a Windows or POSIX path, any case, .exe."""
+    name = os.path.basename(word.replace("\\", "/")).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _may_release(segment: list[str]) -> bool:
+    """A command found behind a word that is not plain git / gh: can it release?"""
+    if not segment:
+        return False
+    name = _command_name(segment[0])
+    if name == "git":
+        subcommand = git_subcommand(["git"] + segment[1:])
+        return subcommand is not None and subcommand not in _GIT_NO_RELEASE
+    if name == "gh":
+        top = segment[1] if len(segment) > 1 else None
+        if top is None:
+            return False
+        if top.startswith("-"):
+            return len(segment) > 2  # a flag before the command word: fail closed
+        if top not in _GH_NO_RELEASE:
+            return True
+        if top == "pr":
+            action = gh_pr_action(["gh"] + segment[1:])
+            return action is not None and action not in _GH_PR_NO_RELEASE
+    return False
+
+
+def _segment_may_release(tokens: list[str], depth: int = 0, wsl_only: bool = False) -> bool:
+    """The one walker for a segment that is not plain git / gh: True when, starting at ANY
+    word or inside any multi-word argument, wsl runs a command, or (unless wsl_only) a
+    command that may release starts.
+
+    UNI-3401: round 4 found `flock X /usr/bin/git push` unseen, because detection looked only
+    at the command position after the wrappers it knew. Round 6 found `cmd.exe /c wsl.exe --
+    git p` unseen, because WSL detection still read past known wrappers only and release
+    detection knew only the literal word push, while `p` may be an alias defined inside WSL.
+    Such a segment is refused when this returns True, so no list of wrappers is needed, and
+    an alias the gate cannot read counts as a possible release."""
+    for start in range(len(tokens)):
+        found: set[str] = set()
+        expanded, _ = normalise_segment(tokens[start:], seen=found)
+        if "wsl" in found:
+            return True
+        if wsl_only:
+            continue
+        # The raw suffix keeps leading GIT_CONFIG_* assignments; the normalised segments carry
+        # the plain command name, so the alias and API checks read every spelling.
+        if hidden_release_reason(shlex.join(tokens[start:])) is not None or any(
+                _may_release(segment) or hidden_release_reason(shlex.join(segment)) is not None
+                for segment in expanded):
+            return True
+    if depth < _MAX_TEXT_DEPTH:
+        for token in tokens:
+            if any(character.isspace() for character in token):
+                if any(_segment_may_release(segment, depth + 1, wsl_only)
+                       for segment in shell_segments(token)):
+                    return True
+    return False
+
+
+def _release_is_plain(command: str) -> bool:
+    word = release_not_plain(command)
+    if word:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: a release must be a plain git or gh command (git -C <repo> "
+            f"names the repository); `{word}` in front of it can change where or how it runs\n")
+    return not word
 
 
 def normalised_command(command: str) -> str:
@@ -1359,6 +1655,315 @@ def is_branch_deletion_only(command: str) -> bool:
     return len(operands) >= 2
 
 
+# --- what a push actually publishes (RA-7253) -----------------------------------------------
+# The receipt binds a COMMIT. It used to be compared only to `rev-parse HEAD`, a fact about the
+# local working tree, so a valid receipt at reviewed head Y also released `git push origin
+# HEAD~1:refs/heads/main` or another branch, each at rc=0 printing a PASS naming Y.
+# Two owners, one rule (every commit published must be the receipted head):
+#   * git's pre-push hook is handed the commit each ref will publish, already resolved by git
+#     (`pre_push_commits`); that is authoritative and covers --all, --mirror and any spelling.
+#   * the PreToolUse hook sees only text, so it reads a push by POSITIVE SHAPE (like
+#     is_branch_deletion_only) and refuses every form it cannot resolve to commits.
+PUSH_HARMLESS_FLAGS = {
+    "-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "-n", "--dry-run",
+    "--porcelain", "--progress",
+}
+# `push.default` values under which a bare `git push` publishes the current branch only.
+PUSH_DEFAULT_CURRENT_ONLY = {"", "simple", "current", "upstream", "tracking"}
+
+
+def push_refspec_sources(tokens: list[str]) -> list[str] | None:
+    """Source commit-ish of every ref a `git push` publishes; [] when no refspec is named;
+    None when the form is not recognised (the caller refuses)."""
+    if not tokens or tokens[0] != "git":
+        return None
+    rest = tokens[1:]
+    if rest[:1] == ["-C"]:
+        if len(rest) < 3:
+            return None
+        rest = rest[2:]
+    if rest[:1] != ["push"]:
+        return None
+    operands: list[str] = []
+    for token in rest[1:]:
+        if token in DELETION_VALUE_FLAGS or any(
+            token.startswith(flag + "=") for flag in DELETION_VALUE_FLAGS
+        ):
+            return None  # git may be consuming the next token as this flag's value
+        if token.startswith("-"):
+            # Allow-list: git accepts any unambiguous prefix of a long option (`--al` is
+            # `--all`), so no deny-list of spellings can be complete. Unknown flags refuse.
+            if token in PUSH_HARMLESS_FLAGS:
+                continue
+            return None
+        operands.append(token)
+    if "tag" in operands[1:]:
+        return None  # `tag <name>` is a refspec spelling; a REMOTE named tag is operands[0]
+    sources = []
+    for refspec in operands[1:]:
+        if refspec.startswith("+"):
+            return None  # a forced refspec rewrites a ref; never receipt-bound
+        source = refspec.split(":", 1)[0]
+        if not source:
+            return None  # `:refs/heads/x` deletes; no commit to bind
+        sources.append(source)
+    return sources
+
+
+def push_remote_operand(tokens: list[str]) -> str | None:
+    """The remote a typed `git push` names, or None when it names none or the form is not
+    one push_refspec_sources reads. Same grammar, so the two never disagree on a command."""
+    if push_refspec_sources(tokens) is None:
+        return None
+    rest = tokens[1:]
+    if rest[:1] == ["-C"]:
+        rest = rest[2:]
+    operands = [token for token in rest[1:] if not token.startswith("-")]
+    return operands[0] if operands else None
+
+
+# --- the first push to a new, empty, private repository (UNI-3613) -----------------------------
+# Backing up a local project means creating a private GitHub repository and pushing to it. The
+# new repository has no refs, so there is no `origin/main`, and `repo_state` raised before any
+# check ran: the push had no path at all, for an agent or for a handed-over command. There is
+# nothing on the remote to review a change against and nothing to merge into, so the receipt
+# has nothing to bind. The waiver holds only while every one of these is true, read live:
+# the push names a configured remote with exactly one PUSH url; that url lists no refs;
+# GitHub reports the repository at that url as PRIVATE and empty; and every commit published
+# is the checked-out HEAD. Any failure to establish one of them falls through to the normal
+# receipt check, which fails closed. It announces on stderr, like every other waiver here.
+REMOTE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def github_repo_facts(url: str) -> dict:
+    """GitHub's own visibility and emptiness for the repository at `url`."""
+    result = subprocess.run(["gh", "repo", "view", url, "--json", "visibility,isEmpty"],
+                            text=True, capture_output=True, check=False, timeout=60)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "gh repo view failed")
+    facts = json.loads(result.stdout)
+    if not isinstance(facts, dict):
+        raise RuntimeError("gh repo view returned no object")
+    return facts
+
+
+def remote_is_empty_private_github_repo(root: Path, remote: str | None) -> bool:
+    if not remote or not REMOTE_NAME.fullmatch(remote):
+        return False
+    try:
+        if remote not in run_git("remote", cwd=root).splitlines():
+            return False
+        # git pushes to every push url a remote has, so exactly one is allowed: a second
+        # destination would receive the commit unchecked (Codex review of e4e90f1d, P1).
+        urls = run_git("remote", "get-url", "--push", "--all", remote, cwd=root).splitlines()
+        if len(urls) != 1 or not urls[0].strip():
+            return False
+        url = urls[0].strip()
+        listed = subprocess.run(["git", "ls-remote", "--", url], cwd=root, text=True,
+                                capture_output=True, check=False, timeout=120)
+        if listed.returncode or listed.stdout.strip():
+            return False
+        facts = github_repo_facts(url)
+    except Exception:
+        return False
+    return facts.get("visibility") == "PRIVATE" and facts.get("isEmpty") is True
+
+
+def first_push_waiver(root: Path, push_command: str | None, pre_push_remote: str | None,
+                      pushed_commits: list[str] | tuple[str, ...]) -> bool:
+    """True when this push is the first push to an empty private repository and publishes
+    only HEAD. Raises when the remote qualifies but the push publishes anything else."""
+    if push_command is not None:
+        segments = shell_segments(push_command)
+        if len(segments) != 1:
+            return False
+        remote = push_remote_operand(segments[0])
+    else:
+        remote = pre_push_remote
+        if not pushed_commits:
+            return False
+    if not remote_is_empty_private_github_repo(root, remote):
+        return False
+    head = run_git("rev-parse", "HEAD", cwd=root)
+    if push_command is not None:
+        assert_push_publishes_head(push_command, root, head)
+    for sha in pushed_commits:
+        _require_commit_is_head(root, sha[:12], sha, head)
+    sys.stderr.write(
+        f"PR release gate: first push to an empty private repository ({remote}), receipt "
+        f"waived for HEAD {head[:12]} only; no other check was skipped (UNI-3613)\n")
+    return True
+
+
+def _require_commit_is_head(root: Path, name: str, rev: str, head: str) -> None:
+    try:
+        resolved = run_git("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", cwd=root)
+    except Exception as exc:
+        raise ValueError(f"push source {name!r} does not resolve to a commit") from exc
+    if resolved != head:
+        raise ValueError(
+            f"this push publishes {name!r} = {resolved[:12]}, but the receipt reviewed "
+            f"{head[:12]}. The receipt binds a COMMIT, not the working tree.")
+
+
+def assert_push_publishes_head(command: str, root: Path, head: str) -> None:
+    """Every commit the typed `git push` publishes must be the receipted head."""
+    segments = shell_segments(command)
+    if len(segments) != 1:
+        raise ValueError("a release push must be a single unchained command")
+    sources = push_refspec_sources(segments[0])
+    if sources is None:
+        raise ValueError(
+            "cannot read which commit this push publishes, so nothing binds it to the reviewed "
+            "head; run it as `git push <remote> <branch>`")
+    # Refs git adds from CONFIGURATION, which the typed command never shows: a configured push
+    # refspec, a mirror remote, or followTags (any scope, any value that is not plainly off).
+    # One allow-list read of the config, applied to every push, empty refspec or not.
+    configured = subprocess.run(
+        ["git", "config", "--get-regexp", r"^(remote\..*\.(push|mirror)|push\.followtags)$"],
+        cwd=root, text=True, capture_output=True, check=False)
+    for line in configured.stdout.splitlines():
+        name, _, value = line.partition(" ")
+        if name.endswith(".push") or value.strip().lower() not in {"false", "no", "off", "0"}:
+            raise ValueError(f"git config `{name}` makes this push publish refs the command "
+                             "does not name, so nothing binds them to the reviewed head")
+    if not sources:
+        setting = subprocess.run(["git", "config", "--get", "push.default"], cwd=root,
+                                 text=True, capture_output=True, check=False)
+        default = setting.stdout.strip().lower() if setting.returncode == 0 else ""
+        if default not in PUSH_DEFAULT_CURRENT_ONLY:
+            raise ValueError(
+                f"`push.default={default}` publishes refs this command does not name")
+        sources = ["HEAD"]
+    for source in sources:
+        _require_commit_is_head(root, source, source, head)
+
+
+# --- which worktree a `gh pr create` releases (UNI-3545) ----------------------------------------
+# `gh pr create --head X` opens the PR for branch X whatever the shell's directory is. The hook
+# used the shell's directory, so a builder whose shell had reset to another worktree was checked
+# against THAT worktree's receipt and HEAD: refused as "stale" when it was right, and, worse,
+# passed on that worktree's receipt when X was never reviewed. The receipt lives in the git dir of
+# the worktree that has X checked out, so that worktree is the target. No --head keeps the shell's
+# directory (gh then uses the current branch). gh pr create's value-taking flags, so a cluster or
+# a value is never misread as --head. Taken from `gh pr create --help` (gh on the Mini, 24/11/2026).
+# Allow-list: a flag in neither set may take a value gh reads and this does not, so when a head
+# flag is present beside an unknown flag the branch cannot be read and the create is refused.
+_GH_CREATE_VALUE_LONG = {"--assignee", "--attach", "--base", "--body", "--body-file", "--head",
+                         "--label", "--milestone", "--project", "--reviewer", "--template",
+                         "--title", "--repo", "--hostname", "--recover"}
+_GH_CREATE_BOOL_LONG = {"--draft", "--dry-run", "--editor", "--fill", "--fill-first",
+                        "--fill-verbose", "--no-maintainer-edit", "--web", "--help"}
+_GH_CREATE_VALUE_SHORT = set("aBbFHlmprTtR")
+_GH_CREATE_BOOL_SHORT = set("dfewh")
+_GH_HEAD_LIKE = re.compile(r"--head|-[A-Za-z]*H")
+# gh reads a boolean flag value with Go's strconv.ParseBool, so `--draft=false` is NOT a draft.
+_GH_BOOL_TRUE = {"1", "t", "T", "TRUE", "true", "True"}
+
+
+def _gh_create_flags(tokens: list[str]):
+    """The one reader of the flags after `create` in a `gh pr create` segment, used by the head
+    rule and the draft rule. None when the segment is not `gh pr create`; otherwise
+    (words before `create`, heads, unknown flags, draft, words after `create`). `draft` is the
+    value gh would give --draft: the last --draft / -d wins and `=false` turns it off."""
+    try:
+        gh_index = tokens.index("gh")
+        index = tokens.index("create", tokens.index("pr", gh_index + 1) + 1) + 1
+    except ValueError:
+        return None
+    before = tokens[gh_index + 1:index - 1]
+    heads: list[str] = []
+    unknown: list[str] = []
+    draft = False
+    tail = tokens[index:]
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token == "--":
+            break
+        if token.startswith("--"):
+            flag, eq, value = token.partition("=")
+            if flag not in _GH_CREATE_VALUE_LONG | _GH_CREATE_BOOL_LONG:
+                unknown.append(token)
+                continue
+            if flag in _GH_CREATE_VALUE_LONG and not eq:
+                if index >= len(tokens):
+                    raise ValueError(f"`gh pr create {flag}` has no value")
+                value = tokens[index]
+                index += 1
+            if flag == "--head":
+                heads.append(value)
+            elif flag == "--draft":
+                draft = not eq or value in _GH_BOOL_TRUE
+            continue
+        if not token.startswith("-") or token == "-":
+            continue
+        for position, letter in enumerate(token[1:], start=1):
+            if letter == "d" and token[position + 1:position + 2] == "=":
+                draft = token[position + 2:] in _GH_BOOL_TRUE
+                break
+            if letter == "d":
+                draft = True
+            if letter in _GH_CREATE_VALUE_SHORT:
+                value = token[position + 1:]
+                if not value:
+                    if index >= len(tokens):
+                        raise ValueError(f"`gh pr create -{letter}` has no value")
+                    value = tokens[index]
+                    index += 1
+                if letter == "H":
+                    heads.append(value[1:] if value.startswith("=") else value)
+                break
+            if letter not in _GH_CREATE_BOOL_SHORT:
+                unknown.append(token)
+                break
+    return before, heads, unknown, draft, tail
+
+
+def gh_create_head(tokens: list[str]) -> str | None:
+    """The branch named by `--head` / `-H` in a `gh pr create` segment; None when none is named.
+    Raises when the value cannot be read as one plain local branch name."""
+    flags = _gh_create_flags(tokens)
+    if flags is None:
+        return None
+    before, heads, unknown, _draft, tail = flags
+    # gh's flag parser also reads a flag placed before `create` (`gh pr --head=b create`), which
+    # this reader does not model; a head flag there is refused rather than skipped.
+    if any(_GH_HEAD_LIKE.match(token) for token in before):
+        raise ValueError("put --head after `gh pr create`; a head flag before `create` cannot be "
+                         "read, so no receipt can be bound to it")
+    if unknown and any(_GH_HEAD_LIKE.match(token) for token in tail):
+        raise ValueError(f"cannot read which branch `gh pr create` names: {unknown[0]!r} is not a "
+                         "flag this gate knows, and it may take the next word as its value")
+    if not heads:
+        return None
+    if len(set(heads)) != 1:
+        raise ValueError(f"`gh pr create` names more than one --head ({', '.join(heads)})")
+    head = heads[0]
+    if not head or ":" in head or head.startswith("-"):
+        raise ValueError(f"--head {head!r} is not a local branch of this repository; the receipt "
+                         "is checked only for a branch checked out in one of its worktrees")
+    return head
+
+
+def head_branch_worktree(branch: str, current: str) -> str:
+    """The worktree of `current`'s repository that has `branch` checked out, else refuse."""
+    listing = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=current,
+                             text=True, capture_output=True, check=False)
+    if listing.returncode:
+        raise ValueError(f"cannot list the worktrees of {current} to find --head {branch!r}: "
+                         f"{(listing.stderr or '').strip()[:200]}")
+    path = None
+    for line in listing.stdout.splitlines():
+        if line.startswith("worktree "):
+            path = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and path:
+            return str(Path(path).resolve())
+    raise ValueError(
+        f"--head {branch!r} is not checked out in any worktree of this repository, so no receipt "
+        f"can be bound to it; check it out in a worktree and run `gh pr create` from there")
+
+
 def release_targets(command: str, default: str | None = None) -> list[str | None]:
     current = str(Path(default or os.getcwd()).expanduser().resolve())
     segments = shell_segments(command)
@@ -1368,7 +1973,10 @@ def release_targets(command: str, default: str | None = None) -> list[str | None
     if any(token in {"cd", "pushd", "popd"} or token.startswith("(") for token in tokens):
         return []
     action = gh_pr_action(tokens)
-    if action in RELEASE_ACTIONS:
+    if action == "create":
+        head = gh_create_head(tokens)
+        return [current if head is None else head_branch_worktree(head, current)]
+    if action in RELEASE_ACTIONS | UPDATE_ACTIONS:
         return [current]
     if "git" in tokens and "push" in tokens:
         try:
@@ -1380,7 +1988,50 @@ def release_targets(command: str, default: str | None = None) -> list[str | None
     return []
 
 
-def ensure_branch_not_reused(root: Path) -> None:
+PR_HISTORY_LIMIT = 200
+PR_STATES = ("OPEN", "CLOSED", "MERGED")
+
+
+def pre_push_branches(path: str | Path) -> list[str]:
+    """The destination branches named in the ref lines git hands its pre-push hook.
+
+    `git push origin HEAD:other` publishes to `other`, which the checked-out branch name
+    does not show (UNI-3381). A deletion (all-zero local sha) publishes nothing and is
+    skipped; refs outside refs/heads/* are not branches. A line that is not four fields
+    (two hex shas, a refs/ destination) is unreadable and refuses, never "nothing to check"."""
+    names = []
+    for line in Path(path).read_text().splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if (len(parts) != 4 or not parts[2].startswith("refs/")
+                or not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)
+                           for sha in (parts[1], parts[3]))):
+            raise ValueError(f"unreadable pre-push ref line: {line[:200]!r}")
+        _local_ref, local_sha, remote_ref, _remote_sha = parts
+        if remote_ref.startswith("refs/heads/") and set(local_sha) != {"0"}:
+            names.append(remote_ref[len("refs/heads/"):])
+    return names
+
+
+def pre_push_commits(path: str | Path) -> list[str]:
+    """The commit-ish of every ref git's pre-push hook says will be published (deletions
+    skipped). Same line grammar as pre_push_branches; an unreadable line refuses."""
+    shas = []
+    for line in Path(path).read_text().splitlines():
+        if not line.strip():
+            continue
+        parts = line.split()
+        if (len(parts) != 4 or not parts[2].startswith("refs/")
+                or not all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha)
+                           for sha in (parts[1], parts[3]))):
+            raise ValueError(f"unreadable pre-push ref line: {line[:200]!r}")
+        if set(parts[1]) != {"0"}:
+            shas.append(parts[1])
+    return shas
+
+
+def ensure_branch_not_reused(root: Path, destinations: list[str] | tuple[str, ...] = ()) -> None:
     """Refuse a branch whose name a CLOSED or MERGED pull request already used.
 
     The one owner of this rule. It runs when a receipt is issued, when a PR is created AND,
@@ -1390,11 +2041,21 @@ def ensure_branch_not_reused(root: Path) -> None:
     GitHub on 12/11 by exactly that push (card 1PCT-PUSH-GATE-ALLOWS-PUSH-TO-A-MERGED-PULL-
     REQUEST-BRANCH). The question is asked of GitHub by head NAME, so a merged PR whose branch
     GitHub has already deleted still refuses. A read that fails or does not parse is UNKNOWN
-    and refuses; it is never treated as "no prior PR"."""
-    branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    and refuses; it is never treated as "no prior PR".
+
+    UNI-3381: `destinations` are the branches a push actually publishes to (from git's
+    pre-push ref lines); each is checked as well as the checked-out branch. An entry that is
+    not an object, or a state outside OPEN/CLOSED/MERGED, is UNKNOWN and refuses. A full
+    page of PR_HISTORY_LIMIT results may hide older matches, so it refuses too."""
+    for branch in dict.fromkeys([run_git("symbolic-ref", "--short", "HEAD", cwd=root),
+                                 *destinations]):
+        _ensure_one_branch_not_reused(root, branch)
+
+
+def _ensure_one_branch_not_reused(root: Path, branch: str) -> None:
     result = subprocess.run(
-        ["gh", "pr", "list", "--head", branch, "--state", "all", "--limit", "200",
-         "--json", "number,state,mergedAt"],
+        ["gh", "pr", "list", "--head", branch, "--state", "all",
+         "--limit", str(PR_HISTORY_LIMIT), "--json", "number,state,mergedAt"],
         cwd=root, text=True, capture_output=True, check=False,
     )
     detail = (result.stderr or "").strip().splitlines()[-1:] or [f"exit {result.returncode}"]
@@ -1405,11 +2066,17 @@ def ensure_branch_not_reused(root: Path) -> None:
         prior = json.loads(result.stdout)
         if not isinstance(prior, list):
             raise ValueError("not a list")
+        if any(not isinstance(item, dict) or item.get("state") not in PR_STATES
+               for item in prior):
+            raise ValueError("an entry is not a PR with state OPEN, CLOSED or MERGED")
+        if len(prior) >= PR_HISTORY_LIMIT:
+            raise ValueError(f"{len(prior)} results reached the limit of {PR_HISTORY_LIMIT}; "
+                             "older PRs may be missing")
     except ValueError as exc:
         raise ValueError(f"could not verify prior PR history for branch {branch!r} "
-                         f"(UNKNOWN, refused): unreadable gh output ({exc})") from None
-    used = [item for item in prior if isinstance(item, dict)
-            and (item.get("state") in ("CLOSED", "MERGED") or item.get("mergedAt"))]
+                         f"(UNKNOWN, refused): gh output not usable ({exc})") from None
+    used = [item for item in prior
+            if item.get("state") in ("CLOSED", "MERGED") or item.get("mergedAt")]
     if used:
         found = ", ".join(f"#{item.get('number')} {item.get('state')}" for item in used[:5])
         raise ValueError(f"branch {branch!r} was used by a closed, merged or superseded PR "
@@ -1472,6 +2139,12 @@ def check_review_checklist(review: dict) -> None:
         if verdict == "N/A" and not str(entry.get("reason", "")).strip():
             raise ValueError(
                 f"checklist item {item_id!r} is N/A without a reason")
+
+    if review.get("verdict") == "PASS":
+        problem = unfinished_checklist_problem(
+            {i: str(e.get("verdict", "")).strip() for i, e in seen.items()})
+        if problem:
+            raise ValueError(problem)
 
     mutation = seen["mutation-control"]
     if str(mutation.get("verdict", "")).strip() == "PASS":
@@ -1574,6 +2247,15 @@ def load_review(path: Path, primary: str, base: str, head: str, root: Path) -> d
     # utf-8-sig: codex on Windows writes the report with a BOM, and the runner moves those
     # bytes here unchanged. A BOM-less file reads the same (LIB-REVIEW-BOM-REGRESSED).
     review = json.loads(path.read_text(encoding="utf-8-sig"))
+    # Discovery-first review (20/11/2026): a discover-mode report lists defects to fix; it
+    # is never a release verdict. Allow-list, not deny-list: only an absent mode (reports
+    # written before modes existed) or "verdict" is release evidence.
+    mode = review.get("mode", "verdict")
+    if mode != "verdict":
+        raise ValueError(
+            f"review report mode is {mode!r}, not 'verdict': a discovery sweep report is a "
+            "defect list for the builder, never release evidence. Fix the list, then run ONE "
+            "verdict round (independent_review.py --mode verdict) and issue on that report.")
     if review.get("schema") != REVIEW_SCHEMA:
         raise ValueError(
             f"review schema must be {REVIEW_SCHEMA} for a PASS (got "
@@ -1733,14 +2415,47 @@ def sigint_kwargs() -> dict:
     return {"preexec_fn": default_sigint}
 
 
-def run_tests(root: Path, tests: list[dict]) -> None:
+def pipefail_argv(command: str) -> list[str] | None:
+    """The argv that runs one --test command with `pipefail`, or None where there is no bash.
+
+    RA-7254: `shell=True` is `/bin/sh -c`, and a pipeline's exit status there is the LAST
+    stage's, so `false | cat` passed and a receipt could bind an exit code 0 to a check that
+    had failed. `bash -o pipefail` makes any failing stage fail the command. bash is named,
+    not assumed: a POSIX host without it refuses rather than quietly running the old way.
+    Windows keeps `shell=True` (cmd.exe has no pipefail; the estate's Windows hosts run
+    their checks through WSL, which is POSIX)."""
+    if os.name != "posix":
+        return None
+    bash = shutil.which("bash") or ("/bin/bash" if os.access("/bin/bash", os.X_OK) else "")
+    if not bash:
+        raise ValueError("bash is required to run a --test command with pipefail (RA-7254); "
+                         "none was found, so the command was not run")
+    return [bash, "-o", "pipefail", "-c", command]
+
+
+def run_tests(root: Path, tests: list[dict], heavy_lock: dict | None = None) -> None:
+    """Run each recorded command. `heavy_lock` ({path, timeout}, from a receipt issued under
+    --heavy-lock) makes the pre-push re-run hold the same per-repo lock (UNI-3541): before,
+    the re-run of the full suite raced every other holder and timed out."""
     for test in tests:
         command = str(test.get("command", "")).strip()
         if not command or test.get("exit_code") != 0:
             raise ValueError("receipt contains missing or failed tests")
         print(f"PR release gate: running {command}", flush=True)
-        result = subprocess.run(command, cwd=root, shell=True, env=clean_test_env(),
-                                **sigint_kwargs())
+        argv = pipefail_argv(command)
+        if heavy_lock:
+            if not argv:
+                raise ValueError("a re-run under the heavy lock needs bash; none was found")
+            argv = [*heavy_lock_prefix(str(heavy_lock["path"]), float(heavy_lock["timeout"])),
+                    *argv]
+        env = clean_test_env()
+        if heavy_lock:
+            env[_affected_module().HELD_ENV] = str(Path(str(heavy_lock["path"])).expanduser())
+        result = subprocess.run(argv if argv else command, cwd=root, shell=argv is None,
+                                env=env, **sigint_kwargs())
+        if heavy_lock and result.returncode == HEAVY_LOCK_BUSY_EXIT:
+            raise ValueError(f"timed out waiting for the heavy lock {heavy_lock['path']}; "
+                             f"no test ran: {command}")
         if result.returncode:
             raise ValueError(f"verification failed ({result.returncode}): {command}")
 
@@ -1880,12 +2595,62 @@ def assert_node_version(root: Path) -> None:
     if not problems:
         return
     raise ValueError(
-        "NODE VERSION MISMATCH -- provisioning refused, NO check has run and NOTHING was "
-        "skipped.\n  " + "\n  ".join(problems)
-        + "\nThis gate does not install or switch Node: a runtime the gate installed is not "
-        "the runtime the release was measured on. Re-run the gate on a host at the declared "
-        "version (e.g. `nvm use`), then restart at step 3."
+        "NODE VERSION MISMATCH -- refused before any lock or check: NO check has run, nothing "
+        "was queued and NOTHING was skipped.\n  " + "\n  ".join(problems)
+        + "\nNo installed Node matches either (looked in nvm and Homebrew). This gate picks an "
+        "installed Node that matches but never installs one: install the declared version "
+        "(e.g. `nvm install 22`), then run again."
     )
+
+
+# Where an installed Node is looked for when the one on PATH does not match (UNI-3544). On
+# 24/11/2026 RA-8592 waited about two hours for ra-heavy.lock and was then refused for running
+# Node 24 against `engines.node: 20.x || 22.x`, while nvm held v22 on the same Mac. Builders
+# had to remember to put it first on PATH, and kept forgetting.
+NODE_SEARCH_GLOBS = (
+    "~/.nvm/versions/node/*/bin/node",
+    "/opt/homebrew/opt/node@*/bin/node",
+    "/opt/homebrew/opt/node/bin/node",
+    "/usr/local/opt/node@*/bin/node",
+)
+
+
+def installed_nodes() -> list[tuple[tuple[int, ...], Path]]:
+    """`[(version, bin dir)]` for every Node found under NODE_SEARCH_GLOBS, newest first."""
+    import glob
+    found: dict[Path, tuple[int, ...]] = {}
+    for pattern in NODE_SEARCH_GLOBS:
+        for binary in glob.glob(os.path.expanduser(pattern)):
+            try:
+                out = subprocess.run([binary, "--version"], text=True, capture_output=True,
+                                     timeout=10).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            version = tuple(int(x) for x in re.findall(r"\d+", out)[:3])
+            if version:
+                found.setdefault(Path(binary).resolve().parent, version)
+    return sorted(((v, d) for d, v in found.items()), reverse=True)
+
+
+def ensure_node(root: Path) -> Path | None:
+    """Make every child of this process run on a Node the repository declares (UNI-3544).
+
+    Runs in the cheap checks, before any lock, so a host with no matching Node is refused in
+    seconds instead of after a queue wait. When the Node on PATH does not match and an
+    installed one does, its bin directory goes first on this process's PATH, which
+    provisioning, every --test command, the mirror and the child that runs under the heavy
+    lock all inherit. It never installs anything. Returns the directory chosen, or None when
+    PATH already matched."""
+    if not node_version_problems(root, running_node_major()):
+        return None
+    for version, bin_dir in installed_nodes():
+        if not node_version_problems(root, version[0]):
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+            print(f"PR release gate: using Node {'.'.join(map(str, version))} from {bin_dir} "
+                  "(the declared version; the Node on PATH did not match)", flush=True)
+            return bin_dir
+    assert_node_version(root)  # raises: no installed Node matches
+    return None
 
 
 def declared_package_manager(root: Path) -> tuple[str, str]:
@@ -1990,7 +2755,7 @@ def provision_steps(root: Path) -> list[tuple[Path, str]]:
 
 def provision(root: Path) -> None:
     """Establish every generated artefact the checks read, before any check runs."""
-    assert_node_version(root)
+    ensure_node(root)
     steps = provision_steps(root)
     for cwd, command in steps:
         print(f"PR release gate: provisioning `{command}` in {cwd}", flush=True)
@@ -2007,6 +2772,60 @@ def provision_root(path: str | None) -> Path:
         return Path(run_git("rev-parse", "--show-toplevel", cwd=start)).resolve()
     except Exception:
         return start
+
+
+# --- review-start static precheck (UNI-3540) -----------------------------------------------
+# WHY. On 23/11/2026 the CARSI GP-759 builder spent three Codex review rounds on commits that
+# `issue` then refused in seconds, because `npm run lint` failed on two unused test helpers
+# present since the first commit. The fix moved the head, so a fourth round only re-bound the
+# verdict. A review round is the expensive step; lint and type-check are cheap and decide the
+# receipt anyway. So independent_review.py and discovery_sweep.py call `static_precheck`
+# before any lane runs. It is `issue`'s own path -- provision(), then run_tests() -- not a
+# copy of it. `issue` takes its commands from --test; a review start takes the same strings
+# from --static-check, or derives them from the scripts the root package.json declares, run
+# with the package manager the repo declares (the same detection provision() uses).
+STATIC_CHECK_SCRIPTS = (("type-check", "typecheck"), ("lint",))
+STATIC_CHECK_RUNNERS = {"npm": "npm run", "pnpm": "pnpm run"}
+
+
+def static_check_commands(root: Path) -> list[str] | None:
+    """The type-check and lint commands the root package.json declares, in that order.
+
+    None when there is no package.json (nothing to derive from); [] when it declares neither
+    script (Unite-Group keeps them in apps/web, so the caller must name them). A manager this
+    gate cannot run is refused rather than guessed, as install_command() does."""
+    manifest = root / "package.json"
+    if not manifest.is_file():
+        return None
+    scripts = read_manifest(manifest).get("scripts")
+    scripts = scripts if isinstance(scripts, dict) else {}
+    names = [next((n for n in spellings if str(scripts.get(n, "")).strip()), None)
+             for spellings in STATIC_CHECK_SCRIPTS]
+    names = [n for n in names if n]
+    if not names:
+        return []
+    manager, source = declared_package_manager(root)
+    if manager not in STATIC_CHECK_RUNNERS:
+        raise ValueError(f"{source} declares {manager or 'no package manager'}, and the review "
+                         f"precheck runs scripts only with {sorted(STATIC_CHECK_RUNNERS)}; pass "
+                         "the commands with --static-check")
+    return [f"{STATIC_CHECK_RUNNERS[manager]} {name}" for name in names]
+
+
+def static_precheck(root: Path, head: str, commands: list[str]) -> None:
+    """Run `commands` the way `issue` runs --test, on the exact head under review.
+
+    Raises ValueError naming the failing command. The worktree must BE the head: lint reads
+    files on disk, so a dirty tree or another commit would measure something else."""
+    current = run_git("rev-parse", "HEAD", cwd=root)
+    if current != head:
+        raise ValueError(f"{root} is at {current}, not the head under review {head}; check "
+                         "that commit out in the worktree and run again")
+    if not clean(root):
+        raise ValueError(f"{root} is not clean, so lint and type-check would read files that "
+                         f"are not in {head}; commit or stash them and run again")
+    provision(root)
+    run_tests(root, [{"command": command, "exit_code": 0} for command in commands])
 
 
 def persist_review_report(review_path: Path, head: str) -> Path:
@@ -2086,19 +2905,25 @@ def append_ledger(line: dict) -> Path:
     return path
 
 
-def run_ci_mirror(root: Path, head: str) -> dict:
+def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = (),
+                  report: Path | None = None, mirror_args: tuple[str, ...] = ()) -> dict:
     """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
 
     Founder, 19/09/2026: PR #782 passed this gate's recorded tests and reached him red,
     because the recorded tests were a subset of what GitHub runs. The subset was chosen by
     the session; the mirror is derived from the workflows, so it cannot be chosen smaller.
+
+    `report` and `mirror_args` are for the run on HEAD merged with main
+    (verify_merged_with_main); the branch's own run keeps the defaults.
     """
-    report = STATE_DIR / "ci-mirror" / f"{head}.json"
+    report = report or STATE_DIR / "ci-mirror" / f"{head}.json"
     # stderr is passed through as it arrives and kept for the messages below. Captured
     # whole, the mirror's queue position and overlong-holder warnings reached the session
     # only after the wait was over, which on 22/10/2026 was over an hour of silence.
     err_lines: list[str] = []
-    with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report)],
+    gap_words = [w for name in full_suite_gaps for w in ("--full-suite-gap", name)]
+    with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report),
+                           *gap_words, *mirror_args],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as mirror:
 
         def pump() -> None:
@@ -2160,7 +2985,131 @@ def run_ci_mirror(root: Path, head: str) -> dict:
     if data.get("head_sha") != head or data.get("verdict") != "PASS":
         raise ValueError(f"ci-mirror report does not show PASS for {head}")
     return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
-            "verdict": "PASS", "steps": len(data.get("results", []))}
+            "verdict": "PASS", "steps": len(data.get("results", [])),
+            "full_suite": data.get("full_suite", True) is not False}
+
+
+FETCH_TIMEOUT_SECONDS = 300
+MERGE_TREE_TIMEOUT_SECONDS = 300
+MERGE_IDENTITY = {"GIT_AUTHOR_NAME": "pr-release-gate", "GIT_AUTHOR_EMAIL": "pr-release-gate@localhost",
+                  "GIT_COMMITTER_NAME": "pr-release-gate", "GIT_COMMITTER_EMAIL": "pr-release-gate@localhost"}
+
+
+def fetch_origin_main(root: Path) -> str:
+    """Fetch origin's main and return the SHA fetched. The one place `issue` reads main.
+
+    FETCH_HEAD is read rather than refs/remotes/origin/main because the git directory is
+    shared by every worktree of the clone and another one may fetch in between; FETCH_HEAD
+    is this worktree's own. A failed or timed-out fetch refuses: "could not look" is never
+    read as "main has not moved"."""
+    try:
+        proc = subprocess.run(
+            ["git", "fetch", "--quiet", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main"],
+            cwd=root, capture_output=True, text=True, timeout=FETCH_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"could not fetch origin main within {FETCH_TIMEOUT_SECONDS}s, so this "
+                         "branch cannot be tested merged with current main (what GitHub's "
+                         "pull_request run tests); nothing was queued and no --test command ran") from None
+    if proc.returncode != 0:
+        raise ValueError("could not fetch origin main, so this branch cannot be tested merged with "
+                         "current main (what GitHub's pull_request run tests): "
+                         f"{proc.stderr.strip()[-300:]}; nothing was queued and no --test command ran")
+    return run_git("rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=root)
+
+
+def merge_with_main(root: Path, head: str) -> dict:
+    """HEAD merged with freshly fetched main, computed without touching any ref or file.
+
+    Ledger kind 2, 24/11/2026 07:08Z: skills-library #289 passed `issue` (tests and mirror on
+    the branch alone) and failed GitHub's required check, because GitHub's pull_request run
+    tests the branch MERGED with main and main had added a test after the branch's base.
+    `git merge-tree --write-tree` writes the merged tree as an object only: exit 0 clean,
+    1 with conflicts (a tree OID on the first line, conflicted paths after it). Anything
+    else, including an exit 1 with no tree (a bad revision), is an error and refuses."""
+    main = fetch_origin_main(root)
+    try:
+        proc = subprocess.run(
+            ["git", "merge-tree", "--write-tree", "--name-only", "--no-messages", main, head],
+            cwd=root, capture_output=True, text=True, timeout=MERGE_TREE_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"git merge-tree did not finish within {MERGE_TREE_TIMEOUT_SECONDS}s merging "
+                         f"this branch with main {main[:12]}; nothing was queued") from None
+    lines = proc.stdout.splitlines()
+    tree = lines[0].strip() if lines else ""
+    if proc.returncode not in (0, 1) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree):
+        raise ValueError(f"could not merge this branch with main {main[:12]} to test it as GitHub "
+                         f"will (git merge-tree exit {proc.returncode}): {proc.stderr.strip()[-300:]}")
+    if proc.returncode == 1:
+        files = sorted({line.strip() for line in lines[1:] if line.strip()})
+        raise ValueError(f"this branch conflicts with current main ({main[:12]}) in "
+                         f"{', '.join(files) or 'unnamed paths'}. GitHub cannot run CI on a "
+                         "conflicting PR. Rebuild the branch from current main or update it, then "
+                         "run again; nothing was queued and no --test command ran")
+    same = tree == run_git("rev-parse", f"{head}^{{tree}}", cwd=root)
+    return {"main_sha": main, "merged_tree": tree, "same_as_head": same}
+
+
+def remove_temporary_worktree(root: Path, worktree: Path) -> None:
+    """Remove a worktree this gate added, whatever state it is in; never raises."""
+    subprocess.run(["git", "worktree", "remove", "--force", "--force", str(worktree)],
+                   cwd=root, capture_output=True, text=True)
+    if worktree.exists():
+        shutil.rmtree(worktree, ignore_errors=True)
+    subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True, text=True)
+
+
+def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
+                            full_suite_gaps: list[str] | tuple = ()) -> dict:
+    """Run the CI mirror on HEAD merged with main, as GitHub's pull_request run will.
+
+    The cheaper sound case first: when the merged tree IS HEAD's tree (main already in the
+    branch), the branch's own mirror run tested exactly these files, so nothing runs again.
+
+    Otherwise the merge becomes a commit object (`git commit-tree`, parents main and HEAD,
+    like GitHub's refs/pull/N/merge) checked out detached in a temporary worktree. No ref is
+    created or moved and nothing is merged locally. The worktree is removed in `finally`,
+    on a crash as on a pass. Only pull_request workflows run there: push workflows test the
+    branch alone on GitHub too, and the branch run already mirrored them. The session's
+    --test commands are not re-run: they may name the original worktree by absolute path or
+    bind --base/--head, so in the merged tree they would silently test the branch again;
+    the mirror is derived from the workflows GitHub will run."""
+    main, tree = merge["main_sha"], merge["merged_tree"]
+    if merge["same_as_head"]:
+        print(f"PR release gate: HEAD merged with main {main[:12]} is HEAD's own tree; the "
+              "mirror run above already tested it", flush=True)
+        return {"main_sha": main, "merged_tree": tree, "verdict": "SAME-TREE"}
+    commit = subprocess.run(
+        ["git", "commit-tree", tree, "-p", main, "-p", head,
+         "-m", f"pr-release-gate: {head[:12]} merged with main {main[:12]} (never referenced)"],
+        cwd=root, capture_output=True, text=True, env={**os.environ, **MERGE_IDENTITY})
+    if commit.returncode != 0:
+        raise ValueError(f"could not build the merge of this branch with main {main[:12]}: "
+                         f"{commit.stderr.strip()[-300:]}")
+    merged = commit.stdout.strip()
+    scratch = Path(tempfile.mkdtemp(prefix="pr-gate-merged-"))
+    worktree = scratch / "merged"
+    report = STATE_DIR / "ci-mirror" / f"{head}-merged-{main[:12]}.json"
+    print(f"PR release gate: running the CI mirror on HEAD merged with main {main[:12]} "
+          f"(as GitHub's pull_request run will) in {worktree}", flush=True)
+    try:
+        added = subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
+             str(worktree), merged], cwd=root, capture_output=True, text=True)
+        if added.returncode != 0:
+            raise ValueError(f"could not check out the merge with main {main[:12]} in a temporary "
+                             f"worktree: {added.stderr.strip()[-300:]}")
+        provision(worktree)
+        try:
+            mirror = run_ci_mirror(worktree, merged, full_suite_gaps, report=report,
+                                   mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
+        except ValueError as exc:
+            raise ValueError(f"this branch passes alone but NOT merged with current main "
+                             f"({main[:12]}), which is what GitHub's pull_request run tests. "
+                             f"Update the branch from main and fix it: {exc}") from None
+    finally:
+        remove_temporary_worktree(root, worktree)
+        shutil.rmtree(scratch, ignore_errors=True)
+    return {"main_sha": main, "merged_tree": tree, "merged_commit": merged, **mirror}
 
 
 def check_ci_mirror(receipt: dict, head: str) -> None:
@@ -2251,6 +3200,71 @@ def dispatch_hint(root: Path) -> str:
             f"on this branch and wait for them to finish green: {commands}")
 
 
+MERGE_READY = Path(__file__).resolve().parent / "pr_merge_ready.py"
+
+
+def _merge_ready_module():
+    # pr_merge_ready imports its sibling receipt_autopublish by bare name, which resolves only
+    # when this folder is on sys.path (true when the gate runs as a script, not when imported).
+    scripts = str(MERGE_READY.parent)
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    spec = importlib.util.spec_from_file_location("pr_merge_ready_for_gate", MERGE_READY)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def without_superseded_runs(runs: list, workflows) -> list:
+    """Drop the finished non-green check runs a later-triggered green run of the same check and
+    workflow replaced, on this head. The rule is pr_merge_ready.superseded (the one owner, also
+    used by ci_wait); this only attaches the workflow facts it needs, the way read_checks does.
+
+    Why: 28/11/2026. A duplicate dispatch left a cancelled run beside its green replacement.
+    GitHub and pr_merge_ready read the head as green; this gate judged every run and refused,
+    so the two tools disagreed about one commit. An unreadable workflow list attaches nothing,
+    and a run with no known workflow is never superseded: unknown keeps the refusal."""
+    listed = workflows.get("workflow_runs") if isinstance(workflows, dict) else None
+    by_suite = {}
+    for w in listed if isinstance(listed, list) else []:
+        if isinstance(w, dict) and {"check_suite_id", "workflow_id", "created_at"} <= w.keys():
+            by_suite[w["check_suite_id"]] = {"id": w["workflow_id"], "created_at": w["created_at"]}
+    annotated = [dict(r, workflow=by_suite.get((r.get("check_suite") or {}).get("id")))
+                 for r in runs]
+    module = _merge_ready_module()
+    return [original for original, run in zip(runs, annotated)
+            if not (run.get("status") == "completed"
+                    and str(run.get("conclusion") or "").lower() not in module.GREEN
+                    and module.superseded(run, annotated))]
+
+
+def full_suite_problems(root: Path, head: str, runs: list) -> list[str]:
+    """R1: GitHub's own result for the declared full-suite check on this exact head.
+
+    Under R1 (founder, 24/11/2026) the Mac runs only the affected tests, so the full suite is
+    proven by GitHub or by nobody. The repository declares which check that is, in
+    `.github/pr-release-gate-full-suite` (affected_tests.py owns the reader). Each declared
+    name must have a check run on the head, and every run of that name must be completed with
+    conclusion success: pending, failed, cancelled, skipped or absent is not proof. Matched by
+    the check's own name, so a matrix aggregate (RA-8625) counts and shard names do not
+    matter. A repository that declares none ran its full suite locally (affected_tests.py
+    refuses the affected path without a declaration), so there is nothing to read here."""
+    problems = []
+    for name in _affected_module().declared_full_suite_checks(root, head):
+        matching = [r for r in runs if r.get("name") == name]
+        if not matching:
+            problems.append(f"full-suite check {name!r}: absent on {head[:12]}; GitHub has not "
+                            "run the full suite on this head, and nothing else proves it")
+        for run in matching:
+            if run.get("status") != "completed" or str(run.get("conclusion") or "").lower() != "success":
+                state = run.get("conclusion") or run.get("status") or "pending"
+                problems.append(f"full-suite check {name!r}: {state} on {head[:12]}; only "
+                                "success proves the full suite (skipped, cancelled and pending "
+                                "do not)")
+    return problems
+
+
 def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     """Before a PR is opened: GitHub itself must already have run this exact commit green.
 
@@ -2278,6 +3292,11 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"
                 + dispatch_hint(Path(cwd))]
+    try:
+        workflows = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100", cwd)
+    except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
+        workflows = None
+    runs = without_superseded_runs(runs, workflows)
     problems = []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
     # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and
@@ -2307,30 +3326,204 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
             (r.get("conclusion") or "").upper() == "SUCCESS" for r in actions):
         problems.append(f"no GitHub Actions check succeeded on {head[:12]}; skipped or neutral "
                         "alone is not proof the checks ran")
-    return problems
+    return problems + full_suite_problems(Path(cwd), head, runs)
 
 
-def issue(args: argparse.Namespace) -> int:
-    # First, before anything is persisted: a run that starts too low dies mid-way (RA-7876).
+def issue_preflight(args: argparse.Namespace) -> dict:
+    """Every check `issue` can make cheaply, in the seconds before anything slow starts.
+
+    RA-8585. On 23/11/2026 RestoreAssist receipt runs queued one to two hours on the heavy
+    lock and were then refused in two seconds for a reason that was knowable before they
+    queued: HEAD detached in the release worktree, or a dirty tree. Each refusal cost the
+    whole wait again. This is the one owner of those checks: `issue` runs it before it
+    takes the heavy lock and again after (the worktree can change during a wait of hours),
+    and `preflight` runs it alone for a wrapper that takes its own lock.
+
+    What it checks, in this order (nothing here runs a --test command or waits on a lock):
+      - disk floor (RA-7876);
+      - HEAD is on a branch, and that branch is --expect-branch when one is given;
+      - the tree is clean and there is a candidate change. `clean` is exact: any entry in
+        `git status --porcelain` refuses, so there is no allowed-dirty list, and a dirty
+        `.claude/done/ACTIVE.json` refuses like any other file;
+      - the branch name was never used by a closed or merged PR;
+      - the engineering requirements, when the branch writes a spec;
+      - the review report exists, is a PASS for this exact base and head, and is under 24 h old;
+      - the repository's declared Node, picking a matching installed one (UNI-3544);
+      - with --affected-tests, the R1 command that runs the tests this change can affect.
+      - origin main is fetched and HEAD merges with it without conflicts (merge_with_main);
+        a conflicting PR gets no CI on GitHub, so it is refused here, before any wait.
+    Returns what `issue` needs afterwards; persists nothing but the fetched origin/main."""
     disk_free_start, problem = disk_floor_problem([Path.home(), Path.cwd(), STATE_DIR])
     if problem:
         raise ValueError(problem)
     root, head, base = repo_state()
+    try:
+        branch = run_git("symbolic-ref", "--short", "HEAD", cwd=root)
+    except RuntimeError:
+        raise ValueError(
+            f"HEAD is detached in {root}, so there is no branch to release. Check out the "
+            "branch being released (git switch <branch>) and run again; nothing was queued "
+            "and no --test command ran") from None
+    expected = getattr(args, "expect_branch", None)
+    if expected and branch != expected:
+        raise ValueError(f"this worktree is on branch {branch!r} but --expect-branch is "
+                         f"{expected!r}; switch to {expected!r} and run again")
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or no effective candidate content")
     ensure_branch_not_reused(root)
     check_engineering_requirements(root, base, head)
     review_path = Path(args.review_report).expanduser().resolve()
     review = load_review(review_path, args.primary_agent, base, head, root)
-    review_path = persist_review_report(review_path, head)
-    tests = [{"command": command, "exit_code": 0} for command in args.test]
+    ensure_node(root)
+    commands = list(args.test)
+    if getattr(args, "affected_tests", False):
+        commands.append(affected_tests_command(args, root, base, head))
+    tests = [{"command": command, "exit_code": 0} for command in commands]
     if not tests:
         raise ValueError("at least one repository verification command is required")
+    merge = merge_with_main(root, head)
+    return {"root": root, "head": head, "base": base, "branch": branch, "review": review,
+            "review_path": review_path, "tests": tests, "disk_free_start": disk_free_start,
+            "affected_plan": getattr(args, "_affected_plan", None), "merge": merge}
+
+
+AFFECTED_TESTS = Path(__file__).resolve().parent / "affected_tests.py"
+
+
+def _affected_module():
+    spec = importlib.util.spec_from_file_location("affected_tests_for_gate", AFFECTED_TESTS)
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def affected_tests_command(args: argparse.Namespace, root: Path, base: str, head: str) -> str:
+    """R1 (founder, 24/11/2026): the one --test command that runs only the tests this change
+    can affect, or the full suite under the per-repo heavy lock when that cannot be computed.
+    affected_tests.py decides; the command is recorded in the receipt like any --test, so the
+    pre-push re-run makes the same decision on the same two commits."""
+    module = _affected_module()
+    lock = getattr(args, "heavy_lock", None) or getattr(args, "held_heavy_lock", None)
+    if not lock:
+        raise ValueError("--affected-tests needs --heavy-lock <the repo's heavy-lock file>: an "
+                         "affected run can fall back to the full suite, which must hold it "
+                         "(UNI-3541). Nothing was queued and no test ran")
+    words = [sys.executable, str(AFFECTED_TESTS), "run", "--base", base, "--head", head,
+             "--heavy-lock", str(Path(lock).expanduser()),
+             "--lock-timeout", f"{getattr(args, 'lock_timeout', 14400.0):g}"]
+    if getattr(args, "full_command", None):
+        words += ["--full-command", args.full_command]
+    decided = module.plan(root, base, head, getattr(args, "full_command", None))
+    print(f"PR release gate: affected tests: {decided['mode']} ({decided['reason']})",
+          flush=True)
+    args._affected_plan = decided
+    return " ".join(shlex.quote(w) for w in words)
+
+
+def preflight(args: argparse.Namespace) -> int:
+    """`issue`'s cheap checks on their own: exit 0 and a line, or a refusal naming the cause."""
+    found = issue_preflight(args)
+    print(f"PR release gate preflight OK: branch {found['branch']} head {found['head'][:12]}; "
+          "no --test command was run and no lock was taken", flush=True)
+    return 0
+
+
+HEAVY_LOCK_BUSY_EXIT = 75  # EX_TEMPFAIL: what lockf (and `flock -E 75` below) exit when the lock is not won
+
+
+def heavy_lock_prefix(lock: str, timeout: float) -> list[str]:
+    """The command words that run what follows them while holding `lock`, waiting at most
+    `timeout` seconds for it.
+
+    It is the SYSTEM tool, not a flock of our own, on purpose (RA-8585 review, 23/11/2026).
+    Every other holder of these locks is `/usr/bin/lockf <file> <command>`, and BSD lockf
+    deletes the lock file when its command ends. A process that opened the file earlier and
+    polled it would then lock a file nobody else can see and run beside the next holder:
+    measured, `lockf -t 0` succeeded while such a process held the lock. Using the same tool
+    puts this wait in the same queue as everyone else's, on the same file."""
+    seconds = max(0, math.ceil(float(timeout)))
+    if sys.platform == "darwin" and os.access("/usr/bin/lockf", os.X_OK):
+        return ["/usr/bin/lockf", "-t", str(seconds), lock]
+    flock = shutil.which("flock") if os.name == "posix" else None
+    if flock:
+        return [flock, "-w", str(seconds), "-E", str(HEAVY_LOCK_BUSY_EXIT), lock]
+    raise ValueError("--heavy-lock needs /usr/bin/lockf (macOS) or flock (Linux), and this "
+                     "platform has neither; run the release step through a wrapper that locks")
+
+
+def run_under_heavy_lock(lock: str, timeout: float, argv: list[str]) -> int:
+    """Run `argv` holding `lock` and return its exit status; refuse if the lock is not won in
+    `timeout` seconds (nothing in `argv` has run by then). Exit 75 is how the lock tools say
+    "not won"; the gate itself never exits 75, so the two cannot be confused."""
+    lock_path = str(Path(lock).expanduser())
+    print(f"PR release gate: cheap checks passed; queueing on the heavy lock {lock_path} "
+          f"(up to {timeout:g}s). They run again once it is won.", flush=True)
+    status = subprocess.run([*heavy_lock_prefix(lock_path, timeout), *argv]).returncode
+    if status == HEAVY_LOCK_BUSY_EXIT:
+        raise ValueError(f"timed out after {timeout:g}s waiting for the heavy lock "
+                         f"{lock_path}; no --test command ran")
+    return status
+
+
+def issue_command(args: argparse.Namespace) -> list[str]:
+    """`issue` again, for the same arguments but without --heavy-lock: the process that runs
+    under the lock. Its first act is the cheap checks, which is the re-check after the wait."""
+    command = [sys.executable, str(Path(__file__).resolve()), "issue",
+               "--primary-agent", args.primary_agent,
+               "--review-report", str(Path(args.review_report).expanduser().resolve())]
+    for test in args.test:
+        command += ["--test", test]
+    if getattr(args, "expect_branch", None):
+        command += ["--expect-branch", args.expect_branch]
+    if getattr(args, "affected_tests", False):
+        command += ["--affected-tests"]
+    if getattr(args, "full_command", None):
+        command += ["--full-command", args.full_command]
+    # The child records the lock it runs under, so the pre-push re-run takes it too (UNI-3541).
+    command += ["--held-heavy-lock", str(Path(args.heavy_lock).expanduser()),
+                "--lock-timeout", f"{getattr(args, 'lock_timeout', 14400.0):g}"]
+    return command
+
+
+def issue(args: argparse.Namespace) -> int:
+    found = issue_preflight(args)
+    # R1: with --affected-tests the heavy lock belongs to the recorded affected-tests command,
+    # which takes it only for a full-suite run (and the pre-push re-run takes it the same way).
+    # The issue as a whole, CI mirror included, is not queued: the mirror has its own slot
+    # queue, and the RestoreAssist lead took it out from under ra-heavy (24/11/2026). Plain
+    # --test commands keep the RA-8585 behaviour: the whole issue queues on --heavy-lock.
+    if getattr(args, "heavy_lock", None) and found.get("affected_plan") is None:
+        # The queue wait comes AFTER the cheap checks, and the checks run again inside it
+        # (the worktree can change during a wait of hours). The lock is held by the system
+        # tool for the whole child run, tests and mirror included.
+        return run_under_heavy_lock(args.heavy_lock, getattr(args, "lock_timeout", 14400.0),
+                                    issue_command(args))
+    return issue_after_preflight(args, found)
+
+
+def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
+    root, head, base = found["root"], found["head"], found["base"]
+    review, tests, disk_free_start = found["review"], found["tests"], found["disk_free_start"]
+    if getattr(args, "held_heavy_lock", None):
+        os.environ[_affected_module().HELD_ENV] = str(Path(args.held_heavy_lock).expanduser())
+    review_path = persist_review_report(found["review_path"], head)
     # Before ANY exit code is bound to this head: the artefacts those commands read must be the
     # ones this commit generates, not whatever the shell inherited.
     provision(root)
     run_tests(root, tests)
-    mirror = run_ci_mirror(root, head)
+    plan = found.get("affected_plan")
+    declared = _affected_module().declared_full_suite_checks(root, head)
+    gaps = declared if plan and plan["mode"] == "affected" else []
+    mirror = run_ci_mirror(root, head, gaps)
+    if not mirror.get("full_suite", True) and not declared and not (plan and plan["mode"] == "full"):
+        raise ValueError(
+            "the mirror ran a sharded test job partially (one shard, never the full suite) and "
+            "this repository declares no GitHub full-suite check in "
+            ".github/pr-release-gate-full-suite, so nothing would prove the full suite. Declare "
+            "the aggregate required check there (RA-8625), or run with --affected-tests so a "
+            "full plan runs the whole suite here; no receipt was issued")
+    merged = verify_merged_with_main(root, head, found["branch"], found["merge"], gaps)
     current_root, current_head, current_base = repo_state()
     if current_root != root or current_head != head or current_base != base or not clean(root):
         raise ValueError("repo changed while verification was running; review is stale")
@@ -2342,8 +3535,14 @@ def issue(args: argparse.Namespace) -> int:
         "reviewer_session_id": review["reviewer_session_id"],
         "review_report_path": str(review_path),
         "review_report_sha256": hashlib.sha256(review_path.read_bytes()).hexdigest(),
-        "tests": tests, "ci_mirror": mirror, "issued_at": datetime.now(timezone.utc).isoformat(),
+        "tests": tests, "ci_mirror": mirror,
+        # Recorded, not required by verify: receipts issued before 24/11/2026 lack it.
+        "merged_with_main": merged,
+        "issued_at": datetime.now(timezone.utc).isoformat(),
     }
+    if getattr(args, "held_heavy_lock", None):
+        receipt["heavy_lock"] = {"path": args.held_heavy_lock,
+                                 "timeout": float(getattr(args, "lock_timeout", 14400.0))}
     receipt["signature"] = sign(receipt)
     target = receipt_path(root)
     target.write_text(json.dumps(receipt, indent=2) + "\n")
@@ -2371,6 +3570,8 @@ def issue(args: argparse.Namespace) -> int:
             "review_report_sha256": receipt["review_report_sha256"], "tests": tests,
             "ci_mirror_verdict": mirror["verdict"],
             "ci_mirror_report_sha256": mirror["report_sha256"],
+            "merged_with_main_sha": merged["main_sha"],
+            "merged_with_main_verdict": merged["verdict"],
             "mutation_control_verdict": str(mutation.get("verdict", "")).strip(),
             "mutation_control_reason": str(mutation.get("reason", "")).strip(),
             "mutants": len(mutation.get("mutants") or []),
@@ -2479,7 +3680,11 @@ def vault_exemption(root: Path) -> bool:
 
 
 def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
-                   validated: dict | None = None) -> int:
+                   validated: dict | None = None,
+                   destinations: list[str] | tuple[str, ...] = (),
+                   push_command: str | None = None,
+                   pushed_commits: list[str] | tuple[str, ...] = (),
+                   pre_push_remote: str | None = None) -> int:
     # The exemption is decided BEFORE `repo_state`, which resolves `origin/main` and
     # raises without it. A declared repository that has no such ref — a fresh clone, a
     # vault tracking a differently named branch — would otherwise be blocked by a
@@ -2494,10 +3699,14 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         resolved = Path(root or os.getcwd()).resolve()
     if vault_exemption(resolved):
         return 0
+    # Before `repo_state` too: an empty remote has no `origin/main` to resolve (UNI-3613).
+    if (push_command is not None or pre_push_remote is not None) and first_push_waiver(
+            resolved, push_command, pre_push_remote, pushed_commits):
+        return 0
     root, head, base = repo_state(root)
     # Re-read the branch's PR history at push time, not only at receipt issue: a PR can merge
     # between the two, and a push then re-creates the branch GitHub deleted.
-    ensure_branch_not_reused(root)
+    ensure_branch_not_reused(root, destinations)
     target = receipt_path(root)
     if not target.exists():
         raise ValueError("missing exact-SHA PR release receipt")
@@ -2513,6 +3722,18 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
         raise ValueError("invalid receipt schema or repository")
     if receipt.get("head_sha") != head or receipt.get("base_sha") != base:
         raise ValueError("receipt is stale for current HEAD or origin/main")
+    # RA-7253: `head` is now the receipted commit; hold what is actually published against it.
+    # After the exemption above, so a declared repository's pushes are still not read.
+    if push_command is not None:
+        assert_push_publishes_head(push_command, root, head)
+    for sha in pushed_commits:
+        _require_commit_is_head(root, sha[:12], sha, head)
+    # A receipt carried across GitHub's update-branch merge (resign-after-update) holds the
+    # review and mirror of the head that was actually reviewed; the carry is re-derived here,
+    # never trusted from the file alone.
+    review_base, review_head = base, head
+    if "carried" in receipt:
+        review_base, review_head = check_carried(root, base, head, receipt["carried"])
     parse_time(receipt.get("issued_at"), "receipt")
     review_path = Path(str(receipt.get("review_report_path", "")))
     if not review_path.is_absolute() or not review_path.exists():
@@ -2520,13 +3741,14 @@ def verify_receipt(root: Path | None = None, rerun_tests: bool = True,
     actual_hash = hashlib.sha256(review_path.read_bytes()).hexdigest()
     if actual_hash != receipt.get("review_report_sha256"):
         raise ValueError("independent review report changed after receipt issue")
-    load_review(review_path, receipt["primary_agent"], base, head, root)
-    check_ci_mirror(receipt, head)
+    load_review(review_path, receipt["primary_agent"], review_base, review_head, root)
+    check_ci_mirror(receipt, review_head)
     check_engineering_requirements(root, base, head)
     if not clean(root) or not has_content_delta(root, base, head):
         raise ValueError("dirty worktree or empty effective content delta")
     if rerun_tests:
-        run_tests(root, receipt.get("tests", []))
+        ensure_node(root)
+        run_tests(root, receipt.get("tests", []), receipt.get("heavy_lock"))
         if not clean(root) or run_git("rev-parse", "HEAD", cwd=root) != head:
             raise ValueError("repo changed while verification reran")
     print(f"PR_RELEASE_GATE_PASS head={head} reviewer={receipt['reviewer_agent']}")
@@ -2540,6 +3762,144 @@ def log_human_override(command: str) -> None:
             "at": datetime.now(timezone.utc).isoformat(), "cwd": os.getcwd(),
             "command_sha256": hashlib.sha256(command.encode()).hexdigest(),
         }) + "\n")
+
+
+# --- WSL hand-off (14/11/2026) -------------------------------------------------------------
+# On a Windows PC, a repository whose CI needs Linux (Restoration-World's ci.yml downloads a
+# Linux Godot binary) is released from a clone inside WSL: ci_mirror runs there and `issue`
+# writes the receipt there. This hook runs on Windows. It read `git -C /home/u/repo` as a
+# Windows path (C:\home\u\repo), failed, and refused every such push, receipt or not. It
+# cannot verify a WSL receipt itself: the clone, the receipt and the ledger all live in WSL.
+# So it hands the decision to the same gate installed inside WSL -- one owner of the rule,
+# called, never copied -- after every refusal in hook() (force, --no-verify, target
+# overrides, substitution, multiline) has already run on the whole command here.
+# Whether a wsl.exe command releases is decided by the same normaliser as every other
+# wrapper (_WRAPPER_VALUE_FLAGS["wsl"]), so `wsl.exe -- bash -lc "git push"` reaches here.
+# Recognised by POSITIVE SHAPE only. Any other wsl.exe form that releases is refused: an
+# unrecognised shape must not reach a pass by being reasoned about.
+WSL_SHAPE = "wsl.exe [-d <distro>] [--cd /absolute/path] -- <command>"
+WSL_GATE = 'exec python3 "$HOME/.claude/skills/pr-release-gate/scripts/pr_release_gate.py" hook'
+
+
+def wsl_release_parts(command: str) -> tuple[str | None, str | None, list[str]] | None:
+    """(distro, cd, inner tokens) for an admitted wsl.exe command; None when it is not wsl.exe
+    or runs no command (`wsl -l -v`, `wsl --shutdown`).
+
+    Raises ValueError for a wsl.exe command outside the admitted shape.
+    """
+    segments = shell_segments(command)
+    if len(segments) != 1 or not segments[0]:
+        return None
+    tokens = segments[0]
+    if not is_wsl_word(tokens[0]):
+        return None
+    if not _strip_wrapper(tokens)[0] and "--" not in tokens[1:]:
+        return None
+    distro = cd = None
+    index = 1
+    while index < len(tokens) and tokens[index] != "--":
+        flag = tokens[index]
+        value = tokens[index + 1] if index + 1 < len(tokens) else None
+        if flag in ("-d", "--distribution") and value and distro is None \
+                and re.fullmatch(r"[A-Za-z0-9._-]+", value):
+            distro = value
+        elif flag == "--cd" and value and cd is None and value.startswith("/"):
+            cd = value
+        else:
+            raise ValueError(f"wsl.exe release command must be `{WSL_SHAPE}`; got {flag!r}")
+        index += 2
+    inner = tokens[index + 1:]
+    if index >= len(tokens) or not inner:
+        raise ValueError(f"wsl.exe release command must be `{WSL_SHAPE}`")
+    return distro, cd, inner
+
+
+def wsl_delegated_hook(distro: str | None, cd: str | None, inner: list[str],
+                       start_dir: str | None = None, runner=subprocess.run) -> int:
+    """Ask the gate installed inside WSL about `inner`; refuse unless it allows.
+
+    The gate starts where the user's command starts: in `cd` when one was given, otherwise in
+    the caller's folder (`start_dir`), which wsl.exe translates exactly as it will for the
+    command. Forcing `~` made the gate check a different repository (Codex P1, 14/11/2026).
+    """
+    tool_input = {"command": shlex.join(inner)}
+    payload: dict = {"tool_name": "Bash", "tool_input": tool_input}
+    if cd:
+        tool_input["cwd"] = cd
+        payload["cwd"] = cd
+    args = ["wsl.exe", *(["-d", distro] if distro else []), *(["--cd", cd] if cd else []),
+            "--", "bash", "-lc", WSL_GATE]
+    try:
+        proc = runner(args, input=json.dumps(payload), text=True, capture_output=True, timeout=1800,
+                      cwd=None if cd else start_dir)
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: the release gate inside WSL could not run ({exc})\n")
+        return 2
+    sys.stdout.write(proc.stdout or "")
+    sys.stderr.write(proc.stderr or "")
+    if proc.returncode != 0:
+        sys.stderr.write(
+            f"PR release gate BLOCKED: the release gate inside WSL refused (exit {proc.returncode})\n")
+        return 2
+    sys.stderr.write("PR release gate: allowed by the release gate inside WSL\n")
+    return 0
+
+
+def agent_forbidden_refusal(gh_actions: list) -> bool:
+    """True (and the refusal written) when the command merges or readies a PR.
+
+    No agent merges or marks a PR ready, receipt or not (founder ruling 24/11/2026, R2).
+    Before, `merge` went through verify_receipt and `ready` through the green-check test, so
+    an agent holding a receipt could do either. Tier 2 auto-merge is enabled only by the
+    tier2-auto-merge workflow on GITHUB_TOKEN; Tier 1, and every CARSI PR, waits for Phill.
+    `gh pr ready --undo` is decided before this and stays allowed."""
+    forbidden = sorted({a for a in gh_actions if a in AGENT_FORBIDDEN_ACTIONS})
+    if not forbidden:
+        return False
+    sys.stderr.write(
+        f"PR release gate BLOCKED: `gh pr {forbidden[0]}` is never run by an agent. Leave the "
+        "PR as a draft with its receipt published; the tier2-auto-merge workflow enables "
+        "auto-merge for Tier 2, and Phill readies or merges everything else.\n")
+    return True
+
+
+def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> bool:
+    """True (and the refusal written) when the command opens a PR that gh would not make a draft.
+
+    UNI-3547: with repository auto-merge on, the Tier 2 lane of skills-library #286 would merge
+    a ready Tier 2 PR without Phill clicking Ready. Every `gh pr create` segment must carry
+    --draft or -d after `create`, read by the same reader as --head; a value gh reads as false,
+    a flag before `create`, or an unknown flag that may swallow --draft as its value is refused."""
+    if "create" not in gh_actions:
+        return False
+    creates = [tokens for tokens in segments if gh_pr_action(tokens) == "create"]
+    problem = None if creates else "the PR create could not be read"
+    for tokens in creates:
+        try:
+            flags = _gh_create_flags(tokens)
+        except ValueError as exc:  # a value flag with no value: gh would refuse it too
+            flags, problem = None, str(exc)
+        if flags is None:
+            problem = problem or "the PR create could not be read"
+            break
+        before, _heads, unknown, draft, _tail = flags
+        early = [token for token in before if token.startswith("-")]
+        if early:
+            problem = f"put flags after `create`, not before it ({early[0]!r})"
+        elif unknown:
+            problem = (f"{unknown[0]!r} is not a flag this gate knows, and it may take --draft "
+                       "as its value")
+        elif not draft:
+            problem = "it carries no --draft, or a --draft gh reads as false"
+        if problem:
+            break
+    if not problem:
+        return False
+    sys.stderr.write(
+        f"PR release gate BLOCKED: an agent opens a PR only as a draft: {problem}. Run "
+        "`gh pr create --draft ...`. Tier 2 auto-merge would merge a ready PR without Phill "
+        "clicking Ready.\n")
+    return True
 
 
 def hook() -> int:
@@ -2569,16 +3929,36 @@ def _hook() -> int:
     hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
-    reason = (hidden_release_reason(command, hook_cwd)
-              or hidden_release_reason(normalised_command(command), hook_cwd))
-    if reason:
-        sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
+    # A command run through wsl.exe executes inside WSL: its repository, git aliases and
+    # receipt can be read only there, so a check here that reads them reads the wrong machine
+    # ([Errno 2] on /home/u/repo). Its SHAPE is decided here, on the command as typed; the gate
+    # installed inside WSL -- the same gate, called, never copied -- decides the command itself,
+    # release or not (see wsl_release_parts). The text-only refusals below still run first.
+    # One owner decides whether WSL runs anything (the normaliser); exactly one form is routed.
+    # WSL behind another wrapper, inside sh -c, or in a compound command is refused: the host
+    # gate would check the caller's repository instead of the one WSL acts on (Codex P1 on
+    # 52c53c2b: `env wsl.exe --cd X -- git push` passed on a host receipt).
+    try:
+        wsl = wsl_release_parts(command)
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
-    for body in substitution_bodies(data_heredocs_removed(command)):
-        reason = substitution_release_reason(body, hook_cwd)
+    if wsl is None and wsl_runs_a_command(data_heredocs_removed(command)):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: a command run through WSL must be one unchained command "
+            f"starting with wsl.exe, as `{WSL_SHAPE}`\n")
+        return 2
+    if wsl is None:
+        reason = (hidden_release_reason(command, hook_cwd)
+                  or hidden_release_reason(normalised_command(command), hook_cwd))
         if reason:
-            sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+            sys.stderr.write(f"PR release gate BLOCKED: {reason}\n")
             return 2
+        for body in substitution_bodies(data_heredocs_removed(command)):
+            reason = substitution_release_reason(body, hook_cwd)
+            if reason:
+                sys.stderr.write(f"PR release gate BLOCKED: a shell substitution hides a release: {reason}\n")
+                return 2
     visible = inert_text_removed(command)
     if ("\n" in visible or "\r" in visible) and RELEASE_INTENT.search(visible):
         sys.stderr.write("PR release gate BLOCKED: multiline Git/PR commands are forbidden\n")
@@ -2602,8 +3982,12 @@ def _hook() -> int:
         return 2
     # Decided on shell-semantics words (dequoted), never on the blanked text alone.
     gh_actions = literal_gh_pr_actions(visible)
+    if gh_pr_lookalike(visible):
+        sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
+        return 2
     if (GH_PR_ANY.search(visible) or GH_PR_ANY.search(dequoted_text(visible)) or gh_actions) and (
-        not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS for action in gh_actions)
+        not gh_actions or any(action not in RELEASE_ACTIONS | NONRELEASE_ACTIONS | UPDATE_ACTIONS
+                              for action in gh_actions)
     ):
         sys.stderr.write("PR release gate BLOCKED: gh pr action must be a literal recognised subcommand\n")
         return 2
@@ -2613,14 +3997,35 @@ def _hook() -> int:
     if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
+    if wsl is not None:
+        # The command inside an admitted wsl.exe call is held to the plain-release rule (see
+        # release_not_plain) here, before WSL is asked, whatever gate version WSL has.
+        # This runs before the update-branch exit: the gate inside WSL decides a
+        # `gh pr update-branch` it is handed, against the repository WSL can read.
+        if not _release_is_plain(shlex.join(wsl[2])):
+            return 2
+        # Decided here too, whatever gate version WSL has (see agent_forbidden_refusal).
+        if agent_forbidden_refusal(gh_actions):
+            return 2
+        if non_draft_create_refusal(gh_actions, [wsl[2]]):
+            return 2
+        return wsl_delegated_hook(*wsl, start_dir=hook_cwd)
     has_gh_release = any(action in RELEASE_ACTIONS for action in gh_actions)
+    # `gh pr update-branch` moves the PR head, so it takes the same path as every other
+    # release below: the --repo / target refusals and the plain-release rule run first, and
+    # update_branch_hook decides only a plain command. (Merging main's update-branch exit in
+    # front of those checks admitted `flock X gh pr update-branch 7`, a wrapper that can
+    # change where the command runs: kind K2 of UNI-3401.)
+    has_update = any(action in UPDATE_ACTIONS for action in gh_actions)
     # A data heredoc's body (see _data_heredoc) is text written to a file. A note that
     # says "git push" is not a push (grill 18). Everything after this still reads `command`.
     is_push = is_push_invocation(release_view)
-    if not is_push and not has_gh_release:
-        return 0
-    if has_gh_release and (
-        GH_EXPLICIT_REPO.search(command) or GH_REPO_ASSIGN.search(command)
+    if not is_push and not has_gh_release and not has_update:
+        # A release the normaliser did not reach (behind an unknown program, as a path, in an
+        # argument string) is still refused here, before the not-a-release exit.
+        return 0 if _release_is_plain(data_heredocs_removed(typed_command)) else 2
+    if (has_gh_release or has_update) and (
+        gh_names_repo(command) or GH_REPO_ASSIGN.search(command)
         or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")
     ):
         sys.stderr.write("PR release gate BLOCKED: run gh PR actions from the target repo, not --repo\n")
@@ -2635,6 +4040,22 @@ def _hook() -> int:
     # all rejected above and unconditionally, so this can only ever waive the RECEIPT, never
     # another check. It announces, because a silent `return 0` is indistinguishable from a pass
     # -- that is exactly how #30 survived.
+    # The repository a release targets is read from the caller's directory or `git -C`. A
+    # word in front of the release (env -C, sudo -D, chroot ...) made the gate check one
+    # repository while the command acted on another (Codex P1 on 26c8d0e9). Allow-list, not a
+    # model of each wrapper: only a plain git / gh release is decided. After the refusals
+    # above, so their more specific messages win; before the receipt and the waiver below.
+    if not _release_is_plain(data_heredocs_removed(typed_command)):
+        return 2
+    # After the shape refusals above (their more specific messages win), before any receipt
+    # check: no receipt makes an agent merge or ready a PR, or open one that is not a draft.
+    if agent_forbidden_refusal(gh_actions):
+        return 2
+    if non_draft_create_refusal(gh_actions, shell_segments(command)):
+        return 2
+    if has_update:
+        return update_branch_hook(command, typed_command, release_view, gh_actions,
+                                  tool_input, payload)
     if is_push and not has_gh_release and is_branch_deletion_only(command):
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
@@ -2651,7 +4072,7 @@ def _hook() -> int:
             )
         target = Path(str(targets[0])).expanduser()
         os.chdir(target)
-        status = verify_receipt()
+        status = verify_receipt(**({"push_command": command} if is_push else {}))
         if status == 0 and any(a in ("create", "ready") for a in gh_actions):
             status = publish_if_required(target)
         if status == 0 and "create" in gh_actions:
@@ -2665,6 +4086,286 @@ def _hook() -> int:
                 raise ValueError("ready refused until every GitHub check on this head is green: "
                                  + "; ".join(problems[:8]))
         return status
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+
+
+SHA40 = re.compile(r"[0-9a-f]{40}")
+
+
+def pr_head_oid(selector: str, cwd: Path) -> str:
+    """The PR's head commit as GitHub reports it, for this repository's PR `selector`."""
+    proc = subprocess.run(["gh", "pr", "view", *([selector] if selector else []),
+                           "--json", "headRefOid", "--jq", ".headRefOid"],
+                          cwd=cwd, capture_output=True, text=True)
+    value = proc.stdout.strip()
+    if proc.returncode or not SHA40.fullmatch(value):
+        raise ValueError(f"could not read the PR head from GitHub: {proc.stderr.strip()[:200]}")
+    return value
+
+
+def update_branch_hook(command: str, typed_command: str, release_view: str,
+                       gh_actions: list, tool_input: dict, payload: dict) -> int:
+    """`gh pr update-branch`: allowed only for a receipted head that IS the PR head.
+
+    GitHub then merges main into the PR branch, which moves the head off the receipt.
+    `resign-after-update` decides whether the receipt may follow (unchanged PR diff, green
+    checks) or a fresh review is needed. Merge mode only: `--rebase` rewrites the commits
+    that were reviewed, so there is no reviewed head left for a receipt to follow."""
+    try:
+        segments = shell_segments(command)
+        if len(segments) != 1 or len(gh_actions) != 1 or is_push_invocation(release_view):
+            raise ValueError("update-branch must be one plain command, not chained with anything else")
+        tokens = segments[0]
+        tokens = tokens[:next((i for i, t in enumerate(tokens) if t.startswith("#")), len(tokens))]
+        if any(t == "--rebase" or t.startswith("--rebase=") for t in tokens):
+            raise ValueError("update-branch --rebase rewrites the reviewed commits; only GitHub's "
+                             "merge of main can carry a receipt (drop --rebase)")
+        if (gh_names_repo(command) or GH_REPO_ASSIGN.search(command)
+                or GH_REPO_ASSIGN.search(typed_command) or os.environ.get("GH_REPO")):
+            raise ValueError("run gh PR actions from the target repo, not --repo")
+        after = tokens[tokens.index("update-branch") + 1:]
+        selector = next((t for t in after if not t.startswith("-")), "")
+        if selector and not selector.isdigit():
+            raise ValueError("name the PR by its number (or none, for this branch's PR)")
+        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        targets = release_targets(command, str(default_cwd))
+        if len(targets) != 1 or not targets[0]:
+            raise ValueError("update-branch must target exactly one repository context")
+        target = Path(str(targets[0])).expanduser()
+        os.chdir(target)
+        validated: dict = {}
+        verify_receipt(target, rerun_tests=False, validated=validated)
+        if "receipt" not in validated:
+            return 0  # a declared-exempt repository: verify_receipt announced it
+        head = validated["receipt"]["head_sha"]
+        pr_head = pr_head_oid(selector, target)
+        if pr_head != head:
+            # Main moved again after an update whose checks went red (so the receipt could
+            # not follow yet): the PR head is then GitHub's earlier merge, and updating once
+            # more is the way out. Allowed only when the same chain rule resign-after-update
+            # applies holds; the patch-id and green checks are still resign's to decide.
+            if subprocess.run(["git", "cat-file", "-e", f"{pr_head}^{{commit}}"],
+                              cwd=target, capture_output=True).returncode:
+                raise ValueError(f"PR head {pr_head[:12]} is not the receipted head {head[:12]} "
+                                 "and is not in this clone; run `git fetch origin` and retry. "
+                                 "Only a receipted PR head, or GitHub's merges of main on top of "
+                                 "it, may be brought up to date")
+            try:
+                main_merge_chain(target, head, pr_head)
+            except (ValueError, RuntimeError) as exc:
+                raise ValueError(f"PR head {pr_head[:12]} is not the receipted head {head[:12]} "
+                                 f"and not only merges of main on top of it: {exc}") from exc
+        sys.stderr.write(
+            f"PR release gate: update-branch allowed for receipted head {head[:12]}. Once GitHub's "
+            f"checks on the new merge commit finish green, run: python3 {Path(__file__).resolve()} "
+            f"resign-after-update --repo-path {shlex.quote(str(Path(target).resolve()))}\n")
+        return 0
+    except Exception as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+
+
+def content_patch_id(root: Path, base: str, head: str) -> str:
+    """git patch-id of the diff base..head: the PR's own change, without its line numbers.
+
+    --verbatim, never --stable alone: the default patch-id drops whitespace, so a changed
+    indent (a changed program, in Python) would read as the same patch. Every diff option
+    that config could change is pinned, so two machines compute the same id."""
+    diff = subprocess.run(
+        ["git", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+         "--no-textconv", "--no-color", "--no-relative", "--diff-algorithm=myers", "-U3",
+         f"-O{os.devnull}", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--"],
+        cwd=root, capture_output=True)
+    if diff.returncode:
+        raise ValueError(f"could not diff {base[:12]}..{head[:12]}: {diff.stderr.decode(errors='replace')[:200]}")
+    if not diff.stdout.strip():
+        raise ValueError(f"{base[:12]}..{head[:12]} has no diff; nothing was reviewed to carry")
+    proc = subprocess.run(["git", "patch-id", "--verbatim"], input=diff.stdout,
+                          cwd=root, capture_output=True)
+    lines = proc.stdout.decode(errors="replace").splitlines()
+    value = lines[0].split()[0] if len(lines) == 1 and lines[0].split() else ""
+    if proc.returncode or not SHA40.fullmatch(value):
+        raise ValueError(f"git patch-id gave no single id for {base[:12]}..{head[:12]}")
+    return value
+
+
+def main_merge_chain(root: Path, receipted_head: str, new_head: str,
+                     main_ref: str = "refs/remotes/origin/main") -> list[str]:
+    """The one owner of "is new_head only GitHub merges of main on top of the receipted head?"
+
+    Walks first parents from new_head back to receipted_head. Every commit on that walk must
+    be a two-parent merge whose second parent is on main and whose tree is exactly git's
+    clean merge of its parents (no edit of its own), and the walk must end on the
+    receipted head itself. A chain of one is GitHub's single update-branch merge; a longer
+    chain is the same merge done again after main moved (a red main, then its fix), with no
+    re-sign in between. A plain commit anywhere in the chain, a merge of anything but main,
+    or a walk that never reaches the receipted head refuses. The PR's own patch-id is the
+    caller's check (content_patch_id), never repeated here. Returns the chain, newest first."""
+    rows = run_git("rev-list", "--first-parent", "--parents", f"{receipted_head}..{new_head}",
+                   cwd=root).splitlines()
+    chain = [row.split() for row in rows]
+    if not chain:
+        raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "
+                         f"head {receipted_head[:12]}: it adds no commit on top of it; a fresh "
+                         "independent review is required")
+    for index, (sha, *parents) in enumerate(chain):
+        if len(parents) != 2:
+            raise ValueError(f"{sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} is a commit of its own, not a merge; it is "
+                             "not GitHub's merge of main, so a fresh independent review is required")
+        if subprocess.run(["git", "merge-base", "--is-ancestor", parents[1], main_ref],
+                          cwd=root).returncode:
+            raise ValueError(f"merge {sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} merges {parents[1][:12]}, which is not on "
+                             "main; it is not GitHub's merge of main, so a fresh independent "
+                             "review is required")
+        # The merge's tree must be exactly git's own clean merge of its parents. Without
+        # this, a merge can carry an edit of its own that the final patch-id cannot see:
+        # patch-id ignores hunk line numbers, so moving the reviewed edit to an identical
+        # block elsewhere keeps the same id (Codex review, 23/11/2026). A conflicted merge
+        # has a hand resolution nobody reviewed, so it refuses too; so does a git too old
+        # for `merge-tree --write-tree` (2.38+), since then nothing was checked.
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", "--no-messages",
+                                 parents[0], parents[1]], cwd=root, capture_output=True, text=True)
+        clean_tree = merged.stdout.split()[0] if merged.stdout.split() else ""
+        if merged.returncode == 1:
+            raise ValueError(f"merge {sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} did not merge cleanly; its conflict "
+                             "resolution was never reviewed, so a fresh independent review is required")
+        if merged.returncode or not SHA40.fullmatch(clean_tree):
+            raise ValueError(f"could not recompute merge {sha[:12]} with `git merge-tree "
+                             f"--write-tree` (needs git 2.38+): {merged.stderr.strip()[:200]}")
+        if run_git("rev-parse", f"{sha}^{{tree}}", cwd=root) != clean_tree:
+            raise ValueError(f"merge {sha[:12]} in the chain from the receipted head "
+                             f"{receipted_head[:12]} is an evil merge: its tree is not git's "
+                             "clean merge of its parents, so it carries an edit of its own; a "
+                             "fresh independent review is required")
+        below = chain[index + 1][0] if index + 1 < len(chain) else receipted_head
+        if parents[0] != below:
+            raise ValueError(f"{new_head[:12]} is not GitHub's merge of main into the receipted "
+                             f"head {receipted_head[:12]}: its first-parent line does not reach "
+                             "that head; a fresh independent review is required")
+    return [sha for sha, *_ in chain]
+
+
+def check_carried(root: Path, base: str, head: str, carried: object) -> tuple[str, str]:
+    """Re-derive a carry: return the (base, head) whose review and mirror stand for `head`."""
+    if not isinstance(carried, dict):
+        raise ValueError("carried receipt: malformed carry record")
+    reviewed_head, reviewed_base, patch_id = (
+        carried.get("reviewed_head"), carried.get("reviewed_base"), carried.get("patch_id"))
+    if not all(isinstance(v, str) and SHA40.fullmatch(v) for v in (reviewed_head, reviewed_base, patch_id)):
+        raise ValueError("carried receipt: malformed carry record")
+    if reviewed_head == head or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", reviewed_head, head], cwd=root).returncode:
+        raise ValueError("carried receipt: the reviewed head is not an ancestor of this head")
+    if content_patch_id(root, reviewed_base, reviewed_head) != patch_id:
+        raise ValueError("carried receipt: the recorded patch-id is not the reviewed diff's")
+    if content_patch_id(root, base, head) != patch_id:
+        raise ValueError("carried receipt: this head's diff against main is not the reviewed "
+                         "diff; a fresh independent review is required")
+    return reviewed_base, reviewed_head
+
+
+def remote_branch_head(root: Path, repo: str, branch: str) -> str:
+    remote = _publication_api(f"repos/{repo}/branches/{quote(branch, safe='')}", root)
+    sha = remote.get("commit", {}).get("sha") if isinstance(remote, dict) else None
+    if not isinstance(sha, str) or not SHA40.fullmatch(sha):
+        raise ValueError(f"could not read {repo} branch {branch} from GitHub")
+    return sha
+
+
+def write_receipt(root: Path, receipt: dict) -> Path:
+    """Sign and write atomically: a reader never sees half a receipt."""
+    receipt["signature"] = sign(receipt)
+    target = receipt_path(root)
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_text(json.dumps(receipt, indent=2) + "\n")
+    temp.chmod(0o600)
+    os.replace(temp, target)
+    return target
+
+
+def resign_after_update(args) -> int:
+    """Carry a receipt across GitHub's update-branch merge, or refuse and say why.
+
+    Carries only when ALL hold: the local HEAD holds a valid receipt; GitHub's branch head is
+    reached from that head only by merges of main (main_merge_chain: one update-branch, or
+    several when main moved again before a re-sign, never a commit of its own); the PR's
+    diff against main is byte-identical to the reviewed diff (patch-id --verbatim); and every
+    GitHub check on the new head is finished and green. Then the local branch fast-forwards to
+    the merge, the receipt is re-signed for it, the ledger records the carry, and the receipt
+    status is published where policy requires it. Otherwise nothing local changes."""
+    root = Path(args.repo_path).expanduser().resolve()
+    try:
+        publication_environment()
+        if declares_exemption(root):
+            raise ValueError("this repository declares itself exempt; there is no receipt to carry")
+        os.chdir(root)
+        validated: dict = {}
+        verify_receipt(root, rerun_tests=False, validated=validated)
+        old = validated.get("receipt")
+        if not old:
+            raise ValueError("no authenticated receipt to carry")
+        root, old_head, old_base = repo_state(root)
+        if old.get("head_sha") != old_head:
+            raise ValueError("the receipt is not for the local HEAD")
+        repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
+        branch = origin_upstream_branch(root, run_git("symbolic-ref", "--short", "HEAD", cwd=root))
+        run_git("check-ref-format", "--branch", branch, cwd=root)
+        new_head = remote_branch_head(root, repo, branch)
+        if new_head == old_head:
+            raise ValueError(f"{repo} branch {branch} has not been updated; it is still the "
+                             "receipted head, so there is nothing to re-sign")
+        run_git("fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main",
+                f"+refs/heads/{branch}:refs/remotes/origin/{branch}", cwd=root)
+        if run_git("rev-parse", f"refs/remotes/origin/{branch}", cwd=root) != new_head:
+            raise ValueError(f"{branch} moved while re-signing; run it again")
+        main_merge_chain(root, old_head, new_head)
+        new_base = run_git("merge-base", new_head, "refs/remotes/origin/main", cwd=root)
+        carried = old.get("carried") or {}
+        reviewed_head = carried.get("reviewed_head", old_head)
+        reviewed_base = carried.get("reviewed_base", old_base)
+        patch_id = content_patch_id(root, reviewed_base, reviewed_head)
+        new_patch_id = content_patch_id(root, new_base, new_head)
+        if new_patch_id != patch_id:
+            raise ValueError(f"the merge changed the PR's own diff against main (patch-id "
+                             f"{patch_id[:12]} -> {new_patch_id[:12]}); a fresh independent "
+                             "review and `issue` are required for the new head")
+        problems = head_github_problems(new_head, str(root), api=_gh_api)
+        if problems:
+            raise ValueError(f"GitHub's checks on the merge commit {new_head[:12]} are not all "
+                             "green yet: " + "; ".join(problems[:8]))
+        if not clean(root):
+            raise ValueError("dirty worktree; nothing was changed")
+        run_git("merge", "--ff-only", "--quiet", new_head, cwd=root)
+        if run_git("rev-parse", "HEAD", cwd=root) != new_head:
+            raise ValueError("local branch did not fast-forward to the merge commit")
+        receipt = dict(old)
+        receipt.update(head_sha=new_head, base_sha=new_base,
+                       issued_at=datetime.now(timezone.utc).isoformat(),
+                       carried={"reviewed_head": reviewed_head, "reviewed_base": reviewed_base,
+                                "patch_id": patch_id, "previous_head": old_head})
+        target = write_receipt(root, receipt)
+        check: dict = {}
+        try:
+            verify_receipt(root, rerun_tests=False, validated=check)
+            if check.get("receipt") != {k: v for k, v in receipt.items() if k != "signature"}:
+                raise ValueError("the receipt read back is not the one written")
+            append_ledger({
+                "schema": 1, "event": "resign-after-update", "head_sha": new_head,
+                "base_sha": new_base, "root": str(root), "previous_head": old_head,
+                "reviewed_head": reviewed_head, "patch_id": patch_id,
+                "issued_at": receipt["issued_at"], "receipt_signature": receipt["signature"],
+            })
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            raise ValueError(f"carried receipt NOT issued: {exc}") from exc
+        print(f"PR_RELEASE_GATE_RESIGNED head={new_head} reviewed_head={reviewed_head} "
+              f"patch_id={patch_id}")
+        return publish_if_required(root)
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -2865,7 +4566,54 @@ def publication_checks(root: Path, repo: str, head: str) -> tuple[list[dict], li
             break
     else:
         raise ValueError("statuses exceed 20 pages; refusing partial statuses")
-    return runs, statuses
+    try:
+        workflows = _publication_api(f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", root)
+    except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
+        workflows = None
+    return without_superseded_runs(runs, workflows), statuses
+
+
+class MissingRequiredCheck(ValueError):
+    """A required check has no run on the head at all (as against one that ran and failed)."""
+
+
+CONFLICTING_PR = "PR conflicts with main; GitHub cannot run CI. Rebuild or update the branch first"
+
+
+def pr_conflicts_with_main(root: Path, repo: str, head: str) -> bool:
+    """True only when GitHub itself says the open PR for exactly `head` cannot merge.
+
+    Ledger kind 2, 24/11/2026 09:24Z (CARSI #1348): GitHub runs no pull_request CI on a
+    conflicting PR, so its required checks are simply absent and publish said "absent or
+    wrong publisher". The commit's PR list carries mergeable=null; only pulls/N computes it
+    (#1348 read mergeable=false, mergeable_state=dirty). A diagnosis only: any failure,
+    a null (not yet computed) answer or no open PR on this head returns False, and the
+    caller keeps its own refusal. It never turns a refusal into a pass."""
+    try:
+        pulls = _publication_api(f"repos/{repo}/commits/{head}/pulls", root)
+        for pr in pulls if isinstance(pulls, list) else []:
+            if not isinstance(pr, dict) or pr.get("state") != "open" or type(pr.get("number")) is not int:
+                continue
+            if (pr.get("head") or {}).get("sha") != head:
+                continue
+            detail = _publication_api(f"repos/{repo}/pulls/{pr['number']}", root)
+            if (isinstance(detail, dict) and (detail.get("head") or {}).get("sha") == head
+                    and detail.get("mergeable") is False):
+                return True
+    except Exception:  # noqa: BLE001 - a failed diagnosis keeps the original refusal
+        return False
+    return False
+
+
+def checked_prerequisites(root: Path, repo: str, head: str, policy: list, runs: list,
+                          statuses: list) -> None:
+    """publication_prerequisites, naming a conflicting PR as the cause of an absent check."""
+    try:
+        publication_prerequisites(policy, runs, statuses)
+    except MissingRequiredCheck:
+        if pr_conflicts_with_main(root, repo, head):
+            raise ValueError(CONFLICTING_PR) from None
+        raise
 
 
 def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
@@ -2878,7 +4626,7 @@ def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
             if latest is not None and latest.get("state") != "success":
                 raise ValueError(f"required status {context}: {latest.get('state') or 'unknown'}")
             if not matching and (latest is None or app is not None):
-                raise ValueError(f"required check {context}: absent or wrong publisher")
+                raise MissingRequiredCheck(f"required check {context}: absent or wrong publisher")
         # Only our classic status is produced later. Any observed same-name check
         # still has to pass, including checks introduced during the POST/readback.
         for run in matching:
@@ -2888,6 +4636,12 @@ def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
                 r.get("name") not in {p[0] for p in policy} and r.get("conclusion") not in ("success",)]
     if advisory:
         sys.stderr.write("Publication advisory checks (not required by policy): " + ", ".join(advisory) + "\n")
+
+
+def publication_full_suite(root: Path, head: str, runs: list) -> None:
+    problems = full_suite_problems(root, head, runs)
+    if problems:
+        raise ValueError("; ".join(problems))
 
 
 def published_status(statuses: list, receipt: dict, actor: int) -> bool:
@@ -2921,12 +4675,14 @@ def publish(args) -> int:
         if any(c == RECEIPT_STATUS_CONTEXT and app is not None for c, app in policy[0]):
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
+        publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or required-check policy changed; retry")
         # Re-observe checks as well: a rerun or newer failure must supersede old success.
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
+        publication_full_suite(root, head, runs)
         revalidated: dict = {}
         if verify_receipt(root, rerun_tests=False, validated=revalidated) != 0 or revalidated.get("receipt") != receipt:
             raise ValueError("authenticated receipt changed before publication")
@@ -2938,7 +4694,8 @@ def publish(args) -> int:
             rc = 0
         # The POST's exit alone is never success, including a lost acknowledgement.
         runs, statuses = publication_checks(root, repo, head)
-        publication_prerequisites(policy[0], runs, statuses)
+        checked_prerequisites(root, repo, head, policy[0], runs, statuses)
+        publication_full_suite(root, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or policy drifted during attestation")
         if not published_status(statuses, receipt, actor["id"]):
@@ -3024,6 +4781,11 @@ def attest(args) -> int:
         if remote != receipted:
             raise ValueError(f"{repo} branch {branch} is {remote or 'absent'}, "
                              f"not receipted head {receipted}")
+        # R1: every writer of the receipt status holds this rule, not only `publish`. The
+        # status is never posted while the declared full-suite check on the head is pending,
+        # failed, skipped, cancelled or absent.
+        if _affected_module().declared_full_suite_checks(root, receipted):
+            publication_full_suite(root, receipted, publication_checks(root, repo, receipted)[0])
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2
@@ -3046,10 +4808,32 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="action", required=True)
     issue_parser = sub.add_parser("issue")
-    issue_parser.add_argument("--primary-agent", required=True, choices=("claude", "codex"))
-    issue_parser.add_argument("--review-report", required=True)
-    issue_parser.add_argument("--test", action="append", default=[])
-    sub.add_parser("verify")
+    preflight_parser = sub.add_parser(
+        "preflight", help="issue's cheap checks only: no --test command, no lock (RA-8585)")
+    for each in (issue_parser, preflight_parser):
+        each.add_argument("--primary-agent", required=True, choices=("claude", "codex"))
+        each.add_argument("--review-report", required=True)
+        each.add_argument("--test", action="append", default=[])
+        each.add_argument("--expect-branch", default=None,
+                          help="refuse unless HEAD is on exactly this branch")
+    issue_parser.add_argument(
+        "--heavy-lock", default=None,
+        help="flock this file for the --test commands and the mirror, after the cheap checks "
+             "pass (RA-8585); the checks run again once the lock is won")
+    issue_parser.add_argument("--lock-timeout", type=float, default=14400.0,
+                              help="seconds to wait for --heavy-lock before refusing")
+    issue_parser.add_argument("--held-heavy-lock", default=None, help=argparse.SUPPRESS)
+    for each in (issue_parser, preflight_parser):
+        each.add_argument(
+            "--affected-tests", action="store_true",
+            help="R1: add the command that runs only the tests this change can affect, or the "
+                 "full suite under the per-repo heavy lock when that cannot be computed")
+        each.add_argument("--full-command", default=None,
+                          help="with --affected-tests: the repository's full-suite command")
+    verify_parser = sub.add_parser("verify")
+    # git's pre-push hook passes the ref lines it was handed (UNI-3381).
+    verify_parser.add_argument("--pre-push-refs", default=None)
+    verify_parser.add_argument("--pre-push-remote", default=None)
     sub.add_parser("hook")
     provision_parser = sub.add_parser("provision")
     provision_parser.add_argument("--repo-path", default=None)
@@ -3062,11 +4846,22 @@ def main() -> int:
     attest_parser.add_argument("--repo-path", required=True)
     publish_parser = sub.add_parser("publish")
     publish_parser.add_argument("--repo-path", required=True)
+    resign_parser = sub.add_parser("resign-after-update")
+    resign_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()
+    if args.action == "resign-after-update":
+        return resign_after_update(args)
     if args.action == "issue":
         return issue(args)
+    if args.action == "preflight":
+        return preflight(args)
     if args.action == "verify":
-        return verify_receipt()
+        return verify_receipt(destinations=pre_push_branches(args.pre_push_refs)
+                              if args.pre_push_refs else (),
+                              pushed_commits=pre_push_commits(args.pre_push_refs)
+                              if args.pre_push_refs else (),
+                              pre_push_remote=args.pre_push_remote
+                              if args.pre_push_refs else None)
     if args.action == "provision":
         provision(provision_root(args.repo_path))
         return 0

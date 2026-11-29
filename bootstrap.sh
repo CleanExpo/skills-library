@@ -159,6 +159,15 @@ if [ -f "$DEST/hooks/parse-guard/install/install-parse-guard.py" ]; then
     echo "note: parse-guard install skipped (see message above)"
 fi
 
+# SYSTEM_STATE.md at session start (20/11/2026): writes a live snapshot of open and merged PRs,
+# the board and WIP limit, the blocked queue and local work folders, so a session never acts on
+# remembered state (an agent reported a PR unmerged an hour after it merged). settings.json is
+# gitignored, so the SessionStart registration must be installed here. Idempotent, backs up first.
+if [ -f "$DEST/skills/system-state/install/install_system_state.py" ]; then
+  python3 "$DEST/skills/system-state/install/install_system_state.py" || \
+    echo "note: system-state hook install skipped (see message above)"
+fi
+
 # Remove autogit hooks (RA-7038 hazard). Installers here only ever ADD hooks, so the
 # Mac Mini kept autogit on three events long after the MacBook dropped it, and it
 # was autogit, not the mesh runner, that committed RA-7794 (RA-7802, 28/09/2026).

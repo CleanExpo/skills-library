@@ -29,7 +29,11 @@ probe declared OpenRouter absent estate-wide because it checked shell env and
 
     usage: independent_review.py --brief <path> --base <sha> --head <sha>
                                 [--out <path>] [--repo <dir>] [--lane <name>]
+                                [--mode verdict|discover] [--skip-discovery <reason>]
                                 [--list-lanes]
+
+Verdict mode (the default) refuses to start until discovery_sweep.py has recorded a
+discover-mode sweep for this merge-base, unless --skip-discovery names a reason.
 
 Exit 0 only when a schema-1 report exists on disk. Exit 2 when every lane failed,
 with the per-lane reason printed so the blocker is named rather than guessed.
@@ -42,11 +46,13 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import uuid
 import urllib.error
+from collections import Counter
 from contextlib import contextmanager
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -62,9 +68,20 @@ HOME = Path.home()
 
 # ── credential resolution ───────────────────────────────────────────────────
 # Ordered. First hit wins. Never logged, never echoed, never passed on argv.
+class KeychainItem:
+    """A macOS Keychain generic-password item, named by its service. Consulted on darwin only."""
+
+    def __init__(self, service: str):
+        self.service = service
+
+
 CREDENTIAL_SOURCES = {
     "OPENROUTER_API_KEY": [
-        HOME / ".hermes/.env",              # the estate's densest secret store
+        # Founder-approved store (20/11/2026). The files below come after it because
+        # ~/.hermes/.env held a retired key that won the old file-first order, and both
+        # OpenRouter review lanes then failed the cap check with HTTP 401.
+        KeychainItem("openrouter-api-key"),
+        HOME / ".hermes/.env",
         HOME / ".claude/.env",
         HOME / "Unite-Group/.env.local",
         HOME / "Synthex/.env.local",
@@ -81,24 +98,108 @@ CREDENTIAL_SOURCES = {
 }
 
 
-def resolve_secret(name: str) -> str | None:
-    """Environment first, then the known files. Returns None rather than raising."""
-    val = os.environ.get(name)
-    if val and val.strip():
-        return val.strip()
+def _is_placeholder(candidate: str) -> bool:
+    return not candidate or candidate.lower().startswith(("your_", "your-", "<", "sk-or-v1-xxx"))
+
+
+def _clean_value(raw: str) -> str | None:
+    """One owner for normalising a stored secret, whatever store it came from: surrounding
+    whitespace and quotes removed, placeholders treated as absent."""
+    candidate = raw.strip().strip('"').strip("'").strip()
+    return None if _is_placeholder(candidate) else candidate
+
+
+SECURITY_ITEM_NOT_FOUND = 44   # `security` exit status for errSecItemNotFound
+KEYCHAIN_TIMEOUT_S = 15        # a locked keychain can prompt; never hang the lane on it
+
+
+class KeychainRead:
+    """Typed result of one Keychain read. `status` is found, absent, failed or unsupported.
+
+    `detail` is built only from the exit status or an exception's TYPE NAME, never from
+    stdout, stderr or an exception message, so the value cannot reach any message built
+    from this object. `value` is set only when status is found."""
+
+    def __init__(self, status: str, value: str | None = None, detail: str = ""):
+        self.status, self.value, self.detail = status, value, detail
+
+    def __repr__(self) -> str:  # never the value
+        return f"KeychainRead(status={self.status!r}, detail={self.detail!r})"
+
+
+def _read_keychain(service: str) -> KeychainRead:
+    """The ONE Keychain reader. Owns the timeout, decoding, and the absent-versus-failed
+    distinction. Reads bytes on a captured pipe: the value is never printed, never on any
+    process's argv, and never attached to a raised exception."""
+    if sys.platform != "darwin":
+        return KeychainRead("unsupported", detail="not macOS")
+    try:
+        proc = subprocess.run(["security", "find-generic-password", "-s", service, "-w"],
+                              capture_output=True, timeout=KEYCHAIN_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return KeychainRead("failed", detail=f"security timed out after {KEYCHAIN_TIMEOUT_S}s")
+    except OSError as exc:
+        return KeychainRead("failed", detail=f"security could not run ({type(exc).__name__})")
+    if proc.returncode == SECURITY_ITEM_NOT_FOUND:
+        return KeychainRead("absent", detail="item not found")
+    if proc.returncode != 0:
+        return KeychainRead("failed", detail=f"security exit {proc.returncode}")
+    try:
+        text = proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None  # handled below, outside the except, so no exception chain holds bytes
+    if text is None:
+        return KeychainRead("failed", detail="item value is not UTF-8")
+    value = _clean_value(text)
+    if value is None:
+        return KeychainRead("absent", detail="item holds a placeholder or is empty")
+    return KeychainRead("found", value=value)
+
+
+def _source_label(path: Path) -> str:
+    try:
+        return "~/" + str(path.relative_to(HOME))
+    except ValueError:
+        return str(path)
+
+
+def resolve_secret_source(name: str) -> tuple[str | None, str | None]:
+    """(value, label): environment, then CREDENTIAL_SOURCES in order. Never raises.
+
+    The label names the store, never the value, so a rejected key traces to the store
+    that supplied it. A Keychain item that EXISTS but cannot be read (locked, denied,
+    timed out, undecodable) stops resolution: the files behind it hold retired keys, so
+    substituting one would turn an unreadable store into a misleading 401. Then the
+    result is (None, <why the Keychain item could not be read>). Nothing found anywhere
+    is (None, None)."""
+    val = _clean_value(os.environ.get(name) or "")
+    if val:
+        return val, f"environment variable {name}"
     pattern = re.compile(rf"^{re.escape(name)}=(.+)$")
-    for path in CREDENTIAL_SOURCES.get(name, []):
+    for source in CREDENTIAL_SOURCES.get(name, []):
+        if isinstance(source, KeychainItem):
+            read = _read_keychain(source.service)
+            if read.status == "found":
+                return read.value, f"Keychain item {source.service}"
+            if read.status == "failed":
+                return None, (f"Keychain item {source.service} could not be read "
+                              f"({read.detail}); not falling back to files")
+            continue
         try:
-            for line in path.read_text().splitlines():
+            for line in source.read_text().splitlines():
                 m = pattern.match(line.strip())
                 if m:
-                    candidate = m.group(1).strip().strip('"').strip("'")
-                    # Skip obvious placeholders rather than failing downstream.
-                    if candidate and not candidate.lower().startswith(("your_", "your-", "<", "sk-or-v1-xxx")):
-                        return candidate
+                    candidate = _clean_value(m.group(1))
+                    if candidate:
+                        return candidate, _source_label(source)
         except (OSError, UnicodeDecodeError):
             continue
-    return None
+    return None, None
+
+
+def resolve_secret(name: str) -> str | None:
+    """The value only; see resolve_secret_source for the order."""
+    return resolve_secret_source(name)[0]
 
 
 # ── report validation — the ONLY thing that counts as success ───────────────
@@ -114,6 +215,23 @@ CHECKLIST_IDS = frozenset({
     "outbound-actions",
 })
 CHECKLIST_VERDICTS = frozenset({"PASS", "N/A"})
+# Lessons K-E. Mirrors pr_release_gate.DESK_CHECKLIST_ITEMS / unfinished_checklist_problem;
+# tests/unfinished_cases.py runs one case table against both. Items that need only the diff:
+# a PASS that leaves the coverage ledger, or more than one of these, N/A did not finish.
+DESK_CHECKLIST_ITEMS = ("coverage-ledger", "plan-conformance", "weakened-checks",
+                        "blast-radius", "outbound-actions")
+
+
+def _unfinished_checklist_problem(verdicts: dict) -> str | None:
+    if verdicts.get("coverage-ledger") == "N/A":
+        return ("checklist item 'coverage-ledger' is N/A on a PASS: the review did not finish. "
+                "The ledger needs only the diff, so a finished review always answers it.")
+    skipped = sorted(i for i in DESK_CHECKLIST_ITEMS if verdicts.get(i) == "N/A")
+    if len(skipped) > 1:
+        return (f"checklist items {skipped} are N/A on a PASS: the review did not finish. "
+                "They need only the diff; a finished review leaves at most one of them N/A, "
+                "with a specific reason.")
+    return None
 
 # RA-7876. Mirrors pr_release_gate.mutant_record_problem; tests/mutant_cases.py runs one
 # case table against both. A report that fails ONLY this rule is a reviewer defect, not a
@@ -198,6 +316,9 @@ def _check_schema2_pass(d: dict) -> tuple[bool, str]:
         return False, f"checklist omits required items: {missing}"
     if unknown:
         return False, f"checklist carries unknown items: {unknown}"
+    problem = _unfinished_checklist_problem(seen)
+    if problem:
+        return False, problem
     cov = d.get("coverage")
     if not isinstance(cov, dict):
         return False, "schema 2 PASS has no `coverage` object"
@@ -393,7 +514,452 @@ def lane_environment(workdir: Path, out: Path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _shell_run_facts(base: str, head: str, reviewer: str, temp_folder: Path | str | None = None) -> str:
+def _overlaps(a: Path, b: Path) -> bool:
+    """True when one folder is, or sits inside, the other."""
+    return _is_inside(a, b) or _is_inside(b, a)
+
+
+def _out_refusal(out: Path, candidate: Path) -> str | None:
+    """Why --out may not be used with this candidate, or None. ONE OWNER for the rule (UNI-3363).
+
+    Everything the runner writes for a review (the accepted report, the reviewer's moved
+    evidence, a refused or unvalidated report, Codex's last message) is placed at or beside
+    --out. An --out inside the candidate would put all of it back into the tree the review copy
+    exists to keep clean, so it is refused. main() checks it before any lane; the Codex
+    launchers check it again for direct callers."""
+    if _is_inside(Path(out).resolve().parent, candidate):
+        return (f"--out {out} is inside the candidate {candidate}; the review's report and "
+                "evidence would dirty the tree the receipt checks. Pass an --out outside it.")
+    return None
+
+
+def _keep_copy_report(report: Path, out: Path, name: str) -> None:
+    """Keep a report the run did not accept (refused, or left by a run that timed out) beside
+    --out as evidence, before the review copy holding it is removed. Never read as a verdict."""
+    if report.is_file():
+        keep = Path(out).parent / f"{Path(out).stem}-evidence" / name
+        keep.parent.mkdir(parents=True, exist_ok=True)
+        keep.write_bytes(report.read_bytes())
+
+
+@contextmanager
+def review_copy(candidate: Path, commit: str, out: Path):
+    """A disposable copy of `candidate` at `commit`, for the reviewer to run in. ONE OWNER for the rule.
+
+    UNI-3363 (12/11/2026): the Codex reviewer ran with the builder's worktree as its writable
+    workspace and reformatted 1,101 files during one review, wrote its report into the repo root,
+    and collided with a Done verify in the same tree. A reviewer is told it may plant mutants and
+    run tests, so it needs a tree it can write; that tree must never be the candidate.
+
+    The copy is `git clone --shared --no-checkout` then a detached checkout of `commit`: it has its
+    own .git inside the copy, borrows the candidate's objects read-only, registers nothing in the
+    candidate (no `git worktree add`, so no metadata to prune and no post-checkout hook of the
+    candidate runs), and is removed with one rmtree. It sits next to --out, or in the runner's temp
+    area when --out is inside the candidate. A copy that cannot be made, or that does not stand at
+    `commit`, raises ReviewTempError and the reviewer is NOT launched: falling back to the
+    candidate is the defect this exists to stop.
+    """
+    candidate = Path(candidate).resolve()
+    base = Path(out).resolve().parent
+    if _is_inside(base, candidate):
+        base = Path(tempfile.gettempdir())
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        holder = Path(tempfile.mkdtemp(prefix="review-copy-", dir=str(base))).resolve()
+    except OSError as exc:
+        raise ReviewTempError(f"cannot create a review copy folder under {base}: {exc}") from exc
+    copy = holder / "candidate"
+    try:
+        if _overlaps(holder, candidate):
+            raise ReviewTempError(f"review copy {holder} overlaps the candidate {candidate}")
+        want = subprocess.run(["git", "-C", str(candidate), "rev-parse", "--verify", "-q",
+                               f"{commit}^{{commit}}"], capture_output=True, text=True).stdout.strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", want):
+            raise ReviewTempError(f"{commit} does not name a commit in {candidate}")
+        env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1", GIT_TERMINAL_PROMPT="0")
+        quiet = ["-c", "core.hooksPath=/dev/null", "-c", "advice.detachedHead=false"]
+        steps = (
+            ["git", *quiet, "clone", "-q", "--shared", "--no-checkout", str(candidate), str(copy)],
+            ["git", *quiet, "-C", str(copy), "checkout", "-q", "--detach", want],
+        )
+        for step, argv in zip(("clone", "checkout"), steps):
+            p = subprocess.run(argv, capture_output=True, text=True, env=env,
+                               stdin=subprocess.DEVNULL)
+            if p.returncode != 0:
+                raise ReviewTempError(f"cannot make a review copy at {want[:12]}: git {step} "
+                                      f"exited {p.returncode}: "
+                                      f"{(p.stderr or p.stdout).strip()[-200:]}")
+        at = subprocess.run(["git", "-C", str(copy), "rev-parse", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+        if not copy.is_dir() or at != want:
+            raise ReviewTempError(f"review copy is at {at or 'nothing'}, wanted {want or commit}")
+        yield copy
+    finally:
+        shutil.rmtree(holder, ignore_errors=True)
+
+
+# ── dependencies in the review copy (UNI-3518) ──────────────────────────────
+# The copy from review_copy() is a bare checkout: no node_modules, no virtualenv. On 21/11/2026
+# five reviews (CARSI #1180, #1184, #1178, #1213 among them) answered mutation-control,
+# guard-falsification and clean-environment-suite N/A because the reviewer could not start the
+# test runner ("vitest: command not found"), or installed it inside the sandbox where Prisma's
+# postinstall could not write its cache. Those verdicts then rested on the builder's own runs.
+# provision_review_copy() installs before the reviewer starts, OUTSIDE its sandbox, and the
+# result is told to the reviewer and stamped into the report, so a missing install is a named
+# reason, never a silent N/A.
+REVIEW_DEPS_TIMEOUT_S = int(os.environ.get("REVIEW_DEPS_TIMEOUT_S", "900"))
+NOT_PROVISIONED = "deps not provisioned: "
+NODE_LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock",
+                  "bun.lockb")
+# What a finished install leaves in node_modules, per lockfile. A node_modules without it was
+# never completed, so it is not cloned.
+INSTALL_MARKERS = {"package-lock.json": ".package-lock.json",
+                   "npm-shrinkwrap.json": ".package-lock.json",
+                   "pnpm-lock.yaml": ".modules.yaml"}
+REVIEW_VENV = "review-venv"     # beside the copy, never inside it: the copy's tree stays clean
+CLONE_NOFOLLOW = 0x0001         # <sys/clonefile.h>
+# Every provisioning process runs under this macOS sandbox profile: anything may happen except a
+# write into the candidate or its git directory. Paths go in as -D parameters, never spliced in.
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_PROFILE = ('(version 1)(allow default)'
+                   '(deny file-write* (subpath (param "CANDIDATE")) (subpath (param "GITDIR")))')
+
+
+class Confinement:
+    """ONE OWNER for "provisioning never writes the candidate" (UNI-3518, review rounds 1 and 2).
+
+    Both review rounds found the same kind of defect by different routes: a write path from
+    provisioning into the candidate (round 1: a cloned symlink to the candidate's parent;
+    round 2: a committed `file:` package symlinked into the candidate, whose build then ran with
+    the candidate as its cwd). Checking each route is the losing game, so the rule is enforced
+    in two places that every route passes through:
+
+    - every process provisioning starts (installs, postinstall scripts, builds, pip) runs under
+      sandbox-exec with SANDBOX_PROFILE, so the OS refuses a write into the candidate or its git
+      directory whatever path led there, symlinks included;
+    - every write the runner makes itself (a clone's destination, its removal, a step's cwd, the
+      venv) is checked first: its real path must sit inside the review copy's holder folder.
+
+    A canary proves the sandbox really denies before anything runs. No sandbox (not macOS,
+    sandbox-exec missing, a runner that is itself sandboxed) means nothing is provisioned and
+    that reason is recorded; the reviewer then works as it did before UNI-3518."""
+
+    def __init__(self, candidate: Path, holder: Path):
+        self.candidate = Path(os.path.realpath(candidate))
+        self.holder = Path(os.path.realpath(holder))
+        gd = subprocess.run(["git", "-C", str(self.candidate), "rev-parse", "--git-common-dir"],
+                            capture_output=True, text=True).stdout.strip()
+        self.gitdir = Path(os.path.realpath(self.candidate / gd)) if gd else self.candidate / ".git"
+
+    def refusal(self, path: Path) -> str | None:
+        """Why the runner may not write `path`, or None. Judged on the real path of the path or
+        of its nearest existing parent, so a symlinked parent cannot carry the write out."""
+        probe = Path(path)
+        while not os.path.lexists(probe) and probe != probe.parent:
+            probe = probe.parent
+        real = Path(os.path.realpath(probe))
+        if _is_inside(real, self.holder):
+            return None
+        return f"{path} resolves to {real}, outside the review copy"
+
+    def argv(self, command: str) -> list[str]:
+        return [SANDBOX_EXEC, "-D", f"CANDIDATE={self.candidate}", "-D", f"GITDIR={self.gitdir}",
+                "-p", SANDBOX_PROFILE, "/bin/sh", "-c", command]
+
+    def problem(self) -> str | None:
+        """None when the sandbox demonstrably denies a write into a protected folder and allows
+        one in the holder; else why provisioning cannot be confined on this host."""
+        if sys.platform != "darwin":
+            return f"no write-protection sandbox for the candidate on {sys.platform}"
+        if not os.access(SANDBOX_EXEC, os.X_OK):
+            return f"{SANDBOX_EXEC} is not available"
+        guarded = Path(tempfile.mkdtemp(prefix="canary-guarded-", dir=str(self.holder)))
+        allowed = self.holder / "canary-allowed"
+        canary = [SANDBOX_EXEC, "-D", f"CANDIDATE={guarded}", "-D", f"GITDIR={guarded}",
+                  "-p", SANDBOX_PROFILE, "/bin/sh", "-c",
+                  f": > {shlex.quote(str(allowed))}; : > {shlex.quote(str(guarded / 'denied'))}"]
+        try:
+            p = subprocess.run(canary, capture_output=True, text=True, timeout=60)
+            if (guarded / "denied").exists():
+                return "the sandbox canary wrote into a protected folder, so the sandbox does not hold"
+            if not allowed.exists():
+                return ("the sandbox canary could not write in the review copy: "
+                        + " ".join((p.stderr or p.stdout).split())[-200:])
+            return None
+        except (OSError, subprocess.SubprocessError) as exc:
+            return f"the sandbox canary did not run: {type(exc).__name__}: {exc}"
+        finally:
+            shutil.rmtree(guarded, ignore_errors=True)
+            allowed.unlink(missing_ok=True)
+
+
+class CopyDeps:
+    """What provision_review_copy() did: one line per project, plus env for the reviewer."""
+
+    def __init__(self):
+        self.lines: list[str] = []
+        self.env: dict[str, str] = {}
+
+    @property
+    def provisioned(self) -> bool:
+        return not any(line.startswith(NOT_PROVISIONED) for line in self.lines)
+
+    def record(self) -> dict:
+        return {"provisioned": self.provisioned, "lines": list(self.lines)}
+
+    def facts(self) -> str:
+        body = "\n".join(f"  - {line}" for line in self.lines)
+        return f"""
+Dependencies: the runner installed these in your copy before you started, outside your sandbox:
+{body}
+Use them to run the suites. Do not reinstall. Where a line reads "{NOT_PROVISIONED}...", a
+check that needs that project's suite may be answered N/A citing that exact line; any other
+N/A needs its own reason.
+"""
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _clone_tree(src: Path, dst: Path) -> str | None:
+    """Copy-on-write clone (macOS clonefile) of `src` at `dst`. None on success, else why not.
+    Callers check `dst` with Confinement.refusal first: clonefile follows a symlinked parent.
+
+    Copy-on-write only. A hardlink shares its bytes with the candidate, so a reviewer that
+    edits a file under the copy's node_modules (a planted mutant, a patched dependency) would
+    change the candidate: the exact defect review_copy() exists to stop (UNI-3363). A plain
+    copy of a 1 GB node_modules is slower than a clean install, so it is not offered either."""
+    if sys.platform == "darwin":
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+        if libc.clonefile(os.fsencode(src), os.fsencode(dst), ctypes.c_uint32(CLONE_NOFOLLOW)):
+            err = ctypes.get_errno()
+            return f"clonefile failed: {os.strerror(err)} (errno {err})"
+        return None
+    return f"no copy-on-write clone on {sys.platform}"
+
+
+def _link_leaving(tree: Path, copy: Path) -> str | None:
+    """The first symlink under `tree` that resolves outside the review copy, or None.
+
+    An allow-list, not a deny-list. A clone keeps symlinks as they are, and any link that leaves
+    the copy is a write path out of it. Review round 1 (UNI-3518, P1): the first version refused
+    only links that resolved INTO the candidate, and a link to the candidate's parent folder let
+    a write through the copy change a tracked file. Links that stay in the copy (npm workspaces,
+    .bin, pnpm's .pnpm store) are the only ones a clone may keep."""
+    for dirpath, dirnames, filenames in os.walk(tree):
+        for name in dirnames + filenames:
+            p = os.path.join(dirpath, name)
+            if os.path.islink(p) and not _is_inside(Path(os.path.realpath(p)), copy):
+                return p
+    return None
+
+
+def _node_modules_dirs(project: Path) -> list[Path]:
+    """Every node_modules under `project`, not descending into one (npm workspaces keep nested
+    ones beside their packages)."""
+    found = []
+    for dirpath, dirnames, _ in os.walk(project):
+        if "node_modules" in dirnames:
+            found.append(Path(dirpath) / "node_modules")
+        dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".git")]
+    return found
+
+
+def _fast_path_refusal(cand_project: Path, copy_project: Path, lockfile: str) -> str | None:
+    """Why the candidate's node_modules may not be cloned for this project, or None."""
+    nm = cand_project / "node_modules"
+    if nm.is_symlink():
+        return "the candidate's node_modules is a symlink"
+    if not nm.is_dir():
+        return "the candidate has no node_modules here"
+    cand_lock = cand_project / lockfile
+    if not cand_lock.is_file() or _sha256(cand_lock) != _sha256(copy_project / lockfile):
+        return f"{lockfile} at head differs from the candidate's"
+    marker = INSTALL_MARKERS.get(lockfile)
+    if not marker or not (nm / marker).is_file():
+        return f"the candidate's node_modules has no finished-install marker ({marker or 'none known'})"
+    if (nm / marker).stat().st_mtime < cand_lock.stat().st_mtime:
+        return f"the candidate's node_modules is older than its {lockfile}"
+    return None
+
+
+def _run_step(command: str, cwd: Path, deadline: float, env: dict,
+              guard: Confinement) -> str | None:
+    """Run one install step, confined (see Confinement), under the shared deadline. None on
+    success, else why not. The whole process group is killed on timeout: an install leaves
+    children (postinstall, node-gyp)."""
+    refused = guard.refusal(cwd)
+    if refused:
+        return f"`{command}` not started: its folder {refused}"
+    left = deadline - datetime.now().timestamp()
+    if left <= 0:
+        return f"`{command}` not started: the {REVIEW_DEPS_TIMEOUT_S}s install limit was used up"
+    try:
+        proc = subprocess.Popen(guard.argv(command), cwd=str(cwd), env=env, text=True,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as exc:
+        return f"`{command}` could not start: {type(exc).__name__}: {exc}"
+    try:
+        output, _ = proc.communicate(timeout=left)
+    except subprocess.TimeoutExpired:
+        try:
+            if hasattr(os, "killpg"):
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:   # Windows: no process groups here; kill what we can
+                proc.kill()
+        except OSError:
+            pass
+        proc.communicate()
+        return f"`{command}` did not finish within the {REVIEW_DEPS_TIMEOUT_S}s install limit"
+    if proc.returncode:
+        tail = " ".join((output or "").split())[-200:]
+        return f"`{command}` exited {proc.returncode}: {tail}"
+    return None
+
+
+def _node_projects(candidate: Path, copy: Path, tracked: list[str]) -> list[tuple[str, str]]:
+    """`(project dir, lockfile)` to provision: the repository root's, and every other committed
+    lockfile whose project the builder installed (it has node_modules in the candidate). A
+    vendored or fixture lockfile nobody installed is not installed here either."""
+    projects = []
+    for rel in tracked:
+        parts = Path(rel).parts
+        if parts[-1] not in NODE_LOCKFILES or "node_modules" in parts:
+            continue
+        project = str(Path(*parts[:-1])) if len(parts) > 1 else "."
+        if any(p == project for p, _ in projects):
+            continue
+        if project == "." or (candidate / project / "node_modules").is_dir():
+            projects.append((project, parts[-1]))
+    return projects
+
+
+def provision_review_copy(candidate: Path, copy: Path) -> CopyDeps:
+    """See _provision. This boundary keeps the promise that provisioning never raises: anything
+    unexpected becomes a "deps not provisioned: " line and the review still runs."""
+    try:
+        return _provision(candidate, copy)
+    except Exception as exc:  # noqa: BLE001 - recorded, never a crash of the review lane
+        deps = CopyDeps()
+        deps.lines.append(f"{NOT_PROVISIONED}provisioning raised {type(exc).__name__}: {exc}")
+        return deps
+
+
+def _provision(candidate: Path, copy: Path) -> CopyDeps:
+    """Install the candidate's dependencies in its review copy, matching the committed lockfile.
+    ONE OWNER for the rule. Never raises and never writes the candidate.
+
+    Node: for each project from _node_projects, clone the candidate's node_modules
+    copy-on-write when it was installed from the same lockfile (fast); otherwise, or when the
+    clone fails or holds a symlink that leaves the copy, run the install the release gate's own
+    provision step would run (pr_release_gate.provision_steps: npm ci / pnpm install
+    --frozen-lockfile with the repo's workflow flags, then prisma generate and file: package
+    builds). Python: a committed root requirements.txt gets a fresh virtualenv beside the copy.
+    Every step shares one REVIEW_DEPS_TIMEOUT_S limit and runs under Confinement. A step that
+    fails is recorded as "deps not provisioned: <reason>" and the review still runs."""
+    deps = CopyDeps()
+    candidate, copy = Path(candidate).resolve(), Path(copy).resolve()
+    deadline = datetime.now().timestamp() + REVIEW_DEPS_TIMEOUT_S
+    p = subprocess.run(["git", "-C", str(copy), "ls-files", "-z"], capture_output=True, text=True)
+    tracked = [x for x in p.stdout.split("\0") if x]
+    projects = _node_projects(candidate, copy, tracked)
+    if not projects and "requirements.txt" not in tracked:
+        deps.lines.append("none needed: no committed lockfile the builder installed, and no root "
+                          "requirements.txt")
+        return deps
+    guard = Confinement(candidate, copy.parent)
+    problem = guard.problem()
+    if problem:
+        deps.lines.append(f"{NOT_PROVISIONED}{problem}")
+        return deps
+    gate_problem = ""
+    try:
+        import pr_release_gate as gate   # lazy: one owner for install commands; it never imports us
+    except Exception as exc:  # noqa: BLE001 - a broken import is a recorded reason, not a crash
+        gate = None
+        gate_problem = f"cannot load pr_release_gate.provision_steps: {type(exc).__name__}: {exc}"
+    # The gate's own provision environment (minus git-redirecting variables), non-interactive.
+    # pnpm: never hardlink from its store, whose files the candidate's node_modules may share.
+    env = dict(gate.clean_test_env() if gate else os.environ,
+               CI="1", npm_config_audit="false", npm_config_fund="false",
+               npm_config_package_import_method="clone-or-copy")
+    for project, lockfile in projects:
+        where = f"node_modules at {project}"
+        cand_dir, copy_dir = candidate / project, copy / project
+        try:
+            steps = gate.provision_steps(copy_dir) if gate else None
+        except (ValueError, OSError) as exc:
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {exc}")
+            continue
+        if steps is None:
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {gate_problem}")
+            continue
+        if not steps:
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {lockfile} has no package.json beside it")
+            continue
+        why_not = _fast_path_refusal(cand_dir, copy_dir, lockfile)
+        cloned = []
+        if why_not is None:
+            for nm in _node_modules_dirs(cand_dir):
+                target = copy / nm.relative_to(candidate)
+                if not target.parent.is_dir() or target.exists():
+                    continue        # untracked parent (.next/standalone, ...) or already there
+                if nm.is_symlink():
+                    why_not = f"the candidate's {nm.relative_to(candidate)} is a symlink"
+                    break
+                why_not = guard.refusal(target) or _clone_tree(nm, target)
+                if target.exists() or target.is_symlink():
+                    cloned.append(target)       # removed below if the fast path is abandoned
+                if not why_not and (link := _link_leaving(target, copy)):
+                    why_not = f"a symlink in the clone resolves outside the review copy: {link}"
+                if why_not:
+                    break
+        if why_not is None:
+            failed = next((r for c, s in steps[1:]
+                           if (r := _run_step(s, c, deadline, env, guard))), None)
+            deps.lines.append(f"{NOT_PROVISIONED}{where}: {failed}" if failed else
+                              f"{where}: copy-on-write clone of the candidate's "
+                              f"({lockfile} sha256 matches and its install finished after "
+                              f"that lockfile; the installed bytes themselves are not re-verified)"
+                              + (f", then {'; '.join(s for _, s in steps[1:])}" if steps[1:] else ""))
+            continue
+        for target in cloned:
+            if not guard.refusal(target):
+                shutil.rmtree(target, ignore_errors=True)
+        failed = next((r for c, s in steps if (r := _run_step(s, c, deadline, env, guard))), None)
+        if failed is None and not (copy_dir / "node_modules").is_dir():
+            failed = f"`{steps[0][1]}` exited 0 but left no node_modules (UNI-3164)"
+        deps.lines.append(f"{NOT_PROVISIONED}{where}: {failed}" if failed else
+                          f"{where}: clean `{steps[0][1]}` (no clone: {why_not})")
+    if "requirements.txt" in tracked:
+        venv = copy.parent / REVIEW_VENV
+        bindir = venv / ("Scripts" if os.name == "nt" else "bin")
+        py = bindir / "python"
+        failed = (_run_step(f"{shlex.quote(sys.executable)} -m venv {shlex.quote(str(venv))}",
+                            copy, deadline, env, guard)
+                  or _run_step(f"{shlex.quote(str(py))} -m pip install -q "
+                               "--disable-pip-version-check -r requirements.txt",
+                               copy, deadline, env, guard))
+        if failed:
+            deps.lines.append(f"{NOT_PROVISIONED}python venv for requirements.txt: {failed}")
+        else:
+            deps.lines.append(f"python venv {venv} from requirements.txt (first on PATH)")
+            deps.env = {"VIRTUAL_ENV": str(venv),
+                        "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}"}
+    return deps
+
+
+def _shell_run_facts(base: str, head: str, reviewer: str, temp_folder: Path | str | None = None,
+                     deps: CopyDeps | None = None) -> str:
     """The run's facts, appended LAST so they override the brief (25/09/2026: a brief whose
     top still carried round 1's base cost two reports, and one naming an --out path it never
     gave cost a Codex round). The API lanes get the same from _report_instruction.
@@ -411,6 +977,7 @@ need a temp folder (mkdtemp, mktemp -d, os.tmpdir(), test harnesses). Never crea
 inside the repository: a new untracked file there dirties the tree and the release receipt
 refuses it. The runner deletes that folder when your run ends.
 """ if temp_folder else ""
+    temp_line += deps.facts() if deps else ""
     return f"""
 
 ════════ RUN FACTS — THESE OVERRIDE ANY SHA, AGENT OR REPORT PATH ABOVE ════════
@@ -421,6 +988,8 @@ Write the report as `reviewer-report.json` at the REPOSITORY ROOT, the directory
 started in. If you cd into a subfolder (for example to run its tests), still write it at the
 repository root: a report anywhere else is moved away as a leftover and the review fails.
 The runner collects it from there. There is no other location; do not ask for one.
+Write it ONCE, when the review is finished. Never write a draft or progress copy to that
+path: if the run stops early, a draft there is read as your verdict.
 Any other base, head, reviewer name or report path in the brief above is stale.
 {temp_line}
 mutation-control: a PASS must carry `"mutants": [...]` INSIDE the mutation-control checklist
@@ -540,45 +1109,68 @@ CODEX_REVIEW_MODEL = os.environ.get("CODEX_REVIEW_MODEL", "gpt-6-sol")
 
 
 def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
+    """The Codex review. It runs in a disposable copy of `workdir` at `head`, never in `workdir`
+    itself (UNI-3363): whatever the reviewer writes, formats or plants stays in the copy, which
+    is removed when the lane returns. Its report and untracked evidence are collected first."""
     exe = which("codex")
     if not exe:
         return False, "codex not on PATH"
-    before = _untracked(workdir)
-    start = _head_state(workdir)
+    out = Path(out).resolve()
+    refusal = _out_refusal(out, workdir)
+    if refusal:
+        return False, f"codex not launched: {refusal}"
+    if out.exists():
+        # Lessons K-E at lane level: a file already at --out would be judged as this run's report.
+        return False, f"codex not launched: a report from an earlier run is already at {out}"
     started = datetime.now().timestamp()
     try:
-        with lane_environment(workdir, out) as (env, tmp):
-            cmd, last_msg = _codex_cmd(exe, out, tmp)
-            proc = subprocess.run(
-                cmd,
-                input=brief + _shell_run_facts(base, head, "codex", temp_folder=tmp),
-                cwd=str(workdir), text=True, env=env,
-                capture_output=True, timeout=3600,
-            )
+        with review_copy(workdir, head, out) as copy:
+            # Before the untracked snapshot: what the install adds is not reviewer evidence.
+            deps = provision_review_copy(workdir, copy)
+            print("[lane] review copy dependencies: " + " | ".join(deps.lines), file=sys.stderr)
+            before = _untracked(copy)
+            report = copy / "reviewer-report.json"
+            try:
+                # The temp folder and every writable root are judged against the CANDIDATE.
+                with lane_environment(workdir, out) as (env, tmp):
+                    env.update(deps.env)
+                    cmd, last_msg = _codex_cmd(exe, out, tmp, protect=workdir)
+                    proc = subprocess.run(
+                        cmd,
+                        input=brief + _shell_run_facts(base, head, "codex", temp_folder=tmp,
+                                                       deps=deps),
+                        cwd=str(copy), text=True, env=env,
+                        capture_output=True, timeout=3600,
+                    )
+            except subprocess.TimeoutExpired:
+                _evict_new_untracked(copy, before, out)
+                _keep_copy_report(report, out, "reviewer-report.unvalidated.json")
+                return False, "codex timed out after 3600s"
+            _evict_new_untracked(copy, before, out)
+            # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
+            # Judged while the copy still exists; it is removed when this block ends.
+            rejected = ""
+            for candidate in (report, out):
+                ok, why = validate_report(candidate, base, head, "codex")
+                if ok:
+                    if candidate != out:
+                        out.write_bytes(candidate.read_bytes())
+                    # The runner, not the model, records what the copy had (UNI-3518).
+                    problem = _stamp_report(out, {"review_copy_deps": deps.record()})
+                    if problem:
+                        if out.exists():   # never left at --out for the next lane to judge
+                            out.replace(out.with_name(out.name + ".unstamped"))
+                        return False, f"report could not be marked with its dependencies: {problem}"
+                    return True, why
+                if candidate != out:
+                    _keep_copy_report(candidate, out, "reviewer-report.rejected.json")
+                if why.startswith(MUTANT_REFUSAL):
+                    return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
+                if candidate.is_file() and not rejected:
+                    rejected = why
     except ReviewTempError as exc:
         return False, f"codex not launched: {exc}"
-    except subprocess.TimeoutExpired:
-        _restore_head(workdir, start)
-        _evict_new_untracked(workdir, before, out)
-        return False, "codex timed out after 3600s"
-    _restore_head(workdir, start)
-    _evict_new_untracked(workdir, before, out)
     blob = (proc.stdout or "") + (proc.stderr or "")
-    # The report is the verdict, NOT proc.returncode — codex exits 0 on quota exhaustion.
-    rejected = ""
-    for candidate in (workdir / "reviewer-report.json", out):
-        ok, why = validate_report(candidate, base, head, "codex")
-        if ok:
-            if candidate != out:
-                # Move, byte-identical: a copy left in the candidate worktree dirties
-                # it and the release receipt then refuses ("dirty worktree").
-                out.write_bytes(candidate.read_bytes())
-                candidate.unlink()
-            return True, why
-        if why.startswith(MUTANT_REFUSAL):
-            return False, why  # the lane ran: main() must stop, not fall through (RA-7876)
-        if candidate.is_file() and not rejected:
-            rejected = why
     if rejected:
         # A report exists but fails the contract (28/09/2026: a FAIL-with-no-blockers report
         # was logged as "quota exhausted").
@@ -594,8 +1186,14 @@ def lane_codex(brief: str, workdir: Path, out: Path, base: str, head: str) -> tu
     return False, f"no valid report (exit {proc.returncode}): {tail}"
 
 
-def _codex_cmd(exe: str, out: Path, tmp: Path | None = None) -> tuple[list[str], Path]:
+def _codex_cmd(exe: str, out: Path, tmp: Path | None = None, *,
+               protect: Path) -> tuple[list[str], Path]:
     """The codex argv, plus the file its last message is saved to.
+
+    UNI-3363: `protect` (required, so no caller can forget it) is the candidate worktree. No
+    writable root (--add-dir) that is, sits inside or contains it is ever emitted, so the sandbox
+    cannot write the candidate whatever --out is. The report does not need that root: the
+    reviewer writes it at the root of its review copy and the runner collects it from there.
 
     12/11/2026: with `tmp` (the folder from lane_environment) the sandbox may write it, and the
     login shell is turned off. Codex otherwise runs every command through `zsh -lc`, whose
@@ -616,9 +1214,13 @@ def _codex_cmd(exe: str, out: Path, tmp: Path | None = None) -> tuple[list[str],
     out = Path(out).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     last_msg = out.with_name(out.stem + ".codex-last-message.txt")
-    cmd = [exe, "exec", "--sandbox", "workspace-write",
-           "--add-dir", str(out.parent), "--output-last-message", str(last_msg)]
+    cmd = [exe, "exec", "--sandbox", "workspace-write"]
+    if not _overlaps(out.parent, Path(protect)):
+        cmd += ["--add-dir", str(out.parent)]
+    cmd += ["--output-last-message", str(last_msg)]
     if tmp is not None:
+        if _overlaps(Path(tmp), Path(protect)):
+            raise ReviewTempError(f"temp folder {tmp} overlaps the candidate {protect}")
         cmd += ["--add-dir", str(Path(tmp).resolve()), "-c", "allow_login_shell=false"]
     if CODEX_REVIEW_MODEL:
         cmd += ["-m", CODEX_REVIEW_MODEL]
@@ -646,6 +1248,9 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
     exe = which("codex")
     if not exe:
         return "codex not on PATH"
+    refusal = _out_refusal(Path(out).resolve(), workdir)
+    if refusal:
+        return refusal
     nonce = uuid.uuid4().hex[:12]
     prompt = (
         "Environment check, not a review. Run this ONE shell command exactly as written, from the "
@@ -655,10 +1260,14 @@ def _codex_tmp_preflight(workdir: Path, out: Path) -> str | None:
         f'do command -v "$t"; done > "$TMPDIR/tools-{nonce}.txt"\n\n'
         "Do not change anything else and do not read other files.\n")
     try:
-        with lane_environment(workdir, out) as (env, tmp):
-            cmd, last_msg = _codex_cmd(exe, out.parent / f"preflight-{nonce}.json", tmp)
+        # Same isolation as the review (UNI-3363): a disposable copy at the candidate's HEAD,
+        # with the temp folder and writable roots judged against the candidate.
+        with review_copy(workdir, "HEAD", out) as copy, \
+                lane_environment(workdir, out) as (env, tmp):
+            cmd, last_msg = _codex_cmd(exe, out.parent / f"preflight-{nonce}.json", tmp,
+                                       protect=workdir)
             try:
-                proc = subprocess.run(cmd, input=prompt, cwd=str(workdir), text=True, env=env,
+                proc = subprocess.run(cmd, input=prompt, cwd=str(copy), text=True, env=env,
                                       capture_output=True, timeout=CODEX_PREFLIGHT_TIMEOUT_S)
             except subprocess.TimeoutExpired:
                 return f"the temp-folder preflight run timed out after {CODEX_PREFLIGHT_TIMEOUT_S}s"
@@ -1065,6 +1674,9 @@ ALL EIGHT checklist ids are REQUIRED, spelled exactly:
 A checklist verdict is PASS or N/A ONLY, never FAIL. An item you could not discharge is
 N/A WITH a reason. EVERY item, N/A included, also carries a non-empty "evidence" string
 (for N/A: what you checked in the diff instead). A real failure is a blocking finding and takes the verdict with it.
+coverage-ledger, plan-conformance, weakened-checks, blast-radius and outbound-actions need
+only the diff. A PASS must answer coverage-ledger PASS and may leave at most ONE of the other
+four N/A, with a specific reason; more reads as a review that did not finish and is refused.
 
 - coverage.reviewed plus coverage.not_reviewed must together name EVERY changed file
   EXACTLY ONCE, spelled exactly as supplied to you, and NOTHING that is not in the diff.
@@ -1130,39 +1742,139 @@ def _extract_json(text: str) -> dict | None:
     return best if best_score > 0 else None
 
 
-def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
-    key = resolve_secret("OPENROUTER_API_KEY")
-    if not key:
-        return False, "OPENROUTER_API_KEY not found in env or any known file"
-    # FREE MODELS ONLY (founder directive, 18/09/2026, restated 21/09/2026):
-    # OpenRouter is the free-model harness. This lane previously defaulted to the
-    # paid openai/gpt-5.6-sol (~$1/review) and on 21/09/2026 a release review hit
-    # HTTP 402 asking for credits. The default now comes from the measured `free`
-    # tier in swarm_tiers.json, and any model without the ":free" suffix is refused
-    # before a request is made, env override included. Paid OpenRouter is a founder
-    # spend decision, never a fallback.
+OPENROUTER_MAX_TOKENS = 64000  # reasoning models spent 16000 on thinking alone (20/11/2026)
+# DeepSeek v4.1 then spent all 64000 on reasoning too, so reasoning gets its own
+# ceiling and the rest of the allowance is left for the written report.
+OPENROUTER_REASONING_MAX_TOKENS = 24000
+
+
+CAP_KEY_STEP = "GET /api/v1/key"  # the only cap-check request that carries the key
+
+
+def _cap_check_failure(step: str, exc: BaseException, source: str) -> str:
+    """The one place a cap-check failure becomes text. Built from the failing step, the
+    HTTP status and the exception's TYPE NAME only: never str(exc), a response body or
+    the key. A key is called rejected only when the request that carried it says so."""
+    code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+    if step == CAP_KEY_STEP and code in (401, 403):
+        return (f"key from {source} rejected ({code}) by OpenRouter at {step}; spend cap "
+                f"could not be checked; refusing to spend")
+    what = f"HTTP {code}" if code is not None else type(exc).__name__
+    return f"spend cap could not be checked ({step}: {what}); refusing to spend"
+
+
+def _openrouter_cap_refusal(key: str, model: str, prompt: str, cap: float,
+                            max_tokens: int, source: str = "an unnamed source") -> str | None:
+    """Refuse unless today's spend plus this request's worst case stays under the cap.
+
+    Fails CLOSED: if spend or pricing cannot be read, the request is refused, because
+    an unreadable meter is not evidence of headroom. Worst case = every prompt char as
+    a token (an overestimate) plus max_tokens of output, at the model's listed prices.
+    Two reviews started at the same moment each see the same spend, so concurrent runs
+    can exceed the cap by at most one worst-case request each.
+    """
+    step = CAP_KEY_STEP
     try:
-        free_tier = json.loads(Path(__file__).with_name("swarm_tiers.json").read_text())
-        default_free = free_tier["tiers"]["free"]["models"][0]["id"]
-    except Exception as exc:  # noqa: BLE001 - no measured free model = no lane
-        return False, f"free tier unreadable in swarm_tiers.json: {exc}"
-    model = os.environ.get("PR_GATE_OPENROUTER_MODEL", default_free)
-    if not model.endswith(":free"):
-        return False, (f"refused paid OpenRouter model {model!r}: OpenRouter is the free-model "
-                       "harness only (founder directive); pick a ':free' model")
+        auth = {"Authorization": f"Bearer {key}"}
+        req = urllib.request.Request("https://openrouter.ai/api/v1/key", headers=auth)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            spent = float(json.loads(r.read())["data"]["usage_daily"])
+        step = "GET /api/v1/models"
+        with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=30) as r:
+            models = {m["id"]: m for m in json.loads(r.read())["data"]}
+        step = f"pricing for {model}"
+        price = models[model]["pricing"]
+        worst = len(prompt) * float(price["prompt"]) + max_tokens * float(price["completion"])
+    except Exception as exc:  # noqa: BLE001 - fail closed on any unreadable meter
+        return _cap_check_failure(step, exc, source)
+    if spent + worst > cap:
+        return (f"daily cap: ${spent:.4f} spent today + ${worst:.4f} worst case for this "
+                f"request would exceed ${cap:.2f}; refused")
+    print(f"[cap] ${spent:.4f} spent today; this request at most ${worst:.4f}; cap ${cap:.2f}",
+          flush=True)
+    return None
+
+
+# REPOSITORY CODE ONLY (founder scope for this lane, 19-20/11/2026). An allow-list, not a
+# deny-list: a changed file reaches OpenRouter only when its type is source, config or repo
+# documentation. Anything else (.txt, .csv, .pdf, images, exports) refuses the whole lane
+# before any request, the cap check included. Named limit: the CONTENT of an allowed file
+# is not inspected, so data pasted into a .json or .md fixture is not caught here.
+OPENROUTER_CODE_SUFFIXES = frozenset({
+    ".py", ".pyi", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".mdx",
+    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".sh", ".bash", ".zsh", ".ps1", ".sql",
+    ".prisma", ".graphql", ".css", ".scss", ".html", ".swift", ".kt", ".go", ".rs",
+    ".java", ".rb", ".php", ".vue", ".svelte",
+})
+OPENROUTER_CODE_NAMES = frozenset({
+    "Dockerfile", "Makefile", "Procfile", "LICENSE", "CODEOWNERS", ".gitignore",
+    ".gitattributes", ".editorconfig", ".nvmrc", ".npmrc", ".dockerignore",
+    "requirements.txt", "requirements-dev.txt", "test-manifest.txt",
+})
+
+
+def _openrouter_scope_refusal(workdir: Path, base: str, head: str) -> str | None:
+    """None when every changed file is repository code; otherwise the refusal text."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(workdir), "diff", "--name-only", base, head,
+             "--", *DIFF_EXCLUDE, *SCOPE_PATHS],
+            text=True, capture_output=True, timeout=60)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return f"refused OpenRouter: changed files unreadable ({type(exc).__name__})"
+    if proc.returncode != 0:
+        return f"refused OpenRouter: changed files unreadable (git exit {proc.returncode})"
+    outside = [p for p in proc.stdout.splitlines() if p and not (
+        Path(p).name in OPENROUTER_CODE_NAMES
+        or Path(p).suffix.lower() in OPENROUTER_CODE_SUFFIXES)]
+    if outside:
+        shown = ", ".join(outside[:10]) + (" ..." if len(outside) > 10 else "")
+        return ("refused OpenRouter: the lane sends repository code only, and these changed "
+                f"files are not a code type: {shown}. Narrow with --paths or use a shell lane.")
+    return None
+
+
+def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) -> tuple[bool, str]:
+    refusal = _openrouter_scope_refusal(workdir, base, head)
+    if refusal:
+        return False, refusal
+    key, source = resolve_secret_source("OPENROUTER_API_KEY")
+    if not key:
+        return False, (f"OPENROUTER_API_KEY not resolved: {source}" if source else
+                       "OPENROUTER_API_KEY not found in env, Keychain or any known file")
+    # FOUNDER-NAMED MODELS ONLY, $5/DAY CAP (founder, 19-20/11/2026). The founder named
+    # exactly two review models: Kimi (moonshotai/kimi-k3.1-pro) and DeepSeek
+    # (deepseek/deepseek-v4.1-flash-1017). This replaces the earlier free-models-only
+    # rule (18/09/2026). The list and the cap live in lane_registry (one owner); any
+    # other model, env override included, is refused before a request is made.
+    policy = (lane_registry.lane("openrouter") or {}).get("usage_policy", {})
+    allowed = list(policy.get("allowed_models") or [])
+    cap = float(policy.get("daily_cap_usd") or 0)
+    if not allowed or cap <= 0:
+        return False, "openrouter lane has no allowed_models or daily_cap_usd in lane_registry"
+    model = os.environ.get("PR_GATE_OPENROUTER_MODEL", allowed[0])
+    if model not in allowed:
+        return False, (f"refused OpenRouter model {model!r}: only the founder-named review "
+                       f"models are allowed ({', '.join(allowed)})")
     diff_block, diff_note, coverage = _diff_block(workdir, base, head)
     if not diff_block:
         return False, diff_note
     prompt = brief + diff_block + _report_instruction(base, head, f"openrouter/{model}")
+    refusal = _openrouter_cap_refusal(key, model, prompt, cap, OPENROUTER_MAX_TOKENS, source)
+    if refusal:
+        return False, refusal
     try:
         d = _http_json(
             "https://openrouter.ai/api/v1/chat/completions",
             {"model": model, "messages": [{"role": "user", "content": prompt}],
-             "temperature": 0.1, "max_tokens": 16000},
+             "temperature": 0.1, "max_tokens": OPENROUTER_MAX_TOKENS,
+             "reasoning": {"max_tokens": OPENROUTER_REASONING_MAX_TOKENS}},
             {"Authorization": f"Bearer {key}",
              "HTTP-Referer": "https://github.com/CleanExpo",
              "X-Title": "pr-release-gate independent review"})
     except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return False, f"key from {source} rejected ({exc.code}) by OpenRouter"
         return False, f"HTTP {exc.code}: {exc.read()[:200].decode(errors='replace')}"
     except Exception as exc:  # noqa: BLE001 - report the blocker, never swallow it
         return False, f"{type(exc).__name__}: {exc}"
@@ -1172,7 +1884,15 @@ def lane_openrouter(brief: str, workdir: Path, out: Path, base: str, head: str) 
         return False, f"unexpected response shape: {json.dumps(d)[:200]}"
     obj = _extract_json(text or "")
     if obj is None:
-        return False, f"no JSON object in the response: {(text or '')[:200]}"
+        # Name the cause: an empty reply with finish_reason "length" means the model
+        # spent the whole output allowance reasoning, a sizing fault, not a verdict.
+        finish = d["choices"][0].get("finish_reason")
+        usage = d.get("usage") or {}
+        details = usage.get("completion_tokens_details") or {}
+        return False, (f"no JSON object in the response (finish_reason={finish}, "
+                       f"completion_tokens={usage.get('completion_tokens')}, "
+                       f"reasoning_tokens={details.get('reasoning_tokens')}, "
+                       f"cost={usage.get('cost')}): {(text or '')[:200]}")
     obj["reviewer_agent"] = f"openrouter/{model}"  # the runner, not the model, names the lane (RA-7876)
     _stamp_reviewed_at(obj)
     out.write_text(json.dumps(obj, indent=2))
@@ -1317,9 +2037,20 @@ def _probe_credential(row: dict | None) -> str:
 
 INVENTORY_RULE = ("review brief refused: it has no FAILURE-PATH INVENTORY section "
                   "(see SKILL.md, 'Before the first review: failure-path inventory').")
-_INV_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?FAILURE-PATH INVENTORY(?!\s*:\s*not applicable)\s*(?:[:(].*)?$")
-_INV_NA = re.compile(r"^\s*FAILURE-PATH INVENTORY: not applicable - (\S.*)$")
+INVENTORY_FIX = ("Fix: add a heading line 'FAILURE-PATH INVENTORY' (any case, '#' allowed) "
+                 "followed by at least 3 lines naming each exit path, async race and "
+                 "reader/writer of the affected data with the test that covers it; or, for a "
+                 "docs-only change, the one line 'FAILURE-PATH INVENTORY: not applicable - <why>'.")
+# Case-insensitive (20/11/2026): a brief headed "## Failure-path inventory" carried a full
+# inventory and every lane refused it, a whole round lost to capitalisation. The rule is
+# that the section exists and has content; its casing never told a reviewer anything.
+_INV_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?FAILURE-PATH INVENTORY(?!\s*:\s*not applicable)\s*(?:[:(].*)?$",
+                       re.IGNORECASE)
+_INV_NA = re.compile(r"^\s*FAILURE-PATH INVENTORY: not applicable - (\S.*)$", re.IGNORECASE)
 _CAPS_HEAD = re.compile(r"^\s*(?:#{1,6}\s*)?[^a-z\s][^a-z]*$")
+# A markdown heading always ends the section, blank line or not, so the next section's
+# lines ("## Report contract" and its body) cannot be counted as the inventory's.
+_MD_HEAD = re.compile(r"^\s*#{1,6}\s+\S")
 
 
 def _inventory_problem(brief: str) -> str | None:
@@ -1336,14 +2067,244 @@ def _inventory_problem(brief: str) -> str | None:
             continue
         body, prev_blank = 0, False
         for nxt in lines[i + 1:]:
+            if _MD_HEAD.match(nxt):
+                break
             if prev_blank and nxt.strip() and _CAPS_HEAD.match(nxt) and sum(c.isalpha() for c in nxt) >= 3:
                 break
             body += bool(nxt.strip())
             prev_blank = not nxt.strip()
         if body >= 3:
             return None
-        return f"{INVENTORY_RULE} The section has {body} non-empty lines; it needs at least 3."
-    return INVENTORY_RULE
+        return (f"{INVENTORY_RULE} The section has {body} non-empty lines; it needs at least 3."
+                f"\n{INVENTORY_FIX}")
+    return f"{INVENTORY_RULE}\n{INVENTORY_FIX}"
+
+
+def brief_problem(path) -> str | None:
+    """The one brief check every caller runs: independent_review itself, discovery_sweep
+    before it spawns any lane, and scripts/preflight.py before review is requested.
+    None when the brief at `path` is usable, else the reason and the exact fix."""
+    try:
+        text = Path(path).read_text()
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"review brief refused: cannot read {path}: {exc}"
+    return _inventory_problem(text)
+
+
+# ── discovery-first review (founder, 20/11/2026) ────────────────────────────
+# RA-8468 took 8+ serial rounds: each verdict round found the next instance of the same
+# defect class. The default is now: every lane sweeps IN PARALLEL in discover mode and
+# lists every defect (discovery_sweep.py), the builder fixes the whole list in one pass,
+# then ONE verdict round confirms. This section is the single owner of the discovery
+# record's location and format; discovery_sweep.py writes through it and verdict mode
+# reads through it.
+DISCOVERY_BRIEF = Path(__file__).resolve().parent.parent / "references" / "discovery-brief.md"
+MODES = ("verdict", "discover")
+
+
+def discovery_dir() -> Path:
+    """PR_GATE_DISCOVERY_DIR overrides the location (tests); never a repo path."""
+    override = os.environ.get("PR_GATE_DISCOVERY_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return HOME / ".local" / "state" / "pr-release-gate" / "discovery"
+
+
+def merge_base_of(workdir: Path, base: str, head: str) -> str:
+    """The record key. Stable across the fix commits that follow a sweep, which is why it
+    is the merge-base and not the head. Falls back to base when git cannot answer, so the
+    sweep and the verdict check always compute the same key from the same inputs."""
+    p = subprocess.run(["git", "-C", str(workdir), "merge-base", base, head],
+                       capture_output=True, text=True)
+    sha = p.stdout.strip()
+    return sha if p.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha) else base
+
+
+def current_branch(workdir: Path) -> str:
+    ref = subprocess.run(["git", "-C", str(workdir), "symbolic-ref", "-q", "--short", "HEAD"],
+                         capture_output=True, text=True).stdout.strip()
+    return ref or "detached"
+
+
+def discovery_record_path(merge_base: str, branch: str) -> Path:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", branch).strip("_") or "detached"
+    return discovery_dir() / f"{merge_base}__{slug}.json"
+
+
+def write_discovery_record(workdir: Path, base: str, head: str, payload: dict) -> Path:
+    mb = merge_base_of(workdir, base, head)
+    branch = current_branch(workdir)
+    record = {"schema": 1, "mode": "discover", "merge_base": mb, "branch": branch,
+              "base_sha": base, "head_sha": head,
+              "created_at": datetime.now(timezone.utc).isoformat(), **payload}
+    path = discovery_record_path(mb, branch)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2))
+    return path
+
+
+def find_discovery_record(workdir: Path, base: str, head: str) -> Path | None:
+    """The record for this change, or None. See find_discovery_match for how it is matched."""
+    match = find_discovery_match(workdir, base, head)
+    return match[0] if match else None
+
+
+def find_discovery_match(workdir: Path, base: str, head: str) -> tuple[Path, dict] | None:
+    """`(record, proof)` for this change, or None; proof is {} for an ancestry match. A record must name at least one
+    lane report; a record with no report is not a sweep that happened.
+
+    The match is by history, never by branch name (UNI-3515): a review copy is detached, and
+    two changes on one merge-base would otherwise share a record. Two ways to match, tried in
+    this order:
+
+    1. ancestry. The record's head_sha must be the head under review or an ancestor of it
+       (fix commits follow a sweep). A record with no head_sha, or one whose head is not in
+       this history (a sibling branch), is not this change's sweep.
+    2. patch-identity after a rebase (RA-8585, 23/11/2026). A plain rebase onto newer main
+       moves the merge-base and rewrites every commit id, so a record made before it matched
+       by neither key, and a full Codex sweep ran again over five commits that `git
+       range-diff` showed unchanged. Now a record under ANY merge-base matches when every
+       non-merge commit it swept has a patch-identical commit (same `git patch-id --stable`,
+       the test range-diff's `=` rows use) in this change. One commit that differs, a merge
+       commit in the swept range, or a swept commit git no longer has is a refusal, as before.
+
+    The second answer carries its proof: the verdict report names how the record was matched."""
+    mb = merge_base_of(workdir, base, head)
+    folder = discovery_dir()
+    if not folder.is_dir():
+        return None
+    for path in sorted(folder.glob(f"{mb}__*.json")):
+        rec = _read_record(path)
+        if (rec and rec.get("merge_base") == mb
+                and _head_is_in_history(workdir, rec.get("head_sha"), head)):
+            return path, {}  # the report keeps its old shape for an ancestry match
+    current: list[str] | None = None  # this change's patch-ids: read once, only if a record needs them
+    for path in sorted(folder.glob("*.json")):
+        rec = _read_record(path)
+        if not rec or rec.get("merge_base") == mb:
+            continue  # same merge-base is the first loop's answer; a miss there stays a miss
+        if current is None:
+            current = _patch_ids(workdir, f"{mb}..{head}") or []  # git failing = nothing to match
+        proof = _patch_identical_proof(workdir, rec, mb, head, current)
+        if proof:
+            return path, proof
+    return None
+
+
+def _read_record(path: Path) -> dict | None:
+    """A discovery record that names a lane report, else None (unreadable counts as none)."""
+    try:
+        rec = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if (isinstance(rec, dict) and rec.get("mode") == "discover" and rec.get("lanes_with_report")
+            and isinstance(rec.get("merge_base"), str) and isinstance(rec.get("head_sha"), str)):
+        return rec
+    return None
+
+
+def _patch_ids(workdir: Path, rev_range: str) -> list[str] | None:
+    """Stable patch-id of every non-merge commit in `rev_range`, oldest first; None when git
+    cannot say. A commit with an empty diff has no patch-id and is skipped."""
+    log = subprocess.run(["git", "-C", str(workdir), "log", "--no-merges", "--reverse", "-p",
+                          "--format=commit %H", rev_range], capture_output=True)
+    if log.returncode != 0:
+        return None
+    ids = subprocess.run(["git", "-C", str(workdir), "patch-id", "--stable"],
+                         input=log.stdout, capture_output=True)
+    if ids.returncode != 0:
+        return None
+    return [line.split()[0] for line in ids.stdout.decode("utf-8", "replace").splitlines()
+            if line.strip()]
+
+
+def _patch_identical_proof(workdir: Path, rec: dict, mb: str, head: str,
+                           current: list[str]) -> dict | None:
+    """The proof that every commit `rec` swept survives, patch-identical, in `mb..head`; None
+    when it cannot be shown. Fails closed on every doubt."""
+    old_mb, old_head = rec["merge_base"], rec["head_sha"]
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (old_mb, old_head)):
+        return None
+    for sha in (old_mb, old_head):  # a swept commit git no longer has cannot be compared
+        if subprocess.run(["git", "-C", str(workdir), "cat-file", "-e", f"{sha}^{{commit}}"],
+                          capture_output=True).returncode != 0:
+            return None
+    swept_range = f"{old_mb}..{old_head}"
+    merges = subprocess.run(["git", "-C", str(workdir), "rev-list", "--merges", swept_range],
+                            capture_output=True, text=True)
+    if merges.returncode != 0 or merges.stdout.strip():
+        return None  # a merge brings in content no per-commit patch-id covers
+    swept = _patch_ids(workdir, swept_range)
+    if not swept:
+        return None  # nothing swept (or git failed): there is nothing to carry over
+    remaining = Counter(current)
+    for patch_id in swept:
+        if remaining[patch_id] <= 0:
+            return None  # this swept commit's patch is not in the change any more
+        remaining[patch_id] -= 1
+    return {"matched_by": "patch-identical-after-rebase", "swept_range": swept_range,
+            "swept_commits": len(swept), "current_range": f"{mb}..{head}",
+            "compared_with": "git patch-id --stable"}
+
+
+def _head_is_in_history(workdir: Path, swept_head, head: str) -> bool:
+    """True only when git itself says swept_head is head or an ancestor of it. Anything else,
+    including a missing sha or a git error, is False (fail closed)."""
+    if not isinstance(swept_head, str) or not re.fullmatch(r"[0-9a-f]{40}", swept_head):
+        return False
+    p = subprocess.run(["git", "-C", str(workdir), "merge-base", "--is-ancestor", swept_head, head],
+                       capture_output=True, text=True)
+    return p.returncode == 0
+
+
+def _stamp_report(out: Path, fields: dict) -> str | None:
+    """Write runner-owned fields into the accepted report. None on success, else why not."""
+    try:
+        d = json.loads(out.read_text(encoding="utf-8-sig"))
+        if not isinstance(d, dict):
+            return "report is not a JSON object"
+        d.update(fields)
+        out.write_text(json.dumps(d, indent=2))
+    except (OSError, ValueError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
+def run_static_precheck(workdir: Path, head: str, commands: list[str],
+                        skip: str | None) -> tuple[dict, str | None]:
+    """UNI-3540: the receipt's own lint and type-check, before any lane is spent.
+
+    Returns (what to stamp into the report, refusal or None). The work is
+    pr_release_gate.static_precheck -- `issue`'s provision + run path -- imported here, not
+    copied. A worktree with no package.json and no --static-check proceeds, and says that
+    nothing was checked; one with a package.json that declares neither script refuses until
+    the caller names the commands or records a reason to skip."""
+    if skip is not None:
+        print(f"[static precheck] skipped: {skip.strip()}", flush=True)
+        return {"skipped": skip.strip()}, None
+    import pr_release_gate as gate  # here, not at the top: pr_release_gate is the larger module
+    root = gate.provision_root(str(workdir))
+    try:
+        found = list(commands) or gate.static_check_commands(root)
+    except (ValueError, OSError) as exc:
+        return {}, str(exc)
+    if found is None:
+        note = (f"no package.json at {root} and no --static-check given, so no lint or "
+                "type-check was run before this review")
+        print(f"[static precheck] not applicable: {note}", flush=True)
+        return {"not_applicable": note}, None
+    if not found:
+        return {}, (f"{root / 'package.json'} declares no type-check, typecheck or lint script. "
+                    "Pass the commands you will give `issue --test`, e.g. --static-check "
+                    "'corepack pnpm@9.15.0 --dir apps/web run lint', or --skip-static-check "
+                    "\"<reason>\" (written into the report)")
+    print(f"[static precheck] {head[:12]}: {', '.join(found)} (no lane runs until these pass)",
+          flush=True)
+    try:
+        gate.static_precheck(root, head, found)
+    except (ValueError, RuntimeError, OSError) as exc:
+        return {}, str(exc)
+    return {"commands": found, "head_sha": head}, None
 
 
 def main() -> int:
@@ -1352,8 +2313,12 @@ def main() -> int:
     ap.add_argument("--brief", help="path to the reviewer brief")
     ap.add_argument("--base", help="40-char base SHA")
     ap.add_argument("--head", help="40-char head SHA")
-    ap.add_argument("--out", default="reviewer-report.json")
-    ap.add_argument("--repo", default=".", help="worktree the reviewer runs in")
+    ap.add_argument("--out", default="reviewer-report.json",
+                    help="where the accepted report is written; must be outside --repo "
+                         "(UNI-3363), so run from outside the repo or pass an absolute path")
+    ap.add_argument("--repo", default=".",
+                    help="the candidate worktree under review (the codex lane runs its reviewer "
+                         "in a disposable copy of it at --head; the cursor lane runs in it)")
     ap.add_argument("--lane", action="append",
                     help="restrict to these lanes, in order (repeatable)")
     ap.add_argument("--paths", action="append", default=[],
@@ -1362,6 +2327,21 @@ def main() -> int:
                          "(repeatable). Recorded as diff_coverage.scope_paths")
     ap.add_argument("--list-lanes", action="store_true",
                     help="report which lanes have a resolvable credential, and exit")
+    ap.add_argument("--mode", choices=MODES, default="verdict",
+                    help="discover: list EVERY defect (appends references/discovery-brief.md); "
+                         "the report is marked mode=discover and is never release evidence. "
+                         "verdict (default): refuses to start without a discovery record for "
+                         "this merge-base; run discovery_sweep.py first")
+    ap.add_argument("--skip-discovery", metavar="REASON",
+                    help="verdict mode only: run without a discovery record; the reason is "
+                         "recorded in the report")
+    ap.add_argument("--static-check", action="append", default=[], metavar="CMD",
+                    help="a lint or type-check command to pass before any lane runs "
+                         "(repeatable; the strings you will give `issue --test`). Default: "
+                         "the type-check and lint scripts the root package.json declares")
+    ap.add_argument("--skip-static-check", metavar="REASON",
+                    help="run no lint or type-check before the lanes; the reason is recorded "
+                         "in the report")
     args = ap.parse_args()
 
     if args.list_lanes:
@@ -1389,11 +2369,28 @@ def main() -> int:
         if not getattr(args, required):
             ap.error(f"--{required} is required unless --list-lanes is given")
 
-    brief = Path(args.brief).read_text()
-    problem = _inventory_problem(brief)
+    if args.skip_discovery is not None:
+        if args.mode != "verdict":
+            ap.error("--skip-discovery applies to verdict mode only")
+        if not args.skip_discovery.strip():
+            ap.error("--skip-discovery needs a non-empty reason")
+    if args.skip_static_check is not None:
+        if not args.skip_static_check.strip():
+            ap.error("--skip-static-check needs a non-empty reason")
+        if args.static_check:
+            ap.error("--skip-static-check and --static-check cannot be combined")
+
+    problem = brief_problem(args.brief)
     if problem:
         print(problem)
         return 3
+    brief = Path(args.brief).read_text()
+    if args.mode == "discover":
+        try:
+            brief = brief + "\n\n" + DISCOVERY_BRIEF.read_text()
+        except OSError as exc:
+            print(f"discover mode refused: cannot read {DISCOVERY_BRIEF}: {exc}")
+            return 3
     SCOPE_PATHS.extend(args.paths)
     workdir = Path(args.repo).resolve()
     out = Path(args.out).resolve()
@@ -1425,6 +2422,61 @@ def main() -> int:
                      "pass the full 40-character SHA")
         setattr(args, flag, sha)
 
+    # Lessons K-E (17/11/2026). Every lane judges ./reviewer-report.json and --out after it
+    # returns, so a file already there would be judged as THIS run's report. A Codex run that
+    # died mid-review left a draft PASS in the worktree; had the next run's lane written
+    # nothing, that draft was the candidate. A leftover is never evidence: refuse to start.
+    leftovers = [p for p in (workdir / "reviewer-report.json", out) if p.exists()]
+    if leftovers:
+        print("REFUSING TO START: a report from an earlier run is already on disk:")
+        for p in leftovers:
+            print(f"  {p}")
+        print("It is not evidence for this run. Move it out of the way (keep it if you need "
+              "it as a record) and run again.")
+        return 3
+
+    refusal = _out_refusal(out, workdir)
+    if refusal:
+        print(f"REFUSING TO START: {refusal}")
+        return 3
+
+    # Discovery first (founder, 20/11/2026). A verdict round with no sweep behind it is the
+    # serial loop that cost RA-8468 eight rounds; it is refused unless a reason is recorded.
+    record = None
+    if args.mode == "discover":
+        stamp = {"mode": "discover"}
+    elif args.skip_discovery is not None:
+        stamp = {"mode": "verdict", "discovery": {"skipped": args.skip_discovery.strip()}}
+    else:
+        match = find_discovery_match(workdir, args.base, args.head)
+        record = match[0] if match else None
+        stamp = {"mode": "verdict",
+                 "discovery": {"record": str(record), **(match[1] if match else {})}}
+    if args.mode == "verdict" and args.skip_discovery is None and record is None:
+        mb = merge_base_of(workdir, args.base, args.head)
+        print("REFUSING TO START A VERDICT ROUND: no discovery sweep is recorded for this "
+              f"repository at merge-base {mb} (looked in {discovery_dir()}).")
+        print("Run every lane in discover mode first, fix the whole list in one pass, then "
+              "come back for one verdict round:")
+        print(f"  python3 {Path(__file__).resolve().parent / 'discovery_sweep.py'} "
+              f"--brief {args.brief} --base {args.base} --head {args.head} "
+              f"--repo {workdir} --out-dir <dir>")
+        print('Or, when a sweep genuinely does not apply, pass --skip-discovery "<reason>"; '
+              "the reason is written into the report.")
+        return 3
+
+    # UNI-3540: last of the refusals, because it is the only one that takes minutes; first
+    # before the lanes, because they take far longer and `issue` would refuse this head anyway.
+    precheck, refusal = run_static_precheck(workdir, args.head, args.static_check,
+                                            args.skip_static_check)
+    if refusal:
+        print("REFUSING TO START: the receipt's own lint/type-check does not pass on this "
+              "head, so no review lane was called.")
+        print(f"  {refusal}")
+        print("Fix it, commit, and start the review on the new head.")
+        return 3
+    stamp["static_precheck"] = precheck
+
     selected = [(n, f) for n, f in LANES if not args.lane or n in args.lane]
     if args.lane:
         order = {n: i for i, n in enumerate(args.lane)}
@@ -1437,6 +2489,16 @@ def main() -> int:
             ok, why = fn(brief, workdir, out, args.base, args.head)
         except Exception as exc:  # noqa: BLE001 - a crashing lane must not kill the chain
             ok, why = False, f"lane raised {type(exc).__name__}: {exc}"
+        if ok:
+            # The runner, not the model, says what kind of report this is. If the mark
+            # cannot be written, the report is moved aside: an unmarked discover report
+            # would read as verdict evidence.
+            problem = _stamp_report(out, stamp)
+            if problem:
+                if out.exists():
+                    out.replace(out.with_name(out.name + ".unstamped"))
+                print(f"[lane] {name} report could not be marked {stamp}: {problem}")
+                return 2
         if ok:
             print(f"[lane] {name} PRODUCED A REPORT: {why}")
             print(f"[report] {out}")

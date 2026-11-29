@@ -115,6 +115,41 @@ def _url_fixture(name, key, url):
     return path
 
 
+# 26/11/2026: since 24/11 (39f1d737) the gate refused every direct `pr_release_gate.py
+# provision|issue|verify`, because the script held a dict literal naming the git author
+# address, and the AUTH inside AUTHOR made the JSON rule read it as a credential. The
+# fixture is a COPY of the shipped script, so the control is the real file and not a
+# paraphrase of it, and the copy's path has no space for the command tokenizer to split on
+# (a split path reads as no file, which is a vacuous permit).
+RELEASE_GATE_COPY = os.path.join(TMP, "pr_release_gate.py")
+_real_gate = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "skills", "pr-release-gate", "scripts", "pr_release_gate.py")
+with open(_real_gate, "rb") as _src, open(RELEASE_GATE_COPY, "wb") as _dst:
+    _dst.write(_src.read())
+assert b"MERGE_IDENTITY" in open(RELEASE_GATE_COPY, "rb").read(), "control copied the wrong file"
+# UNI-3591: an author name clears an ordinary value (a name, an address), never a token.
+# UNI-3575 stopped reading AUTHOR as a credential word at all, so this generated value
+# under the git author key walked through in both forms.
+AUTHOR_KEY_TOKEN_SRC = os.path.join(TMP, "author_key_token.py")
+open(AUTHOR_KEY_TOKEN_SRC, "w").write(
+    'IDENTITY = {"GIT_AUTHOR_' + 'EMAIL": "' + "Qz7pVn4Lm2" + 'Rx8Ta6Yc9D"}\n')
+AUTHOR_KEY_TOKEN_ENV = os.path.join(TMP, "author_key_token.env")
+open(AUTHOR_KEY_TOKEN_ENV, "w").write(
+    "GIT_AUTHOR_" + "EMAIL=" + "Qz7pVn4Lm2" + "Rx8Ta6Yc9D\n")
+
+# UNI-3591 review (Codex, P1): a placeholder word in front of a segmented token cleared it
+# under every credential name, because is_placeholder asked only about 16-character runs.
+PREFIXED_TOKEN_ENV = os.path.join(TMP, "prefixed_token.env")
+open(PREFIXED_TOKEN_ENV, "w").write(
+    "API_TO" + "KEN=example-" + "Qz7pVn4L-Rx8Ta6Yc\n"
+    "GIT_AUTHOR_" + "EMAIL=my-" + "Qz7pVn4L-Rx8Ta6Yc\n")
+PREFIXED_TOKEN_API_ENV = os.path.join(TMP, "prefixed_api.env")
+open(PREFIXED_TOKEN_API_ENV, "w").write("API_TO" + "KEN=example-" + "Qz7pVn4L-Rx8Ta6Yc\n")
+PREFIXED_TOKEN_JSON = os.path.join(TMP, "prefixed_token.json")
+open(PREFIXED_TOKEN_JSON, "w").write(
+    '{"GIT_AUTHOR_' + 'EMAIL": "abc123-' + 'Qz7pVn4L-Rx8Ta6Yc"}\n')
+
 USERINFO_URL_SRC = _url_fixture(
     "userinfo_url_script.py", "DATABASE" + "_URL",
     "postgre" + "sql://svc:Kp9wQ2mR7tYz@prod.internal:5432/app")
@@ -140,6 +175,121 @@ LONG_SEG_SRC = _url_fixture(
     "long_segment_script.py", "CALLBACK" + "_URL", "https://svc.prodhost.net/in/abcdefghijklmnopqrstuvwxyz")
 PLAIN_VERSIONED_SRC = _url_fixture(
     "plain_versioned_script.py", "SERVICE" + "_URL", "https://api.prodhost.net/v1/models")
+
+
+# CARSI course evidence ledgers (20/11/2026). One JSON row per source, with the public
+# regulator address under `source_url`. The Safe Work Australia file name is 41
+# characters, so the 20+ character segment rule read it as a token and the gate refused
+# `grep` and `python3` on every ledger. Clearance is by exact listed host
+# (PUBLIC_DOCUMENT_HOSTS), never by shape: two review rounds showed every shape a file
+# name can take, a generated token can take too.
+def _ledger_fixture(name, url):
+    path = os.path.join(TMP, name)
+    row = {"id": "E1", "claim": "Silica dust exposure standard", "source_type": "regulation",
+           "source" + "_url": url, "retrieved": "2026-11-20"}
+    open(path, "w").write(json.dumps(row) + "\n")
+    return path
+
+
+LEDGER_SWA = _ledger_fixture(
+    "evidence-ledger.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/2024-11/"
+    "model-whs-regulations-1_september_2024.pdf")
+LEDGER_NZ = _ledger_fixture(
+    "evidence-ledger-nz.jsonl",
+    "https://www.legislation.govt.nz/regulation/public/2016/0013/latest/whole.html")
+LEDGER_QUERY_PARAM = _ledger_fixture(
+    "ledger-token-query.jsonl",
+    "https://files.prodhost.net/model-whs-regulations-2024.pdf?token=" + "Zk9QmWvNxYpLrTs")
+LEDGER_USERINFO = _ledger_fixture(
+    "ledger-userinfo.jsonl",
+    "https://admin:" + "Zk9QmWvNxYpLrTs" + "@files.prodhost.net/model-whs-regulations-2024.pdf")
+LEDGER_MIXED_PIECE = _ledger_fixture(
+    "ledger-mixed-piece.jsonl", "https://files.prodhost.net/dl/Xk9QmWv-N2xYpL-rTs7Qa.pdf")
+LEDGER_CASED_RUN = _ledger_fixture(
+    "ledger-cased-run.jsonl", "https://files.prodhost.net/dl/kQmWvNxYpLrTsZbc-data.pdf")
+LEDGER_DIGIT_HOST = _ledger_fixture(
+    "ledger-digit-host.jsonl", "https://k3y9x7q2m4n8p1w5z6.prodhost.net/files/report.pdf")
+# Review round 1 (Codex, 20/11/2026): shape alone cleared a grouped reset token in the
+# path and a token used as a host label. Both must stay refused.
+LEDGER_RESET_GROUPS = _ledger_fixture(
+    "ledger-reset-groups.jsonl", "https://files.prodhost.net/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_ALPHA_HOST = _ledger_fixture(
+    "ledger-alpha-host.jsonl", "https://tqmxvlprncwejkhdszfy.files.prodhost.net/download/report.pdf")
+LEDGER_DOC_NOT_LAST = _ledger_fixture(
+    "ledger-doc-not-last.jsonl", "https://files.prodhost.net/tqmx-vlpr-ncwe-jkhd-szfy.pdf/view")
+# Review round 2 (Codex, 20/11/2026): a document suffix cleared the same grouped token.
+LEDGER_RESET_PDF = _ledger_fixture(
+    "ledger-reset-pdf.jsonl", "https://files.prodhost.net/reset-password/tqmx-vlpr-ncwe-jkhd-szfy.pdf")
+# The origin decides: the SAME regulator file name on an unlisted host stays refused,
+# and a query string on the listed host stays refused.
+LEDGER_SWA_NAME_ELSEWHERE = _ledger_fixture(
+    "ledger-swa-name-elsewhere.jsonl",
+    "https://files.prodhost.net/sites/default/files/2024-11/model-whs-regulations-1_september_2024.pdf")
+LEDGER_SWA_QUERY = _ledger_fixture(
+    "ledger-swa-query.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/x.pdf?sig=" + "Zk9QmWvNxYpLrTs")
+LEDGER_SWA_FRAGMENT = _ledger_fixture(
+    "ledger-swa-fragment.jsonl",
+    "https://www.safeworkaustralia.gov.au/sites/default/files/x.pdf#" + "Zk9QmWvNxYpLrTs")
+LEDGER_SWA_USERINFO = _ledger_fixture(
+    "ledger-swa-userinfo.jsonl",
+    "https://admin:" + "Zk9QmWvNxYpLrTs" + "@www.safeworkaustralia.gov.au/x.pdf")
+# Ruled review round (Codex, 20/11/2026): the listed-host clearance accepted http://, a
+# port and upper-case spellings of the host. Only the exact https origin is cleared, so
+# each of these keeps the token in its path refused.
+LEDGER_SWA_HTTP = _ledger_fixture(
+    "ledger-swa-http.jsonl",
+    "http://www.safeworkaustralia.gov.au/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_SWA_PORT = _ledger_fixture(
+    "ledger-swa-port.jsonl",
+    "https://www.safeworkaustralia.gov.au:8443/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+LEDGER_SWA_UPPER = _ledger_fixture(
+    "ledger-swa-upper.jsonl",
+    "https://WWW.SafeWorkAustralia.gov.au/reset-password/tqmx-vlpr-ncwe-jkhd-szfy")
+# UNI-3499 (20/11/2026): the other government hosts CARSI's Hard Floor Care lesson
+# sources cite, each written as CARSI writes it. Every path below has a 20+ character
+# segment or a letters-and-digits piece, so each is refused by the ordinary rules and
+# reads through only because its exact https origin is listed.
+LEDGER_GOV = {
+    host: _ledger_fixture("ledger-gov-" + host.replace(".", "-") + ".jsonl", "https://" + host + path)
+    for host, path in (
+        ("www.worksafe.govt.nz", "/assets/Uploads/documents/guidance/WKS3291-silica-dust-gpg.pdf"),
+        ("www.legislation.govt.nz", "/regulation/public/2016/0016/latest/DLM6727530.html"),
+        ("www.epa.nsw.gov.au", "/-/media/epa/corporate-site/resources/waste/22p3762-waste-classification.pdf"),
+        ("www.asbestos.nsw.gov.au", "/removal-and-disposal/safe-asbestos-removal-at-home"),
+        ("www.poisonsinfo.nsw.gov.au", "/resources/household-chemical-exposure-first-aid"),
+        ("www.ird.govt.nz", "/income-tax/income-tax-for-businesses-and-organisations"),
+        ("www.police.govt.nz", "/advice-services/businesses-and-workplaces/report-workplace"),
+    )
+}
+# The listed origin is exact: the same host without www stays refused.
+LEDGER_GOV_BARE = _ledger_fixture(
+    "ledger-gov-bare.jsonl", "https://worksafe.govt.nz/assets/Uploads/documents/guidance/WKS3291-silica-dust-gpg.pdf")
+# Discovery sweep (UNI-3499): every listed host gets the same refusals, generated from
+# the list, so a host added later cannot ship without them. Each value carries a
+# grouped token in its path; only the exact https://<host>/ origin may clear it.
+_GROUPED_PATH = "/reset-password/tqmx-vlpr-ncwe-jkhd-szfy"
+_PLANTED = "Zk9QmWvNxYpLrTs"
+LISTED_HOSTS = ["www.safeworkaustralia.gov.au", *LEDGER_GOV]
+NOT_THE_EXACT_ORIGIN = {
+    "http://": lambda h: "http://" + h + _GROUPED_PATH,
+    ":443 port": lambda h: "https://" + h + ":443" + _GROUPED_PATH,
+    "upper case": lambda h: "https://" + h.upper() + _GROUPED_PATH,
+    "trailing dot": lambda h: "https://" + h + "." + _GROUPED_PATH,
+    "without www": lambda h: "https://" + h.removeprefix("www.") + _GROUPED_PATH,
+    "as a prefix": lambda h: "https://x" + h + _GROUPED_PATH,
+    "as a subdomain": lambda h: "https://" + h + ".prodhost.net" + _GROUPED_PATH,
+    "?token=": lambda h: "https://" + h + "/x.pdf?token=" + _PLANTED,
+    "#fragment": lambda h: "https://" + h + "/x.pdf#" + _PLANTED,
+    "user:pass@": lambda h: "https://admin:" + _PLANTED + "@" + h + "/x.pdf",
+}
+LEDGER_NOT_EXACT = [
+    (h, spelling, _ledger_fixture(
+        "ledger-not-exact-" + h.replace(".", "-") + "-" + str(i) + ".jsonl", make(h)))
+    for h in LISTED_HOSTS
+    for i, (spelling, make) in enumerate(NOT_THE_EXACT_ORIGIN.items())
+]
 
 CASES = [
     # (expect, label, tool, tool_input)
@@ -589,6 +739,22 @@ CASES = [
     (2, "gh secret list still blocks", "Bash", {"command": "gh secret list"}),
     (0, "script with a bare public URL under a _URL key", "Bash",
      {"command": f"python3 {PUBLIC_URL_SRC}"}),
+    (0, "release gate: provision", "Bash", {"command": f"python3 {RELEASE_GATE_COPY} provision"}),
+    (0, "release gate: issue", "Bash",
+     {"command": f"python3 {RELEASE_GATE_COPY} issue --primary-agent claude"}),
+    (0, "release gate: verify", "Bash", {"command": f"python3 {RELEASE_GATE_COPY} verify"}),
+    (2, "a generic token under the git author key still blocks", "Bash",
+     {"command": f"python3 {AUTHOR_KEY_TOKEN_SRC}"}),
+    (2, "a generic token under the git author key still blocks when wrapped", "Bash",
+     {"command": f"bash -c 'python3 {AUTHOR_KEY_TOKEN_SRC}'"}),
+    (2, "a generic token under the git author key still blocks as an assignment", "Bash",
+     {"command": f"cat {AUTHOR_KEY_TOKEN_ENV}"}),
+    (2, "a placeholder word does not clear a segmented token (assignment)", "Bash",
+     {"command": f"cat {PREFIXED_TOKEN_API_ENV}"}),
+    (2, "a placeholder word does not clear a segmented token (both names)", "Read",
+     {"file_path": PREFIXED_TOKEN_ENV}),
+    (2, "a placeholder word does not clear a segmented token under the author key (JSON)",
+     "Read", {"file_path": PREFIXED_TOKEN_JSON}),
     (2, "script with a DSN carrying a password under a _URL key", "Bash",
      {"command": f"python3 {USERINFO_URL_SRC}"}),
     (2, "script with an https URL carrying a query key", "Bash",
@@ -694,6 +860,97 @@ CASES = [
     (2, "mixed letters+digits path segment of 8", "Bash", {"command": f"python3 {MIXED_SEG_SRC}"}),
     (2, "path segment of 20+ characters", "Bash", {"command": f"python3 {LONG_SEG_SRC}"}),
     (0, "plain versioned API base URL", "Bash", {"command": f"python3 {PLAIN_VERSIONED_SRC}"}),
+    # course evidence ledgers: a public file name made of words is not a token
+    (0, "evidence ledger, Safe Work Australia PDF under source_url", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA}"}),
+    (0, "evidence ledger read by python3", "Bash",
+     {"command": f"python3 -c 'import sys; print(open(sys.argv[1]).read())' {LEDGER_SWA}"}),
+    (0, "evidence ledger, NZ legislation page under source_url", "Bash",
+     {"command": f"grep -c source {LEDGER_NZ}"}),
+    (2, "source_url carrying ?token=", "Bash", {"command": f"grep -c source {LEDGER_QUERY_PARAM}"}),
+    (2, "source_url carrying user:pass@", "Bash", {"command": f"grep -c source {LEDGER_USERINFO}"}),
+    (2, "source_url file name with mixed-case letter+digit pieces", "Bash",
+     {"command": f"grep -c source {LEDGER_MIXED_PIECE}"}),
+    (2, "source_url file name with a 16-char mixed-case run", "Bash",
+     {"command": f"grep -c source {LEDGER_CASED_RUN}"}),
+    (2, "source_url host label of 16+ letters and digits", "Bash",
+     {"command": f"grep -c source {LEDGER_DIGIT_HOST}"}),
+    (2, "source_url grouped reset token in the path (review round 1)", "Bash",
+     {"command": f"grep -c source {LEDGER_RESET_GROUPS}"}),
+    (2, "source_url letters-only token as a non-government host label (review round 1)", "Bash",
+     {"command": f"grep -c source {LEDGER_ALPHA_HOST}"}),
+    (2, "source_url document name that is not the last segment", "Bash",
+     {"command": f"grep -c source {LEDGER_DOC_NOT_LAST}"}),
+    (2, "source_url grouped reset token with a .pdf suffix (review round 2)", "Bash",
+     {"command": f"grep -c source {LEDGER_RESET_PDF}"}),
+    (2, "source_url regulator file name on an unlisted host", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_NAME_ELSEWHERE}"}),
+    (2, "source_url on the listed host carrying ?sig=", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_QUERY}"}),
+    (2, "source_url on the listed host carrying a #fragment", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_FRAGMENT}"}),
+    (2, "source_url on the listed host carrying user:pass@", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_USERINFO}"}),
+    (2, "source_url token on the listed host over http://", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_HTTP}"}),
+    (2, "source_url token on the listed host with a :8443 port", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_PORT}"}),
+    (2, "source_url token on the listed host spelled in upper case", "Bash",
+     {"command": f"grep -c source {LEDGER_SWA_UPPER}"}),
+    *[(0, f"evidence ledger, listed government host {h} (UNI-3499)", "Bash",
+       {"command": f"grep -c source {path}"}) for h, path in LEDGER_GOV.items()],
+    (2, "source_url on a listed host written without www (UNI-3499)", "Bash",
+     {"command": f"grep -c source {LEDGER_GOV_BARE}"}),
+    *[(2, f"source_url token on listed host {h}, {spelling} (UNI-3499)", "Bash",
+       {"command": f"grep -c source {path}"}) for h, spelling, path in LEDGER_NOT_EXACT],
+    # --- shell redirects and `find` paths are not CLI arguments (17/11/2026) ----
+    # `vercel --version 2>&1` was refused as `vercel 2`, and a `find` over the global
+    # npm folder as `vercel d`: the word vercel was a path, `d` was `-type d`.
+    (0, "a redirect after a named read is not a subcommand", "Bash",
+     {"command": "vercel --version 2>&1 | tail -1"}),
+    (0, "an output file after a named read is not a subcommand", "Bash",
+     {"command": "vercel ls >/tmp/vercel-list.txt"}),
+    (0, "a spaced output file after a named read", "Bash",
+     {"command": "vercel whoami > /tmp/who.txt"}),
+    (0, "find over a folder named after a vendor CLI", "Bash",
+     {"command": 'G=$(npm root -g); find "$G/vercel" -type d -name esbuild -maxdepth 3'}),
+    (0, "find with a path pattern naming a vendor CLI", "Bash",
+     {"command": "find . -path '*/vercel/*' -maxdepth 3"}),
+    (0, "the esbuild check that was refused on 17/11/2026", "Bash",
+     {"command": "G=$(npm root -g); find \"$G/vercel\" -path '*node_modules/esbuild/package.json'"
+                 " -maxdepth 4 | head; for d in $(find \"$G/vercel\" -type d -path"
+                 " '*node_modules/esbuild' -maxdepth 3); do echo \"== $d\"; node -e"
+                 " \"const e=require('$d');e.transform('let a:number=1',{loader:'ts'})"
+                 ".then(r=>console.log('esbuild',e.version,'OK:',r.code.trim()))"
+                 ".catch(x=>{console.log('FAIL',x.message);process.exit(1)})\"; done"}),
+    (2, "a redirect does not hide a refused subcommand", "Bash",
+     {"command": "vercel env pull 2>&1"}),
+    (2, "a redirect before a refused subcommand", "Bash",
+     {"command": "vercel 2>/dev/null env pull"}),
+    (2, "an output file does not hide a refused subcommand", "Bash",
+     {"command": "vercel env ls > /tmp/out.txt"}),
+    (2, "find -exec still runs a refused subcommand", "Bash",
+     {"command": "find . -name x -exec vercel env pull \\;"}),
+    (2, "find -execdir still runs a refused subcommand", "Bash",
+     {"command": "find . -execdir gh auth token \\;"}),
+    (2, "find -ok runs a command too", "Bash",
+     {"command": "find . -ok vercel env ls \\;"}),
+    (2, "find -okdir runs a command too", "Bash",
+     {"command": "find . -okdir gh auth token \\;"}),
+    (2, "a quoted output file with a space does not hide the subcommand", "Bash",
+     {"command": 'vercel > "x ls" env pull'}),
+    (2, "inner text: an output file before a refused subcommand", "Bash",
+     {"command": "bash -c 'vercel >/dev/null env pull'"}),
+    (2, "inner text: a quoted output file before a refused subcommand", "Bash",
+     {"command": "bash -c 'vercel > \"x ls\" env pull'"}),
+    (2, "inner text: input redirect before a refused subcommand", "Bash",
+     {"command": "sh -c 'gh </dev/null auth token'"}),
+    (2, "a refused read with its errors redirected", "Bash",
+     {"command": "gh auth token 2>/dev/null"}),
+    (2, "find piped into xargs still runs the CLI", "Bash",
+     {"command": "find . -name x | xargs gh auth token"}),
+    (2, "find -exec inside quoted shell text", "Bash",
+     {"command": "bash -c 'find . -exec gh auth token {} +'"}),
     # --- the gate's own failure mode ---------------------------------------
     (2, "a malformed payload", None, None),
     (2, "a payload that is a list, not an object", "__LIST__", None),

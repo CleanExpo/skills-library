@@ -7,6 +7,9 @@
 # invisible to git until it is named. That is why the first attempt to add it was
 # refused rather than silently committed.
 !README.md
+# Founder working-style rules, read by agents when CLAUDE.md says so (not @imported).
+# Named here because this deny-all list hides a new top-level document until it is allowlisted.
+!communication-contract.md
 # Estate operating doctrine, @imported by CLAUDE.md. Must sync: it previously lived only in
 # ~/.hermes (unsynced, MacBook-only) while nexus/SKILL.md declared it "already in context" —
 # so it loaded on no machine at all.
@@ -135,6 +138,15 @@ skills/_gstack-command
 # `dir/` pattern matches directories only. With the slash the `!skills/**` negation above still
 # won and the path stayed trackable — which is the whole failure this rule exists to prevent.
 skills/senior-harness
+# model-router and unlazy are the other two thirds of the same control stack (RA-8663, Phill
+# 28/11/2026): Pi-Dev-Ops owns all three, its installer links them here, and the setup receipt
+# binds the three folders together. This repo used to track its own copies (drifted, and the
+# unlazy one sent agents to scripts that do not exist) plus senior-harness-control, a vendored
+# rename of the harness that needed them. All three were retired. A tracked copy at either path
+# makes Pi-Dev-Ops' installer refuse, and a pull would delete or overwrite the link it placed.
+# Same rule as above: SYMLINKS, so no trailing slash. tests/test_harness_skill_slots.py pins it.
+skills/model-router
+skills/unlazy
 
 # Skill-local secrets, venvs, caches, generated output (RA-6870)
 skills/**/.env
@@ -250,3 +262,12 @@ skills/**/*.pre-*
 # to prevent. Measured 2026-09-22: 1 file in tests/, 0 tracked.
 !tests/
 !tests/**
+
+# Python bytecode caches, everywhere. KEEP THIS BLOCK LAST. Every `!dir/**` negation above
+# re-includes the caches inside that folder, so each new negation needed its own cache rule
+# and the gaps kept recurring (bin/ and tests/ had none). Release checks run the suites in a
+# clean clone, the suites wrote bin/__pycache__/ and tests/__pycache__/, and the release gate
+# refused the tree as dirty (UNI-3401, 14/11/2026). A later rule wins over an earlier
+# negation, so this one rule covers every folder, present and future.
+**/__pycache__/
+*.pyc

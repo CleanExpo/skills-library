@@ -53,7 +53,28 @@ Contracts live under `.claude/done/` in the worktree. A missing interpreter or s
   `pr_release_gate.py issue` re-runs `verify`. Give the scope criterion a negative control
   (an older base must exit 1). Do not reach for `$(git merge-base ...)`: the release hook
   rejects `$()` around git (UNI-3329).
-- **Progress notes:** `python3 "$D" note "<what happened>"` appends to `notes.jsonl`
+- **Shared heavy locks (UNI-3542, 24/11/2026).** A check that must queue on a shared lock
+  (`ra-heavy.lock`, `carsi-heavy.lock`) names it in the criterion, not in the recipe:
+  `{"id": "C2", "text": "...", "recipe": "npm run type-check", "timeout": 1800,
+  "lock": "/Volumes/Mini Mini 2T Storage/hot/tmp/ra-heavy.lock"}` (or
+  `criteria put ... --lock <path>`). The path must be absolute and normal (no `..`, `.`,
+  `//` or trailing slash); `lock` refuses anything else. `verify` takes that lock through
+  `scripts/heavy_lock.py` (first come, first served; crashed waiters removed; still
+  exclusive with bare `/usr/bin/lockf` callers of the same file), starts the criterion
+  timer only once it is held, then runs the recipe exactly as written. Queue time never
+  reads as `124 FAILED`. If the lock is not free within `DONECTL_LOCK_WAIT_S` (default 4 h),
+  or cannot be taken at all, the criterion is `UNPROVEN` ("did not run: lock wait" or
+  "lock error") and `verify` is `BLOCKED`, never FAIL and never PASS: rerun it later.
+  Do not also put `lockf` or `heavy_lock.py run` on the same file inside the recipe: the
+  recipe would wait on the lock verify already holds. A recipe written the old way,
+  `/usr/bin/lockf <file> cmd`, still runs exactly as written with the old timer; revise
+  such contracts to the `lock` field. An outer `timeout` around `donectl verify` recreates
+  the defect one level up: give it more than the lock wait cap, or lower the cap. Killing
+  `donectl` mid-recipe releases the lock while the recipe's process group may still run
+  (a named limit). Outside donectl, scripts call
+  `python3 heavy_lock.py run --lock <file> [--wait S] [--timeout S] -- <cmd>`, and
+  `python3 heavy_lock.py status --lock <file>` shows the holder and each waiter's position.
+- **Progress notes:** `python3 "$D" note "<what happened>"` appends to worktree runtime `notes.jsonl`
   with the clock time and HEAD stamped for you. Never type a timestamp by hand. A note
   proves nothing and changes no state.
 - **Enforcement on this machine:** `doctor` reports whether a PreToolUse hook actually
@@ -143,3 +164,20 @@ nothing about behaviour.
 
 Every session must run `donectl selftest`. A missing, non-executable, failing or disabled
 gate means `ENFORCEMENT_UNPROVEN`, and while that holds nothing may be called Done.
+
+## Field lessons (moved from local memories, UNI-3365)
+
+- Run a plain `donectl verify` (no ids) as the step after the last commit with a clean tree: verify evidence binds to the exact head, and a verify with listed ids is a subset run that records nothing. Builder briefs ask for the `donectl status` lines (head, dirty_count, criterion_evidence, verification_status), and the lead re-reads status before repeating the claim.
+- `donectl` keys the active work item to `<branch>@<git dir>`, so renaming the branch after `start` makes status read ABSENT. Settle the branch name before `donectl start`, rename only while the contract is a draft, and rename back if status reads ABSENT.
+- The active contract is read from the contracts (UNI-3416): the one `work/<id>/contract.json` whose `identity_key` is this branch and worktree and that no other contract of the same identity supersedes. `ACTIVE.json` is a legacy cache; new work no longer updates it, and deleting it changes nothing. Status reads CONFLICTED when two such contracts are both unsuperseded, a supersede chain loops, or any contract.json will not parse; `revise "<goal>"` opens one draft that supersedes all the unsuperseded ones, and an unreadable contract must be repaired by hand.
+- Recipes run from the repo root with a fixed PATH (system directories, `/opt/homebrew/bin`, then the owner's `~/.local/bin`), so bare node and npm work. Write must-find-nothing checks as `git grep -q ...; test $? -eq 1`, never `! git grep`; use `donectl explain` instead of reading contract.json; in zsh write `${H}:path`, not `$H:path`.
+
+### Runtime evidence storage (UNI-3562)
+
+Mutable verification state and progress notes live under the canonical Git worktree
+directory: `donectl-runtime/<work-id>/<full-contract-digest>/`. Contracts, locks and
+recipe pins remain project-owned. Legacy tracked state and notes are preserved and
+never imported as proof; run a fresh full verification. An immutable record is
+written before its atomic latest pointer. Replay requires the same worktree identity,
+full HEAD and intact output logs; absent or corrupt evidence is UNPROVEN. See
+[RUNTIME-STORAGE.md](RUNTIME-STORAGE.md) for the migration and acceptance contract.

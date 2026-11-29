@@ -1,0 +1,40 @@
+name: tier2-auto-merge
+
+# Caller for skills-library (the R2 pilot, founder ruling 24/11/2026). The rules and the trust
+# boundary are documented in tier2-auto-merge-reusable.yml. Every trigger below runs this file
+# from the default branch, never from a PR head.
+#
+#   status               the receipt turned success on a commit: decide for its open PR(s)
+#   pull_request_target  the PR changed (new head, draft toggled): re-decide; a new Tier 1
+#                        path or a red check turns auto-merge back off
+#   merge_group          carry the PR head's receipt onto the queue commit, only when that
+#                        commit is exactly the receipted head merged onto its parent
+
+on:
+  status:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tier2-auto-merge-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.event.sha }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    if: >-
+      github.event_name != 'status' ||
+      (github.event.context == 'nexus/release-receipt' && github.event.state == 'success')
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+      checks: read
+      actions: read
+    uses: ./.github/workflows/tier2-auto-merge-reusable.yml
+    with:
+      scripts-ref: main

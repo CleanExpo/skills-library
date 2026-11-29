@@ -136,12 +136,14 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [inbox-triage](inbox-triage/SKILL.md) — Morning Gmail triage: buckets last 24h into leads/urgent/warm/partners/meetings/noise, researches real leads to a GO/NO-GO + drafted reply, writes a one-glance brief to vault `Briefs/`. Draft-only — send stays founder-gated.
 - [ceo-board](ceo-board/SKILL.md) — Transform uncertainty into decisions through structured board deliberation.
 - [evidence-board](evidence-board/SKILL.md) — Answer a question or frame a decision with MULTIPLE evidence-backed viewpoints instead of a single verdict.
+- [explore](explore/SKILL.md) — Cheap scouting, exploring and long research on Haiku. `/explore <question>` forks into the Haiku `scout` agent; `agents/Explore.md` replaces the built-in Explore agent with a Haiku, read-only one. Guide: explore/references/GUIDE.md.
 - [pm-core](pm-core/SKILL.md) — PM-Core — the first autonomous execution agent.
 - [production-gate](production-gate/SKILL.md) — Executes the production merge after Phill's explicit approval.
 - [qa-lead](qa-lead/SKILL.md) — QA Lead — holds every deliverable against a pass/fail rubric before it ships to a client or merges to main.
 - [brand-guardian](brand-guardian/SKILL.md) — Brand Guardian / Editorial Standards enforcer — quality gate for all non-code output before it reaches a client portal…
 - [client-portal-provision](client-portal-provision/SKILL.md) — Thin wrapper around the Pi-CEO Hour-1 provisioner.
 - [sow-draft](sow-draft/SKILL.md) — Drafts a milestone-based Statement of Work for a Unite-Group client.
+- [draft-guard](draft-guard/SKILL.md) — Pre-handoff check for any email or message draft Phill will send: refuses bracketed placeholders, unfinished markers and a recipient that is not a real sender on the thread.
 - [stripe-milestone-invoice](stripe-milestone-invoice/SKILL.md) — Creates a Stripe Customer + Product + AU GST Tax registration + Payment Link for the deposit milestone, plus draft…
 
 ## C-Suite & Portfolio Intelligence
@@ -199,6 +201,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [estate-sync](estate-sync/SKILL.md) — Use when fleet machines have stale/diverged skills or config ("update didn't reach the other computer"), when setting up a new machine, or when the estate-sync log sho…
 - [estate-tidy](estate-tidy/SKILL.md) — The 2-hourly settle, handoff and cleanup pass on the MacBook, Mac Mini and PC: schedule, LOST/STALLED report lines, and why a worktree, process or temp file was or was not removed.
 - [source-of-truth](source-of-truth/SKILL.md) — Use at the start of ANY task on Phill's machines, before re-discovering context. Board + shared learnings live on the Mini; claim before work, hand off with a result and a lesson.
+- [system-state](system-state/SKILL.md) — Generated ~/.claude/SYSTEM_STATE.md at session start: open and recently merged PRs, board and WIP limit, blocked queue, local work folders; failed sources print UNAVAILABLE, never an empty list.
 - [shared-knowledge](shared-knowledge/SKILL.md) — Use when changing, installing or debugging the fleet's session-start context and LESSON harvest (sot_hook.py, sot_compact.py), or when approving lessons into SHARED-KNOWLEDGE.
 - [genesis-orchestrator](genesis-orchestrator/SKILL.md) — Autonomous project orchestration protocol for Next.js full-stack builds.
 
@@ -254,6 +257,7 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [orchestrator](orchestrator/SKILL.md) — Orchestrator v1 on the Mini: a read-only 30-minute morning page of board, lane logins, stalls and Needs-Phill items, with a 15-minute deadman; never writes the board or dispatches.
 - [guardian](guardian/SKILL.md) — The Mini's site, PR and Jev-spend watchers and the daily live ~/.claude drift alarm, versioned with their installer: three states (OK / FAIL / UNKNOWN), a shared jobs.json lock, and the weekly false-green count that measures the Proof Loop.
 - [done-harness](done-harness/SKILL.md) — The Done gate and `donectl` (status, selftest, start, lock, verify): completion is a locked, revision-bound contract whose recipes pass on this commit. Carries the rule for cloud sandboxes where `rules/done-gate.md` is not loaded.
+- [gatehouse](gatehouse/SKILL.md) — Gatehouse, the run discipline proven on RA-8100: golden rules, decisions log, ledger, build baton, receipts, one status page and the repeat-finding tripwires. `gatehouse.py` keeps run state that refuses contradictions; `verify_evidence.py` binds receipts to one commit; `review_evidence_audit.py` checks review coverage. Sits under done-harness and pr-release-gate, never in place of them.
 - [upgrade-system](upgrade-system/SKILL.md) — Phill's Upgrade System Method: after a failure, try, prove, diagnose, research, fix, review, verify, immunise, rewrite the manual, retire the old cache, publish globally, record and measure the repeat rate.
 - [task-completion-gate](task-completion-gate/SKILL.md) — Invoke before reporting a task "done", "complete", "fixed", "green", or "shipped" — the final gate that blocks a…
 - [readiness-architect](readiness-architect/SKILL.md) — Production-Readiness Architect command (/readiness-architect).
@@ -266,9 +270,6 @@ Top-level catalog per the 2-place rule in [CLAUDE.md](CLAUDE.md) — one line pe
 - [domain-modeling](domain-modeling/SKILL.md) — Build and sharpen a project's domain model.
 - [grilling](grilling/SKILL.md) — Grill the user relentlessly about a plan, decision, or idea.
 - [brain-scope](brain-scope/SKILL.md) — Scope a task by pulling the latest note from the user's Obsidian "2nd brain" vault, gather related context from the vault, run a client-friendly multiple-choice dialog…
-- [unlazy](unlazy/SKILL.md) — Turn substantial delivery work into a dependency tree with owned files, rolling dispatch, executable gates, and exact completion evidence.
-- [model-router](model-router/SKILL.md) — Use before substantive work when choosing whether to work inline, delegate, fan out, or escalate based on ambiguity, stakes, scope, repetition, privacy, and prior fail…
-- [senior-harness-control](senior-harness-control/SKILL.md) — Use before substantive project work that requires governed discovery, delegation, verification, or recovery from repeated failure.
 - [goal-circuit-breaker](goal-circuit-breaker/SKILL.md) — Use when a /goal Stop-hook keeps re-firing the same "Condition unsatisfied" verdict across turns without state changing — detect the unsatisfiable-loop, classify the r…
 - [no-dead-ends](no-dead-ends/SKILL.md) — Use the moment you are about to write "cannot", "unable", "blocked", "not possible", "unavailable", "no way to", "would need permission", or to report a task as stopped.
 - [dead-checks](dead-checks/SKILL.md) — Use BEFORE trusting any check, guard, test, gate, verifier or metric that reports success — and before writing a new one.

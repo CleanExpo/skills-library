@@ -4,32 +4,68 @@
   python3 pr_merge_ready.py --repo owner/repo --pr N [--head SHA] [--wait SECONDS]
 
 READY needs all of: PR open and not draft, head equals --head when given, every
-check run, commit status and workflow run on the head finished green, CodeRabbit finished
-reviewing the head when it reviews this PR, zero unresolved review threads, and
-GitHub's mergeStateStatus CLEAN. A repo that requires conversation resolution
-stays BLOCKED with every check green while one thread is open; this is the check
-that catches it.
+check run, commit status and workflow run on the head finished green, the Codex
+release receipt on the exact head, zero unresolved review threads, and GitHub's
+mergeStateStatus CLEAN, or UNSTABLE only when the sole non-green checks come from
+the Cursor GitHub app. A repo that requires conversation resolution stays BLOCKED
+with every check green while one thread is open; this is the check that catches it.
 
---wait polls every 30s while something is still pending (checks running, review
-in progress, merge state UNKNOWN). A hard blocker (failed check, open thread,
-wrong head) stops at once. Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
+Codex, not CodeRabbit (founder, 16/11/2026: "USE CODEX, and stop using CODERABBIT").
+The review READY needs is Codex's SHA-bound review, attested on the head by the
+`nexus/release-receipt` status that `pr_release_gate.py publish` writes. The latest
+such status on the head counts only when it is state success, was created by the
+account the gate publishes as (receipt_autopublish.publisher_id), and its description
+is the gate's full shape (receipt_autopublish.RECEIPT_DESCRIPTION) naming codex:
+"PASS reviewer=codex review=<12 hex>". The shape and the publisher come from
+receipt_autopublish, the one owner of "is this a real receipt"; they are not copied
+here. The status list endpoint is read for this, because the combined-status answer
+does not say who created a status. No receipt on the head is pending (not published
+yet); a receipt from another creator, another reviewer or in any other shape is a
+hard blocker. A `CodeRabbit` status and check runs from the Cursor GitHub app are
+ignored whatever they say (pending, failed, or "Review rate limited"), here and in
+ci_wait, which shares check_blockers. Open review threads still block, whoever
+wrote them: that is GitHub's conversation-resolution rule, not CodeRabbit's.
+
+--wait polls every 30s while something is still pending (checks running, receipt
+not published on the head, merge state UNKNOWN). A hard blocker (failed check, open
+thread, wrong head) stops at once. When the window ends with something still pending
+the answer is NOT_READY and each missing thing is named.
+Exit 0 READY, 1 NOT_READY, 2 could not read GitHub.
+
+A program that reports on many PRs (pr_shepherd.py) calls verdict(), which returns the
+rule's answer as one word. It must not rebuild "ready" from check summaries of its own:
+on 28/11/2026 the shepherd's own copy called two PRs with open threads merge-ready.
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
 
+from receipt_autopublish import CONTEXT as RECEIPT_CONTEXT, RECEIPT_DESCRIPTION, publisher_id
+
 GREEN = {"success", "skipped", "neutral"}
+IGNORED_STATUSES = {"CodeRabbit"}  # founder, 16/11/2026: stop using CodeRabbit
+IGNORED_CHECK_APPS = {"cursor"}  # founder, 18/11/2026: Cursor GitHub app is not a lane we use; its checks never finish.
+CODEX_REVIEWER = re.compile(r"PASS reviewer=codex .*")  # on top of RECEIPT_DESCRIPTION's full shape
+DRAFT = "PR is a draft"
+# The merge states GitHub gives a draft that has nothing else wrong (measured 28/11/2026:
+# BLOCKED; DIRTY when it conflicts with main). An allow-list: a state not named here is not ready.
+DRAFT_MERGE_STATES = {"BLOCKED", "DRAFT", "CLEAN"}
 QUERY = """query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){
 pullRequest(number:$n){state isDraft mergeStateStatus headRefOid
 reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved path line
-comments(first:1){nodes{author{login} body}}}}
-reviews(last:50){nodes{author{login}}}}}}"""
+comments(first:1){nodes{author{login} body}}}}}}}"""
 
 
 class ReadError(Exception):
     pass
+
+
+# What a failed or wrong-shape read of GitHub raises (e.g. "repository": null, a missing
+# field). It is unreadable: never a crash, never a guess, and never ready or not ready.
+UNREADABLE = (ReadError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
 
 
 def gh(args):
@@ -39,14 +75,25 @@ def gh(args):
     return json.loads(p.stdout)
 
 
-def fetch(repo, pr):
+def fetch(repo, pr, publisher=None):
+    """`publisher` is the receipt publisher's account id. Default: the account this machine's
+    gh is logged in as (the one `publish` posts as). The tier2-auto-merge workflow runs on
+    GITHUB_TOKEN, which cannot call /user, so it passes the id of the account listed in the
+    base branch's .github/receipt-publishers.txt instead."""
     owner, name = repo.split("/", 1)
     data = gh(["api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}",
                "-f", f"name={name}", "-F", f"n={pr}"])
     p = (data.get("data") or {}).get("repository", {}).get("pullRequest")
     if not p:
         raise ReadError(f"PR {repo}#{pr} not readable: {json.dumps(data)[:300]}")
-    return (p, *read_checks(repo, p["headRefOid"]))
+    sha = p["headRefOid"]
+    # Newest first. The list (unlike the combined status) carries each status's creator.
+    listed = gh(["api", f"repos/{repo}/commits/{sha}/statuses?per_page=100"])
+    if not isinstance(listed, list):
+        raise ReadError(f"status list for {sha[:8]} is not a list: {json.dumps(listed)[:200]}")
+    p["receiptStatuses"] = [s for s in listed if s.get("context") == RECEIPT_CONTEXT]
+    p["publisherId"] = publisher_id() if publisher is None else publisher
+    return (p, *read_checks(repo, sha))
 
 
 def read_checks(repo, sha, call=None):
@@ -97,6 +144,13 @@ def superseded(r, runs):
                for o in runs)
 
 
+def has_non_green_ignored_check(runs):
+    """Whether an ignored app's unfinished or non-green check explains UNSTABLE."""
+    return any((r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS
+               and (r.get("status") != "completed" or r.get("conclusion") not in GREEN)
+               for r in runs)
+
+
 def check_blockers(runs, statuses, workflow_runs):
     """Return (hard, pending) for a head's check runs, commit statuses and workflow runs.
 
@@ -116,15 +170,57 @@ def check_blockers(runs, statuses, workflow_runs):
                 for o in workflow_runs):
             hard.append(f"workflow run {w.get('conclusion')}: {name}")
     for r in runs:
+        if (r.get("app") or {}).get("slug") in IGNORED_CHECK_APPS:
+            continue
         if r["status"] != "completed":
             pending.append(f"check running: {r['name']}")
         elif r["conclusion"] not in GREEN and not superseded(r, runs):
             hard.append(f"check {r['conclusion']}: {r['name']}")
     for s in statuses:
+        if s["context"] in IGNORED_STATUSES:
+            continue
         if s["state"] == "pending":
             pending.append(f"status pending: {s['context']}")
         elif s["state"] != "success":
             hard.append(f"status {s['state']}: {s['context']}")
+    return hard, pending
+
+
+def codex_blockers(p, statuses):
+    """Return (hard, pending) for the Codex review of this exact head.
+
+    The one rule for "Codex reviewed this head": the LATEST `nexus/release-receipt` status in
+    p["receiptStatuses"] (the head's status list, newest first) is state success, was created
+    by p["publisherId"] (the account the gate publishes as), and its description fully matches
+    the gate's RECEIPT_DESCRIPTION with reviewer codex. Commit statuses are per SHA, so a receipt
+    on this head is a receipt for this head. No receipt yet is pending; a pending latest receipt
+    is pending; any other state, creator, reviewer or shape is hard.
+
+    This is the only judge of the receipt: evaluate() removes the receipt context from the
+    combined statuses before check_blockers sees them, and first requires the combined copy to
+    agree with the listed latest receipt (state and description), else pending."""
+    hard, pending = [], []
+    sha = p["headRefOid"][:8]
+    receipts = p["receiptStatuses"]
+    if not receipts:
+        pending.append(f"no Codex release receipt on head {sha} yet "
+                       f"(`pr_release_gate.py publish` writes the {RECEIPT_CONTEXT} status)")
+        return hard, pending
+    latest = receipts[0]
+    state = latest.get("state")
+    if state == "pending":
+        pending.append(f"release receipt on head {sha} is pending")
+        return hard, pending
+    if state != "success":
+        hard.append(f"release receipt on head {sha} is {state or 'in no known state'}")
+        return hard, pending
+    desc = str(latest.get("description") or "")
+    creator = latest.get("creator") or {}
+    if creator.get("id") != p["publisherId"]:
+        hard.append(f"release receipt on head {sha} was not created by the gate publisher "
+                    f"(created by {creator.get('login') or 'unknown'})")
+    if not (RECEIPT_DESCRIPTION.fullmatch(desc) and CODEX_REVIEWER.fullmatch(desc)):
+        hard.append(f"release receipt on head {sha} is not a Codex PASS: {desc or 'no description'}")
     return hard, pending
 
 
@@ -136,22 +232,25 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     if p["state"] != "OPEN":
         hard.append(f"PR state is {p['state']}")
     if p["isDraft"]:
-        hard.append("PR is a draft")
+        hard.append(DRAFT)
     if want_head and sha != want_head:
         hard.append(f"head is {sha[:8]}, expected {want_head[:8]}")
-    check_hard, check_pending = check_blockers(runs, statuses, workflow_runs)
+    # The receipt is read twice from GitHub, at two moments: the status list (with creators,
+    # judged by codex_blockers) and the combined status. Any disagreement between the two, in
+    # either direction, means the receipt changed between the reads: pending, read again. Only
+    # two reads that agree are judged (Codex reviews of 47820c31 and 975364f3, kind K2).
+    in_combined = [(s.get("state"), s.get("description")) for s in statuses if s["context"] == RECEIPT_CONTEXT]
+    in_list = [(r.get("state"), r.get("description")) for r in p["receiptStatuses"][:1]]
+    if in_combined != in_list:
+        pending.append(f"release receipt on head {sha[:8]} changed between reads "
+                       f"(status list {in_list or 'none'}, combined {in_combined or 'none'}); reading again")
+    others = [s for s in statuses if s["context"] != RECEIPT_CONTEXT]
+    check_hard, check_pending = check_blockers(runs, others, workflow_runs)
     hard += check_hard
     pending += check_pending
-    rabbit_reviews = any("coderabbit" in ((n.get("author") or {}).get("login") or "")
-                         for n in p["reviews"]["nodes"])
-    rabbit_status = [s for s in statuses if s["context"] == "CodeRabbit"]
-    if rabbit_reviews and not rabbit_status:
-        pending.append(f"CodeRabbit has not started on head {sha[:8]}")
-    for s in rabbit_status:
-        # CodeRabbit posts state=success for "Review rate limited" and "Review skipped" too.
-        desc = s.get("description") or ""
-        if s["state"] == "success" and not desc.startswith("Review completed"):
-            hard.append(f"CodeRabbit did not review head {sha[:8]}: {desc or 'no description'}")
+    codex_hard, codex_pending = codex_blockers(p, statuses)
+    hard += codex_hard
+    pending += codex_pending
     threads = p["reviewThreads"]
     if threads["pageInfo"]["hasNextPage"]:
         hard.append("more than 100 review threads; not all were read")
@@ -165,8 +264,38 @@ def evaluate(p, runs, statuses, want_head=None, *, workflow_runs):
     if ms == "UNKNOWN":
         pending.append("mergeStateStatus UNKNOWN (GitHub still computing)")
     elif ms != "CLEAN" and not hard and not pending:
-        hard.append(f"mergeStateStatus {ms}")
+        if not (ms == "UNSTABLE" and has_non_green_ignored_check(runs)):
+            hard.append(f"mergeStateStatus {ms}")
     return hard, pending
+
+
+def verdict(repo, pr, want_head=None):
+    """Return (state, head, blockers): one read of the rule, as one word, for a caller that
+    reports on many PRs. The only place that word is worked out, so no caller keeps its own copy.
+
+      "ready"       evaluate() found nothing wrong: ready for the founder to press Merge.
+      "draft_only"  being a draft is the ONLY thing evaluate() found, and the merge state is
+                    one a draft with nothing else wrong has. Not ready: "Ready for review" is
+                    the founder's click (no agent marks a PR ready), then the rule runs again.
+      "not_ready"   anything else; blockers says why.
+      "unreadable"  GitHub could not be read, or answered in the wrong shape. head is None
+                    and blockers holds the one reason. Never ready and never not ready.
+
+    evaluate() does not judge the merge state once something else blocks, so for a draft it
+    is judged here: a draft that conflicts with main is not "only a draft"."""
+    try:
+        p, runs, statuses, workflow_runs = fetch(repo, pr)
+        hard, pending = evaluate(p, runs, statuses, want_head, workflow_runs=workflow_runs)
+        head, merge_state = p["headRefOid"], p["mergeStateStatus"]
+    except UNREADABLE as e:
+        return "unreadable", None, [f"{type(e).__name__}: {e}"]
+    if not hard and not pending:
+        return "ready", head, []
+    if hard == [DRAFT] and not pending:
+        if merge_state in DRAFT_MERGE_STATES:
+            return "draft_only", head, [DRAFT]
+        return "not_ready", head, [DRAFT, f"mergeStateStatus {merge_state}"]
+    return "not_ready", head, hard + pending
 
 
 def main():
@@ -180,18 +309,17 @@ def main():
     while True:
         try:
             p, runs, statuses, workflow_runs = fetch(a.repo, a.pr)
-        except (ReadError, ValueError, KeyError, TypeError) as e:
-            # TypeError: an answer of the wrong shape (e.g. "repository": null) is unreadable, never a crash.
-            print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {e}")
+            hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
+        except UNREADABLE as e:  # judging the answer is inside the try: a wrong shape is unreadable
+            print(f"PR_MERGE_UNREADABLE {a.repo}#{a.pr}: {type(e).__name__}: {e}")
             return 2
-        hard, pending = evaluate(p, runs, statuses, a.head, workflow_runs=workflow_runs)
         if hard or not pending or time.time() >= deadline:
             break
         time.sleep(30)
     head = p["headRefOid"][:8]
     if not hard and not pending:
         print(f"PR_MERGE_READY {a.repo}#{a.pr} head={head} checks={len(runs)} statuses={len(statuses)} "
-              f"threads_open=0 mergeState={p['mergeStateStatus']}")
+              f"review=codex threads_open=0 mergeState={p['mergeStateStatus']}")
         return 0
     print(f"PR_MERGE_NOT_READY {a.repo}#{a.pr} head={head} mergeState={p['mergeStateStatus']}")
     for b in hard + pending:

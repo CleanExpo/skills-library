@@ -880,6 +880,72 @@ class NonDatabaseCommandsPass(GateCase):
                     self.assertEqual(self.shell(tool, command).returncode, 0, command)
 
 
+class ContinuedLinesAreOneCommand(GateCase):
+    """A backslash at the end of a line continues the command; it does not end it.
+
+    17/11/2026 (RA-8388): a commit script spelled `git add -- \\<newline>  "file"` and this
+    gate refused it. shlex turned the escaped newline into a token of its own, that token
+    is a separator, so each continued word became a command and a file being ADDED was
+    read as a script being RUN. The same `git add -- file` on one line passed. The shell
+    removes an unquoted backslash-newline before it splits words, so the reader does too.
+    Only Bash: _powershell_as_posix doubles every backslash, so nothing changes there.
+    """
+
+    WRITE = f'psql "postgresql://postgres@{REMOTE}:5432/postgres" -c "DROP TABLE users"\n'
+
+    def write_script(self) -> str:
+        return self.script("write.sh", "#!/bin/bash\n" + self.WRITE).as_posix()
+
+    def test_one_line_git_add_is_the_positive_control(self):
+        self.assertEqual(self.shell("Bash", f"git add -- {self.write_script()}").returncode, 0)
+
+    def test_continued_git_add_reads_as_the_one_line_form(self):
+        script = self.write_script()
+        for command in (
+            f"git add -- \\\n  {script}",
+            f'git add -- \\\n  "{script}"',
+            f"git add -- \\\n  package.json \\\n  {script}\ngit status --short",
+        ):
+            with self.subTest(command=command):
+                result = self.shell("Bash", command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_commit_script_with_a_continued_git_add_passes(self):
+        script = self.write_script()
+        commit = self.script("commit.sh", "#!/bin/bash\nset -eu\ngit add -- \\\n"
+                             f'  "{script}"\ngit commit -m "a" \\\n  -m "b"\n')
+        result = self.shell("Bash", f"bash {commit.as_posix()}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_write_spelled_across_continued_lines_stays_blocked(self):
+        script = self.write_script()
+        url = f"postgresql://postgres@{REMOTE}:5432/postgres"
+        for command in (
+            f"bash {script}",                                     # control: still read
+            f"bash \\\n  {script}",                               # the shell runs the script
+            f"{script}",                                          # run directly
+            f'psql "{url}" \\\n  -c "DROP TABLE users"',          # one psql, two lines
+            f"git add -- \\\n  package.json\nbash {script}",      # the line AFTER still counts
+            f"git add -- package.json \\\n; bash {script}",       # a separator after the join
+            # An escaped backslash is a backslash; the newline after it ends the command.
+            f"echo a\\\\\n{script}",
+            # A comment ends at its newline, whatever its last character is.
+            f"# note \\\nbash {script}",
+            f"echo ok # note \\\nbash {script}",
+            # Inside single quotes nothing is special: the newline is data, the next line runs.
+            f"echo 'a\\\n'\nbash {script}",
+        ):
+            with self.subTest(command=command):
+                result = self.shell("Bash", command)
+                self.assertEqual(result.returncode, 2, f"ALLOWED: {command!r}")
+
+    def test_powershell_reading_is_unchanged(self):
+        # A backslash is a path separator in PowerShell, never a continuation.
+        script = self.write_script()
+        result = self.shell("PowerShell", f"Write-Output a\\\nbash {script}")
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+
 class ShellsThatRunNothingPass(GateCase):
     """A POSIX shell given -n (syntax check only) executes nothing, so it is not refused.
 

@@ -1,0 +1,408 @@
+"""heavy_lock - the one first-come-first-served queue for the shared heavy-run locks.
+
+The estate serialises its heaviest jobs (full test suites, type-checks, release-gate
+provisioning) on shared lock files such as hot/tmp/ra-heavy.lock and carsi-heavy.lock.
+Until UNI-3542 every caller wrapped its command in bare `/usr/bin/lockf <file> cmd`.
+That has two faults:
+
+  1. lockf does not serve waiters in order. On 22-23/11/2026 jobs that arrived later
+     took the lock first, and some waited up to 9 hours.
+  2. A caller that puts a time limit AROUND lockf counts its time in the queue against
+     the job. donectl verify then reported correct code as FAILED, exit 124, for a
+     check that never started (RA-8109, RA-8608).
+
+This module is the single owner of the fix. Call it; never copy it.
+
+How it works (POSIX only; it needs fcntl.flock):
+
+  * The queue is the directory `<lock file>.queue/`. Every waiter writes one ticket
+    file there, named by a sequence number taken under the queue mutex
+    (`<lock file>.queue/.mutex`, flock'd). Lower number = arrived earlier.
+  * A waiter holds an exclusive flock on its own ticket for as long as it is alive.
+    The kernel drops that lock when the process dies, however it dies, so any waiter
+    that can flock someone else's ticket knows that owner is gone and removes the
+    ticket. A crashed waiter can never wedge the queue, and pid reuse cannot fool it.
+  * Only the waiter at the head of the queue tries the real lock. It still takes a
+    real flock on the lock file itself before it runs, so callers that still use bare
+    `/usr/bin/lockf` on the same file (macOS lockf uses flock semantics) never run at
+    the same time as a ticket holder. lockf without -k unlinks the file when it exits,
+    so after taking the flock the holder checks the file it locked is still the one at
+    that path, and retries if not.
+  * Limit, stated plainly: order is first-come-first-served among callers that use this
+    helper. A bare-lockf caller can still take the lock ahead of the queue head when the
+    lock frees. Switching every caller to this helper removes that.
+
+Visibility:
+
+  python3 heavy_lock.py status --lock FILE     JSON: holder and waiters with positions
+  python3 heavy_lock.py run --lock FILE [--wait S] [--timeout S] [--label L] -- CMD...
+
+`run` starts the --timeout clock only once the lock is held. If the lock is not
+acquired within --wait seconds the command never runs and `run` exits 75 with
+"did not run: lock wait" on stderr: a result that is neither a pass nor a code failure.
+
+In a donectl criterion, set `"lock": "FILE"` and leave lockf out of the recipe. donectl
+takes the lock through this module, starts the criterion timer only once it is held, and
+runs the recipe as written (see the done-harness SKILL.md).
+"""
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+try:
+    import fcntl
+except ImportError:  # Windows: no flock. Callers fall back to their old behaviour.
+    fcntl = None
+
+POLL_S = 0.5
+EXIT_LOCK_WAIT = 75  # EX_TEMPFAIL, the same code lockf -t uses when its wait expires
+EXIT_TIMEOUT = 124   # the same code timeout(1) uses
+_TICKET = re.compile(r"^(\d{12})-(\d+)\.ticket$")
+
+
+def available():
+    return fcntl is not None and os.name != "nt"
+
+
+def _utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def queue_dir(lock_path):
+    return os.path.abspath(lock_path) + ".queue"
+
+
+class _Mutex:
+    """The queue mutex: every read-modify of the queue directory happens under it."""
+
+    def __init__(self, qdir):
+        self.path = os.path.join(qdir, ".mutex")
+
+    def __enter__(self):
+        self.fh = open(self.path, "a+")
+        fcntl.flock(self.fh, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+        finally:
+            self.fh.close()
+        return False
+
+
+def _next_seq(qdir):
+    path = os.path.join(qdir, ".seq")
+    try:
+        with open(path) as fh:
+            n = int(fh.read().strip() or "0")
+    except (OSError, ValueError):
+        n = 0
+    # Never reuse a number still on disk, even if .seq was lost.
+    for name in os.listdir(qdir):
+        m = _TICKET.match(name)
+        if m:
+            n = max(n, int(m.group(1)))
+    n += 1
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write(str(n))
+    os.replace(tmp, path)
+    return n
+
+
+def _tickets(qdir):
+    """Ticket names in arrival order."""
+    out = []
+    for name in os.listdir(qdir):
+        m = _TICKET.match(name)
+        if m:
+            out.append((int(m.group(1)), name))
+    return [name for _, name in sorted(out)]
+
+
+def _owner_alive(path):
+    """True while the ticket's owner holds its flock. False = owner is gone."""
+    try:
+        fh = open(path, "r")
+    except FileNotFoundError:
+        return False
+    try:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
+    finally:
+        fh.close()
+
+
+def _prune(qdir, own=None):
+    """Remove tickets whose owner died. Call under the mutex."""
+    removed = []
+    for name in _tickets(qdir):
+        if name == own:
+            continue
+        path = os.path.join(qdir, name)
+        if not _owner_alive(path):
+            try:
+                os.unlink(path)
+                removed.append(name)
+            except FileNotFoundError:
+                pass
+    return removed
+
+
+def _try_real_lock(lock_path):
+    """Non-blocking flock on the real lock file; the fd, or None while someone holds it.
+
+    Opens exactly as /usr/bin/lockf does without -n or -w (read-only, created if absent).
+    An open that fails raises: a lock file nobody can open is an error to report, never a
+    wait to time out, and never a pass (review P1 at daa99f8f)."""
+    fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    # lockf without -k unlinks the file on exit. A lock on an unlinked inode excludes
+    # nobody who opens the path afterwards, so it is not the lock: retry next poll.
+    try:
+        st_fd, st_path = os.fstat(fd), os.stat(lock_path)
+        same = (st_fd.st_dev, st_fd.st_ino) == (st_path.st_dev, st_path.st_ino)
+    except OSError:
+        same = False
+    if not same:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _read_json(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+class Held:
+    """The lock, held. release() is idempotent; also a context manager."""
+
+    def __init__(self, fd, lock_path, waited_s, entry_position):
+        self.fd = fd
+        self.lock_path = lock_path
+        self.waited_s = waited_s
+        self.entry_position = entry_position
+
+    def release(self):
+        if self.fd is None:
+            return
+        qdir = queue_dir(self.lock_path)
+        try:
+            with _Mutex(qdir):
+                holder = os.path.join(qdir, "holder.json")
+                rec = _read_json(holder) or {}
+                if rec.get("pid") == os.getpid():
+                    try:
+                        os.unlink(holder)
+                    except FileNotFoundError:
+                        pass
+        except OSError:
+            pass
+        finally:
+            fd, self.fd = self.fd, None
+            os.close(fd)  # closing drops the flock
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+        return False
+
+
+def acquire(lock_path, wait_s=None, label="", on_position=None, poll_s=POLL_S):
+    """Join the queue for lock_path and return Held once the real lock is ours.
+
+    Returns None when wait_s passes first; the ticket is removed and nothing ran.
+    on_position(position, waiters) is called whenever this waiter's place changes
+    (position 1 = next in line). Raises RuntimeError where flock is unavailable and
+    OSError when the queue directory cannot be used.
+    """
+    if not available():
+        raise RuntimeError("heavy_lock needs fcntl.flock (POSIX)")
+    lock_path = os.path.abspath(lock_path)
+    qdir = queue_dir(lock_path)
+    # Open the lock file exactly as lockf would BEFORE making anything: where lockf cannot
+    # (missing directory, no permission) this raises, and nothing here may create the
+    # parent directory that would let the open succeed (review P1 at daa99f8f).
+    os.close(os.open(lock_path, os.O_RDONLY | os.O_CREAT, 0o666))
+    try:
+        os.mkdir(qdir)
+    except FileExistsError:
+        pass
+    started = time.monotonic()
+
+    # Create AND lock the ticket under the mutex: a pruner only looks under the mutex,
+    # so it can never see this ticket unlocked and mistake it for a dead one.
+    with _Mutex(qdir):
+        seq = _next_seq(qdir)
+        name = "%012d-%d.ticket" % (seq, os.getpid())
+        path = os.path.join(qdir, name)
+        tfh = open(path, "w")
+        fcntl.flock(tfh, fcntl.LOCK_EX)
+        tfh.write(json.dumps({"seq": seq, "pid": os.getpid(), "host": socket.gethostname(),
+                              "label": label, "queued_utc": _utc()}))
+        tfh.flush()
+
+    got = None
+    entry_position = None
+    last = None
+    try:
+        while True:
+            with _Mutex(qdir):
+                _prune(qdir, own=name)
+                names = _tickets(qdir)
+                if name not in names:  # someone removed a live ticket; that is a bug
+                    raise RuntimeError("ticket %s vanished from %s" % (name, qdir))
+                pos = names.index(name) + 1
+                if entry_position is None:
+                    entry_position = pos
+                if pos == 1:
+                    fd = _try_real_lock(lock_path)
+                    if fd is not None:
+                        waited = round(time.monotonic() - started, 1)
+                        try:
+                            rec = {"pid": os.getpid(), "host": socket.gethostname(),
+                                   "label": label, "seq": seq, "acquired_utc": _utc(),
+                                   "waited_s": waited}
+                            tmp = os.path.join(qdir, "holder.json.tmp")
+                            with open(tmp, "w") as fh:
+                                fh.write(json.dumps(rec))
+                            os.replace(tmp, os.path.join(qdir, "holder.json"))
+                            os.unlink(path)
+                        except BaseException:
+                            os.close(fd)  # never leak a held lock past a failed acquire
+                            raise
+                        got = Held(fd, lock_path, waited, entry_position)
+                        return got
+            if on_position and (pos, len(names)) != last:
+                last = (pos, len(names))
+                try:
+                    on_position(pos, len(names))
+                except Exception:  # noqa: BLE001 - a reporting hook never stops the queue
+                    pass
+            if wait_s is not None and time.monotonic() - started >= wait_s:
+                return None
+            time.sleep(poll_s)
+    finally:
+        if got is None:
+            try:
+                with _Mutex(qdir):
+                    try:
+                        os.unlink(path)
+                    except FileNotFoundError:
+                        pass
+            finally:
+                tfh.close()
+        else:
+            tfh.close()
+
+
+def status(lock_path):
+    """Read-only view: who holds the lock and who is waiting, in order."""
+    lock_path = os.path.abspath(lock_path)
+    qdir = queue_dir(lock_path)
+    out = {"lock": lock_path, "queue": qdir, "holder": None, "waiters": []}
+    if not os.path.isdir(qdir):
+        return out
+    with _Mutex(qdir):
+        holder = _read_json(os.path.join(qdir, "holder.json"))
+        if holder:
+            try:
+                os.kill(int(holder.get("pid")), 0)
+                holder["alive"] = True
+            except PermissionError:
+                holder["alive"] = True
+            except (OSError, TypeError, ValueError):
+                holder["alive"] = False
+            out["holder"] = holder
+        for i, name in enumerate(_tickets(qdir), 1):
+            path = os.path.join(qdir, name)
+            rec = _read_json(path) or {}
+            rec.update({"position": i, "ticket": name, "alive": _owner_alive(path)})
+            out["waiters"].append(rec)
+    return out
+
+
+def _run_cli(lock_path, wait_s, timeout_s, label, cmd):
+    def report(pos, n):
+        sys.stderr.write("heavy_lock: waiting for %s: position %d of %d\n" % (lock_path, pos, n))
+        sys.stderr.flush()
+
+    held = acquire(lock_path, wait_s=wait_s, label=label or " ".join(cmd)[:200],
+                   on_position=report)
+    if held is None:
+        sys.stderr.write("heavy_lock: did not run: lock wait (%s still held after %ss)\n"
+                         % (lock_path, wait_s))
+        return EXIT_LOCK_WAIT
+    with held:
+        sys.stderr.write("heavy_lock: acquired %s after %ss\n" % (lock_path, held.waited_s))
+        sys.stderr.flush()
+        p = subprocess.Popen(cmd, start_new_session=True)
+        try:
+            return p.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except OSError:
+                p.kill()
+            p.wait()
+            sys.stderr.write("heavy_lock: command exceeded %ss (counted from lock acquired)\n"
+                             % timeout_s)
+            return EXIT_TIMEOUT
+        except KeyboardInterrupt:
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+            except OSError:
+                pass
+            p.wait()
+            return 130
+
+
+def main(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="heavy_lock.py", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    st = sub.add_parser("status")
+    st.add_argument("--lock", required=True)
+    rn = sub.add_parser("run")
+    rn.add_argument("--lock", required=True)
+    rn.add_argument("--wait", type=float, default=None, help="seconds to wait for the lock")
+    rn.add_argument("--timeout", type=float, default=None,
+                    help="seconds the command may run, counted from lock acquired")
+    rn.add_argument("--label", default="")
+    rn.add_argument("command", nargs=argparse.REMAINDER)
+    a = ap.parse_args(argv)
+    if not available():
+        sys.stderr.write("heavy_lock: needs fcntl.flock (POSIX)\n")
+        return 2
+    if a.cmd == "status":
+        print(json.dumps(status(a.lock), indent=2))
+        return 0
+    cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not cmd:
+        ap.error("run needs a command after --")
+    return _run_cli(a.lock, a.wait, a.timeout, a.label, cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

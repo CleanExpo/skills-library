@@ -28,6 +28,13 @@ def load(name: str, path: Path):
 
 
 gate = load("pr_release_gate", ROOT / "scripts" / "pr_release_gate.py")
+
+# These fixtures have a hand-written refs/remotes/origin/main and no origin remote to fetch.
+# `issue` fetches main through one owner, fetch_origin_main; its own tests (with a real
+# bare origin) are in test_issue_merged_with_main.py. Here it returns the fixture's ref.
+gate.fetch_origin_main = lambda root: subprocess.run(
+    ["git", "rev-parse", "--verify", "refs/remotes/origin/main^{commit}"], cwd=root,
+    check=True, capture_output=True, text=True).stdout.strip()
 mutant_cases = load("mutant_cases", ROOT / "tests" / "mutant_cases.py")
 PNPM_INSTALL = "pnpm install --frozen-lockfile --config.confirm-modules-purge=false"
 
@@ -294,7 +301,7 @@ class GateTests(unittest.TestCase):
             gate.KEY_PATH.write_bytes(b"test-key")
             # This repo has no GitHub remote, so the push-time PR-history read (its own tests:
             # test_push_refuses_merged_branch.py) is stubbed to reach the signature check.
-            gate.ensure_branch_not_reused = lambda root: None
+            gate.ensure_branch_not_reused = lambda root, *_: None
             try:
                 with self.assertRaisesRegex(ValueError, "signature"):
                     gate.verify_receipt(repo, rerun_tests=False)
@@ -418,7 +425,7 @@ REPO = "/tmp/some-repo"
 class HeadGithubProblemsTests(unittest.TestCase):
     """A PR opens only after GitHub itself ran the exact head green (25/09/2026)."""
 
-    def fake(self, runs, jobs=None):
+    def fake(self, runs, jobs=None, workflows=None):
         jobs = jobs or {}
         for run in runs:  # a run is a GitHub Actions run unless the test says otherwise
             run.setdefault("app", {"slug": "github-actions"})
@@ -426,8 +433,19 @@ class HeadGithubProblemsTests(unittest.TestCase):
         def api(path, cwd):
             if "/check-runs" in path:
                 return {"check_runs": runs}
+            if "/actions/runs?" in path:
+                return {"total_count": len(workflows or []), "workflow_runs": workflows or []}
             return jobs[int(path.rsplit("/", 1)[1])]
         return api
+
+    @staticmethod
+    def suite(run_id, suite_id, name, conclusion, status="completed"):
+        return {"id": run_id, "name": name, "status": status, "conclusion": conclusion,
+                "check_suite": {"id": suite_id}}
+
+    @staticmethod
+    def workflow(suite_id, created_at, workflow_id=77):
+        return {"check_suite_id": suite_id, "workflow_id": workflow_id, "created_at": created_at}
 
     def test_no_runs_for_the_head_refuses(self):
         self.assertIn("no checks", gate.head_github_problems("a" * 40, ".", self.fake([]))[0])
@@ -506,6 +524,51 @@ class HeadGithubProblemsTests(unittest.TestCase):
         runs = [{"id": 1, "name": "checks", "status": "completed", "conclusion": "success"},
                 {"id": 2, "name": "estate-sync-windows", "status": "completed", "conclusion": "skipped"}]
         self.assertEqual(gate.head_github_problems("a" * 40, ".", self.fake(runs)), [])
+
+    def test_a_cancelled_run_rerun_green_is_superseded(self):
+        # 28/11/2026, Pi-Dev-Ops #1039: a duplicate dispatch was cancelled, then the same check
+        # ran again green on the same head. GitHub shows the head green; the gate refused on
+        # the cancelled one. A cancelled run with a LATER run of the same name is history.
+        # The rule is pr_merge_ready.superseded: same check, same workflow, later trigger, green.
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(11, 101, "checks", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(101, "2026-11-28T05:01:00Z")]
+        self.assertEqual(gate.head_github_problems("a" * 40, ".", self.fake(runs, workflows=wf)), [])
+
+    def test_a_cancelled_run_with_no_later_run_still_refuses(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(12, 102, "other", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(102, "2026-11-28T05:01:00Z")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertEqual(problems, ["checks: CANCELLED"])
+
+    def test_a_cancelled_run_whose_rerun_is_pending_still_refuses(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"),
+                self.suite(11, 101, "checks", None, status="in_progress")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(101, "2026-11-28T05:01:00Z")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertIn("checks: still in_progress", problems)
+
+    def test_an_earlier_triggered_green_never_supersedes_a_later_cancelled_run(self):
+        runs = [self.suite(11, 101, "checks", "cancelled"), self.suite(10, 100, "checks", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"), self.workflow(101, "2026-11-28T05:01:00Z")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {11: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertEqual(problems, ["checks: CANCELLED"])
+
+    def test_a_green_from_another_workflow_never_supersedes(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(11, 101, "checks", "success")]
+        wf = [self.workflow(100, "2026-11-28T05:00:00Z"),
+              self.workflow(101, "2026-11-28T05:01:00Z", workflow_id=88)]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=wf))
+        self.assertEqual(problems, ["checks: CANCELLED"])
+
+    def test_an_unreadable_workflow_list_supersedes_nothing(self):
+        runs = [self.suite(10, 100, "checks", "cancelled"), self.suite(11, 101, "checks", "success")]
+        problems = gate.head_github_problems("a" * 40, ".", self.fake(
+            runs, {10: {"steps": [{"name": "t"}], "runner_name": "gh"}}, workflows=None))
+        self.assertEqual(problems, ["checks: CANCELLED"])
 
     def test_another_apps_green_is_not_proof_github_ran_the_head(self):
         runs = [{"id": 3, "name": "Cursor Bugbot", "status": "completed", "conclusion": "success",
@@ -1493,9 +1556,11 @@ class ProvisioningTests(unittest.TestCase):
 
     def test_the_recorder_provisions_before_it_runs_any_test(self):
         """The receipt binds exit codes to a head; those exit codes must come from a
-        provisioned tree, so the call order inside `issue` is part of the contract."""
+        provisioned tree, so the call order inside `issue` is part of the contract. Since
+        RA-8585 the part of `issue` that runs after the cheap checks and the lock is
+        `issue_after_preflight`; the order inside it is what this reads."""
         source = (ROOT / "scripts" / "pr_release_gate.py").read_text(encoding="utf-8")
-        body = source.split("def issue(", 1)[1].split("\ndef ", 1)[0]
+        body = source.split("def issue_after_preflight(", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("provision(root)", body)
         self.assertLess(body.index("provision(root)"), body.index("run_tests(root"),
                         "tests are recorded before the artefacts they read are established")
@@ -1544,6 +1609,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         isolate_mirror_home(self)
         env = {k: v for k, v in os.environ.items() if k != "CI_MIRROR_NESTED"}
         env["PR_RELEASE_GATE_MIN_FREE_GB"] = "0"  # this probes the lock, not the disk
+        env["CI_MIRROR_SLOTS"] = "1"  # one slot: a free second slot would hide a shared HOME
         # A real run, not `--help`: since 22/10/2026 `--help` answers before the lock is
         # touched, so it would return here even with the isolation gone.
         tmp, repo, _base, head = self._repo()
@@ -1649,7 +1715,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 # ensure_branch_not_reused shells out to `gh`, which has nothing to talk
                 # to against a throwaway local-only fixture repo; that check is not what
                 # this test is about, so it is isolated here rather than dragged in.
-                gate.ensure_branch_not_reused = lambda root: None
+                gate.ensure_branch_not_reused = lambda root, *_: None
                 try:
                     gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
                     gate.KEY_PATH.write_bytes(b"test-key")
@@ -1686,7 +1752,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
                 gate.STATE_DIR = Path(state_raw)
                 gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
-                gate.ensure_branch_not_reused = lambda root: None
+                gate.ensure_branch_not_reused = lambda root, *_: None
                 try:
                     gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
                     gate.KEY_PATH.write_bytes(b"test-key")
@@ -1726,7 +1792,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                 old_state, old_key, old_reused = gate.STATE_DIR, gate.KEY_PATH, gate.ensure_branch_not_reused
                 gate.STATE_DIR = Path(state_raw)
                 gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
-                gate.ensure_branch_not_reused = lambda root: None
+                gate.ensure_branch_not_reused = lambda root, *_: None
                 try:
                     gate.KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
                     gate.KEY_PATH.write_bytes(b"test-key")
@@ -1769,7 +1835,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as wt_raw, tempfile.TemporaryDirectory() as state_raw:
             gate.STATE_DIR = Path(state_raw)
             gate.KEY_PATH = gate.STATE_DIR / "attestation.key"
-            gate.ensure_branch_not_reused = lambda root: None
+            gate.ensure_branch_not_reused = lambda root, *_: None
             gate.KEY_PATH.write_bytes(b"test-key")
             os.environ["PR_RELEASE_GATE_MIN_FREE_GB"] = floor
             os.chdir(repo)
@@ -1944,6 +2010,21 @@ class PrePushHookExemptionTests(unittest.TestCase):
         return subprocess.run(["sh", str(self.hook), "origin", "https://github.com/o/r.git"],
                               input=stdin, cwd=self.repo, text=True,
                               capture_output=True, env=env)
+
+    def test_the_gate_is_handed_the_ref_lines(self):
+        """UNI-3381: `git push origin HEAD:other` publishes to `other`, which only the ref
+        lines name. The gate must receive them, so it can check that branch's PR history."""
+        stub = Path(self.tmp.name) / "gate_stub.py"
+        seen = Path(self.tmp.name) / "seen.txt"
+        stub.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "i = args.index('--pre-push-refs')\n"
+            f"Path({str(seen)!r}).write_text(Path(args[i + 1]).read_text())\n"
+            "sys.exit(3)\n")
+        result = self._push((self.new, "refs/heads/other-name", ZERO))
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("refs/heads/other-name", seen.read_text())
 
     def test_a_new_mesh_branch_is_waved_through_and_says_so(self):
         result = self._push((self.new, "refs/heads/mesh/pc/ra-1-abc", ZERO))

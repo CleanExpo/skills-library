@@ -9,8 +9,6 @@ allowed-tools: Read, Grep, Glob, Bash
 Opening a PR is a release boundary, not a progress update. Never push or open a PR merely
 because implementation stopped.
 
-## Gate
-
 ## Linear tracking (hard rule, Phill 28/10/2026 18:23; adds a requirement, loosens nothing)
 
 Separate agents must not pick up the same work. Linear is the shared claim record.
@@ -27,8 +25,8 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
 1. **Refresh.** Fetch the target branch. Start from current `origin/main`; never reuse a
    closed, merged or superseded PR branch. Check existing open and closed PRs for the head
-   branch before creating another. Every push re-checks this: a MERGED or CLOSED PR on the
-   branch name, or a failed read, refuses.
+   branch before creating another. Every push re-checks each target branch: a MERGED or
+   CLOSED PR, or an unclear read, refuses.
    **Complete when:** the base SHA and branch history are current and recorded.
 
 2. **Prove a real delta.** Do not trust GitHub's three-dot display or a whole-tree comparison
@@ -52,8 +50,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    generated-artefact steps the repo declares (`prisma generate` for a schema), and builds
    every `file:`-linked package whose output a compiler resolves — each discovered by parsing
    the repository, none of it hardcoded. A provisioning step that fails blocks; it never warns.
-   Then run the repository's complete relevant definition of done: type-check, lint, tests,
-   build and project guards. Fix failures and repeat, at most three test-fix cycles before
+   Then run type-check, lint, build, project guards and the tests this change can affect
+   (R1, founder 24/11/2026: the full suite is proven by GitHub's required checks on the exact
+   head, not on the Mac; [affected-tests](references/affected-tests.md)). Fix failures and repeat, at most three test-fix cycles before
    reporting blocked. CI after opening a PR does not replace this step; the step 6 recorder
    provisions again before it binds any exit code to the head.
    **Complete when:** provisioning exits zero and every required local command exits zero on
@@ -72,8 +71,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    went red on route-smoke coverage and gitleaks). Never open a PR, or hand Phill a link, while
    GitHub's checks on the head are red or pending.
 
-4. **Independent review.** Dispatch a second reviewer — fresh context, never the implementing
-   agent or its subagents. **Subscription accounts only, never API keys** (founder,
+4. **Independent review, discovery first** ([how](references/discovery-first.md)): lanes sweep
+   in parallel, fix all, ONE verdict round. Lint and type-check pass first
+   (`--static-check`) or no lane runs. Fresh context, never the implementing agent or
+   its subagents. **Subscription accounts only, never API keys** (founder,
    26/10/2026: "We are using Accounts not API calls"). Pick in this order:
 
    1. **Codex on the ChatGPT Pro login**: `independent_review.py --lane codex`. A
@@ -86,9 +87,9 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
       stdin, sharing nothing with the builder. It is single-vendor, so the PR body must say
       "cross-vendor pass ran single-vendor fresh-context" and name why 1 and 2 were refused.
 
-   Never reach for an API-key lane (OpenRouter, MiniMax, Gemini, DeepSeek/BytePlus, an
-   OpenAI or Anthropic API key) to fill the slot, and never probe for one. `swarm_review.py`
-   and those lanes are retired from routing; `lane_registry.py` holds them disabled.
+   Never reach for or probe an API-key lane (MiniMax, Gemini, DeepSeek/BytePlus, OpenAI or
+   Anthropic keys); `lane_registry.py` holds them disabled. Sole exception:
+   [`openrouter`](references/openrouter-lane.md), corroboration only.
    One lane being unavailable is **not** a reason to stop: take the next one above.
 
    **Two rules for any reviewer, from measured failures:**
@@ -97,17 +98,15 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
      among them, `0 findings` reported. Always compare files-reviewed against
      `git diff --name-only`.
    - **Prove the reviewer can fail before quoting its pass.** Plant a real defect in the same
-     content type and confirm it fires. Four such controls (TypeScript, `.mjs`, markdown,
-     Python) took minutes and are what makes a clean verdict evidence rather than silence.
+     content type and confirm it fires; that makes a clean verdict evidence, not silence.
 
-   Use the brief template in
-   [`references/reviewer-brief.md`](references/reviewer-brief.md) — the brief carries only
-   what varies (SHAs, scope, budget, known facts); the template carries the report contract
-   and the review rubric, including the mutation-control requirement.
+   Brief template (contract, rubric, mutation control):
+   [`references/reviewer-brief.md`](references/reviewer-brief.md); the brief adds only what
+   varies (SHAs, scope, budget, facts).
    **Complete when:** the reviewer writes a SHA-bound report matching
    [`references/reviewer-report-schema.md`](references/reviewer-report-schema.md).
 
-5. **Drain findings.** P0/P1 block release: fix, rerun every affected gate, new commit, new
+5. **Drain findings.** Drain the whole sweep list at once. P0/P1 block release: fix, rerun every affected gate, new commit, new
    SHA back to the reviewer — a PASS for an older SHA is invalid. If the reviewer is
    unavailable or crashes, queue the work and stop; never self-certify. P2 findings do not
    block (founder stopping rule, 03/08/2026): file each as a tracked ticket; the reviewer
@@ -125,12 +124,43 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
      --review-report <absolute-review-report.json> \
      --test '<repo type-check command>' \
      --test '<repo lint command>' \
-     --test '<repo test command>'
+     --affected-tests --heavy-lock <repo heavy-lock file>
    ```
+
+   `--affected-tests` adds one recorded command that runs only the tests this change can
+   affect, or the full suite under the heavy lock when that cannot be computed (root config,
+   deletion, no `.github/pr-release-gate-full-suite` declaration, zero tests found). The Node
+   check and the choice of a matching installed Node happen before any lock (UNI-3544).
+   `publish` then refuses until the declared full-suite check on the pushed head succeeded.
 
    `--primary-agent` is the agent releasing the change, and the report's `implementation_agent`
    must equal it — for a Dependabot or other bot-authored PR too, or `issue` refuses with
    "review implementation_agent does not match primary". The brief template carries that slot.
+
+   **Queue on a heavy lock through the gate, not in front of it (RA-8585).** Where checks
+   share a machine lock (RestoreAssist: `ra-heavy.lock`), add `--heavy-lock <lock-file>` and
+   `--lock-timeout <seconds>` to `issue` instead of wrapping it in `lockf` yourself. The gate
+   first runs every cheap check (HEAD on a branch, `--expect-branch` when given, a clean
+   tree, a branch name no closed or merged PR used, a PASS review for this exact head and
+   under 24 h old) and refuses within seconds if one fails, without queueing. Only then does
+   it run `issue` again under the system `/usr/bin/lockf` (flock on Linux), so it waits in
+   the same queue as every other holder; that second run starts with the cheap checks again,
+   because the worktree can change during a wait of hours. Never combine the two: `lockf X
+   ... issue --heavy-lock X` waits on itself. A wrapper in front of `issue` queues for hours
+   before the first check runs, which is how a detached HEAD cost a whole queue wait on
+   23/11/2026. `pr_release_gate.py preflight` (same flags, no lock, no `--test` run) is the
+   same checks alone, for a wrapper that must lock for another reason. The tree check is
+   exact: any `git status --porcelain` entry refuses, including `.claude/done/ACTIVE.json`.
+   Each `--test` command runs under `bash -o pipefail`, so a failing stage of a pipeline
+   fails the command (RA-7254).
+
+   **`issue` also tests the branch merged with current main**, because GitHub's pull_request
+   run does (skills-library #289 passed locally and failed on GitHub, 24/11/2026). It fetches
+   origin main; a conflict refuses in the cheap checks, before any wait. A clean merge whose
+   tree differs from HEAD's gets the CI mirror's pull_request workflows in a temporary
+   detached worktree (removed afterwards, no ref changed); an identical tree skips that run.
+   `publish` names a conflicting PR ("PR conflicts with main; GitHub cannot run CI") instead
+   of "absent or wrong publisher".
 
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
    keyed by head SHA before it signs the receipt (RA-7534). The disposable review
@@ -139,6 +169,12 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    issued clean.
 
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
+
+   **First push to a new private backup repository (UNI-3613).** An empty repository has no
+   `origin/main` and nothing to review against, so the receipt is waived, with a stderr line,
+   only when the push names a configured remote, that remote lists no refs, GitHub reports
+   it PRIVATE and empty, and the push publishes HEAD alone. Run it as
+   `git -C <repo> push -u origin <branch>`. Every later push is gated as normal.
 
 7. **Release through the correct lane.** Push the final tip, **wait until GitHub itself has
    run that exact SHA green** (the workflows run on `push` to any branch), then open one
@@ -165,11 +201,12 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    Raw `attest` remains available, but its POST exit alone is not publication readback proof.
    The branch read is the local branch's `origin` upstream when one is configured, else the
    local branch name. Publication refuses any `GIT_*` variable other
-   than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set. GitHub's "Update
-   branch" button makes a new head and voids the receipt and the review; strict status checks
-   are off on these repos, so tell the founder not to click it once a receipt exists. Do not add commits after opening. Keep it draft until fresh remote checks
-   for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed. Who merges — the human default and the `UG-AUTONOMY-001` exception with its full
-   conditions — is defined in [`references/merge-lanes.md`](references/merge-lanes.md).
+   than `GIT_EDITOR`/`GIT_PAGER`/`GIT_ASKPASS`, or `GH_HOST`/`GH_REPO`, set.
+   BEHIND main: `gh pr update-branch <n>`, then `resign-after-update`, never a local merge
+   ([update-branch.md](references/update-branch.md)). Do not add commits after opening. Keep it draft until fresh remote checks
+   for that exact SHA are green; `gh pr ready --undo` (back to draft) is always allowed.
+   **No agent merges or readies a PR** (R2): who merges is in
+   [merge-lanes.md](references/merge-lanes.md) and [auto-merge.md](references/auto-merge.md).
    Auto-publish: [`references/receipt-autopublish.md`](references/receipt-autopublish.md).
 
    **Complete when:** one evidence-backed PR awaits its lane's merge actor.
@@ -189,11 +226,11 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
 
    **Merge-ready rule (founder, 16/10/2026).** Never tell Phill "press Merge" until
    `python3 scripts/pr_merge_ready.py --repo <owner/repo> --pr <n> --head <sha> --wait 900`
-   prints `PR_MERGE_READY`. It waits for CodeRabbit to finish on the head, then requires zero
-   open review threads and `mergeStateStatus` CLEAN. DR-NRPG requires conversation
-   resolution, so one open CodeRabbit thread leaves a PR BLOCKED with every check green.
-   An open thread is work: fix it (new head, back through this gate) or reply with evidence
-   and resolve it, then run the check again.
+   prints `PR_MERGE_READY`. It needs the Codex receipt on that head (it waits; none by
+   the end is NOT_READY), zero open threads and `mergeStateStatus` CLEAN (rules: script
+   docstring). Codex, not CodeRabbit (founder, 16/11/2026): never wait on, request or
+   report CodeRabbit. An open thread is work: fix it (new head, back through this gate)
+   or reply with evidence and resolve it, then rerun.
 
 ## Before the first review: failure-path inventory
 
@@ -210,7 +247,7 @@ Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/head
 1. Start the app (dev or preview) and run:
    `~/.local/share/visual-handoff-venv/bin/python ~/.claude/skills/pr-release-gate/scripts/visual_handoff.py --base http://HOST:PORT --routes /route1 /route2 --video-route /main-route --out ~/visual-handoff/<UNI-xxxx>`
    (Setup if missing: `python3 -m venv ~/.local/share/visual-handoff-venv && ~/.local/share/visual-handoff-venv/bin/pip install playwright && ~/.local/share/visual-handoff-venv/bin/playwright install chromium`.)
-2. It captures desktop 1440x900 + mobile 390x844 full-page PNGs per route, a ~10s webm+mp4 of the video route, and checks HTTP status, console/page errors, failed same-origin/image/media requests, broken images and videos that never play. Exit non-zero = FAIL = stop and fix.
+2. It captures desktop 1440x900 + mobile 390x844 full-page PNGs per route, a ~10s webm+mp4 of the video route, and checks HTTP status, console/page errors, failed same-origin/image/media requests, broken images and videos that never play. Non-zero exit = FAIL; fix it. Exemptions, temp DB: [vh-db](references/vh-db.md).
 3. Test the URL Phill will actually open (e.g. the LAN IP, not only localhost). LAN http can break assets (CSP upgrade-insecure-requests did this on 28/10).
 4. Look at the screenshots yourself before handoff. A PASS on an unstyled/bare-HTML page is a fail.
 5. NO BOT HANDS PHILL A URL WITHOUT THESE CAPTURES ATTACHED: send the screenshots + video (and REPORT.md result) with the link, and post REPORT.md to the Linear issue.
@@ -223,6 +260,8 @@ Any PR or demo that touches UI (pages, components, styles, media, CSP/proxy/head
   gate or unresolved P0/P1 finding.
 - No `--no-verify`, force push or human-override variable by an agent.
 - No compound or directory-changing shell command at the release boundary.
-- Related changes update one existing branch/PR; they do not create a stream of replacement PRs.
-- Never author, edit or reformat the reviewer's report file — reviewer authorship is the
-  evidence; a mis-shaped report goes back to the reviewer with the recorder's error text.
+- Related changes update one existing branch/PR, not a stream of replacement PRs.
+- Never author, edit or reformat the reviewer's report file (reviewer authorship is the
+  evidence); a mis-shaped report goes back to the reviewer with the recorder's error text.
+
+Field lessons: [field-lessons](references/field-lessons.md)

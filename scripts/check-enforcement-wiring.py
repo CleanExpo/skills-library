@@ -39,8 +39,18 @@ DRIFT (RA-7802, 28/09/2026)
     is no proxy for "the agent can act". The mesh runner's own preflight answers
     that directly, by having the agent write a file before it claims anything.
 
-EXIT CODES: 0 = every registered command resolves and nothing has drifted,
-            1 = at least one does not, or the machine has drifted.
+HOOK LAG (UNI-3641, 30/11/2026)
+    The PC's ~/.claude was 482 commits behind main and nothing said so. This checker crashed there
+    on a plugin that lists "modules", and checkout_problem() compares only with the main the
+    machine last fetched. `hook_lag()` asks GitHub for main now and compares every file main keeps
+    under hooks/, and every script settings.json runs from ~/.claude, byte for byte (CRLF is
+    allowed against LF). It also reports one gate registered twice for one tool, and a script that
+    main does not carry. CURRENT, LAG or UNKNOWN: no answer from GitHub, no settings and nothing
+    to compare are UNKNOWN. It does not compare a hook outside ~/.claude, a plugin's hooks, or
+    what a script imports from outside hooks/; it says how many commands it did not compare.
+
+EXIT CODES: 0 = every registered command resolves, nothing has drifted and hook lag is CURRENT,
+            1 = anything else.
 """
 
 from __future__ import annotations
@@ -142,44 +152,94 @@ def script_tokens(cmd: str) -> list[str]:
     return out
 
 
-def check_hooks(blob: dict, source: str, plugin_root: Path | None,
-                problems: list, checked: list) -> None:
-    for event, entries in (blob or {}).items():
+def read_hooks(path: Path, odd: list):
+    """The hooks in one settings.json or hooks.json. A file that cannot be read is in `odd`."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        odd.append(f"{path.name} cannot be read ({type(e).__name__})")
+        return {}
+    if not isinstance(data, dict):
+        odd.append(f"{path.name} is not an object")
+        return {}
+    if "hooks" in data:
+        return data["hooks"]
+    if path.name == "settings.json":
+        return {}
+    # a plugin file may hold the events at the top, beside plain words such as "description"
+    return {k: v for k, v in data.items() if isinstance(v, (dict, list))}
+
+
+def hook_items(blob, odd: list) -> tuple[list, int]:
+    """([(event, matcher, hook)], modules skipped). Every reader of hook entries calls this.
+
+    A plugin may list in-process code as {"modules": ["./register.ts"]} (UNI-3641). Those names
+    are not hook commands, so they are counted and skipped: only a string, only in that list.
+    Anything else that is not a hook entry goes in `odd`, because it may be a real one."""
+    items, modules = [], 0
+    if not isinstance(blob, dict):
+        odd.append("hooks is not an object")
+        return items, modules
+    for event, entries in blob.items():
         if not isinstance(entries, list):
+            odd.append(f"{event} is not a list")
             continue
         for entry in entries:
-            for h in entry.get("hooks", []) or []:
-                cmd = h.get("command", "")
-                targets: list[tuple[str, bool]] = []
-                # the interpreter itself — a bare name here IS resolved on PATH
-                # A command that IS an existing file is one program path, even with spaces
-                # ("C:\Program Files\...\python.exe" unquoted on the PC); otherwise it is a
-                # command line, e.g. "/usr/bin/env python3" with the script in `args`.
-                whole = expand(cmd, plugin_root).strip()
-                is_file = bool(whole) and Path(whole).is_file()
-                parts = [whole] if is_file else split_command(whole)
-                first = parts[0].strip() if parts else ""
-                if first:
-                    targets.append((first, True))
-                # explicit args — paths only; subcommands are skipped by resolve()
-                for a in h.get("args", []) or []:
-                    targets.append((expand(a, plugin_root), False))
-                # inline script paths inside the command string
-                seen = {t for t, _ in targets}
-                # ...and never re-split a command that is one existing file, or its
-                # spaced path comes back as MISSING fragments (Cursor round 1).
-                for t in ([] if is_file else script_tokens(expand(cmd, plugin_root))):
-                    if t not in seen:
-                        targets.append((t, False))
+            if event == "modules" and isinstance(entry, str):
+                modules += 1
+                continue
+            found = entry.get("hooks") if isinstance(entry, dict) else None
+            matcher = entry.get("matcher") if isinstance(entry, dict) else None
+            if not isinstance(found, list) or not isinstance(matcher, (str, type(None))):
+                odd.append(f"{event} holds something that is not a hook entry")
+                continue
+            for h in found:
+                args = (h.get("args") or []) if isinstance(h, dict) else None
+                if (isinstance(args, list) and all(isinstance(a, str) for a in args)
+                        and isinstance(h.get("command", ""), str)):
+                    items.append((event, matcher, h))
+                else:
+                    odd.append(f"{event} holds a hook that cannot be read")
+    return items, modules
 
-                for t, is_interp in targets:
-                    ok, how = resolve(t, is_interpreter=is_interp)
-                    checked.append((event, source, t, ok))
-                    if not ok:
-                        problems.append(
-                            f"{event:<18} {source}\n"
-                            f"    MISSING: {how}\n"
-                            f"    command: {cmd[:110]}")
+
+def check_hooks(blob: dict, source: str, plugin_root: Path | None,
+                problems: list, checked: list, odd: list | None = None) -> int:
+    """Resolve every command. Returns how many plugin modules were skipped."""
+    items, modules = hook_items(blob, [] if odd is None else odd)
+    for event, _, h in items:
+        cmd = h.get("command", "")
+        targets: list[tuple[str, bool]] = []
+        # the interpreter itself — a bare name here IS resolved on PATH
+        # A command that IS an existing file is one program path, even with spaces
+        # ("C:\Program Files\...\python.exe" unquoted on the PC); otherwise it is a
+        # command line, e.g. "/usr/bin/env python3" with the script in `args`.
+        whole = expand(cmd, plugin_root).strip()
+        is_file = bool(whole) and Path(whole).is_file()
+        parts = [whole] if is_file else split_command(whole)
+        first = parts[0].strip() if parts else ""
+        if first:
+            targets.append((first, True))
+        # explicit args — paths only; subcommands are skipped by resolve()
+        for a in h.get("args", []) or []:
+            targets.append((expand(a, plugin_root), False))
+        # inline script paths inside the command string
+        seen = {t for t, _ in targets}
+        # ...and never re-split a command that is one existing file, or its
+        # spaced path comes back as MISSING fragments (Cursor round 1).
+        for t in ([] if is_file else script_tokens(expand(cmd, plugin_root))):
+            if t not in seen:
+                targets.append((t, False))
+
+        for t, is_interp in targets:
+            ok, how = resolve(t, is_interpreter=is_interp)
+            checked.append((event, source, t, ok))
+            if not ok:
+                problems.append(
+                    f"{event:<18} {source}\n"
+                    f"    MISSING: {how}\n"
+                    f"    command: {cmd[:110]}")
+    return modules
 
 
 AUTOGIT = re.compile(r"""(?:^|[\s;&|({/"'`])autogit(?=$|[\s;&|)}"'`])""")  # autogit run as a program, quoted or not; not a word in a name
@@ -188,8 +248,7 @@ AUTOGIT = re.compile(r"""(?:^|[\s;&|({/"'`])autogit(?=$|[\s;&|)}"'`])""")  # aut
 def autogit_problems(hooks: dict) -> list[str]:
     """autogit auto-commits and pushes from every session (disarmed under RA-7038)."""
     found = [f"{event}: {h.get('command', '')[:80]}"
-             for event, entries in (hooks or {}).items() if isinstance(entries, list)
-             for entry in entries for h in entry.get("hooks", []) or []
+             for event, _, h in hook_items(hooks, [])[0]
              if AUTOGIT.search(" ".join([str(h.get("command", "")), *map(str, h.get("args", []) or [])]))]
     return [f"DRIFT autogit hook registered — {f}" for f in found]
 
@@ -213,21 +272,201 @@ def drift_problems(hooks: dict) -> list[str]:
     return autogit_problems(hooks) + ([checkout] if checkout else [])
 
 
+# ---- hook lag (UNI-3641) ------------------------------------------------------------------------
+
+LIBRARY = re.compile(r"[/:]CleanExpo/skills-library(\.git)?/?$", re.I)
+EVERY_TOOL = (None, "", "*")
+_EXT = r"\.(?:pyw?|sh|bash|zsh|mjs|cjs|js|ts|ps1|cmd|bat)(?![\w.])"
+
+
+class NotKnown(Exception):
+    """The check could not look. Its text is printed, so it never carries git's own output:
+    an origin address can hold a token."""
+
+
+def _git(cwd: Path, *args: str, timeout: int = 10) -> bytes:
+    """git's answer, or NotKnown. Output goes to a file: on Windows a killed git leaves a child
+    that holds a pipe open, and a timeout that waits for that pipe never ends."""
+    import tempfile
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never",
+               GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10")
+    with tempfile.TemporaryFile() as out:
+        try:
+            rc = subprocess.run(["git", *args], cwd=str(cwd), env=env, timeout=timeout, stdout=out,
+                                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        except (OSError, subprocess.SubprocessError) as e:
+            raise NotKnown(f"git {args[0]} gave no answer ({type(e).__name__})") from None
+        if rc:
+            raise NotKnown(f"git {args[0]} failed (exit {rc})")
+        out.seek(0)
+        return out.read()
+
+
+def main_files(claude: Path) -> tuple[str, dict[str, str]]:
+    """(sha, {path: blob id}) of main as GitHub has it now.
+
+    This folder's own copy of main cannot answer: a machine that stopped fetching looks current to
+    itself. So the sha comes from ls-remote, and that commit is fetched without file contents into
+    a temporary repository. Nothing is written into the folder being checked.
+    """
+    import tempfile
+    try:
+        up = _git(claude, "rev-parse", "--show-cdup")
+    except NotKnown:
+        raise NotKnown(f"{claude} is not a git checkout") from None
+    if up.strip():
+        raise NotKnown(f"{claude} is not a git checkout of its own")
+    url = os.fsdecode(_git(claude, "remote", "get-url", "origin")).strip()
+    if not LIBRARY.search(url):
+        raise NotKnown(f"origin of {claude} is not CleanExpo/skills-library")
+    tmp = tempfile.mkdtemp(prefix="hook-lag-")
+    try:
+        repo = Path(tmp)
+        _git(repo, "init", "-q", "--bare", "--template=", ".")
+        answer = _git(repo, "ls-remote", url, "refs/heads/main", timeout=25).decode()
+        named = re.search(r"^([0-9a-f]{40})\trefs/heads/main$", answer, re.M)
+        if not named:  # ls-remote also answers with refs that only END in this name
+            raise NotKnown("GitHub named no main branch")
+        sha = named[1]
+        _git(repo, "fetch", "-q", "--depth=1", "--filter=blob:none", url, sha, timeout=35)
+        rows = _git(repo, "ls-tree", "-r", "-z", sha).split(b"\0")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    files = {}
+    for row in filter(None, rows):
+        meta, path = row.split(b"\t", 1)
+        if meta.split()[1] == b"blob":
+            files[os.fsdecode(path)] = meta.split()[2].decode()
+    return sha, files
+
+
+def same_bytes(path: Path, blob: str) -> bool:
+    """Is this file main's blob, byte for byte? A CRLF checkout of an LF file is the same file."""
+    import hashlib
+    data = os.fsencode(os.readlink(path)) if path.is_symlink() else path.read_bytes()
+    return blob in [hashlib.sha1(b"blob %d\0" % len(d) + d).hexdigest()
+                    for d in (data, data.replace(b"\r\n", b"\n"))]
+
+
+def settings_scripts(items: list, claude: Path) -> tuple[list[tuple[str, str | None, str]], int]:
+    """([(event, matcher, path under .claude)], how many commands run something else)."""
+    home = str(claude.parent).replace("\\", "/").rstrip("/")
+    names = [home, "~", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE", "${env:USERPROFILE}"]
+    if home[1:2] == ":":
+        names.append(f"/{home[0]}{home[2:]}")       # how Git Bash spells C:/Users/...
+    ours = re.compile(r"(?<![\w/.~-])(?:" + "|".join(map(re.escape, names))
+                      + r")[\"']?/+\.claude[\"']?/+", re.I if ON_WINDOWS else 0)
+    found, other = [], 0
+    for event, matcher, h in items:
+        command = ours.sub("\0", h.get("command", "").replace("\\", "/"))
+        words = split_command(command) + [ours.sub("\0", a.replace("\\", "/")) for a in h.get("args") or []]
+        paths, rest = set(), []
+        for w in words:
+            paths.update(re.findall("\0(.+?" + _EXT + ")", w))
+            rest.append(re.sub("\0.+?" + _EXT, " ", w))
+        found += [(event, matcher, p) for p in sorted(paths)]
+        other += not paths or any(re.search(_EXT, w) for w in rest)
+    return found, other
+
+
+def matchers_meet(a: str | None, b: str | None) -> bool | None:
+    """Can one tool call match both? None when both are patterns and this cannot tell."""
+    if a in EVERY_TOOL or b in EVERY_TOOL or a == b:
+        return True
+    lists = [None if re.search(r"[^\w ,|-]", m) else {t for t in re.split(r"[ ,|]+", m) if t}
+             for m in (a, b)]
+    if all(x is not None for x in lists):
+        return bool(lists[0] & lists[1])
+    if lists[0] is None and lists[1] is None:
+        return None
+    pattern, tools = (b, lists[0]) if lists[1] is None else (a, lists[1])
+    try:
+        return any(re.search(pattern, t) for t in tools)
+    except re.error:
+        return None
+
+
+def _hook_lag(claude: Path) -> tuple[str, list[str], list[str]]:
+    odd: list[str] = []
+    items, _ = hook_items(read_hooks(claude / "settings.json", odd), odd)
+    scripts, other = settings_scripts(items, claude)
+    sha, files = main_files(claude)
+    hooks = {p for p in files if p.startswith("hooks/")}
+    run = {p for _, _, p in scripts}
+    if not hooks or not run & set(files):
+        raise NotKnown("nothing to compare: main keeps no hooks/ file, or settings.json runs none of its scripts")
+    findings = []
+    compared = sorted(hooks | (run & set(files)))
+    for p in compared:
+        path = claude / p
+        try:
+            if not same_bytes(path, files[p]):
+                findings.append(f"differs from main: {p}")
+        except FileNotFoundError:
+            findings.append(f"missing here: {p}")
+        except OSError as e:
+            odd.append(f"cannot read {p} ({type(e).__name__})")
+    findings += [f"main has no copy: {p} (settings.json runs it)" for p in sorted(run - set(files))]
+    twice = {}
+    for i, (event, m, p) in enumerate(scripts):
+        for event2, m2, p2 in scripts[:i]:
+            meet = matchers_meet(m, m2) if (event, p) == (event2, p2) else False
+            if meet:
+                twice[f"runs twice under {event}[{m or '*'}]: {p}"] = True
+            elif meet is None:
+                odd.append(f"cannot tell whether {event}[{m}] and [{m2}] run one gate twice: {p}")
+    findings += twice
+    notes = [f"main {sha[:8]}, {len(compared)} files compared"]
+    if other:
+        notes.append(f"not compared: {other} hook command(s) that run something outside {claude}")
+    return ("LAG" if findings else "UNKNOWN" if odd else "CURRENT"), findings, notes + odd
+
+
+def hook_lag(claude: Path | None = None) -> tuple[str, list[str], list[str]]:
+    """(CURRENT | LAG | UNKNOWN, findings, notes). CURRENT is said only when GitHub answered now,
+    every file was read and every one is main's. Anything that could not look is UNKNOWN."""
+    try:
+        return _hook_lag(claude or CLAUDE)
+    except NotKnown as e:
+        return "UNKNOWN", [], [str(e)]
+    except Exception as e:      # a check that broke did not look
+        return "UNKNOWN", [], [f"the check broke: {type(e).__name__}"]
+
+
+def lag_lines(claude: Path | None = None) -> tuple[list[str], list[str]]:
+    """(drift lines, note lines). LAG and UNKNOWN are both drift: fleet.py prints DRIFT lines."""
+    state, findings, notes = hook_lag(claude)
+    said = f"hook lag {state}: {'; '.join(notes)}"
+    if state == "CURRENT":
+        return [], [said]
+    return [f"DRIFT {said}", *(f"DRIFT hook lag: {f}" for f in findings)], []
+
+
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):  # a path this console cannot print is not a crash
+        sys.stdout.reconfigure(errors="backslashreplace")
     problems: list[str] = []
     checked: list = []
     notes: list[str] = []
 
     settings = CLAUDE / "settings.json"
     if not settings.exists():
+        print("resolved 0/0 registered hook commands")  # fleet.py: the check did run
         print(f"FAIL: {settings} does not exist — this machine registers no hooks at "
               f"all, which is the 'looks installed, nothing fires' state.")
+        for line in lag_lines()[0]:
+            print("  " + line)
         return 1
 
-    data = json.loads(settings.read_text())
-    check_hooks(data.get("hooks", {}), "settings.json", None, problems, checked)
-
-    enabled = data.get("enabledPlugins", {}) or {}
+    odd: list[str] = []
+    hooks = read_hooks(settings, odd)
+    check_hooks(hooks, "settings.json", None, problems, checked, odd)
+    unread = [f"DRIFT unreadable hook entry in settings.json: {o}" for o in odd]
+    try:
+        enabled = json.loads(settings.read_text(encoding="utf-8")).get("enabledPlugins") or {}
+    except (OSError, ValueError, AttributeError):
+        enabled = {}  # already reported as unreadable above
     cache = CLAUDE / "plugins" / "cache"
     if cache.is_dir():
         for hooks_json in sorted(cache.glob("*/*/*/hooks/hooks.json")):
@@ -237,11 +476,17 @@ def main() -> int:
             if enabled.get(key) is False or key not in enabled:
                 notes.append(f"skipped {key} (not enabled; its hooks are not registered)")
                 continue
-            blob = json.loads(hooks_json.read_text())
-            check_hooks(blob.get("hooks", blob), f"plugin {key}", root,
-                        problems, checked)
+            odd = []
+            modules = check_hooks(read_hooks(hooks_json, odd), f"plugin {key}", root,
+                                  problems, checked, odd)
+            if modules:
+                notes.append(f"plugin {key}: {modules} module(s) skipped "
+                             "(in-process code, not hook commands)")
+            unread += [f"DRIFT unreadable hook entry in plugin {key}: {o}" for o in odd]
 
-    drift = drift_problems(data.get("hooks", {}))
+    lag, said = lag_lines()
+    drift = unread + drift_problems(hooks) + lag
+    notes += said
     ok_count = sum(1 for *_x, ok in checked if ok)
     print(f"resolved {ok_count}/{len(checked)} registered hook commands")
     for n in notes:

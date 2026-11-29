@@ -175,6 +175,20 @@ jobs:
           python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2' 'pytest==8.4.2' 'markdown-it-py==4.2.0'
           python3 -c "import yaml, pytest, markdown_it; print('PyYAML', yaml.__version__, 'pytest', pytest.__version__, 'markdown-it-py', markdown_it.__version__)"
 
+      # RUNNER DRIVES (UNI-3629, 28/11/2026). The Mac Mini stopped seeing
+      # /Volumes/Storage Unit and this job ran for thirteen minutes before every suite
+      # that starts the CI mirror failed, on every pull request, for a reason no pull
+      # request caused. The mirror now keeps working while either approved drive is
+      # mounted and still refuses the internal disk when neither is. This step asks that
+      # one rule (ci_mirror.scratch_root) before any suite runs, so a Mini with no
+      # approved drive fails here in seconds with one plain line. Any other runner
+      # passes. It sits after the PyYAML install because ci_mirror imports yaml.
+      - name: Runner drive self-test (prove the check can fail)
+        run: python3 scripts/check-runner-scratch.py --self-test
+
+      - name: The Mac Mini has an approved external drive mounted
+        run: python3 scripts/check-runner-scratch.py
+
       # SKILL PORTABILITY. 145 of 360 entries in skills/ were tracked symlinks pointing
       # outside the repo. They resolved on the MacBook and nowhere else — and on Windows
       # git checks a symlink out as a plain TEXT FILE containing the target path unless

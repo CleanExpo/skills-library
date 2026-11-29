@@ -81,11 +81,10 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
       subscription, not metered. Judge it on the report file: a live `exp` in
       `~/.codex/auth.json` does not prove the login works (26/10/2026: exp valid, run 401).
       Re-login (`codex login`) is founder-only.
-   2. **Cursor on its plan**: `agent -p`, when routed in `lane_registry.py`.
-   3. **A fresh Claude Max session**: a separate headless `claude -p` process on the Max
+   2. **A fresh Claude Max session**: a separate headless `claude -p` process on the Max
       login (no `ANTHROPIC_API_KEY` in its environment), cwd the review worktree, brief on
       stdin, sharing nothing with the builder. It is single-vendor, so the PR body must say
-      "cross-vendor pass ran single-vendor fresh-context" and name why 1 and 2 were refused.
+      "cross-vendor pass ran single-vendor fresh-context" and name why 1 was refused.
 
    Never reach for or probe an API-key lane (MiniMax, Gemini, DeepSeek/BytePlus, OpenAI or
    Anthropic keys); `lane_registry.py` holds them disabled. Sole exception:
@@ -163,10 +162,19 @@ Separate agents must not pick up the same work. Linear is the shared claim recor
    of "absent or wrong publisher".
 
    `issue` copies the reviewer's report into `~/.local/state/pr-release-gate/reviews/`
-   keyed by head SHA before it signs the receipt (RA-7534). The disposable review
-   worktree from step 4 is safe to remove immediately after this step — the receipt no
-   longer points back into it, so cleanup can never invalidate a receipt that already
-   issued clean.
+   before it signs the receipt (RA-7534). The disposable review worktree from step 4 is
+   safe to remove immediately after this step — the receipt no longer points back into
+   it, so cleanup can never invalidate a receipt that already issued clean.
+
+   The stored review report and the stored ci-mirror report are each named
+   `<head>-<sha256 of the file>.json` (RA-8698). A second review or a second `issue` of the
+   same head, from another session or the receipt runner, is kept beside the first and
+   cannot replace it, so it cannot void a receipt that already issued. A stored file is
+   never written twice: if one was edited, a later `issue` of the same report refuses
+   rather than putting it back. Each mirror run writes its report into a folder of its
+   own, so an earlier run's PASS cannot stand in for a run that wrote nothing. `verify` is
+   unchanged: a stored report that is edited after issue no longer matches the sha256 in
+   the signed receipt and is still refused.
 
    **Complete when:** `verify` returns `PR_RELEASE_GATE_PASS`.
 

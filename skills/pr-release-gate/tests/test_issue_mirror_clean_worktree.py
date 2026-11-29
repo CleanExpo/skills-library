@@ -44,7 +44,7 @@ class IssueMirrorsCleanCheckoutTests(IssueMergedWithMainTests):
     def test_gitignored_local_file_cannot_fail_the_branch_mirror(self):
         rc, out = self._issue()
         self.assertEqual(rc, 0, f"a gitignored file GitHub never has failed the mirror:\n{out}")
-        report = json.loads((self.state / "ci-mirror" / f"{self.head}.json").read_text())
+        report = json.loads((self.state / "ci-mirror" / f"{self.head}.latest.json").read_text())
         self.assertEqual(report["verdict"], "PASS")
         self.assertNotEqual(Path(report["root"]).resolve(), self.repo.resolve(),
                             "the branch mirror ran in the installed checkout")

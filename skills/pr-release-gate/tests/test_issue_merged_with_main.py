@@ -203,8 +203,12 @@ class IssueMergedWithMainTests(unittest.TestCase):
         merged = receipt["merged_with_main"]
         self.assertEqual(merged["main_sha"], self.base)
         self.assertEqual(merged["verdict"], "SAME-TREE")
+        # One run leaves its working report and the copy the receipt binds (RA-8698); a
+        # second mirror would add a "-merged-" pair.
         reports = sorted(p.name for p in (self.state / "ci-mirror").glob("*.json"))
-        self.assertEqual(reports, [f"{self.head}.json"], "a second mirror ran on an identical tree")
+        bound = Path(receipt["ci_mirror"]["report_path"]).name
+        self.assertEqual(reports, sorted([bound, f"{self.head}.latest.json"]),
+                         "a second mirror ran on an identical tree")
         self._assert_no_leftovers(self.base)
 
     def test_clean_merge_that_passes_issues_the_receipt(self):

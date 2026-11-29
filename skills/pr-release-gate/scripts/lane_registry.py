@@ -66,12 +66,16 @@ LANES: list[dict] = [
         "transport": "cli",
         "capabilities": [SHELL, MUTATION, CORROBORATION],
         "cost_class": "owned_subscription",
-        "enabled": True,
+        # Removed by founder rule 28/11/2026 (UNI-3617): "CURSOR is not working, never works,
+        # always breaks ... USE CODEX NOW". The row stays so older cursor-labelled reports
+        # and lane-status still name it; `removed` is what --lane cursor prints.
+        "enabled": False,
         "credential": {"kind": "binary", "bin": "cursor-agent",
                        "also": "~/.local/bin/cursor-agent"},
         "usage_policy": {},
-        "note": "Being cancelled (founder, 18/09/2026). One of only two shell lanes, so "
-                "it must not lapse before a replacement is proven.",
+        "removed": "Cursor is removed by founder rule (28/11/2026); use --lane codex",
+        "note": "REMOVED by founder rule, 28/11/2026 (UNI-3617): Cursor is not a review lane. "
+                "Kept registered, disabled, so older cursor-labelled reports still parse.",
     },
     {
         "id": "minimax",
@@ -219,8 +223,8 @@ def _self_test(require_refusal_control: bool) -> int:
         check(got is not None and "cannot supply" in got,
               "REFUSAL: shell-less gemini is refused a mutation task", str(got))
 
-        got = refuse_route("cursor", [MUTATION])
-        check(got is None, "shell lane cursor is allowed a mutation task", str(got))
+        got = refuse_route("codex", [MUTATION])
+        check(got is None, "shell lane codex is allowed a mutation task", str(got))
 
         got = refuse_route("deepseek", [CORROBORATION])
         check(got is not None and "forbids direct API calls" in got,

@@ -27,6 +27,12 @@ run  skills/done-harness/scripts/test_donectl_runtime.py
 run  tests/test_swarm_review.py
 run  fence/test_surrogate_crash.py
 run  hooks/parse-guard/test_parse_guard.py
+run  hooks/unite-loop-breaker/test_ledger_owner.py
+run  hooks/unite-loop-breaker/test_install.py
+run  hooks/unite-loop-breaker/test_dod_gate.py
+run  hooks/unite-loop-breaker/test_structured_result.py
+run  hooks/unite-loop-breaker/test_failure_labels.py
+run  hooks/unite-loop-breaker/test_binding_blockers.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py
@@ -124,6 +130,7 @@ run  skills/pr-release-gate/tests/test_state_write.py
 run  skills/pr-release-gate/tests/test_ci_mirror_command_files.py
 run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
+run  tests/test_cursor_lane_removed.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_unshallow_error.py
 run  skills/pr-release-gate/tests/test_ci_mirror_expressions.py
@@ -145,6 +152,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_reap.py
 run  skills/pr-release-gate/tests/test_ci_mirror_runtime.py
 run  skills/pr-release-gate/tests/test_ci_mirror_runtime_parity.py
 run  skills/pr-release-gate/tests/test_ci_mirror_services.py
+run  skills/pr-release-gate/tests/test_ci_mirror_reserved_ports.py
 run  skills/pr-release-gate/tests/test_ci_mirror_sudo.py
 run  skills/pr-release-gate/tests/test_codex_lane_writable_out.py
 run  skills/pr-release-gate/tests/test_independent_review_facts.py
@@ -178,6 +186,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_timeout_probe.py
 run  skills/pr-release-gate/tests/test_ci_mirror_job_timeout.py
 run  skills/pr-release-gate/tests/test_ci_mirror_unproven_host.py
 run  skills/pr-release-gate/tests/test_ci_mirror_host_fault.py
+run  skills/pr-release-gate/tests/test_ci_mirror_mini_scratch_root.py
 run  skills/pr-release-gate/tests/test_runner_skip_alarm.py
 run  skills/pr-release-gate/tests/test_ci_mirror_win_containment.py
 run  skills/pr-release-gate/tests/test_wsl_release_delegation.py

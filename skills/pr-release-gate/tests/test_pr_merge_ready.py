@@ -420,5 +420,82 @@ class MainLoop(unittest.TestCase):
         self.assertIn("PR_MERGE_UNREADABLE", out)
 
 
+def run_verdict(github, head=SHA, publisher=lambda: PUBLISHER):
+    with mock.patch.object(pr_merge_ready, "gh", github), \
+            mock.patch.object(pr_merge_ready, "publisher_id", publisher):
+        return pr_merge_ready.verdict("o/r", 1, head)
+
+
+class Verdict(unittest.TestCase):
+    """verdict() is how a caller that reports on many PRs (the PR shepherd) reads the rule: one
+    word, so no caller works out "ready" from the blocker lists a second time (UNI-3620)."""
+
+    def github(self, **change):
+        return FakeGitHub(pr=dict(PR, **change), polls=[RECEIPTED])
+
+    def test_verdict_clean_pr_is_ready(self):
+        self.assertEqual(run_verdict(self.github()), ("ready", SHA, []))
+
+    def test_verdict_and_the_command_line_always_agree(self):
+        cases = {"clean": self.github, "blocked": lambda: self.github(mergeStateStatus="BLOCKED"),
+                 "draft": lambda: self.github(isDraft=True, mergeStateStatus="BLOCKED"),
+                 "merge state unknown": lambda: self.github(mergeStateStatus="UNKNOWN"),
+                 "closed": lambda: self.github(state="CLOSED"), "no receipt": FakeGitHub,
+                 "partial page": lambda: FakeGitHub(polls=[RECEIPTED], status_count=4),
+                 "no such PR": lambda: (lambda args: {"data": {"repository": None}})}
+        for name, github in cases.items():
+            with self.subTest(name):
+                code, out, _ = run_main(github())
+                state = run_verdict(github())[0]
+                self.assertEqual((state == "ready", state == "unreadable"), (code == 0, code == 2), out)
+
+    def test_verdict_draft_that_passes_everything_else_is_draft_only_never_ready(self):
+        for merge_state in ("BLOCKED", "DRAFT", "CLEAN"):
+            with self.subTest(merge_state):
+                self.assertEqual(run_verdict(self.github(isDraft=True, mergeStateStatus=merge_state)),
+                                 ("draft_only", SHA, ["PR is a draft"]))
+
+    def test_verdict_draft_in_any_other_merge_state_is_not_ready(self):
+        # evaluate() does not judge the merge state once something else blocks, so a draft that
+        # conflicts with main would otherwise look like "only a draft".
+        for merge_state in ("DIRTY", "BEHIND", "UNSTABLE", "HAS_HOOKS", "SOMETHING_NEW"):
+            with self.subTest(merge_state):
+                self.assertEqual(run_verdict(self.github(isDraft=True, mergeStateStatus=merge_state)),
+                                 ("not_ready", SHA, ["PR is a draft", f"mergeStateStatus {merge_state}"]))
+
+    def test_verdict_draft_with_anything_else_wrong_is_not_ready(self):
+        threaded = copy.deepcopy(PR)
+        threaded.update(isDraft=True, mergeStateStatus="BLOCKED")
+        threaded["reviewThreads"]["nodes"][0]["isResolved"] = False
+        for name, github in (("open thread", FakeGitHub(pr=threaded, polls=[RECEIPTED])),
+                             ("no receipt", FakeGitHub(pr=dict(PR, isDraft=True, mergeStateStatus="BLOCKED"))),
+                             ("merge state unknown", self.github(isDraft=True, mergeStateStatus="UNKNOWN"))):
+            with self.subTest(name):
+                state, head, why = run_verdict(github)
+                self.assertEqual((state, head), ("not_ready", SHA))
+                self.assertIn("PR is a draft", why)
+                self.assertGreater(len(why), 1)
+
+    def test_verdict_not_ready_names_hard_and_pending_blockers(self):
+        state, head, why = run_verdict(FakeGitHub(), head="b" * 40)
+        self.assertEqual((state, head), ("not_ready", SHA))
+        self.assertIn("head is aaaaaaaa, expected bbbbbbbb", why)
+        self.assertTrue(any("no Codex release receipt" in w for w in why), why)
+
+    def test_verdict_failed_or_wrong_shape_read_is_unreadable_never_ready_or_not_ready(self):
+        def down(args):
+            raise pr_merge_ready.ReadError("gh api graphql exit 1: HTTP 502")
+
+        def no_account():
+            raise RuntimeError("could not establish the authenticated GitHub account")
+        for name, github, publisher in (("gh failed", down, lambda: PUBLISHER),
+                                        ("no such PR", lambda args: {"data": {"repository": None}}, lambda: PUBLISHER),
+                                        ("partial page", FakeGitHub(polls=[RECEIPTED], status_count=4), lambda: PUBLISHER),
+                                        ("unknown publisher", self.github(), no_account)):
+            with self.subTest(name):
+                state, head, why = run_verdict(github, publisher=publisher)
+                self.assertEqual((state, head, len(why)), ("unreadable", None, 1), why)
+
+
 if __name__ == "__main__":
     unittest.main()

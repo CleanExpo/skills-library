@@ -1684,12 +1684,12 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         base = git(repo, "rev-parse", "origin/main")
         return tmp, repo, base, head
 
-    def _review(self, worktree: Path, base: str, head: str) -> Path:
+    def _review(self, worktree: Path, base: str, head: str, session: str = "independent") -> Path:
         report = {
             "schema": gate.REVIEW_SCHEMA,
             "implementation_agent": "claude",
             "reviewer_agent": "codex",
-            "reviewer_session_id": "independent",
+            "reviewer_session_id": session,
             "base_sha": base, "head_sha": head,
             "verdict": "PASS", "blocking_findings": [],
             "checklist": passing_checklist("change.txt"),
@@ -1716,6 +1716,29 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             self.assertEqual(stable.read_bytes(), review.read_bytes())
             shutil.rmtree(worktree)
             self.assertTrue(stable.exists(), "copy must survive the source worktree's removal")
+
+    def test_stored_evidence_is_never_replaced_by_different_content(self):
+        """RA-8698: the rule every receipt-bound file is stored by. A second report for the
+        same head is kept beside the first; the same report lands on the same name."""
+        with tempfile.TemporaryDirectory() as state_raw:
+            old_state = gate.STATE_DIR
+            gate.STATE_DIR = Path(state_raw)
+            try:
+                head = "deadbeef" * 5
+                first = gate.store_evidence("reviews", head, b'{"review": 1}')
+                second = gate.store_evidence("reviews", head, b'{"review": 2}')
+                kept = first.stat().st_ino
+                again = gate.store_evidence("reviews", head, b'{"review": 1}')
+            finally:
+                gate.STATE_DIR = old_state
+            self.assertNotEqual(first, second)
+            self.assertEqual(first, again)
+            self.assertEqual(first.stat().st_ino, kept, "storing the same content replaced the file")
+            self.assertEqual(first.read_bytes(), b'{"review": 1}')
+            self.assertEqual(second.read_bytes(), b'{"review": 2}')
+            self.assertEqual(first.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sorted(p.name for p in first.parent.iterdir()),
+                             sorted([first.name, second.name]), "a temporary file was left behind")
 
     def test_worktree_cleanup_after_issue_does_not_invalidate_the_receipt(self):
         tmp, repo, base, head = self._repo()
@@ -1781,7 +1804,9 @@ class ReviewReportPersistenceTests(unittest.TestCase):
                         self.assertEqual(gate.issue(args), 0)
                     finally:
                         os.chdir(old_cwd)
-                    report = gate.STATE_DIR / "ci-mirror" / f"{head}.json"
+                    # The copy the receipt binds, wherever the gate keeps it (RA-8698).
+                    receipt = json.loads(gate.receipt_path(repo).read_text())
+                    report = Path(receipt["ci_mirror"]["report_path"])
                     data = json.loads(report.read_text())
                     data["verdict"] = "FAIL"
                     report.write_text(json.dumps(data))
@@ -1892,7 +1917,7 @@ class ReviewReportPersistenceTests(unittest.TestCase):
         """A disk refusal is not a failing GitHub check, even when an older PASS report for
         the same head is still on disk (eng-failure / eng-observability, round 1)."""
         with self._issuing(floor="1e12") as (repo, head, args):
-            stale = gate.STATE_DIR / "ci-mirror" / f"{head}.json"
+            stale = gate.STATE_DIR / "ci-mirror" / f"{head}.latest.json"  # the working report
             stale.parent.mkdir(parents=True)
             stale.write_text(json.dumps({"head_sha": head, "verdict": "PASS", "results": []}))
             with self.assertRaises(ValueError) as caught:
@@ -1973,6 +1998,138 @@ class ReviewReportPersistenceTests(unittest.TestCase):
             self.assertEqual(len(lines), 2)
             self.assertEqual(json.loads(lines[1])["head_sha"], head)
             self.assertEqual(ledger.stat().st_mode & 0o777, 0o600)
+
+    # --- RA-8698: a second review of the same head must not void the first receipt ----------
+    @contextlib.contextmanager
+    def _two_issuers(self):
+        """Two checkouts of one repository at the same head, sharing one evidence store.
+
+        This is the 28/11/2026 shape (RestoreAssist PR 2734): the builder session issued for
+        a head, then the receipt runner reviewed and issued for the same head from its own
+        checkout. git keeps `pr-release-gate.json` per worktree, so each has its own receipt;
+        STATE_DIR is the machine's, so both write their evidence into the same folders."""
+        with self._issuing() as (repo, head, first_args):
+            scratch = Path(tempfile.mkdtemp(prefix="second-issuer-"))
+            second = scratch / "checkout"
+            git(repo, "worktree", "add", "-q", "-b", "feature-second", str(second), head)
+            try:
+                review = self._review(scratch, git(repo, "rev-parse", "origin/main"), head,
+                                      session="second-review")
+                yield repo, second, first_args, argparse.Namespace(
+                    primary_agent="claude", review_report=str(review), test=["true"])
+            finally:
+                os.chdir(repo)
+                shutil.rmtree(scratch, ignore_errors=True)
+
+    def test_second_review_of_same_head_does_not_void_the_first_receipt(self):
+        with self._two_issuers() as (repo, second, first_args, second_args):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.issue(first_args), 0)
+                first = json.loads(gate.receipt_path(repo).read_text())
+                os.chdir(second)
+                self.assertEqual(gate.issue(second_args), 0)
+                os.chdir(repo)
+            later = json.loads(gate.receipt_path(second).read_text())
+            # The control: this really was a second, different review of the same head.
+            self.assertEqual(first["head_sha"], later["head_sha"])
+            self.assertNotEqual(first["review_report_sha256"], later["review_report_sha256"])
+            # Nobody edited the first receipt's evidence, so it must still verify. Before
+            # the fix this raised "independent review report changed after receipt issue".
+            self.assertEqual(gate.verify_receipt(repo, rerun_tests=False), 0)
+            self.assertEqual(gate.verify_receipt(second, rerun_tests=False), 0)
+            # A receipt issued before RA-8698 points at <head>.json. Neither issue may write
+            # that name, or it would replace the evidence such a receipt still depends on.
+            head = first["head_sha"]
+            for kind in ("reviews", "ci-mirror"):
+                self.assertFalse((gate.STATE_DIR / kind / f"{head}.json").exists(),
+                                 f"{kind}/<head>.json was written")
+            self.assertEqual(list((gate.STATE_DIR / "ci-mirror").glob(".run-*")), [],
+                             "a mirror run's own folder was left behind")
+
+    def test_edited_review_report_is_still_refused(self):
+        with self._issuing() as (repo, head, args):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.issue(args), 0)
+            receipt = json.loads(gate.receipt_path(repo).read_text())
+            stored = Path(receipt["review_report_path"])
+            edited = json.loads(stored.read_text())
+            edited["reviewer_session_id"] = "edited-after-issue"  # still a well-formed PASS
+            stored.write_text(json.dumps(edited))
+            with self.assertRaisesRegex(
+                    ValueError, "independent review report changed after receipt issue"):
+                gate.verify_receipt(repo, rerun_tests=False)
+
+    def test_edited_mirror_report_is_still_refused(self):
+        with self._issuing() as (repo, head, args):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.issue(args), 0)
+            receipt = json.loads(gate.receipt_path(repo).read_text())
+            stored = Path(receipt["ci_mirror"]["report_path"])
+            # Still a PASS for this head, so only the sha256 binding can refuse it.
+            stored.write_text(stored.read_text() + "\n")
+            with self.assertRaisesRegex(
+                    ValueError, "ci-mirror report changed after the receipt was issued"):
+                gate.verify_receipt(repo, rerun_tests=False)
+
+    # --- RA-8698 discovery sweep: the two ways a later run could still stand in for evidence --
+    def test_changed_stored_evidence_is_refused_not_repaired(self):
+        """Storing the same bytes again must not put an edited stored file back the way it
+        was: a receipt whose evidence was changed would start verifying again. The store
+        refuses and leaves the file as it found it."""
+        with tempfile.TemporaryDirectory() as state_raw:
+            old_state = gate.STATE_DIR
+            gate.STATE_DIR = Path(state_raw)
+            try:
+                head = "deadbeef" * 5
+                stored = gate.store_evidence("reviews", head, b'{"verdict": "PASS"}')
+                stored.write_bytes(b'{"verdict": "FAIL"}')
+                with self.assertRaisesRegex(ValueError, "changed after it was stored"):
+                    gate.store_evidence("reviews", head, b'{"verdict": "PASS"}')
+            finally:
+                gate.STATE_DIR = old_state
+            self.assertEqual(stored.read_bytes(), b'{"verdict": "FAIL"}')
+            self.assertEqual([p.name for p in stored.parent.iterdir()], [stored.name],
+                             "a temporary file was left behind")
+
+    def test_reissue_does_not_repair_an_edited_review_report(self):
+        with self._issuing() as (repo, head, args):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate.issue(args), 0)
+            receipt = json.loads(gate.receipt_path(repo).read_text())
+            stored = Path(receipt["review_report_path"])
+            edited = json.loads(stored.read_text())
+            edited["reviewer_session_id"] = "edited-after-issue"
+            stored.write_text(json.dumps(edited))
+            # The same review issued again is the same bytes, so the same stored name.
+            with self.assertRaisesRegex(ValueError, "changed after it was stored"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                gate.issue(args)
+            with self.assertRaisesRegex(
+                    ValueError, "independent review report changed after receipt issue"):
+                gate.verify_receipt(repo, rerun_tests=False)
+
+    def test_mirror_run_that_writes_no_report_cannot_reuse_an_earlier_pass(self):
+        """The mirror's report is looked for only where this run was told to write it, in a
+        folder made for this run. An earlier PASS for the same head is never read, under
+        the working name or the pre-RA-8698 name."""
+        with self._issuing() as (repo, head, args), tempfile.TemporaryDirectory() as raw:
+            store = gate.STATE_DIR / "ci-mirror"
+            store.mkdir(parents=True)
+            earlier = [f"{head}.latest.json", f"{head}.json"]
+            for name in earlier:
+                (store / name).write_text(
+                    json.dumps({"head_sha": head, "verdict": "PASS", "results": []}))
+            silent = Path(raw) / "silent_mirror.py"
+            silent.write_text("raise SystemExit(0)\n")
+            old_mirror = gate.CI_MIRROR
+            gate.CI_MIRROR = silent
+            try:
+                with self.assertRaisesRegex(ValueError, "produced NO report"):
+                    gate.run_ci_mirror(repo, head)
+            finally:
+                gate.CI_MIRROR = old_mirror
+            self.assertEqual(sorted(p.name for p in store.iterdir()), sorted(earlier),
+                             "something was stored, or the run's own folder was left behind")
 
 
 ZERO = "0" * 40

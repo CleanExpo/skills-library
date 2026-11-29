@@ -571,6 +571,32 @@
       "measured": "-"
     },
     {
+      "id": "unite_loop_breaker",
+      "path": "hooks/unite-loop-breaker/plugin/scripts/guard.py",
+      "in_repo": true,
+      "event": "plugin unite-loop-breaker hooks.json: SessionStart, PreToolUse: Bash (pre-bash, listed twice), PostToolUse and PostToolUseFailure: Bash, Stop",
+      "refuses": "tool-call (JSON permissionDecision deny, exit 0: a third identical failed git/gh/CI command, or shell substitution around git/gh); also turn-end (Stop, while a blocker has no new hypothesis)",
+      "registered_on_pc": "yes, as plugin unite-loop-breaker@unite-group (Windows PC; not in settings.json). Installed from this copy by install/install-unite-loop-breaker.py.",
+      "owner": "hooks/unite-loop-breaker",
+      "incident": "Agents repeated the same failing PR/CI command for days. Its CLI escape hatch then wrote to a ledger the hooks never read, twice (08/09/2026 ~/.claude/state; 14/11/2026 the dead -inline folder): UNI-2711.",
+      "platform_replacement": "none: Claude Code has no built-in limit on repeating a failed command. The auto-mode classifier judges each call alone, not the history.",
+      "block_log": "shared (this repo copy, and an installed copy that can import ~/.claude/hooks/lib/block_log.py; otherwise unlogged)",
+      "status": "vendored into this repo 14/11/2026 (UNI-2711); the CLI never chooses a ledger: without CLAUDE_PLUGIN_DATA it queues writes to ~/.claude/state/unite-loop-breaker-inbox.jsonl and every hook applies each entry exactly once to its own ledger."
+    },
+    {
+      "id": "unite_loop_breaker_dod_gate",
+      "path": "hooks/unite-loop-breaker/plugin/scripts/dod_gate.py",
+      "in_repo": true,
+      "event": "plugin unite-loop-breaker hooks.json: TaskCompleted",
+      "refuses": "task-complete (exit 2 when the task names no file, URL, commit, PR or BLOCKED-ON-FOUNDER)",
+      "registered_on_pc": "yes, as plugin unite-loop-breaker@unite-group (Windows PC; not in settings.json)",
+      "owner": "hooks/unite-loop-breaker",
+      "incident": "Tasks were ticked complete with no artifact behind them (the plugin's 'no tick without an artifact' rule).",
+      "platform_replacement": "none known: TaskCompleted has no built-in evidence check.",
+      "block_log": "not wired (task completion, not a tool call)",
+      "status": "vendored 14/11/2026 (UNI-2711); reads only task_subject, task_description and the older task object, never session metadata (a hex session_id passed as a commit)."
+    },
+    {
       "id": "nexus_storage_guard",
       "path": "hooks/PreToolUse/nexus_storage_guard_v1.py",
       "in_repo": true,
@@ -648,7 +674,8 @@
     "hooks/hook_failure.py": "shared failure logger",
     "hooks/selfproof.py": "post-install self-proof tool",
     "hooks/watch_selfproof.py": "scheduled self-proof tool",
-    "hooks/Stop/autonomous_arm.py": "operator CLI for 02_autonomous_continue"
+    "hooks/Stop/autonomous_arm.py": "operator CLI for 02_autonomous_continue",
+    "hooks/unite-loop-breaker/positive_control.py": "positive control for test_ledger_owner.py, test_install.py and test_dod_gate.py; run by hand and by the Done contract, never by a host"
   },
   "named_limits": [
     "NAMED LIMIT K4 (08/11/2026, repeated-finding rule, 3 review rounds): the register and the behaviour test see only what the register declares. A blocker labelled `refuses: none`, or a refusing program outside hooks/ with no row, writes no block line and passes both checks (review of a7ea0f3b findings 3-4). Not tested for again. The block log is a measurement and no decision depends on it, so the cost is an undercount, never a wrong allow. The permanent fix is logging by construction: register every hook through one wrapper runner that logs any exit 2 or JSON deny from outside the hook, so no hook has to call run_logged. That changes every installer; it is a follow-up, not this PR."

@@ -2850,15 +2850,65 @@ def persist_review_report(review_path: Path, head: str) -> Path:
     the receipt to that path directly meant routine cleanup of the worktree after
     `issue`/push silently deleted the only evidence a later `verify`/`gh pr ready` for
     that same head needed — the receipt could not tell "cleaned up" from "never
-    reviewed" (RA-7534). Keyed by head SHA: a re-review of the same head is meant to
-    replace it, not accumulate.
+    reviewed" (RA-7534). Stored by store_evidence, so a later review of the same head is
+    kept beside this one and never replaces it (RA-8698).
     """
-    stable_dir = STATE_DIR / "reviews"
-    stable_dir.mkdir(parents=True, exist_ok=True)
-    stable_path = stable_dir / f"{head}.json"
-    stable_path.write_bytes(review_path.read_bytes())
-    stable_path.chmod(0o600)
-    return stable_path
+    return store_evidence("reviews", head, review_path.read_bytes())
+
+
+def store_evidence(kind: str, stem: str, data: bytes) -> Path:
+    """Keep one piece of receipt evidence at STATE_DIR/<kind>/<stem>-<its sha256>.json.
+
+    The one owner of how evidence a receipt points at is named on disk (RA-8698). A receipt
+    names its review report and its ci-mirror report by absolute path and sha256, and
+    verify re-reads both. While the name was the head alone, a second review or mirror run
+    of the same head replaced the file an earlier receipt pointed at: on 28/11/2026 a
+    builder session and the receipt runner both issued for one RestoreAssist head, and the
+    first receipt then failed as "changed after receipt issue" though nobody had edited
+    anything. The name now carries the content's own sha256, so different content cannot
+    land on a name a receipt already holds, and the same content lands on the same name.
+
+    A stored file is never written a second time. The copy is made under a temporary name
+    and then LINKED to its final name, which fails when that name is taken instead of
+    replacing it. A name that is taken must already hold these bytes; if it holds anything
+    else the file was changed after it was stored, and the store refuses and leaves it
+    alone. Replacing it would put the evidence back and let a receipt that verify is
+    rightly refusing start to pass again.
+
+    Nothing here loosens verify: a stored file that is edited afterwards no longer matches
+    the sha256 inside the signed receipt and is refused exactly as before. A reader never
+    sees half a file, because the name appears only once the copy is complete.
+    """
+    digest = hashlib.sha256(data).hexdigest()
+    directory = STATE_DIR / kind
+    directory.mkdir(parents=True, exist_ok=True)
+    final = directory / f"{stem}-{digest}.json"
+    tmp = _temp_copy(directory, data)
+    try:
+        os.link(tmp, final)
+    except FileExistsError:
+        if final.read_bytes() != data:
+            raise ValueError(
+                f"stored evidence {final} no longer matches the sha256 in its name: it was "
+                f"changed after it was stored. It is left as it is, so any receipt that "
+                f"points at it keeps failing verify. Run a new review or mirror, which "
+                f"writes a new report, before issuing again.") from None
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return final
+
+
+def _temp_copy(directory: Path, data: bytes) -> str:
+    """`data` in a new file of its own in `directory`, mode 0600; the caller moves or
+    links it into place and removes this name."""
+    fd, tmp = tempfile.mkstemp(prefix=".evidence-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return tmp
 
 
 def free_gb(paths: list[Path]) -> float:
@@ -2921,37 +2971,56 @@ def append_ledger(line: dict) -> Path:
 
 
 def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = (),
-                  report: Path | None = None, mirror_args: tuple[str, ...] = ()) -> dict:
+                  stem: str | None = None, mirror_args: tuple[str, ...] = ()) -> dict:
     """Run every pull_request workflow's steps locally (ci_mirror.py) and bind the result.
 
     Founder, 19/09/2026: PR #782 passed this gate's recorded tests and reached him red,
     because the recorded tests were a subset of what GitHub runs. The subset was chosen by
     the session; the mirror is derived from the workflows, so it cannot be chosen smaller.
 
-    `report` and `mirror_args` are for the run on HEAD merged with main
+    `stem` and `mirror_args` are for the run on HEAD merged with main
     (verify_merged_with_main); the branch's own run keeps the defaults.
+
+    The mirror writes its report into a folder made for this one run, so a report found
+    there was written by this run: an earlier run's PASS for the same head cannot stand in
+    for a run that wrote nothing, and two runs at once cannot read each other's report.
+    The bytes are read once. A PASS is kept by store_evidence under a name that carries its
+    own sha256, and that copy is what the receipt binds (RA-8698). A copy for a person to
+    read is left at ci-mirror/<stem>.latest.json, which the messages below point at; the
+    gate never reads it back and no receipt points at it. The pre-RA-8698 name,
+    ci-mirror/<head>.json, is no longer written by this gate, so a receipt issued before
+    the change keeps its evidence too.
     """
-    report = report or STATE_DIR / "ci-mirror" / f"{head}.json"
+    stem = stem or head
+    store = STATE_DIR / "ci-mirror"
+    store.mkdir(parents=True, exist_ok=True)
+    report = store / f"{stem}.latest.json"
+    run_dir = Path(tempfile.mkdtemp(prefix=".run-", dir=store))
+    working = run_dir / "report.json"
     # stderr is passed through as it arrives and kept for the messages below. Captured
     # whole, the mirror's queue position and overlong-holder warnings reached the session
     # only after the wait was over, which on 22/10/2026 was over an hour of silence.
     err_lines: list[str] = []
     gap_words = [w for name in full_suite_gaps for w in ("--full-suite-gap", name)]
-    with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(report),
-                           *gap_words, *mirror_args],
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as mirror:
+    try:
+        with subprocess.Popen([sys.executable, str(CI_MIRROR), "--repo", str(root), "--json", str(working),
+                               *gap_words, *mirror_args],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as mirror:
 
-        def pump() -> None:
-            for line in mirror.stderr:
-                err_lines.append(line)
-                sys.stderr.write(line)
-                sys.stderr.flush()
+            def pump() -> None:
+                for line in mirror.stderr:
+                    err_lines.append(line)
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
 
-        pumping = threading.Thread(target=pump, daemon=True)
-        pumping.start()
-        stdout = mirror.stdout.read()
-        mirror.wait()
-        pumping.join()
+            pumping = threading.Thread(target=pump, daemon=True)
+            pumping.start()
+            stdout = mirror.stdout.read()
+            mirror.wait()
+            pumping.join()
+        raw = working.read_bytes() if working.exists() else None
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
     proc = subprocess.CompletedProcess(mirror.args, mirror.returncode, stdout, "".join(err_lines))
     sys.stdout.write(proc.stdout[-4000:])
     # "A step failed" and "the mirror crashed" are different facts. Until 2026-09-23 one
@@ -2959,12 +3028,17 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
     # wrote -- evidence pointed at, not produced. Meanwhile stderr was captured here and
     # thrown away, so the traceback that explained it was discarded. Check for the artefact
     # FIRST, so "see <path>" is only ever printed once the path is known to exist.
-    if not report.exists():
+    if raw is None:
         raise ValueError(
             f"ci-mirror produced NO report for {head} (exit {proc.returncode}). It did not "
             f"reach a verdict, so nothing is known about whether a GitHub check would "
-            f"fail. It crashed before writing {report}:\n{proc.stderr.strip()[-1500:]}")
-    data = json.loads(report.read_text())
+            f"fail. It crashed before writing its report:\n{proc.stderr.strip()[-1500:]}")
+    tmp = _temp_copy(store, raw)
+    try:
+        os.replace(tmp, report)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    data = json.loads(raw)
     if data.get("verdict") == "REFUSED-DISK":
         # Checked before the exit code: a refusal exits 2 like a failing step, and the
         # sentence for that ("a GitHub PR check would fail") would be false here (RA-7876).
@@ -2999,7 +3073,8 @@ def run_ci_mirror(root: Path, head: str, full_suite_gaps: list[str] | tuple = ()
         raise ValueError(f"ci-mirror FAILED: a GitHub PR check would fail on this head; see {report}")
     if data.get("head_sha") != head or data.get("verdict") != "PASS":
         raise ValueError(f"ci-mirror report does not show PASS for {head}")
-    return {"report_path": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
+    stored = store_evidence("ci-mirror", stem, raw)
+    return {"report_path": str(stored), "report_sha256": hashlib.sha256(raw).hexdigest(),
             "verdict": "PASS", "steps": len(data.get("results", [])),
             "full_suite": data.get("full_suite", True) is not False}
 
@@ -3106,7 +3181,7 @@ def run_branch_mirror(root: Path, head: str, branch: str,
     """The branch's own CI mirror run, on a clean checkout of HEAD (see mirror_in_clean_checkout).
 
     HEAD is detached there, so the branch name GitHub's `github.head_ref` would carry is
-    passed in; the report keeps its default path, which the receipt binds to the head."""
+    passed in; the report keeps its default name, the head, which the receipt binds."""
     print(f"PR release gate: running the CI mirror on a clean checkout of {head[:12]} (as "
           "GitHub's runner will; the installed tree may hold gitignored files it never has)",
           flush=True)
@@ -3144,13 +3219,13 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
         raise ValueError(f"could not build the merge of this branch with main {main[:12]}: "
                          f"{commit.stderr.strip()[-300:]}")
     merged = commit.stdout.strip()
-    report = STATE_DIR / "ci-mirror" / f"{head}-merged-{main[:12]}.json"
     print(f"PR release gate: running the CI mirror on HEAD merged with main {main[:12]} "
           "(as GitHub's pull_request run will) in a temporary worktree", flush=True)
 
     def run(worktree: Path) -> dict:
         try:
-            return run_ci_mirror(worktree, merged, full_suite_gaps, report=report,
+            return run_ci_mirror(worktree, merged, full_suite_gaps,
+                                 stem=f"{head}-merged-{main[:12]}",
                                  mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
         except ValueError as exc:
             raise ValueError(f"this branch passes alone but NOT merged with current main "

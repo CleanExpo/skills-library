@@ -35,7 +35,7 @@ fail() { echo "pr_shepherd_all.sh: $*" >&2; RC=1; }
 SW probe "$STATE" || die "state folder $STATE is not writable; no repo was run and no report can be kept"
 STAMP="$(date -u +%Y%m%dT%H%MZ)"
 OUT="$STATE/report-$STAMP.txt"
-REPOS="${SHEPHERD_REPOS:-CleanExpo/Unite-Group:$HOME/Unite-Group CleanExpo/RestoreAssist:$HOME/RestoreAssist CleanExpo/CARSI:$HOME/CARSI CleanExpo/Pi-Dev-Ops:$HOME/Pi-Dev-Ops}"
+REPOS="${SHEPHERD_REPOS:-CleanExpo/Unite-Group:$HOME/Unite-Group CleanExpo/RestoreAssist:$HOME/RestoreAssist CleanExpo/CARSI:$HOME/CARSI CleanExpo/Pi-Dev-Ops:$HOME/Pi-Dev-Ops CleanExpo/skills-library:$HOME/.claude}"
 FAILED_FILE="$STATE/FAILED.list"
 SW replace "$FAILED_FILE" < /dev/null || die "cannot write $FAILED_FILE; no repo was run"
 

@@ -1,4 +1,4 @@
-"""When a settings.json hook entry counts as installed: one rule for every installer (grill 18).
+"""Which settings.json hook entry is an installer's own: one rule for every installer (grill 18).
 
 Review rounds 4, 5, 7 and 8 of grill 18 each found an installer that took a hook entry for the
 installed gate when it was not one: a lookalike file name, an echo naming the file, then the exact
@@ -6,19 +6,60 @@ command with "async": true (an async hook cannot block) or "type": "prompt". Rou
 installer; round 8 found the same rule copied in the other. So the rule lives here, once, and every
 installer that registers a PreToolUse hook calls it (hooks/lib/test_hook_entry.py finds them).
 
-Installed means: an item whose keys are exactly "matcher" and "hooks", under the exact matcher,
-holding a hook entry whose keys are exactly "type" and "command", whose type is "command", and
-whose command is the installer's own (same_command decides; the default is string equality).
-Both shapes are allow-lists, so a hook field Claude Code adds later is never read as blocking by
-accident. Anything else is not counted: the installer adds its own entry beside it, and a gate
-that runs twice is safe.
+That rule counted only the exact entry the installer writes, and said a gate that runs twice is
+safe. UNI-3522 showed it is not: matching hooks run in parallel, so two release gates started two
+test runs at once, they collided on the same files, and a good push was refused. The rule also
+missed an entry with "timeout" or "onFailure", or under another interpreter, and added a twin.
+
+So ensure() now does two things under each matcher. It makes sure one SOUND entry exists, and it
+removes any other sound one. Sound is still an allow-list, of shapes that guard at least as well as
+the entry we write:
+  - the item's keys are exactly "matcher" and "hooks", under the exact matcher;
+  - the entry is type "command", and any other key is in EXTRA with a value that does not weaken it;
+  - the command is `<interpreter> <our script> <our arguments>` and nothing else;
+  - the script path is ours, spelled as we spell it. "sub/../" in a path can be another file when
+    sub is a link, so nothing in a path is worked out (Windows: either slash, either case);
+  - that interpreter ran a script of ours, the way the hook runs, and gave the computed answer.
+    A name, a path or an exit code is not proof.
+Only a sound entry is ever removed, and only while a sound one stays that is at least as strong.
+Anything else is left as it is, and reported when it names our script, because it may be a second
+run of the gate that we cannot place.
 """
 from __future__ import annotations
 
-from typing import Callable, Iterable
+import hashlib
+import json
+import os
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from functools import lru_cache
+from pathlib import Path, PurePath
+from typing import Iterable, NamedTuple
 
 ITEM_KEYS = frozenset({"matcher", "hooks"})
-ENTRY_KEYS = frozenset({"type", "command"})
+# Claude Code's own default for a command hook, in seconds (code.claude.com/docs/en/hooks, read
+# 29/11/2026). An entry without "timeout" waits this long, so a shorter one is weaker than ours.
+DEFAULT_TIMEOUT = 600
+EXTRA = {
+    "timeout": lambda v: type(v) is int and v >= DEFAULT_TIMEOUT,
+    "onFailure": lambda v: v == "block",
+    "statusMessage": lambda v: isinstance(v, str),
+}
+
+
+class Change(NamedTuple):
+    added: list[str]      # matchers that got this installer's entry
+    removed: list[str]    # matchers that lost a second sound entry, once for each
+    unplaced: list[str]   # matchers of entries that name the script and were left alone
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.added or self.removed)
 
 
 def entry(command: str) -> dict:
@@ -26,24 +67,163 @@ def entry(command: str) -> dict:
     return {"type": "command", "command": command}
 
 
-def is_installed_entry(hook, same_command: Callable[[str], bool]) -> bool:
-    return (isinstance(hook, dict) and set(hook) == ENTRY_KEYS and hook["type"] == "command"
-            and isinstance(hook["command"], str) and bool(same_command(hook["command"])))
+def _argv(command: str) -> list[str]:
+    """The words the shell passes on. Hook commands run in sh, or Git Bash on Windows, so the
+    POSIX rules apply on both: quoted backslashes stay, unquoted ones go. A line break ends a
+    command in the shell but is only a space to shlex, so a command with one is not read at all."""
+    command = command.strip()
+    if "\n" in command or "\r" in command:
+        return []
+    try:
+        return shlex.split(command)
+    except ValueError:
+        return []
 
 
-def installed(pre: list, matcher: str, same_command: Callable[[str], bool]) -> bool:
-    return any(isinstance(item, dict) and set(item) == ITEM_KEYS and item["matcher"] == matcher
-               and isinstance(item["hooks"], list)
-               and any(is_installed_entry(h, same_command) for h in item["hooks"])
-               for item in pre)
+def _split(argv: list[str]) -> tuple[list[str], list[str]]:
+    """(interpreter words, script and arguments)."""
+    n = 2 if argv[:1] == ["/usr/bin/env"] else 1
+    return argv[:n], argv[n:]
 
 
-def ensure(pre: list, matchers: Iterable[str], command: str,
-           same_command: Callable[[str], bool] | None = None) -> list[str]:
-    """Append this installer's entry under every matcher where it is not installed.
-    Returns the matchers it added, in order; an empty list means nothing changed."""
-    same = same_command or (lambda c: c == command)
-    added = [m for m in matchers if not installed(pre, m, same)]
-    for m in added:
-        pre.append({"matcher": m, "hooks": [entry(command)]})
-    return added
+def _same_script(a: str, b: str) -> bool:
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
+@lru_cache(maxsize=None)     # one question per interpreter per run
+def _runs_python(interpreter: tuple[str, ...]) -> bool:
+    if not os.path.isabs(interpreter[0]):
+        return False
+    question = secrets.token_hex(16)
+    try:
+        run = subprocess.run([*interpreter, os.path.abspath(__file__), question], timeout=60,
+                             stdin=subprocess.DEVNULL, capture_output=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return run.returncode == 0 and run.stdout.split() == [_answer(question).encode()]
+
+
+def _answer(question: str) -> str:
+    return hashlib.sha256(question.encode()).hexdigest()
+
+
+def _runs_our_script(command: str, ours: str) -> bool:
+    got, want = _argv(command), _argv(ours)
+    if got == want:
+        return True
+    interpreter, tail = _split(got)
+    script, *args = _split(want)[1]
+    return bool(tail) and _same_script(tail[0], script) and tail[1:] == args \
+        and _runs_python(tuple(interpreter))
+
+
+def is_sound(hook, command: str) -> bool:
+    return (isinstance(hook, dict) and hook.get("type") == "command"
+            and isinstance(hook.get("command"), str)
+            and all(k in EXTRA and EXTRA[k](v) for k, v in hook.items()
+                    if k not in ("type", "command"))
+            and _runs_our_script(hook["command"], command))
+
+
+def _sound(pre: list, matcher: str, command: str) -> list[tuple[dict, dict]]:
+    return [(item, hook) for item in pre
+            if isinstance(item, dict) and set(item) == ITEM_KEYS and item["matcher"] == matcher
+            and isinstance(item["hooks"], list)
+            for hook in item["hooks"] if is_sound(hook, command)]
+
+
+def _keep_one(pre: list, found: list[tuple[dict, dict]]) -> int:
+    """Keep the strongest of these entries, as strong as all of them together; drop the rest."""
+    _, keep = max(found, key=lambda pair: ("onFailure" in pair[1], pair[1].get("timeout", 0)))
+    timeouts = [hook["timeout"] for _, hook in found if "timeout" in hook]
+    if timeouts:
+        keep["timeout"] = max(timeouts)
+    for item, hook in found:
+        if hook is not keep:
+            item["hooks"][:] = [h for h in item["hooks"] if h is not hook]
+            if not item["hooks"]:
+                pre[:] = [i for i in pre if i is not item]
+    return len(found) - 1
+
+
+def _unplaced(pre: list, matchers: list[str], command: str) -> list[str]:
+    placed = [id(hook) for m in matchers for _, hook in _sound(pre, m, command)]
+    name = PurePath(_split(_argv(command))[1][0]).name
+    return [str(item.get("matcher")) for item in pre
+            if isinstance(item, dict) and isinstance(item.get("hooks"), list)
+            for hook in item["hooks"] if id(hook) not in placed and name in json.dumps(hook)]
+
+
+def ensure(pre: list, matchers: Iterable[str], command: str) -> Change:
+    """Leave exactly one sound entry for this command under each matcher, changing `pre` in place.
+
+    `command` is the installer's own: `<interpreter> "<script>" [arguments]`."""
+    if len(_split(_argv(command))[1]) < 1:
+        raise ValueError(f"not an interpreter and a script: {command!r}")
+    matchers = list(matchers)
+    added, removed = [], []
+    for matcher in matchers:
+        found = _sound(pre, matcher, command)
+        if found:
+            removed += [matcher] * _keep_one(pre, found)
+        else:
+            pre.append({"matcher": matcher, "hooks": [entry(command)]})
+            added.append(matcher)
+    return Change(added, removed, _unplaced(pre, matchers, command))
+
+
+def _private_file(folder: Path, prefix: str, data: bytes, like: Path | None) -> Path:
+    """A new file nobody else has, made 0600 before it holds a byte, then given `like`'s mode."""
+    handle, name = tempfile.mkstemp(prefix=prefix, dir=folder)
+    try:
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
+        if like is not None:
+            shutil.copymode(like, name)
+    except BaseException:
+        os.unlink(name)
+        raise
+    return Path(name)
+
+
+def register(settings: Path, matchers: Iterable[str], command: str) -> Change:
+    """ensure() on a settings.json. Backs up first, and writes nothing when nothing changed."""
+    settings = Path(os.path.realpath(settings))     # never swap a symlink for a plain file
+    before = settings.read_bytes() if settings.exists() else None
+    data = json.loads(before.decode("utf-8")) if before is not None else {}
+    change = ensure(data.setdefault("hooks", {}).setdefault("PreToolUse", []), matchers, command)
+    name = PurePath(_split(_argv(command))[1][0]).name
+    if change.changed:
+        # ensure_ascii=False: the default rewrote every non-ASCII character in the user's settings.
+        out = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        like, eol = None, os.linesep
+        if before is not None:
+            eol = "\r\n" if b"\r\n" in before else "\n"     # or every line would change
+            like = settings
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            prefix = f"{settings.name}.bak.{stamp}-"
+            print("backup:", _private_file(settings.parent, prefix, before, like))
+        new = _private_file(settings.parent, f"{settings.name}.new.",
+                            out.replace("\n", eol).encode("utf-8"), like)
+        try:
+            os.replace(new, settings)
+        except BaseException:
+            new.unlink()
+            raise
+    for matcher in change.added:
+        print(f"REGISTERED PreToolUse[{matcher}] -> {name}")
+    for matcher in change.removed:
+        print(f"REMOVED a second PreToolUse[{matcher}] -> {name}")
+    if not change.changed:
+        print(f"ALREADY REGISTERED: {name}")
+    for matcher in change.unplaced:
+        print(f"WARNING: an entry under PreToolUse[{matcher}] names {name} but is not one this "
+              "installer can vouch for. It was left alone, and the gate may run twice. Read it.")
+    return change
+
+
+if __name__ == "__main__":      # what _runs_python() asks an interpreter to do
+    # 3.9 is the oldest Python on the estate's Macs.
+    if len(sys.argv) != 2 or sys.version_info < (3, 9):
+        sys.exit(1)
+    print(_answer(sys.argv[1]))

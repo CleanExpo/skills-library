@@ -35,6 +35,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_update_branch as shared  # noqa: E402
 
 gate, git = shared.gate, shared.git
+# Python runs only this module's own pair, and the fixture needs it: see shared.Fixture.
+setUpModule, tearDownModule = shared.setUpModule, shared.tearDownModule
 
 
 WORK = "refs/heads/uni-3566-slug"

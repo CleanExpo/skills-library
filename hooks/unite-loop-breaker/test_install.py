@@ -158,7 +158,9 @@ class InstallTests(unittest.TestCase):
 
     def test_refuses_off_windows(self):
         code, _, err = self.run_installer(platform="darwin")
-        self.assertEqual(code, 1)
+        # 3: declined on purpose. bootstrap.sh counts any other code as a failure (UNI-3639), and this
+        # refusal is the normal case on a Mac.
+        self.assertEqual(code, 3)
         self.assertIn("Windows-only", err)
         self.assertEqual((self.market / "unite-loop-breaker" / "scripts" / "guard.py").read_text(encoding="utf-8"),
                          "# old guard\n")

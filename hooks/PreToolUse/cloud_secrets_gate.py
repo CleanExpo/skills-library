@@ -100,6 +100,8 @@ import os
 import re
 import shlex
 import sys
+import threading
+import time
 from pathlib import Path
 
 # --------------------------------------------------------------------------- #
@@ -855,7 +857,8 @@ NON_EMITTING = frozenset({
 # dump. `diff /dev/null <secret>` WOULD print it, so /dev/null is refused as a peer
 # below rather than trusted to the command name.
 
-# Flags that hand a file to a program without printing it.
+# Flags that hand a file to a program without printing it. They excuse only the
+# segment that carries them...
 ENV_FILE_FLAG = re.compile(r"--env-file(?:=|\s)|--envfile(?:=|\s)|--dotenv(?:=|\s)")
 # ...unless the same segment supplies the programme inline. `node --env-file=<store>
 # -e 'console.log(process.env)'` loads every value and prints it (review of 1d17806).
@@ -1125,8 +1128,226 @@ def _expand(token: str, bases: list[Path] | None = None) -> list[Path]:
     return _within(out, MAX_CANDIDATES, "paths in one word")
 
 
+# A LINE BREAK ENDS A COMMAND, as it does in bash (30/11/2026, UNI-3649). shlex reads a
+# line break as plain whitespace, so everything after line 1 was judged as ARGUMENTS of
+# line 1: `ls` then `cat <store>` was allowed, so was `echo hi` then `env`, and
+# `export PATH=...` then `mkdir -p d` was refused as `export -p`.
+#
+# _LineReader is NOT a bash parser. It follows only what it can follow exactly: '...',
+# "...", backslash escapes, comments, ${NAME}, and the one heredoc form that carries a
+# commit message, "$(cat <<'WORD' ... WORD )". At anything else it stops. It returns two
+# lists of pieces, and _readings judges both, so either one can refuse:
+#   every  one piece per command it followed, with continued lines joined as bash joins
+#          them. After it stops, EVERY remaining line on its own, quoted or not: as typed,
+#          joined, and again with quotes and backslashes removed and brackets set apart,
+#          so no quote pairing can hide a command.
+#   sure   the text AS TYPED, cut only after a command it followed. After it stops, all
+#          the rest in one piece. So this is the one-piece reading the gate always made,
+#          with certain line breaks added: nothing else about it changes.
+_PLAIN_EXPANSION = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+_MESSAGE_HEREDOC = re.compile(r'"\$\(cat <<\'([A-Za-z_]+)\'\n')
+_MESSAGE_END = re.compile(r'[ \t\n]*\)"')
+_CASE = re.compile(r"case(?![^\s;&|<>])")   # its `x)` arms are not commands
+_WORD_BREAK = frozenset(" \t\n;&|<>")
+# Quotes and backslashes dropped; brackets set apart, because shlex reads `);` as one word.
+_BARE = str.maketrans({"'": None, '"': None, "\\": None, "(": " ( ", ")": " ) "})
+_JOINED = re.compile(r"(?<!\\)((?:\\\\)*)\\\n")
+
+
+def _unquoted(line: str) -> str:
+    """The line as _BARE leaves it. A final backslash stays: it continues the line, and
+    without it `env -i \\` would read as `env` with no command."""
+    return line.translate(_BARE) + ("\\" if line.endswith("\\") else "")
+
+
+class _LineReader:
+    """One pass over a command. Each step returns the next position, or None to stop."""
+
+    def __init__(self, command: str):
+        self.text = command
+        self.every: list[str] = []
+        self.sure: list[str] = []
+        self.buf: list[str] = []
+        self.quote = ""              # the open quote, if any
+        self.notes: list[str] = []   # comment-only lines not yet judged
+        self.last = ""               # the command above them
+        self.start = 0               # where the current command began
+        self.noted: int | None = None   # where in buf the current command's comment is
+
+    def read(self) -> tuple[list[str], list[str]]:
+        i: int | None = 0
+        while i is not None and i < len(self.text):
+            i = self.step(i)
+        if i is None or self.quote:
+            self.give_up()
+        else:
+            self.cut()
+            self.end_notes()
+        every = [_JOINED.sub(r"\1", p) for p in self.every]
+        return [p for p in every if p.strip()], [p for p in self.sure if p.strip()]
+
+    def give_up(self) -> None:
+        self.end_notes()
+        rest = self.text[self.start:]
+        lines = rest.split("\n")
+        joined = _JOINED.sub(r"\1", rest)
+        if joined != rest:
+            lines += joined.split("\n")
+        bare = [(line, _unquoted(line)) for line in lines]
+        self.every += lines + [b for line, b in bare if b != line]
+        self.sure.append(rest)
+
+    def take(self, i: int, end: int) -> int:
+        self.buf.append(self.text[i:end])
+        return end
+
+    def step(self, i: int) -> int | None:
+        ch = self.text[i]
+        if self.quote == "'":
+            if ch == "'":
+                self.quote = ""
+            return self.take(i, i + 1)
+        if ch == "\\":
+            return self.escape(i)
+        if ch == "$":
+            return self.dollar(i)
+        if ch == "`":
+            return None
+        if self.quote:
+            if ch == self.quote:
+                self.quote = ""
+            return self.take(i, i + 1)
+        return self.in_code(i)
+
+    def escape(self, i: int) -> int | None:
+        if self.text[i + 1:i + 2] != "\n":
+            return self.take(i, i + 2)
+        if i and self.text[i - 1] not in " \t":
+            return None   # joined to a word, it can form `case`, `<<` or `$(`
+        return self.take(i, i + 2)
+
+    def dollar(self, i: int) -> int | None:
+        plain = _PLAIN_EXPANSION.match(self.text, i)
+        if plain:
+            return self.take(i, plain.end())
+        follower = self.text[i + 1:i + 2]
+        if follower in ("(", "[", "{") or (not self.quote and follower in ("'", '"')):
+            return None
+        return self.take(i, i + 1)
+
+    def in_code(self, i: int) -> int | None:
+        ch = self.text[i]
+        if ch == "\n":
+            return self.line_break(i)
+        if ch == "#" and self.starts_word():
+            return self.comment(i)
+        if ch in "(){}" or self.text.startswith(("<<", "[["), i):
+            return None
+        if _CASE.match(self.text, i) and self.starts_word():
+            return None
+        if ch == '"':
+            opened = _MESSAGE_HEREDOC.match(self.text, i)
+            if opened:
+                return self.message(i, opened)
+        if ch in "'\"":
+            self.quote = ch
+        return self.take(i, i + 1)
+
+    def starts_word(self) -> bool:
+        for before in reversed(self.buf):
+            if before != "\\\n":   # a continued line follows on from the text before it
+                # an escaped character is part of a word
+                return not before.startswith("\\") and before[-1] in _WORD_BREAK
+        return True
+
+    def message(self, i: int, opened: re.Match[str]) -> int | None:
+        """A commit message passed as a heredoc is text, up to its own closing bracket."""
+        word, at = opened.group(1), opened.end()
+        while at < len(self.text):
+            end = self.text.find("\n", at)
+            end = len(self.text) if end < 0 else end
+            if self.text.startswith(word, at):
+                closed = _MESSAGE_END.match(self.text, end)
+                if self.text[at:end] != word or not closed:
+                    return None   # bash may end it somewhere else
+                return self.take(i, closed.end())
+            at = end + 1
+        return None
+
+    def comment(self, i: int) -> int:
+        end = self.text.find("\n", i)
+        end = len(self.text) if end < 0 else end
+        # Never dropped: the gate has always read a comment's words with its command.
+        note = self.text[i:end]
+        code = "".join(self.buf)
+        if code.strip():
+            self.every.append(code)   # bash runs the line without it, so judge that too
+            self.noted = len(self.buf)
+            self.buf.append(note)
+        else:
+            self.notes.append(note)
+        return end
+
+    def line_break(self, i: int) -> int | None:
+        # A line whose code ends in `<` or `>` is not followed: its file may be on the next
+        # line, and in zsh `<->#x` is one word, not a redirect and then a comment.
+        code = _JOINED.sub(r"\1", "".join(self.buf[:self.noted]))
+        if code.rstrip().endswith(("<", ">")):
+            return None
+        self.cut()
+        self.start = i + 1
+        return i + 1
+
+    def cut(self) -> None:
+        piece = "".join(self.buf)
+        self.buf, self.noted = [], None
+        if piece.strip():
+            self.end_notes()
+            self.every.append(piece)
+            self.sure.append(piece)
+            self.last = piece
+
+    def end_notes(self) -> None:
+        """Comment-only lines are read with the command above them, as they always were."""
+        if self.notes:
+            joined = " ".join([self.last, *self.notes])
+            self.every.append(joined)
+            self.sure.append(joined)
+            self.notes = []
+
+
+def _command_lines(command: str) -> tuple[list[str], list[str]]:
+    """The command cut two ways: (at every line break, only at certain ones)."""
+    return _LineReader(command).read()
+
+
+def _readings(command: str, cuts: tuple[list[str], list[str]] | None = None
+              ) -> tuple[list[list[list[str]]], list[list[str]]]:
+    """The segment lists to judge, and every word list folder discovery may use."""
+    every, sure = cuts or _command_lines(command)
+    readings: list[list[list[str]]] = []
+    whole = _segments(command)
+    # The one-piece words stay in discovery, so it never finds fewer folders than before.
+    found = list(whole or [_loose_words(command)])
+    for pieces in ([every] if every == sure else [every, sure]):
+        segments: list[list[str]] = []
+        for piece in pieces:
+            if piece == command:   # already read, once is enough for a large command
+                segments.extend(whole or [piece.split()])
+                continue
+            read = _segments(piece)
+            segments.extend(read or [piece.split()])
+            found.extend(read or [_loose_words(piece)])
+        readings.append(segments)
+    return readings, found
+
+
 def _segments(command: str) -> list[list[str]]:
-    """Split a command into argv segments across the usual shell separators."""
+    """Split ONE piece of a command into argv segments across the shell separators.
+
+    A bare line break is whitespace here; _command_lines decides which ones end a
+    command. A QUOTED word that is only a line break still splits, as it always has.
+    """
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         # shlex ends a word at `#`; bash does not (`nixpkgs#awscli` is one word). Off, so
@@ -1366,17 +1587,28 @@ def cli_reason(tokens: list[str]) -> str | None:
     return None
 
 
+# Facts about the WHOLE command are read once, however many lines ask for them. Rules
+# run once per line, so a rule that rereads the whole command for each line takes time
+# that grows with the square of the line count (UNI-3649).
+@functools.lru_cache(maxsize=16)
+def _names_env_file(command: str) -> bool:
+    return bool(ENV_FILE_FLAG.search(command))
+
+
 def file_reason(segment_tokens: list[str], whole_command: str,
                 bases: list[Path] | None = None) -> str | None:
     """Block when a credential FILE would be emitted, whatever reads it."""
     name = _cmd_name(segment_tokens)
+    segment = " " + " ".join(segment_tokens)
+    # The flag excuses only the command that carries it, never a neighbour (UNI-3649).
+    handed_over = (ENV_FILE_FLAG.search(segment) and _names_env_file(whole_command)
+                   and not INLINE_CODE_FLAG.search(segment))
     for tok in segment_tokens[1:]:
         for path in _expand(tok, bases):
             why = holds_live_credentials(path)
             if not why:
                 continue
-            if ENV_FILE_FLAG.search(whole_command) and not INLINE_CODE_FLAG.search(
-                    " " + " ".join(segment_tokens)):
+            if handed_over:
                 continue  # handed to a program, not printed
             if name in NON_EMITTING:
                 if name in {"diff", "cmp"} and any(
@@ -1678,6 +1910,17 @@ def _code_env_reason(text: str) -> str | None:
     return None
 
 
+@functools.lru_cache(maxsize=16)
+def _has_heredoc(command: str) -> bool:
+    return "<<" in command
+
+
+@functools.lru_cache(maxsize=16)
+def _whole_code_env_reason(command: str) -> str | None:
+    """_code_env_reason over the whole command, for a script fed on standard input."""
+    return _code_env_reason(command)
+
+
 def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
     """Why this segment would print the environment, or None."""
     i, n = 0, len(tokens)
@@ -1740,17 +1983,19 @@ def env_dump_reason(tokens: list[str], command: str = "") -> str | None:
                     return reason
     elif _INTERP.match(name):
         rest = " ".join(args)
-        stdin_script = ("-" in args or not plain) and "<<" in command
-        if INLINE_CODE_FLAG.search(" " + rest) or stdin_script:
-            return _code_env_reason(command if stdin_script else rest)
+        if ("-" in args or not plain) and _has_heredoc(command):
+            return _whole_code_env_reason(command)
+        if INLINE_CODE_FLAG.search(" " + rest):
+            return _code_env_reason(rest)
     return None
 
 
 def env_reason_for_command(command: str) -> str | None:
-    for tokens in _segments(command):
-        reason = env_dump_reason(tokens, command)
-        if reason:
-            return reason
+    for segments in _readings(command)[0]:
+        for tokens in segments:
+            reason = env_dump_reason(tokens, command)
+            if reason:
+                return reason
     return None
 
 
@@ -1761,7 +2006,12 @@ def bash_reason(command: str) -> str | None:
             # shlex treats `\` as an escape, so `C:\tools\aws.exe` reached _canon as
             # `C:toolsaws.exe` (review of e95d8d4). Judge the command a second time with
             # backslashes read as Windows path separators; this can only add refusals.
-            reason = _bash_reason(command.replace("\\", "/"))
+            # Line by line, a backslash that ends a line stays, since it joins the lines.
+            # In one piece every backslash is read so, as before, with the cuts the
+            # ORIGINAL text is certain of, so that reading is not lost (UNI-3649).
+            sure = [p.replace("\\", "/") for p in _command_lines(command)[1]]
+            every = _command_lines(re.sub(r"\\(?!\n)", "/", command))[0]
+            reason = _bash_reason(command.replace("\\", "/"), (every, sure))
     except TooManyToCheck as exc:
         return str(exc)
     return reason
@@ -1772,36 +2022,34 @@ def bash_reason(command: str) -> str | None:
 # the gate, and every redirect form after the delimiter had to be chased. Known,
 # deliberate over-block: prose that begins a heredoc line with a vendor name ("Docker on
 # the Mini") is refused. Write prose with the Write tool instead.
-def _bash_reason(command: str) -> str | None:
+def _bash_reason(command: str,
+                 cuts: tuple[list[str], list[str]] | None = None) -> str | None:
     if not command.strip():
         return None
-    segments = _segments(command)
-    tokenised = bool(segments)
-    if not segments:
-        # shlex failed, which is a statement about QUOTING, not about intent -- a
-        # heredoc carrying a script is unparseable and completely ordinary. The
-        # supabase gate's "unparseable means denied" rule is right for a SQL
-        # statement, where the text IS the thing being judged; here the text is a
-        # shell programme and refusing all of them makes the terminal unusable, so
-        # fall back to a whitespace split and apply the same rules to it. A naive
-        # split still finds `cat /path/.env` and `railway variables`.
-        segments = [command.split()]
-        if CLI_WORD.search(command) and not any(segments[0]):
-            return ("command could not be tokenised and names a credential CLI, "
-                    "so a credential read cannot be told from an ordinary one")
-    # After the fallback, so an untokenisable command still keeps the folders it names.
-    bases = cd_targets(segments if tokenised else [_loose_words(command)])
-    for tokens in segments:
-        reason = cli_reason(tokens)
+    # Where shlex cannot read a piece, that is a statement about QUOTING, not about
+    # intent -- a heredoc carrying a script is unparseable and completely ordinary. The
+    # supabase gate's "unparseable means denied" rule is right for a SQL statement,
+    # where the text IS the thing being judged; here the text is a shell programme and
+    # refusing all of them makes the terminal unusable, so _readings falls back to a
+    # whitespace split and the same rules apply to it. A naive split still finds
+    # `cat /path/.env` and `railway variables`.
+    readings, found = _readings(command, cuts)
+    bases = cd_targets(found)
+    for segments in readings:
+        for tokens in segments:
+            reason = cli_reason(tokens)
+            if reason:
+                return reason
+            reason = env_dump_reason(tokens, command)
+            if reason:
+                return reason
+            reason = file_reason(tokens, command, bases)
+            if reason:
+                return reason
+        reason = embedded_reason(command, segments)
         if reason:
             return reason
-        reason = env_dump_reason(tokens, command)
-        if reason:
-            return reason
-        reason = file_reason(tokens, command, bases)
-        if reason:
-            return reason
-    return embedded_reason(command, segments)
+    return None
 
 
 # What every refusal ends with. Three plain cases, because an agent told only "blocked"
@@ -1840,7 +2088,58 @@ def block(reason: str, tool: str) -> int:
     return 2
 
 
+# A hook that runs out of time does not refuse, so this gate keeps its own, shorter
+# limit (UNI-3649: review found slow checks twice). One rule, granted in one place,
+# main(): a call is permitted only when its check FINISHED inside the limit. The timer
+# ends a check that is still running; the clock in main() refuses one that finished
+# late, whether or not the timer has had its turn. A single call inside Python's own C
+# code that never returns, such as one regular-expression search, is not interrupted.
+CHECK_SECONDS = 20.0
+REPORT_SECONDS = 1.0  # the longest a late refusal may take to be written and recorded
+
+
+def _end_now() -> None:
+    try:
+        os.write(2, b"Cloud secrets gate BLOCKED: over its time limit\n")
+    finally:
+        os._exit(2)   # from a timer thread, only this ends the process
+
+
+def _after(seconds: float, action) -> threading.Timer:
+    timer = threading.Timer(seconds, action)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def _refuse_late() -> int:
+    _after(REPORT_SECONDS, _end_now)  # a record that stalls cannot hold the refusal back
+    return block(f"checking this call took more than {CHECK_SECONDS:g} seconds, so it "
+                 "was not fully checked. Split a long command into smaller ones, and "
+                 "write long file contents with the Write tool", "time limit")
+
+
+def _out_of_time() -> None:
+    try:
+        _refuse_late()
+        sys.stderr.flush()
+    finally:
+        os._exit(2)
+
+
 def main() -> int:
+    deadline = time.monotonic() + CHECK_SECONDS
+    limit = _after(CHECK_SECONDS, _out_of_time)
+    try:
+        code = _decide()
+    finally:
+        limit.cancel()
+    if code == 0 and time.monotonic() >= deadline:
+        return _refuse_late()
+    return code
+
+
+def _decide() -> int:
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):

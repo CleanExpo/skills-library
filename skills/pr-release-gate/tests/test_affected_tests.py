@@ -409,6 +409,7 @@ class NodeBeforeAnyLock(Fixture):
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 
 def git_root(case: unittest.TestCase) -> Path:

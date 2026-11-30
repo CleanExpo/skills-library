@@ -28,6 +28,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as m  # noqa: E402  (HelpDoesNotWaitTests holds the lock through m._lock)
+import mirror_state  # noqa: E402,F401
 
 # One participant: waits for its "go" file, takes the lock through the real code, logs the
 # moment it holds it, then keeps it until `release` exists or `hold` seconds pass.
@@ -51,10 +52,9 @@ while time.time() < end and not os.path.exists(release):
 
 def _env(home: Path, **extra) -> dict:
     import yaml  # a fake HOME hides user site-packages, so hand the child yaml's path
-    # USERPROFILE too: on Windows Path.home() reads USERPROFILE, not HOME, so without it
-    # every participant there used the REAL ~/.local/state lock (found 07/11/2026 on the
-    # founder's PC: the test HOME stayed empty while the participants ran).
-    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
+    # home_env() moves the home folder on Windows too: without USERPROFILE every participant
+    # there used the REAL ~/.local/state lock (found 07/11/2026 on the founder's PC).
+    env = dict(os.environ, **mirror_state.home_env(home),
                PYTHONPATH=str(Path(yaml.__file__).resolve().parent.parent),
                PR_RELEASE_GATE_MIN_FREE_GB="0", CI_MIRROR_QUEUE_POLL_S="0.02",
                CI_MIRROR_QUEUE_REFRESH_S="0.2")

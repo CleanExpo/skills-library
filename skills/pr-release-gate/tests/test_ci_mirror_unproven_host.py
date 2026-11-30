@@ -20,6 +20,7 @@ from types import SimpleNamespace
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 import pr_release_gate as gate  # noqa: E402
 
 

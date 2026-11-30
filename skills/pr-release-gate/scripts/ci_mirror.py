@@ -3409,11 +3409,15 @@ def remember_duration(path: Path, key: str, secs: float) -> None:
         # Owner-only from creation, so no reader ever sees a wider file (review of 1c5cb5e4).
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.fchmod(fd, 0o600)  # a leftover tmp from a crashed run keeps its old mode otherwise
-            os.write(fd, json.dumps(data, indent=1, sort_keys=True).encode())
+            try:
+                if hasattr(os, "fchmod"):  # not on Windows before Python 3.13
+                    os.fchmod(fd, 0o600)  # a leftover tmp from a crashed run keeps its old mode otherwise
+                os.write(fd, json.dumps(data, indent=1, sort_keys=True).encode())
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
         finally:
-            os.close(fd)
-        os.replace(tmp, path)
+            tmp.unlink(missing_ok=True)  # still there only if the write or the replace failed
     except OSError as exc:
         print(f"ci_mirror: could not record step duration ({exc}); limits stay as they were",
               file=sys.stderr)

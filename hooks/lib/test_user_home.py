@@ -56,7 +56,6 @@ HOME_ONLY = {
     "skills/handover-commands/scripts/test_check_handover_cmd.py",
     "skills/orchestrator/tests/test_install.py",
     "skills/pr-release-gate/tests/test_api_key_lanes_disabled.py",
-    "skills/pr-release-gate/tests/test_ci_mirror_exemptions.py",
     "skills/pr-release-gate/tests/test_ci_mirror_job_timeout.py",
     "skills/pr-release-gate/tests/test_ci_mirror_runtime.py",
     "skills/pr-release-gate/tests/test_ci_mirror_runtime_parity.py",

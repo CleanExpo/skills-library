@@ -26,6 +26,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 PIN = f"{sys.version_info.major}.{sys.version_info.minor}"
 # Exits 1 when it starts with SIGINT or SIGQUIT ignored (`&` ignores both), 0 at defaults.
@@ -49,6 +50,7 @@ def _ignoring_sigint(driver: str) -> subprocess.CompletedProcess:
     """Run `driver` in a Python whose SIGINT and SIGQUIT are ignored, as `... &` leaves it."""
     return subprocess.run(
         [sys.executable, "-c", textwrap.dedent(driver)], cwd=str(SCRIPTS),
+        env=mirror_state.child_env(),
         capture_output=True, text=True, timeout=120, preexec_fn=_ignore_int_and_quit)
 
 

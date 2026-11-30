@@ -15,6 +15,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 FETCH = 'git fetch --no-tags --depth=1 origin "$HEAD_SHA"'
 ENV = {"HEAD_SHA": "${{ github.event.pull_request.head.sha }}"}

@@ -26,6 +26,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 NAMES = ("E2E_PORT", "E2E_PORT_2", "E2E_PORT_3")
 # The `test` line first: a step made only of `echo` lines counts as setup and is skipped.

@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "skills/pr-release-gate/scripts"))
 import ci_mirror as m  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 SLOWEST_MEASURED_MINUTES = 33  # 1976.5 s, run-estate-checks.py at load 10-23, 26/11/2026
 
@@ -75,6 +76,24 @@ class DurationHistoryTests(unittest.TestCase):
         self.addCleanup(self.d.chmod, 0o700)
         m.remember_duration(self.f, "k", 10.0)  # must not raise
         self.assertIsNone(m.measured_duration(self.f, "k"))
+
+    def test_a_system_without_fchmod_still_remembers(self):
+        # Windows has no os.fchmod before Python 3.13. The call raised AttributeError, which
+        # nothing caught: the step failed and a .tmp file stayed in the state folder (UNI-3647).
+        import os
+        from types import SimpleNamespace
+        from unittest import mock
+        without = SimpleNamespace(**{k: getattr(os, k) for k in dir(os) if k != "fchmod"})
+        with mock.patch.object(m, "os", without):
+            m.remember_duration(self.f, "k", 10.0)
+        self.assertEqual(m.measured_duration(self.f, "k"), 10.0)
+        self.assertEqual([p.name for p in self.d.iterdir()], [self.f.name])
+
+    def test_a_write_that_fails_leaves_no_tmp_file(self):
+        from unittest import mock
+        with mock.patch.object(m.os, "replace", side_effect=PermissionError("in use")):
+            m.remember_duration(self.f, "k", 10.0)  # must not raise
+        self.assertEqual(list(self.d.iterdir()), [])
 
 
 class JobLoopTests(unittest.TestCase):

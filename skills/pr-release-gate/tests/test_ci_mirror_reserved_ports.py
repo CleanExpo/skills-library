@@ -20,6 +20,7 @@ from unittest import mock
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ci_mirror as mirror  # noqa: E402
+import mirror_state  # noqa: E402,F401
 
 # The exact wording Docker Desktop 29.9.3 printed on the PC on 29/11/2026 for a host port
 # inside a Windows excluded range (`docker run -p 49700:5432`, exit 125).

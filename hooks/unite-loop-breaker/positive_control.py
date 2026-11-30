@@ -25,7 +25,10 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
                 record that did not land; session start hiding blockers or listing others than Stop
                 -> test_ledger_owner.py or test_binding_blockers.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
-                and the boundary check not seeing backup paths -> test_install.py must fail
+                the boundary check not seeing backup paths, writing without --go-live, taking any
+                argument as --go-live, a preview that reads as installed, and an undo list that
+                leaves out new files
+                -> test_install.py must fail
   dod_gate.py   the gate reading the whole payload again, a bare number or an issue reference as
                 an artifact, a plain commit refused -> test_dod_gate.py must fail
 
@@ -124,6 +127,12 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      '    return None\n    plugins = os.path.realpath(os.path.expanduser("~/.claude/plugins"))'),
     ("installer: boundary skips backup paths", INSTALLER,
      "[target for _, _, target in ops]", '[target for kind, _, target in ops if kind == "write"]'),
+    ("installer: writes without --go-live", INSTALLER, "    if not go_live:", "    if False:"),
+    ("installer: any argument is --go-live", INSTALLER,
+     '    if args not in ([], ["--go-live"]):', "    if False:"),
+    ("installer: a preview reads as installed", INSTALLER, "    return 3\n", "    return 0\n"),
+    ("installer: the undo list leaves out new files", INSTALLER,
+     '        if kind == "write":\n            print(', '        if kind == "write" and target in backups:\n            print('),
     ("dod_gate: reads the whole payload", DOD,
      "    text = task_text(data)", '    text = "\\n".join(flatten(data, []))[:20000]'),
     ("dod_gate: a bare number is a commit", DOD,

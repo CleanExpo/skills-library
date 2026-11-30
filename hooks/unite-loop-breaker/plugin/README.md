@@ -46,8 +46,16 @@ of skills-library:
 "C:\Program Files\Python311\python.exe" hooks/unite-loop-breaker/install/install-unite-loop-breaker.py
 ```
 
-It copies this folder into the local `unite-group` marketplace and prints the plugin commands to
-run next. It never writes `~/.claude/plugins`. Verify with `/hooks`.
+That writes nothing. It lists the files that would change in the local `unite-group` marketplace and
+exits 3, or exits 0 when they are current. To make the change, run the same command with `--go-live`.
+
+**`--go-live` changes the live guard at once.** The app runs a directory-source marketplace from that
+folder itself, so sessions that are already open use the new scripts from their next hook. A changed
+`hooks.json` waits for a new session. No `claude plugin` command is needed, and none holds the change
+back. A person decides when. A file it replaces is backed up beside itself as `.bak-<date>-<time>`; a
+file that was not there before has no backup. The run lists every file it wrote and how to undo it. It
+never writes `~/.claude/plugins`, but that does not protect the live guard. Verify with
+`claude plugin list` (the "Read from" line) and `/hooks`.
 
 Exec form (no shell), no `jq`, stdlib only, Python 3.9 safe. It assumes nothing about `PATH`.
 

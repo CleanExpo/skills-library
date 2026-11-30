@@ -3233,8 +3233,28 @@ def _gh_api(path: str, cwd: str) -> object:
 DISPATCH_DECLARATION = Path(".github") / "pr-release-gate-dispatch"
 
 
-def dispatch_hint(root: Path) -> str:
+def started_workflows(read, head: str) -> set | None:
+    """The workflow files with a run on this head, in any state, or None when GitHub's list
+    could not be read in full. `read` takes a path below `repos/<this repository>/`. Unread is
+    not empty: the hint then names no workflow (UNI-3640)."""
+    try:
+        body = read(f"actions/runs?head_sha={head}&per_page=100")
+        runs = body["workflow_runs"]
+        if type(runs) is not list or body["total_count"] != len(runs) or any(
+                run["head_sha"] != head for run in runs):
+            return None
+        return {run["path"].split("@")[0].removeprefix(".github/workflows/") for run in runs}
+    except Exception:  # noqa: BLE001 - a refused or malformed read is unread
+        return None
+
+
+def dispatch_hint(root: Path, started: set | None) -> str:
     """When a head has no checks, say how to give GitHub a run to read.
+
+    `started` is the answer of started_workflows. A workflow with a run on the head is never
+    named, because starting it again cancels or doubles that run, and an unread list names
+    none. Which check a workflow makes is never inferred: only GitHub's own list of runs says
+    which file each came from (UNI-3640).
 
     Some repositories run their workflows only on `pull_request` and pushes to main, to stop
     every branch push billing twice (Pi-Dev-Ops, RA-7222). There a push alone never gives this
@@ -3267,12 +3287,20 @@ def dispatch_hint(root: Path) -> str:
         return (". If this repo's workflows do not run on a branch push, start its PR checks on "
                 f"this branch by hand (gh workflow run <file> --ref {shlex.quote(branch)}) and wait "
                 f"for them to finish green; list the safe ones in {DISPATCH_DECLARATION} and this "
-                "message will name them")
+                "message will name them. If they are already running on this head, only wait")
+    if started is None:
+        return (". The workflow runs on this head could not be read in full, so no workflow to "
+                "start is named: look at the runs on GitHub first")
+    names = [n for n in names if n not in started]
+    if not names:
+        return (". Every workflow this repository declares already has a run on this head: look "
+                "at it on GitHub, and wait if it is running")
     # Both quoted: the hint is meant to be pasted, and a file name is as untrusted as a branch.
     commands = "; ".join(f"gh workflow run {shlex.quote(n)} --ref {shlex.quote(branch)}"
                          for n in names)
     return (". If this repo's workflows do not run on a branch push, run its declared PR checks "
-            f"on this branch and wait for them to finish green: {commands}")
+            f"on this branch and wait for them to finish green: {commands}. If they are already "
+            "running on this head, only wait")
 
 
 MERGE_READY = Path(__file__).resolve().parent / "pr_merge_ready.py"
@@ -3340,6 +3368,23 @@ def full_suite_problems(root: Path, head: str, runs: list) -> list[str]:
     return problems
 
 
+def hand_start_hint(root: Path, head: str, runs: list, read) -> str:
+    """dispatch_hint when a run GitHub never made is what a refusal of `head` is about, else "".
+
+    The one rule for WHEN the hint is shown; dispatch_hint owns what it says, and `read` is
+    the caller's own reader of this repository (see started_workflows). Every refusal
+    that judged the check runs of a head asks here, because which of them fires first depends
+    on the repository: where `main` requires the receipt status, the publish step refuses
+    before head_github_problems is reached, and RestoreAssist's declaration was never shown
+    (UNI-3640, 29/11/2026). A suite that ran, or is running, is not absent: no hint, because
+    a second start cancels or doubles the first. Only GitHub Actions runs count, because a
+    hand start makes one: another app's check of the same name does not."""
+    names = {r.get("name") for r in runs if (r.get("app") or {}).get("slug") == "github-actions"}
+    if names and names.issuperset(_affected_module().declared_full_suite_checks(root, head)):
+        return ""
+    return dispatch_hint(root, started_workflows(read, head))
+
+
 def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     """Before a PR is opened: GitHub itself must already have run this exact commit green.
 
@@ -3349,6 +3394,9 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     can run the checks at all, so a PR may only open once GitHub has proven the head. The
     workflows run on `push` to any branch for exactly this reason.
     """
+    def read(path: str) -> object:
+        return api(f"repos/{{owner}}/{{repo}}/{path}", cwd)
+
     runs: list = []
     complete = False
     for page in range(1, 21):  # every page: a failure on page 2 must not vanish (round 24)
@@ -3366,13 +3414,15 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
                 "or over 20 pages); refusing rather than judging a partial list"]
     if not runs:
         return [f"GitHub has run no checks on {head[:12]} yet; push the branch and wait for them"
-                + dispatch_hint(Path(cwd))]
+                + hand_start_hint(Path(cwd), head, runs, read)]
     try:
         workflows = api(f"repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100", cwd)
     except Exception:  # noqa: BLE001 - unread workflows supersede nothing; every run is judged
         workflows = None
     runs = without_superseded_runs(runs, workflows)
-    problems = []
+    # The diagnosis: at most two entries whatever the repository declares, and always first,
+    # because the callers print only the first eight problems.
+    diagnosis, problems = [], []
     # Only a GitHub Actions run proves GitHub ran this repo's workflows. A green from another
     # app (Cursor Bugbot, CodeRabbit) is not that proof (review round 23 on a7c30db), and
     # neither is a head where every Actions job was skipped (round 24): one must have succeeded.
@@ -3380,8 +3430,8 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
     if not actions:
         # Same advice as an empty head: on Pi-Dev-Ops, Vercel and Railway post a result on
         # every push, so a head is rarely empty and this is the refusal agents actually see.
-        problems.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
-                        "proof that this repo's workflows ran" + dispatch_hint(Path(cwd)))
+        diagnosis.append(f"no GitHub Actions run on {head[:12]}; another app's result is not "
+                         "proof that this repo's workflows ran")
     for run in runs:
         name = run.get("name") or "?"
         if run.get("status") != "completed":
@@ -3401,7 +3451,13 @@ def head_github_problems(head: str, cwd: str, api=_gh_api) -> list[str]:
             (r.get("conclusion") or "").upper() == "SUCCESS" for r in actions):
         problems.append(f"no GitHub Actions check succeeded on {head[:12]}; skipped or neutral "
                         "alone is not proof the checks ran")
-    return problems + full_suite_problems(Path(cwd), head, runs)
+    suites = full_suite_problems(Path(cwd), head, runs)
+    if suites:
+        diagnosis.append("; ".join(suites))
+    problems = diagnosis + problems
+    if problems:
+        problems[0] += hand_start_hint(Path(cwd), head, runs, read)
+    return problems
 
 
 def issue_preflight(args: argparse.Namespace) -> dict:
@@ -4682,13 +4738,16 @@ def pr_conflicts_with_main(root: Path, repo: str, head: str) -> bool:
 
 def checked_prerequisites(root: Path, repo: str, head: str, policy: list, runs: list,
                           statuses: list) -> None:
-    """publication_prerequisites, naming a conflicting PR as the cause of an absent check."""
+    """publication_prerequisites, naming a conflicting PR as the cause of an absent check, and
+    the workflow to start by hand when GitHub made no run. A conflicting PR gets no such hint:
+    starting one by hand would not make it mergeable."""
     try:
         publication_prerequisites(policy, runs, statuses)
-    except MissingRequiredCheck:
-        if pr_conflicts_with_main(root, repo, head):
+    except ValueError as exc:
+        if isinstance(exc, MissingRequiredCheck) and pr_conflicts_with_main(root, repo, head):
             raise ValueError(CONFLICTING_PR) from None
-        raise
+        hint = hand_start_hint(root, head, runs, publication_reader(root, repo))
+        raise type(exc)(f"{exc}{hint}") from exc
 
 
 def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
@@ -4713,10 +4772,16 @@ def publication_prerequisites(policy: list, runs: list, statuses: list) -> None:
         sys.stderr.write("Publication advisory checks (not required by policy): " + ", ".join(advisory) + "\n")
 
 
-def publication_full_suite(root: Path, head: str, runs: list) -> None:
+def publication_reader(root: Path, repo: str):
+    """Read this repository by name: gh's default one could be a fork's parent."""
+    return lambda path: _publication_api(f"repos/{repo}/{path}", root)
+
+
+def publication_full_suite(root: Path, repo: str, head: str, runs: list) -> None:
     problems = full_suite_problems(root, head, runs)
     if problems:
-        raise ValueError("; ".join(problems))
+        raise ValueError("; ".join(problems)
+                         + hand_start_hint(root, head, runs, publication_reader(root, repo)))
 
 
 def published_status(statuses: list, receipt: dict, actor: int) -> bool:
@@ -4751,13 +4816,13 @@ def publish(args) -> int:
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
-        publication_full_suite(root, head, runs)
+        publication_full_suite(root, repo, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or required-check policy changed; retry")
         # Re-observe checks as well: a rerun or newer failure must supersede old success.
         runs, statuses = publication_checks(root, repo, head)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
-        publication_full_suite(root, head, runs)
+        publication_full_suite(root, repo, head, runs)
         revalidated: dict = {}
         if verify_receipt(root, rerun_tests=False, validated=revalidated) != 0 or revalidated.get("receipt") != receipt:
             raise ValueError("authenticated receipt changed before publication")
@@ -4770,7 +4835,7 @@ def publish(args) -> int:
         # The POST's exit alone is never success, including a lost acknowledgement.
         runs, statuses = publication_checks(root, repo, head)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
-        publication_full_suite(root, head, runs)
+        publication_full_suite(root, repo, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
             raise ValueError("publication identity or policy drifted during attestation")
         if not published_status(statuses, receipt, actor["id"]):
@@ -4860,7 +4925,7 @@ def attest(args) -> int:
         # status is never posted while the declared full-suite check on the head is pending,
         # failed, skipped, cancelled or absent.
         if _affected_module().declared_full_suite_checks(root, receipted):
-            publication_full_suite(root, receipted, publication_checks(root, repo, receipted)[0])
+            publication_full_suite(root, repo, receipted, publication_checks(root, repo, receipted)[0])
     except Exception as exc:
         sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
         return 2

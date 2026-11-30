@@ -26,9 +26,11 @@ REAL_VERIFY = gate.verify_receipt
 REAL_REPO_STATE = gate.repo_state
 REAL_RUN_GIT = gate.run_git
 REAL_CLEAN = gate.clean
+REAL_HEAD_PROBLEMS = gate.head_github_problems
+REAL_ATTEST = gate.attest
 
 
-class PublishTests(unittest.TestCase):
+class PublishFixture(unittest.TestCase):
     def setUp(self):
         # Match AttestTests: inherited Git-hook targeting variables belong to the
         # harness, while explicit redirect tests below must still exercise refusal.
@@ -123,6 +125,8 @@ class PublishTests(unittest.TestCase):
         self.output = out.getvalue() + err.getvalue()
         return rc
 
+
+class PublishTests(PublishFixture):
     def test_publish_then_resume_without_reposting_or_source_push(self):
         self.assertEqual(self.publish(), 0, self.output)
         self.assertEqual(self.posts, 1)
@@ -595,6 +599,320 @@ class PublishTests(unittest.TestCase):
             with mock.patch.object(gate.sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(io.StringIO()), \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(gate.hook(), want, action)
+        self.assertEqual(self.posts, 1)
+
+
+class DispatchHintOnRefusalTests(PublishFixture):
+    """UNI-3640, 29/11/2026, RestoreAssist 646c4f82: where `main` requires the receipt status,
+    the publish step refuses before head_github_problems does, and its text never named the
+    workflow the repository declares in `.github/pr-release-gate-dispatch` (RA-8630). These use
+    a real repository with real declarations and the real head_github_problems, so whichever
+    step refuses first is the one measured."""
+
+    COMMAND = "gh workflow run pr-checks.yml --ref feature/test"
+    SUITE = "Unit Tests"
+
+    def setUp(self):
+        super().setUp()
+        self.workflows, self.hidden = [], 0  # None: GitHub could not be read
+        # Passed in, not patched: the api default was bound when the gate was imported.
+        self.patch("head_github_problems",
+                   lambda head, cwd, api=self.gh_api: REAL_HEAD_PROBLEMS(head, cwd, api))
+        for name, text in {"workflows/pr-checks.yml": "on: workflow_dispatch\n",
+                           "workflows/deploy.yml": "on: workflow_dispatch\n",
+                           "pr-release-gate-dispatch": "pr-checks.yml  # safe\n",
+                           "pr-release-gate-full-suite": self.SUITE + "\n"}.items():
+            path = self.root / ".github" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.real_git("init", "-q", "-b", self.branch)
+        self.commit_all()
+
+    def commit_all(self):
+        self.real_git("add", "-A")
+        self.real_git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                      "commit", "-qm", "declare")
+        self.head = self.remote = self.real_git("rev-parse", "HEAD")
+        self.receipt["head_sha"] = self.runs[0]["head_sha"] = self.head
+
+    def real_git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, text=True,
+                              capture_output=True).stdout.strip()
+
+    def gh_api(self, path, cwd):
+        if "/check-runs?" in path:
+            return {"total_count": len(self.runs), "check_runs": self.runs}
+        if "/actions/runs?" in path:
+            return self.workflow_list(path, "{owner}/{repo}")
+        return {"steps": [1], "runner_name": "r"}
+
+    def api(self, path, root):
+        if "/actions/runs?" in path:
+            return self.workflow_list(path, "Owner/Repo")
+        return super().api(path, root)
+
+    def workflow_list(self, path, repo):
+        self.assertEqual(path, f"repos/{repo}/actions/runs?head_sha={self.head}&per_page=100")
+        if self.workflows is None:
+            raise ValueError("could not read GitHub")
+        return {"total_count": len(self.workflows) + self.hidden, "workflow_runs": self.workflows}
+
+    def add_run(self, name, conclusion="success", app=7, slug="github-actions"):
+        self.runs.append(dict(id=len(self.runs) + 50, name=name, head_sha=self.head,
+                              status="completed" if conclusion else "in_progress",
+                              conclusion=conclusion, app={"id": app, "slug": slug}))
+
+    @contextlib.contextmanager
+    def gh_commands(self, stdout=""):
+        """Every `gh` command the gate runs, faked; every other command runs for real."""
+        ran, real = [], subprocess.run
+
+        def run(command, *args, **kwargs):
+            if command[0] != "gh":
+                return real(command, *args, **kwargs)
+            ran.append(command)
+            return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+        with mock.patch.object(gate.subprocess, "run", run):
+            yield ran
+
+    def by_pr_create(self):
+        """(exit code, everything printed, gh commands run) from the `pr-create` command."""
+        args = argparse.Namespace(repo_path=str(self.root), base="main", title="Fix",
+                                  body_file="body.md")
+        out = io.StringIO()
+        with self.gh_commands("created\n") as ran, contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            rc = gate.pr_create(args)
+        return rc, out.getvalue(), ran
+
+    def by_hook(self):
+        """The same three from the PreToolUse hook on a typed `gh pr create`."""
+        payload = json.dumps({"tool_input": {"command": "gh pr create --draft", "cwd": str(self.root)}})
+        out = io.StringIO()
+        with self.gh_commands() as ran, mock.patch.object(gate.sys, "stdin", io.StringIO(payload)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = gate.hook()
+        return rc, out.getvalue(), ran
+
+    def refused(self, path):
+        rc, text, ran = path()
+        self.assertEqual(rc, 2, text)
+        self.assertEqual(ran, [], "a refused create ran gh")
+        self.assertNotIn("deploy.yml", text)  # undeclared: never named
+        return text
+
+    def assert_named_once(self, text):
+        self.assertEqual(text.count(self.COMMAND), 1, text)
+
+    def full_suite_absent(self, path):
+        text = self.refused(path)
+        self.assertIn(f"full-suite check '{self.SUITE}': absent", text)
+        self.assert_named_once(text)
+        self.assertEqual(self.posts, 0)
+
+    def test_pr_create_names_the_declared_workflow_when_the_full_suite_is_absent(self):
+        self.full_suite_absent(self.by_pr_create)
+
+    def test_hook_names_the_declared_workflow_when_the_full_suite_is_absent(self):
+        self.full_suite_absent(self.by_hook)
+
+    def test_a_head_with_no_actions_run_names_it_whatever_refuses_first(self):
+        def external(state):
+            return dict(id=9, context="external", state=state, creator={"id": 99})
+        receipt = self.requirements[1]
+        outside = {"context": "external", "app_id": None}
+        # label: (required contexts, statuses, what the refusal says)
+        cases = {
+            "required check absent": (self.requirements, [], "required check tests: absent"),
+            "required status pending": ([outside, receipt], [external("pending")],
+                                        "required status external: pending"),
+            "required status failed": ([outside, receipt], [external("failure")],
+                                       "required status external: failure"),
+            "full suite absent": ([receipt], [], "full-suite check 'Unit Tests': absent"),
+        }
+        for label, (requirements, statuses, says) in cases.items():
+            for path in (self.by_pr_create, self.by_hook):
+                with self.subTest(label, path=path.__name__):
+                    self.runs = []
+                    self.add_run("Vercel", app=8, slug="vercel")
+                    self.requirements, self.statuses = list(requirements), list(statuses)
+                    text = self.refused(path)
+                    self.assertIn(says, text)
+                    self.assert_named_once(text)
+        self.assertEqual(self.posts, 0)
+
+    def test_no_actions_run_is_reason_enough_where_no_suite_is_declared(self):
+        (self.root / ".github/pr-release-gate-full-suite").unlink()
+        self.commit_all()
+        pending = dict(id=9, context="external", state="pending", creator={"id": 99})
+        receipt = self.requirements[1]
+        self.requirements = [{"context": "external", "app_id": None}, receipt]
+        for slug, named in (("vercel", True), ("github-actions", False)):
+            for path in (self.by_pr_create, self.by_hook):
+                with self.subTest(slug, path=path.__name__):
+                    self.runs, self.statuses = [], [pending]
+                    self.add_run("Vercel" if named else "lint", slug=slug)
+                    text = self.refused(path)
+                    self.assertIn("required status external: pending", text)
+                    self.assertEqual(text.count(self.COMMAND), int(named), text)
+        # Nothing for publish to refuse: the head check that follows it must name it instead.
+        for path in (self.by_pr_create, self.by_hook):
+            with self.subTest("publish passes", path=path.__name__):
+                self.runs, self.statuses, self.requirements = [], [], [receipt]
+                self.add_run("Vercel", slug="vercel")
+                text = self.refused(path)
+                self.assertIn("no GitHub Actions run", text)
+                self.assert_named_once(text)
+
+    def test_without_a_required_receipt_the_head_check_names_it_once_and_visibly(self):
+        # No publish step here, so head_github_problems refuses. Its callers print only the
+        # first eight problems: neither the absent suite nor the hint may sit behind them.
+        self.requirements = self.requirements[:1]
+        for failed in (0, 12):
+            for path in (self.by_pr_create, self.by_hook):
+                with self.subTest(failed=failed, path=path.__name__):
+                    self.runs = self.runs[:1]
+                    for n in range(failed):
+                        self.add_run(f"shard {n}", "failure")
+                    self.full_suite_absent(path)
+
+    def test_another_apps_check_of_the_same_name_does_not_hide_it(self):
+        # A hand start makes an Actions run, so only an Actions run of the suite counts as one.
+        for required in (self.requirements, self.requirements[:1]):
+            for path in (self.by_pr_create, self.by_hook):
+                with self.subTest(required=len(required), path=path.__name__):
+                    self.runs = self.runs[:1]
+                    self.add_run(self.SUITE, "failure", app=8, slug="vercel")
+                    self.requirements = list(required)
+                    text = self.refused(path)
+                    self.assertIn(f"full-suite check '{self.SUITE}': failure", text)
+                    self.assert_named_once(text)
+
+    def test_many_declared_suites_do_not_push_the_no_actions_reason_out_of_sight(self):
+        names = [f"Suite {n}" for n in range(12)]
+        (self.root / ".github/pr-release-gate-full-suite").write_text("\n".join(names) + "\n")
+        self.commit_all()
+        self.requirements = self.requirements[:1]
+        for path in (self.by_pr_create, self.by_hook):
+            with self.subTest(path.__name__):
+                self.runs = []
+                self.add_run("Vercel", slug="vercel", app=8)
+                for n in range(12):
+                    self.add_run(f"other {n}", "failure", slug="vercel", app=8)
+                text = self.refused(path)
+                for says in ("no GitHub Actions run", *(f"'{n}': absent" for n in names)):
+                    self.assertIn(says, text)
+                self.assert_named_once(text)
+
+    def two_declared(self):
+        """Two declared workflows and suites: Unit Tests has an Actions run, Second Suite none."""
+        (self.root / ".github/pr-release-gate-dispatch").write_text("pr-checks.yml\nsecond.yml\n")
+        (self.root / ".github/workflows/second.yml").write_text("on: workflow_dispatch\n")
+        (self.root / ".github/pr-release-gate-full-suite").write_text("Unit Tests\nSecond Suite\n")
+        self.commit_all()
+        self.add_run(self.SUITE, None)
+
+    def ran(self, name, status="in_progress", **changed):
+        return {"path": f".github/workflows/{name}", "status": status, "head_sha": self.head,
+                **changed}
+
+    def refusals(self):
+        """The refusal on both paths, and from head_github_problems asked alone."""
+        yield "pr-create", self.refused(self.by_pr_create)
+        yield "hook", self.refused(self.by_hook)
+        yield "head", " ".join(REAL_HEAD_PROBLEMS(self.head, str(self.root), self.gh_api)[:8])
+
+    SECOND = "gh workflow run second.yml --ref feature/test"
+
+    def test_only_a_workflow_with_no_run_on_the_head_is_named(self):
+        self.two_declared()
+        for status in ("queued", "in_progress", "completed"):
+            self.workflows = [self.ran("pr-checks.yml", status)]
+            for path, text in self.refusals():
+                with self.subTest(status, path=path):
+                    self.assertIn("full-suite check 'Second Suite': absent", text)
+                    self.assertEqual(text.count(self.SECOND), 1, text)
+                    self.assertNotIn(self.COMMAND, text)
+
+    def test_no_command_is_given_when_every_declared_workflow_has_a_run(self):
+        self.two_declared()
+        self.workflows = [self.ran("pr-checks.yml"), self.ran("second.yml", "completed")]
+        for path, text in self.refusals():
+            with self.subTest(path):
+                self.assertIn("full-suite check 'Second Suite': absent", text)
+                self.assertIn("already has a run on this head", text)
+                self.assertNotIn("gh workflow run", text)
+
+    def test_a_list_that_cannot_be_read_in_full_names_no_workflow(self):
+        self.two_declared()
+        mine = self.ran("pr-checks.yml")
+        for label, workflows, hidden in (
+                ("refused", None, 0), ("partial", [mine], 3), ("over-full", [mine], -1),
+                ("no path", [{"status": "queued", "head_sha": self.head}], 0),
+                ("not a run", [None], 0), ("not a list", {}, 0),
+                ("another head", [self.ran("second.yml", head_sha="b" * 40)], 0)):
+            self.workflows, self.hidden = workflows, hidden
+            for path, text in self.refusals():
+                with self.subTest(label, path=path):
+                    self.assertIn("full-suite check 'Second Suite': absent", text)
+                    self.assertIn("could not be read", text)
+                    self.assertNotIn("gh workflow run", text)
+
+    def test_a_run_of_an_undeclared_workflow_hides_nothing(self):
+        self.two_declared()
+        self.workflows = [self.ran("deploy.yml"), self.ran("nested/pr-checks.yml")]
+        for path, text in self.refusals():
+            with self.subTest(path):
+                for command in (self.COMMAND, self.SECOND):
+                    self.assertEqual(text.count(command), 1, text)
+
+    def test_a_suite_that_is_running_or_ran_red_is_never_told_to_start_again(self):
+        # A second hand start cancels or doubles the first (RA-8630).
+        for conclusion in (None, "failure", "cancelled"):
+            for required in (self.requirements, self.requirements[:1]):
+                for path in (self.by_pr_create, self.by_hook):
+                    with self.subTest(conclusion=conclusion, required=len(required),
+                                      path=path.__name__):
+                        self.runs = self.runs[:1]
+                        self.add_run(self.SUITE, conclusion)
+                        self.requirements = list(required)
+                        text = self.refused(path)
+                        self.assertIn(self.SUITE, text)
+                        self.assertNotIn("gh workflow run", text)
+
+    def test_a_refusal_the_runs_did_not_cause_is_unchanged(self):
+        self.add_run(self.SUITE)
+        self.statuses = [dict(id=9, context="tests", state="failure", creator={"id": 99})]
+        for path in (self.by_pr_create, self.by_hook):
+            with self.subTest(path.__name__):
+                text = self.refused(path)
+                self.assertIn("required status tests: failure\n", text)
+                self.assertNotIn("gh workflow run", text)
+
+    def test_a_conflicting_pr_is_still_told_only_to_rebuild(self):
+        # A hand start cannot make a conflicting PR mergeable, so it is not offered one.
+        self.runs = []
+        self.patch("pr_conflicts_with_main", lambda *a: True)
+        for path in (self.by_pr_create, self.by_hook):
+            with self.subTest(path.__name__):
+                text = self.refused(path)
+                self.assertIn(gate.CONFLICTING_PR, text)
+                self.assertNotIn("gh workflow run", text)
+
+    def test_attest_run_by_itself_names_it_too(self):
+        self.patch("attest", REAL_ATTEST)
+        err = io.StringIO()
+        with self.gh_commands(self.head + "\n") as ran, contextlib.redirect_stderr(err):
+            self.assertEqual(gate.attest(argparse.Namespace(repo_path=str(self.root))), 2)
+        self.assertIn(f"full-suite check '{self.SUITE}': absent", err.getvalue())
+        self.assert_named_once(err.getvalue())
+        self.assertFalse([c for c in ran if "POST" in c], "a refused attest posted")
+
+    def test_a_green_head_still_opens_the_pr(self):
+        self.add_run(self.SUITE)
+        rc, text, ran = self.by_pr_create()
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(ran[0][:3], ["gh", "pr", "create"])
         self.assertEqual(self.posts, 1)
 
 

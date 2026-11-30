@@ -191,6 +191,7 @@
     "nexus-deep": "library",
     "nexus-enrich": "library",
     "nexus-extract": "library",
+    "nexus-goal-loop": "library",
     "nexus-recall": "library",
     "nexus-research": "library",
     "nexus-scientific": "library",

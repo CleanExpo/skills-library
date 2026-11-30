@@ -305,16 +305,22 @@ UNREADABLE_CMD = "<unreadable post-bash hook input>"
 # `gh pr checks --help`, additional exit codes: "8: Checks pending". gh exits 1 when a check failed, so
 # 8 is a reading that is not finished: not a failure, not a pass (UNI-3663). It means that only when gh
 # is all that ran, so the WHOLE command must be that one reading, after at most a `cd`, variables or
-# wsl. Anything else that exits 8 (a pipe, a second command, a substitution) is a failure as before.
-PENDING_EXIT = 8
+# a wsl that only chooses where it runs. Anything else that exits 8 (a pipe, a second command, a substitution) is a failure as before.
+PENDING_EXIT = "8"      # compared as text: an exit code that cannot be read as a number is a failure
 EXIT_LINE = re.compile(r"\AExit code (\d+)(?:\s|\Z)")  # how the harness starts a failed command's `error`
 _SP = r"(?:[ \t]|\\\r?\n)+"                          # a newline ends a command unless a backslash is before it
 _ARG = r"(?:\"[^\"`$\\]*\"|'[^']*'|[^\s;&|()<>\"'`\\])+"
+_WORD = r"[^\s;&|()<>\"'`\\$]+"        # after `wsl --` a second shell reads the text, so quotes protect nothing
+
+
+def _gh(arg):
+    return (r"gh(?:\.exe)?" + _SP + "pr" + _SP + "(?:(?:-R|--repo)(?:" + _SP + "|=)" + arg + _SP + ")?checks"
+            "(?:" + _SP + "(?:" + arg + r"|\d?>>?[ \t]*" + arg + r"|\d?>&\d))*")
+
+
 PENDING_CMD = re.compile(
     r"\A\s*(?:cd" + _SP + _ARG + r"[ \t]*(?:&&|;)\s*)?(?:[A-Za-z_]\w*=" + _ARG + _SP + r")*"
-    r"(?:wsl(?:\.exe)?" + _SP + "(?:" + _ARG + _SP + ")*?--" + _SP + ")?"
-    r"gh(?:\.exe)?" + _SP + "pr" + _SP + "(?:(?:-R|--repo)(?:" + _SP + "|=)" + _ARG + _SP + ")?checks"
-    "(?:" + _SP + "(?:" + _ARG + r"|\d?>>?[ \t]*" + _ARG + r"|\d?>&\d))*"
+    r"(?:wsl(?:\.exe)?" + _SP + "(?:(?:-d|--distribution|-u|--user|--cd)" + _SP + _ARG + _SP + ")*--" + _SP + _gh(_WORD) + "|" + _gh(_ARG) + ")"
     r"\s*\Z")  # nothing after it
 
 
@@ -339,7 +345,7 @@ def outcome(data, cmd):
         err = data.get("error")
         text = err if isinstance(err, str) else (resp if isinstance(resp, str) else "")
         line = EXIT_LINE.search(text)
-        if still_pending(cmd, int(line.group(1)) if line else None, data.get("is_interrupt") is True):
+        if still_pending(cmd, line.group(1) if line else None, data.get("is_interrupt") is True):
             return None, text, "unknown"
         return True, text, classify(text)
     if not isinstance(resp, dict):
@@ -350,9 +356,9 @@ def outcome(data, cmd):
         if resp.get(key) is not None:
             try:
                 code = int(resp[key])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return True, "unreadable %s %r (fail closed)" % (key, resp[key]), "unknown"
-            if still_pending(cmd, code, resp.get("interrupted") is True):
+            if still_pending(cmd, str(resp[key]), resp.get("interrupted") is True):
                 return None, text, "unknown"
             if code != 0:
                 return True, text, classify(text)

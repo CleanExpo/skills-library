@@ -71,7 +71,7 @@ class PendingIsNotAFailure(Case):
     ONLY_CHECKS = [CHECKS, OTHER, "gh pr checks", "gh pr checks 13 -R CleanExpo/Restoration-World", "gh.exe pr checks 5",
                    "gh pr checks 2740 --repo CleanExpo/RestoreAssist 2>&1", "gh pr checks 5 > out.txt 2>&1",
                    "wsl.exe -d Ubuntu --cd /home/someone/rel -- gh pr checks 8 --repo CleanExpo/Restoration-World",
-                   "wsl.exe --cd /home/someone/rel -- gh pr checks 1411", "cd /d/Unite-Group && gh pr checks 1340",
+                   "wsl.exe --cd /home/someone/rel -- gh pr checks 1411", "wsl -u someone --distribution Ubuntu -- gh pr checks 5", "cd /d/Unite-Group && gh pr checks 1340",
                    'cd "/c/Users/A Name/.claude"; gh pr checks 244', "GH_PAGER=cat gh pr checks 5",
                    "gh pr -R CleanExpo/CARSI checks 1065", "gh pr checks 5 --required --watch --interval 30",
                    "gh pr checks 'my branch; draft'", "gh pr checks 5 \\\n  --repo CleanExpo/CARSI"]
@@ -83,7 +83,15 @@ class PendingIsNotAFailure(Case):
                        "make x NOTE='gh pr checks 5'", "make x NOTE=gh pr checks 5", "gh pr checks 5 & git push",
                        "gh pr checks-all 5", "gh pr checks 5 > >(make x)", "gh pr checks 5 `make x`",
                        'gh pr checks 5 "`make x`"', 'gh pr checks 5 "$(make x)"', "cd `make x` && gh pr checks 5",
-                       "gh pr checks 5 $(make x)", "bash -c 'npm test; gh pr checks 5'", "gh pr checks 5 'open quote"]
+                       "gh pr checks 5 $(make x)", "bash -c 'npm test; gh pr checks 5'", "gh pr checks 5 'open quote",
+                       # Review of 5dbd1b34: an option of wsl that runs another program before the "--".
+                       "wsl.exe --exec bash -c 'exit 8' -- gh pr checks 5", "wsl.exe -e git -- gh pr checks 5",
+                       "wsl.exe git push -- gh pr checks 5", "wsl.exe -d Ubuntu git push -- gh pr checks 5",
+                       "wsl.exe --shell-type login -- gh pr checks 5", "wsl.exe -- git push -- gh pr checks 5",
+                       "wsl.exe --cd /x -e git -- gh pr checks 5", "wsl.exe -- wsl.exe -e git -- gh pr checks 5",
+                       # wsl gives what follows "--" to a second shell, which reads what the quotes hid from the first.
+                       "wsl.exe -- gh pr checks 5 ';' git push", "wsl.exe -- gh pr checks '$(git push)'",
+                       'wsl.exe -- gh pr checks "5; git push"', "wsl.exe -- gh pr checks 5 $X", "wsl.exe -- gh pr checks '`git push`'"]
 
     def test_checks_pending_adds_no_failure(self):
         for cmd in self.ONLY_CHECKS:
@@ -107,10 +115,18 @@ class PendingIsNotAFailure(Case):
 
     def test_any_other_exit_code_is_a_failure(self):
         for error in ("Exit code 1\n", "Exit code 80\nx", "Exit code 18\nx", "Exit code 4\ngh auth login", "", "x\nExit code 8\n",
-                      "Command timed out\nExit code 8", "Exit code 1\nExit code 8\n" + PENDING):
+                      "Command timed out\nExit code 8", "Exit code 1\nExit code 8\n" + PENDING, "Exit code 08\nx", "Exit code 8.5\nx",
+                      "Exit code " + "8" * 5000 + "\nx"):  # review of 5dbd1b34: int() refused 5000 digits, so nothing was recorded
             with self.subTest(error=error):
                 self.write({})
                 self.fails(CHECKS, error)
+                self.assertEqual(self.open_fails(), [(CHECKS, 1)])
+
+    def test_an_unreadable_exit_code_in_the_response_is_a_failure(self):
+        for code in (8.9, float("inf"), float("nan"), "8" * 5000, "x", True, [8]):
+            with self.subTest(code=str(code)[:20]):
+                self.write({})
+                self.returns(CHECKS, exit_code=code)
                 self.assertEqual(self.open_fails(), [(CHECKS, 1)])
 
     def test_an_interrupted_reading_is_a_failure(self):
@@ -275,6 +291,12 @@ class MutantsAreCaught(unittest.TestCase):
         ("any command that contains the checks", "PendingIsNotAFailure", r'r"\A\s*(?:cd"', 'r"(?s).*?(?:cd"'),
         ("an interrupted reading is pending", "PendingIsNotAFailure", " and not interrupted", ""),
         ("an exit code anywhere in the text", "PendingIsNotAFailure", r'r"\AExit code', 'r"Exit code'),
+        ("any option of wsl", "PendingIsNotAFailure", '(?:-d|--distribution|-u|--user|--cd)', '-{1,2}[a-z]+'),
+        ("quoted text after the -- of wsl", "PendingIsNotAFailure", "_gh(_WORD)", "_gh(_ARG)"),
+        ("anything before the -- of wsl", "PendingIsNotAFailure", '"(?:(?:-d|--distribution|-u|--user|--cd)" + _SP + _ARG',
+         '"(?:" + _ARG'),
+        ("an infinite exit code is lost", "PendingIsNotAFailure", "(TypeError, ValueError, OverflowError)", "(TypeError, ValueError)"),
+        ("an exit code is read as a number", "PendingIsNotAFailure", "str(resp[key])", "str(code)"),
         ("substitution in a quoted argument", "PendingIsNotAFailure", r'\"[^\"`$\\]*\"', r'\"[^\"]*\"'),
         ("numbers share a key again", "OneKeyPerCommand", '    c = HEX.sub("<sha>", c)',
          '    c = re.sub(r"\\b\\d{4,}\\b", "<n>", HEX.sub("<sha>", c))'),

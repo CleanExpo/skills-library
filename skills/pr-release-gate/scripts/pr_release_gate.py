@@ -3697,7 +3697,8 @@ def _affected_module():
 
 def affected_tests_command(args: argparse.Namespace, root: Path, base: str, head: str) -> str:
     """R1 (founder, 24/11/2026): the one --test command that runs only the tests this change
-    can affect, or the full suite under the per-repo heavy lock when that cannot be computed.
+    can affect. What cannot be traced is left to the declared GitHub full-suite check, or, in
+    a repo GitHub does not prove, runs as the full suite under the per-repo heavy lock (UNI-3681).
     affected_tests.py decides; the command is recorded in the receipt like any --test, so the
     pre-push re-run makes the same decision on the same two commits."""
     module = _affected_module()
@@ -3811,7 +3812,9 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
     run_tests(root, tests)
     plan = found.get("affected_plan")
     declared = _affected_module().declared_full_suite_checks(root, head)
-    gaps = declared if plan and plan["mode"] == "affected" else []
+    # Any plan but a local full run ("affected", or "github" for nothing here, UNI-3681) leaves
+    # the declared full-suite job to GitHub, so the mirror must not run it whole either.
+    gaps = declared if plan and plan["mode"] != "full" else []
     mirror = run_branch_mirror(root, head, found["branch"], gaps)
     if not mirror.get("full_suite", True) and not declared and not (plan and plan["mode"] == "full"):
         raise ValueError(

@@ -316,12 +316,22 @@ class Lag(Machine):
 
 
 class Unknown(Machine):
-    def test_no_repository(self):
+    def drop_git(self):
         wiring.shutil.rmtree(self.claude / ".git", onerror=lambda f, p, _: (os.chmod(p, 0o700), f(p)))
+
+    def test_no_repository(self):
+        self.drop_git()
         state, findings, notes = self.lag()
         self.assertEqual((state, findings), ("UNKNOWN", ""))
-        self.assertIn("not a git checkout", notes)
-        self.assertIn("git rev-parse failed (exit ", notes)
+        self.assertIn("not a git checkout", notes)  # TMPDIR may itself sit inside a checkout
+
+    def test_a_git_that_says_no_is_reported_with_its_exit_code(self):
+        git("init", "-q", ".", cwd=self.home)  # a checkout around the folder must not change this
+        self.drop_git()
+        (self.claude / ".git").write_text("not a gitdir\n")
+        state, findings, notes = self.lag()
+        self.assertEqual((state, findings), ("UNKNOWN", ""))
+        self.assertIn("is not a git checkout: git rev-parse failed (exit ", notes)
 
     def test_a_slow_git_says_so_and_is_not_called_no_checkout(self):
         real, limits = subprocess.run, []

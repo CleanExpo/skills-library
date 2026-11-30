@@ -1647,16 +1647,17 @@ def _in_folder(token: str, folder: Path | None) -> list[Path]:
     """Files of the working folder that a word names without any path (UNI-3670)."""
     if folder is None:
         return []
-    names = [] if token.startswith("-") else [token, token.lstrip("@<")]
+    names = [token, token.lstrip("@<")]     # `cat -- -name` reads a file called `-name`
     if "=" in token:
         names.append(token.split("=", 1)[1].lstrip("@<"))
     names += QUOTED_WORD.findall(token)
     # a name with a path is already resolved by _expand
     found = [folder / name for name in names if name and "/" not in name]
-    # `plain*` names the folder's files too. _expand globs where this hook runs, so only
-    # another folder is globbed here. A quoted pattern inside a word is never expanded.
-    if "/" not in token and any(ch in token for ch in "*?[") and token[:1] not in "-." \
-            and str(folder) != _own_folder():
+    # `plain*` names the folder's files too. _expand globs where this hook runs, and skips a
+    # word that starts with a dash, so those two cases are globbed here. A quoted pattern
+    # inside a word is never expanded.
+    if "/" not in token and any(ch in token for ch in "*?[") and token[:1] != "." \
+            and (str(folder) != _own_folder() or token.startswith("-")):
         try:
             matches = _glob.glob(_glob.escape(str(folder)) + "/" + token)
         except (re.error, ValueError, OSError):   # not a file pattern
@@ -2106,13 +2107,35 @@ _DELIMITER = re.compile(r"-?[ \t]*((?:'[^'\n]*'|\"[^\"\n]*\"|\\.|[^\s;&|<>()'\"\
 _BEFORE_KEYWORD = re.compile(r"(?:^|[;&|({\n]|\b(?:then|do|else))[ \t]*$")
 _ESAC = re.compile(r"esac(?![^\s;&|<>)`])")
 MAX_NESTING = 12
+_ANSI_C = re.compile(r"\\(?:([0-7]{1,3})|x([0-9a-fA-F]{1,2})|u([0-9a-fA-F]{1,4})|"
+                     r"U([0-9a-fA-F]{1,8})|c(.)|(.))", re.DOTALL)
+_ANSI_C_LETTERS = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+                   "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def _ansi_c_character(found: re.Match) -> str:
+    octal, hexed, short, wide, control, letter = found.groups()
+    if letter is not None:
+        return _ANSI_C_LETTERS.get(letter, found.group())
+    if control is not None:
+        return chr(ord(control) & 0x1f)
+    code = int(octal, 8) if octal else int(hexed or short or wide, 16)
+    if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:     # no such character: left as typed
+        return found.group()
+    return chr(code)
+
+
+def _ansi_c(body: str) -> str:
+    """What bash makes of the inside of $'...'. A zero character ends it."""
+    return _ANSI_C.sub(_ansi_c_character, body).split("\0", 1)[0]
 
 
 class _Uncover:
     """One pass over a text: what its substitutions run, and the text without them.
 
-    `outer` is the text with each substitution replaced by _SUB, comments dropped and
-    heredoc bodies taken out. `inner` holds the texts that run as commands: substitution
+    `outer` is the text with each substitution replaced by _SUB, each $'...' and $"..."
+    word written as bash reads it, comments dropped and heredoc bodies taken out. `inner`
+    holds the texts that run as commands: substitution
     bodies and heredoc bodies fed to a shell. In `data` mode the text is a heredoc body:
     quote marks are ordinary characters and only substitutions matter.
     """
@@ -2183,6 +2206,8 @@ class _Uncover:
         ch = self.text[i]
         if ch == "'":
             return self.single_quoted(i)
+        if ch == "$":
+            return self.dollar(i)
         if ch == '"':
             self.open.append('"')
         elif ch in "<>" and self.text.startswith("(", i + 1):
@@ -2220,12 +2245,25 @@ class _Uncover:
             self.open.pop()
         return True
 
-    def single_quoted(self, i: int) -> int:
-        escapes = i > 0 and self.text[i - 1] == "$"     # $'...' reads backslashes
+    def single_quoted(self, i: int, escapes: bool = False) -> int:
         end = i + 1
         while end < len(self.text) and self.text[end] != "'":
             end += 2 if escapes and self.text[end] == "\\" else 1
         return end + 1 if end < len(self.text) else i + 1
+
+    def dollar(self, i: int) -> int:
+        """`$'...'` and `$"..."` become the word bash makes of them."""
+        if self.text.startswith("$$", i):       # the process number; what follows is plain
+            return i + 2
+        if self.text.startswith('$"', i):
+            self.drop(i, i + 1)
+            return i + 1
+        if not self.text.startswith("$'", i):
+            return i + 1
+        end = self.single_quoted(i + 1, escapes=True)
+        if end > i + 2:                         # the quote closes
+            self.drop(i, end, shlex.quote(_ansi_c(self.text[i + 2:end - 1])))
+        return end
 
     def close(self, i: int) -> int:
         if self.open[-1:] == ["(("]:
@@ -2296,7 +2334,7 @@ class _Positions:
         self.pattern = False             # the next words are a `case` pattern
 
     def commands(self, segments: list[list[str]]):
-        """Yield (the command's words, the files redirected into it)."""
+        """Yield (the command's words, the files redirected into it, its here-strings)."""
         for segment in segments:
             part: list[str] = []
             for tok in segment:
@@ -2315,6 +2353,7 @@ class _Positions:
     def command(self, part: list[str]):
         fed = [tok for before, tok in zip(part, part[1:])
                if before in {"<", "<>"} and tok != "("]
+        here = [tok for before, tok in zip(part, part[1:]) if before == "<<<"]
         words = _at_command(_without_redirects(part))
         if words[:1] == ["esac"]:
             self.cases, self.pattern = max(self.cases - 1, 0), False
@@ -2328,7 +2367,7 @@ class _Positions:
             self.pattern = False
             words = _at_command(words[words.index(")") + 1:])
         if words or fed:
-            yield words, fed
+            yield words, fed, here
 
 
 def _at_command(words: list[str]) -> list[str]:
@@ -2366,17 +2405,82 @@ def _without_empty_arguments(words: list[str]) -> list[str]:
     return words
 
 
-def _parsed_again(words: list[str]) -> list[str]:
-    """The texts this command hands to a shell to read as commands."""
+def _env_split(words: list[str]) -> list[str]:
+    """`env -S 'text' more` runs what `text` splits into, followed by `more`."""
+    at = next((k for k, word in enumerate(words) if _word(word) == "env"), None)
+    # env must stand where a command stands: only launchers and their flags before it
+    if at is None or _strip_wrappers(words[:at] + ["_cmd"]) != ["_cmd"]:
+        return []
+    i = at + 1
+    while i < len(words):
+        word = words[i]
+        if _word(word) == "env" or _is_assignment(word) or word == "-":
+            i += 1
+        elif word == "--" or not word.startswith("-"):
+            break                                   # env's own options are over
+        else:
+            value, taken = _env_option(word)
+            if value is None:
+                i += taken
+                continue
+            rest = words[i + 1:]
+            if not value and rest:
+                value, rest = rest[0], rest[1:]
+            return [" ".join([value, *map(shlex.quote, rest)])]
+    return []
+
+
+def _env_option(word: str) -> tuple[str | None, int]:
+    """(the split-string value written in this env option, else None; words it takes up)."""
+    if word.startswith("--"):
+        name, equals, value = word.partition("=")
+        if len(name) > 2 and "--split-string".startswith(name):     # `--split` works too
+            return value, 1
+        return None, 2 if name in {"--unset", "--chdir", "--argv0"} and not equals else 1
+    for k, letter in enumerate(word[1:], 1):
+        if letter == "S":
+            return word[k + 1:], 1
+        if letter in "uCPaLU":          # the rest of the word, or the next one, is its value
+            return None, 2 if k == len(word) - 1 else 1
+    return None, 1
+
+
+def _shell_reads(args: list[str], here: list[str]) -> list[str]:
+    """What a shell reads as commands: its `-c` text, or a here-string on its input."""
+    runs = from_input = False
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if word in {"-", "--"}:
+            i += 1
+            break
+        if len(word) < 2 or word[0] not in "-+":
+            break
+        if word.startswith("--"):
+            i += 2 if word in {"--rcfile", "--init-file", "--emulate"} else 1
+            continue
+        runs = runs or (word[0] == "-" and "c" in word)
+        from_input = from_input or (word[0] == "-" and "s" in word)
+        i += 1 + sum(letter in "oO" for letter in word[1:])     # each takes a name
+    if runs:
+        return args[i:i + 1]
+    return here if from_input or i >= len(args) else []         # else it runs a script
+
+
+def _parsed_again(words: list[str], here: list[str]) -> list[str]:
+    """Every text this command hands over to be read as commands again."""
     real = _strip_wrappers(words)
-    texts: list[str] = []
-    if real and _word(real[0]) == "eval":
-        texts = [" ".join(real[2:] if real[1:2] == ["--"] else real[1:])]
-    elif real and _word(real[0]) in _SHELLS:
-        for flag, text in zip(real[1:], real[2:]):
-            if flag.startswith("-") and not flag.startswith("--") and flag.endswith("c"):
-                texts = [text]
-                break
+    head = _word(real[0]) if real else ""
+    args = real[1:]
+    texts = _env_split(words)
+    if head in {"eval", "trap"} and args[:1] == ["--"]:
+        args = args[1:]
+    if head == "eval":
+        texts.append(" ".join(args))
+    elif head == "trap" and len(args) > 1 and not args[0].startswith("-"):
+        texts.append(args[0])                   # the action; the rest name the signals
+    elif head in _SHELLS:
+        texts += _shell_reads(args, here)
     # `eval "x=\$(env)"`: inside double quotes bash drops that backslash before the text
     # is read again. The quoting is gone by now, so both spellings are judged.
     return texts + [t.replace("\\$", "$").replace("\\`", "`") for t in texts]
@@ -2403,11 +2507,11 @@ def _uncovered_reason(text: str, command: str, bases: list[Path], folder: Path |
     outer, inner = _Uncover(text).read()
     outer = _JOINED.sub(r"\1", outer)   # continued lines as bash joins them; comments are out
     for segments in _readings(outer)[0]:
-        for words, fed in _Positions().commands(segments):
+        for words, fed, here in _Positions().commands(segments):
             reason = _command_reason(words, fed, outer, command, bases, folder)
             if reason:
                 return reason + " (found behind or inside another word of the command)"
-            inner += _parsed_again(words)
+            inner += _parsed_again(words, here)
     for nested in dict.fromkeys(inner):
         if nested != text:
             reason = _uncovered_reason(nested, command, bases, folder, depth + 1)

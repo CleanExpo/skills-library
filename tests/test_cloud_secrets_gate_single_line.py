@@ -22,7 +22,7 @@ ELSEWHERE = os.path.join(TMP, "elsewhere")
 os.makedirs(HOMEDIR)
 os.makedirs(ELSEWHERE)
 STORE = os.path.join(TMP, "notes.txt")
-for _name in ("notes.txt", "app.env", "plainstore", "my store.env"):
+for _name in ("notes.txt", "app.env", "plainstore", "my store.env", "-dashed"):
     with open(os.path.join(TMP, _name), "w") as fh:  # made at run time, never printed
         fh.write("API_" + "TOKEN=" + secrets.token_urlsafe(24) + "\n")
 with open(os.path.join(TMP, "readme.md"), "w") as fh:
@@ -93,6 +93,10 @@ CASES = (
            "cat < plainstore", "true; grep . notes.txt", 'cat "my store.env"',
            "sort --files0-from=notes.txt", "python3 -c \"print(open('notes.txt').read())\"",
            "then cat plainstore", 'x="$(cat plainstore)"')
+    # 8, a name that starts with a dash is still a file name
+    + many(BLOCK, "S8 dash",
+           "cat -- -dashed", "head -- -dashed", "grep . -- -dashed", "cat < -dashed",
+           "cat <-dashed", "cat -- -dash*", "grep -f -dashed readme.md")
     # 9. eval parses its arguments a second time
     + many(BLOCK, "S9",
            "eval 'true; env'", 'eval "true; env"', "eval env", "eval true '&&' set",
@@ -101,7 +105,35 @@ CASES = (
            "sh -c '>f env'", "builtin eval 'true; env'", "trap_x=1 eval 'cat app.env'",
            "eval -- 'true; env'", 'eval "x=' + BS + '$(env)"',
            'bash -c "x=' + BS + '"' + BS + '$(env)' + BS + '""')
+    # 9, every other way a shell, or env, reads a text as commands a second time
+    + many(BLOCK, "S9 env -S",
+           "env -S 'cat plainstore'", "env --split-string 'cat plainstore'",
+           "env -iS 'cat plainstore'", "env -vS 'bash -c env'",
+           "sudo env -S 'cat plainstore'", "env -S 'sh -c' env", "env -u A -S 'cat plainstore'")
+    + many(BLOCK, "S9 trap",
+           "trap 'env' EXIT", "trap -- 'cat plainstore' EXIT", "trap 'true; env' INT TERM")
+    + many(BLOCK, "S9 here-string",
+           "bash <<< 'env'", "sh <<<env", "bash -s <<< 'env'", "true; bash <<< 'then env'")
+    + many(BLOCK, "S9 shell -c",
+           "bash -cx env", "bash -c -x env", "bash -c -- env", "bash -c -- 'cat plainstore'",
+           "bash -c -o errexit env", "bash -o errexit -c 'cat plainstore'")
+    # 9, a word written with $'...' or $"..." is the word bash makes of it
+    + many(BLOCK, "S9 quoted word",
+           "eval $'env'", "bash -c $'env'", "$'env'", "eval $'" + BS + "x65nv'",
+           "eval $'" + BS + "145nv'", "$'" + BS + "u0065nv'", "cat $'plainstore'",
+           'eval $"env"', '$"env"', "e$'n'v", 'x="$(eval $\'env\')"',
+           "bash -c $'true" + BS + "nenv'", "echo $'" + BS + "ud800'; env",
+           "$'env" + BS + "0ignored'")
     # -- ordinary work stays permitted -----------------------------------------
+    + many(PERMIT, "ok reparsed",
+           "env -S 'echo ok'", "env -S 'ls' -la", "env -uS ls", "trap 'rm -f x' EXIT",
+           "trap - EXIT", "trap -p", "trap '' INT", "bash <<< 'echo ok'", "wc -l <<< env",
+           'grep env <<< "$x"', "bash script.sh <<< env", "bash script.sh -x",
+           "echo $'hi" + BS + "n'", "printf $'a" + BS + "tb'",
+           "grep $'" + BS + "t' readme.md", "bash -c $'echo ok'", "eval $'echo ok'",
+           "echo $$'env'", "echo " + BS + "$'env'", 'echo "$\'env\'"', 'echo $"hi"',
+           "echo $'" + BS + "ud800'", "echo $'" + BS + "U7fffffff'", "ls -- -*",
+           "wc -l -- -dashed")
     + many(PERMIT, "ok",
            "if true; then ls; fi", "while read -r l; do echo \"$l\"; done < readme.md",
            "! grep -q x readme.md", "{ ls; pwd; } > out", "(cd /tmp && ls)",
@@ -154,6 +186,8 @@ for want, name, command in CASES:
 check(BLOCK, "S8 payload folder", "cat plainstore", run("cat plainstore", ELSEWHERE, TMP))
 check(PERMIT, "ok payload folder", "cat readme.md", run("cat readme.md", ELSEWHERE, TMP))
 check(BLOCK, "S8 payload folder pattern", "cat plain*", run("cat plain*", ELSEWHERE, TMP))
+check(BLOCK, "S8 payload folder dash pattern", "cat -- -dash*",
+      run("cat -- -dash*", ELSEWHERE, TMP))
 
 # a hook whose own folder was deleted must still reach a verdict, never fall over
 extra = 0
@@ -188,6 +222,6 @@ for name, command, want in (
         fails += 1
         print(f"FAIL {name}: want {want} got {got} after {took:.1f}s")
 
-total = len(CASES) + 3 + extra
+total = len(CASES) + 4 + extra
 print(f"{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

@@ -26,8 +26,8 @@ exactly once, or the control reports UNPROVEN (exit 2) instead of testing someth
                 -> test_ledger_owner.py or test_binding_blockers.py must fail
   installer     source-type check, plugins-folder check, symlink check, the whole boundary check,
                 the boundary check not seeing backup paths, writing without --go-live, taking any
-                argument as --go-live, a preview that reads as installed, and an undo list that
-                leaves out new files
+                argument as --go-live, a preview that reads as installed, undo steps that leave out new
+                files, backups or a stopped run, and an operation that leaves a part file behind
                 -> test_install.py must fail
   dod_gate.py   the gate reading the whole payload again, a bare number or an issue reference as
                 an artifact, a plain commit refused -> test_dod_gate.py must fail
@@ -132,8 +132,14 @@ MUTANTS = (  # (label, subject, anchor, replacement)
      '    if args not in ([], ["--go-live"]):', "    if False:"),
     ("installer: a preview reads as installed", INSTALLER,
      'with --go-live at the end.")\n    return 3\n', 'with --go-live at the end.")\n    return 0\n'),
-    ("installer: the undo list leaves out new files", INSTALLER,
-     '        if kind == "write":\n            print(', '        if kind == "write" and target in backups:\n            print('),
+    ("installer: the undo steps leave out new files", INSTALLER,
+     "        elif target not in backed_up:", "        elif False:"),
+    ("installer: the undo steps leave out backups", INSTALLER, '        if kind == "backup":\n            print(',
+     "        if False:\n            print("),
+    ("installer: no undo steps when stopped", INSTALLER,
+     "    finally:  # every way out of the loop, Ctrl-C included\n        print_undo(done)",
+     "    except KeyboardInterrupt:\n        raise\n    else:\n        print_undo(done)"),
+    ("installer: a part file stays", INSTALLER, "        os.unlink(new)\n        raise\n", "        raise\n"),
     ("dod_gate: reads the whole payload", DOD,
      "    text = task_text(data)", '    text = "\\n".join(flatten(data, []))[:20000]'),
     ("dod_gate: a bare number is a commit", DOD,

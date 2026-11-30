@@ -6,6 +6,7 @@ calls the installer's main() with HOME pointed there. No real marketplace is tou
 from __future__ import annotations
 
 import importlib.util
+import contextlib
 import io
 import json
 import os
@@ -234,38 +235,115 @@ class GoLiveTests(InstallerCase):
         self.assertEqual(code, 1)
         self.assertIn("old and new", err)
 
-    def undo(self, out):
-        """Do exactly what the printed list says, and nothing else."""
-        listed = [x.strip().split(" | old copy: ") for x in out.splitlines() if " | old copy: " in x]
-        for target, old in listed:
-            if old.startswith("none"):
-                os.remove(target)
-            else:
-                os.replace(old, target)
+    # UNDO, one kind found twice: a promise to undo that missed something the run wrote. First new
+    # files, which have no backup (review of d0d9e0f3); then a backup whose write failed (review of
+    # fadc244c). So the steps are followed word for word, at every place a run can stop, and the
+    # whole folder is compared with nothing filtered out.
+
+    def files(self):
         return {p: b for p, b in self.snapshot().items() if b is not None}
 
-    def test_the_printed_list_undoes_a_run(self):
-        # Review of d0d9e0f3: the README said copying the backups back undoes a run, but a file that
-        # was not there before has no backup. Here one file is replaced and the rest are new.
-        before = {p: b for p, b in self.snapshot().items() if b is not None}
-        _, out, _ = self.run_installer()
-        self.assertEqual(self.undo(out), before)
+    def run_and_undo(self, stop=None):
+        """Run --go-live, then do exactly the printed steps. Returns (exit code or exception, output)."""
+        out = io.StringIO()
+        env = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+        with mock.patch.dict(os.environ, env), mock.patch.object(sys, "argv", ["installer", "--go-live"]), \
+                redirect_stdout(out), redirect_stderr(io.StringIO()):
+            try:
+                with stop or contextlib.nullcontext():
+                    result = inst.main(platform="win32")
+            except KeyboardInterrupt as exc:
+                result = exc
+        for line in out.getvalue().splitlines():
+            if line.startswith("  delete: "):
+                os.remove(line[len("  delete: "):])
+            elif line.startswith("  move back: "):
+                os.replace(*line[len("  move back: "):].split(" | over: "))
+        return result, out.getvalue()
 
-    def test_the_printed_list_undoes_a_run_that_failed_part_way(self):
-        before = {p: b for p, b in self.snapshot().items() if b is not None}
-        real, calls = inst.execute, []
+    def stop_at(self, number, exc, where):
+        """Stop the run at its `number`th operation: before it starts, in the middle of a file,
+        when the file closes, or at the replace."""
+        real_execute, real_open, calls = inst.execute, open, []
 
-        def fifth_write_fails(kind, source, target):
-            if kind == "write":
-                calls.append(target)
-                if len(calls) == 5:
-                    raise OSError("disk full")
-            real(kind, source, target)
-        with mock.patch.object(inst, "execute", fifth_write_fails):
-            code, out, _ = self.run_installer()
-        self.assertEqual(code, 1)
-        left = {p: b for p, b in self.undo(out).items() if ".bak-" not in p.name}
-        self.assertEqual(left, before)
+        class Half:
+            def __init__(self, f):
+                self.f = f
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                self.f.close()
+                if where == "close":  # a full disk can say so only when the file closes
+                    raise exc
+
+            def write(self, data):
+                self.f.write(data[:1])
+                if where == "half":
+                    raise exc
+
+        def half_open(path, mode="r", **kw):
+            f = real_open(path, mode, **kw)
+            return Half(f) if "x" in mode and len(calls) == number else f
+
+        def no_replace(src, dst):
+            if len(calls) == number:
+                raise exc
+            real_replace(src, dst)
+
+        real_replace = os.replace
+
+        def execute(*op):
+            calls.append(op)
+            if where == "before" and len(calls) == number:
+                raise exc
+            real_execute(*op)
+        patches = [mock.patch.object(inst, "execute", execute)]
+        if where in ("half", "close"):
+            patches.append(mock.patch.object(inst, "open", half_open, create=True))
+        if where == "replace":
+            patches.append(mock.patch.object(inst.os, "replace", no_replace))
+
+        @contextlib.contextmanager
+        def stop():
+            with contextlib.ExitStack() as stack:
+                for patch in patches:
+                    stack.enter_context(patch)
+                yield
+        return stop(), calls
+
+    def test_the_printed_steps_undo_a_run(self):
+        before = self.files()
+        code, out = self.run_and_undo()
+        self.assertEqual(code, 0)
+        self.assertIn("  move back: ", out)
+        self.assertIn("  delete: ", out)
+        self.assertEqual(self.files(), before)
+
+    def test_the_printed_steps_undo_a_run_that_stops_anywhere(self):
+        before = self.files()
+        stop, calls = self.stop_at(0, None, "before")
+        self.run_and_undo(stop)
+        self.assertEqual(self.files(), before)
+        total = len(calls)
+        self.assertGreater(total, 5)
+        for where in ("before", "half", "close", "replace"):
+            for exc in (OSError("disk full"), KeyboardInterrupt()):
+                for number in range(1, total + 1):
+                    with self.subTest(where=where, exc=type(exc).__name__, operation=number):
+                        stop, _ = self.stop_at(number, exc, where)
+                        result, _ = self.run_and_undo(stop)
+                        self.assertEqual({str(p): b for p, b in self.files().items()},
+                                         {str(p): b for p, b in before.items()})
+                        if where != "replace":  # a backup does not call os.replace, so that run completes
+                            self.assertNotEqual(result, 0)
+                    if self.files() != before:  # start the next case from the same folder
+                        for p in self.files():
+                            if p not in before:
+                                p.unlink()
+                        for p, data in before.items():
+                            p.write_bytes(data)
 
     def test_every_text_says_that_go_live_changes_the_live_guard(self):
         texts = {"docstring": inst.__doc__, "README": (PLUGIN / "README.md").read_text(encoding="utf-8")}

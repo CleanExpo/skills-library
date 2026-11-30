@@ -60,18 +60,22 @@ def fail(msg: str) -> int:
 def execute(kind: str, source, target: str) -> None:
     """The only writer in this file. Neither kind follows a link at `target`: a backup is
     created exclusively (it fails if anything, a link included, is already there), and a write
-    goes to a new temporary file beside `target` that then replaces `target` itself."""
+    goes to a new temporary file beside `target` that then replaces `target` itself. Each operation
+    completes or leaves no file of its own behind, so the completed ones are all there is to undo."""
     os.makedirs(os.path.dirname(target), exist_ok=True)
     if kind == "backup":
         with open(source, "rb") as f:
-            data = f.read()
-        with open(target, "xb") as f:
-            f.write(data)
-        return
-    tmp = "%s.tmp-%d" % (target, os.getpid())
-    with open(tmp, "xb") as f:
-        f.write(source)
-    os.replace(tmp, target)
+            source = f.read()
+    new = target if kind == "backup" else "%s.tmp-%d" % (target, os.getpid())
+    f = open(new, "xb")
+    try:
+        with f:
+            f.write(source)
+        if kind == "write":
+            os.replace(new, target)
+    except BaseException:
+        os.unlink(new)
+        raise
 
 
 def boundary_problem(market: str, targets: list) -> str | None:
@@ -175,9 +179,10 @@ def main(platform: str = sys.platform) -> int:
             execute(kind, source, target)
             done.append((kind, source, target))
     except OSError as exc:
-        print_undo(done)
         return fail("write failed part-way (%s); the live guard may now be a mix of old and new files. "
-                    "Backups made so far are beside each file" % exc)
+                    "The printed steps undo what was written; with no steps, nothing was" % exc)
+    finally:  # every way out of the loop, Ctrl-C included
+        print_undo(done)
     copied = sum(1 for kind, _, _ in ops if kind == "write")
     backed_up = sum(1 for kind, _, _ in ops if kind == "backup")
 
@@ -188,18 +193,21 @@ def main(platform: str = sys.platform) -> int:
         print("Sessions already open use the new scripts from their next hook; a changed hooks.json waits")
         print("for a new session.")
         print("To see which folder the app runs: claude plugin list (the \"Read from\" line)")
-        print_undo(done)
     return 0
 
 
 def print_undo(done: list) -> None:
-    """What was written and how to undo it, read from the writes themselves: a file that was not
-    there before has no backup, so "copy the backups back" alone would leave it live."""
-    backups = {source: target for kind, source, target in done if kind == "backup"}
-    print("Written. To undo, copy each old copy back over its file and delete the files that have none:")
-    for kind, _, target in done:
-        if kind == "write":
-            print("  %s | old copy: %s" % (target, backups.get(target, "none, this file is new")))
+    """The steps that undo `done`, one for each completed operation and none left out: moving a backup
+    back undoes it and the write after it, and a file with no backup was not there before."""
+    if not done:
+        return
+    print("To undo what this run wrote, do all of these steps:")
+    backed_up = [source for kind, source, _ in done if kind == "backup"]
+    for kind, source, target in done:
+        if kind == "backup":
+            print("  move back: %s | over: %s" % (target, source))
+        elif target not in backed_up:
+            print("  delete: %s" % target)
 
 
 def preview(writes: list, version: str, dest_root: str) -> int:

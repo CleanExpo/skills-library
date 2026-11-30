@@ -28,6 +28,11 @@ FILES = {GATE: b"print('gate')\n", "hooks/lib/rule.py": b"RULE = 1\n",
          "hooks/test_gate.py": b"# a test is a hooks/ file too\n", GUARD: b"print('guard')\n",
          "skills/rel/notes.md": b"not a hook\n"}
 
+# A verdict here is about what the checker reads, never how fast this machine is (UNI-3669). The
+# checker's own time limits are stretched out of the way; the tests of a slow git plant the timeout.
+PATIENCE = 30
+HANG = 600  # seconds: only a hung process reaches this
+
 
 def git(*args, cwd):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -49,6 +54,9 @@ def hook(command, matcher="Bash", **extra):
 
 class Machine(unittest.TestCase):
     def setUp(self):
+        patient = mock.patch.object(wiring, "GIT_PATIENCE", PATIENCE)
+        patient.start()
+        self.addCleanup(patient.stop)
         self.tmp = Path(os.path.realpath(tempfile.mkdtemp()))
         self.addCleanup(shutil.rmtree, str(self.tmp), ignore_errors=True)
         self.remote = self.tmp / "CleanExpo" / "skills-library.git"
@@ -311,11 +319,36 @@ class Lag(Machine):
 
 
 class Unknown(Machine):
-    def test_no_repository(self):
+    def drop_git(self):
         wiring.shutil.rmtree(self.claude / ".git", onerror=lambda f, p, _: (os.chmod(p, 0o700), f(p)))
+
+    def test_no_repository(self):
+        self.drop_git()
         state, findings, notes = self.lag()
         self.assertEqual((state, findings), ("UNKNOWN", ""))
-        self.assertIn("not a git checkout", notes)
+        self.assertIn("not a git checkout", notes)  # TMPDIR may itself sit inside a checkout
+
+    def test_a_git_that_says_no_is_reported_with_its_exit_code(self):
+        git("init", "-q", ".", cwd=self.home)  # a checkout around the folder must not change this
+        self.drop_git()
+        (self.claude / ".git").write_text("not a gitdir\n")
+        state, findings, notes = self.lag()
+        self.assertEqual((state, findings), ("UNKNOWN", ""))
+        self.assertIn("is not a git checkout: git rev-parse failed (exit ", notes)
+
+    def test_a_slow_git_says_so_and_is_not_called_no_checkout(self):
+        real, limits = subprocess.run, []
+
+        def slow(cmd, *a, **kw):
+            if cmd[1:3] == ["rev-parse", "--show-cdup"]:
+                limits.append(kw["timeout"])
+                raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+            return real(cmd, *a, **kw)
+        with mock.patch.object(wiring.subprocess, "run", slow):
+            state, findings, notes = self.lag()
+        self.assertEqual((state, findings), ("UNKNOWN", ""))
+        self.assertIn(f"git rev-parse gave no answer in {limits[0]}s (TimeoutExpired)", notes)
+        self.assertNotIn("is not a git checkout", notes)
 
     def test_a_repository_around_the_folder_is_not_its_repository(self):
         self.test_no_repository()
@@ -451,8 +484,11 @@ class PluginShapes(Machine):
             data = json.loads((self.claude / "settings.json").read_text())
             data["enabledPlugins"] = {"plug@own": enabled}
             (self.claude / "settings.json").write_text(json.dumps(data))
-        p = subprocess.run([sys.executable, "-"], input=CHECKER.read_bytes(), capture_output=True,
-                           timeout=80, env=dict(os.environ, **home_env(self.home)))
+        source, shipped = CHECKER.read_bytes(), b"\nGIT_PATIENCE = 1 "
+        self.assertEqual(source.count(shipped), 1)      # the shipped limits are the unstretched ones
+        source = source.replace(shipped, b"\nGIT_PATIENCE = %d " % PATIENCE)
+        p = subprocess.run([sys.executable, "-"], input=source, capture_output=True,
+                           timeout=HANG, env=dict(os.environ, **home_env(self.home)))
         return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
 
     def here(self):

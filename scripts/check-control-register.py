@@ -38,16 +38,23 @@ ROOT = Path(__file__).resolve().parents[1]
 REGISTER = ROOT / "hooks" / "control-register.json"
 FIELDS = ("id", "path", "event", "refuses", "registered_on_pc", "owner", "incident",
           "platform_replacement", "block_log", "status")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from repo_ignored import ignored_under  # noqa: E402  (one rule for "git ignores it here")
+
 SUFFIXES = {".py", ".sh", ".js", ".mjs", ".ps1", ".psm1"}
 
 
 def hook_files(root: Path) -> list[str]:
-    out = []
+    # Files git ignores in this checkout (a retired hook kept on one disk, an editor backup)
+    # ship in no clone, so they are nobody's control: scripts/repo_ignored.py is the one rule.
+    out, ignored = [], ignored_under(root, "hooks")
     for p in (root / "hooks").rglob("*"):
         rel = p.relative_to(root).as_posix()
         if not p.is_file() or p.suffix not in SUFFIXES or "__pycache__" in rel:
             continue
         if p.name.startswith("test_") or "/install/" in rel or "/tests/" in rel:
+            continue
+        if rel in ignored:
             continue
         out.append(rel)
     return sorted(out)

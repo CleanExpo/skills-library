@@ -295,6 +295,13 @@ def check_declarations(findings: list[Finding], declared: dict[str, str]) -> lis
     live = {f.key() for f in findings}
     for f in findings:
         if f.key() not in declared:
+            if f.kind == "undeclared-root":
+                problems.append(
+                    f"UNDECLARED: {f.kind} {f.skill} -> {f.target}\n"
+                    f"    The SKILL.md names a home folder no line classifies. Add "
+                    f"`external|runtime {f.target}  # <why>` to {SUBSTRATE.name} "
+                    f"(not {MANIFEST.name}, whose parser rejects it).")
+                continue
             problems.append(
                 f"UNDECLARED: {f.kind} {f.skill} -> {f.target}\n"
                 f"    The SKILL.md tells an agent to open this and it is not there. Fix it, "

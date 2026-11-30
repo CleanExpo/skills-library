@@ -196,7 +196,7 @@ class IssuePreflightTests(unittest.TestCase):
         class Stop(Exception):
             pass
 
-        def stop_after_tests(*_):
+        def stop_after_tests(*_, **__):
             raise Stop()
         saved = gate.run_ci_mirror
         gate.run_ci_mirror = stop_after_tests

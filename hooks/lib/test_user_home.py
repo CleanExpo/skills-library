@@ -34,8 +34,8 @@ NOT_YET = {
     "skills/pr-release-gate/install/install-receipt-autopublish.py",
 }
 
-# Test files that move HOME and never mention USERPROFILE. Only ever shrinks: a new test file
-# uses home_env(), which sets both. (A file that mentions both can still get one place wrong.
+# Test files that move HOME and never set USERPROFILE. Only ever shrinks: a new test file
+# uses home_env(), which sets both. (A file that sets both can still get one place wrong.
 # That is why the installers refuse.)
 HOME_ONLY = {
     "hooks/Stop/test_05_worktree_scan.py",
@@ -43,6 +43,7 @@ HOME_ONLY = {
     "scripts/test_weekly_failure_review.py",
     "skills/capture-intent/tests/test_stage_intent.py",
     "skills/crew/tests/test_crew.py",
+    "skills/done-harness/scripts/test_donectl_home_form.py",  # its subject is HOME alone; it only reads
     "skills/done-harness/scripts/test_donectl_identity_cwd.py",
     "skills/done-harness/scripts/test_donectl_lock_wait.py",
     "skills/done-harness/scripts/test_donectl_note.py",
@@ -179,8 +180,25 @@ def names_home(source: str) -> bool:
     return False
 
 
+def moves_both(source: str) -> bool:
+    """Does this code set USERPROFILE, or call home_env()? Naming it is not enough: a test that took
+    USERPROFILE out left Windows to answer from HOMEDRIVE and HOMEPATH, the real profile."""
+    def named(node: ast.AST | None) -> bool:
+        return isinstance(node, ast.Constant) and node.value == "USERPROFILE"
+    for node in ast.walk(ast.parse(source)):
+        if (isinstance(node, ast.keyword) and node.arg == "USERPROFILE"
+                or isinstance(node, ast.Dict) and any(named(k) for k in node.keys)
+                or isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) and named(node.slice)):
+            return True
+        if isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if called == "home_env" or called == "setenv" and named(next(iter(node.args), None)):
+                return True
+    return False
+
+
 def home_only(source: str) -> bool:
-    return names_home(source) and "USERPROFILE" not in source and "home_env" not in source
+    return names_home(source) and not moves_both(source)
 
 
 class NoTestMovesHalfAHome(unittest.TestCase):
@@ -200,10 +218,15 @@ class NoTestMovesHalfAHome(unittest.TestCase):
 
     def test_the_search_sees_each_way_to_write_it(self):
         for line in ('env = dict(os.environ, HOME=x)', 'env = {"HOME": x}', 'os.environ["HOME"] = x',
-                     'monkeypatch.setenv("HOME", x)', 'env.update(HOME=x)'):
+                     'monkeypatch.setenv("HOME", x)', 'env.update(HOME=x)',
+                     'env.update(HOME=x)  # USERPROFILE, home_env()',
+                     'env = {k: v for k, v in e.items() if k not in ("HOME", "USERPROFILE")}; env["HOME"] = x',
+                     'env = dict(os.environ, HOME=x); env.pop("USERPROFILE"); del env["USERPROFILE"]'):
             with self.subTest(line):
                 self.assertTrue(home_only(line))
         for line in ('env = dict(os.environ, HOME=x, USERPROFILE=x)', 'env = dict(os.environ, **home_env(x))',
+                     'env = {"HOME": x, "USERPROFILE": x}', 'env["HOME"] = x; env["USERPROFILE"] = x',
+                     'm.setenv("HOME", x); m.setenv("USERPROFILE", x)', 'env["HOME"] = x; env.update(user_home.home_env(x))',
                      'HOME = Path.home()', '# HOME only'):
             with self.subTest(line):
                 self.assertFalse(home_only(line))

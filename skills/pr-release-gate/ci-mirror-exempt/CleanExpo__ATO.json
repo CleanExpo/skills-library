@@ -1,0 +1,60 @@
+{
+  "_comment": "Steps GitHub runs on CleanExpo/ATO PRs that cannot be reproduced on a macOS laptop. Every entry says why. Written 05/10/2026 against main aa432e4 (#40); the GitHub results quoted are from PR #40 head de87d26. Re-read against main 1015060f on 28/11/2026: the three entries without test_gap were never recorded in test_ci_mirror_exemptions.SHIPPED_STEP_USES; the codecov upload is now recorded there, and gitleaks and the comment step are declared gaps because neither resolves to an allowlisted non-check action.",
+  "exempt": [
+    {
+      "workflow": "test.yml",
+      "job": "e2e-tests",
+      "step": "*",
+      "reason": "Job is gated on vars.E2E_ENABLED == 'true'; GitHub reported 'E2E Tests=SKIPPED' on #40 head de87d26. The mirror does not evaluate repository vars, so it runs a job GitHub does not. KNOWN GAP when the variable is turned on.",
+      "test_gap": true
+    },
+    {
+      "workflow": "test.yml",
+      "job": "unit-tests",
+      "step": "Upload coverage to Codecov",
+      "reason": "codecov/codecov-action only runs on an Actions runner; it uploads a report and tests nothing. The unit tests and coverage run locally in the preceding steps."
+    },
+    {
+      "workflow": "security.yml",
+      "job": "codeql-analysis",
+      "step": "*",
+      "reason": "Job is gated on vars.GHAS_ENABLED == 'true' (needs paid GitHub Advanced Security); GitHub reported 'CodeQL Analysis=SKIPPED' on #40 head de87d26.",
+      "test_gap": true
+    },
+    {
+      "workflow": "security.yml",
+      "job": "dependency-review",
+      "step": "*",
+      "reason": "Job is gated on vars.GHAS_ENABLED == 'true' (needs paid GitHub Advanced Security); GitHub reported 'Dependency Review=SKIPPED' on #40 head de87d26.",
+      "test_gap": true
+    },
+    {
+      "workflow": "security.yml",
+      "job": "trivy-scan",
+      "step": "*",
+      "reason": "aquasecurity/trivy-action and codeql-action/upload-sarif only run on an Actions runner. KNOWN GAP: the Trivy filesystem scan is checked on GitHub only ('Trivy Filesystem Scan=SUCCESS' on #40 head de87d26).",
+      "test_gap": true
+    },
+    {
+      "workflow": "gitleaks.yml",
+      "job": "gitleaks",
+      "step": "gitleaks/gitleaks-action@v2",
+      "reason": "gitleaks/gitleaks-action is a secret SCANNER, not an upload, so it is a check that only runs on an Actions runner. KNOWN GAP: secret scanning is checked on GitHub only ('gitleaks=SUCCESS' on #40 head de87d26).",
+      "test_gap": true
+    },
+    {
+      "workflow": "critical-tests.yml",
+      "job": "critical-tests",
+      "step": "Comment PR with Results",
+      "reason": "actions/github-script posts a comment through the GitHub API; there is no pull request before push and github-script is not an allowlisted non-check action (it can run anything). The critical unit and integration tests run locally in the preceding steps. Declared as a gap, as CCW-CRM's comment steps are.",
+      "test_gap": true
+    },
+    {
+      "workflow": "lighthouse-agentic.yml",
+      "job": "agentic-audit",
+      "step": "*",
+      "reason": "Needs ${{ github.token }} to look up the Vercel preview deployment for the PR and then audits that live URL; neither exists before push. KNOWN GAP: checked on GitHub only ('Agentic Browsing audit=SUCCESS' on #40 head de87d26).",
+      "test_gap": true
+    }
+  ]
+}

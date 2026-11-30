@@ -1,0 +1,3 @@
+#!/bin/sh
+# Added 25/10/2026: macOS has no "python"; the /usr/bin stub pops a developer-tools prompt. Route to python3.
+exec /usr/bin/python3 "$@"

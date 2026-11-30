@@ -1,36 +1,12 @@
 ---
 name: remotion-production
-description: Use when a Remotion video job needs production gates, render evidence, output discipline, and pass/fail validation before it can be called shippable.
-owner_role: Producer
-status: remotion-wave-1
-intents: remotion-production, video-production, render-gate
+description: Use when a video needs production evidence and readiness validation.
+allowed-tools: Read, Grep, Glob, LS, Bash, Write, Edit
 ---
 
 # remotion-production
 
-Owns the production safety gate for `/remotion-video`.
-
-## Requirements
-
-- Use `remotion-studio/render/one-shot.ts` for production packets.
-- Render through `remotion-studio/render/render.ts` only after dry-run passes.
-- Require audio in production unless the operator explicitly marks a silent draft.
-- Run post-render ffprobe validation and reject silent or clipped renders.
-- Keep MP4s in `remotion-studio/output/` or external storage; never commit large generated videos.
-
-## Evidence
-
-Write under `.harness/remotion/<jobId>/`:
-
-- `production-packet.json`
-- `script.md`
-- `preflight-report.md`
-- `render-command.sh`
-- `render-report.md` when render is attempted
-
-## Verification checklist
-
-- [ ] Typecheck passes.
-- [ ] Dry-run packet exists.
-- [ ] Render command is reproducible.
-- [ ] Final report states PASS/FAILED with concrete reasons.
+1. **Contract.** For narrated software demonstrations, load [the baseline contract](../remotion-editing/references/video-sync-contract.md). Preserve the approved master and record parent SHA for derivatives. Completion: applicable standard and scope recorded.
+2. **Prepare.** Use `remotion-studio/render/one-shot.ts` for production packets and `render/render.ts` only after dry-run passes. Write production-packet.json, script.md, preflight-report.md and reproducible render-command.sh under `.harness/remotion/<jobId>/`. Completion: typecheck and dry-run pass, assets and narration exist.
+3. **Validate.** Require production audio unless the owner requested a silent draft; reject clipping or absent narration. Validate the final media, shared-timeline evidence, reading windows, actual actions, privacy and full playback. Completion: render-report.md identifies exact SHA and PASS/HOLD reasons; software demonstrations run `~/.unite-group/video-sync/verify_sync.py MANIFEST`.
+4. **Release.** Keep MP4s in output/external storage, never commit large generated media. Completion: independent review, relevant six boards and exact-artifact owner approval exist before claiming production readiness; publication and spending require their existing authority.

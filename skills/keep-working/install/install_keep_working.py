@@ -4,27 +4,34 @@
 - The Stop hook keep_working.py is deliberately NOT installed or registered (founder directive
   12/11/2026): board cards never prevent a session from ending. On a machine that still has
   it registered, the registration is removed and ~/.claude/state/keep-working.on is set aside.
-- PostToolUseFailure hook lockout_handoff.py -> ~/.claude/hooks/PostToolUseFailure/10_lockout_handoff.py
-  (writes a handoff file when auto mode locks a session, so the next chat resumes by itself).
+- PostToolUseFailure hook hooks/PostToolUseFailure/10_lockout_handoff.py (writes a handoff file
+  when auto mode locks a session, so the next chat can resume). That repo file is the hook's ONE
+  owner (UNI-3609, repeated-finding rule 29/11/2026): until then the skill kept its own copy under
+  skills/keep-working/hooks/, and every bootstrap copied that older plain-write copy over the fixed
+  hook, so the installed hook wrote a 0644 handoff in a 0755 folder again. Now the installer owns
+  no copy: with the repo at ~/.claude the installed path IS the repo file and nothing is copied;
+  with the repo elsewhere the repo file is copied to ~/.claude/hooks/PostToolUseFailure/ byte for
+  byte. Either way the installed file is probed before it is registered.
 
-Probes each copy before registering it and backs up settings.json before changing it.
+Backs up settings.json before changing it.
 Run by bootstrap.sh, or directly: python3 ~/.claude/skills/keep-working/install/install_keep_working.py
 """
 from __future__ import annotations
 import json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parents[3]  # skills/keep-working/install -> the checkout
 # Where the home folder is has one owner. It stops when HOME and the Windows profile differ (UNI-3643).
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
+sys.path.insert(0, str(REPO / "hooks" / "lib"))
 from user_home import user_home  # noqa: E402
 
 HOME = Path(user_home())
-SKILL = HOME / ".claude" / "skills" / "keep-working" / "hooks"
+CANONICAL = REPO / "hooks" / "PostToolUseFailure"  # the one owner of every hook this installer places
 # The keep_working.py Stop hook is NOT installed (founder directive 12/11/2026: "open board cards
 # must never prevent a session from ending"). Boards track work; they do not control whether a
 # conversation may end. Do not add it back to this list and do not recreate keep-working.on.
-HOOKS = [  # (source, destination, settings event)
-    (SKILL / "lockout_handoff.py", HOME / ".claude" / "hooks" / "PostToolUseFailure" / "10_lockout_handoff.py",
+HOOKS = [  # (source: the repo file, destination, settings event)
+    (CANONICAL / "10_lockout_handoff.py", HOME / ".claude" / "hooks" / "PostToolUseFailure" / "10_lockout_handoff.py",
      "PostToolUseFailure"),
 ]
 SETTINGS = HOME / ".claude" / "settings.json"
@@ -82,7 +89,14 @@ def main() -> int:
         print(f"keep-working.on set aside as {aside.name}")
     for src, dst, _ in HOOKS:
         if not src.exists():
-            print(f"skip: {src} not found"); return 0
+            print(f"FAIL: {src} not found; {dst.name} not installed"); return 1
+        if dst.exists() and os.path.samefile(src, dst):
+            # The repo is ~/.claude: the installed hook is the repo file itself. Nothing to copy;
+            # a copy here would be a second writer of the path the repo owns.
+            reason = probe(dst)
+            if reason:
+                print(f"FAIL: {reason}; {dst.name} is the repo file and is not registered"); return 1
+            continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(".install-tmp-" + dst.name)
         shutil.copyfile(src, tmp)

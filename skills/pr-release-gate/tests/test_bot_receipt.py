@@ -551,6 +551,62 @@ class LaneAgainstARealRepo(RealRepoCase):
         self.assertEqual(bad.returncode, 1, bad.stdout)
         self.assertIn("BOT_DIFF_REFUSED", bad.stdout)
 
+    def test_bom_prefixed_codex_pass_report_still_publishes(self):
+        # Board LIB-REVIEW-BOM-REGRESSED: a Codex report written with a UTF-8 BOM must be read the
+        # way the gate reads it (utf-8-sig). Before the fix this raised JSONDecodeError and failed closed.
+        head = self.branch("dependabot/a", wf(NEW))
+        real_run = bot.run
+
+        def fake_run(cmd, cwd=None, env=None, timeout=None):
+            if cmd[0] == bot.sys.executable and str(bot.REVIEW) in cmd:
+                out = Path(cmd[cmd.index("--out") + 1])
+                out.write_bytes(b"\xef\xbb\xbf" + json.dumps({"verdict": "PASS", "blocking_findings": []}).encode())
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if cmd[0] == bot.sys.executable and str(bot.GATE) in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            return real_run(cmd, cwd=cwd, env=env, timeout=timeout)
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(bot, "WORKTREES", Path(tmp)), \
+                mock.patch.object(bot, "STATE", Path(tmp) / "state"), \
+                mock.patch.object(bot, "run", side_effect=fake_run):
+            result, why = bot._run_gate("o/r", str(self.local), 7, head, "dependabot/a", "t", head, "actions")
+        self.assertEqual(result, "published", why)
+
+
+class NeedsPersonNamesAnOwner(RealRepoCase):
+    """UNI-3660: six refused Dependabot PRs sat unmergeable because no person was assigned.
+
+    The card named its owner only inside the note text. The board's readers (sot_hook.py,
+    orchestrator.py, ops_board.py on the machines) route on the `owner` field, so the card
+    belonged to nobody. The lane runs on the MacBook, so every needs-person card it raises
+    is owned by the MacBook lead."""
+
+    def cards_for(self, branch, extra=None, gate=None, runs=1):
+        head = self.branch(branch, wf(NEW), extra)
+        sent = []
+        with mock.patch.object(bot.board_outbox, "send_ok",
+                               side_effect=lambda card: (sent.append(card), (True, "board stub"))[1]), \
+                mock.patch.object(bot, "_run_gate", return_value=gate):
+            results = [bot.attempt("o/r", str(self.local), 7, head, branch, "t")[0] for _ in range(runs)]
+        self.assertEqual(results[-1], "needs-person")
+        return sent
+
+    def assert_one_owned_card(self, sent):
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["status"], "todo")
+        self.assertEqual(sent[0].get("owner"), "MacBook lead", sent[0])
+
+    def test_not_a_pin_only_bump(self):
+        self.assert_one_owned_card(self.cards_for("dependabot/b", {"Dockerfile": "FROM x\n"}))
+
+    def test_third_lane_failure(self):
+        self.assert_one_owned_card(self.cards_for("dependabot/a", gate=("failed", "lane down"), runs=3))
+
+    def test_reviewer_fail(self):
+        self.assert_one_owned_card(self.cards_for(
+            "dependabot/a", gate=("needs-person", "reviewer codex FAIL, 1 blocking: pin is a tag")))
+
 
 if __name__ == "__main__":
     unittest.main()

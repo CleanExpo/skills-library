@@ -16,6 +16,9 @@ from pathlib import Path
 from unittest import mock
 
 CHECKER = Path(__file__).resolve().with_name("check-enforcement-wiring.py")
+sys.path.insert(0, str(CHECKER.parents[1] / "hooks" / "lib"))
+from user_home import home_env  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("wiring", CHECKER)
 wiring = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wiring)
@@ -449,7 +452,7 @@ class PluginShapes(Machine):
             data["enabledPlugins"] = {"plug@own": enabled}
             (self.claude / "settings.json").write_text(json.dumps(data))
         p = subprocess.run([sys.executable, "-"], input=CHECKER.read_bytes(), capture_output=True,
-                           timeout=80, env=dict(os.environ, HOME=str(self.home)))
+                           timeout=80, env=dict(os.environ, **home_env(self.home)))
         return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
 
     def here(self):

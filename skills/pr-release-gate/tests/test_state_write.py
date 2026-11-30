@@ -13,6 +13,7 @@ import io
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -49,6 +50,75 @@ class StateWriteTest(unittest.TestCase):
         self.assertEqual(self.run_cli("append", str(self.f), "b")[0], 0)
         self.assertEqual(self.f.read_text(), "a\nb\n")
         self.assertEqual(list(self.d.glob(".*.tmp")), [])
+
+    def _umask(self, value):
+        old = os.umask(value)
+        self.addCleanup(os.umask, old)
+
+    def test_private_write_creates_a_0700_folder_and_a_0600_file_under_umask_022(self):
+        self._umask(0o022)  # the mode an interactive shell gives
+        target = self.d / "cfg" / "deep" / "phill.key"
+        self.assertEqual(self.run_cli("private", str(target), stdin=b"SECRET-STAND-IN\n")[0], 0)
+        self.assertEqual(target.read_bytes(), b"SECRET-STAND-IN\n")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(target.parent.stat().st_mode), 0o700)
+        self.assertEqual(list(target.parent.glob(".*.tmp")), [])
+
+    def test_private_write_over_an_exposed_file_ends_0600_with_the_new_bytes(self):
+        """The kind seen twice in review (lockout handoff 840624ac, heygen fallback 92606e04): a
+        redirection into an existing 0644 file keeps 0644. The owner must not."""
+        self._umask(0o022)
+        folder = self.d / "cfg"
+        folder.mkdir(mode=0o755)
+        target = folder / "phill.key"
+        target.write_bytes(b"OLD-EXPOSED\n")
+        os.chmod(target, 0o644)
+        state_write.write_private(target, b"NEW-PRIVATE\n")
+        self.assertEqual(target.read_bytes(), b"NEW-PRIVATE\n")
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+
+    def test_private_write_replaces_a_symlink_at_the_target_and_never_writes_its_destination(self):
+        elsewhere = self.d / "elsewhere.txt"
+        elsewhere.write_bytes(b"UNTOUCHED\n")
+        folder = self.d / "cfg"
+        folder.mkdir()
+        target = folder / "phill.key"
+        target.symlink_to(elsewhere)
+        state_write.write_private(target, b"NEW-PRIVATE\n")
+        self.assertFalse(target.is_symlink())
+        self.assertEqual(target.read_bytes(), b"NEW-PRIVATE\n")
+        self.assertEqual(elsewhere.read_bytes(), b"UNTOUCHED\n")
+
+    def test_private_write_failure_leaves_a_symlink_target_and_its_destination_untouched(self):
+        """Codex review of ee4c64ba: the writer unlinked a symlink at the target before writing, so a
+        write that then failed left neither link nor file. Nothing at the target may change until
+        the new bytes are on disk."""
+        elsewhere = self.d / "elsewhere.txt"
+        elsewhere.write_bytes(b"UNTOUCHED\n")
+        folder = self.d / "cfg"
+        folder.mkdir()
+        target = folder / "phill.key"
+        target.symlink_to(elsewhere)
+        with mock.patch.object(os, "fsync", enospc):
+            with self.assertRaises(OSError):
+                state_write.write_private(target, b"NEW-PRIVATE\n")
+        self.assertTrue(target.is_symlink(), "the old link must survive a failed write")
+        self.assertEqual(os.readlink(target), str(elsewhere))
+        self.assertEqual(elsewhere.read_bytes(), b"UNTOUCHED\n")
+        self.assertEqual(list(folder.glob(".*.tmp")), [])
+
+    def test_private_write_failure_keeps_the_old_bytes_and_exits_nonzero(self):
+        folder = self.d / "cfg"
+        folder.mkdir()
+        target = folder / "phill.key"
+        target.write_bytes(b"old\n")
+        with mock.patch.object(os, "fsync", enospc):
+            rc, err = self.run_cli("private", str(target), stdin=b"new\n")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(target.read_bytes(), b"old\n")
+        self.assertEqual(list(folder.glob(".*.tmp")), [])
+        self.assertIn("errno", err)
 
     def test_each_failing_step_exits_nonzero_names_file_and_errno_and_keeps_old_bytes(self):
         self.f.write_text("old\n")

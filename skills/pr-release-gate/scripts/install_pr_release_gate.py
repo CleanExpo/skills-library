@@ -14,6 +14,7 @@ from pathlib import Path
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
 from hook_entry import register  # noqa: E402
+from tool_call import MATCHER, RETIRED_SHELLS  # noqa: E402
 from user_home import user_home  # noqa: E402
 
 HOME = Path(user_home())
@@ -54,14 +55,16 @@ def hook_command() -> str:
 
 # Every shell tool a session can push from. Bash alone left the PowerShell tool unchecked:
 # on 07/11/2026 a command refused under Bash ran through PowerShell with no hook (grill 18).
-SHELL_MATCHERS = ("Bash", "PowerShell")
+# Any name on such a list left the next shell open, so the hook is registered for every tool that
+# can act and reads what the call does (UNI-3634).
+MATCHERS = (MATCHER,)
 
 
 def install_claude_hook() -> None:
     # One sound entry under each matcher, by the one shared rule (hooks/lib/hook_entry.py).
     # An entry from before GATE was quoted (RA-7791), under another Python, or with a timeout
     # (UNI-3522) is this gate, and gets no twin.
-    register(SETTINGS, SHELL_MATCHERS, hook_command())
+    register(SETTINGS, MATCHERS, hook_command(), RETIRED_SHELLS)
 
 
 def configured_hooks_path() -> Path | None:

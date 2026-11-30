@@ -57,6 +57,7 @@ run  skills/engineering-requirements/harness/test_case_set.py
 run  skills/engineering-requirements/tests/test_calibration_window.py
 run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
+run  scripts/test_check_enforcement_wiring.py
 run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
 run  scripts/test_preflight.py
@@ -110,6 +111,8 @@ run  skills/orchestrator/tests/test_install.py
 run  skills/orchestrator/tests/test_orchestrator.py
 run  skills/orchestrator/tests/test_run_mutants.py
 run  skills/forge/tests/test_scan.py
+run  tests/test_bootstrap.py
+run  skills/adopt-gstack/install/test_denied_codex_skills.py
 run  skills/nexus-scientific/library/pacsomatic/tests/test_run_pacsomatic.py
 run  skills/nexus-deep/tests/test_nexus_deep_cli.py
 run  skills/pr-release-gate/tests/test_accept_verdict.py
@@ -171,6 +174,7 @@ run  skills/pr-release-gate/tests/test_affected_tests.py
 run  skills/pr-release-gate/tests/test_pr_word_in_filename.py
 run  skills/pr-release-gate/tests/test_inert_text.py
 run  skills/pr-release-gate/tests/test_hook_matchers.py
+run  skills/pr-release-gate/tests/test_release_by_action.py
 run  skills/pr-release-gate/tests/test_wrapper_shapes.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
@@ -193,10 +197,12 @@ run  skills/spm/scripts/test_preflight.py
 run  skills/spm/scripts/test_journal_event.py
 run  skills/spm/scripts/test_board.py
 run  skills/spm/scripts/test_design_gate.py
+run  skills/supabase-write-gate/tests/test_gate_by_action.py
 run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py
 run  tests/test_cloud_secrets_gate.py
+run  tests/test_cloud_secrets_gate_newlines.py
 run  tests/test_cloud_secrets_gate_names.py
 run  tests/test_cloud_secrets_gate_quoted.py
 run  tests/test_cloud_secrets_gate_author.py

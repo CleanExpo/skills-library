@@ -24,7 +24,8 @@ that checks it, and the auto-mode classifier blocks that. The app copies the mar
 into its cache when the founder runs the two commands this prints.
 
 WINDOWS ONLY, a named limit: hooks.json names C:\\Program Files\\Python311\\python.exe. On
-any other platform it refuses rather than install hooks that cannot start.
+any other platform it refuses (exit 3, declined on purpose, which bootstrap.sh does not count as
+a failure) rather than install hooks that cannot start.
 """
 from __future__ import annotations
 
@@ -96,7 +97,8 @@ def inside(parent: str, child: str) -> bool:
 
 def main(platform: str = sys.platform) -> int:
     if platform != "win32":
-        return fail("refused: hooks.json names a Windows Python path; this installer is Windows-only")
+        fail("refused: hooks.json names a Windows Python path; this installer is Windows-only")
+        return 3
     known = os.path.expanduser("~/.claude/plugins/known_marketplaces.json")
     try:
         with open(known, encoding="utf-8") as f:

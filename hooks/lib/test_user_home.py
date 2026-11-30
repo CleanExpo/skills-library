@@ -24,7 +24,7 @@ import user_home  # noqa: E402
 
 # Installers that do not call user_home() yet, and why. Only ever shrinks.
 NOT_YET = {
-    # UNI-3639 is changing these three. They move to user_home() after it merges.
+    # UNI-3639 has merged. UNI-3659 moves these three to user_home().
     "skills/forge/install/install-evidence-gate.py",
     "hooks/unite-loop-breaker/install/install-unite-loop-breaker.py",
     "skills/orchestrator/install/install_orchestrator.py",
@@ -48,7 +48,6 @@ HOME_ONLY = {
     "skills/done-harness/scripts/test_donectl_note.py",
     "skills/done-harness/scripts/test_donectl_resolve.py",
     "skills/engineering-requirements/tests/test_calibration_window.py",
-    "skills/forge/tests/test_evidence_gate.py",
     "skills/gs-freeze/bin/test_check_freeze.py",
     "skills/guardian/tests/test_guardian_watcher.py",
     "skills/guardian/tests/test_install_guardian.py",
@@ -71,13 +70,10 @@ HOME_ONLY = {
     "tests/test_find_cred.py",
 }
 
-# UNI-3639 corrects this one on its own branch. When both are merged it goes from both sets.
-CORRECTED_ELSEWHERE = {"skills/forge/tests/test_evidence_gate.py"}
-
 
 def out_of_step(found: set[str]) -> tuple[list[str], list[str]]:
     """Test files that name HOME only and are not listed, and listed files that no longer do."""
-    return sorted(found - HOME_ONLY), sorted(HOME_ONLY - found - CORRECTED_ELSEWHERE)
+    return sorted(found - HOME_ONLY), sorted(HOME_ONLY - found)
 
 
 def tracked() -> list[str]:
@@ -201,9 +197,6 @@ class NoTestMovesHalfAHome(unittest.TestCase):
         self.assertEqual(out_of_step(HOME_ONLY), ([], []))
         self.assertEqual(out_of_step(HOME_ONLY | {"tests/test_new.py"}), (["tests/test_new.py"], []))
         self.assertEqual(out_of_step(HOME_ONLY - {one}), ([], [one]))
-        # A file another open branch corrects passes both ways, or the second merge turns main red.
-        self.assertEqual(out_of_step(HOME_ONLY - CORRECTED_ELSEWHERE), ([], []))
-        self.assertLessEqual(CORRECTED_ELSEWHERE, HOME_ONLY)
 
     def test_the_search_sees_each_way_to_write_it(self):
         for line in ('env = dict(os.environ, HOME=x)', 'env = {"HOME": x}', 'os.environ["HOME"] = x',

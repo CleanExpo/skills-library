@@ -7,11 +7,10 @@ This exists because ~/.claude/hooks/ and settings.json are gitignored, so the ga
 does not propagate by syncing the repo. Every machine has to run this, and
 bootstrap.sh calls it so a fresh machine gets it without anyone remembering.
 
-MATCHERS (grill 18, 07/11/2026). The gate reads the Supabase MCP tools AND the two shell
-tools. This installer used to register only the MCP matcher and stop at the first match;
-the Bash matcher was added by hand on some machines and PowerShell on none, so a command
-refused under Bash ran through PowerShell unchecked. Each matcher is now ensured on its
-own, so re-running upgrades a machine that has only some of them.
+ONE MATCHER (UNI-3634, 30/11/2026). Until then this installer registered a list: the word
+"supabase" in a server's name, Bash and PowerShell. A connector named by an id and every other
+shell were on no list. The gate is now registered once, for every tool that can act
+(hooks/lib/tool_call.py), and decides from the call itself. The old entries are moved, not kept.
 """
 from __future__ import annotations
 
@@ -23,12 +22,14 @@ from pathlib import Path
 # load the rule must stop, not guess.
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks" / "lib"))
 from hook_entry import register  # noqa: E402
+from tool_call import MATCHER, RETIRED_SHELLS, RETIRED_SUPABASE  # noqa: E402
 from user_home import user_home  # noqa: E402
 
 HOME = Path(user_home())
 SETTINGS = HOME / ".claude" / "settings.json"
 HOOK = HOME / ".claude" / "hooks" / "PreToolUse" / "supabase_write_gate.py"
-MATCHERS = ("mcp__.*[Ss]upabase.*", "Bash", "PowerShell")
+MATCHERS = (MATCHER,)
+RETIRED = (RETIRED_SUPABASE, *RETIRED_SHELLS)
 
 
 def hook_command() -> str:
@@ -50,7 +51,7 @@ def main() -> int:
     # One sound entry under each matcher, by the one shared rule (hooks/lib/hook_entry.py).
     # Reviews of a7ea0f3b, db611864, 5b79b600 and 62e07dd6 each found an entry taken for the gate
     # that was not one (lookalike name, echo, "async": true, "type": "prompt").
-    register(SETTINGS, MATCHERS, hook_command())
+    register(SETTINGS, MATCHERS, hook_command(), RETIRED)
     return 0
 
 

@@ -4033,6 +4033,94 @@ def non_draft_create_refusal(gh_actions: list, segments: list[list[str]]) -> boo
     return True
 
 
+# A release through a service instead of a shell (UNI-3634), known by what the call does: its
+# action's words and the thing it changes, never by the server's name or a list of actions. Every
+# excuse below is an allow-list over ALL the action's words, so no one word can excuse the rest, and
+# every input is read through Call.values, so no one input can hide another.
+SERVICE_READS = frozenset({"get", "list", "search", "read", "find", "view", "fetch", "compare",
+                           "download"})
+SERVICE_READ_NOUNS = frozenset({
+    "pull", "request", "pr", "file", "content", "commit", "ref", "tree", "release", "tag", "branch",
+    "latest", "by", "review", "comment", "thread", "status", "check", "diff", "code", "issue",
+    "repository", "repo", "all", "my", "open", "closed", "patch", "info", "mergeability", "reaction",
+    "user", "recent", "in", "changed", "filename", "name", "combined", "blob", "workflow", "run",
+    "job", "log", "step", "artifact", "author", "reviewer", "label", "of", "for"})
+SERVICE_FILES = frozenset({"blob", "file", "content", "commit", "ref", "tree", "release", "tag", "push",
+                           "merge", "pull", "pr", "ready"})
+SERVICE_DISCUSSION = frozenset({
+    "review", "comment", "note", "add", "create", "update", "edit", "delete", "write", "submit",
+    "dismiss", "reply", "to", "resolve", "unresolve", "pending", "pull", "pr", "request", "commit",
+    "issue", "thread", "reaction", "reviewer", "label", "remove", "from"})
+SERVICE_TALK = frozenset({"review", "comment", "note", "thread", "reaction", "reviewer", "label"})
+SERVICE_AUTO = frozenset({"auto", "merge", "pull", "request", "pr", "set", "enable", "update"})
+SERVICE_AUTO_OFF = frozenset({"disable", "cancel", "pull", "request", "pr", "auto", "merge"})
+SERVICE_PR_EDIT = frozenset({"update", "edit", "pull", "request", "pr"})
+SERVICE_PR_NO_RELEASE = frozenset({"bind", "unbind", "close", "pull", "request", "pr"})
+SERVICE_PR_TO_DRAFT = frozenset({"convert", "pull", "request", "pr", "to", "draft"})
+SERVICE_TEXT = frozenset({"title", "body", "description", "comment", "message"})
+
+
+def service_releases(call) -> bool:
+    """True when this service call would publish code, open, ready or merge a pull request."""
+    words = [word if len(word) < 3 or word.endswith(("ss", "us"))
+             else word.removesuffix("es" if word.endswith("uses") else "s")
+             for word in call.action.split("_")]
+    for i in range(len(words) - 1):  # GitLab's name for a pull request
+        if words[i:i + 2] == ["merge", "request"]:
+            words[i] = "pull"
+    said = set(words)
+    if SERVICE_READS & said and SERVICE_READS | SERVICE_READ_NOUNS >= said:
+        return False
+    if {"auto", "merge"} <= said:  # turning auto-merge off releases nothing
+        enabled = call.values("enabled")
+        if enabled and all(value is False for value in enabled) and SERVICE_AUTO >= said:
+            return False
+        return not ({"disable", "cancel"} & said and SERVICE_AUTO_OFF >= said)
+    if SERVICE_TALK & said and SERVICE_DISCUSSION >= said:
+        return False
+    pull = "pr" in said or {"pull", "request"} <= said
+    if (pull or "diff" in said) and ({"merge", "ready"} & said or _asks_to_release(call)):
+        return True
+    if pull and {"update", "edit"} & said and SERVICE_PR_EDIT >= said:  # an edit, unless it changes the draft state
+        return any(value is not True for value in call.values("draft"))
+    if pull:
+        return not (({"bind", "unbind", "close"} & said and SERVICE_PR_NO_RELEASE >= said)
+                    or ({"convert", "draft"} <= said and SERVICE_PR_TO_DRAFT >= said))
+    if "push" in said and {"git", "branch", "commit", "repo", "repository", "fork"} & said:
+        return True
+    if any(call.values("project_id")) and {"release", "tag"} & set(words[1:]):
+        return True
+    return _names_repository(call) and bool(SERVICE_FILES & said)
+
+
+def _names_repository(call) -> bool:
+    """An input with the word repo or repository in its name, whatever its other words (repo,
+    repository_full_name, repo_slug), or GitLab's project with a branch, ref or tag. A folder on this
+    machine (repo_path) is not one."""
+    for name, value in call.items():
+        words = set(name.split("_"))
+        if value and {"repo", "repository"} & words and not {"path", "dir", "folder"} & words:
+            return True
+    return any(call.values("project_id")) and any(
+        call.values("branch", "ref", "tag_name", "commit_message"))
+
+
+def _asks_to_release(call) -> bool:
+    """An input that is one word or name, not free text, and says to ready or merge."""
+    return any(isinstance(value, str) and re.fullmatch(r"[A-Za-z_-]+", value)
+               and {"ready", "merge"} & set(_tool_call().spell(value).split("_"))
+               for name, value in call.items() if name not in SERVICE_TEXT)
+
+
+def _tool_call():
+    """hooks/lib/tool_call.py, loaded only by the hook. If it cannot load, the hook refuses."""
+    lib = str(Path(__file__).resolve().parents[3] / "hooks" / "lib")
+    if lib not in sys.path:
+        sys.path.append(lib)
+    import tool_call
+    return tool_call
+
+
 def hook() -> int:
     """The PreToolUse hook; every refusal is written to the shared block log."""
     return run_logged("pr_release_gate", _hook)
@@ -4044,20 +4132,47 @@ def _hook() -> int:
     except Exception:
         sys.stderr.write("PR release gate BLOCKED: malformed hook payload\n")
         return 2
-    if not isinstance(payload, dict) or not isinstance(payload.get("tool_input"), dict):
+    call = _tool_call().Call(payload) if isinstance(payload, dict) else None
+    if call is None or not call.has_input:
         sys.stderr.write("PR release gate BLOCKED: missing hook tool_input schema\n")
         return 2
-    tool_input = payload["tool_input"]
-    command = str(tool_input.get("command") or tool_input.get("cmd") or "")
-    if not command.strip():
+    tool = call.tool
+    commands = call.commands()
+    if not commands and tool in ("", "Bash", "PowerShell"):
         sys.stderr.write("PR release gate BLOCKED: missing hook command\n")
         return 2
+    # A server's own shell runs in a folder this hook cannot know, so a release there is refused
+    # below. Every other check on the command's text is the same for every shell.
+    served = tool.startswith("mcp__")
+    if served and service_releases(call):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: `{tool}` carries no release receipt, so this gate cannot "
+            "check what it would publish. Push with git and open the draft with "
+            "`pr_release_gate.py pr-create`, from the session's own shell. Ready and merge "
+            "are Phill's.\n")
+        return 2
+    if not commands:
+        return 0
+    try:
+        folder = call.folder()
+    except ValueError as exc:
+        sys.stderr.write(f"PR release gate BLOCKED: {exc}\n")
+        return 2
+    # Which of two commands a tool runs is not known, so each is judged, and the first refusal stands.
+    for command in commands[1:]:
+        refused = _hook_command(command, tool, folder)
+        if refused:
+            return refused
+    return _hook_command(commands[0], tool, folder)
+
+
+def _hook_command(command: str, tool: str, hook_cwd: str | None) -> int:
+    served = tool.startswith("mcp__")
     if os.environ.get("PR_RELEASE_GATE_HUMAN_OVERRIDE") == "1" and (
         invokes(command, "git") or invokes(command, "gh")
     ):
         log_human_override(command)
         return 0
-    hook_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or None
     global _HOOK_CWD
     _HOOK_CWD = str(hook_cwd) if hook_cwd else None  # one directory for every heredoc pass
     # A command run through wsl.exe executes inside WSL: its repository, git aliases and
@@ -4128,6 +4243,14 @@ def _hook() -> int:
     if is_draft_undo(command):
         sys.stderr.write("PR release gate: `ready --undo` returns a PR to draft; allowed\n")
         return 0
+    if served and (is_push_invocation(release_view)
+                   or any(action in RELEASE_ACTIONS | UPDATE_ACTIONS for action in gh_actions)
+                   or (wsl is not None and not _release_is_plain(shlex.join(wsl[2])))
+                   or (wsl is not None and is_push_invocation(shlex.join(wsl[2])))):
+        sys.stderr.write(
+            f"PR release gate BLOCKED: `{tool}` runs its own shell, and this gate cannot tell "
+            "which folder that shell is in. Run the release command in the session's own shell.\n")
+        return 2
     if wsl is not None:
         # The command inside an admitted wsl.exe call is held to the plain-release rule (see
         # release_not_plain) here, before WSL is asked, whatever gate version WSL has.
@@ -4186,13 +4309,13 @@ def _hook() -> int:
         return 2
     if has_update:
         return update_branch_hook(command, typed_command, release_view, gh_actions,
-                                  tool_input, payload)
+                                  hook_cwd)
     if is_push and not has_gh_release and is_branch_deletion_only(command):
         sys.stderr.write(
             "PR release gate: branch-deletion push, receipt waived; no other check was skipped\n")
         return 0
     try:
-        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        default_cwd = hook_cwd or os.getcwd()
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
             raise ValueError(
@@ -4237,7 +4360,7 @@ def pr_head_oid(selector: str, cwd: Path) -> str:
 
 
 def update_branch_hook(command: str, typed_command: str, release_view: str,
-                       gh_actions: list, tool_input: dict, payload: dict) -> int:
+                       gh_actions: list, hook_cwd: str | None) -> int:
     """`gh pr update-branch`: allowed only for a receipted head that IS the PR head.
 
     GitHub then merges main into the PR branch, which moves the head off the receipt.
@@ -4260,7 +4383,7 @@ def update_branch_hook(command: str, typed_command: str, release_view: str,
         selector = next((t for t in after if not t.startswith("-")), "")
         if selector and not selector.isdigit():
             raise ValueError("name the PR by its number (or none, for this branch's PR)")
-        default_cwd = tool_input.get("cwd") or tool_input.get("workdir") or payload.get("cwd") or os.getcwd()
+        default_cwd = hook_cwd or os.getcwd()
         targets = release_targets(command, str(default_cwd))
         if len(targets) != 1 or not targets[0]:
             raise ValueError("update-branch must target exactly one repository context")

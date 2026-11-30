@@ -1,5 +1,14 @@
 # Affected tests locally, full suite on GitHub (R1)
 
+## Contents
+- [What runs where](#what-runs-where)
+- [When the recorded commands run again (UNI-3566)](#when-the-recorded-commands-run-again-uni-3566)
+- [The repository declares its full-suite check](#the-repository-declares-its-full-suite-check)
+- [How the affected set is chosen (`scripts/affected_tests.py`, the one owner)](#how-the-affected-set-is-chosen-scriptsaffected_testspy-the-one-owner)
+- [The heavy lock (UNI-3541)](#the-heavy-lock-uni-3541)
+- [Node (UNI-3544)](#node-uni-3544)
+- [The CI mirror never claims the full suite for a partial run](#the-ci-mirror-never-claims-the-full-suite-for-a-partial-run)
+
 Founder ruling R1, 24/11/2026 ("Yes, move to CI"; `ops/pr-throughput-design-20261124.md`).
 Tickets: UNI-3541 (heavy lock), UNI-3544 (Node before any lock).
 
@@ -7,12 +16,42 @@ Tickets: UNI-3541 (heavy lock), UNI-3544 (Node before any lock).
 
 | Where | What | Proves |
 |---|---|---|
-| Mac, `issue` and pre-push `verify` | type-check and lint (`--test`), plus the tests this change can affect (`--affected-tests`) | the change does not break what it touches |
+| Mac, `issue` | type-check and lint (`--test`), plus the tests this change can affect (`--affected-tests`) | the change does not break what it touches |
+| Mac, push hook, pre-push `verify` and `gh pr create` | nothing again for a work branch; the recorded commands again for every other push (UNI-3566, below) | a push that reaches `main` directly was run on this machine first |
 | GitHub, required checks on the exact pushed head | the full suite (split across machines if the repo shards it) | the whole suite on this commit |
 
 `publish`, `attest` and the PR-create check refuse the receipt status until the declared
 full-suite check on the exact head has completed with conclusion `success`. Pending, failed,
 cancelled, skipped or absent is refused.
+
+## When the recorded commands run again (UNI-3566)
+
+`issue` ran them on the clean HEAD it signed. They are **not** run again only when all three
+hold (`rerun_needed` in `pr_release_gate.py` is the one owner):
+
+1. the receipt was issued on this exact commit, not carried to it by `resign-after-update`;
+2. git itself says the push goes to one address (`git remote get-url --push --all origin`, so
+   pushurl, insteadOf and pushInsteadOf count), that address is the same github.com repository as
+   this clone's own `remote.origin.url`, `origin` carries no setting the gate does not recognise,
+   and every ref published is a recognised work branch (`WORK_BRANCH`: a ticket branch such
+   as `uni-3566-slug`, or `fix/`, `feat/`, `docs/`, `chore/`, `test/`, `claude/`, `codex/`,
+   `phillmcgurk/`). `gh pr create` publishes no commit;
+3. the repository declares its full-suite check (next section), the same on this commit and on
+   the `main` commit it started from (a branch cannot declare its own proof), so GitHub runs the
+   whole suite on the same commit and no PR opens before it succeeds.
+
+Anything else runs them again: `main`, a tag, another remote, an unrecognised name, a destination that
+cannot be read from the command, a repository with no declaration, and `verify` on its own. A
+push to `main` can deploy before GitHub's checks finish, so there the local run stays. Every
+other check in `verify` (signature, exact commit, review, mirror, clean tree, 24 h) runs every
+time, and the recorded results are read every time.
+
+Named limit: the gate reads the address, not what carries the bytes to it. An ssh config
+alias for github.com, `core.sshCommand`, a proxy or DNS that sends that address elsewhere is not
+detected.
+
+Why: on 29/11/2026 commit 4959ccef had its review in 5 minutes and reached GitHub about two
+hours later; the same suites ran in `issue`, the push hook, pre-push and again on GitHub.
 
 ## The repository declares its full-suite check
 
@@ -46,11 +85,11 @@ affected run can fall back to the full suite. The path is never derived from `TM
 lanes with different temp directories would lock different files and exclude nobody.
 
 - Affected plan: nothing queues.
-- Full plan: only the recorded full-suite command holds the lock, in `issue` and again in the
-  pre-push `verify`. The issue as a whole, and its CI mirror, is not queued: the mirror has its
+- Full plan: only the recorded full-suite command holds the lock, in `issue` and in any
+  `verify` that re-runs it. The issue as a whole, and its CI mirror, is not queued: the mirror has its
   own slot queue (RestoreAssist's lead took it out from under `ra-heavy.lock`, 24/11/2026).
 - Plain `--test` commands with `--heavy-lock` keep the RA-8585 behaviour (the whole issue
-  queues), and the pre-push re-run of that receipt now holds the same lock. The lock is not
+  queues), and a re-run of that receipt holds the same lock. The lock is not
   re-entrant, so the held path is passed to children in `PR_RELEASE_GATE_HEAVY_LOCK_HELD` and
   they do not take it again.
 

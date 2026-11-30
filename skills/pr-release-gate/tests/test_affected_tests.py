@@ -503,8 +503,9 @@ class VitestConfigFromTheRepoScript(Fixture):
 
 
 class IssueThenPrePushVerify(Fixture):
-    """End to end: `issue --affected-tests` records the command, and the pre-push `verify`
-    re-runs the same affected selection. A full plan queues the whole issue on the lock."""
+    """End to end: `issue --affected-tests` records the command. A `verify` that re-runs it
+    (no published refs given, so the destination is unknown) makes the same selection; a
+    work-branch push does not re-run it (UNI-3566)."""
 
     def setUp(self):
         super().setUp()
@@ -581,6 +582,9 @@ class IssueThenPrePushVerify(Fixture):
         self.assertEqual([c["argv"] for c in calls],
                          [["vitest", "related", "--run", "src/a.ts"]] * 2)
         self.assertFalse(any(c["lock_held"] for c in calls))
+        self.assertEqual(gate.verify_receipt(Path(self.repo), published=[
+            "refs/heads/uni-3566-slug"]), 0)
+        self.assertEqual(len(self.npx_calls()), 2, "a work-branch push ran the tests again")
 
     @unittest.skipIf(LOCK_TOOL, LOCK_TOOL or "")
     def test_package_json_change_runs_the_full_suite_under_the_lock_in_issue_and_verify(self):

@@ -95,6 +95,21 @@ class DurationHistoryTests(unittest.TestCase):
             m.remember_duration(self.f, "k", 10.0)  # must not raise
         self.assertEqual(list(self.d.iterdir()), [])
 
+    def test_a_write_never_touches_another_writers_file(self):
+        # The name was <history>.<pid>.tmp. A second writer in this process, or a live run whose
+        # pid looks the same from another container, had the same one: it was overwritten, and
+        # the clean-up after a failed write removed it (review of 830e2a2b).
+        import os
+        from unittest import mock
+        theirs = self.f.with_name(f"{self.f.name}.{os.getpid()}.tmp")
+        theirs.write_text("another writer")
+        with mock.patch.object(m.os, "replace", side_effect=PermissionError("in use")):
+            m.remember_duration(self.f, "k", 10.0)
+        self.assertEqual([p.name for p in self.d.iterdir()], [theirs.name])
+        m.remember_duration(self.f, "k", 10.0)
+        self.assertEqual(theirs.read_text(), "another writer")
+        self.assertEqual(m.measured_duration(self.f, "k"), 10.0)
+
 
 class JobLoopTests(unittest.TestCase):
     """The step loop uses the measured history, and records a passing run."""

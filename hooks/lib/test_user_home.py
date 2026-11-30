@@ -71,6 +71,14 @@ HOME_ONLY = {
     "tests/test_find_cred.py",
 }
 
+# UNI-3639 corrects this one on its own branch. When both are merged it goes from both sets.
+CORRECTED_ELSEWHERE = {"skills/forge/tests/test_evidence_gate.py"}
+
+
+def out_of_step(found: set[str]) -> tuple[list[str], list[str]]:
+    """Test files that name HOME only and are not listed, and listed files that no longer do."""
+    return sorted(found - HOME_ONLY), sorted(HOME_ONLY - found - CORRECTED_ELSEWHERE)
+
 
 def tracked() -> list[str]:
     out = subprocess.run(["git", "-C", str(REPO), "ls-files", "--cached", "--others",
@@ -184,8 +192,18 @@ class NoTestMovesHalfAHome(unittest.TestCase):
         tests = [f for f in tracked() if is_test(f) and not f.startswith("hooks/lib/test_user_home")]
         self.assertGreater(len(tests), 100)
         found = {f for f in tests if home_only((REPO / f).read_text(encoding="utf-8", errors="replace"))}
-        self.assertEqual(sorted(found - HOME_ONLY), [], "use user_home.home_env(folder)")
-        self.assertEqual(sorted(HOME_ONLY - found), [], "corrected: take it out of HOME_ONLY")
+        new, corrected = out_of_step(found)
+        self.assertEqual(new, [], "use user_home.home_env(folder)")
+        self.assertEqual(corrected, [], "corrected: take it out of HOME_ONLY")
+
+    def test_the_list_names_every_file_out_of_step_with_it(self):
+        one = "hooks/test_stuck_alert.py"
+        self.assertEqual(out_of_step(HOME_ONLY), ([], []))
+        self.assertEqual(out_of_step(HOME_ONLY | {"tests/test_new.py"}), (["tests/test_new.py"], []))
+        self.assertEqual(out_of_step(HOME_ONLY - {one}), ([], [one]))
+        # A file another open branch corrects passes both ways, or the second merge turns main red.
+        self.assertEqual(out_of_step(HOME_ONLY - CORRECTED_ELSEWHERE), ([], []))
+        self.assertLessEqual(CORRECTED_ELSEWHERE, HOME_ONLY)
 
     def test_the_search_sees_each_way_to_write_it(self):
         for line in ('env = dict(os.environ, HOME=x)', 'env = {"HOME": x}', 'os.environ["HOME"] = x',

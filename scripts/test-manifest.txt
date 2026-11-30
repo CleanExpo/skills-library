@@ -172,6 +172,7 @@ run  skills/pr-release-gate/tests/test_affected_tests.py
 run  skills/pr-release-gate/tests/test_pr_word_in_filename.py
 run  skills/pr-release-gate/tests/test_inert_text.py
 run  skills/pr-release-gate/tests/test_hook_matchers.py
+run  skills/pr-release-gate/tests/test_release_by_action.py
 run  skills/pr-release-gate/tests/test_wrapper_shapes.py
 run  skills/pr-release-gate/tests/test_publish.py
 run  skills/pr-release-gate/tests/test_receipt_base_binding.py
@@ -194,6 +195,7 @@ run  skills/spm/scripts/test_preflight.py
 run  skills/spm/scripts/test_journal_event.py
 run  skills/spm/scripts/test_board.py
 run  skills/spm/scripts/test_design_gate.py
+run  skills/supabase-write-gate/tests/test_gate_by_action.py
 run  skills/supabase-write-gate/tests/test_write_gate_scope.py
 run  skills/waterline/tests/test_anchor.py
 run  skills/waterline/tests/test_scripts.py

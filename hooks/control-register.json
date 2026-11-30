@@ -6,9 +6,9 @@
       "id": "supabase_write_gate",
       "path": "hooks/PreToolUse/supabase_write_gate.py",
       "in_repo": true,
-      "event": "PreToolUse: mcp__.*[Ss]upabase.*, Bash, PowerShell",
+      "event": "PreToolUse: every tool except Read, Edit, Write, NotebookEdit, Glob, Grep (hooks/lib/tool_call.py MATCHER, UNI-3634)",
       "refuses": "tool-call",
-      "registered_on_pc": "yes (Bash, MCP; PowerShell after this change is installed)",
+      "registered_on_pc": "yes, under the matchers from before UNI-3634 (Bash, PowerShell, named MCP); the one matcher after this change is installed",
       "owner": "skills/supabase-write-gate",
       "incident": "28/07/2026: an agent created a table in RestoreAssist production through apply_migration, with no branch, PR or review.",
       "platform_replacement": "Shell: a read-only database login per project (skills/supabase-write-gate/references/read-only-db-login.md, Phill's credential action), plus Claude Code permissions and the auto-mode classifier for commands that name no database. MCP: no platform allow-list exists for MCP tools, so the hook stays.",
@@ -17,14 +17,17 @@
       "measured": "598 BLOCK lines 11/10-07/11/2026 in the legacy log; about 69% 'cannot read / tokenise / substitution'.",
       "named_limits": [
         "K1, shell spelling (07/11/2026, repeated-finding rule). The early pass reads shell text; the shell can spell a database client so the text never names one. Not patched one by one, not tested for again. Examples (round 2 findings 1-3 on cd4450a2): ps$''ql (ANSI-C quotes), PowerShell & ('ps'+'ql') (string joining), command cd sub && bash write.sh (cd spelled another way). The lock that sees every spelling is the read-only database login per project (references/read-only-db-login.md), prepared here and created only by Phill.",
-        "A database reached with no surface named anywhere the gate can read (a connection string only in an environment variable, a script inside WSL's own filesystem). Same lock: the read-only login."
+        "A database reached with no surface named anywhere the gate can read (a connection string only in an environment variable, a script inside WSL's own filesystem). Same lock: the read-only login.",
+        "D1, a door whose input this gate does not read (30/11/2026, UNI-3634): text that is not a top-level `command` or `cmd` input, with its `args`: keys typed into a running process or terminal, code run in a browser page, mouse and keyboard control, and a command inside another object (a cloud sandbox's requestBody). Same lock: the read-only login.",
+        "D2, an id-named connector's write that nobody has predicted and that names no 20-letter project reference (a new action carrying only branch_id). Every write action the connector had on 30/11/2026 is recognised without one. Same lock: the read-only login.",
+        "D4, a refusal that may be too wide: execute_sql, apply_migration and deploy_edge_function are refused on any server unless the SQL only reads, because a connector locked to one project sends no project_id and nothing else tells it from another database's service. On 30/11/2026 no other connected server had these actions."
       ]
     },
     {
       "id": "pr_release_gate",
       "path": "skills/pr-release-gate/scripts/pr_release_gate.py",
       "in_repo": true,
-      "event": "PreToolUse: Bash, PowerShell (argument: hook)",
+      "event": "PreToolUse: every tool except Read, Edit, Write, NotebookEdit, Glob, Grep (argument: hook; hooks/lib/tool_call.py MATCHER, UNI-3634)",
       "refuses": "tool-call",
       "registered_on_pc": "twice for Bash (two Pythons), once for PowerShell",
       "owner": "skills/pr-release-gate",
@@ -35,7 +38,11 @@
       "measured": "no log before 07/11/2026; 5 refusals of this session's own non-release commands seen 07/11.",
       "named_limits": [
         "K1, shell spelling (07/11/2026, repeated-finding rule). The hook reads shell text; the shell assembles commands the text reader does not see. Three review rounds found 14 such spellings and each fix found more. Not patched one by one, not tested for again. Examples: X=git; Y=push; $X $Y (variables), echo $'x\\''$(g''it push) (ANSI-C quote), bash <<<$'git push' (here-string), PowerShell iex 'git push' (round 2 findings 4-6 on cd4450a2). Backstops that see the real action: the git pre-push hook (inside git, after the shell) and GitHub's required nexus/release-receipt status on main with human merge only.",
-        "K2, a program that releases without git or gh in the typed text (14/11/2026, UNI-3401). A script or make target that runs git inside, an HTTP client calling the GitHub API (curl, wget, Invoke-RestMethod), or ssh to another host. No reader of the typed command can see what such a program does. Not tested for again. Unquoted PowerShell backslash paths (C:\\\\...\\\\git.exe push) belong to K1: POSIX lexing drops the backslashes; quoted paths are read. Same backstops as K1."
+        "K2, a program that releases without git or gh in the typed text (14/11/2026, UNI-3401). A script or make target that runs git inside, an HTTP client calling the GitHub API (curl, wget, Invoke-RestMethod), or ssh to another host. No reader of the typed command can see what such a program does. Not tested for again. Unquoted PowerShell backslash paths (C:\\\\...\\\\git.exe push) belong to K1: POSIX lexing drops the backslashes; quoted paths are read. Same backstops as K1.",
+        "D1, a door whose input this hook does not read (30/11/2026, UNI-3634): text that is not a top-level `command` or `cmd` input, with its `args`: keys typed into a running process or terminal, code run in a browser page, mouse and keyboard control, and a command inside another object (a cloud sandbox's requestBody). Same backstops as K1.",
+        "D3, a service that names its repository in a way this hook does not know (it knows any input whose name has the word repo or repository, and a project_id with a branch, ref or tag) is refused for a pull request action or a branch push, not for a file write. A cloud agent asked to open a PR (assign_copilot_to_issue) is not a release by this session. Same backstops as K1.",
+        "D5, as before UNI-3634: a folder named in a shell call's input (cwd, workdir) is believed over the session's folder. Two different ones are refused. Same backstops as K1.",
+        "D6, a refusal that may be too wide: an action on a named repository whose words the release gate does not know is refused, reads included when its read word or its noun is new. It fails closed on purpose; the answer to a new one is this limit, not another word. On 30/11/2026 nothing else in the inventory checked was refused."
       ]
     },
     {
@@ -599,6 +606,7 @@
   ],
   "not_hooks": {
     "hooks/lib/block_log.py": "shared block-log writer",
+    "hooks/lib/tool_call.py": "shared rule for which tools the write gates see and what a call carries (UNI-3634)",
     "hooks/lib/hook_entry.py": "shared rule installers use to decide a hook entry is installed",
     "hooks/phone/_common.py": "library for the phone hooks",
     "hooks/phone/tier_classifier.py": "library for the phone gate",

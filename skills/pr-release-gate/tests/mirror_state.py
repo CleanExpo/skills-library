@@ -16,6 +16,7 @@ import shutil
 import site
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import ci_mirror
@@ -27,8 +28,10 @@ from user_home import home_env  # noqa: E402
 HOME = Path(tempfile.mkdtemp(prefix="mirror-test-home-")).resolve()
 STATE = HOME / ".local" / "state" / "pr-release-gate" / "ci-mirror"
 STATE.mkdir(parents=True)
-# A run with no stamp lists and clears this machine's real temp folders. This one has just swept.
+# A run with no stamp, or one over an hour old, lists and clears this machine's real temp folders.
+# This one is dated years ahead: no process lives long enough for it to run out.
 (STATE / ".last-sweep").touch()
+os.utime(STATE / ".last-sweep", (time.time() + 10 ** 8,) * 2)
 ci_mirror.STATE = STATE
 
 

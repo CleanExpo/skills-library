@@ -93,8 +93,9 @@ class TheFolderIsOurOwn(unittest.TestCase):
         self.assertEqual(mirror_state.child_env(CI_MIRROR_SLOTS="1")["CI_MIRROR_SLOTS"], "1")
 
     def test_no_run_under_it_sweeps_this_machines_temp_folders(self):
-        # An empty home has no sweep stamp, so a run would list and clear real temp folders.
-        self.assertLess(time.time() - (mirror_state.STATE / ".last-sweep").stat().st_mtime, 3000)
+        # An empty home has no sweep stamp, so a run would list and clear real temp folders. A stamp
+        # made now counts for an hour, and the gate runs every affected test in one process.
+        self.assertGreater((mirror_state.STATE / ".last-sweep").stat().st_mtime, time.time() + 7 * 86400)
         with mock.patch.dict(os.environ, CI_MIRROR_STALE_HOURS="1"):
             self.assertEqual(mirror_state.child_env()["CI_MIRROR_STALE_HOURS"], "0")
 

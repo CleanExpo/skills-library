@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import quote
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -3440,15 +3441,10 @@ def dispatch_hint(root: Path, started: set | None) -> str:
         branch = "<branch>"
     workflows = root / ".github" / "workflows"
     try:
-        declared = (root / DISPATCH_DECLARATION).read_text(encoding="utf-8").splitlines()
+        declared = (root / DISPATCH_DECLARATION).read_text(encoding="utf-8")
     except (OSError, UnicodeError):  # unreadable is undeclared, never a crash of the refusal
-        declared = []
-    names = []
-    for line in declared:
-        name = line.split("#", 1)[0].strip()
-        # A bare file name of a workflow that exists: no paths, nothing outside the directory.
-        if name and name == Path(name).name and (workflows / name).is_file() and name not in names:
-            names.append(name)
+        declared = ""
+    names = dispatch_names(declared, lambda name: (workflows / name).is_file())
     if not names:
         return (". If this repo's workflows do not run on a branch push, start its PR checks on "
                 f"this branch by hand (gh workflow run <file> --ref {shlex.quote(branch)}) and wait "
@@ -3466,7 +3462,112 @@ def dispatch_hint(root: Path, started: set | None) -> str:
                          for n in names)
     return (". If this repo's workflows do not run on a branch push, run its declared PR checks "
             f"on this branch and wait for them to finish green: {commands}. If they are already "
-            "running on this head, only wait")
+            "running on this head, only wait. `pr_release_gate.py publish --repo-path <repo>` "
+            "(or `pr-create`) starts them once and waits for you (RA-8653)")
+
+
+def dispatch_names(text: str, is_workflow) -> list[str]:
+    """The workflow file names a dispatch declaration lists: one bare file name per line (`#`
+    starts a comment), each a workflow `is_workflow` confirms exists. No paths, nothing outside
+    .github/workflows, no repeats. The one reader for the hint and for starting (RA-8653)."""
+    names = []
+    for line in text.splitlines():
+        name = line.split("#", 1)[0].strip()
+        if name and name == Path(name).name and is_workflow(name) and name not in names:
+            names.append(name)
+    return names
+
+
+def startable_workflows(root: Path, base: str, head: str) -> list[str]:
+    """The workflows `publish` may start on `head` (RA-8653): listed in DISPATCH_DECLARATION on
+    `base`, the main commit the branch started from, and present on `head`. Read from commits,
+    never the working tree, and never from the branch: a branch cannot add a workflow to start
+    (the same rule as its full-suite declaration, UNI-3566)."""
+    shown = subprocess.run(["git", "show", f"{base}:{DISPATCH_DECLARATION.as_posix()}"],
+                           cwd=root, text=True, capture_output=True)
+    if shown.returncode:
+        return []
+
+    def on_head(name: str) -> bool:
+        return subprocess.run(["git", "cat-file", "-e", f"{head}:.github/workflows/{name}"],
+                              cwd=root, capture_output=True).returncode == 0
+    return dispatch_names(shown.stdout, on_head)
+
+
+# RA-8653: how long `publish` and `pr-create` wait, by default, for a declared full-suite check
+# that is absent or still running. RestoreAssist's suite took about 20 minutes on GitHub
+# (25/11/2026); an hour leaves room for a queue. The PreToolUse hook never waits.
+FULL_SUITE_WAIT = 3600.0
+FULL_SUITE_POLL = 30.0
+_sleep = time.sleep
+_clock = time.monotonic
+
+
+def _dispatch_workflow(repo: str, workflow: str, ref: str, root: Path) -> None:
+    """Start one workflow_dispatch run of `workflow` on branch `ref` of github.com/`repo`."""
+    cp = subprocess.run(["gh", "api", "--method", "POST",
+                         f"repos/{repo}/actions/workflows/{quote(workflow, safe='')}/dispatches",
+                         "-f", f"ref={ref}", "--hostname", "github.com"],
+                        cwd=root, text=True, capture_output=True)
+    if cp.returncode:
+        raise ValueError(f"could not start {workflow} on {ref}: {cp.stderr.strip()[:200]}")
+
+
+def full_suite_settled(root: Path, head: str, runs: list) -> bool:
+    """Every declared full-suite check has a GitHub Actions run on `head`, and every run of
+    that name has finished. Whether it passed is full_suite_problems' question, not this one."""
+    declared = _affected_module().declared_full_suite_checks(root, head)
+    for name in declared:
+        matching = [r for r in runs if r.get("name") == name]
+        if not any((r.get("app") or {}).get("slug") == "github-actions" for r in matching):
+            return False
+        if any(r.get("status") != "completed" for r in matching):
+            return False
+    return True
+
+
+def start_full_suite(root: Path, repo: str, branch: str, head: str, base: str, runs: list,
+                     statuses: list, wait: float) -> tuple[list, list]:
+    """RA-8653: give GitHub a full-suite run on the exact pushed head, then wait for it.
+
+    RestoreAssist runs "Unit Tests" only on pull_request, so a new branch has none and
+    `publish` refused it, while no PR could open without `publish`: someone had to start
+    pr-checks.yml by hand (25/11/2026). Here, when a declared full-suite check is absent, the
+    workflows `startable_workflows` names that have no run on the head are started once each
+    on `branch` (whose remote tip publication_identity has just confirmed is `head`); then this
+    waits up to `wait` seconds until every declared check has finished. It decides nothing:
+    the caller judges the runs it returns exactly as before, so red, cancelled, skipped or
+    still running is refused as it always was.
+
+    Never started: an unreadable run list (a run may already exist), a workflow with a run on
+    the head (a second start cancels the first through its concurrency group, RA-8630), or
+    one this machine already started for this head (GitHub lists a new run seconds late)."""
+    if full_suite_settled(root, head, runs):
+        return runs, statuses
+    started = started_workflows(publication_reader(root, repo), head)
+    if started is None:
+        return runs, statuses
+    names = startable_workflows(root, base, head)
+    memory = STATE_DIR / "full-suite-starts"
+    marks = {n: memory / f"{repo.replace('/', '__')}@{head}@{n}" for n in names}
+    to_start = [n for n in names if n not in started and not marks[n].exists()]
+    if not to_start and not any(n in started or marks[n].exists() for n in names):
+        return runs, statuses  # nothing declared to start or to wait for: refuse as before
+    for name in to_start:
+        _dispatch_workflow(repo, name, branch, root)
+        memory.mkdir(parents=True, exist_ok=True)
+        marks[name].write_text(datetime.now(timezone.utc).isoformat() + "\n")
+        print(f"PR release gate: started {name} on {branch} ({head[:12]}) so GitHub runs the "
+              "declared full suite on this head", flush=True)
+    deadline = _clock() + max(0.0, wait)
+    while True:
+        runs, statuses = publication_checks(root, repo, head)
+        left = deadline - _clock()
+        if full_suite_settled(root, head, runs) or left <= 0:
+            return runs, statuses
+        print(f"PR release gate: waiting for the declared full-suite check on {head[:12]} "
+              f"({left:.0f}s left)", flush=True)
+        _sleep(min(FULL_SUITE_POLL, left))
 
 
 MERGE_READY = Path(__file__).resolve().parent / "pr_merge_ready.py"
@@ -4816,7 +4917,7 @@ def pr_create(args) -> int:
         return rc
     try:
         ensure_branch_not_reused(root)
-        rc = publish_if_required(root)
+        rc = publish_if_required(root, getattr(args, "full_suite_wait", None))
         if rc != 0:
             return rc
         problems = head_github_problems(run_git("rev-parse", "HEAD", cwd=root), str(root))
@@ -5108,6 +5209,12 @@ def publish(args) -> int:
         if any(c == RECEIPT_STATUS_CONTEXT and app is not None for c, app in policy[0]):
             raise ValueError("receipt context requires a GitHub App publisher; raw attester cannot satisfy it")
         runs, statuses = publication_checks(root, repo, head)
+        # RA-8653: the command-line lanes start an absent declared full suite and wait for it.
+        # The hook passes no wait (it holds a tool call open) and keeps naming the way instead.
+        wait = getattr(args, "full_suite_wait", None)
+        if wait is not None:
+            runs, statuses = start_full_suite(root, repo, identity[1], head, base, runs,
+                                              statuses, wait)
         checked_prerequisites(root, repo, head, policy[0], runs, statuses)
         publication_full_suite(root, repo, head, runs)
         if publication_identity(root) != identity or publication_policy(root, repo) != policy:
@@ -5143,11 +5250,13 @@ def publish(args) -> int:
         return 2
 
 
-def publish_if_required(root: Path) -> int:
+def publish_if_required(root: Path, full_suite_wait: float | None = None) -> int:
+    """`full_suite_wait`: None never starts or waits on the declared full suite (the hook);
+    a number starts it when absent and waits that long (pr-create, RA-8653)."""
     publication_environment()
     repo = origin_github_repo(run_git("config", "--local", "--get", "remote.origin.url", cwd=root))
     if any(context == RECEIPT_STATUS_CONTEXT for context, _ in publication_policy(root, repo)[0]):
-        return publish(argparse.Namespace(repo_path=str(root)))
+        return publish(argparse.Namespace(repo_path=str(root), full_suite_wait=full_suite_wait))
     return 0
 
 
@@ -5275,10 +5384,14 @@ def main() -> int:
     create_parser.add_argument("--base", default="main")
     create_parser.add_argument("--title", required=True)
     create_parser.add_argument("--body-file", required=True)
+    # RA-8653: seconds to wait for an absent or running declared full-suite check, after
+    # starting its declared workflow once on the head when it has no run. 0 starts, never waits.
+    create_parser.add_argument("--full-suite-wait", type=float, default=FULL_SUITE_WAIT)
     attest_parser = sub.add_parser("attest")
     attest_parser.add_argument("--repo-path", required=True)
     publish_parser = sub.add_parser("publish")
     publish_parser.add_argument("--repo-path", required=True)
+    publish_parser.add_argument("--full-suite-wait", type=float, default=FULL_SUITE_WAIT)
     resign_parser = sub.add_parser("resign-after-update")
     resign_parser.add_argument("--repo-path", required=True)
     args = parser.parse_args()

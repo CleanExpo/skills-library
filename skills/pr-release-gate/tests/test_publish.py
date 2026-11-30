@@ -928,5 +928,181 @@ class DispatchHintOnRefusalTests(PublishFixture):
         self.assertEqual(self.posts, 1)
 
 
+class StartsTheDeclaredFullSuite(PublishFixture):
+    """RA-8653. RestoreAssist's "Unit Tests" runs only on pull_request (pr-checks.yml), so a new
+    branch has no run of it, and publish refused "full-suite check 'Unit Tests': absent" until
+    someone started the workflow by hand (25/11/2026, head dd18c9c22). Now `publish` and
+    `pr-create` start the workflow the repository declares in .github/pr-release-gate-dispatch,
+    once, on the exact pushed head, wait for the check, and judge it exactly as before. On the
+    old code every test here that expects a publication refuses instead."""
+
+    SUITE = "Unit Tests"
+    WAIT = 600.0
+
+    def setUp(self):
+        super().setUp()
+        self.patch("STATE_DIR", self.root / "state")
+        self.workflows: list | None = []
+        self.dispatched: list = []
+        self.clock = 0.0
+        self.on_dispatch = "success"  # the conclusion GitHub reaches for a started suite
+        self.patch("_dispatch_workflow", self.dispatch, create=True)
+        self.patch("_sleep", self.sleep, create=True)
+        self.patch("_clock", lambda: self.clock, create=True)
+        self.files = {"workflows/pr-checks.yml": "on: workflow_dispatch\n",
+                      "workflows/deploy.yml": "on: workflow_dispatch\n",
+                      "pr-release-gate-dispatch": "pr-checks.yml  # safe\n",
+                      "pr-release-gate-full-suite": self.SUITE + "\n"}
+        self.real_git("init", "-q", "-b", self.branch)
+        self.commit(self.files)
+        self.base = self.receipt["base_sha"] = self.head
+
+    def real_git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, text=True,
+                              capture_output=True).stdout.strip()
+
+    def commit(self, files: dict) -> None:
+        for name, text in files.items():
+            path = self.root / ".github" / name
+            if text is None:
+                path.unlink()
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.real_git("add", "-A")
+        self.real_git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                      "commit", "-qm", "c", "--allow-empty")
+        self.head = self.remote = self.receipt["head_sha"] = self.real_git("rev-parse", "HEAD")
+        for run in self.runs:
+            run["head_sha"] = self.head
+
+    def api(self, path, root):
+        if "/actions/runs?" in path:
+            self.api_calls.append(path)
+            if self.workflows is None:
+                raise ValueError("could not read GitHub")
+            return {"total_count": len(self.workflows), "workflow_runs": self.workflows}
+        return super().api(path, root)
+
+    def dispatch(self, repo, workflow, ref, root):
+        self.dispatched.append((repo, workflow, ref))
+        self.workflows.append({"path": f".github/workflows/{workflow}", "status": "queued",
+                               "head_sha": self.head})
+
+    def suite_run(self, conclusion):
+        return dict(id=77, name=self.SUITE, head_sha=self.head,
+                    status="completed" if conclusion else "in_progress", conclusion=conclusion,
+                    app={"id": 7, "slug": "github-actions"})
+
+    def sleep(self, seconds):
+        # GitHub's side: a started suite shows up in progress, then finishes.
+        self.clock += seconds
+        if not self.dispatched and not self.workflows:
+            return
+        current = [r for r in self.runs if r.get("name") == self.SUITE]
+        if not current:
+            self.runs.append(self.suite_run(None))
+        elif self.on_dispatch is not None:
+            self.runs[self.runs.index(current[0])] = self.suite_run(self.on_dispatch)
+
+    def publish_with(self, wait=WAIT):
+        args = argparse.Namespace(repo_path=str(self.root))
+        if wait is not None:
+            args.full_suite_wait = wait
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = gate.publish(args)
+        self.output = out.getvalue()
+        return rc
+
+    def test_absent_suite_is_started_once_then_published_when_it_passes(self):
+        self.assertEqual(self.publish_with(), 0, self.output)
+        self.assertEqual(self.dispatched, [("Owner/Repo", "pr-checks.yml", self.branch)])
+        self.assertEqual(self.posts, 1)
+
+    def test_pr_create_goes_from_gate_pass_to_a_draft_pr_with_no_hand_start(self):
+        ran, real = [], subprocess.run
+
+        def run(command, *args, **kwargs):
+            if command[0] != "gh":
+                return real(command, *args, **kwargs)
+            ran.append(command)
+            return SimpleNamespace(returncode=0, stdout="created\n", stderr="")
+        args = argparse.Namespace(repo_path=str(self.root), base="main", title="Fix",
+                                  body_file="body.md", full_suite_wait=self.WAIT)
+        out = io.StringIO()
+        with mock.patch.object(gate.subprocess, "run", run), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            rc = gate.pr_create(args)
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertEqual([c[:4] for c in ran], [["gh", "pr", "create", "--draft"]])
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_a_suite_that_goes_red_after_the_start_still_refuses(self):
+        self.on_dispatch = "failure"
+        self.assertEqual(self.publish_with(), 2, self.output)
+        self.assertIn(f"full-suite check '{self.SUITE}': failure", self.output)
+        self.assertEqual((len(self.dispatched), self.posts), (1, 0))
+
+    def test_a_suite_still_running_when_the_wait_ends_refuses_and_is_not_started_again(self):
+        self.on_dispatch = None
+        self.assertEqual(self.publish_with(), 2, self.output)
+        self.assertIn(f"full-suite check '{self.SUITE}': in_progress", self.output)
+        self.assertGreaterEqual(self.clock, self.WAIT)
+        self.assertEqual(self.publish_with(), 2, self.output)
+        self.assertEqual(len(self.dispatched), 1, "a second publish started the suite again")
+        self.assertEqual(self.posts, 0)
+
+    def test_a_workflow_already_started_on_the_head_is_waited_for_not_started(self):
+        self.workflows = [{"path": ".github/workflows/pr-checks.yml", "status": "queued",
+                           "head_sha": self.head}]
+        self.assertEqual(self.publish_with(), 0, self.output)
+        self.assertEqual(self.dispatched, [])
+
+    def test_a_start_github_has_not_listed_yet_is_not_repeated(self):
+        # GitHub lists a dispatched run a few seconds late: the machine remembers its start.
+        self.patch("_dispatch_workflow", lambda *a: self.dispatched.append(a), create=True)
+        self.on_dispatch = None
+        self.publish_with(wait=0)
+        self.publish_with(wait=0)
+        self.assertEqual(len(self.dispatched), 1)
+
+    def test_nothing_is_started_where_it_cannot_be_safely_chosen(self):
+        cases = {
+            "no dispatch declaration": {"pr-release-gate-dispatch": None},
+            "declared workflow missing": {"workflows/pr-checks.yml": None},
+            "no full-suite declaration": {"pr-release-gate-full-suite": None},
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                self.commit(change)
+                self.base = self.receipt["base_sha"] = self.head
+                self.assertEqual(self.publish_with(), 0 if "full-suite" in label else 2,
+                                 self.output)
+                self.assertEqual(self.dispatched, [], label)
+
+    def test_a_branch_cannot_add_a_workflow_to_start(self):
+        # The list is read from the main commit the branch started from, never the branch.
+        self.commit({"pr-release-gate-dispatch": None})
+        self.base = self.receipt["base_sha"] = self.head
+        self.commit({"pr-release-gate-dispatch": "deploy.yml\n"})
+        self.assertEqual(self.publish_with(), 2, self.output)
+        self.assertEqual(self.dispatched, [])
+
+    def test_an_unreadable_run_list_starts_nothing(self):
+        self.workflows = None
+        self.assertEqual(self.publish_with(), 2, self.output)
+        self.assertEqual(self.dispatched, [])
+
+    def test_the_hook_lane_starts_nothing_it_only_names_the_way(self):
+        # The PreToolUse hook holds a tool call open, so it never waits on a suite: its
+        # publication (no full_suite_wait) refuses with the hint, as before.
+        self.assertEqual(self.publish_with(wait=None), 2, self.output)
+        self.assertEqual(self.dispatched, [])
+        self.assertIn("gh workflow run pr-checks.yml --ref feature/test", self.output)
+        self.assertIn("publish --repo-path", self.output)
+
+
 if __name__ == "__main__":
     unittest.main()

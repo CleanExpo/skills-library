@@ -90,6 +90,9 @@ REVIEW_LANE = "codex"
 # PR behind `done-before`, exit 0, until the stored row was removed by hand.
 FINAL_RESULTS = ("published", "needs-person")
 MAX_FAILED_ATTEMPTS = 3
+# The lane's own limit on `issue`: never below the floor, else sized by issue_limit_s.
+ISSUE_FLOOR_S = 5400
+ISSUE_MARGIN_S = 1800  # everything in `issue` besides the longest job, run twice
 
 WORKFLOW_DIRS = (".github/workflows/", ".github/actions/")
 MANIFEST = "package.json"
@@ -524,6 +527,25 @@ def attempt(repo: str, local: str, number: int, head: str, branch: str, title: s
         lock.close()
 
 
+def issue_limit_s(wt: Path) -> int:
+    """The lane's limit on `issue`, which runs the CI mirror up to twice: on the head, then on
+    the head merged with main. It follows from the declared job limits of both, never from a
+    number copied here. On 30/11/2026 a fixed 5400 s was about to be shorter than one job
+    allowed 100 minutes (UNI-3677). A queue wait for the mirror lock still counts inside it."""
+    import ci_mirror  # needs PyYAML, as `issue` itself does; not needed to import this module
+    import yaml
+    texts = [p.read_text() for p in (wt / ".github/workflows").glob("*.y*ml")]
+    texts += [git(wt, "show", f"origin/main:{name}") for name in
+              git(wt, "ls-tree", "--name-only", "origin/main", ".github/workflows/").splitlines()
+              if name.endswith((".yml", ".yaml"))]
+    longest = 0
+    for text in texts:
+        for job in ((yaml.safe_load(text) or {}).get("jobs") or {}).values():
+            if str(job.get("timeout-minutes", "")).isdigit():  # an expression has no number yet
+                longest = max(longest, ci_mirror.step_limit_s(job, None)[0])
+    return max(ISSUE_FLOOR_S, 2 * longest + ISSUE_MARGIN_S)
+
+
 def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str, str]:
     problem = worktree_root_problem(WORKTREES)
     if problem:  # refuse before any step runs, not mid-run when the worktree is added
@@ -591,7 +613,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                               f"({str(verdict.get('verdict'))[:40]!r}, {len(blocking)} blocking)")
         r = step("issue", [sys.executable, str(GATE), "issue", "--primary-agent", "claude",
                            "--review-report", str(report), "--test",
-                           f"{sys.executable} {Path(__file__).resolve()} check-diff"], wt, 5400)
+                           f"{sys.executable} {Path(__file__).resolve()} check-diff"], wt, issue_limit_s(wt))
         if r.returncode:
             return "failed", f"issue: {last_line(r)}"
         r = step("publish", [sys.executable, str(GATE), "publish", "--repo-path", str(wt)], wt, 900)

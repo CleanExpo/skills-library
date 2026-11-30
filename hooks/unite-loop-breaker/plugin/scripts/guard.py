@@ -368,12 +368,14 @@ def open_blockers(d):
 
 def binding_blockers(d, cwd):
     """The one rule for which blockers bind a session: repeated (>= MAX_REPEAT), not parked, and
-    either from this repo or failed within STOP_STALE_DAYS. Stop and session start share it."""
-    cwd = (cwd or "").replace("\\", "/").lower()
+    either from this repo or failed within STOP_STALE_DAYS. Stop and session start share it.
+    "This repo" is repo_of(cwd), the label the retry denial and clear-on-success compare, never a
+    piece of the path: a row labelled with the home folder bound everything under it (UNI-3682)."""
+    here = repo_of((cwd or "").replace("\\", "/")).lower()
     now = _now()
     return [r for r in open_blockers(d) if r.get("fails", 0) >= MAX_REPEAT
             and r.get("reassess_on", 0) <= now       # an assigned, parked blocker waits for its date
-            and ((r.get("repo") or "").lower() in cwd
+            and ((r.get("repo") or "").lower() == here
                  or (now - r.get("last_ts", now)) <= STOP_STALE_DAYS * 86400)]
 
 

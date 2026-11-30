@@ -575,7 +575,7 @@ def _run_gate(repo, local, number, head, branch, title, base, kind) -> tuple[str
                      wt, 3600)
         if r.returncode or not report.is_file():
             return "failed", f"review lane {REVIEW_LANE}: {last_line(r)}"
-        verdict = json.loads(report.read_text())
+        verdict = json.loads(report.read_text(encoding="utf-8-sig"))
         answer = str(verdict.get("verdict") or "").upper()
         blocking = verdict.get("blocking_findings") or []
         if answer == "FAIL" and isinstance(blocking, list) and blocking:

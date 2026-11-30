@@ -1,0 +1,43 @@
+#!/bin/zsh
+# One-time: copy Phill's HeyGen API key from the HeyGen site into the 1Password system vault.
+# The key goes clipboard -> 1Password directly. It is never printed, and it never appears on a
+# command line: curl reads the header from a config on stdin and op reads a 0600 template file,
+# because process arguments are visible to every process on the machine (ps), redirects or not
+# (review finding, 28/11/2026). The clipboard is cleared on every exit path.
+set -u
+ROOT="${SKILLS_LIBRARY_ROOT:-${0:A:h:h}}"
+PRIVATE_WRITER="$ROOT/skills/pr-release-gate/scripts/state_write.py"
+VAULT="Unite-Group-Infrastructure"
+TITLE="HeyGen API key (phill.mcgurk@gmail.com)"
+TEMPLATE=""
+cleanup() {
+  printf '' | pbcopy
+  if [ -n "$TEMPLATE" ]; then rm -f "$TEMPLATE"; fi
+  unset KEY
+}
+trap cleanup EXIT
+open -a "Google Chrome" "https://app.heygen.com/settings/api"
+echo "HeyGen API page is open. Log in, copy your API key, then press Enter here."
+read -r _
+KEY="$(pbpaste | tr -d '[:space:]')"
+if [ ${#KEY} -lt 20 ]; then echo "Clipboard doesn't look like a key. Copy it and run again."; exit 1; fi
+case "$KEY" in
+  *[!A-Za-z0-9._-]*) echo "Clipboard holds characters a HeyGen key never has. Copy it again and rerun."; exit 1 ;;
+esac
+CODE=$(printf 'header = "X-Api-Key: %s"\n' "$KEY" | curl -s -o /dev/null -w "%{http_code}" -K - https://api.heygen.com/v2/user/remaining_quota)
+if [ "$CODE" != "200" ]; then echo "HeyGen rejected that key (HTTP $CODE). Copy it again and rerun."; exit 1; fi
+umask 077
+TEMPLATE="$(mktemp "${TMPDIR:-/tmp}/heygen-item.XXXXXX")"
+printf '{"title":"%s","category":"API_CREDENTIAL","fields":[{"id":"credential","type":"CONCEALED","label":"credential","value":"%s"}]}\n' "$TITLE" "$KEY" > "$TEMPLATE"
+if op item create --vault "$VAULT" --template "$TEMPLATE" >/dev/null 2>&1; then
+  echo "Saved to 1Password ($VAULT)."
+elif printf '%s' "$KEY" | /usr/bin/python3 -I "$PRIVATE_WRITER" private ~/.config/heygen/phill.key; then
+  # state_write.py private is the one owner of "a file private to this account": folder 0700,
+  # file 0600 whatever the umask or an older copy's mode (review finding on 92606e04: a plain
+  # redirection kept a pre-existing 0644). The key travels on stdin, never on a command line.
+  echo "1Password would not accept it; saved privately to ~/.config/heygen/phill.key instead."
+else
+  echo "1Password would not accept it and the private fallback file could not be written. Nothing saved; rerun."
+  exit 1
+fi
+echo "Done. Clipboard cleared. Tell Claude: key saved."

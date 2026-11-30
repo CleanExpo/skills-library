@@ -2350,15 +2350,26 @@ ATTEST_ALLOWED_GIT_VARS = frozenset({"GIT_EDITOR", "GIT_PAGER", "GIT_ASKPASS"})
 _GIT_CONFIG_ENTRY = re.compile(r"GIT_CONFIG_(KEY|VALUE)_(0|[1-9][0-9]*)")
 
 
+def _safe_config_key(key: str) -> bool:
+    """True for a config key that cannot move the publication target.
+
+    hook.* runs only Cloudroom's own hooks. core.quotepath only changes how paths print
+    (Claude Code exports it on every shell, RA-8145). No other core.* key is safe:
+    core.hooksPath, core.fsmonitor, core.worktree and similar run or redirect git."""
+    k = key.lower()
+    return k.startswith("hook.") or k == "core.quotepath"
+
+
 def redirecting_env_names() -> list[str]:
     """Names of environment variables that could move the publication target.
 
     Every GIT_* is refused except the editor/pager/askpass trio and one narrow shape:
     the GIT_CONFIG_COUNT/KEY_n/VALUE_n triple that Cloudroom shells export for their
     own hooks. That triple passes only when COUNT is a canonical integer, the KEY_n and
-    VALUE_n indices are exactly 0..COUNT-1, and every KEY_n starts with "hook." (any
-    other key, such as remote.*, url.*.insteadOf or core.*, can redirect git). Values
-    are never read, except KEY_n, which holds a config key name, not a secret."""
+    VALUE_n indices are exactly 0..COUNT-1, and every KEY_n is a safe key (see
+    _safe_config_key: hook.* or core.quotepath; remote.*, url.*.insteadOf and other
+    core.* keys can redirect git). Values are never read, except KEY_n, which holds a
+    config key name, not a secret."""
     cfg = {n for n in os.environ if n == "GIT_CONFIG_COUNT" or _GIT_CONFIG_ENTRY.fullmatch(n)}
     allowed: set[str] = set()
     count = os.environ.get("GIT_CONFIG_COUNT")
@@ -2366,7 +2377,7 @@ def redirecting_env_names() -> list[str]:
         n = int(count)
         expected = {f"GIT_CONFIG_{kind}_{i}" for i in range(n) for kind in ("KEY", "VALUE")}
         if cfg - {"GIT_CONFIG_COUNT"} == expected and all(
-                os.environ[f"GIT_CONFIG_KEY_{i}"].lower().startswith("hook.") for i in range(n)):
+                _safe_config_key(os.environ[f"GIT_CONFIG_KEY_{i}"]) for i in range(n)):
             allowed = cfg
     return sorted(
         name for name in os.environ
@@ -2383,8 +2394,12 @@ GIT_REDIRECT_VARS = (
 
 
 def clean_test_env() -> dict:
-    """The ambient environment minus anything that would redirect a `git` child."""
-    return {k: v for k, v in os.environ.items() if k not in GIT_REDIRECT_VARS}
+    """The ambient environment minus anything that would redirect a `git` child.
+
+    GIT_CONFIG_COUNT / GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n inject config (for example
+    url.*.insteadOf) into every git child, so they are stripped with the redirect list."""
+    return {k: v for k, v in os.environ.items()
+            if k not in GIT_REDIRECT_VARS and not k.startswith("GIT_CONFIG_")}
 
 
 def default_sigint() -> None:
@@ -3133,6 +3148,49 @@ def remove_temporary_worktree(root: Path, worktree: Path) -> None:
     subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True, text=True)
 
 
+def mirror_in_clean_checkout(root: Path, commit: str, label: str, run) -> dict:
+    """Check `commit` out detached in a temporary worktree, provision it, call `run(worktree)`
+    and remove the worktree, on a crash as on a pass.
+
+    The one owner of that rule for both mirror runs. GitHub's runner gets a fresh checkout of
+    the commit; the installed checkout here carries gitignored files GitHub never has. On
+    29/11/2026 (skills-library fix/config-audit-20261128, fifth receipt red) the branch's own
+    mirror ran in `~/.claude` and `check-skill-fork.py` failed on four arkcli-* skills that
+    were gitignored and installed there by other tooling: not in the tree at the head, not on
+    main. The mirror removed only gitignored files a mirrored job WROTE; a file on disk before
+    it started stayed. A clean checkout has neither. Nothing in the installed tree is touched.
+    """
+    scratch = Path(tempfile.mkdtemp(prefix=f"pr-gate-{label}-"))
+    worktree = scratch / label
+    try:
+        added = subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
+             str(worktree), commit], cwd=root, capture_output=True, text=True)
+        if added.returncode != 0:
+            raise ValueError(f"could not check out {commit[:12]} in a temporary worktree for the "
+                             f"CI mirror: {added.stderr.strip()[-300:]}")
+        provision(worktree)
+        return run(worktree)
+    finally:
+        remove_temporary_worktree(root, worktree)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def run_branch_mirror(root: Path, head: str, branch: str,
+                      full_suite_gaps: list[str] | tuple = ()) -> dict:
+    """The branch's own CI mirror run, on a clean checkout of HEAD (see mirror_in_clean_checkout).
+
+    HEAD is detached there, so the branch name GitHub's `github.head_ref` would carry is
+    passed in; the report keeps its default name, the head, which the receipt binds."""
+    print(f"PR release gate: running the CI mirror on a clean checkout of {head[:12]} (as "
+          "GitHub's runner will; the installed tree may hold gitignored files it never has)",
+          flush=True)
+    return mirror_in_clean_checkout(
+        root, head, "head",
+        lambda worktree: run_ci_mirror(worktree, head, full_suite_gaps,
+                                       mirror_args=("--head-ref", branch)))
+
+
 def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
                             full_suite_gaps: list[str] | tuple = ()) -> dict:
     """Run the CI mirror on HEAD merged with main, as GitHub's pull_request run will.
@@ -3161,29 +3219,19 @@ def verify_merged_with_main(root: Path, head: str, branch: str, merge: dict,
         raise ValueError(f"could not build the merge of this branch with main {main[:12]}: "
                          f"{commit.stderr.strip()[-300:]}")
     merged = commit.stdout.strip()
-    scratch = Path(tempfile.mkdtemp(prefix="pr-gate-merged-"))
-    worktree = scratch / "merged"
     print(f"PR release gate: running the CI mirror on HEAD merged with main {main[:12]} "
-          f"(as GitHub's pull_request run will) in {worktree}", flush=True)
-    try:
-        added = subprocess.run(
-            ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", "--quiet",
-             str(worktree), merged], cwd=root, capture_output=True, text=True)
-        if added.returncode != 0:
-            raise ValueError(f"could not check out the merge with main {main[:12]} in a temporary "
-                             f"worktree: {added.stderr.strip()[-300:]}")
-        provision(worktree)
+          "(as GitHub's pull_request run will) in a temporary worktree", flush=True)
+
+    def run(worktree: Path) -> dict:
         try:
-            mirror = run_ci_mirror(worktree, merged, full_suite_gaps,
-                                   stem=f"{head}-merged-{main[:12]}",
-                                   mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
+            return run_ci_mirror(worktree, merged, full_suite_gaps,
+                                 stem=f"{head}-merged-{main[:12]}",
+                                 mirror_args=("--base", main, "--pull-request-only", "--head-ref", branch))
         except ValueError as exc:
             raise ValueError(f"this branch passes alone but NOT merged with current main "
                              f"({main[:12]}), which is what GitHub's pull_request run tests. "
                              f"Update the branch from main and fix it: {exc}") from None
-    finally:
-        remove_temporary_worktree(root, worktree)
-        shutil.rmtree(scratch, ignore_errors=True)
+    mirror = mirror_in_clean_checkout(root, merged, "merged", run)
     return {"main_sha": main, "merged_tree": tree, "merged_commit": merged, **mirror}
 
 
@@ -3646,7 +3694,7 @@ def issue_after_preflight(args: argparse.Namespace, found: dict) -> int:
     plan = found.get("affected_plan")
     declared = _affected_module().declared_full_suite_checks(root, head)
     gaps = declared if plan and plan["mode"] == "affected" else []
-    mirror = run_ci_mirror(root, head, gaps)
+    mirror = run_branch_mirror(root, head, found["branch"], gaps)
     if not mirror.get("full_suite", True) and not declared and not (plan and plan["mode"] == "full"):
         raise ValueError(
             "the mirror ran a sharded test job partially (one shard, never the full suite) and "

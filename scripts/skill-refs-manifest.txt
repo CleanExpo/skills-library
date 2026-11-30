@@ -83,6 +83,3 @@ offsite remotion-composition-builder ../../remotion-studio/src/compositions/Expl
 offsite remotion-composition-builder ../../remotion-studio/src/design/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
 offsite remotion-composition-builder ../../remotion-studio/src/motion/index.ts  # SIBLING-DIR: Pi-Dev-Ops/remotion-studio/
 offsite remotion-motion-language ../../remotion-studio/src/motion/index.ts  # SIBLING-DIR: step 5 validates signatureEntry() against this file
-offsite remotion-render-pipeline ../../app/server/telegram_video.py  # SIBLING-DIR: Pi-Dev-Ops/app/server/ exists upstream
-offsite remotion-render-pipeline ../../remotion-studio/render/render.ts  # SIBLING-DIR: the render entrypoint; without it the pipeline has no final step
-offsite remotion-render-pipeline ../../remotion-studio/render/voiceover.ts  # SIBLING-DIR: ElevenLabs synthesis step

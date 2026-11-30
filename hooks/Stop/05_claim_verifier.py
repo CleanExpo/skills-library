@@ -452,7 +452,67 @@ def path_exists(p):
     return os.path.exists(q)
 
 
-FLEET_NODES = ("macmini", "macbook")
+# "macmini" was never an ssh alias on the MacBook, so every remote check failed closed
+# (24/10/2026: real Mini commits reported as resolving nowhere). Use the configured aliases.
+FLEET_NODES = ("unite-mac-mini", "mini", "macmini", "macbook")
+
+# Read-only fleet probe: does any main clone on the node hold this commit? Linked worktrees
+# share their main clone's object store, so checking main clones covers them.
+FLEET_SHA_PROBE = """sha="$1"
+find "/Volumes/Mini Mini 2T Storage/code" "/Volumes/Mini Mini 2T Storage/worktrees" \\
+     "/Volumes/Storage Unit" "$HOME" -maxdepth 3 -type d -name .git -prune 2>/dev/null |
+while IFS= read -r g; do
+  d="${g%/.git}"
+  git -C "$d" cat-file -e "$sha^{commit}" 2>/dev/null && { echo "FOUND $d"; exit 0; }
+done
+exit 1
+"""
+
+
+# Nodes that refused or timed out in THIS process. 28/11/2026, Mini offline for two days:
+# one unresolved commit cost the Stop hook a connect timeout per alias (two aliases name the
+# same host) per probe, so a single reply stalled for minutes. A dead node is asked once.
+_fleet_dead = set()
+
+
+def reset_fleet_reachability():
+    """Forget which nodes were unreachable (tests; a long-lived process)."""
+    _fleet_dead.clear()
+
+
+def fleet_ssh(node, args, **kw):
+    """One BatchMode ssh to `node`, or None when it is (now known to be) unreachable.
+
+    Exit 255 is ssh's own "could not connect"; the probe scripts exit 0 or 1.
+    """
+    if node in _fleet_dead:
+        return None
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node, *args],
+                           capture_output=True, **kw)
+    except (OSError, subprocess.TimeoutExpired):
+        _fleet_dead.add(node)
+        return None
+    if r.returncode == 255:
+        _fleet_dead.add(node)
+        return None
+    return r
+
+
+def fleet_sha_resolves(sha):
+    """True only when a fleet node's own git answers for this commit NOW, in any main clone.
+
+    Asked fresh over ssh (BatchMode, short timeout), never inferred from transcript text,
+    so an echoed hash cannot pass. Covers short hashes and paths with spaces, which the
+    command-scoped remote_sha_resolves() cannot see. An unreachable node fails closed.
+    """
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        return False
+    for node in FLEET_NODES:
+        r = fleet_ssh(node, ["zsh", "-s", "--", sha], input=FLEET_SHA_PROBE, text=True, timeout=25)
+        if r is not None and r.returncode == 0 and r.stdout.startswith("FOUND "):
+            return True
+    return False
 
 
 def remote_path_exists(p):
@@ -464,14 +524,34 @@ def remote_path_exists(p):
     """
     if not re.match(r"^(~/|/Users/|/Volumes/)", p) or "'" in p:
         return False
+    quoted = p[:2] + chr(39) + p[2:] + chr(39) if p.startswith("~/") else chr(39) + p + chr(39)
     for node in FLEET_NODES:
-        try:
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", node,
-                                f"test -e {p[:2] + chr(39) + p[2:] + chr(39) if p.startswith('~/') else chr(39) + p + chr(39)}"],
-                               capture_output=True, timeout=12)
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        if r.returncode == 0:
+        r = fleet_ssh(node, [f"test -e {quoted}"], timeout=12)
+        if r is not None and r.returncode == 0:
+            return True
+    return False
+
+
+# Read-only fleet probe for a RELATIVE path: is it under any repo, worktree or the SSD root
+# on the node? Sent over stdin so paths with spaces need no quoting. (24/10/2026: real Mini
+# files cited relative to their worktree were reported missing.)
+FLEET_REL_PROBE = """setopt null_glob
+rel="$1"; S="/Volumes/Mini Mini 2T Storage"
+for r in "$S" "$S"/code/* "$S"/worktrees/*/* "$S"/worktrees/*/*/* "$S"/session-handoffs "$HOME" "$HOME"/code/*; do
+  [ -e "$r/$rel" ] && { echo "FOUND $r/$rel"; exit 0; }
+done
+exit 1
+"""
+
+
+def fleet_rel_path_exists(p):
+    """True only when a fleet node finds <root>/<p> NOW for one of its standing roots."""
+    rel = p.replace("\\", "/").lstrip("./")
+    if not rel or rel.startswith(("/", "~")) or ".." in rel.split("/") or len(rel) > 300:
+        return False
+    for node in FLEET_NODES:
+        r = fleet_ssh(node, ["zsh", "-s", "--", rel], input=FLEET_REL_PROBE, text=True, timeout=20)
+        if r is not None and r.returncode == 0 and r.stdout.startswith("FOUND "):
             return True
     return False
 
@@ -591,9 +671,9 @@ def main():
                 continue          # class 7 - the reply already says it does not exist
             if sha_resolves(sha, named_repos):
                 continue
-            if not remote_sha_resolves(sha, remote_cmds):
+            if not remote_sha_resolves(sha, remote_cmds) and not fleet_sha_resolves(sha):
                 failures.append(
-                    f"commit `{sha}` does not resolve in any repo on this machine "
+                    f"commit `{sha}` does not resolve in any repo on this machine or the Mini "
                     f"({len(set(REPO_ROOTS) | set(named_repos) | set(discovered_roots()))} "
                     "searched, including linked worktrees)")
 
@@ -616,7 +696,7 @@ def main():
             # 2026-10-15: a path the reply places on the Mac Mini or MacBook was reported
             # "does not exist on disk" because only THIS disk was searched. Ask the fleet
             # node directly; only a zero exit from `test -e` there counts as evidence.
-            if remote_path_exists(p):
+            if remote_path_exists(p) or fleet_rel_path_exists(p):
                 continue
             # An absolute path in the tool output ending with the cited relative path
             # is the same file. Confirm on disk; never trust the transcript alone.
@@ -631,7 +711,7 @@ def main():
                     seen = True
                     break
             if not seen:
-                failures.append(f"path `{p}` does not exist on disk")
+                failures.append(f"path `{p}` does not exist on disk here or on the Mini")
 
         # An absence claim is only as good as the search behind it. If this turn's
         # tool output shows a killed or timed-out command, an empty result proves

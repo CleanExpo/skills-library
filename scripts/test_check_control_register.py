@@ -19,6 +19,11 @@ class RegisterCheck(unittest.TestCase):
         reg = json.loads((ROOT / "hooks/control-register.json").read_text(encoding="utf-8"))
         paths = [r["path"] for r in reg["controls"] if r.get("in_repo")] + list(reg["not_hooks"])
         for rel in paths:
+            if not (ROOT / rel).is_file():
+                # A row whose path is not a repo file is the checker's finding, reported once by
+                # test_the_real_register_passes; it must not error every test here in setUp
+                # (29/11/2026: one such row turned the suite into 12 setUp errors).
+                continue
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, self.root / rel)
         (self.root / "hooks/control-register.json").write_text(json.dumps(reg), encoding="utf-8")
@@ -30,6 +35,17 @@ class RegisterCheck(unittest.TestCase):
     def test_the_real_register_passes(self):
         self.assertEqual(ccr.check(ROOT), [])
         self.assertEqual(ccr.check(self.root), [])
+
+    def test_an_in_repo_row_whose_path_is_prose_is_one_named_problem(self):
+        """29/11/2026 (UNI-3609): a row rewritten by hand carried a description in `path`
+        with in_repo true; the receipt caught it, the commit step had not."""
+        self.reg["controls"].append(dict(self.reg["controls"][0], id="prose_path", in_repo=True,
+                                         path="~/.claude/hooks/x.py (the repo file itself)"))
+        self.save()
+        problems = ccr.check(self.root)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("prose_path: path", problems[0])
+        self.assertIn("does not exist", problems[0])
 
     def test_a_new_hook_file_with_no_row_fails(self):
         (self.root / "hooks/PreToolUse/new_gate.py").write_text("print(1)\n", encoding="utf-8")
@@ -51,6 +67,22 @@ class RegisterCheck(unittest.TestCase):
         row["in_repo"] = False
         self.save()
         self.assertTrue(any("in_repo is false" in x for x in ccr.check(self.root)))
+
+    def test_a_git_ignored_hook_file_needs_no_row_but_an_untracked_one_does(self):
+        """28/11/2026: hooks/Stop/06_keep_working.py, retired and gitignored on one MacBook, failed
+        the check there while every clone passed. A file git ignores ships nowhere, so it is
+        nobody's control; a plain untracked file is still a new hook and still needs a row."""
+        import subprocess
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.root)]
+        subprocess.run(git[:-2] + ["init", "-q", str(self.root)], check=True, capture_output=True)
+        (self.root / ".gitignore").write_text("hooks/Stop/06_keep_working.py\n", encoding="utf-8")
+        (self.root / "hooks/Stop").mkdir(parents=True, exist_ok=True)
+        (self.root / "hooks/Stop/06_keep_working.py").write_text("exit(2)\n", encoding="utf-8")
+        self.assertEqual(ccr.check(self.root), [])
+        (self.root / "hooks/Stop/07_new_gate.py").write_text("exit(2)\n", encoding="utf-8")
+        found = ccr.check(self.root)
+        self.assertTrue(any("07_new_gate.py" in x for x in found), found)
+        self.assertFalse(any("06_keep_working.py" in x for x in found), found)
 
     def test_a_powershell_hook_needs_a_row(self):
         (self.root / "hooks/PreToolUse/new_gate.ps1").write_text("exit 2\n", encoding="utf-8")

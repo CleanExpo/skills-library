@@ -36,7 +36,9 @@ NOT_YET = {
     "skills/standards-guard/install/install-standards-egress-gate.py":
         "standards egress installer, outside grill 18",
 }
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".tmp-enforce"}
+# plugins/ holds other repositories (marketplace clones, plugin caches); their installers are
+# not this library's and are reviewed where they live.
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".tmp-enforce", "plugins"}
 
 
 def load(name: str, path: Path):

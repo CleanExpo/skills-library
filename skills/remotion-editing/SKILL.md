@@ -1,26 +1,12 @@
 ---
 name: remotion-editing
-description: Use when a Remotion video has timing, sync, transition, caption, pacing, or audio-fit risk and needs editing discipline before render.
-owner_role: Editor
-status: remotion-wave-1
-intents: remotion-editing, video-editing, timing-sync
+description: Use when a video needs timing, narration sync, caption or pacing corrections.
+allowed-tools: Read, Grep, Glob, LS, Bash, Write, Edit
 ---
 
 # remotion-editing
 
-Fixes the current pain points: sync, timing, render correctness, voice speed, captions, and transition rhythm.
-
-## Editing rules
-
-- Use actual audio duration to extend scene durations.
-- Never shorten a scene below the audio length.
-- Keep transitions short and intentional.
-- Captions should come from narration text where possible.
-- Final render must pass ffprobe drift validation.
-
-## Verification checklist
-
-- [ ] Estimated speech budget is recorded.
-- [ ] Audio-fit runs after TTS.
-- [ ] Final MP4 has audio in production.
-- [ ] Audio does not overrun video beyond tolerance.
+1. **Baseline.** For narrated software demonstrations, load the contract in [references/video-sync-contract.md](references/video-sync-contract.md). Record the approved parent SHA and preserve the master. Completion: baseline and change brief recorded.
+2. **Timeline.** Use measured complete narration sentences and recorded action times in one frame timeline. Preserve original cadence, captions and readable completed-text intervals. Completion: timeline owns every track; no speech overruns or borrowed-word edits.
+3. **Edit.** Repair capture defects at source; match spoken actions to visible events and show relevant verified tips. Completion: final action anchors, typing motion and reading windows satisfy the contract.
+4. **Review.** Review the exact exported artifact with sound at 1x and run the shared executable gate. Completion: measured results and remaining HOLD reasons recorded; independent review and owner acceptance are never inferred from decoding or correlation.

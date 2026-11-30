@@ -101,3 +101,8 @@ After a durable learning, write it back in the same cycle, not later:
 
 Do not: start from an old checkout, an unpublished local dump, or remembered instructions that were never written into the system; force-push to catch up; treat a finished conversation as already saved; skip the search because the work feels familiar.
 <!-- /SOP: seek-latest-before-task -->
+
+<!-- NEXUS-HOME-START -->
+## Portfolio Home Repo navigation
+For work across multiple repositories, accounts, agents or businesses, open `~/.claude/home/START.md` first, then its on-demand intelligence and repo maps. This checkout is the existing private Home Repo, not a new orchestrator. Repo-local instructions, source-of-truth checks, security and release gates continue to govern. Do not copy credentials, private sessions or whole skill libraries across accounts.
+<!-- NEXUS-HOME-END -->

@@ -668,6 +668,22 @@ class ReceiptVerificationEnvTests(unittest.TestCase):
         self.assertEqual(cleaned.get("PATH"), polluted.get("PATH"),
                          "stripping went too far and removed the ambient PATH")
 
+    def test_git_config_env_is_stripped_from_receipt_tests(self):
+        # GIT_CONFIG_COUNT / KEY_n / VALUE_n inject config (e.g. url.*.insteadOf) into every
+        # git child, so a receipt test could pass or fail for reasons outside its fixture.
+        injected = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.x.insteadOf",
+                    "GIT_CONFIG_VALUE_0": "y", "GIT_CONFIG_PARAMETERS": "'a.b=c'"}
+        original = os.environ.copy()
+        os.environ.update(injected)
+        try:
+            cleaned = gate.clean_test_env()
+        finally:
+            os.environ.clear()
+            os.environ.update(original)
+        for name in injected:
+            # assertFalse, not assertNotIn: a failing assertNotIn prints the whole environment.
+            self.assertFalse(name in cleaned, name)
+
     def test_a_receipt_test_runs_without_an_inherited_git_dir(self):
         """End to end: the command a receipt re-runs must not see GIT_DIR.
 

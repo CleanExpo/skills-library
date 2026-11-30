@@ -36,6 +36,7 @@ run  hooks/unite-loop-breaker/test_binding_blockers.py
 run  hooks/Stop/test_05_worktree_scan.py
 run  hooks/Stop/test_05_remote_sha.py
 run  hooks/Stop/test_05_remote_path.py
+run  hooks/Stop/test_05_remote_resolution.py
 run  hooks/phone/test_backend_allowlist.py
 run  hooks/phone/test_gate_exit_code_class.py
 run  hooks/phone/test_gate_status_paths.py
@@ -56,6 +57,8 @@ run  skills/engineering-requirements/harness/test_case_set.py
 run  skills/engineering-requirements/tests/test_calibration_window.py
 run  scripts/test_board_pr_check.py
 run  scripts/test_check_control_register.py
+run  scripts/test_repo_ignored.py
+run  scripts/test_check_skill_freshness.py
 run  scripts/test_check_enforcement_wiring.py
 run  scripts/test_control_block_report.py
 run  scripts/test_run_estate_checks.py
@@ -105,6 +108,7 @@ run  skills/guardian/tests/test_jev_cap_watcher.py
 run  skills/guardian/tests/test_jobs_lock.py
 run  skills/guardian/tests/test_live_claude_drift.py
 run  skills/guardian/tests/test_review_supersede.py
+run  hooks/PostToolUseFailure/test_lockout_handoff.py
 run  skills/gs-freeze/bin/test_check_freeze.py
 run  skills/orchestrator/tests/test_install.py
 run  skills/orchestrator/tests/test_orchestrator.py
@@ -131,6 +135,7 @@ run  skills/pr-release-gate/tests/test_ci_mirror_e2e_ports.py
 run  skills/pr-release-gate/tests/test_cursor_lane_model.py
 run  tests/test_cursor_lane_removed.py
 run  skills/pr-release-gate/tests/test_ci_mirror_exemptions.py
+run  skills/pr-release-gate/tests/test_ci_mirror_unshallow_error.py
 run  skills/pr-release-gate/tests/test_ci_mirror_carsi_receipt_job.py
 run  skills/pr-release-gate/tests/test_ci_mirror_expressions.py
 run  skills/pr-release-gate/tests/test_ci_mirror_fresh_job.py
@@ -168,6 +173,7 @@ run  skills/pr-release-gate/tests/test_ollama_lane_removed.py
 run  skills/pr-release-gate/tests/test_pr_release_gate.py
 run  skills/pr-release-gate/tests/test_issue_preflight.py
 run  skills/pr-release-gate/tests/test_issue_merged_with_main.py
+run  skills/pr-release-gate/tests/test_issue_mirror_clean_worktree.py
 run  skills/pr-release-gate/tests/test_affected_tests.py
 run  skills/pr-release-gate/tests/test_pr_word_in_filename.py
 run  skills/pr-release-gate/tests/test_inert_text.py
@@ -210,6 +216,8 @@ run  tests/test_py39_floor.py
 run  tests/test_gates_spaced_cd_paths.py
 run  tests/test_find_cred.py
 run  tests/test_context_entrypoint.py
+run  tests/test_bin_secret_free_argv.py
+run  tests/test_enable_artlist.py
 
 # ---- skipped, with the reason each was skipped ----------------------------------
 # Third-party runtime dependencies this repo does not vendor or install. Observed

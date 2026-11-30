@@ -55,6 +55,7 @@ import board_outbox  # noqa: E402
 GATE = SCRIPTS / "pr_release_gate.py"
 REVIEW = SCRIPTS / "independent_review.py"
 STATE = Path.home() / ".local/state/pr-shepherd/bot-receipt"
+CARD_OWNER = "MacBook lead"  # the board's label for who runs the gate by hand
 # Where the disposable review worktrees go. BOT_RECEIPT_WORKTREES wins; else the MacBook's
 # documented external-SSD root (also scanned by receipt_autopublish) when it is writable;
 # else ~/.claude-worktrees, which is read-only on the MacBook (16/11/2026 Permission denied).
@@ -374,9 +375,13 @@ Check:
 def board_card(repo: str, number: int, status: str, text: str) -> tuple[bool, str]:
     """One owner for board writes: board_outbox queues the card when the Mini is away (UNI-3575).
 
+    `owner` is what puts the card on someone's list: the board's readers route on that field,
+    not on the note. The lane and the by-hand gate run are on the MacBook (UNI-3660).
+
     Returns (held, message); held False means the card is nowhere and must be retried."""
     card = {"id": f"MAC-BOT-RECEIPT-{repo.split('/')[-1].upper()}-{number}",
             "title": f"{repo} #{number}: Dependabot PR needs a person for its release receipt",
+            "owner": CARD_OWNER,
             "status": status, "note": text, "result": text}
     return board_outbox.send_ok(card)
 

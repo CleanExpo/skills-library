@@ -288,6 +288,13 @@ class NotKnown(Exception):
     an origin address can hold a token."""
 
 
+class GitFailed(NotKnown):
+    """git ran and answered no. A git that gave no answer is a plain NotKnown."""
+
+
+GIT_PATIENCE = 1  # multiplies every git time limit; only the test suite raises it (UNI-3669)
+
+
 def _git(cwd: Path, *args: str, timeout: int = 10) -> bytes:
     """git's answer, or NotKnown. Output goes to a file: on Windows a killed git leaves a child
     that holds a pipe open, and a timeout that waits for that pipe never ends."""
@@ -295,14 +302,17 @@ def _git(cwd: Path, *args: str, timeout: int = 10) -> bytes:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never",
                GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10")
+    limit = timeout * GIT_PATIENCE
     with tempfile.TemporaryFile() as out:
         try:
-            rc = subprocess.run(["git", *args], cwd=str(cwd), env=env, timeout=timeout, stdout=out,
+            rc = subprocess.run(["git", *args], cwd=str(cwd), env=env, timeout=limit, stdout=out,
                                 stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        except subprocess.TimeoutExpired:
+            raise NotKnown(f"git {args[0]} gave no answer in {limit}s (TimeoutExpired)") from None
         except (OSError, subprocess.SubprocessError) as e:
             raise NotKnown(f"git {args[0]} gave no answer ({type(e).__name__})") from None
         if rc:
-            raise NotKnown(f"git {args[0]} failed (exit {rc})")
+            raise GitFailed(f"git {args[0]} failed (exit {rc})")
         out.seek(0)
         return out.read()
 
@@ -317,8 +327,10 @@ def main_files(claude: Path) -> tuple[str, dict[str, str]]:
     import tempfile
     try:
         up = _git(claude, "rev-parse", "--show-cdup")
-    except NotKnown:
-        raise NotKnown(f"{claude} is not a git checkout") from None
+    except GitFailed as e:
+        raise NotKnown(f"{claude} is not a git checkout: {e}") from None
+    except NotKnown as e:
+        raise NotKnown(f"cannot tell whether {claude} is a git checkout: {e}") from None
     if up.strip():
         raise NotKnown(f"{claude} is not a git checkout of its own")
     url = os.fsdecode(_git(claude, "remote", "get-url", "origin")).strip()
